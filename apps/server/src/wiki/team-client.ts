@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { WikiSharingInput, WikiTeamOverview, WikiTeamRecord, WikiTeamSyncSettings } from "@legalwork/types/wiki";
-import { eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
+import { eigenweltDataTarget } from "../eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { ApiError } from "../errors.js";
@@ -42,7 +42,10 @@ export class WikiTeamClient {
     const token = connection.platformToken;
     if (!token || !account) { this.leases.clear(); throw new ApiError(401, "wiki_team_sign_in", "Sign in with your firm to share or open team wikis."); }
     if (orgId !== undefined && account.orgId !== orgId) throw new ApiError(403, "wiki_team_wrong_firm", "This wiki belongs to a different firm. Sign in with that firm to sync it.");
-    return { platformURL: eigenweltConnectionPlatformUrl(connection), token, orgId: account.orgId, userId: account.userId, orgName: account.orgName };
+    // Team wikis are firm data: at the firm's own data service when it has one.
+    const target = eigenweltDataTarget(connection);
+    if (!target) { this.leases.clear(); throw new ApiError(401, "wiki_team_sign_in", "Sign in with your firm to share or open team wikis."); }
+    return { platformURL: target.url, token: target.token, orgId: account.orgId, userId: account.userId, orgName: account.orgName };
   }
   private async request(method: string, path: string, body?: unknown, orgId?: string): Promise<unknown> {
     const identity = await this.identity(orgId);
@@ -57,7 +60,7 @@ export class WikiTeamClient {
     // A sign-out or firm switch during a transfer must not authorize its result.
     const current = await readEigenweltConnection(this.config);
     if (!current.account || !current.platformToken) { this.leases.clear(); throw new ApiError(401, "wiki_team_sign_in", "Sign in with your firm to open this wiki."); }
-    if (current.account.orgId !== identity.orgId || current.account.userId !== identity.userId || eigenweltConnectionPlatformUrl(current) !== identity.platformURL) throw new ApiError(403, "wiki_team_identity_changed", "Your signed-in firm changed during wiki sync. Local files are retained.");
+    if (current.account.orgId !== identity.orgId || current.account.userId !== identity.userId || eigenweltDataTarget(current)?.url !== identity.platformURL) throw new ApiError(403, "wiki_team_identity_changed", "Your signed-in firm changed during wiki sync. Local files are retained.");
     if (!response.ok) {
       const details = await response.json().catch(() => null);
       const failure = z.object({ reason: z.string().optional(), details: z.object({ reason: z.string().optional() }).optional() }).safeParse(details);

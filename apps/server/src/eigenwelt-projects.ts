@@ -200,6 +200,12 @@ export async function listRemoteProjectChanges(client: IntakeClient, projectId: 
  * A request to the firm's storage over a link the platform signed. No
  * credentials go along: the link is the permission, for one object, briefly.
  */
+/**
+ * Azure Blob Storage (at a firm's own data service) needs the blob type on an
+ * upload; S3-compatible stores and Google Cloud Storage ignore the header.
+ */
+export const STORAGE_UPLOAD_HEADERS = { "x-ms-blob-type": "BlockBlob" } as const;
+
 async function storageFetch(url: string, init: RequestInit): Promise<Response> {
   let response: Response;
   try {
@@ -323,7 +329,7 @@ async function uploadChunks(
     }
     for (const { index, url } of uploads) {
       const bytes = await readRange(source, index * PROJECT_CHUNK_BYTES, PROJECT_CHUNK_BYTES);
-      await storageFetch(url, { method: "PUT", body: bytes, signal: client.signal });
+      await storageFetch(url, { method: "PUT", body: bytes, headers: STORAGE_UPLOAD_HEADERS, signal: client.signal });
       await intakeRequest(client, "POST", `${base(projectId)}/blobs/${sha256}/${index}`, { size });
     }
   }

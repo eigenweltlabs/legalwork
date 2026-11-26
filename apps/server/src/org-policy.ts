@@ -285,7 +285,9 @@ async function syncOnce(config: ServerConfig): Promise<void> {
   if (org) {
     const token = await ensureFreshPlatformToken(config).catch(() => null);
     org = await connectedOrg(config);
-    if (token && org) after = await pull(config, org, token, before);
+    // At the firm's own data service, with its data token, when it has one.
+    const { dataAccess } = await readEigenweltConnection(config);
+    if (token && org) after = await pull(config, dataAccess ? { ...org, platformURL: dataAccess.url } : org, dataAccess?.token ?? token, before);
   }
   const afterState = stateOf(after, await connectedOrg(config));
   // Signed out, or another firm: the previous firm's secrets go now.

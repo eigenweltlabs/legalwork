@@ -2,7 +2,7 @@ import { eigenweltConnectionIdentityUrl, eigenweltConnectionPlatformUrl, eigenwe
 /** Desktop refresh recovery. The request ID is saved before sending and kept
  * until the rotated credentials are saved, so retries survive sleep/restarts. */
 import {
-  parseEigenweltAccountIdentity, parseEigenweltEntitlements,
+  parseEigenweltAccountIdentity, parseEigenweltDataAccess, parseEigenweltEntitlements,
   validateEigenweltPlatformUrl,
 } from "./eigenwelt-auth.js";
 import {
@@ -116,6 +116,8 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
   const expiresAt = payload.accessTokenExpiresAt;
   const models = payload.models;
   const systemOne = payload.systemOne;
+  // The firm's own data service, when it has one; absent means its data is hosted.
+  const dataAccess = sameAccount ? parseEigenweltDataAccess(payload.data) : null;
   let upgraded = false;
   await withEigenweltConnectionLock(config, async () => {
     const saved = await writeEigenweltConnectionIfCurrent(config, {
@@ -124,6 +126,7 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
       ...(entitlements ? { entitlements } : {}), ...(account ? { account } : {}),
       ...(platformURL ? { platformURL } : {}),
       ...(regionalPlatformURL ? { regionalPlatformURL } : {}),
+      dataAccess,
     }, expected);
     if (!saved) return;
     upgraded = Boolean(regionalPlatformURL);

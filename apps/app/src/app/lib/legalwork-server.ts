@@ -301,6 +301,8 @@ export type EigenweltSignInPayload = {
   refreshToken?: string;
   /** Platform origin for hub/billing links, e.g. https://platform.eigenweltlabs.com. */
   platformURL?: string;
+  /** The firm's own data service, when its data lives there (secret token). */
+  dataAccess?: { url: string; token: string; expiresAt: number };
 };
 
 export type EigenweltSignInWaitResult = EigenweltSignInPayload | { pending: true };
@@ -2583,6 +2585,8 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
         platformToken?: string | null;
         refreshToken?: string | null;
         accessTokenExpiresAt?: number | null;
+        // Sign-in only: the firm's own data service, when its data lives there.
+        dataAccess?: { url: string; token: string; expiresAt: number };
         // Sign-in only: the global gateway manifest. The server caches it and
         // injects the `eigenwelt` provider into every workspace.
         baseURL?: string;

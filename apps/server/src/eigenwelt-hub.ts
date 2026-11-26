@@ -2,7 +2,7 @@ import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/pr
 import { dirname, join, resolve } from "node:path";
 
 import { ApiError } from "./errors.js";
-import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { eigenweltDataTarget } from "./eigenwelt-endpoints.js";
 import { sanitizeIntegrationMcp } from "./hub-sanitize.js";
 import { nativeMcpDefinition } from "./native-mcp-config.js";
 import { normalizePluginMcpConfig } from "./cloud-plugins.js";
@@ -425,12 +425,11 @@ export function parseSharedMcpSecret(secretJson: string): Record<string, unknown
 type HubClient = { platformURL: string; platformToken: string };
 
 /** Build a hub client from a stored connection, or fail with a clear 403. */
-export function requireHubClient(connection: {
-  platformURL: string | null;
-  platformToken: string | null;
-}): HubClient {
-  const platformURL = eigenweltConnectionPlatformUrl(connection);
-  const platformToken = connection.platformToken ?? "";
+export function requireHubClient(connection: Parameters<typeof eigenweltDataTarget>[0]): HubClient {
+  // The firm's own data service when it has one, otherwise the platform.
+  const target = eigenweltDataTarget(connection);
+  const platformURL = target?.url ?? "";
+  const platformToken = target?.token ?? "";
   if (!platformURL || !platformToken) {
     throw new ApiError(
       403,

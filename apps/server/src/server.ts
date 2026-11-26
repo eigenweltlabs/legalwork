@@ -252,7 +252,7 @@ import {
   fetchEigenweltManifest,
   isEigenweltSignInPlan,
   parseEigenweltAccountIdentity,
-  parseEigenweltEntitlements,
+  parseEigenweltDataAccess, parseEigenweltEntitlements,
   startEigenweltSignIn,
   validateEigenweltPlatformUrl,
   waitForEigenweltSignIn,
@@ -3137,6 +3137,8 @@ function createRoutes(
         : typeof body.accessTokenExpiresAt === "number"
           ? body.accessTokenExpiresAt
           : null;
+    // Sign-in: the firm's own data service, when its data lives there.
+    const dataAccess = body.dataAccess === undefined ? undefined : parseEigenweltDataAccess(body.dataAccess);
     const view = await withEigenweltConnectionLock(config, async () => {
       const view = await writeEigenweltConnection(config, {
         entitlements,
@@ -3145,6 +3147,7 @@ function createRoutes(
         platformToken,
         refreshToken,
         accessTokenExpiresAt,
+        ...(dataAccess === undefined ? {} : { dataAccess }),
       });
 
       // Sign-in: cache the GLOBAL paid manifest {baseURL, apiKey, models} and

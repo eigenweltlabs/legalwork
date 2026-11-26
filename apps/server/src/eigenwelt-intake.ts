@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ApiError } from "./errors.js";
-import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { eigenweltDataTarget } from "./eigenwelt-endpoints.js";
 
 /**
  * Client for the Eigenwelt platform "Intake" — the firm's shared inbox, where
@@ -194,12 +194,11 @@ export type IntakeClient = { platformURL: string; platformToken: string; signal?
  * addresses, and the platform enforces that where it matters — its
  * `not_entitled` answers are mapped onto `intake_not_entitled` below.
  */
-export function requireIntakeClient(connection: {
-  platformURL: string | null;
-  platformToken: string | null;
-}): IntakeClient {
-  const platformURL = eigenweltConnectionPlatformUrl(connection);
-  const platformToken = connection.platformToken ?? "";
+export function requireIntakeClient(connection: Parameters<typeof eigenweltDataTarget>[0]): IntakeClient {
+  // The firm's own data service when it has one, otherwise the platform.
+  const target = eigenweltDataTarget(connection);
+  const platformURL = target?.url ?? "";
+  const platformToken = target?.token ?? "";
   if (!platformURL || !platformToken) {
     throw new ApiError(
       403,
