@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
-import { STORAGE_UPLOAD_HEADERS } from "../eigenwelt-projects.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { ApiError } from "../errors.js";
 import type { ServerConfig } from "../types.js";
@@ -66,7 +65,6 @@ export async function syncRecordFiles(
         const uploaded = await fetch(prepared.url, {
           method: "PUT",
           headers: {
-            ...STORAGE_UPLOAD_HEADERS,
             "Content-Type": "application/octet-stream",
             "Content-Length": String(bytes.byteLength),
           },
