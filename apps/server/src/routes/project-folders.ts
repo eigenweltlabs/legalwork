@@ -9,6 +9,7 @@ import { providerError } from "../file-storage/common.js";
 import type { StorageOAuth } from "../file-storage/oauth/session.js";
 import type { StoredStorage } from "../file-storage/store.js";
 import { readProjectDetails, updateProjectRemote } from "../project-store.js";
+import { sharedDocumentsFolder } from "../network-folders.js";
 import { renameRegisteredWorkspace } from "./workspaces.js";
 import type { ServerConfig, WorkspaceInfo, TokenScope } from "../types.js";
 import { addRoute, type Route, type RequestContext } from "./registry.js";
@@ -150,11 +151,13 @@ export function registerProjectFolderRoutes(options: {
   addRoute(routes, "GET", "/workspace/:id/project/setup", "client", async (ctx) => {
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const details = await readProjectDetails(workspace.path);
+    const documentsFolder = await sharedDocumentsFolder(workspace, details);
     return jsonResponse({
       projectId: workspace.id, name: workspace.displayName?.trim() || workspace.name,
       revision: details.revision, fields: details.fields,
       localFolder: workspaceContentPath(workspace),
       ...(details.localFolders?.length ? { connectedFolders: details.localFolders.map((folder) => folder.path) } : {}),
+      ...(documentsFolder ? { documentsFolder } : {}),
       engineFolder: workspace.path,
       initialization: details.remote?.initialization ?? "none",
       remote: details.remote ?? null,

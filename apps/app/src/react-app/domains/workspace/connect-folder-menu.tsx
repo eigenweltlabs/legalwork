@@ -1,8 +1,14 @@
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Cloud, HardDrive, Laptop, Server } from "lucide-react";
-import type { ProjectFolderLocation } from "@legalwork/types/workspace";
+import type { ProjectFolderLocation, UnconnectedProjectFolder } from "@legalwork/types/workspace";
+import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { pickDirectory } from "@/app/lib/desktop";
+import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
+import { projectErrorMessage } from "./project-errors";
 
 /** One way into a project for every folder: on this computer (network drives included) or in connected storage. */
 export function ConnectFolderMenu(props: {
@@ -39,4 +45,31 @@ export function folderLocationLabel(location: ProjectFolderLocation | undefined)
 export function FolderLocationIcon({ location, className }: { location: ProjectFolderLocation | "storage" | undefined; className?: string }) {
   const Icon = location === "storage" || location?.kind === "cloud" ? Cloud : location?.kind === "network" ? Server : location ? Laptop : HardDrive;
   return <Icon aria-hidden className={className} />;
+}
+
+/**
+ * Connects a network folder the project shares with colleagues: where this
+ * computer has it already, or the folder the user chooses. The server checks
+ * that it is the same folder on the same share.
+ */
+export function useConnectSharedFolder(client: LegalworkServerClient | null | undefined, workspaceId: string | null | undefined) {
+  const queries = useQueryClient();
+  const [busy, setBusy] = useState<string | null>(null);
+  const canChoose = isDesktopRuntime();
+  const connect = async (folder: UnconnectedProjectFolder, choose = !folder.found) => {
+    if (!client || !workspaceId) return;
+    const picked = choose ? await pickDirectory({ title: t("folders.choose_shared", { name: folder.name }) }) : undefined;
+    if (choose && typeof picked !== "string") return;
+    setBusy(folder.id);
+    try {
+      queries.setQueryData(["project-folders", client.baseUrl, workspaceId], await client.connectSharedProjectFolder(workspaceId, folder.id, typeof picked === "string" ? picked : undefined));
+      void queries.invalidateQueries({ queryKey: ["project", workspaceId] });
+      toast.success(t("folders.connected"));
+    } catch (error) {
+      toast.error(projectErrorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return { connect, busy, canChoose };
 }

@@ -227,8 +227,9 @@ import {
 } from "./runtime-opencode-config-store.js";
 import { deleteAllLocalMemories } from "./personalization.js";
 import { readProjectDetails, updateProjectLocalFolders, updateProjectPersonalization } from "./project-store.js";
-import { folderLocation } from "./folder-location.js";
-import type { ProjectFolders } from "@legalwork/types/workspace";
+import { folderLocation, networkMounts } from "./folder-location.js";
+import { findNetworkFolder, networkAddress, sameNetworkFolder, shareNetworkFolders } from "./network-folders.js";
+import type { ProjectFolderLocation, ProjectFolders } from "@legalwork/types/workspace";
 import { randomUUID } from "node:crypto";
 import {
   mergeLegalworkWorkspaceConfigs,
@@ -334,6 +335,7 @@ import {
   noteProjectRemoved,
   noteProjectRenamed,
   projectSyncActionSchema,
+  projectSyncRole,
   projectSyncOverview,
   projectSyncStatus,
   resolveProjectSync,
@@ -2906,6 +2908,8 @@ function createRoutes(
     const granted = await authorizedFolders(workspace);
     const missing = added.map(normalizeAuthorizedFolderPath).filter(folder => !granted.includes(folder));
     if (missing.length) await saveAuthorizedFolders(ctx, workspace, [...granted, ...missing]);
+    // A folder on a network drive is shared with colleagues as a reference once the project syncs.
+    if (await shareNetworkFolders(workspace)) await noteProjectFoldersChanged(config, workspace.id);
     return details;
   };
   const projectFolderList = async (workspace: WorkspaceInfo): Promise<ProjectFolders> => {
@@ -2913,11 +2917,25 @@ function createRoutes(
     const details = await readProjectDetails(workspace.path);
     // A folder LegalWork made for the project (its "files" folder) goes by the project's name.
     const name = await pathWithin(workspace.path, main) ? workspace.displayName?.trim() || workspace.name : basename(main);
+    const location = await folderLocation(main);
+    const folders = await Promise.all((details.localFolders ?? []).map(async folder => {
+      const available = await stat(folder.path).then(info => info.isDirectory(), () => false);
+      return { ...folder, name: basename(folder.path), available, location: available ? await folderLocation(folder.path) : { kind: "local" as const } };
+    }));
+    const shared = details.networkFolders ?? [];
+    const opens = (where: ProjectFolderLocation) => where.kind === "network" ? shared.find(folder => sameNetworkFolder(folder, where)) : undefined;
+    // Network folders colleagues share that this computer has not connected: found here already, or to choose.
+    const missing = shared.filter(folder => ![location, ...folders.map(item => item.location)].some(where => where.kind === "network" && sameNetworkFolder(folder, where)));
+    const mounts = missing.length ? await networkMounts() : [];
     return {
-      main: { path: main, name, location: await folderLocation(main) },
-      folders: await Promise.all((details.localFolders ?? []).map(async folder => {
-        const available = await stat(folder.path).then(info => info.isDirectory(), () => false);
-        return { ...folder, name: basename(folder.path), available, location: available ? await folderLocation(folder.path) : { kind: "local" as const } };
+      main: { path: main, name, location },
+      folders: folders.map(folder => {
+        const reference = opens(folder.location);
+        return reference ? { ...folder, shared: { main: reference.main } } : folder;
+      }),
+      unconnected: await Promise.all(missing.map(async folder => {
+        const found = await findNetworkFolder(folder, mounts);
+        return { id: folder.id, name: folder.name, main: folder.main, address: networkAddress(folder), ...(found ? { found } : {}) };
       })),
     };
   };
@@ -2943,6 +2961,25 @@ function createRoutes(
     const granted = await authorizedFolders(workspace);
     const folder = normalizeAuthorizedFolderPath(removed.path);
     if (granted.includes(folder)) await saveAuthorizedFolders(ctx, workspace, granted.filter(entry => entry !== folder));
+    // Its owner takes a shared network folder off the project for everyone; a colleague only here.
+    const owner = await projectSyncRole(config, workspace.id) !== "member";
+    if (await shareNetworkFolders(workspace, owner ? removed.path : undefined)) await noteProjectFoldersChanged(config, workspace.id);
+    return jsonResponse(await projectFolderList(workspace));
+  });
+  // A network folder a colleague shares, connected on this computer: where it was found, or the folder the user chose.
+  addRoute(routes, "POST", "/workspace/:id/project/folders/shared/:folderId", "client", async (ctx) => {
+    ensureWritable(config);
+    requireClientScope(ctx, "collaborator");
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const body = z.object({ path: z.string().min(1).max(4096).optional() }).strict().parse(await readJsonBody(ctx.request));
+    const shared = (await readProjectDetails(workspace.path)).networkFolders?.find(folder => folder.id === ctx.params.folderId);
+    if (!shared) throw new ApiError(404, "project_folder_not_found", "This folder is no longer shared with the project.");
+    const path = body.path ?? await findNetworkFolder(shared);
+    if (!path) throw new ApiError(409, "project_network_folder_missing", "Connect the network drive on this computer, or choose the folder.", { address: networkAddress(shared) });
+    const location = await folderLocation(path);
+    if (location.kind !== "network" || !sameNetworkFolder(location, shared))
+      throw new ApiError(400, "project_network_folder_mismatch", `This is another folder. Choose ${networkAddress(shared)} on this computer.`, { address: networkAddress(shared) });
+    await connectProjectFolders(ctx, workspace, [path]);
     return jsonResponse(await projectFolderList(workspace));
   });
   addRoute(routes, "POST", "/folders/location", "host", async (ctx) => {

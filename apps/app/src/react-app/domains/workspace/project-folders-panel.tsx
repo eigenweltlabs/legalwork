@@ -1,11 +1,12 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ChevronRight, FolderPlus, RotateCw, Unlink } from "lucide-react";
+import { AlertCircle, ChevronRight, FolderPlus, Loader2, RotateCw, Server, Unlink } from "lucide-react";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
-import type { ProjectFolderLocation } from "@legalwork/types/workspace";
+import type { ProjectFolderLocation, UnconnectedProjectFolder } from "@legalwork/types/workspace";
 import type { LegalworkServerClient, LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { pickDirectory } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
@@ -18,7 +19,7 @@ import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { FileEntryActions } from "../session/panel/file-entry-actions";
 import { WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
-import { ConnectFolderMenu, FolderLocationIcon, folderLocationLabel } from "./connect-folder-menu";
+import { ConnectFolderMenu, FolderLocationIcon, folderLocationLabel, useConnectSharedFolder } from "./connect-folder-menu";
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
 
@@ -39,6 +40,7 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
   const [opened, setOpened] = useState<Opened | null>(null);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const shared = useConnectSharedFolder(client, workspaceId);
   const folders = useQuery({ queryKey: ["project-folders", client?.baseUrl, workspaceId], queryFn: () => client!.projectFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
   const remote = useQuery({ queryKey: ["project-remote-folders", workspaceId], queryFn: () => client!.projectRemoteFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
   const refresh = () => Promise.all([
@@ -57,7 +59,7 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
     const picked = await pickDirectory({ title: t("folders.connect") });
     if (typeof picked === "string" && client && workspaceId) await change(() => client.connectProjectFolders(workspaceId, [picked]), t("folders.connected"));
   };
-  const others = (folders.data?.folders.length ?? 0) + (remote.data?.folders.length ?? 0);
+  const others = (folders.data?.folders.length ?? 0) + (folders.data?.unconnected?.length ?? 0) + (remote.data?.folders.length ?? 0);
   // A project with only its own folder opens straight into it, as before.
   const view = opened ?? (folders.data && remote.data && !others ? { kind: "main" } : "list");
   const back = { label: t("folders.title"), onSelect: () => setOpened("list") };
@@ -97,8 +99,10 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
         {folders.data.folders.map((folder) => <FileEntryActions key={folder.id} name={folder.name} actions={[{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy,
           onClick: () => void change(() => client!.disconnectProjectFolder(workspaceId!, folder.id), t("folders.removed")) }]}>
           <FolderRow name={folder.name} title={folder.path} location={folder.location} unavailable={!folder.available}
-            detail={folder.available ? folderLocationLabel(folder.location) : t("folders.unavailable")} onOpen={() => setOpened({ kind: "local", id: folder.id })} />
+            detail={!folder.available ? t("folders.unavailable") : folder.shared?.main ? `${folderLocationLabel(folder.location)} · ${t("folders.shared_project_folder")}` : folderLocationLabel(folder.location)}
+            onOpen={() => setOpened({ kind: "local", id: folder.id })} />
         </FileEntryActions>)}
+        {folders.data.unconnected?.map((folder) => <UnconnectedFolderRow key={folder.id} folder={folder} busy={shared.busy === folder.id} canChoose={shared.canChoose} onConnect={() => void shared.connect(folder)} />)}
         {remote.data?.folders.map((folder) => <FileEntryActions key={folder.location.id} name={folder.location.folder.name} actions={[{ label: t("projects.remote.unlink"), icon: <Unlink />, destructive: true, disabled: busy,
           onClick: () => void change(async () => client!.unlinkProjectFolder(workspaceId!, (await client!.getProjectDetails(workspaceId!)).revision, folder.location.id), t("folders.removed")) }]}>
           <FolderRow name={folder.location.folder.name} title={`${folder.location.connectionName} / ${folder.location.folder.path || "/"}`} location="storage" unavailable={folder.status !== "available"}
@@ -120,6 +124,20 @@ function FolderRow(props: { name: string; detail: string; title: string; locatio
     <span className={cn("flex min-w-0 items-center gap-1.5 text-[11px]", props.unavailable ? "text-destructive" : "text-muted-foreground")}>
       {props.unavailable ? <AlertCircle className="size-3 shrink-0" /> : <FolderLocationIcon location={props.location} className="size-3 shrink-0" />}
       <span className="truncate">{props.detail}</span>
+    </span>
+  </FileBrowserRow>;
+}
+
+/** A network folder colleagues share that this computer has not connected: one click connects it where it was found, or asks for it. */
+function UnconnectedFolderRow(props: { folder: UnconnectedProjectFolder; busy: boolean; canChoose: boolean; onConnect: () => void }) {
+  const { folder } = props;
+  return <FileBrowserRow title={folder.found ?? folder.address} muted disabled={props.busy || (!folder.found && !props.canChoose)} onClick={props.onConnect} className="min-h-12 disabled:cursor-default"
+    icon={<FolderIcon className="size-6 shrink-0" empty />}
+    trailing={<Badge variant="outline" className="h-6 rounded-md">{props.busy ? <Loader2 className="animate-spin" /> : t(folder.found ? "folders.connect_found" : "folders.choose_folder")}</Badge>}>
+    <span className="block truncate">{folder.name}</span>
+    <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+      <Server className="size-3 shrink-0" />
+      <span className="truncate">{t(folder.main ? "folders.shared_main_not_connected" : "folders.not_connected", { address: folder.address })}</span>
     </span>
   </FileBrowserRow>;
 }

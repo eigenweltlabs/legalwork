@@ -11,8 +11,8 @@ import {
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import type { ProjectDetails, ProjectField, ProjectLocalFolder, ProjectRemote } from "@legalwork/types/workspace";
-import { projectLocalFolderSchema, projectRemoteSchema, projectFieldsSchema, projectFieldValueSchema } from "./project-schema.js";
+import type { ProjectDetails, ProjectField, ProjectLocalFolder, ProjectNetworkFolder, ProjectRemote } from "@legalwork/types/workspace";
+import { projectLocalFolderSchema, projectNetworkFolderSchema, projectRemoteSchema, projectFieldsSchema, projectFieldValueSchema } from "./project-schema.js";
 import { ApiError } from "./errors.js";
 import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "./runtime-opencode-config-store.js";
 import { keepProjectStateDownloaded } from "./project-availability.js";
@@ -41,6 +41,7 @@ const detailsSchema = z.object({
   syncProjectId: z.string().uuid().optional(),
   remote: projectRemoteSchema.optional(),
   localFolders: z.array(projectLocalFolderSchema).max(30).optional(),
+  networkFolders: z.array(projectNetworkFolderSchema).max(30).optional(),
 });
 const patchSchema = z.object({
   revision: z.number().int().nonnegative(),
@@ -265,6 +266,11 @@ export async function updateProjectRemote(root: string, remote: ProjectRemote, r
 }
 
 /** Further folders on this computer stay with this computer's copy of the project; sync never carries them. */
+/** An emptied list is kept, so the next sync tells colleagues the references are gone. */
+export async function updateProjectNetworkFolders(root: string, change: (folders: ProjectNetworkFolder[]) => ProjectNetworkFolder[]) {
+  return writeProjectDetails(root, (current) => ({ ...current, networkFolders: z.array(projectNetworkFolderSchema).max(30).parse(change(current.networkFolders ?? [])) }));
+}
+
 export async function updateProjectLocalFolders(root: string, change: (folders: ProjectLocalFolder[]) => ProjectLocalFolder[] | Promise<ProjectLocalFolder[]>) {
   return writeProjectDetails(root, async (current) => {
     const folders = z.array(projectLocalFolderSchema).max(30, "Connect up to 30 folders.").parse(await change(current.localFolders ?? []));

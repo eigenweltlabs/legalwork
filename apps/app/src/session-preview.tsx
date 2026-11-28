@@ -1,5 +1,5 @@
 import { providerListQueryKey } from "@/react-app/infra/provider-list-query";
-import type { ProjectFolders } from "@legalwork/types/workspace";
+import type { ProjectFolders, ProjectSyncStatus } from "@legalwork/types/workspace";
 import { ProjectFileImportContext } from "./react-app/domains/workspace/use-project-file-import";
 import { WorkspaceWindowButton } from "./react-app/domains/session/panel/workspace-window-button";
 import { DocumentDiscardDialog } from "./react-app/domains/session/artifacts/document-discard-dialog";
@@ -646,7 +646,18 @@ let previewAssistantSettings = { ...DEFAULT_ASSISTANT_SETTINGS };
 let previewFolders: ProjectFolders = {
   main: { path: "/Volumes/Mandate/Northstar Legal", name: "Northstar Legal", location: { kind: "network", server: "fs01", share: "mandate", path: "Northstar Legal", volume: "Mandate" } },
   folders: [{ id: "b2d0f7d4-0000-4000-8000-000000000002", path: "/synthetic/Expert Reports", name: "Expert Reports", available: true, location: { kind: "local" } }],
+  unconnected: previewParams.has("sharedFolders") ? [
+    { id: "b2d0f7d4-0000-5000-8000-000000000003", name: "Acme Holdings", main: true, address: "smb://fs01/mandate/Clients/Acme Holdings", found: "/Volumes/Mandate/Clients/Acme Holdings" },
+    { id: "b2d0f7d4-0000-5000-8000-000000000004", name: "Expert Witnesses", main: false, address: "smb://fs01/archive/Expert Witnesses" },
+  ] : [],
 };
+// A colleague's synced project, for the network-folder notices (?sharedFolders).
+const previewSyncStatus = (workspaceId: string): ProjectSyncStatus => ({
+  workspaceId, connected: true, mode: "synced", role: "member", viewerUserId: "user_synthetic_ben", ownerUserId: "user_synthetic_anna",
+  settings: { access: "members", memberIds: ["user_synthetic_ben"], scope: { documents: false, notes: false, tasks: true, recordings: false, metadata: true, reviews: true } },
+  fileSharingDisabledReason: "network_folder", state: "synced", lastSyncAt: new Date(now).toISOString(), error: null,
+  pendingChanges: 0, conflicts: [], skipped: [], pausedDeletions: 0, ownFolder: false, offer: null,
+});
 const fixtureClient: LegalworkServerClient = {
   ...createLegalworkServerClient({ baseUrl: "https://legalwork-preview.invalid", token: "visual-fixture" }),
   privateTimeConversation: async () => ({ workspace, day: { date: assistantToday, sessionId: welcomeId } }),
@@ -893,6 +904,17 @@ const fixtureClient: LegalworkServerClient = {
     previewFolders.folders.push(...paths.map(path => ({ id: crypto.randomUUID(), path, name: path.split("/").at(-1) ?? path, available: true, location: { kind: "local" as const } })));
     return previewFolders;
   },
+  connectSharedProjectFolder: async (_workspaceId, id, path) => {
+    const folder = previewFolders.unconnected?.find(item => item.id === id);
+    const chosen = path ?? folder?.found;
+    if (folder && chosen) previewFolders = { ...previewFolders, unconnected: previewFolders.unconnected?.filter(item => item.id !== id),
+      folders: [...previewFolders.folders, { id: crypto.randomUUID(), path: chosen, name: folder.name, available: true, shared: { main: folder.main }, location: { kind: "network", server: "fs01", share: "mandate", path: "Clients/Acme Holdings", volume: "Mandate" } }] };
+    return previewFolders;
+  },
+  ...(previewParams.has("sharedFolders") ? {
+    projectSyncStatus: async (workspaceId: string) => previewSyncStatus(workspaceId),
+    listTaskMembers: async () => ({ members: [{ userId: "user_synthetic_anna", name: "Anna Example", email: "anna@example.test", role: "member" }, { userId: "user_synthetic_ben", name: "Ben Example", email: "ben@example.test", role: "member" }] }),
+  } : {}),
   disconnectProjectFolder: async (_workspaceId, id) => { previewFolders.folders = previewFolders.folders.filter(folder => folder.id !== id); return previewFolders; },
   folderLocation: async (path) => path.startsWith("/Volumes/") ? { kind: "network", server: "fs01", share: "mandate", path: path.split("/").slice(3).join("/"), volume: path.split("/")[2] ?? "" } : { kind: "local" },
   projectFolderSources: async () => ({ sources: [{ sourceWorkspaceId: workspace.id, connectionId: "visual-cloud", name: "Northstar SharePoint" }] }),

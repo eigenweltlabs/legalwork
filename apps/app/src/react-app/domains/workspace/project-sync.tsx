@@ -11,6 +11,7 @@ import {
   LogOut,
   Mic,
   RefreshCw,
+  Server,
   SlidersHorizontal,
   SquareCheck,
   StickyNote,
@@ -26,6 +27,7 @@ import type {
   ProjectSyncSkipped,
   ProjectSyncState,
   ProjectSyncStatus,
+  UnconnectedProjectFolder,
 } from "@legalwork/types/workspace";
 import { LegalworkServerError, type LegalworkServerClient, type LegalworkTaskMember, type LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
@@ -43,6 +45,7 @@ import { initialsOf, OptionText } from "../tasks/task-glyphs";
 import { useTaskMembers } from "../tasks/tasks-queries";
 import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store";
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
+import { useConnectSharedFolder } from "./connect-folder-menu";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -131,6 +134,7 @@ function errorText(error: unknown): string {
     if (error.code === "project_sync_not_owner") return t("project_sync.owner_only_short");
     if (error.code === "project_sync_offer_pending") return t("project_sync.offer_pending");
     if (error.code === "project_sync_cloud_folder") return t("project_sync.cloud_folder_files_disabled");
+    if (error.code === "project_sync_network_folder") return t("project_sync.network_folder_files_disabled");
     return error.message;
   }
   return t("project_sync.failed");
@@ -292,6 +296,13 @@ export function ProjectSyncNotice(props: {
 }) {
   const queryClient = useQueryClient();
   const status = useProjectSyncStatus(props.client, props.workspaceId);
+  // Network folders colleagues share, not connected on this computer yet.
+  const folders = useQuery({
+    queryKey: ["project-folders", props.client.baseUrl, props.workspaceId],
+    queryFn: () => props.client.projectFolders(props.workspaceId),
+    enabled: status.data?.mode === "synced",
+    retry: false,
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const data = status.data;
@@ -333,7 +344,9 @@ export function ProjectSyncNotice(props: {
     <Button size="sm" variant={primary ? "outline" : "ghost"} className="text-xs" disabled={busy} onClick={onClick}>{label}</Button>
   );
 
-  const notices: ReactElement[] = [];
+  const notices: ReactElement[] = (folders.data?.unconnected ?? []).map((folder) => (
+    <SharedFolderNotice key={`shared-${folder.id}`} client={props.client} workspaceId={props.workspaceId} folder={folder} ownerUserId={data.ownerUserId} viewerUserId={data.viewerUserId} className={NOTICE_ROW} />
+  ));
   if (data.state === "revoked") {
     notices.push(
       <NoticeRow key="revoked" className={NOTICE_ROW} icon={<AlertTriangle />} tone="warning" title={STATE_LABELS.revoked()} actions={<>
@@ -400,6 +413,43 @@ export function ProjectSyncNotice(props: {
       {notices}
       {error ? <p role="alert" className={cn(NOTICE_ROW, "text-xs text-destructive")}>{error}</p> : null}
     </div>
+  );
+}
+
+/**
+ * A network folder the project shares that this computer has not connected:
+ * until it is, the agent here does not see the files colleagues work on.
+ */
+function SharedFolderNotice(props: {
+  client: LegalworkServerClient;
+  workspaceId: string;
+  folder: UnconnectedProjectFolder;
+  ownerUserId: string | null;
+  viewerUserId: string | null;
+  className?: string;
+}) {
+  const members = useTaskMembers({ client: props.client, workspaceId: props.workspaceId });
+  const shared = useConnectSharedFolder(props.client, props.workspaceId);
+  const owner = members.data?.find((member) => member.userId === props.ownerUserId);
+  const who = props.ownerUserId !== null && props.ownerUserId === props.viewerUserId
+    ? t("folders.owner_other_computer") : owner ? memberName(owner) : t("folders.owner_team");
+  const busy = shared.busy === props.folder.id;
+  const { folder } = props;
+  return (
+    <NoticeRow
+      className={props.className}
+      icon={<Server />}
+      tone="warning"
+      title={t("folders.shared_title", { name: folder.name })}
+      actions={<>
+        {folder.found ? <Button size="sm" variant="outline" className="text-xs" disabled={busy} onClick={() => void shared.connect(folder, false)}>{t("folders.connect_found")}</Button> : null}
+        {shared.canChoose ? <Button size="sm" variant={folder.found ? "ghost" : "outline"} className="text-xs" disabled={busy} onClick={() => void shared.connect(folder, true)}>{t("folders.choose_folder")}</Button> : null}
+      </>}
+    >
+      <p>{folder.found
+        ? t("folders.shared_found", { name: folder.name, found: folder.found, owner: who })
+        : t("folders.shared_missing", { address: folder.address, owner: who })}</p>
+    </NoticeRow>
   );
 }
 
@@ -473,7 +523,10 @@ function ProjectShareDialog(props: {
   const data = status.data;
   const shared = data?.mode === "synced";
   const isOwner = !shared || data.role === "owner";
-  const documentsDisabled = data?.fileSharingDisabledReason === "cloud_folder";
+  const fileBlock = data?.fileSharingDisabledReason;
+  const documentsDisabled = fileBlock !== undefined;
+  // Files on a network drive stay on it for everyone, notes and recordings too.
+  const blocked = (key: keyof ProjectSyncScope) => key === "documents" ? documentsDisabled : fileBlock === "network_folder" && (key === "notes" || key === "recordings");
   const settings = draft ?? data?.settings ?? null;
   const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(data?.settings);
   const everyone = members.data ?? [];
@@ -512,13 +565,13 @@ function ProjectShareDialog(props: {
   // With no one else left, saving ends the sharing: the project stays here.
   const save = (next: ProjectSyncSettings) =>
     run(() => (shared && alone ? props.client.stopProjectSync(props.workspaceId) : props.client.saveProjectSync(props.workspaceId,
-      documentsDisabled ? { ...next, scope: { ...next.scope, documents: false } } : next)));
+      documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, ...(fileBlock === "network_folder" ? { notes: false, recordings: false } : {}) } } : next)));
 
   const lastSync = formatTaskDateTime(data?.lastSyncAt);
   const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && documentsDisabled
     ? t("project_sync.scope_reviews_without_documents") : row.label();
   const scopeSummary = settings
-    ? SCOPE_ROWS.filter((row) => settings.scope[row.key] && !(row.key === "documents" && documentsDisabled)).map(scopeLabel).join(", ") || t("project_sync.scope_none")
+    ? SCOPE_ROWS.filter((row) => settings.scope[row.key] && !blocked(row.key)).map(scopeLabel).join(", ") || t("project_sync.scope_none")
     : "";
 
   return (
@@ -642,8 +695,8 @@ function ProjectShareDialog(props: {
               <SectionTitle>{t("project_sync.scope_title")}</SectionTitle>
               {documentsDisabled ? (
                 <p className="mb-3 flex items-start gap-2 rounded-xl bg-muted px-4 py-3 text-sm text-muted-foreground">
-                  <Cloud className="mt-0.5 size-4 shrink-0" aria-hidden />
-                  {t("project_sync.cloud_folder_files_disabled")}
+                  {fileBlock === "network_folder" ? <Server className="mt-0.5 size-4 shrink-0" aria-hidden /> : <Cloud className="mt-0.5 size-4 shrink-0" aria-hidden />}
+                  {t(fileBlock === "network_folder" ? "project_sync.network_folder_files_disabled" : "project_sync.cloud_folder_files_disabled")}
                 </p>
               ) : null}
               <Collapsible className="rounded-xl border border-border">
@@ -660,8 +713,8 @@ function ProjectShareDialog(props: {
                           <span className="flex-1">{scopeLabel(row)}</span>
                           {isOwner ? (
                             <Switch
-                              checked={row.key === "documents" && documentsDisabled ? false : settings.scope[row.key] !== false}
-                              disabled={!data.connected || (row.key === "documents" && documentsDisabled)}
+                              checked={blocked(row.key) ? false : settings.scope[row.key] !== false}
+                              disabled={!data.connected || blocked(row.key)}
                               onCheckedChange={(checked) => update({ scope: { ...settings.scope, [row.key]: checked } })}
                             />
                           ) : (

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as os from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { ProjectField, ProjectSyncSettings } from "@legalwork/types/workspace";
 
 import { onSyncChange } from "./app-sync-events.js";
@@ -13,6 +13,7 @@ import type { RemoteFileIndex } from "./eigenwelt-project-storage.js";
 import type { BatchOutcome, BatchRemote } from "./project-file-sync.js";
 import { resetFirmDatasetCacheForTests } from "./firm-dataset.js";
 import * as cloudFolders from "./cloud-folder.js";
+import * as folderLocations from "./folder-location.js";
 import * as fileSync from "./project-file-sync.js";
 import type { IntakeClient } from "./eigenwelt-intake.js";
 import type { RemoteProject } from "./eigenwelt-projects.js";
@@ -1316,6 +1317,44 @@ test("team project configuration shares folder references and setup status even 
   await runProjectSync(owner.config, { platform });
   expect((await readProjectDetails(akte.path)).remote?.folders).toEqual([]);
   expect((await readProjectDetails(akte.path)).remote).not.toHaveProperty("context");
+});
+
+test("a project folder on a network drive shares where it is with colleagues, never its files", async () => {
+  const { platform, projects } = fakeFirm();
+  const owner = await machine("user_anna", "Anna");
+  const member = await machine("user_ben", "Ben");
+  const akte = await localProject(owner.config, "Treasury matter");
+  // Anna's project folder is T:\Clients\Acme on the firm's file server; Ben's computers have no such drive here.
+  const onShare = (path: string) => resolve(path) === resolve(workspaceContentPath(akte));
+  const network = spyOn(folderLocations, "isNetworkFolder").mockImplementation(async (path) => onShare(path));
+  const location = spyOn(folderLocations, "folderLocation").mockImplementation(async (path) => onShare(path)
+    ? { kind: "network", server: "fs01", share: "treasury", path: "Clients/Acme", volume: "T:" } : { kind: "local" });
+  cleanups.push(async () => { network.mockRestore(); location.mockRestore(); });
+  await write(akte, "contract.txt", "On the file server");
+  await write(akte, "Notes/meeting.md", "Note on the file server");
+
+  await expect(saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }))).rejects.toMatchObject({ code: "project_sync_network_folder" });
+  expect(await projectSyncStatus(owner.config, akte)).toMatchObject({ fileSharingDisabledReason: "network_folder", settings: { scope: { documents: false, notes: false } } });
+  await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId], scope: { ...ALL, documents: false } }));
+  await runProjectSync(owner.config, { platform });
+  const [shared] = [...projects.values()];
+  expect(shared.files.size).toBe(0);
+  expect(shared.record.remote?.folders).toMatchObject([{ connectionId: "legalwork:network-folder", folder: { path: "Clients/Acme", name: "Acme", id: "main" } }]);
+  expect((await readProjectDetails(akte.path)).remote).toBeUndefined();
+
+  await runProjectSync(member.config, { platform });
+  const [copy] = projectsOf(member.config);
+  const details = await readProjectDetails(copy.path);
+  expect(details.networkFolders).toMatchObject([{ main: true, server: "fs01", share: "treasury", path: "Clients/Acme", name: "Acme" }]);
+  expect(details.remote).toBeUndefined();
+  expect(await read(copy, "contract.txt")).toBeNull();
+  // Ben's copy keeps its files off the firm too: the documents are on the share.
+  await write(copy, "Notes/ben.md", "Ben's note");
+  await runProjectSync(member.config, { platform });
+  expect(shared.files.size).toBe(0);
+  expect(await projectSyncStatus(member.config, copy)).toMatchObject({ fileSharingDisabledReason: "network_folder" });
+  await runProjectSync(owner.config, { platform });
+  expect((await readProjectDetails(akte.path)).networkFolders).toEqual(details.networkFolders);
 });
 
 test("sign-out uploads local edits without pulling projects or downloading remote changes", async () => {
