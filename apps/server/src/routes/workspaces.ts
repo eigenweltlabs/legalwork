@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { join } from "node:path";
 import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProject, projectHome, recoverLocalProject, workspaceContentPath } from "../project-storage.js";
 import { prepareManagedCoreLibrary } from "../managed-core-library.js";
@@ -31,6 +32,8 @@ type ParseOptionalBoolean = (value: string | null, name: string) => boolean | un
 
 interface RegisterWorkspaceRoutesOptions {
   projectFolders?: ReturnType<typeof registerProjectFolderRoutes>;
+  /** Further folders on this computer, connected with the agent's access to them. */
+  connectProjectFolders?: (ctx: RequestContext, workspace: WorkspaceInfo, paths: string[]) => Promise<unknown>;
   routes: Route[];
   config: ServerConfig;
   onWorkspacesChanged: () => void;
@@ -325,6 +328,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       body.preset = "starter";
     }
     const preparedFolders = await options.projectFolders?.prepare(body.remoteFolders, ctx);
+    const localFolders = z.array(z.string().min(1).max(4096)).max(30).optional().parse(body.localFolders) ?? [];
     if (body.fromRemoteFolder && !preparedFolders?.length) throw new ApiError(400, "project_folder_required", "Select a remote folder first.");
     if (body.projectFields !== undefined && body.templateId !== undefined)
       throw new ApiError(400, "invalid_project_template", "Choose either a template or explicit fields.");
@@ -366,6 +370,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields });
     if (preparedFolders?.length || initializeFromFolders)
       await options.projectFolders?.attach(workspace, preparedFolders ?? [], initializeFromFolders);
+    if (localFolders.length) await options.connectProjectFolders?.(ctx, workspace, localFolders);
     onWorkspacesChanged();
 
     await recordAudit(workspace.path, {

@@ -14,6 +14,13 @@ For a direct client link, choose **Add Client**, search by name and select a res
 
 All links are optional. Existing records can be selected with read access; creating a new one requires Back Office editing permission. The template's selection rules remain in effect. Unavailable or archived records cannot be newly assigned. If project creation fails, its selections stay in the dialog. A matter explicitly created with **Create and select** remains in Back Office if you later cancel the project. For an already initialized project folder, change its linked records from **Project Home** instead.
 
+Under **Project folders**, choose **Connect a folder** and pick where the project's documents are:
+
+- **On this computer**: any folder your computer shows, including a network drive such as **T:** on Windows or a server volume in Finder on a Mac. LegalWork recognizes network drives and cloud sync folders and labels them.
+- **From connected storage**: a folder in SharePoint, Google Drive or other storage you connected under **Settings > Integrations**. Only the folder you choose belongs to the project, not the whole drive.
+
+Choose **Not sure yet** if you don't know yet. LegalWork then creates a new project folder, and you can connect folders later on the **Files** page. The first folder on this computer becomes the **Project folder**: the assistant works there and saves new files there. Choose **Connect another folder** to add further folders.
+
 LegalWork keeps its engine files and project state in its own local application-data folder. When you choose an existing document folder, your documents stay there. For a project without a chosen folder, LegalWork creates a local **files** folder for its documents. Downloads, saved recordings and exported images go to the project's document folder; temporary processing files stay in local project storage.
 
 Upgrading moves the existing `.opencode` and `.legalwork` folders, including saved project data, attachments and wiki references. Saved chats keep their identities. Wait for migration to finish before running a chat or scheduled task. If you remove a local project from the project list and later add the same document folder, LegalWork reconnects its retained local project data. A disconnected document drive still needs to be reconnected to open or save the documents on it.
@@ -50,7 +57,7 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 | Page or section | How to use it |
 | --- | --- |
 | Home | Start a chat, inspect project details, notes, linked folders, recordings and upcoming deadlines. |
-| Files | Browse/import local documents and open supported editors. Linked storage keeps its own connection and save rules. |
+| Files | Browse every folder connected to the project, connect more folders and open supported editors. Linked storage keeps its own connection and save rules. |
 | Chats | Find and reopen this project's conversations. |
 | Tasks | Track and assign work belonging to the project; open a task to change its status or attach a result. |
 | Calendar | Review dates and supporting deadline records. |
@@ -63,6 +70,16 @@ On **Project Home**, expand **Scheduled tasks** below **Project details**. Selec
 On **Project Home**, open **Personalization** to review the project's instructions. When you ask the assistant to change them, it saves the update directly. Clearing the project instructions restores the global defaults.
 
 Open **Project Home > Notes** to see saved project notes, including ones created by the assistant. The list refreshes after a note is added. Notes provide reusable project context. A new chat does not automatically treat details from earlier chats as established facts.
+
+## Project folders
+
+Open the project's **Files** page to see **Project folders**: every folder connected to the project in one list. Each row shows where the folder is: **This computer**, **Network drive** with the drive's name, **Cloud sync folder**, or the connected storage and path. Select a folder to open it and browse its files. Use the folder names at the top to go back. A project that has only its project folder opens straight into it; choose **Project folders** at the top to see the list.
+
+To add a folder, choose **Connect a folder** on the Files page, then **On this computer** or **From connected storage**. The assistant can read and edit files in the folders on this computer that you connect. They also appear under **Settings > Permissions > Authorized folders**. A folder you allow only when the assistant asks during a chat stays a permission: it is not added to the project's folders.
+
+To remove a folder, right-click it or open its **…** menu and choose **Remove from project** (for connected storage: **Unlink folder**). The folder and its files stay where they are, and the assistant loses its project access to them. A folder that shows **Not available** is missing or on a drive that is not connected. Reconnect the drive or check the folder.
+
+Further folders on this computer stay with your copy of the project. Sharing the project does not send them or their files to colleagues.
 
 ## Linked folders
 

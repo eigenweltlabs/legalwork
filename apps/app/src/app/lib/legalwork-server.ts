@@ -22,7 +22,7 @@ import type { UsageControlAction, UsageControlView } from "@legalwork/types/usag
 import type { OrgPolicyKey } from "@legalwork/types/org-policy";
 import type { OrgPolicyView } from "@legalwork/types/org-policy-view";
 import type { FirmHubSkillFile, FirmHubView } from "@legalwork/types/firm-hub";
-import type { RemoteFolderSelection, ProjectRemoteFolderStatus } from "@legalwork/types/workspace";
+import type { RemoteFolderSelection, ProjectRemoteFolderStatus, ProjectFolders, ProjectFolderLocation } from "@legalwork/types/workspace";
 import type { SearchSourceReference, SearchSourcePage } from "@legalwork/types/search";
 import type { ContentSearchResponse } from "@legalwork/types/search";
 import type { JevSearchProgress, JevSearchResults } from "@legalwork/types/corpus";
@@ -2050,7 +2050,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     getProjectDetails: (workspaceId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken }),
     updateProjectDetails: (workspaceId: string, payload: { revision: number; fields: ProjectField[] }) =>
       requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken, method: "PATCH", body: payload }),
-    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean }) =>
+    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[] }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/local", {
         token,
         hostToken,
@@ -2713,6 +2713,10 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     projectRemoteFolders: (workspaceId: string) => requestJson<{ revision: number; initialization: string; folders: ProjectRemoteFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders`, { token, hostToken, timeoutMs: 120_000 }),
     linkProjectFolders: (workspaceId: string, revision: number, folders: RemoteFolderSelection[]) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders`, { token, hostToken, method: "POST", body: { revision, folders }, timeoutMs: 120_000 }),
     unlinkProjectFolder: (workspaceId: string, revision: number, folderId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders/${encodeURIComponent(folderId)}`, { token, hostToken, method: "DELETE", body: { revision }, timeoutMs: 30_000 }),
+    projectFolders: (workspaceId: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders`, { token, hostToken, timeoutMs: 30_000 }),
+    connectProjectFolders: (workspaceId: string, paths: string[]) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders`, { token, hostToken, method: "POST", body: { paths }, timeoutMs: 30_000 }),
+    disconnectProjectFolder: (workspaceId: string, folderId: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/${encodeURIComponent(folderId)}`, { token, hostToken, method: "DELETE", timeoutMs: 30_000 }),
+    folderLocation: (path: string) => requestJson<ProjectFolderLocation>(baseUrl, "/folders/location", { token, hostToken, method: "POST", body: { path }, timeoutMs: 30_000 }),
     storageRoots: (workspaceId: string) =>
       requestJson<{ roots: StorageRoot[]; unavailableRoots?: StorageRoot[]; teamError?: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/roots`, { token, hostToken, timeoutMs: 30_000 }),
     storageChildren: (workspaceId: string, id: string, path: string, cursor?: string) =>

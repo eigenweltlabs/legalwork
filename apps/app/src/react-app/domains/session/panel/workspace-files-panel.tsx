@@ -54,6 +54,8 @@ type WorkspaceFilesPanelProps = {
   uploadPlacement?: "header" | "footer";
   onOpenFile: (entry: LegalworkWorkspaceDirectoryEntry, permanent?: boolean) => void;
   onClose?: () => void;
+  /** A level above the project folder, such as the list of all project folders. */
+  parentCrumb?: { label: string; onSelect: () => void };
 };
 
 const SKELETON_ROW_WIDTHS = ["56%", "72%", "44%", "64%", "38%", "52%"];
@@ -96,6 +98,7 @@ function WorkspaceFilesPanelContent({
   uploadPlacement = "footer",
   onOpenFile,
   onClose,
+  parentCrumb,
 }: WorkspaceFilesPanelProps) {
   const scope = `${client?.baseUrl}:${workspaceId}`;
   const projectFiles = useProjectFiles();
@@ -335,6 +338,9 @@ function WorkspaceFilesPanelContent({
           aria-label={t("workspace_files.current_folder")}
           className="no-scrollbar flex h-(--lw-panel-toolbar-height) shrink-0 items-center gap-0.5 overflow-x-auto whitespace-nowrap border-b border-border/70 bg-background/80 px-2.5 backdrop-blur-xl"
         >
+          {parentCrumb && <><button type="button" onClick={parentCrumb.onSelect}
+            className="shrink-0 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">{parentCrumb.label}</button>
+            <ChevronRight className="size-3 shrink-0 text-muted-foreground/50" /></>}
           {crumbs.map((crumb, index) => {
             const current = index === crumbs.length - 1;
             return (
