@@ -59,6 +59,23 @@ export type ProjectRemoteFolderStatus = {
   limitations: string[];
 };
 
+/** Where a folder on this computer lives. A network share is named as every colleague's computer names it. */
+export type ProjectFolderLocation =
+  | { kind: "local" }
+  | { kind: "cloud" }
+  | { kind: "network"; server: string; share: string; path: string; volume: string };
+
+/** A further folder on this computer that the user connected to the project. Only on this computer. */
+export const projectLocalFolderSchema = z.object({ id: z.string().uuid(), path: z.string().min(1).max(4096) }).strict();
+export type ProjectLocalFolder = z.infer<typeof projectLocalFolderSchema>;
+
+/** The project's folders on this computer, as the Files page lists them. */
+export type ProjectFolders = {
+  /** The project folder: the agent's working folder, where new files go. */
+  main: { path: string; name: string; location: ProjectFolderLocation };
+  folders: (ProjectLocalFolder & { name: string; location: ProjectFolderLocation; available: boolean })[];
+};
+
 export type ProjectDetails = {
   version: 1;
   revision: number;
@@ -66,6 +83,7 @@ export type ProjectDetails = {
   /** User-provided writing preferences for every chat in this project. */
   personalizationPrompt?: string;
   remote?: ProjectRemote;
+  localFolders?: ProjectLocalFolder[];
   /**
    * The firm's id for this project once it syncs. Kept with the folder, so a
    * folder added again (or found again after a reinstall) is recognised as the

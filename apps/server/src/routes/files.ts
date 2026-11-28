@@ -25,6 +25,7 @@ import { FileSessionStore } from "../file-sessions.js";
 import type { ApprovalRequest, ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { mergeableText, mergeText } from "../text-merge.js";
 import { ensureDir, exists, shortId } from "../utils.js";
+import { readProjectDetails } from "../project-store.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
 
 const FILE_SESSION_DEFAULT_TTL_MS = 15 * 60 * 1000;
@@ -583,6 +584,11 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     scopeRank,
   } = options;
   const fileSessions = new FileSessionStore();
+  // Folders the user connected to the project are opened and saved by their absolute paths.
+  const withConnectedFolders = async (workspace: WorkspaceInfo) => {
+    const folders = (await readProjectDetails(workspace.path).catch(() => null))?.localFolders ?? [];
+    return folders.length ? { ...workspace, folders: folders.map(folder => folder.path) } : workspace;
+  };
 
   const serializeFileSession = (session: {
     id: string;
@@ -1175,7 +1181,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
   });
 
   addRoute(routes, "GET", "/workspace/:id/files/content", "client", async (ctx) => {
-    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const workspace = await withConnectedFolders(await resolveWorkspace(config, ctx.params.id));
     const requested = (ctx.url.searchParams.get("path") ?? "").trim();
     const relativePath = normalizeProjectFileReference(workspace, requested, { allowSubdirs: true });
     if (!isSupportedWorkspaceTextFilePath(relativePath)) {
@@ -1201,7 +1207,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
   });
 
   addRoute(routes, "GET", "/workspace/:id/files/stat", "client", async (ctx) => {
-    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const workspace = await withConnectedFolders(await resolveWorkspace(config, ctx.params.id));
     const requested = (ctx.url.searchParams.get("path") ?? "").trim();
     const relativePath = normalizeProjectFileReference(workspace, requested, { allowSubdirs: true });
     const absPath = resolveProjectFile(workspace, relativePath);
@@ -1240,11 +1246,13 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
   });
 
   addRoute(routes, "GET", "/workspace/:id/files/list", "client", async (ctx) => {
-    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const workspace = await withConnectedFolders(await resolveWorkspace(config, ctx.params.id));
     const requested = (ctx.url.searchParams.get("path") ?? "").trim();
     // An empty path lists the workspace root; normalizeWorkspaceRelativePath rejects it.
-    const relativePath = requested ? normalizeProjectFileReference(workspace, requested, { allowSubdirs: true }) : "";
-    const absPath = relativePath ? resolveProjectFile(workspace, relativePath) : resolve(workspaceContentPath(workspace));
+    // A connected folder is listed from its own top, addressed by its absolute path.
+    const connectedRoot = "folders" in workspace && isAbsolute(requested) && workspace.folders.some(folder => resolve(folder) === resolve(requested));
+    const relativePath = !requested ? "" : connectedRoot ? resolve(requested) : normalizeProjectFileReference(workspace, requested, { allowSubdirs: true });
+    const absPath = connectedRoot ? relativePath : relativePath ? resolveProjectFile(workspace, relativePath) : resolve(workspaceContentPath(workspace));
     if (!(await exists(absPath))) {
       throw new ApiError(404, "dir_not_found", "Directory not found");
     }
@@ -1296,7 +1304,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
   });
 
   addRoute(routes, "GET", "/workspace/:id/files/raw", "client", async (ctx) => {
-    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const workspace = await withConnectedFolders(await resolveWorkspace(config, ctx.params.id));
     const requested = (ctx.url.searchParams.get("path") ?? "").trim();
     const relativePath = normalizeProjectFileReference(workspace, requested, { allowSubdirs: true });
     const absPath = resolveProjectFile(workspace, relativePath);
@@ -1348,7 +1356,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
   addRoute(routes, "POST", "/workspace/:id/files/raw", "client", async (ctx) => {
     ensureWritable(config);
     requireClientScope(ctx, "collaborator");
-    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const workspace = await withConnectedFolders(await resolveWorkspace(config, ctx.params.id));
     const binary = ctx.request.headers.get("content-type")?.split(";")[0] === "application/octet-stream";
     const body = binary ? {
       path: ctx.url.searchParams.get("path"),
@@ -1418,7 +1426,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
   addRoute(routes, "POST", "/workspace/:id/files/content", "client", async (ctx) => {
     ensureWritable(config);
     requireClientScope(ctx, "collaborator");
-    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const workspace = await withConnectedFolders(await resolveWorkspace(config, ctx.params.id));
     const body = await readJsonBody(ctx.request);
 
     const requestedPath = String(body.path ?? "");

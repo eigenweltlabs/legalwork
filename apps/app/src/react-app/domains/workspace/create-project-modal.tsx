@@ -9,10 +9,13 @@ import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
 import { projectErrorMessage } from "./project-errors";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { folderNameFromPath } from "@/react-app/shell/route-workspaces";
-import { ChevronRight, Cloud, Folder, FolderPlus, Settings2, X } from "lucide-react";
+import { ChevronRight, Folder, FolderPlus, Plus, Settings2, X } from "lucide-react";
+import { useQueries } from "@tanstack/react-query";
+import type { ProjectFolderLocation } from "@legalwork/types/workspace";
+import { ConnectFolderMenu, FolderLocationIcon, folderLocationLabel } from "./connect-folder-menu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -36,6 +39,8 @@ export type CreateProjectInput = {
   templateLanguage: "en" | "de";
   matters?: ProjectRecordReference;
   remoteFolders?: RemoteFolderSelection[];
+  /** Further folders on this computer, beside the project folder. */
+  localFolders?: string[];
   initializeFromFolders?: boolean;
   folderMode: "default" | "selected";
   folderPath?: string;
@@ -83,6 +88,9 @@ export function CreateProjectModal(props: {
   };
   const [showFolderInput, setShowFolderInput] = useState(false);
   const [folder, setFolder] = useState("");
+  const [extraFolders, setExtraFolders] = useState<string[]>([]);
+  const [notSure, setNotSure] = useState(false);
+  const locations = useFolderLocations(props.client, [folder, ...extraFolders]);
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
   useEffect(() => {
@@ -95,6 +103,8 @@ export function CreateProjectModal(props: {
       setRemoteFolders([]); setInitializeFromFolders(false); setRemotePicker(false);
       setShowFolderInput(false);
       setFolder("");
+      setExtraFolders([]);
+      setNotSure(false);
       setPickError(null);
     }
   }, [props.open]);
@@ -108,7 +118,11 @@ export function CreateProjectModal(props: {
     setPickError(null);
     try {
       const path = await props.onPickFolder();
-      if (path) setFolder(path);
+      if (!path) return;
+      setNotSure(false);
+      // The first folder becomes the project folder; further ones are connected beside it.
+      if (!folder.trim()) setFolder(path);
+      else if (path !== folder) setExtraFolders((items) => items.includes(path) ? items : [...items, path]);
     } catch (error) {
       setPickError(
         projectErrorMessage(error),
@@ -117,6 +131,9 @@ export function CreateProjectModal(props: {
       setPicking(false);
     }
   };
+  // A browser has no folder dialog: it names the project folder by its path.
+  const connectComputerFolder = () => { if (isDesktopRuntime()) void pick(); else if (!folder) setShowFolderInput(true); };
+  const onStorage = sources.data?.sources.length && remoteFolders.length < 30 ? () => setRemotePicker(true) : undefined;
   return (
     <>
     <Dialog
@@ -147,6 +164,7 @@ export function CreateProjectModal(props: {
               templateLanguage: currentLocale(),
               initializeFromFolders: setup,
               remoteFolders: remoteFolders.map(({ sourceWorkspaceId, connectionId, path }) => ({ sourceWorkspaceId, connectionId, path })),
+              ...(folder.trim() && extraFolders.length ? { localFolders: extraFolders } : {}),
               folderMode: folder.trim() ? "selected" : "default",
               ...(folder.trim() ? { folderPath: folder.trim() } : {}),
             });
@@ -175,27 +193,31 @@ export function CreateProjectModal(props: {
             {directory.error && fields.some(field => field.type === "backoffice") && <p role="alert" className="text-xs text-destructive">{t("projects.connections.unavailable")}</p>}
           </div>
           <fieldset disabled={props.submitting || picking} className="space-y-3">
-            <legend className="mb-3 text-sm font-medium">{t("projects.source_folders")}</legend>
-            <div className="flex min-h-36 flex-col justify-center gap-4 rounded-xl border border-border p-5">
-              {folder && isDesktopRuntime() && <div className="flex items-center gap-3">
-                <FolderIcon className="size-5 shrink-0" />
-                <div className="min-w-0 flex-1"><p className="truncate text-sm" title={folder}>{folderNameFromPath(folder)}</p><p className="text-xs text-muted-foreground">{t("projects.setup.local_folder")}</p></div>
-                <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remove_source")} onClick={() => setFolder("")}><X /></Button>
-              </div>}
-              {showFolderInput && !isDesktopRuntime() && <div className="flex items-center gap-2">
+            <legend className="mb-3 text-sm font-medium">{t("folders.title")}</legend>
+            <div className="overflow-hidden rounded-xl border border-border">
+              {folder && isDesktopRuntime() && <FolderRow name={folderNameFromPath(folder)} title={folder} location={locations.get(folder)}
+                detail={`${folderLocationLabel(locations.get(folder))} · ${t("folders.project_folder")}`} removeLabel={t("projects.remove_source")}
+                onRemove={() => { setFolder(extraFolders[0] ?? ""); setExtraFolders((items) => items.slice(1)); }} />}
+              {showFolderInput && !isDesktopRuntime() && <div className="flex items-center gap-2 px-4 py-3">
                 <Input aria-label={t("projects.location")} placeholder={t("projects.location")} value={folder} onChange={(event) => setFolder(event.target.value)} />
                 <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remove_source")} onClick={() => { setFolder(""); setShowFolderInput(false); }}><X /></Button>
               </div>}
-              {remoteFolders.map((item, index) => <div className="flex items-center gap-3" key={`${item.sourceWorkspaceId}:${item.connectionId}:${item.path}`}>
-                <FolderIcon className="size-5 shrink-0" />
-                <div className="min-w-0 flex-1" title={`${item.connectionName}/${item.path}`}><p className="truncate text-sm">{item.name}</p><p className="truncate text-xs text-muted-foreground">{item.connectionName}{item.path ? ` / ${item.path}` : ""}</p></div>
-                <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remote.unlink")} onClick={() => setRemoteFolders((items) => items.filter((_, i) => i !== index))}><X /></Button>
-              </div>)}
-              {!hasFolders && !showFolderInput && <p className="text-center text-sm text-muted-foreground">{t("projects.setup.add_folders")}</p>}
-              <div className="flex flex-wrap justify-center gap-2">
-                {!folder && !showFolderInput && <Button type="button" variant="secondary" size="sm" className="rounded-full" onClick={() => { if (isDesktopRuntime()) void pick(); else setShowFolderInput(true); }}><FolderPlus />{t("projects.setup.local_folder")}</Button>}
-                {Boolean(sources.data?.sources.length) && <Button type="button" variant="secondary" size="sm" className="rounded-full" disabled={remoteFolders.length >= 30} onClick={() => setRemotePicker(true)}><Cloud />{t("projects.setup.remote_folder")}</Button>}
-              </div>
+              {!folder.trim() && (notSure || remoteFolders.length > 0) && <FolderRow name={t("folders.new_folder")} detail={t("folders.new_folder_hint")} icon={<FolderPlus className="size-5 shrink-0 text-muted-foreground" />}
+                removeLabel={t("projects.remove_source")} onRemove={notSure && !remoteFolders.length ? () => setNotSure(false) : undefined} />}
+              {extraFolders.map((path) => <FolderRow key={path} name={folderNameFromPath(path)} title={path} location={locations.get(path)} detail={folderLocationLabel(locations.get(path))}
+                removeLabel={t("projects.remove_source")} onRemove={() => setExtraFolders((items) => items.filter((item) => item !== path))} />)}
+              {remoteFolders.map((item, index) => <FolderRow key={`${item.sourceWorkspaceId}:${item.connectionId}:${item.path}`} name={item.name} title={`${item.connectionName}/${item.path}`} location="storage"
+                detail={`${item.connectionName}${item.path ? ` / ${item.path}` : ""}`} removeLabel={t("projects.remote.unlink")}
+                onRemove={() => setRemoteFolders((items) => items.filter((_, i) => i !== index))} />)}
+              {!hasFolders && !notSure && !showFolderInput ? <div className="flex min-h-36 flex-col items-center justify-center gap-4 p-5 text-center">
+                <p className="text-sm text-muted-foreground">{t("folders.empty_question")}</p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <ConnectFolderMenu trigger={<Button type="button" variant="secondary" size="sm" className="rounded-full"><FolderPlus />{t("folders.connect")}</Button>} onComputer={connectComputerFolder} onStorage={onStorage} />
+                  <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={() => setNotSure(true)}>{t("folders.not_sure")}</Button>
+                </div>
+              </div> : <div className="px-2 py-1.5">
+                <ConnectFolderMenu align="start" trigger={<Button type="button" variant="ghost" size="sm" className="text-muted-foreground"><Plus />{t(hasFolders ? "folders.connect_another" : "folders.connect")}</Button>} onComputer={connectComputerFolder} onStorage={onStorage} />
+              </div>}
             </div>
             <p className="text-xs text-muted-foreground">{t(hasFolders ? "projects.setup.source_hint" : "projects.source_default_hint")}</p>
           </fieldset>
@@ -240,4 +262,26 @@ export function CreateProjectModal(props: {
     {remotePicker && props.client && <RemoteFolderPicker client={props.client} sources={sources.data?.sources ?? []} onClose={() => setRemotePicker(false)} onSelect={(item) => { setRemoteFolders((items) => items.some((value) => value.sourceWorkspaceId === item.sourceWorkspaceId && value.connectionId === item.connectionId && value.path === item.path) ? items : [...items, item]); setRemotePicker(false); }} />}
     </>
   );
+}
+
+function useFolderLocations(client: LegalworkServerClient | null, paths: string[]) {
+  const wanted = paths.filter(Boolean);
+  const results = useQueries({ queries: wanted.map((path) => ({
+    queryKey: ["folder-location", client?.baseUrl, path],
+    queryFn: () => client!.folderLocation(path),
+    enabled: Boolean(client) && isDesktopRuntime(),
+    staleTime: 60_000, retry: false,
+  })) });
+  return new Map(wanted.flatMap((path, index): [string, ProjectFolderLocation][] => { const data = results[index]?.data; return data ? [[path, data]] : []; }));
+}
+
+function FolderRow(props: { name: string; detail: string; title?: string; location?: ProjectFolderLocation | "storage"; icon?: ReactNode; removeLabel: string; onRemove?: () => void }) {
+  return <div className="flex items-center gap-3 border-b border-border/60 px-4 py-3">
+    {props.icon ?? <FolderIcon className="size-5 shrink-0" />}
+    <div className="min-w-0 flex-1" title={props.title}>
+      <p className="truncate text-sm">{props.name}</p>
+      <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">{props.location && <FolderLocationIcon location={props.location} className="size-3 shrink-0" />}<span className="truncate">{props.detail}</span></p>
+    </div>
+    {props.onRemove && <Button type="button" variant="ghost" size="icon-sm" aria-label={props.removeLabel} onClick={props.onRemove}><X /></Button>}
+  </div>;
 }

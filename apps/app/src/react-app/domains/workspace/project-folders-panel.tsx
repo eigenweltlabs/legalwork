@@ -1,0 +1,198 @@
+import { useState, type ComponentProps, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, ChevronRight, FolderPlus, RotateCw, Unlink } from "lucide-react";
+import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
+import type { ProjectFolderLocation } from "@legalwork/types/workspace";
+import type { LegalworkServerClient, LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
+import { pickDirectory } from "@/app/lib/desktop";
+import { isDesktopRuntime } from "@/app/lib/runtime-env";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "@/components/ui/sonner";
+import { cn, formatFileSize } from "@/lib/utils";
+import { FileBrowserRow } from "@/react-app/design-system/file-browser-row";
+import { FolderIcon } from "@/react-app/design-system/folder-icon";
+import { PanelEmptyState, PanelHeader } from "@/react-app/design-system/panel-chrome";
+import { t } from "@/i18n";
+import { ArtifactIcon } from "../session/artifacts/artifact-icon";
+import { classifyOpenTarget } from "../session/artifacts/open-target";
+import { FileEntryActions } from "../session/panel/file-entry-actions";
+import { WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
+import { ConnectFolderMenu, FolderLocationIcon, folderLocationLabel } from "./connect-folder-menu";
+import { projectErrorMessage } from "./project-errors";
+import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
+
+type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind: "remote"; id: string };
+
+/**
+ * Every folder connected to the project, in one list: the project folder,
+ * further folders on this computer and folders in connected storage. Each
+ * opens in place. Whole storage connections are not part of a project.
+ */
+export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
+  local: ComponentProps<typeof WorkspaceFilesPanel>;
+  onOpenStorageFile: (root: StorageRoot, file: StorageEntry) => void;
+}) {
+  const { client, workspaceId } = local;
+  const queries = useQueryClient();
+  const sources = useRemoteFolderSources(client);
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const folders = useQuery({ queryKey: ["project-folders", client?.baseUrl, workspaceId], queryFn: () => client!.projectFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
+  const remote = useQuery({ queryKey: ["project-remote-folders", workspaceId], queryFn: () => client!.projectRemoteFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
+  const refresh = () => Promise.all([
+    queries.invalidateQueries({ queryKey: ["project-folders", client?.baseUrl, workspaceId] }),
+    queries.invalidateQueries({ queryKey: ["project-remote-folders", workspaceId] }),
+    queries.invalidateQueries({ queryKey: ["project", workspaceId] }),
+    queries.invalidateQueries({ queryKey: ["storage-roots", workspaceId] }),
+  ]);
+  const change = async (operation: () => Promise<unknown>, done?: string) => {
+    setBusy(true);
+    try { await operation(); await refresh(); if (done) toast.success(done); }
+    catch (error) { toast.error(projectErrorMessage(error)); }
+    finally { setBusy(false); }
+  };
+  const connectComputerFolder = async () => {
+    const picked = await pickDirectory({ title: t("folders.connect") });
+    if (typeof picked === "string" && client && workspaceId) await change(() => client.connectProjectFolders(workspaceId, [picked]), t("folders.connected"));
+  };
+  const others = (folders.data?.folders.length ?? 0) + (remote.data?.folders.length ?? 0);
+  // A project with only its own folder opens straight into it, as before.
+  const view = opened ?? (folders.data && remote.data && !others ? { kind: "main" } : "list");
+  const back = { label: t("folders.title"), onSelect: () => setOpened("list") };
+  const connect = client && workspaceId ? <ConnectFolderMenu align="end" disabled={busy}
+    trigger={<Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs"><FolderPlus className="size-3.5" />{t("folders.connect")}</Button>}
+    onComputer={isDesktopRuntime() ? () => void connectComputerFolder() : undefined}
+    onStorage={sources.data?.sources.length ? () => setPicking(true) : undefined} /> : null;
+  const picker = picking && client && workspaceId ? <RemoteFolderPicker client={client} sources={sources.data?.sources ?? []} onClose={() => setPicking(false)} onSelect={(folder) => {
+    setPicking(false);
+    void change(async () => client.linkProjectFolders(workspaceId, (await client.getProjectDetails(workspaceId)).revision, [{ sourceWorkspaceId: folder.sourceWorkspaceId, connectionId: folder.connectionId, path: folder.path }]), t("folders.connected"));
+  }} /> : null;
+
+  if (view !== "list" && view.kind === "main") return <>{picker}<WorkspaceFilesPanel {...local} parentCrumb={back} /></>;
+  if (view !== "list" && view.kind === "local") {
+    const folder = folders.data?.folders.find((item) => item.id === view.id);
+    if (folder && client && workspaceId) return <LocalFolderView client={client} workspaceId={workspaceId} root={folder.path} name={folder.name} back={back} onOpenFile={local.onOpenFile} />;
+  }
+  if (view !== "list" && view.kind === "remote") {
+    const folder = remote.data?.folders.find((item) => item.location.id === view.id);
+    if (folder && client && workspaceId) return <RemoteFolderView client={client} workspaceId={workspaceId} back={back} onOpenFile={onOpenStorageFile}
+      root={{ id: folder.connectionId, name: folder.location.folder.name, kind: "linked", writable: false }} />;
+  }
+
+  const main = folders.data?.main;
+  return <div className="flex h-full min-h-0 flex-col bg-background/90">
+    {picker}
+    <PanelHeader wrapActions title={t("folders.title")}>
+      {connect}
+      <Button variant="ghost" size="icon-sm" aria-label={t("workspace_files.refresh_folder")} disabled={folders.isFetching || remote.isFetching} onClick={() => void refresh()}><RotateCw className={cn((folders.isFetching || remote.isFetching) && "animate-spin")} /></Button>
+    </PanelHeader>
+    <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      {folders.isPending ? <ListSkeleton /> : folders.error ? <PanelEmptyState icon={<AlertCircle />} title={t("workspace_files.open_failed_title")} description={projectErrorMessage(folders.error)}>
+        <Button variant="outline" size="sm" onClick={() => void folders.refetch()}>{t("workspace_files.try_again")}</Button>
+      </PanelEmptyState> : <>
+        {/* The project folder cannot be removed; its spacer keeps the chevrons aligned with the other rows' menus. */}
+        {main && <div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><FolderRow name={main.name} title={main.path} location={main.location} detail={`${folderLocationLabel(main.location)} · ${t("folders.project_folder")}`} onOpen={() => setOpened({ kind: "main" })} /></div><span aria-hidden className="size-8 shrink-0" /></div>}
+        {folders.data.folders.map((folder) => <FileEntryActions key={folder.id} name={folder.name} actions={[{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy,
+          onClick: () => void change(() => client!.disconnectProjectFolder(workspaceId!, folder.id), t("folders.removed")) }]}>
+          <FolderRow name={folder.name} title={folder.path} location={folder.location} unavailable={!folder.available}
+            detail={folder.available ? folderLocationLabel(folder.location) : t("folders.unavailable")} onOpen={() => setOpened({ kind: "local", id: folder.id })} />
+        </FileEntryActions>)}
+        {remote.data?.folders.map((folder) => <FileEntryActions key={folder.location.id} name={folder.location.folder.name} actions={[{ label: t("projects.remote.unlink"), icon: <Unlink />, destructive: true, disabled: busy,
+          onClick: () => void change(async () => client!.unlinkProjectFolder(workspaceId!, (await client!.getProjectDetails(workspaceId!)).revision, folder.location.id), t("folders.removed")) }]}>
+          <FolderRow name={folder.location.folder.name} title={`${folder.location.connectionName} / ${folder.location.folder.path || "/"}`} location="storage" unavailable={folder.status !== "available"}
+            detail={folder.status === "available" ? `${folder.location.connectionName}${folder.location.folder.path ? ` / ${folder.location.folder.path}` : ""}` : folder.error ?? t("folders.unavailable")}
+            onOpen={() => setOpened({ kind: "remote", id: folder.location.id })} />
+        </FileEntryActions>)}
+        {remote.error && <p role="status" className="px-2.5 py-2 text-xs text-muted-foreground">{projectErrorMessage(remote.error)}</p>}
+        <p className="px-2.5 py-3 text-xs text-muted-foreground">{t("folders.description")}</p>
+      </>}
+    </div>
+  </div>;
+}
+
+function FolderRow(props: { name: string; detail: string; title: string; location: ProjectFolderLocation | "storage"; unavailable?: boolean; onOpen: () => void }) {
+  return <FileBrowserRow title={props.title} muted={props.unavailable} disabled={props.unavailable} onClick={props.onOpen} className="min-h-12 disabled:cursor-default"
+    icon={<FolderIcon className="size-6 shrink-0" empty={props.unavailable} />}
+    trailing={!props.unavailable && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50" />}>
+    <span className="block truncate">{props.name}</span>
+    <span className={cn("flex min-w-0 items-center gap-1.5 text-[11px]", props.unavailable ? "text-destructive" : "text-muted-foreground")}>
+      {props.unavailable ? <AlertCircle className="size-3 shrink-0" /> : <FolderLocationIcon location={props.location} className="size-3 shrink-0" />}
+      <span className="truncate">{props.detail}</span>
+    </span>
+  </FileBrowserRow>;
+}
+
+type Listed = { kind: "file" | "folder"; name: string; path: string; size?: number | null };
+
+/** The same header, breadcrumbs and rows as the project folder's own list. */
+function FolderListing(props: { crumbs: { label: string; onSelect: () => void }[]; entries?: Listed[]; loading: boolean; error: unknown; fetching: boolean; onRefresh: () => void; onOpen: (entry: Listed) => void; footer?: ReactNode }) {
+  return <div className="flex h-full min-h-0 flex-col bg-background/90">
+    <PanelHeader wrapActions title={t("workspace_files.files")}>
+      <Button variant="ghost" size="icon-sm" aria-label={t("workspace_files.refresh_folder")} disabled={props.fetching} onClick={props.onRefresh}><RotateCw className={cn(props.fetching && "animate-spin")} /></Button>
+    </PanelHeader>
+    <nav aria-label={t("workspace_files.current_folder")} className="no-scrollbar flex h-(--lw-panel-toolbar-height) shrink-0 items-center gap-0.5 overflow-x-auto whitespace-nowrap border-b border-border/70 bg-background/80 px-2.5 backdrop-blur-xl">
+      {props.crumbs.map((crumb, index) => {
+        const current = index === props.crumbs.length - 1;
+        return <span key={index} className="flex shrink-0 items-center gap-0.5">
+          {index > 0 && <ChevronRight className="size-3 shrink-0 text-muted-foreground/50" />}
+          <button type="button" disabled={current} aria-current={current ? "location" : undefined} onClick={crumb.onSelect}
+            className={cn("shrink-0 rounded-md px-1.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40", current ? "font-medium text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>{crumb.label}</button>
+        </span>;
+      })}
+    </nav>
+    <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      {props.loading ? <ListSkeleton /> : props.error ? <PanelEmptyState icon={<AlertCircle />} title={t("workspace_files.open_failed_title")} description={projectErrorMessage(props.error)}>
+        <Button variant="outline" size="sm" onClick={props.onRefresh}>{t("workspace_files.try_again")}</Button>
+      </PanelEmptyState> : !props.entries?.length ? <PanelEmptyState icon={<FolderIcon open />} title={t("workspace_files.empty_title")} description={t("folders.empty_folder")} /> : <>
+        {props.entries.map((entry) => <FileBrowserRow key={entry.path} title={entry.name} onClick={() => props.onOpen(entry)}
+          icon={entry.kind === "folder" ? <FolderIcon /> : <ArtifactIcon type={classifyOpenTarget(entry.name, "file")} className="size-5" />}
+          trailing={entry.kind === "folder" ? <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" /> : typeof entry.size === "number" ? <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatFileSize(entry.size)}</span> : null}>
+          {entry.name}
+        </FileBrowserRow>)}
+        {props.footer}
+      </>}
+    </div>
+  </div>;
+}
+
+function crumbsFor(back: { label: string; onSelect: () => void }, name: string, segments: string[], go: (depth: number) => void) {
+  return [back, { label: name, onSelect: () => go(0) }, ...segments.map((label, index) => ({ label, onSelect: () => go(index + 1) }))];
+}
+
+/** A further folder on this computer, read through the project's file access by absolute path. */
+function LocalFolderView(props: { client: LegalworkServerClient; workspaceId: string; root: string; name: string; back: { label: string; onSelect: () => void }; onOpenFile: (entry: LegalworkWorkspaceDirectoryEntry, permanent?: boolean) => void }) {
+  const [segments, setSegments] = useState<string[]>([]);
+  const separator = props.root.includes("\\") && !props.root.includes("/") ? "\\" : "/";
+  const path = [props.root.replace(/[\\/]+$/, ""), ...segments].join(separator);
+  const list = useQuery({ queryKey: ["workspace-files", props.workspaceId, path, props.client.baseUrl], queryFn: () => props.client.listWorkspaceDirectory(props.workspaceId, path), staleTime: 15_000, refetchOnWindowFocus: "always" });
+  const entries = list.data?.entries.filter((entry) => !entry.name.startsWith(".")).map((entry): Listed & { source: LegalworkWorkspaceDirectoryEntry } => ({ kind: entry.kind === "dir" ? "folder" : "file", name: entry.name, path: entry.path, size: entry.size, source: entry }));
+  return <FolderListing crumbs={crumbsFor(props.back, props.name, segments, (depth) => setSegments((items) => items.slice(0, depth)))}
+    entries={entries} loading={list.isPending} error={list.error} fetching={list.isFetching} onRefresh={() => void list.refetch()}
+    onOpen={(entry) => { if (entry.kind === "folder") setSegments((items) => [...items, entry.name]); else props.onOpenFile({ kind: "file", name: entry.name, path: entry.path, size: entry.size ?? undefined }); }} />;
+}
+
+/** A folder linked from connected storage: only that folder, never the rest of its drive. */
+function RemoteFolderView(props: { client: LegalworkServerClient; workspaceId: string; root: StorageRoot; back: { label: string; onSelect: () => void }; onOpenFile: (root: StorageRoot, file: StorageEntry) => void }) {
+  const [path, setPath] = useState("");
+  const [pages, setPages] = useState<(string | undefined)[]>([undefined]);
+  const list = useQuery({
+    queryKey: ["project-folder-children", props.workspaceId, props.root.id, path, pages],
+    queryFn: async () => {
+      const results = await Promise.all(pages.map((cursor) => props.client.storageChildren(props.workspaceId, props.root.id, path, cursor)));
+      return { entries: results.flatMap((page) => page.entries), nextCursor: results.at(-1)?.nextCursor };
+    },
+    staleTime: 15_000, retry: false,
+  });
+  const segments = path ? path.split("/") : [];
+  const go = (next: string) => { setPath(next); setPages([undefined]); };
+  return <FolderListing crumbs={crumbsFor(props.back, props.root.name, segments.map((segment) => segment.replace(/^~lw~[A-Za-z0-9_-]+~/, "")), (depth) => go(segments.slice(0, depth).join("/")))}
+    entries={list.data?.entries} loading={list.isPending} error={list.error} fetching={list.isFetching} onRefresh={() => void list.refetch()}
+    onOpen={(entry) => { const file = list.data?.entries.find((item) => item.path === entry.path); if (!file) return; if (file.kind === "folder") go(file.path); else props.onOpenFile(props.root, file); }}
+    footer={list.data?.nextCursor ? <Button variant="ghost" size="sm" className="mt-1 w-full text-xs text-muted-foreground" onClick={() => setPages((items) => [...items, list.data?.nextCursor])}>{t("projects.remote.next_page")}</Button> : null} />;
+}
+
+function ListSkeleton() {
+  return <div className="space-y-0.5">{["56%", "72%", "44%", "64%"].map((width) => <div key={width} className="flex items-center gap-2.5 px-2.5 py-2"><Skeleton className="size-5 shrink-0 rounded-md" /><Skeleton className="h-3.5 rounded" style={{ width }} /></div>)}</div>;
+}

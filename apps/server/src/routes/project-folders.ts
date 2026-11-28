@@ -154,6 +154,7 @@ export function registerProjectFolderRoutes(options: {
       projectId: workspace.id, name: workspace.displayName?.trim() || workspace.name,
       revision: details.revision, fields: details.fields,
       localFolder: workspaceContentPath(workspace),
+      ...(details.localFolders?.length ? { connectedFolders: details.localFolders.map((folder) => folder.path) } : {}),
       engineFolder: workspace.path,
       initialization: details.remote?.initialization ?? "none",
       remote: details.remote ?? null,

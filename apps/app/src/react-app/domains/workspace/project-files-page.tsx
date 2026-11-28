@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { t } from "@/i18n";
 import { WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
 import { LegalMemoryFilesPanel } from "../session/panel/legalmemory-files-panel";
+import { ProjectFoldersPanel } from "./project-folders-panel";
 import { useProjectFiles } from "./project-file-context";
 import { ProjectFileDropTarget } from "./project-file-transfer";
 import { FileSelectionProvider } from "./file-selection";
@@ -19,10 +20,9 @@ export function ProjectFilesPage({ local, connected }: {
         <p className="mt-1.5 text-sm text-muted-foreground">{t("project_browser.files_description")}</p>
       </header>
       {selectionToolbar}
-      <div className="grid min-h-[32rem] flex-1 grid-rows-2 gap-4 @min-[720px]/files:grid-cols-2 @min-[720px]/files:grid-rows-1">
-        <section className="min-h-64 min-w-0 overflow-hidden rounded-xl border border-border/70" aria-label={t("session.workspace_files")}><WorkspaceFilesPanel {...local} searchable uploadPlacement="header" /></section>
-        <section className="min-h-64 min-w-0 overflow-hidden rounded-xl border border-border/70" aria-label={t("project_browser.connected_files")}><LegalMemoryFilesPanel {...connected} title={t("project_browser.connected_files")} /></section>
-      </div>
+      <section className="min-h-[32rem] min-w-0 flex-1 overflow-hidden rounded-xl border border-border/70" aria-label={t("folders.title")}>
+        <ProjectFoldersPanel local={{ ...local, searchable: true, uploadPlacement: "header" }} onOpenStorageFile={connected.onOpenStorageFile} />
+      </section>
     </div>
   </section></ProjectFileDropTarget>}</FileSelectionProvider>;
 }
