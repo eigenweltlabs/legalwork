@@ -79,7 +79,19 @@ To add a folder, choose **Connect a folder** on the Files page, then **On this c
 
 To remove a folder, right-click it or open its **…** menu and choose **Remove from project** (for connected storage: **Unlink folder**). The folder and its files stay where they are, and the assistant loses its project access to them. A folder that shows **Not available** is missing or on a drive that is not connected. Reconnect the drive or check the folder.
 
-Further folders on this computer stay with your copy of the project. Sharing the project does not send them or their files to colleagues.
+Further folders on this computer stay with your copy of the project. Sharing the project does not send them or their files to colleagues. Folders on a network drive are the exception: see the next section.
+
+## Projects on a network drive
+
+When the project folder, or a further connected folder, is on a network drive (for example **T:** on Windows or a server volume in Finder), colleagues can open the same files from that drive. So sharing the project sends no files from it. LegalWork shares only where the folder is: the server, the shared drive and the path inside it. The drive letter or volume name does not matter, so the folder is found even if a colleague's computer names the drive differently.
+
+- **What is shared** shows that files on a network drive are not uploaded. Documents, notes and recordings stay on the drive. Tabular Reviews, tasks, calendars and project details are still shared.
+- When the project arrives on a colleague's computer, Home shows **Connect "…" on this computer** for each shared network folder, and **Files** lists it as **Not connected on this computer**:
+  - If the drive is connected, LegalWork shows where it found the folder. Select **Connect**.
+  - If not, connect the network drive (or choose **Choose folder**) and pick the same folder on the drive. LegalWork checks that it is the same folder and tells you which one to choose if it is not.
+- Once connected, the folder shows as **Shared project folder** (or with the drive's name for further folders), and the assistant works on the same files as your colleagues. It saves new project documents there.
+- Notes and recordings made on a colleague's computer stay in their own copy for now.
+- When the owner removes a network folder from the project, it leaves the project for everyone. When a member removes it, it is removed only on their computer, and Home offers it again.
 
 ## Linked folders
 

@@ -69,11 +69,37 @@ export type ProjectFolderLocation =
 export const projectLocalFolderSchema = z.object({ id: z.string().uuid(), path: z.string().min(1).max(4096) }).strict();
 export type ProjectLocalFolder = z.infer<typeof projectLocalFolderSchema>;
 
+/**
+ * A project folder on a network drive, shared with a synced project as a
+ * reference: colleagues open the same share on their own computers, so its
+ * files never travel. Named by server, share and the path inside the share.
+ */
+export const projectNetworkFolderSchema = z.object({
+  id: z.string().uuid(),
+  /** The project's own folder, where its documents are; otherwise a further connected folder. */
+  main: z.boolean(),
+  server: z.string().min(1).max(255),
+  share: z.string().min(1).max(255),
+  path: z.string().max(4096),
+  name: z.string().min(1).max(255),
+}).strict();
+export type ProjectNetworkFolder = z.infer<typeof projectNetworkFolderSchema>;
+
 /** The project's folders on this computer, as the Files page lists them. */
+export type UnconnectedProjectFolder = NonNullable<ProjectFolders["unconnected"]>[number];
+
 export type ProjectFolders = {
   /** The project folder: the agent's working folder, where new files go. */
   main: { path: string; name: string; location: ProjectFolderLocation };
-  folders: (ProjectLocalFolder & { name: string; location: ProjectFolderLocation; available: boolean })[];
+  /** `shared`: the network folder this connected folder opens, when the project shares it with colleagues. */
+  folders: (ProjectLocalFolder & { name: string; location: ProjectFolderLocation; available: boolean; shared?: { main: boolean } })[];
+  /**
+   * Network folders the project shares that are not connected on this
+   * computer yet. `address` names the share as people know it; `found` is
+   * where this computer already has it, ready to connect with one click.
+   * Absent from servers older than shared network folders.
+   */
+  unconnected?: { id: string; name: string; main: boolean; address: string; found?: string }[];
 };
 
 export type ProjectDetails = {
@@ -84,6 +110,8 @@ export type ProjectDetails = {
   personalizationPrompt?: string;
   remote?: ProjectRemote;
   localFolders?: ProjectLocalFolder[];
+  /** Network folders shared with the synced project as references (see projectNetworkFolderSchema). */
+  networkFolders?: ProjectNetworkFolder[];
   /**
    * The firm's id for this project once it syncs. Kept with the folder, so a
    * folder added again (or found again after a reinstall) is recognised as the
@@ -163,7 +191,7 @@ export type ProjectSyncStatus = {
   ownerUserId: string | null;
   settings: ProjectSyncSettings;
   /** Local folder policy, enforced even for projects shared by an older app. */
-  fileSharingDisabledReason?: "cloud_folder";
+  fileSharingDisabledReason?: "cloud_folder" | "network_folder";
   state: ProjectSyncState;
   lastSyncAt: string | null;
   error: string | null;

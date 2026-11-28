@@ -21,6 +21,8 @@ import { z } from "zod";
 
 import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
+import { isNetworkFolder } from "./folder-location.js";
+import { joinProjectRemote, shareNetworkFolders, splitProjectRemote } from "./network-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
 import { eigenweltProjectStorage, type RemoteFileIndex } from "./eigenwelt-project-storage.js";
@@ -43,6 +45,7 @@ import {
   readProjectDetails,
   setProjectSyncId,
   updateProjectDetails,
+  updateProjectNetworkFolders,
   updateProjectPersonalization,
 } from "./project-store.js";
 import {
@@ -206,8 +209,24 @@ function workspaceOf(config: ServerConfig, workspaceId: string): WorkspaceInfo |
   return config.workspaces.find((entry) => entry.id === workspaceId) ?? null;
 }
 
-function folderSettings(settings: ProjectSyncSettings, cloud: boolean): ProjectSyncSettings {
-  return cloud ? { ...settings, scope: { ...settings.scope, documents: false } } : settings;
+/**
+ * Why this project's files stay off the firm: its folder is a cloud sync
+ * client's (documents go through that client), or on a network drive, where
+ * colleagues open the same files from the same share. A copy whose project
+ * folder is on a colleague's network drive keeps its files off the firm too.
+ */
+type FileSharingBlock = "cloud_folder" | "network_folder" | undefined;
+
+async function fileSharingBlock(workspace: WorkspaceInfo): Promise<FileSharingBlock> {
+  if (await isCloudFolder(workspaceContentPath(workspace))) return "cloud_folder";
+  if (await isNetworkFolder(workspaceContentPath(workspace))) return "network_folder";
+  const details = await readProjectDetails(workspace.path).catch(() => null);
+  return details?.networkFolders?.some((folder) => folder.main) ? "network_folder" : undefined;
+}
+
+function folderSettings(settings: ProjectSyncSettings, block: FileSharingBlock): ProjectSyncSettings {
+  if (block === "network_folder") return { ...settings, scope: { ...settings.scope, documents: false, notes: false, recordings: false } };
+  return block === "cloud_folder" ? { ...settings, scope: { ...settings.scope, documents: false } } : settings;
 }
 
 async function folderAvailable(path: string): Promise<boolean> {
@@ -296,22 +315,25 @@ async function pushOne(
     case "create": {
       const workspace = workspaceOf(config, link.workspaceId);
       if (!workspace) return;
+      // The project's folders on network drives go up as references with it.
+      await shareNetworkFolders(workspace).catch(() => false);
       const details = await readProjectDetails(workspace.path);
+      const folders = joinProjectRemote(details.remote, details.networkFolders);
       const remote = await platform.createProject(client, {
         id: link.projectId,
         name: nameOf(workspace),
         fields: link.settings.scope.metadata ? details.fields : [],
         ...(link.settings.scope.metadata ? { personalizationPrompt: details.personalizationPrompt ?? "" } : {}),
-        ...(details.remote ? { remote: details.remote } : {}),
+        ...(folders ? { remote: folders } : {}),
         scope: { ...link.settings.scope, calendar: link.settings.scope.calendar !== false },
         access: link.settings.access,
         memberIds: link.settings.memberIds,
       });
-      if (details.remote && remote.remote === null) {
-        const repaired = await platform.patchProject(client, link.projectId, { remote: details.remote });
+      if (folders && remote.remote === null) {
+        const repaired = await platform.patchProject(client, link.projectId, { remote: folders });
         if (!repaired.project?.remote) throw new ApiError(503, "project_remote_upgrade_required", "The team service needs an update before folder mappings can sync.");
       }
-      if (details.remote && remote.remote === undefined) throw new ApiError(503, "project_remote_upgrade_required", "The team service needs an update before folder mappings can sync.");
+      if (folders && remote.remote === undefined) throw new ApiError(503, "project_remote_upgrade_required", "The team service needs an update before folder mappings can sync.");
       if (link.settings.scope.metadata && details.personalizationPrompt && remote.personalizationPrompt == null) {
         await pushPersonalization(platform, client, link.projectId, details.personalizationPrompt);
       }
@@ -477,11 +499,21 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
   store.saveLink(link);
   if (origin === "remote") store.ownCopy(workspace.id, remote.id, await canonicalFilePath(workspaceContentPath(workspace)));
   if (remote.scope.metadata) await applyRemoteDetails(config, store, link, workspace, remote);
-  if (remote.remote) await updateProjectRemote(workspace.path, remote.remote);
+  if (remote.remote) await applyRemoteFolders(workspace, remote.remote);
   const tasks = await taskStore(config);
   tasks.linkRemoteProjectTasks(remote.id, workspace.id);
   if (remote.scope.tasks) tasks.publishProjectTasks(workspace.id);
   return true;
+}
+
+/** The firm's folder references: storage links become the project's remote folders, network folders its shared network folders. */
+async function applyRemoteFolders(workspace: WorkspaceInfo, folders: NonNullable<RemoteProject["remote"]>): Promise<void> {
+  const current = await readProjectDetails(workspace.path);
+  const { remote, network } = splitProjectRemote(folders);
+  // Network references alone leave a project without storage links as it was.
+  const unchanged = current.remote ? JSON.stringify(current.remote) === JSON.stringify(remote) : !remote.folders.length && remote.initialization === "none";
+  if (!unchanged) await updateProjectRemote(workspace.path, remote, current.revision);
+  if (JSON.stringify(current.networkFolders ?? []) !== JSON.stringify(network)) await updateProjectNetworkFolders(workspace.path, () => network);
 }
 
 async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink, remote: RemoteProject): Promise<void> {
@@ -516,8 +548,7 @@ async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: 
     workspacesChanged(config);
   }
   if (remote.remote && !pending.some((op) => op.kind === "remote") && await folderAvailable(workspace.path)) {
-    const current = await readProjectDetails(workspace.path);
-    if (JSON.stringify(current.remote) !== JSON.stringify(remote.remote)) await updateProjectRemote(workspace.path, remote.remote, current.revision);
+    await applyRemoteFolders(workspace, remote.remote);
   }
   if (settings.scope.metadata && (await folderAvailable(workspace.path))) {
     await applyRemoteDetails(config, store, { ...link, settings }, workspace, remote);
@@ -537,11 +568,11 @@ async function localChanges(config: ServerConfig, store: ProjectSyncStore, link:
   // phase, not an offline drive. Retain any newly queued support changes.
   if (link.origin === "remote" && owned?.projectId === link.projectId && owned.contentRemoved) return { pending, available: true };
   if (!supportAvailable || !await folderAvailable(root)) return { pending, available: false };
-  const cloud = await isCloudFolder(root);
-  const scope = folderSettings(link.settings, cloud).scope;
+  const block = workspace ? await fileSharingBlock(workspace) : await isCloudFolder(root) ? "cloud_folder" : undefined;
+  const scope = folderSettings(link.settings, block).scope;
   const base = store.fileBase(link.projectId).entries();
-  const reviewed = cloud ? undefined : await reviewedDocuments(scope, stateRoot);
-  const attached = cloud ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
+  const reviewed = block ? undefined : await reviewedDocuments(scope, stateRoot);
+  const attached = block ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
   const seen = new Set<string>();
   let changed = 0;
   const folders = [root];
@@ -727,8 +758,8 @@ async function syncDocuments(
   // never because a server with another project list does not know it.
   const workspace = workspaceOf(config, link.workspaceId);
   if (!workspace || !(await folderAvailable(workspaceContentPath(workspace)))) return;
-  const cloud = await isCloudFolder(workspaceContentPath(workspace));
-  const scope = folderSettings(link.settings, cloud).scope;
+  const block = await fileSharingBlock(workspace);
+  const scope = folderSettings(link.settings, block).scope;
   if (!scope.documents && !scope.notes && !scope.recordings && !scope.reviews && scope.calendar === false) {
     store.updateLink(link.workspaceId, { lastSyncAt: Date.now(), lastError: null, report: null });
     return;
@@ -753,10 +784,10 @@ async function syncDocuments(
         })
       : null;
     // Reviews and calendar attachments must not re-enable document copying.
-    const reviewed = cloud ? undefined : await reviewedDocuments(scope, workspace.path);
-    const attached = cloud ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
+    const reviewed = block ? undefined : await reviewedDocuments(scope, workspace.path);
+    const attached = block ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
     const files = await syncProjectFiles({
-      enabled: !cloud || scope.notes || scope.recordings,
+      enabled: block === undefined || scope.notes || scope.recordings,
       root: resolve(workspaceContentPath(workspace)),
       stateRoot: workspace.path,
       remote,
@@ -782,7 +813,7 @@ async function syncDocuments(
     if (stale) index.clear();
     store.updateLink(link.workspaceId, {
       // Our own uploads move the project's time: the next round reconciles once more.
-      filesReconciledAt: cloud || stale ? null : reconcile ? link.remoteUpdatedAt : link.filesReconciledAt,
+      filesReconciledAt: block || stale ? null : reconcile ? link.remoteUpdatedAt : link.filesReconciledAt,
       allowDeletions: files.heldDeletions > 0 ? link.allowDeletions : false,
       lastSyncAt: Date.now(),
       lastError: null,
@@ -990,8 +1021,7 @@ function stateOf(
 }
 
 export async function projectSyncStatus(config: ServerConfig, workspace: WorkspaceInfo): Promise<ProjectSyncStatus> {
-  const cloud = await isCloudFolder(workspaceContentPath(workspace));
-  const fileSharingDisabledReason = cloud ? "cloud_folder" : undefined;
+  const fileSharingDisabledReason = await fileSharingBlock(workspace);
   const store = await projectSyncStore(config);
   const { orgId, userId } = await connectedOrg(config);
   const link = store.linkByWorkspace(workspace.id);
@@ -1005,7 +1035,7 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
       viewerUserId: userId,
       // Whoever turns sync on here owns the project.
       ownerUserId: userId,
-      settings: folderSettings({ access: "members", memberIds: [], scope: DEFAULT_PROJECT_SCOPE }, cloud),
+      settings: folderSettings({ access: "members", memberIds: [], scope: DEFAULT_PROJECT_SCOPE }, fileSharingDisabledReason),
       fileSharingDisabledReason,
       state: offer ? "offered" : "local",
       lastSyncAt: null,
@@ -1033,7 +1063,7 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
     role: link.role,
     viewerUserId: userId,
     ownerUserId: link.ownerUserId,
-    settings: folderSettings(link.settings, cloud),
+    settings: folderSettings(link.settings, fileSharingDisabledReason),
     fileSharingDisabledReason,
     state: stateOf(link, available, orgId !== null, round, pendingChanges),
     lastSyncAt: link.lastSyncAt === null ? null : new Date(link.lastSyncAt).toISOString(),
@@ -1102,9 +1132,14 @@ export async function saveProjectSyncSettings(
   if (orgId === null) {
     throw new ApiError(409, "project_sync_not_connected", "Sign in with Eigenwelt to sync this project with your firm.");
   }
-  if (settings.scope.documents && await isCloudFolder(workspaceContentPath(workspace))) {
+  const block = await fileSharingBlock(workspace);
+  if (settings.scope.documents && block === "cloud_folder") {
     throw new ApiError(409, "project_sync_cloud_folder", "File sharing cannot be enabled for cloud folders. Link a Cloud Folder instead.");
   }
+  if (settings.scope.documents && block === "network_folder") {
+    throw new ApiError(409, "project_sync_network_folder", "Files on a network drive are not uploaded: colleagues open them from the same drive.");
+  }
+  settings = folderSettings(settings, block);
   const store = await projectSyncStore(config);
   const tasks = await taskStore(config);
   const link = store.linkByWorkspace(workspace.id);
@@ -1362,7 +1397,13 @@ export async function noteProjectFoldersChanged(config: ServerConfig, workspaceI
   const workspace = workspaceOf(config, workspaceId);
   if (!link || link.state !== "active" || !workspace) return;
   const details = await readProjectDetails(workspace.path);
-  if (!details.remote) return;
-  store.enqueue(link.projectId, { kind: "remote", remote: details.remote, changedAt: new Date().toISOString() });
+  const remote = joinProjectRemote(details.remote, details.networkFolders);
+  if (!remote) return;
+  store.enqueue(link.projectId, { kind: "remote", remote, changedAt: new Date().toISOString() });
   scheduleProjectSync(config);
+}
+
+/** This computer's relation to a synced project, or null for a project only here. */
+export async function projectSyncRole(config: ServerConfig, workspaceId: string): Promise<"owner" | "member" | null> {
+  return (await projectSyncStore(config)).linkByWorkspace(workspaceId)?.role ?? null;
 }

@@ -7,7 +7,7 @@ import { isCloudFolder } from "./cloud-folder.js";
 
 const exec = promisify(execFile);
 
-type Share = { server: string; share: string; path: string };
+export type Share = { server: string; share: string; path: string };
 
 /** One server under several names (fs01, fs01.firm.local, fs01._smb._tcp.local) is the same server. */
 function serverName(host: string): string {
@@ -27,11 +27,17 @@ export function shareFromSource(source: string): Share | null {
   return null;
 }
 
+/** The data lines of `df -P`: each filesystem's source and mount point. */
+export function parseDfLines(output: string): { source: string; mount: string }[] {
+  return output.trim().split(/\r?\n/).flatMap((line) => {
+    const match = /^(.+?)\s+(?:\d+|-)\s+(?:\d+|-)\s+(?:\d+|-)\s+(?:\d+%|-)\s+(\/.*)$/.exec(line);
+    return match ? [{ source: match[1], mount: match[2] }] : [];
+  });
+}
+
 /** The data line of `df -P <path>`: its filesystem source and mount point. */
 export function parseDf(output: string): { source: string; mount: string } | null {
-  const line = output.trim().split(/\r?\n/).at(-1) ?? "";
-  const match = /^(.+?)\s+(?:\d+|-)\s+(?:\d+|-)\s+(?:\d+|-)\s+(?:\d+%|-)\s+(\/.*)$/.exec(line);
-  return match ? { source: match[1], mount: match[2] } : null;
+  return parseDfLines(output).at(-1) ?? null;
 }
 
 function located(share: Share, inside: string, volume: string): ProjectFolderLocation {
@@ -58,17 +64,25 @@ if ($drive -notmatch '^[A-Za-z]:$') { exit 1 }
 $disk=Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='" + $drive + "'")
 if ($disk -and $disk.DriveType -eq 4) { $disk.ProviderName }
 `;
+const drivesScript = String.raw`
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+Get-CimInstance Win32_LogicalDisk -Filter "DriveType=4" | ForEach-Object { $_.DeviceID + '|' + $_.ProviderName }
+`;
 
-async function mappedDrive(drive: string): Promise<string> {
+function powershell(script: string, input = ""): Promise<string> {
   const executable = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return new Promise<string>((resolveOutput, reject) => {
-    const child = execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(driveScript, "utf16le").toString("base64")],
+    const child = execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
       { windowsHide: true, timeout: 15_000, encoding: "utf8" },
       (error, output) => error ? reject(error) : resolveOutput(output.trim()));
     child.stdin?.on("error", reject);
-    child.stdin?.end(JSON.stringify(drive));
+    child.stdin?.end(input);
   });
 }
+
+const mappedDrive = (drive: string) => powershell(driveScript, JSON.stringify(drive));
 
 /** `\\server\share\rest` as a share, for UNC paths and the provider names of mapped drives. */
 export function shareFromUnc(unc: string): Share | null {
@@ -96,9 +110,54 @@ export async function folderLocation(path: string): Promise<ProjectFolderLocatio
   const canonical = await realpath(absolute).catch(() => absolute);
   try {
     if (await isCloudFolder(canonical)) return { kind: "cloud" };
-    return process.platform === "win32" ? await windowsLocation(canonical) : await unixLocation(canonical);
+    return await volumeLocation(canonical);
   } catch (error) {
     console.warn("[folder-location] Could not inspect the folder's volume; treating it as local.", error instanceof Error ? error.message : error);
     return { kind: "local" };
+  }
+}
+
+const volumes = new Map<string, { at: number; location: ProjectFolderLocation }>();
+
+async function volumeLocation(canonical: string, maxAgeMs = 0): Promise<ProjectFolderLocation> {
+  const hit = volumes.get(canonical);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.location;
+  const location = await (process.platform === "win32" ? windowsLocation(canonical) : unixLocation(canonical));
+  volumes.set(canonical, { at: Date.now(), location });
+  return location;
+}
+
+/**
+ * Whether a folder is on a network share, without the cloud check. Sync asks
+ * every round, and the lookup starts a process (PowerShell on Windows), so
+ * an answer this recent is reused.
+ */
+export async function isNetworkFolder(path: string, maxAgeMs = 60_000): Promise<boolean> {
+  const canonical = await realpath(resolve(path)).catch(() => resolve(path));
+  try {
+    return (await volumeLocation(canonical, maxAgeMs)).kind === "network";
+  } catch {
+    return false;
+  }
+}
+
+/** The network shares this computer has connected now, and where: mount points, or mapped drive letters. */
+export async function networkMounts(): Promise<{ share: Share; root: string; volume: string }[]> {
+  try {
+    if (process.platform === "win32") {
+      return (await powershell(drivesScript)).split(/\r?\n/).flatMap((line) => {
+        const [drive, provider] = line.trim().split("|");
+        const share = /^[A-Za-z]:$/.test(drive ?? "") && provider ? shareFromUnc(provider) : null;
+        return share ? [{ share, root: `${drive.toUpperCase()}\\`, volume: drive.toUpperCase() }] : [];
+      });
+    }
+    const { stdout } = await exec("/bin/df", ["-P"], { timeout: 5_000 });
+    return parseDfLines(stdout).flatMap(({ source, mount }) => {
+      const share = shareFromSource(source);
+      return share ? [{ share, root: mount, volume: basename(mount) || share.share }] : [];
+    });
+  } catch (error) {
+    console.warn("[folder-location] Could not list connected network drives.", error instanceof Error ? error.message : error);
+    return [];
   }
 }
