@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { parseEigenweltDataAccess } from "./eigenwelt-auth.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { eigenweltDataTarget, validateEigenweltDataUrl } from "./eigenwelt-endpoints.js";
-import { intakeRequest, onFirmDataMoved, requireIntakeClient } from "./eigenwelt-intake.js";
+import { intakeRequest, onAccessOutdated, requireIntakeClient } from "./eigenwelt-intake.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import type { ServerConfig } from "./types.js";
 
@@ -111,21 +111,25 @@ describe("the firm's own data service", () => {
     expect((await readEigenweltConnection(config)).dataAccess).toBeNull();
   });
 
-  test("the platform's answer that the firm's data moved asks for the data service at once", async () => {
+  test("an answer that the firm's data moved, or a refused token, asks for current access at once", async () => {
     const server: Server = createServer((req, res) => {
       req.resume();
+      if (req.url === "/api/intake/tasks") { res.writeHead(401, { "Content-Type": "application/json" }).end(JSON.stringify({ code: "unauthorized" })); return; }
       res.writeHead(409, { "Content-Type": "application/json" }).end(JSON.stringify({ code: "data_service_required", dataURL: "https://data.kanzlei.example" }));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     cleanups.push(() => { server.closeAllConnections(); return new Promise<void>((resolve) => server.close(() => resolve())); });
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("platform failed to bind");
-    let moved = 0;
-    onFirmDataMoved(() => { moved += 1; });
-    cleanups.push(() => onFirmDataMoved(null));
+    let outdated = 0;
+    onAccessOutdated(() => { outdated += 1; });
+    cleanups.push(() => onAccessOutdated(null));
 
     const client = { platformURL: `http://127.0.0.1:${address.port}`, platformToken: "platform-access" };
     await expect(intakeRequest(client, "GET", "/api/sync/events")).rejects.toMatchObject({ status: 409, code: "data_service_required" });
-    expect(moved).toBe(1);
+    expect(outdated).toBe(1);
+    // A data token revoked after a role change.
+    await expect(intakeRequest(client, "GET", "/api/intake/tasks")).rejects.toMatchObject({ status: 401 });
+    expect(outdated).toBe(2);
   });
 });

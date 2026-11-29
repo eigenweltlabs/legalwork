@@ -221,11 +221,15 @@ type IntakeFetchInit = {
   contentType?: string;
 };
 
-let firmDataMoved: (() => void) | null = null;
+let accessOutdated: (() => void) | null = null;
 
-/** What to do when the platform answers that the firm's data now lives at its own data service. */
-export function onFirmDataMoved(handler: (() => void) | null): void {
-  firmDataMoved = handler;
+/**
+ * What to do when an answer says this computer's access is out of date: the
+ * firm's data moved to its own data service, or a token was refused (revoked
+ * after a role change, say). A sign-in refresh brings the current ones.
+ */
+export function onAccessOutdated(handler: (() => void) | null): void {
+  accessOutdated = handler;
 }
 
 export async function intakeFetch(
@@ -345,9 +349,10 @@ async function intakeFailure(response: Response, path: string): Promise<ApiError
   }
   // The firm's data moved to its own data service: the next sign-in refresh names it.
   if (response.status === 409 && code === "data_service_required") {
-    firmDataMoved?.();
+    accessOutdated?.();
     return new ApiError(409, "data_service_required", "Your firm's data moved to its own server. LegalWork is switching over.");
   }
+  if (response.status === 401) accessOutdated?.();
   switch (response.status) {
     case 400:
       return new ApiError(400, "intake_invalid_request", message || "The intake request was rejected.");
