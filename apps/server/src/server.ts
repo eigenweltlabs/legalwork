@@ -309,6 +309,7 @@ import {
   EIGENWELT_INTAKE_MAX_UPLOAD_FILES,
   intakeDownloadAttachment,
   intakeListMembers,
+  onFirmDataMoved,
   requireIntakeClient,
 } from "./eigenwelt-intake.js";
 import { parseTaskConflictChoice, taskStore } from "./task-store.js";
@@ -890,6 +891,14 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   // Register change handlers now; background writers start after engine and
   // project-storage initialization have completed.
   configureProjectSync(config, { onWorkspacesChanged: () => restartReloadWatchers() });
+  // The firm moved its data to its own data service: refresh now (at most once
+  // a minute) to learn its address, instead of when the platform token runs out.
+  let firmDataRefreshAt = 0;
+  onFirmDataMoved(() => {
+    if (Date.now() - firmDataRefreshAt < 60_000) return;
+    firmDataRefreshAt = Date.now();
+    void ensureFreshPlatformToken(config, { force: true }).catch(() => undefined);
+  });
   const stopOrgPolicy = onOrgPolicyChange(config, (scopes) => {
     if (scopes.has("engine")) applyOrgPolicyToEngines(config);
     if (scopes.has("server")) scheduleBackOfficeSync(config);

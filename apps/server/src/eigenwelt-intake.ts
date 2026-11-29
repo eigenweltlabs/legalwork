@@ -221,6 +221,13 @@ type IntakeFetchInit = {
   contentType?: string;
 };
 
+let firmDataMoved: (() => void) | null = null;
+
+/** What to do when the platform answers that the firm's data now lives at its own data service. */
+export function onFirmDataMoved(handler: (() => void) | null): void {
+  firmDataMoved = handler;
+}
+
 export async function intakeFetch(
   client: IntakeClient,
   method: string,
@@ -335,6 +342,11 @@ async function intakeFailure(response: Response, path: string): Promise<ApiError
   // renders differently (an upsell rather than "you can't do that").
   if (code === "not_entitled") {
     return new ApiError(403, "intake_not_entitled", message || INTAKE_NOT_ENTITLED_MESSAGE);
+  }
+  // The firm's data moved to its own data service: the next sign-in refresh names it.
+  if (response.status === 409 && code === "data_service_required") {
+    firmDataMoved?.();
+    return new ApiError(409, "data_service_required", "Your firm's data moved to its own server. LegalWork is switching over.");
   }
   switch (response.status) {
     case 400:

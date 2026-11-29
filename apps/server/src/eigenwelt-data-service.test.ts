@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { parseEigenweltDataAccess } from "./eigenwelt-auth.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { eigenweltDataTarget, validateEigenweltDataUrl } from "./eigenwelt-endpoints.js";
-import { requireIntakeClient } from "./eigenwelt-intake.js";
+import { intakeRequest, onFirmDataMoved, requireIntakeClient } from "./eigenwelt-intake.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import type { ServerConfig } from "./types.js";
 
@@ -109,5 +109,23 @@ describe("the firm's own data service", () => {
     });
     await writeEigenweltConnection(config, { account: { ...account, orgId: "org_2", orgName: "Andere Kanzlei" }, platformToken: "other", refreshToken: "refresh-2" });
     expect((await readEigenweltConnection(config)).dataAccess).toBeNull();
+  });
+
+  test("the platform's answer that the firm's data moved asks for the data service at once", async () => {
+    const server: Server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(409, { "Content-Type": "application/json" }).end(JSON.stringify({ code: "data_service_required", dataURL: "https://data.kanzlei.example" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    cleanups.push(() => { server.closeAllConnections(); return new Promise<void>((resolve) => server.close(() => resolve())); });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("platform failed to bind");
+    let moved = 0;
+    onFirmDataMoved(() => { moved += 1; });
+    cleanups.push(() => onFirmDataMoved(null));
+
+    const client = { platformURL: `http://127.0.0.1:${address.port}`, platformToken: "platform-access" };
+    await expect(intakeRequest(client, "GET", "/api/sync/events")).rejects.toMatchObject({ status: 409, code: "data_service_required" });
+    expect(moved).toBe(1);
   });
 });
