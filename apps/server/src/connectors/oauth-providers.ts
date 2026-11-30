@@ -2,8 +2,15 @@ import type { ConnectorOAuthClientInput } from "./schema.js";
 import type { OAuthApplication } from "../file-storage/oauth/providers.js";
 import { ApiError } from "../errors.js";
 import { connectionProvider } from "./definition.js";
+import { preferredLoopbackPort } from "../loopback-ports.js";
 
-export const connectorOAuthPort = 53683;
+/** Google Desktop app clients and Microsoft localhost redirects accept any
+ * port, so each account signs in on its own (loopback-ports.ts). The URI shown
+ * for registration carries the account's first port; the port in it is not
+ * part of the match at either provider. */
+function connectorRedirectUri(host: "127.0.0.1" | "localhost"): string {
+  return `http://${host}:${preferredLoopbackPort("connectorSignIn")}/callback`;
+}
 
 // Public desktop application ID. Microsoft native clients use PKCE, not a secret.
 export const legalworkMicrosoftClientId = "d3a9a5d6-889f-4ee2-a0f0-781ddf14d0b7";
@@ -29,9 +36,9 @@ export function connectorOAuthProvider(id: string, client: ConnectorOAuthClientI
       clientId: client.clientId, clientSecret: client.clientSecret,
       authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth", tokenUrl: "https://oauth2.googleapis.com/token",
       authorizeParams: { access_type: "offline", prompt: "consent" }, scopes: () => scopes,
-      port: connectorOAuthPort, redirectHost: "127.0.0.1",
+      callbackPool: "connectorSignIn", redirectHost: "127.0.0.1",
     };
-    return { application, family: "google", supportsClientSecret: true, redirectUri: `http://127.0.0.1:${connectorOAuthPort}/callback` };
+    return { application, family: "google", supportsClientSecret: true, redirectUri: connectorRedirectUri("127.0.0.1") };
   }
   if (client.clientSecret) throw new ApiError(400, "connector_oauth_public_client", "Use a Microsoft desktop app registration. It does not require a client secret.");
   const tenant = client.tenantId || (provider === "onedrive-personal" ? "consumers" : "common");
@@ -46,7 +53,7 @@ export function connectorOAuthProvider(id: string, client: ConnectorOAuthClientI
     clientId: client.clientId, authorizeUrl: `${endpoint}/authorize`, tokenUrl: `${endpoint}/token`,
     scopes: () => ["offline_access", ...permissions.map((scope) => `https://graph.microsoft.com/${scope}`)],
     authorizeParams: { prompt: "select_account" },
-    port: connectorOAuthPort,
+    callbackPool: "connectorSignIn",
   };
-  return { application, family: "microsoft", supportsClientSecret: false, redirectUri: `http://localhost:${connectorOAuthPort}/callback` };
+  return { application, family: "microsoft", supportsClientSecret: false, redirectUri: connectorRedirectUri("localhost") };
 }

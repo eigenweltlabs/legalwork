@@ -17,6 +17,7 @@ import { OAuthVault, oauthVaultPath } from "../file-storage/oauth/vault.js";
 import { startServer } from "../server.js";
 import { writeEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { writeConnectorConnections } from "./store.js";
+import { preferredLoopbackPort } from "../loopback-ports.js";
 
 const nativeFetch = globalThis.fetch;
 const priorEnvironment = new Map(["EIGENWELT_PLATFORM_URL", "LEGALWORK_RUNTIME_DB", "LEGALWORK_TOKEN_STORE", "LEGALWORK_STORAGE_STORE"].map((key) => [key, process.env[key]]));
@@ -229,7 +230,7 @@ test("all Microsoft connectors sign in with the LegalWork app, refresh and read 
     expect(authorization.origin).toBe("https://login.microsoftonline.com");
     expect(authorization.pathname).toBe(`/${tenant}/oauth2/v2.0/authorize`);
     expect(authorization.searchParams.get("client_id")).toBe(details.clientId);
-    expect(authorization.searchParams.get("redirect_uri")).toBe("http://localhost:53683/callback");
+    expect(authorization.searchParams.get("redirect_uri")).toBe(`http://localhost:${preferredLoopbackPort("connectorSignIn")}/callback`);
     expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
     expect((await callback(authorization, "wrong-state")).status).toBe(400);
     expect((await callback(authorization)).status).toBe(200);
