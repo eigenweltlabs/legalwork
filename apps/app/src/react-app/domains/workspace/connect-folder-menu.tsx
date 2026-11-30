@@ -50,14 +50,21 @@ const SERVICE_LOGOS: Record<string, string> = {
   "Google Drive": "googledrive", OneDrive: "microsoftonedrive", SharePoint: "microsoftsharepoint", Dropbox: "dropbox", Box: "box", Egnyte: "egnyte",
 };
 
+export type FolderBrand = { service?: string; provider?: string };
+
+/** The provider's logo for a folder in a known cloud service (`service`) or storage connection (`provider`), when the app ships it. */
+export function folderLogo(brand: FolderBrand | undefined): string | undefined {
+  const slug = brand?.provider ? connectorDefinitions.find((item) => item.id === brand.provider)?.icon : brand?.service ? SERVICE_LOGOS[brand.service] : undefined;
+  return resolveBrandIconSrc(undefined, slug);
+}
+
 /**
  * Where a folder is, as a small mark: the provider's logo for a folder in a
  * known cloud service (`service`) or storage connection (`provider`), else
  * an icon for this computer, a network drive or the cloud.
  */
-export function FolderLocationIcon({ kind, brand, className }: { kind: ProjectFolderLocation["kind"] | "storage" | undefined; brand?: { service?: string; provider?: string }; className?: string }) {
-  const slug = brand?.provider ? connectorDefinitions.find((item) => item.id === brand.provider)?.icon : brand?.service ? SERVICE_LOGOS[brand.service] : undefined;
-  const logo = resolveBrandIconSrc(undefined, slug);
+export function FolderLocationIcon({ kind, brand, className }: { kind: ProjectFolderLocation["kind"] | "storage" | undefined; brand?: FolderBrand; className?: string }) {
+  const logo = folderLogo(brand);
   if (logo) return <img src={logo} alt="" aria-hidden className={cn("object-contain", className)} />;
   const Icon = kind === "storage" || kind === "cloud" ? Cloud : kind === "network" ? Server : kind ? Laptop : HardDrive;
   return <Icon aria-hidden className={className} />;
