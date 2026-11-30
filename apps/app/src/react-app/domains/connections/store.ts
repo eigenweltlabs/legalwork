@@ -676,6 +676,13 @@ export function createConnectionsStore(options: {
     return legalworkClient.registerMcpClient(legalworkWorkspaceId, { url, ...(headers ? { headers } : {}) });
   }
 
+  /** The callback a connector's own OAuth client must allow, for this person. */
+  async function mcpOAuthRedirectUri() {
+    const { legalworkClient, legalworkWorkspaceId, canUseLegalworkServer } = await resolveMcpLegalworkTarget("read");
+    if (!canUseLegalworkServer || !legalworkClient || !legalworkWorkspaceId) throw new Error(t("mcp.connect_server_first"));
+    return legalworkClient.mcpOAuthRedirectUri(legalworkWorkspaceId);
+  }
+
   async function authorizeMcp(entry: McpServerEntry) {
     if (entry.config.type !== "remote" || entry.config.oauth === false) {
       setStateField("mcpStatus", t("mcp.login_unavailable"));
@@ -1027,6 +1034,7 @@ export function createConnectionsStore(options: {
     connectMcp,
     probeMcp,
     registerMcpClient,
+    mcpOAuthRedirectUri,
     cancelPendingMcpAuth,
     authorizeMcp,
     logoutMcpAuth,

@@ -23,7 +23,6 @@ import {
   customConnectorHeaders,
   defaultOAuthClient,
   MAX_CUSTOM_HEADERS,
-  MCP_OAUTH_REDIRECT_URI,
   needsClientRegistration,
   normalizeCustomConnectorUrl,
   probeVerdict,
@@ -34,6 +33,7 @@ import {
 } from "@/app/mcp-custom-connector";
 import { getMcpOAuthErrorMessage } from "@/app/mcp-oauth-errors";
 import { t } from "@/i18n";
+import { useMcpOAuthRedirectUri } from "../mcp-oauth-redirect";
 
 export type AddMcpModalProps = {
   open: boolean;
@@ -43,6 +43,8 @@ export type AddMcpModalProps = {
   onProbe?: (url: string, headers?: Record<string, string>) => Promise<CustomConnectorProbe>;
   /** Register with the sign-in provider on Add; absent, the engine registers on connect. */
   onRegisterClient?: (url: string, headers?: Record<string, string>) => Promise<CustomConnectorRegistration>;
+  /** The callback the person's own OAuth client must allow. */
+  onRedirectUri?: () => Promise<string>;
   busy: boolean;
   isRemoteWorkspace: boolean;
 };
@@ -88,7 +90,7 @@ export function CustomConnectorCheck({ probe }: { probe: CustomConnectorProbe })
 type FieldsProps = { form: CustomConnectorForm; onChange: (patch: Partial<CustomConnectorForm>) => void };
 
 /** Automatic registration when the provider offers it, or the firm's own OAuth client. */
-export function CustomConnectorOAuthClientFields({ probe, form, onChange }: FieldsProps & { probe: CustomConnectorProbe }) {
+export function CustomConnectorOAuthClientFields({ probe, form, onChange, redirectUri }: FieldsProps & { probe: CustomConnectorProbe; redirectUri: string | null }) {
   const automatic = probe.oauth?.dynamicRegistration === true;
   const optionClass = "flex cursor-pointer gap-3 rounded-xl border border-dls-border p-3 has-[[data-checked]]:border-dls-accent has-[[data-disabled]]:cursor-not-allowed has-[[data-disabled]]:opacity-60";
   return (
@@ -120,10 +122,10 @@ export function CustomConnectorOAuthClientFields({ probe, form, onChange }: Fiel
       </RadioGroup>
       {form.oauthClient === "own" ? (
         <div className="space-y-3 rounded-xl border border-dls-border bg-dls-hover/30 p-3">
-          <div className="space-y-1.5 text-xs text-dls-secondary">
+          {redirectUri ? <div className="space-y-1.5 text-xs text-dls-secondary">
             <p>{t("add_mcp.redirect_hint")}</p>
-            <code className="block break-all rounded-lg border border-dls-border bg-dls-hover px-3 py-2">{MCP_OAUTH_REDIRECT_URI}</code>
-          </div>
+            <code className="block break-all rounded-lg border border-dls-border bg-dls-hover px-3 py-2">{redirectUri}</code>
+          </div> : null}
           <TextInput
             label={t("mcp.oauth_client_id")}
             placeholder={t("mcp.oauth_client_id_placeholder")}
@@ -201,6 +203,7 @@ export function CustomConnectorHeaderFields({ form, onChange, title, hint }: Fie
 
 export function AddMcpModal(props: AddMcpModalProps) {
   const [form, setForm] = useState<CustomConnectorForm>(initialForm);
+  const redirectUri = useMcpOAuthRedirectUri(props.onRedirectUri, props.open && form.oauthClient === "own");
   const [command, setCommand] = useState<string | null>(null);
   const [step, setStep] = useState<Step>("details");
   const [probe, setProbe] = useState<CustomConnectorProbe | null>(null);
@@ -279,7 +282,7 @@ export function AddMcpModal(props: AddMcpModalProps) {
     setRegistering(true);
     try {
       const result = await props.onRegisterClient(probe?.url ?? normalizeCustomConnectorUrl(form.url), headers);
-      if (result.registered) return result.client;
+      if (result.registered) return { ...result.client, ...(result.redirectUri ? { redirectUri: result.redirectUri } : {}) };
       // The person's own client is the way from here; the provider's reason says why.
       patch({ oauthClient: "own" });
       throw new Error(t("add_mcp.registration_refused", { message: result.message }));
@@ -415,7 +418,7 @@ export function AddMcpModal(props: AddMcpModalProps) {
                 </span>
               )}
               {verdict === "signin" && probe ? (
-                <CustomConnectorOAuthClientFields probe={probe} form={form} onChange={patch} />
+                <CustomConnectorOAuthClientFields probe={probe} form={form} onChange={patch} redirectUri={redirectUri} />
               ) : verdict === "credentials" ? (
                 <CustomConnectorHeaderFields form={form} onChange={patch} title={t("add_mcp.api_key")} hint={t("add_mcp.api_key_hint")} />
               ) : verdict === "open" ? (

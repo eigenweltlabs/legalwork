@@ -4436,7 +4436,7 @@ const de = {
   "mcp.auth.callback_label": "Callback-URL oder Code",
   "mcp.auth.callback_port_manual_notice": "Eine andere Anmeldung verwendet bereits die Rückkehradresse dieses Geräts. Schließen Sie diese Anmeldung ab oder fügen Sie unten den letzten Anmeldelink ein. Ihre Verbindung wird nicht ersetzt.",
   "mcp.auth.callback_missing_code": "Die Callback-URL enthält keinen Autorisierungscode.",
-  "mcp.auth.callback_placeholder": "http://127.0.0.1:19876/mcp/oauth/callback?code=…",
+  "mcp.auth.callback_placeholder": "http://127.0.0.1:<port>/callback?code=…",
   "mcp.auth.callback_state_mismatch":
     "Dieser Callback gehört zu einem anderen Anmeldeversuch. Verwenden Sie den aktuellen Browser-Link.",
   "mcp.auth.callback_wrong_redirect": "Das ist nicht die Callback-URL für diese Verbindung.",

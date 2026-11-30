@@ -57,7 +57,7 @@ describe("Add custom connector: the check", () => {
 
 describe("Add custom connector: the OAuth client", () => {
   test("offers automatic registration as what the provider advertises, verified by registering, and the own client as the alternative", () => {
-    const html = renderToStaticMarkup(React.createElement(CustomConnectorOAuthClientFields, { probe: oauthProbe(true), form, onChange: () => {} }));
+    const html = renderToStaticMarkup(React.createElement(CustomConnectorOAuthClientFields, { probe: oauthProbe(true), form, onChange: () => {}, redirectUri: null }));
     expect(html).toContain("Register automatically");
     expect(html).toContain("Offered");
     expect(html).not.toContain("Detected");
@@ -69,10 +69,13 @@ describe("Add custom connector: the OAuth client", () => {
   });
 
   test("without automatic registration the own client is the way, with the redirect URL to register", () => {
-    const html = renderToStaticMarkup(React.createElement(CustomConnectorOAuthClientFields, { probe: oauthProbe(false), form: { ...form, oauthClient: "own" }, onChange: () => {} }));
+    // The server names this person's own callback; on a shared computer it differs per person.
+    const redirectUri = "http://127.0.0.1:47631/mcp/oauth/callback";
+    const html = renderToStaticMarkup(React.createElement(CustomConnectorOAuthClientFields, { probe: oauthProbe(false), form: { ...form, oauthClient: "own" }, onChange: () => {}, redirectUri }));
     expect(html).toContain("This server does not offer automatic registration.");
-    expect(html).toContain("http://127.0.0.1:19876/mcp/oauth/callback");
+    expect(html).toContain(redirectUri);
     expect(html).toContain("OAuth client ID");
+    expect(renderToStaticMarkup(React.createElement(CustomConnectorOAuthClientFields, { probe: oauthProbe(false), form: { ...form, oauthClient: "own" }, onChange: () => {}, redirectUri: null }))).not.toContain("/mcp/oauth/callback");
   });
 });
 

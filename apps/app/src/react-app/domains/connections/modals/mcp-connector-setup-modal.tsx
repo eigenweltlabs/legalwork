@@ -16,6 +16,7 @@ import { openDesktopUrl } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/utils";
 import { getMcpOAuthErrorMessage } from "@/app/mcp-oauth-errors";
 import { t } from "@/i18n";
+import { useMcpOAuthRedirectUri } from "../mcp-oauth-redirect";
 
 const PLACEHOLDER_RE = /\{([^}]+)\}/g;
 
@@ -113,6 +114,8 @@ export type McpConnectorSetupModalProps = {
   /** Suppress automatic sign-in if the user dismisses setup while its save is pending. */
   onCancel?: () => void;
   onConnect: (entry: McpDirectoryInfo) => boolean | void | Promise<boolean | void>;
+  /** The callback the firm's own OAuth client must allow, for this person. */
+  onRedirectUri?: () => Promise<string>;
 };
 
 /**
@@ -131,8 +134,11 @@ export function McpConnectorSetupModal(props: McpConnectorSetupModalProps) {
   // Token-authed connectors (e.g. iManage) whose OAuth the local engine can't do:
   // collect an access token and connect via Authorization: Bearer instead.
   const needsToken = entry?.requiresToken === true;
+  // Without a configured callback the server signs in on this person's own
+  // loopback port, so people on a shared computer do not take each other's.
+  const accountRedirectUri = useMcpOAuthRedirectUri(props.onRedirectUri, props.open && needsCreds && !entry?.oauthConfig?.redirectUri && entry?.oauthConfig?.callbackPort === undefined);
   const redirectUri = entry?.oauthConfig?.redirectUri
-    ?? `http://127.0.0.1:${entry?.oauthConfig?.callbackPort ?? 19876}/mcp/oauth/callback`;
+    ?? (entry?.oauthConfig?.callbackPort === undefined ? accountRedirectUri : `http://127.0.0.1:${entry.oauthConfig.callbackPort}/mcp/oauth/callback`);
 
   const [values, setValues] = useState<Record<string, string>>({});
   const [clientId, setClientId] = useState("");
@@ -306,10 +312,10 @@ export function McpConnectorSetupModal(props: McpConnectorSetupModalProps) {
 
           {needsCreds ? (
             <>
-              <div className="space-y-1.5 text-xs text-dls-secondary">
+              {redirectUri ? <div className="space-y-1.5 text-xs text-dls-secondary">
                 <p>Register this redirect URL in your provider's OAuth app settings:</p>
                 <code className="block break-all rounded-xl border border-dls-border bg-dls-hover px-3 py-2">{redirectUri}</code>
-              </div>
+              </div> : null}
               <label className="block space-y-1.5">
                 <span className="text-xs font-medium text-dls-text">{t("mcp.oauth_client_id_label")}</span>
                 <input value={clientId} onChange={(event) => setClientId(event.currentTarget.value)} spellCheck={false} className={inputClass} />

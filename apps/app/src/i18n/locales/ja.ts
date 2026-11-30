@@ -392,7 +392,7 @@ export default {
   "mcp.auth.authorization_still_required": "承認がまだ必要です。フローを再開するには再試行してください。",
   "mcp.auth.callback_invalid": "OAuthを完了するにはコールバックURLまたはcodeパラメータを貼り付けてください。",
   "mcp.auth.callback_label": "コールバックURLまたはコード",
-  "mcp.auth.callback_placeholder": "http://127.0.0.1:19876/mcp/oauth/callback?code=...",
+  "mcp.auth.callback_placeholder": "http://127.0.0.1:<port>/callback?code=...",
   "mcp.auth.cancel": "キャンセル",
   "mcp.auth.client_registration_required": "OAuthを続行する前にクライアント登録が必要です。",
   "mcp.auth.complete_connection": "接続を完了",

@@ -781,7 +781,7 @@ export type LegalworkMcpProbeResult = {
 
 /** Whether the sign-in provider registered LegalWork as an OAuth client (see apps/server/src/mcp-probe.ts). */
 export type LegalworkMcpRegisterClientResult =
-  | { registered: true; client: { clientId: string; clientSecret?: string }; registrationEndpoint: string }
+  | { registered: true; client: { clientId: string; clientSecret?: string }; registrationEndpoint: string; redirectUri?: string }
   | { registered: false; reason: "unsupported" | "refused" | "unreachable"; status: number | null; message: string };
 
 export type LegalworkMcpEngineSync = {
@@ -3249,6 +3249,9 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
         body: payload,
         timeoutMs: timeouts.mcpSetup,
       }),
+    /** The callback a connector's own OAuth client must allow; it differs per person on a shared computer. */
+    mcpOAuthRedirectUri: (workspaceId: string) =>
+      requestJson<{ redirectUri: string }>(baseUrl, `/workspace/${workspaceId}/mcp/oauth-redirect-uri`, { token, hostToken }).then(result => result.redirectUri),
     // Connectors are shared by every workspace the server hosts unless a
     // caller asks for one workspace's own entry.
     startMcpOAuth: (workspaceId: string, server: string) =>

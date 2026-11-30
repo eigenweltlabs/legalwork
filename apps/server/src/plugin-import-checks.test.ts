@@ -11,6 +11,7 @@ import { readRuntimeOpencodeConfig } from "./runtime-opencode-config-store.js";
 import { startServer } from "./server.js";
 import { normalizeImportedConnector } from "./connector-imports.js";
 import type { ServerConfig } from "./types.js";
+import { mcpOAuthRedirectUri } from "./loopback-ports.js";
 
 const stops: Array<() => void> = [];
 afterEach(() => { while (stops.length) stops.pop()?.(); });
@@ -301,12 +302,15 @@ test("the import API enforces server-owned review and persists partial-package e
 test("operator-owned metadata identities validate the exact callback and never trigger DCR", async () => {
   const remote = provider({ dcr: true, cimd: true });
   const identity = "https://legalwork.example/oauth/client.json";
-  const redirectUri = "http://127.0.0.1:19876/mcp/oauth/callback";
+  const redirectUri = mcpOAuthRedirectUri();
   const imported = await plan({ metadata: { url: remote.url } });
   const options = (callback: string) => ({ clientMetadataUrl: identity, fetch: (input: string | URL | Request, init?: RequestInit) => String(input) === identity ? Promise.resolve(Response.json({ client_id: identity, client_name: "LegalWork", redirect_uris: [callback], token_endpoint_auth_method: "none" })) : fetch(input, init) });
   const valid = await preparePluginImport(imported, target, options(redirectUri), true);
   expect(valid.preview.connectors?.[0]).toMatchObject({ status: "setup", code: "sign_in" });
   expect(remote.registrations()).toBe(0);
+  // A document may list the loopback callback without a port (RFC 8252).
+  const portless = await preparePluginImport(imported, target, options("http://127.0.0.1/mcp/oauth/callback"), true);
+  expect(portless.preview.connectors?.[0]).toMatchObject({ status: "setup", code: "sign_in" });
   const invalid = await preparePluginImport(imported, target, options("https://other-app.example/callback"), true);
   expect(invalid.preview.connectors?.[0]).toMatchObject({ status: "blocked", code: "client_metadata" });
   expect(remote.registrations()).toBe(0);

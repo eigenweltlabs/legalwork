@@ -66,6 +66,9 @@ describe("custom connector: what gets saved", () => {
       name: "Fibery", description: "", type: "remote", url: form.url, oauth: true, oauthConfig: { clientId: "reg-1", clientSecret: "reg-secret" },
     });
     expect(buildCustomConnectorEntry(form, oauth(true), { clientId: "reg-1" }).oauthConfig).toEqual({ clientId: "reg-1" });
+    // The client signs in on the callback it was registered with.
+    expect(buildCustomConnectorEntry(form, oauth(true), { clientId: "reg-1", redirectUri: "http://127.0.0.1:47631/mcp/oauth/callback" }).oauthConfig)
+      .toEqual({ clientId: "reg-1", redirectUri: "http://127.0.0.1:47631/mcp/oauth/callback" });
     // Nothing could register from here: the engine registers itself on connect, as before.
     expect(buildCustomConnectorEntry(form, oauth(true))).toEqual({
       name: "Fibery", description: "", type: "remote", url: form.url, oauth: true,

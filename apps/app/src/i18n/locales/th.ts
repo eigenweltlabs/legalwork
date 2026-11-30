@@ -393,7 +393,7 @@ export default {
   "mcp.auth.authorization_still_required": "ยังต้องการอนุมัติ ลองอีกครั้งเพื่อเริ่มขั้นตอนใหม่",
   "mcp.auth.callback_invalid": "วาง callback URL หรือพารามิเตอร์ code เพื่อเสร็จสิ้น OAuth",
   "mcp.auth.callback_label": "Callback URL หรือรหัส",
-  "mcp.auth.callback_placeholder": "http://127.0.0.1:19876/mcp/oauth/callback?code=...",
+  "mcp.auth.callback_placeholder": "http://127.0.0.1:<port>/callback?code=...",
   "mcp.auth.cancel": "ยกเลิก",
   "mcp.auth.client_registration_required": "ต้องลงทะเบียน client ก่อนดำเนินการ OAuth",
   "mcp.auth.complete_connection": "เชื่อมต่อให้เสร็จ",

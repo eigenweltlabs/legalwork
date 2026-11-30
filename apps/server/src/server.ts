@@ -152,6 +152,7 @@ import {
 } from "./workspace-export-safety.js";
 import { serve, type ServeResult } from "./serve-node.js";
 import { adoptLaunchAnalyticsId } from "./launch-analytics-id.js";
+import { mcpOAuthRedirectUri } from "./loopback-ports.js";
 import { handleWordAddinRequest, loadWordAddinTls, setAnalyticsConsent, WORD_ADDIN_PATH_PREFIX } from "./word-addin.js";
 import { OfficeToolRelay } from "./office-tools.js";
 import { OfficeConnectionService, loadOfficeConnectionToken } from "./office-connection.js";
@@ -4981,6 +4982,14 @@ function createRoutes(
     await resolveWorkspace(config, ctx.params.id);
     const body = await readJsonBody(ctx.request);
     return jsonResponse(await registerMcpClient(typeof body.url === "string" ? body.url : "", { headers: readMcpProbeHeaders(body) }));
+  });
+
+  // The callback a connector's own OAuth client must allow. Each account has
+  // its own loopback port, so the address differs per person on a shared host.
+  addRoute(routes, "GET", "/workspace/:id/mcp/oauth-redirect-uri", "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    await resolveWorkspace(config, ctx.params.id);
+    return jsonResponse({ redirectUri: mcpOAuthRedirectUri() });
   });
 
   addRoute(routes, "POST", "/workspace/:id/mcp", "client", async (ctx) => {

@@ -396,7 +396,7 @@ export default {
   "mcp.auth.authorization_still_required": "仍需要授权。请重试以重新启动流程。",
   "mcp.auth.callback_invalid": "请粘贴回调URL或code参数以完成OAuth。",
   "mcp.auth.callback_label": "回调URL或授权码",
-  "mcp.auth.callback_placeholder": "http://127.0.0.1:19876/mcp/oauth/callback?code=...",
+  "mcp.auth.callback_placeholder": "http://127.0.0.1:<port>/callback?code=...",
   "mcp.auth.cancel": "取消",
   "mcp.auth.client_registration_required": "在继续OAuth之前需要先注册客户端。",
   "mcp.auth.complete_connection": "完成连接",

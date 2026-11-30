@@ -4358,7 +4358,7 @@ export default {
   "mcp.auth.callback_label": "Callback URL or code",
   "mcp.auth.callback_port_manual_notice": "Another sign-in is using this device's return address. Finish that sign-in, or paste the final sign-in link below. Your connection will not be replaced.",
   "mcp.auth.callback_missing_code": "The callback URL does not contain an authorization code.",
-  "mcp.auth.callback_placeholder": "http://127.0.0.1:19876/mcp/oauth/callback?code=...",
+  "mcp.auth.callback_placeholder": "http://127.0.0.1:<port>/callback?code=...",
   "mcp.auth.callback_state_mismatch":
     "This callback belongs to a different sign-in attempt. Use the current browser link.",
   "mcp.auth.callback_wrong_redirect": "This is not the callback URL for this connection.",
