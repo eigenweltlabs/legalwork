@@ -103,6 +103,14 @@ export async function configuredCloudRoots(platform: NodeJS.Platform, userHome: 
   return [...new Set(results.flat())].filter(path => paths.isAbsolute(path));
 }
 
+/**
+ * The OS user's home, where sync apps keep their folders. The dev app gives
+ * the engine an isolated HOME and passes the user's own home separately.
+ */
+function osUserHome(): string {
+  return process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME?.trim() || homedir();
+}
+
 /** How long an OS probe answer is reused. Sync roots are registered when a
  * storage client is installed or set up, which is rare; project registration
  * changes clear the cache at once (`forgetCloudFolderAnswers`). */
@@ -139,7 +147,7 @@ async function osCloudProbe(canonical: string): Promise<boolean> {
 /** Metadata only; never enumerate or open the folder's documents. `fresh`
  * skips the remembered OS answer (use it where a "no" would enable sharing). */
 export async function isCloudFolder(path: string, options: { fresh?: boolean } = {}): Promise<boolean> {
-  const userHome = homedir();
+  const userHome = osUserHome();
   const absolute = resolve(path);
   const canonical = await realpath(absolute).catch(() => undefined);
   const target = canonical ?? absolute;
@@ -173,7 +181,7 @@ export function cloudService(name: string): string {
 
 /** Every sync app's folder on this computer. Names of the folders only, never their documents. */
 export async function cloudRoots(): Promise<CloudRoot[]> {
-  const userHome = homedir();
+  const userHome = osUserHome();
   const roots: CloudRoot[] = [];
   if (process.platform === "darwin") {
     const storage = posix.join(userHome, "Library", "CloudStorage");

@@ -104,17 +104,17 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
         <Button variant="outline" size="sm" onClick={() => void folders.refetch()}>{t("workspace_files.try_again")}</Button>
       </PanelEmptyState> : <>
         {/* The project folder cannot be removed; its spacer keeps the chevrons aligned with the other rows' menus. */}
-        {main && <div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><FolderRow name={main.name} title={main.path} network={main.location.kind === "network"} brand={main.location.kind === "cloud" ? { service: main.location.service } : undefined} detail={`${folderLocationLabel(main.location)} · ${t("folders.project_folder")}`} onOpen={() => setOpened({ kind: "main" })} /></div><span aria-hidden className="size-8 shrink-0" /></div>}
+        {main && <div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><FolderRow name={main.name} title={main.path} network={main.location.kind === "network"} cloud={main.location.kind === "cloud"} brand={main.location.kind === "cloud" ? { service: main.location.service } : undefined} detail={`${folderLocationLabel(main.location)} · ${t("folders.project_folder")}`} onOpen={() => setOpened({ kind: "main" })} /></div><span aria-hidden className="size-8 shrink-0" /></div>}
         {folders.data.folders.map((folder) => <FileEntryActions key={folder.id} name={folder.name} actions={[{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy,
           onClick: () => void change(() => client!.disconnectProjectFolder(workspaceId!, folder.id), t("folders.removed")) }]}>
-          <FolderRow name={folder.name} title={folder.path} network={folder.location.kind === "network"} brand={folder.location.kind === "cloud" ? { service: folder.location.service } : undefined} unavailable={!folder.available}
+          <FolderRow name={folder.name} title={folder.path} network={folder.location.kind === "network"} cloud={folder.location.kind === "cloud"} brand={folder.location.kind === "cloud" ? { service: folder.location.service } : undefined} unavailable={!folder.available}
             detail={!folder.available ? t("folders.unavailable") : folder.shared?.main ? `${folderLocationLabel(folder.location)} · ${t("folders.shared_project_folder")}` : folderLocationLabel(folder.location)}
             onOpen={() => setOpened({ kind: "local", id: folder.id })} />
         </FileEntryActions>)}
         {folders.data.unconnected?.map((folder) => <UnconnectedFolderRow key={folder.id} folder={folder} busy={shared.busy === folder.id} canChoose={shared.canChoose} onConnect={() => void shared.connect(folder)} />)}
         {remote.data?.folders.map((folder) => <FileEntryActions key={folder.location.id} name={folder.location.folder.name} actions={[{ label: t("projects.remote.unlink"), icon: <Unlink />, destructive: true, disabled: busy,
           onClick: () => void change(async () => client!.unlinkProjectFolder(workspaceId!, (await client!.getProjectDetails(workspaceId!)).revision, folder.location.id), t("folders.removed")) }]}>
-          <FolderRow name={folder.location.folder.name} title={`${folder.location.connectionName} / ${linkedFolderDisplayPath(folder.location.folder) || "/"}`} brand={{ provider: folder.location.folder.namespace?.split(":")[0] }} unavailable={folder.status !== "available"}
+          <FolderRow name={folder.location.folder.name} title={`${folder.location.connectionName} / ${linkedFolderDisplayPath(folder.location.folder) || "/"}`} brand={{ provider: folder.location.folder.namespace?.split(":")[0] }} cloud unavailable={folder.status !== "available"}
             detail={folder.status === "available" ? `${folder.location.connectionName}${folder.location.folder.path ? ` / ${linkedFolderDisplayPath(folder.location.folder)}` : ""}` : folder.error ?? t("folders.unavailable")}
             onOpen={() => setOpened({ kind: "remote", id: folder.location.id })} />
         </FileEntryActions>)}
@@ -125,9 +125,9 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
 }
 
 /** The folder's name beside its provider's logo (or a folder); where it is shows on hover. A problem shows below the name. */
-function FolderRow(props: { name: string; detail: string; title: string; brand?: FolderBrand; network?: boolean; unavailable?: boolean; onOpen: () => void }) {
+function FolderRow(props: { name: string; detail: string; title: string; brand?: FolderBrand; network?: boolean; cloud?: boolean; unavailable?: boolean; onOpen: () => void }) {
   return <FileBrowserRow title={`${props.detail}\n${props.title}`} muted={props.unavailable} disabled={props.unavailable} onClick={props.onOpen} className="disabled:cursor-default"
-    icon={<FolderMark brand={props.brand} network={props.network} empty={props.unavailable} />}
+    icon={<FolderMark brand={props.brand} network={props.network} cloud={props.cloud} empty={props.unavailable} />}
     trailing={!props.unavailable && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50" />}>
     <span className="block truncate">{props.name}</span>
     {props.unavailable && <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-destructive">
@@ -136,11 +136,11 @@ function FolderRow(props: { name: string; detail: string; title: string; brand?:
   </FileBrowserRow>;
 }
 
-/** A folder's mark: its provider's logo, a network drive, or a folder. */
-function FolderMark({ brand, network, empty }: { brand?: FolderBrand; network?: boolean; empty?: boolean }) {
+/** A folder's mark: its provider's logo, a network drive, a cloud folder, or a folder. */
+function FolderMark({ brand, network, cloud, empty }: { brand?: FolderBrand; network?: boolean; cloud?: boolean; empty?: boolean }) {
   const logo = folderLogo(brand);
   if (logo) return <span className="flex size-6 shrink-0 items-center justify-center"><img src={logo} alt="" aria-hidden className={cn("size-5 object-contain", empty && "opacity-50")} /></span>;
-  return network ? <NetworkDriveIcon className="size-6" empty={empty} /> : <FolderIcon className="size-6 shrink-0" empty={empty} />;
+  return network ? <NetworkDriveIcon className="size-6" empty={empty} /> : <FolderIcon className="size-6 shrink-0" cloud={cloud} empty={empty} />;
 }
 
 /**
@@ -154,7 +154,7 @@ function UnconnectedFolderRow(props: { folder: UnconnectedProjectFolder; busy: b
   const detail = folder.main ? folder.found ? t("folders.shared_main_found", { found: folder.found }) : t("folders.shared_main_not_connected", { address: folder.address })
     : t("folders.not_connected", { address: folder.address });
   return <FileBrowserRow title={folder.found ?? folder.address} muted disabled={props.busy || (!folder.found && !props.canChoose)} onClick={props.onConnect} className="min-h-12 disabled:cursor-default"
-    icon={<FolderMark brand={{ service: folder.service }} network={folder.kind === "network"} empty />}
+    icon={<FolderMark brand={{ service: folder.service }} network={folder.kind === "network"} cloud={folder.kind === "cloud"} empty />}
     trailing={<Badge variant="outline" className="h-6 rounded-md">{props.busy ? <Loader2 className="animate-spin" /> : t(action)}</Badge>}>
     <span className="block truncate">{folder.name}</span>
     <span className="block truncate text-[11px] text-muted-foreground">{detail}</span>

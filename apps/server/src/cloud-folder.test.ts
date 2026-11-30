@@ -255,3 +255,20 @@ test("probe failures are not remembered, and fresh or forgotten answers ask agai
   expect(await rememberedCloudProbe("c:\\cases\\b", async () => false)).toBe(false);
   forgetCloudFolderAnswers();
 });
+
+test.skipIf(process.platform !== "darwin")("cloud folders are found in the user's own home while the dev app isolates HOME", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cloud-home-"));
+  const previous = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+  const isolated = spyOn(os, "homedir").mockReturnValue(join(root, "isolated"));
+  process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME = join(root, "user");
+  try {
+    expect(await isCloudFolder(join(root, "user", "Library", "CloudStorage", "Tresorit-Example", "Matters"))).toBe(true);
+    await mkdir(join(root, "isolated", "Library", "CloudStorage", "Tresorit-Example"), { recursive: true });
+    expect(await isCloudFolder(join(root, "isolated", "Library", "CloudStorage", "Tresorit-Example"))).toBe(false);
+  } finally {
+    isolated.mockRestore();
+    if (previous === undefined) delete process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+    else process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});

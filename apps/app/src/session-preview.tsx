@@ -645,7 +645,10 @@ function previewFile(path: string): { content: string; updatedAt: number } {
 let previewAssistantSettings = { ...DEFAULT_ASSISTANT_SETTINGS };
 let previewFolders: ProjectFolders = {
   main: { path: "/Volumes/Mandate/Northstar Legal", name: "Northstar Legal", location: { kind: "network", server: "fs01", share: "mandate", path: "Northstar Legal", volume: "Mandate" } },
-  folders: [{ id: "b2d0f7d4-0000-4000-8000-000000000002", path: "/synthetic/Expert Reports", name: "Expert Reports", available: true, location: { kind: "local" } }],
+  folders: [
+    { id: "b2d0f7d4-0000-4000-8000-000000000002", path: "/synthetic/Expert Reports", name: "Expert Reports", available: true, location: { kind: "local" } },
+    { id: "b2d0f7d4-0000-4000-8000-000000000005", path: "/synthetic/CloudStorage/Tresorit/Client Archive", name: "Client Archive", available: true, location: { kind: "cloud", service: "Tresorit", path: "Client Archive" } },
+  ],
   unconnected: previewParams.has("sharedFolders") ? [
     { id: "b2d0f7d4-0000-5000-8000-000000000003", kind: "cloud", service: "Google Drive", name: "Acme Holdings", main: true, address: "Google Drive › Shared drives/Mandate/Acme Holdings", found: "/Volumes/GoogleDrive/Shared drives/Mandate/Acme Holdings" },
     { id: "b2d0f7d4-0000-5000-8000-000000000004", kind: "network", name: "Expert Witnesses", main: false, address: "smb://fs01/archive/Expert Witnesses" },
