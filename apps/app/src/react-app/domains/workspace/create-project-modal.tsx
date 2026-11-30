@@ -280,7 +280,7 @@ function FolderRow(props: { name: string; detail: string; title?: string; locati
     {props.icon ?? <FolderIcon className="size-5 shrink-0" />}
     <div className="min-w-0 flex-1" title={props.title}>
       <p className="truncate text-sm">{props.name}</p>
-      <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">{props.location && <FolderLocationIcon kind={props.location === "storage" ? "storage" : props.location.kind} className="size-3 shrink-0" />}<span className="truncate">{props.detail}</span></p>
+      <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">{props.location && <FolderLocationIcon kind={props.location === "storage" ? "storage" : props.location.kind} brand={props.location !== "storage" && props.location.kind === "cloud" ? { service: props.location.service } : undefined} className="size-3.5 shrink-0" />}<span className="truncate">{props.detail}</span></p>
     </div>
     {props.onRemove && <Button type="button" variant="ghost" size="icon-sm" aria-label={props.removeLabel} onClick={props.onRemove}><X /></Button>}
   </div>;

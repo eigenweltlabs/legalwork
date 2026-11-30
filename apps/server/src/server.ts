@@ -2796,7 +2796,7 @@ function createRoutes(
       }),
       unconnected: await Promise.all(missing.map(async folder => {
         const found = places && await findSharedFolder(folder, places);
-        return { id: folder.id, kind: folder.kind, name: folder.name, main: folder.main, address: sharedAddress(folder), ...(found ? { found } : {}) };
+        return { id: folder.id, kind: folder.kind, ...(folder.kind === "cloud" ? { service: folder.service } : {}), name: folder.name, main: folder.main, address: sharedAddress(folder), ...(found ? { found } : {}) };
       })),
     };
   };
