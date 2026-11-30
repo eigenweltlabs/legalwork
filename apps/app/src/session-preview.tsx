@@ -922,11 +922,15 @@ const fixtureClient: LegalworkServerClient = {
   folderLocation: async (path) => path.startsWith("/Volumes/") ? { kind: "network", server: "fs01", share: "mandate", path: path.split("/").slice(3).join("/"), volume: path.split("/")[2] ?? "" } : { kind: "local" },
   projectFolderSources: async () => ({ sources: [{ sourceWorkspaceId: workspace.id, connectionId: "visual-cloud", name: "Northstar SharePoint" }] }),
   projectRemoteFolders: async () => ({ revision: 1, initialization: "none", folders: [{
-    location: { id: "4f1c2a8e-0000-4000-8000-000000000001", connectionId: "visual-cloud", connectionName: "Northstar SharePoint", connectionFingerprint: "0".repeat(64), folder: { path: "Matters/Board minutes", name: "Board minutes" } },
+    location: { id: "4f1c2a8e-0000-4000-8000-000000000001", connectionId: "visual-cloud", connectionName: "Northstar SharePoint", connectionFingerprint: "0".repeat(64), folder: { path: "~lw~bWF0dGVycw~Matters/~lw~Ym9hcmQ~Board minutes", name: "Board minutes", namespace: "sharepoint-files:synthetic:drive:root" } },
     connectionId: "project:4f1c2a8e-0000-4000-8000-000000000001", status: "available", limitations: [],
   }] }),
   storageRoots: async () => ({ roots: [{ id: "visual-cloud", name: "Northstar cloud files", kind: "s3", writable: true }] }),
-  storageChildren: async () => ({ entries: [{ name: "Cloud review.md", path: "Cloud review.md", kind: "file", size: 4820, modifiedAt: null }] }),
+  // SharePoint and Google Drive paths carry item IDs; people see only the folder names.
+  storageChildren: async (_workspaceId, _root, path) => ({ entries: [
+    ...(path.split("/").length < 3 ? [{ name: path ? "Board minutes" : "Matters", path: [path, path ? "~lw~Ym9hcmQ~Board minutes" : "~lw~bWF0dGVycw~Matters"].filter(Boolean).join("/"), kind: "folder" as const, modifiedAt: null }] : []),
+    { name: "Cloud review.md", path: [path, "Cloud review.md"].filter(Boolean).join("/"), kind: "file" as const, size: 4820, modifiedAt: null },
+  ] }),
   checkoutStorageFile: async () => ({ localPath: ".legalwork/storage/Cloud review.md", contentType: "text/markdown", version: "1", size: 4820, updatedAt: now, writable: true, localWritable: true }),
   legalMemoryTreeRoots: async () => ({ roots: [{ source_id: "visual-drive", display_name: "Northstar shared drive", kind: "gdrive", project_id: null, status: "ready", files: memoryFiles.length }] }),
   legalMemoryTreeChildren: async (_workspaceId, payload) => ({
