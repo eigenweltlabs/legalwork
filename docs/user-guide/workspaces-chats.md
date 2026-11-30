@@ -58,7 +58,7 @@ In an idle project, wiki or Assistant chat, a normal message appears immediately
 
 If the assistant's reply ends in an error and the queue is empty, send your next message as usual. If messages were already waiting when the reply failed, review them above the composer and choose **Resume queue** when you're ready to send them in order.
 
-When the connection drops or the model provider is busy or unavailable, LegalWork tries again automatically. A card in the chat names the problem, counts down to the next attempt and shows the attempt number. You do not need to do anything while it waits. If the reply then continues, the problem shrinks to a short note such as **Connection lost. Continued automatically.**
+When the connection drops or the model provider is busy or unavailable, LegalWork tries again automatically. A card in the chat names the problem, counts down to the next attempt and shows the attempt number. You do not need to do anything while it waits. If the reply then continues, automatically or after you choose **Retry**, the problem shrinks to a short note such as **Connection lost. The reply continued.**
 
 If the automatic attempts run out, the card stays with a short explanation and one button:
 

@@ -123,6 +123,7 @@ import { QueuedMessagesPanel } from "@/react-app/domains/session/modals/queued-m
 import { deriveOpenTargets, resolvePathOpenTarget, selectAutoOpenTarget, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { usePanelTabStore } from "@/react-app/domains/session/panel/panel-tab-store";
 import {
+  keepLiveRetry,
   seedSessionState,
   seedTodoState,
   captureRunOutcome,
@@ -854,7 +855,10 @@ export function SessionSurface(props: SessionSurfaceProps) {
       const activity = useSessionActivityStore.getState().recordsByWorkspaceId[props.workspaceId]?.[props.sessionId];
       // A prompt submitted while this request was in flight supersedes its idle result.
       if (activity?.runActive && activity.updatedAt > startedAt) return { type: "busy" };
-      const status = statuses[props.sessionId] ?? IDLE_STATUS;
+      const polled = statuses[props.sessionId] ?? IDLE_STATUS;
+      // The engine's active list only says "running". Keep the retry countdown
+      // from the event stream until the next attempt starts.
+      const status = keepLiveRetry(queryClient.getQueryData<SessionStatus>(statusQueryKey), polled);
       useSessionActivityStore.getState().setRunStatus(props.workspaceId, props.sessionId, status);
       return status;
     },

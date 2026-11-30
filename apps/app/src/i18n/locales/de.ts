@@ -7663,7 +7663,7 @@ const de = {
   "chat.error_kind_signin_title": "Ihre Eigenwelt-Anmeldung ist abgelaufen",
   "chat.error_kind_signin_body": "Melden Sie sich auf der Kontoseite erneut an, um weiterzuarbeiten.",
   "chat.error_action_account": "Konto öffnen",
-  "chat.error_recovered": "{title}. Automatisch fortgesetzt.",
+  "chat.error_recovered": "{title}. Die Antwort wurde fortgesetzt.",
   "chat.error_retry_failed": "Der neue Versuch konnte nicht gestartet werden. Versuchen Sie es erneut.",
   "chat.retrying_attempt": "Automatische Wiederholung · Versuch {attempt}",
   "chat.retry_in_seconds": "{seconds} s",

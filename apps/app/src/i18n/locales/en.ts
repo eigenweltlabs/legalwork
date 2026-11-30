@@ -7342,7 +7342,7 @@ export default {
   "chat.error_kind_signin_title": "Your Eigenwelt sign-in has expired",
   "chat.error_kind_signin_body": "Sign in again on the Account page to continue.",
   "chat.error_action_account": "Open Account",
-  "chat.error_recovered": "{title}. Continued automatically.",
+  "chat.error_recovered": "{title}. The reply continued.",
   "chat.error_retry_failed": "The retry could not be started. Try again.",
   "chat.retrying_attempt": "Retrying automatically · attempt {attempt}",
   "chat.retry_in_seconds": "{seconds} s",

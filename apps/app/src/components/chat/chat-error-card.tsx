@@ -105,6 +105,8 @@ export function ChatErrorCard({ text, info, state, idle }: { text: string; info?
   const { readOnly } = useMessageList()
   if (!info) return <CardShell><p className="whitespace-pre-wrap text-sm text-foreground">{text}</p></CardShell>
   if (state === "recovered") return <RecoveredNote text={text} kind={info.kind} />
+  // OpenCode is still retrying this failure; the retry card shows its progress.
+  if (state === "latest" && !idle && info.action === "retry") return null
   const actions: ChatErrorAction[] = !info.action || state !== "latest" || !idle || readOnly ? []
     // A busy model may stay busy; another model answers now.
     : info.kind === "busy" ? ["model", info.action] : [info.action]

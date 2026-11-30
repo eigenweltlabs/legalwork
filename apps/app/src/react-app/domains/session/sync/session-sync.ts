@@ -355,6 +355,14 @@ function isLiveStatus(status: SessionStatus | null | undefined) {
   return status?.type === "busy" || status?.type === "retry";
 }
 
+/**
+ * Snapshots and the engine's active list only know "busy". A retry countdown
+ * from the event stream stays until the next attempt starts or the turn ends.
+ */
+export function keepLiveRetry(current: SessionStatus | undefined, next: SessionStatus): SessionStatus {
+  return next.type === "busy" && current?.type === "retry" ? current : next;
+}
+
 function messageHasVisibleAssistantOutput(message: UIMessage) {
   if (message.role !== "assistant") return false;
   return message.parts.some((part) => {
@@ -1202,6 +1210,8 @@ function applyEvent(
       return;
     case "session.step.started": {
       entry.executionProviders.set(sessionId, event.data.model.providerID);
+      // A new attempt ends the wait of a scheduled retry.
+      setStatus({ type: "busy" });
       if (!isTrackedSession(entry, sessionId)) return;
       const message = {
         id: event.data.assistantMessageID,
@@ -1886,9 +1896,9 @@ export function seedSessionState(
       snapshot.session.id
     ];
   if (isLiveStatus(snapshot.status) || !activity?.runActive) {
-    queryClient.setQueryData(
+    queryClient.setQueryData<SessionStatus>(
       statusKey(workspaceId, snapshot.session.id),
-      snapshot.status,
+      (current) => keepLiveRetry(current, snapshot.status),
     );
   }
   seedTodoState(workspaceId, snapshot.session.id, snapshot.todos);
