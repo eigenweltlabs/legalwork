@@ -73,7 +73,7 @@ Open **Project Home > Notes** to see saved project notes, including ones created
 
 ## Project folders
 
-Open the project's **Files** page to see **Project folders**: every folder connected to the project in one list. Each row shows where the folder is: **This computer**, **Network drive** with the drive's name, the cloud service (such as **Google Drive**), or the connected storage and path. Select a folder to open it and browse its files. Use the folder names at the top to go back. A project that has only its project folder opens straight into it; choose **Project folders** at the top to see the list.
+Open the project's **Files** page to see **Project folders**: every folder connected to the project in one list. Each row shows where the folder is: **This computer**, **Network drive** with the drive's name, the cloud service (such as **Google Drive**), or the connected storage and path. Select a folder to open it and browse its files. Use the folder names at the top to go back. A project that has only its project folder opens straight into it; choose **Project folders** at the top to see the list. The **Project Files** panel beside a chat shows the same list.
 
 To add a folder, choose **Connect a folder** on the Files page, then **On this computer** or **From connected storage**. The assistant can read and edit files in the folders on this computer that you connect. They also appear under **Settings > Permissions > Authorized folders**. A folder you allow only when the assistant asks during a chat stays a permission: it is not added to the project's folders.
 

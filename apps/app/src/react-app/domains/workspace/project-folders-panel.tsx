@@ -1,6 +1,6 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ChevronRight, FolderPlus, Loader2, RotateCw, Unlink } from "lucide-react";
+import { AlertCircle, ChevronRight, FolderPlus, Loader2, PanelRightClose, RotateCw, Unlink } from "lucide-react";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { ProjectFolderLocation, UnconnectedProjectFolder } from "@legalwork/types/workspace";
 import type { LegalworkServerClient, LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn, formatFileSize } from "@/lib/utils";
 import { FileBrowserRow } from "@/react-app/design-system/file-browser-row";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
@@ -25,6 +26,8 @@ import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
 
 type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind: "remote"; id: string };
+/** Where the panel sits: the chat's side panel puts its header in the side panel's top bar and can close it. */
+type Chrome = { headerTarget?: HTMLElement | null; onClose?: () => void };
 
 /**
  * Every folder connected to the project, in one list: the project folder,
@@ -60,12 +63,15 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
     const picked = await pickDirectory({ title: t("folders.connect") });
     if (typeof picked === "string" && client && workspaceId) await change(() => client.connectProjectFolders(workspaceId, [picked]), t("folders.connected"));
   };
+  const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose };
   const others = (folders.data?.folders.length ?? 0) + (folders.data?.unconnected?.length ?? 0) + (remote.data?.folders.length ?? 0);
   // A project with only its own folder opens straight into it, as before.
   const view = opened ?? (folders.data && remote.data && !others ? { kind: "main" } : "list");
   const back = { label: t("folders.title"), onSelect: () => setOpened("list") };
   const connect = client && workspaceId ? <ConnectFolderMenu align="end" disabled={busy}
-    trigger={<Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs"><FolderPlus className="size-3.5" />{t("folders.connect")}</Button>}
+    trigger={local.headerTarget
+      ? <Button variant="ghost" size="icon-sm" aria-label={t("folders.connect")} title={t("folders.connect")}><FolderPlus /></Button>
+      : <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs"><FolderPlus className="size-3.5" />{t("folders.connect")}</Button>}
     onComputer={isDesktopRuntime() ? () => void connectComputerFolder() : undefined}
     onStorage={sources.data?.sources.length ? () => setPicking(true) : undefined} /> : null;
   const picker = picking && client && workspaceId ? <RemoteFolderPicker client={client} sources={sources.data?.sources ?? []} onClose={() => setPicking(false)} onSelect={(folder) => {
@@ -76,20 +82,21 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
   if (view !== "list" && view.kind === "main") return <>{picker}<WorkspaceFilesPanel {...local} parentCrumb={back} /></>;
   if (view !== "list" && view.kind === "local") {
     const folder = folders.data?.folders.find((item) => item.id === view.id);
-    if (folder && client && workspaceId) return <LocalFolderView client={client} workspaceId={workspaceId} root={folder.path} name={folder.name} back={back} onOpenFile={local.onOpenFile} />;
+    if (folder && client && workspaceId) return <LocalFolderView client={client} workspaceId={workspaceId} root={folder.path} name={folder.name} back={back} chrome={chrome} onOpenFile={local.onOpenFile} />;
   }
   if (view !== "list" && view.kind === "remote") {
     const folder = remote.data?.folders.find((item) => item.location.id === view.id);
-    if (folder && client && workspaceId) return <RemoteFolderView client={client} workspaceId={workspaceId} back={back} onOpenFile={onOpenStorageFile}
+    if (folder && client && workspaceId) return <RemoteFolderView client={client} workspaceId={workspaceId} back={back} chrome={chrome} onOpenFile={onOpenStorageFile}
       root={{ id: folder.connectionId, name: folder.location.folder.name, kind: "linked", writable: false, provider: folder.location.folder.namespace?.split(":")[0] }} />;
   }
 
   const main = folders.data?.main;
   return <div className="flex h-full min-h-0 flex-col bg-background/90">
     {picker}
-    <PanelHeader wrapActions title={t("folders.title")}>
+    <PanelHeader wrapActions headerTarget={chrome.headerTarget} title={t("folders.title")}>
       {connect}
       <Button variant="ghost" size="icon-sm" aria-label={t("workspace_files.refresh_folder")} disabled={folders.isFetching || remote.isFetching} onClick={() => void refresh()}><RotateCw className={cn((folders.isFetching || remote.isFetching) && "animate-spin")} /></Button>
+      <ClosePanelButton onClose={chrome.onClose} />
     </PanelHeader>
     <div className="min-h-0 flex-1 overflow-y-auto p-2">
       {folders.isPending ? <ListSkeleton /> : folders.error ? <PanelEmptyState icon={<AlertCircle />} title={t("workspace_files.open_failed_title")} description={projectErrorMessage(folders.error)}>
@@ -149,13 +156,21 @@ function UnconnectedFolderRow(props: { folder: UnconnectedProjectFolder; busy: b
   </FileBrowserRow>;
 }
 
+function ClosePanelButton({ onClose }: { onClose?: () => void }) {
+  return onClose ? <Tooltip>
+    <TooltipTrigger render={<Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t("workspace_files.close_panel")}><PanelRightClose /></Button>} />
+    <TooltipContent>{t("workspace_files.close_panel")}</TooltipContent>
+  </Tooltip> : null;
+}
+
 type Listed = { kind: "file" | "folder"; name: string; path: string; size?: number | null };
 
 /** The same header, breadcrumbs and rows as the project folder's own list. */
-function FolderListing(props: { crumbs: { label: string; onSelect: () => void }[]; entries?: Listed[]; loading: boolean; error: unknown; fetching: boolean; onRefresh: () => void; onOpen: (entry: Listed) => void; footer?: ReactNode }) {
+function FolderListing(props: { crumbs: { label: string; onSelect: () => void }[]; entries?: Listed[]; loading: boolean; error: unknown; fetching: boolean; onRefresh: () => void; onOpen: (entry: Listed) => void; footer?: ReactNode; chrome: Chrome }) {
   return <div className="flex h-full min-h-0 flex-col bg-background/90">
-    <PanelHeader wrapActions title={t("workspace_files.files")}>
+    <PanelHeader wrapActions headerTarget={props.chrome.headerTarget} title={t("workspace_files.files")}>
       <Button variant="ghost" size="icon-sm" aria-label={t("workspace_files.refresh_folder")} disabled={props.fetching} onClick={props.onRefresh}><RotateCw className={cn(props.fetching && "animate-spin")} /></Button>
+      <ClosePanelButton onClose={props.chrome.onClose} />
     </PanelHeader>
     <nav aria-label={t("workspace_files.current_folder")} className="no-scrollbar flex h-(--lw-panel-toolbar-height) shrink-0 items-center gap-0.5 overflow-x-auto whitespace-nowrap border-b border-border/70 bg-background/80 px-2.5 backdrop-blur-xl">
       {props.crumbs.map((crumb, index) => {
@@ -187,19 +202,19 @@ function crumbsFor(back: { label: string; onSelect: () => void }, name: string, 
 }
 
 /** A further folder on this computer, read through the project's file access by absolute path. */
-function LocalFolderView(props: { client: LegalworkServerClient; workspaceId: string; root: string; name: string; back: { label: string; onSelect: () => void }; onOpenFile: (entry: LegalworkWorkspaceDirectoryEntry, permanent?: boolean) => void }) {
+function LocalFolderView(props: { client: LegalworkServerClient; workspaceId: string; root: string; name: string; back: { label: string; onSelect: () => void }; chrome: Chrome; onOpenFile: (entry: LegalworkWorkspaceDirectoryEntry, permanent?: boolean) => void }) {
   const [segments, setSegments] = useState<string[]>([]);
   const separator = props.root.includes("\\") && !props.root.includes("/") ? "\\" : "/";
   const path = [props.root.replace(/[\\/]+$/, ""), ...segments].join(separator);
   const list = useQuery({ queryKey: ["workspace-files", props.workspaceId, path, props.client.baseUrl], queryFn: () => props.client.listWorkspaceDirectory(props.workspaceId, path), staleTime: 15_000, refetchOnWindowFocus: "always" });
   const entries = list.data?.entries.filter((entry) => !entry.name.startsWith(".")).map((entry): Listed & { source: LegalworkWorkspaceDirectoryEntry } => ({ kind: entry.kind === "dir" ? "folder" : "file", name: entry.name, path: entry.path, size: entry.size, source: entry }));
-  return <FolderListing crumbs={crumbsFor(props.back, props.name, segments, (depth) => setSegments((items) => items.slice(0, depth)))}
+  return <FolderListing chrome={props.chrome} crumbs={crumbsFor(props.back, props.name, segments, (depth) => setSegments((items) => items.slice(0, depth)))}
     entries={entries} loading={list.isPending} error={list.error} fetching={list.isFetching} onRefresh={() => void list.refetch()}
     onOpen={(entry) => { if (entry.kind === "folder") setSegments((items) => [...items, entry.name]); else props.onOpenFile({ kind: "file", name: entry.name, path: entry.path, size: entry.size ?? undefined }); }} />;
 }
 
 /** A folder linked from connected storage: only that folder, never the rest of its drive. */
-function RemoteFolderView(props: { client: LegalworkServerClient; workspaceId: string; root: StorageRoot; back: { label: string; onSelect: () => void }; onOpenFile: (root: StorageRoot, file: StorageEntry) => void }) {
+function RemoteFolderView(props: { client: LegalworkServerClient; workspaceId: string; root: StorageRoot; back: { label: string; onSelect: () => void }; chrome: Chrome; onOpenFile: (root: StorageRoot, file: StorageEntry) => void }) {
   const [path, setPath] = useState("");
   const [pages, setPages] = useState<(string | undefined)[]>([undefined]);
   const list = useQuery({
@@ -212,7 +227,7 @@ function RemoteFolderView(props: { client: LegalworkServerClient; workspaceId: s
   });
   const segments = path ? path.split("/") : [];
   const go = (next: string) => { setPath(next); setPages([undefined]); };
-  return <FolderListing crumbs={crumbsFor(props.back, props.root.name, segments.map((segment) => storageDisplayPath(props.root, segment)), (depth) => go(segments.slice(0, depth).join("/")))}
+  return <FolderListing chrome={props.chrome} crumbs={crumbsFor(props.back, props.root.name, segments.map((segment) => storageDisplayPath(props.root, segment)), (depth) => go(segments.slice(0, depth).join("/")))}
     entries={list.data?.entries} loading={list.isPending} error={list.error} fetching={list.isFetching} onRefresh={() => void list.refetch()}
     onOpen={(entry) => { const file = list.data?.entries.find((item) => item.path === entry.path); if (!file) return; if (file.kind === "folder") go(file.path); else props.onOpenFile(props.root, file); }}
     footer={list.data?.nextCursor ? <Button variant="ghost" size="sm" className="mt-1 w-full text-xs text-muted-foreground" onClick={() => setPages((items) => [...items, list.data?.nextCursor])}>{t("projects.remote.next_page")}</Button> : null} />;
