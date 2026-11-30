@@ -417,8 +417,10 @@ export function ProjectSyncNotice(props: {
 }
 
 /**
- * A network folder the project shares that this computer has not connected:
- * until it is, the agent here does not see the files colleagues work on.
+ * A folder the project shares (on a network drive or in a cloud service) that
+ * this computer has not connected: until it is, the agent here does not see
+ * the files colleagues work on. The shared project folder becomes this
+ * project's folder.
  */
 function SharedFolderNotice(props: {
   client: LegalworkServerClient;
@@ -438,16 +440,16 @@ function SharedFolderNotice(props: {
   return (
     <NoticeRow
       className={props.className}
-      icon={<Server />}
+      icon={folder.kind === "cloud" ? <Cloud /> : <Server />}
       tone="warning"
-      title={t("folders.shared_title", { name: folder.name })}
+      title={folder.main ? t("folders.shared_main_title") : t("folders.shared_title", { name: folder.name })}
       actions={<>
-        {folder.found ? <Button size="sm" variant="outline" className="text-xs" disabled={busy} onClick={() => void shared.connect(folder, false)}>{t("folders.connect_found")}</Button> : null}
+        {folder.found ? <Button size="sm" variant="outline" className="text-xs" disabled={busy} onClick={() => void shared.connect(folder, false)}>{t(folder.main ? "folders.use_folder" : "folders.connect_found")}</Button> : null}
         {shared.canChoose ? <Button size="sm" variant={folder.found ? "ghost" : "outline"} className="text-xs" disabled={busy} onClick={() => void shared.connect(folder, true)}>{t("folders.choose_folder")}</Button> : null}
       </>}
     >
       <p>{folder.found
-        ? t("folders.shared_found", { name: folder.name, found: folder.found, owner: who })
+        ? t(folder.main ? "folders.shared_main_found_notice" : "folders.shared_found", { name: folder.name, found: folder.found, owner: who })
         : t("folders.shared_missing", { address: folder.address, owner: who })}</p>
     </NoticeRow>
   );
@@ -525,8 +527,8 @@ function ProjectShareDialog(props: {
   const isOwner = !shared || data.role === "owner";
   const fileBlock = data?.fileSharingDisabledReason;
   const documentsDisabled = fileBlock !== undefined;
-  // Files on a network drive stay on it for everyone, notes and recordings too.
-  const blocked = (key: keyof ProjectSyncScope) => key === "documents" ? documentsDisabled : fileBlock === "network_folder" && (key === "notes" || key === "recordings");
+  // Files on a network drive or in a cloud folder stay there for everyone, notes and recordings too.
+  const blocked = (key: keyof ProjectSyncScope) => documentsDisabled && (key === "documents" || key === "notes" || key === "recordings");
   const settings = draft ?? data?.settings ?? null;
   const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(data?.settings);
   const everyone = members.data ?? [];
@@ -565,7 +567,7 @@ function ProjectShareDialog(props: {
   // With no one else left, saving ends the sharing: the project stays here.
   const save = (next: ProjectSyncSettings) =>
     run(() => (shared && alone ? props.client.stopProjectSync(props.workspaceId) : props.client.saveProjectSync(props.workspaceId,
-      documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, ...(fileBlock === "network_folder" ? { notes: false, recordings: false } : {}) } } : next)));
+      documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next)));
 
   const lastSync = formatTaskDateTime(data?.lastSyncAt);
   const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && documentsDisabled

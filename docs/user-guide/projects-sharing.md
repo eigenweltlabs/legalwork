@@ -16,7 +16,7 @@ All links are optional. Existing records can be selected with read access; creat
 
 Under **Project folders**, choose **Connect a folder** and pick where the project's documents are:
 
-- **On this computer**: any folder your computer shows, including a network drive such as **T:** on Windows or a server volume in Finder on a Mac. LegalWork recognizes network drives and cloud sync folders and labels them.
+- **On this computer**: any folder your computer shows, including a network drive such as **T:** on Windows or a server volume in Finder on a Mac. LegalWork recognizes network drives and cloud folders and labels them.
 - **From connected storage**: a folder in SharePoint, Google Drive or other storage you connected under **Settings > Integrations**. Only the folder you choose belongs to the project, not the whole drive.
 
 Choose **Not sure yet** if you don't know yet. LegalWork then creates a new project folder, and you can connect folders later on the **Files** page. The first folder on this computer becomes the **Project folder**: the assistant works there and saves new files there. Choose **Connect another folder** to add further folders.
@@ -73,25 +73,34 @@ Open **Project Home > Notes** to see saved project notes, including ones created
 
 ## Project folders
 
-Open the project's **Files** page to see **Project folders**: every folder connected to the project in one list. Each row shows where the folder is: **This computer**, **Network drive** with the drive's name, **Cloud sync folder**, or the connected storage and path. Select a folder to open it and browse its files. Use the folder names at the top to go back. A project that has only its project folder opens straight into it; choose **Project folders** at the top to see the list.
+Open the project's **Files** page to see **Project folders**: every folder connected to the project in one list. Each row shows where the folder is: **This computer**, **Network drive** with the drive's name, the cloud service (such as **Google Drive**), or the connected storage and path. Select a folder to open it and browse its files. Use the folder names at the top to go back. A project that has only its project folder opens straight into it; choose **Project folders** at the top to see the list.
 
 To add a folder, choose **Connect a folder** on the Files page, then **On this computer** or **From connected storage**. The assistant can read and edit files in the folders on this computer that you connect. They also appear under **Settings > Permissions > Authorized folders**. A folder you allow only when the assistant asks during a chat stays a permission: it is not added to the project's folders.
 
 To remove a folder, right-click it or open its **…** menu and choose **Remove from project** (for connected storage: **Unlink folder**). The folder and its files stay where they are, and the assistant loses its project access to them. A folder that shows **Not available** is missing or on a drive that is not connected. Reconnect the drive or check the folder.
 
-Further folders on this computer stay with your copy of the project. Sharing the project does not send them or their files to colleagues. Folders on a network drive are the exception: see the next section.
+Further folders on this computer stay with your copy of the project. Sharing the project does not send them or their files to colleagues. Folders on a network drive or in a cloud folder are the exception: see the next section.
 
-## Projects on a network drive
+## Projects on a network drive or in a cloud folder
 
-When the project folder, or a further connected folder, is on a network drive (for example **T:** on Windows or a server volume in Finder), colleagues can open the same files from that drive. So sharing the project sends no files from it. LegalWork shares only where the folder is: the server, the shared drive and the path inside it. The drive letter or volume name does not matter, so the folder is found even if a colleague's computer names the drive differently.
+A network drive (for example **T:** on Windows or a server volume in Finder) and a cloud service's sync app (Google Drive, OneDrive, SharePoint, Dropbox and similar) already give every colleague who has them the same files. So when the project folder, or a further connected folder, is in one of them, sharing the project sends no files from it. LegalWork shares only where the folder is:
 
-- **What is shared** shows that files on a network drive are not uploaded. Documents, notes and recordings stay on the drive. Tabular Reviews, tasks, calendars and project details are still shared.
-- When the project arrives on a colleague's computer, Home shows **Connect "…" on this computer** for each shared network folder, and **Files** lists it as **Not connected on this computer**:
-  - If the drive is connected, LegalWork shows where it found the folder. Select **Connect**.
-  - If not, connect the network drive (or choose **Choose folder**) and pick the same folder on the drive. LegalWork checks that it is the same folder and tells you which one to choose if it is not.
-- Once connected, the folder shows as **Shared project folder** (or with the drive's name for further folders), and the assistant works on the same files as your colleagues. It saves new project documents there.
-- Notes and recordings made on a colleague's computer stay in their own copy for now.
-- When the owner removes a network folder from the project, it leaves the project for everyone. When a member removes it, it is removed only on their computer, and Home offers it again.
+- on a network drive: the server, the shared drive and the path inside it. The drive letter or volume name does not matter.
+- in a cloud folder: the service and the path inside it, such as **Google Drive › Shared drives/Mandate/Acme**. The name of your own sync folder, which usually contains your account, is not shared.
+
+**What is shared** shows that these files are not uploaded. Documents, notes and recordings stay in the folder, and the drive or the cloud service brings them to your colleagues. Tabular Reviews, tasks, calendars and project details are still shared.
+
+When the project arrives on a colleague's computer:
+
+- If their computer has the folder at a place that is the same for everyone (a network share, a SharePoint library or a Google shared drive), LegalWork makes their copy directly on that folder. Nothing else is needed.
+- Otherwise, for example while the drive is not connected or for a folder in a personal area such as **My Drive**, Home shows **Use the shared project folder**, and **Files** lists the folder as **Shared project folder**:
+  - If LegalWork found the folder on their computer, select **Use this folder**.
+  - If not, connect the network drive or sync the cloud folder, or select **Choose folder** and pick it. LegalWork checks that it is the same folder and tells you which one to choose if it is not.
+- The shared folder then becomes the project folder on their computer, and the assistant works on the same files as you. This works while the copy's own folder is still empty. If they already saved files there, the shared folder is connected beside it instead.
+
+Further shared folders show as **Connect "…" on this computer** and are connected beside the project folder with **Connect** or **Choose folder**.
+
+A shared folder belongs to the drive or the cloud service: when a colleague leaves the project or loses access, LegalWork never deletes it or its files. When the owner removes a further shared folder from the project, it leaves the project for everyone. When a member removes it, it is removed only on their computer, and Home offers it again.
 
 ## Linked folders
 

@@ -107,7 +107,7 @@ export type ProjectFolders = {
    * where this computer already has it. Connecting the main one makes it the
    * project folder. Absent from servers older than shared folders.
    */
-  unconnected?: { id: string; name: string; main: boolean; address: string; found?: string }[];
+  unconnected?: { id: string; kind: ProjectSharedFolder["kind"]; name: string; main: boolean; address: string; found?: string }[];
 };
 
 export type ProjectDetails = {

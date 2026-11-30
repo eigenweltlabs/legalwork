@@ -1,6 +1,6 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ChevronRight, FolderPlus, Loader2, RotateCw, Server, Unlink } from "lucide-react";
+import { AlertCircle, ChevronRight, FolderPlus, Loader2, RotateCw, Unlink } from "lucide-react";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { ProjectFolderLocation, UnconnectedProjectFolder } from "@legalwork/types/workspace";
 import type { LegalworkServerClient, LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
@@ -122,22 +122,29 @@ function FolderRow(props: { name: string; detail: string; title: string; locatio
     trailing={!props.unavailable && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50" />}>
     <span className="block truncate">{props.name}</span>
     <span className={cn("flex min-w-0 items-center gap-1.5 text-[11px]", props.unavailable ? "text-destructive" : "text-muted-foreground")}>
-      {props.unavailable ? <AlertCircle className="size-3 shrink-0" /> : <FolderLocationIcon location={props.location} className="size-3 shrink-0" />}
+      {props.unavailable ? <AlertCircle className="size-3 shrink-0" /> : <FolderLocationIcon kind={props.location === "storage" ? "storage" : props.location.kind} className="size-3 shrink-0" />}
       <span className="truncate">{props.detail}</span>
     </span>
   </FileBrowserRow>;
 }
 
-/** A network folder colleagues share that this computer has not connected: one click connects it where it was found, or asks for it. */
+/**
+ * A folder colleagues share that this computer has not connected: one click
+ * uses it where it was found, or asks for it. The shared project folder
+ * becomes this project's folder.
+ */
 function UnconnectedFolderRow(props: { folder: UnconnectedProjectFolder; busy: boolean; canChoose: boolean; onConnect: () => void }) {
   const { folder } = props;
+  const action = !folder.found ? "folders.choose_folder" : folder.main ? "folders.use_folder" : "folders.connect_found";
+  const detail = folder.main ? folder.found ? t("folders.shared_main_found", { found: folder.found }) : t("folders.shared_main_not_connected", { address: folder.address })
+    : t("folders.not_connected", { address: folder.address });
   return <FileBrowserRow title={folder.found ?? folder.address} muted disabled={props.busy || (!folder.found && !props.canChoose)} onClick={props.onConnect} className="min-h-12 disabled:cursor-default"
     icon={<FolderIcon className="size-6 shrink-0" empty />}
-    trailing={<Badge variant="outline" className="h-6 rounded-md">{props.busy ? <Loader2 className="animate-spin" /> : t(folder.found ? "folders.connect_found" : "folders.choose_folder")}</Badge>}>
+    trailing={<Badge variant="outline" className="h-6 rounded-md">{props.busy ? <Loader2 className="animate-spin" /> : t(action)}</Badge>}>
     <span className="block truncate">{folder.name}</span>
     <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-      <Server className="size-3 shrink-0" />
-      <span className="truncate">{t(folder.main ? "folders.shared_main_not_connected" : "folders.not_connected", { address: folder.address })}</span>
+      <FolderLocationIcon kind={folder.kind} className="size-3 shrink-0" />
+      <span className="truncate">{detail}</span>
     </span>
   </FileBrowserRow>;
 }
