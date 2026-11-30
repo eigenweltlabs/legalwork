@@ -103,9 +103,17 @@ export async function configuredCloudRoots(platform: NodeJS.Platform, userHome: 
   return [...new Set(results.flat())].filter(path => paths.isAbsolute(path));
 }
 
+/**
+ * The OS user's home, where sync apps keep their folders. The dev app gives
+ * the engine an isolated HOME and passes the user's own home separately.
+ */
+function osUserHome(): string {
+  return process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME?.trim() || homedir();
+}
+
 /** Metadata only; never enumerate or open the folder's documents. */
 export async function isCloudFolder(path: string): Promise<boolean> {
-  const userHome = homedir();
+  const userHome = osUserHome();
   const absolute = resolve(path);
   const canonical = await realpath(absolute).catch(() => absolute);
   if (process.platform === "darwin" && (isMacCloudFolder(absolute, userHome) || isMacCloudFolder(canonical, userHome))) return true;
@@ -142,7 +150,7 @@ export function cloudService(name: string): string {
 
 /** Every sync app's folder on this computer. Names of the folders only, never their documents. */
 export async function cloudRoots(): Promise<CloudRoot[]> {
-  const userHome = homedir();
+  const userHome = osUserHome();
   const roots: CloudRoot[] = [];
   if (process.platform === "darwin") {
     const storage = posix.join(userHome, "Library", "CloudStorage");
