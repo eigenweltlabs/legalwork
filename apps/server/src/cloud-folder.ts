@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { readFile, realpath } from "node:fs/promises";
+import { readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, posix, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
-import { isWindowsCloudFolder } from "./cloud-folder-windows.js";
+import { isWindowsCloudFolder, windowsCloudRoots } from "./cloud-folder-windows.js";
 
 const exec = promisify(execFile);
 const knownConfigRoots = new Map<string, string[]>();
@@ -153,4 +153,44 @@ export async function isCloudFolder(path: string, options: { fresh?: boolean } =
   // drive or client that is not connected yet.
   if (!canonical || (process.platform !== "win32" && process.platform !== "darwin")) return await osCloudProbe(target);
   return await rememberedCloudProbe(process.platform === "win32" ? canonical.toLowerCase() : canonical, () => osCloudProbe(canonical), options.fresh);
+}
+
+/** A sync app's folder on this computer: the service, and where its files start. */
+export type CloudRoot = { service: string; root: string };
+
+/**
+ * The service a sync folder belongs to, from its folder or registration
+ * name. The rest of that name (often the account) never leaves this computer.
+ */
+export function cloudService(name: string): string {
+  const services: [RegExp, string][] = [
+    [/^OneDrive-SharedLibraries/i, "SharePoint"], [/^OneDrive/i, "OneDrive"], [/^GoogleDrive/i, "Google Drive"],
+    [/^Dropbox/i, "Dropbox"], [/^Box\b/i, "Box"], [/^(iCloud|com~apple~CloudDocs)/i, "iCloud Drive"],
+    [/^Nextcloud/i, "Nextcloud"], [/^ownCloud/i, "ownCloud"], [/^Tresorit/i, "Tresorit"],
+  ];
+  return services.find(([pattern]) => pattern.test(name))?.[1] ?? (name.split(/[-!|]/)[0].trim() || "Cloud");
+}
+
+/** Every sync app's folder on this computer. Names of the folders only, never their documents. */
+export async function cloudRoots(): Promise<CloudRoot[]> {
+  const userHome = homedir();
+  const roots: CloudRoot[] = [];
+  if (process.platform === "darwin") {
+    const storage = posix.join(userHome, "Library", "CloudStorage");
+    for (const entry of await readdir(storage, { withFileTypes: true }).catch(() => [])) {
+      if (entry.isDirectory()) roots.push({ service: cloudService(entry.name), root: posix.join(storage, entry.name) });
+    }
+    roots.push({ service: "iCloud Drive", root: posix.join(userHome, "Library", "Mobile Documents", "com~apple~CloudDocs") });
+  }
+  if (process.platform === "win32") roots.push(...(await windowsCloudRoots().catch(() => [])).map(({ name, root }) => ({ service: cloudService(name), root })));
+  for (const root of await configuredCloudRoots(process.platform, userHome, process.env)) roots.push({ service: cloudService(basename(root)), root });
+  return roots;
+}
+
+/** Where a folder is inside a sync app's folder: its service and the path from that folder's start. */
+export function cloudPlace(path: string, roots: CloudRoot[], platform: NodeJS.Platform = process.platform): { service: string; path: string } | undefined {
+  const paths = platform === "win32" ? win32 : posix;
+  const root = roots.filter((item) => isWithinCloudRoot(path, [item.root], platform)).sort((a, b) => b.root.length - a.root.length)[0];
+  if (!root) return undefined;
+  return { service: root.service, path: paths.relative(root.root, path).split(/[\\/]+/).filter(Boolean).join("/") };
 }

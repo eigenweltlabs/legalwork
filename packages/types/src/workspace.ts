@@ -59,10 +59,14 @@ export type ProjectRemoteFolderStatus = {
   limitations: string[];
 };
 
-/** Where a folder on this computer lives. A network share is named as every colleague's computer names it. */
+/**
+ * Where a folder on this computer lives. A network share is named as every
+ * colleague's computer names it; a cloud folder by its service and the path
+ * inside the sync app's folder, when LegalWork knows that folder.
+ */
 export type ProjectFolderLocation =
   | { kind: "local" }
-  | { kind: "cloud" }
+  | { kind: "cloud"; service?: string; path?: string }
   | { kind: "network"; server: string; share: string; path: string; volume: string };
 
 /** A further folder on this computer that the user connected to the project. Only on this computer. */
@@ -70,20 +74,24 @@ export const projectLocalFolderSchema = z.object({ id: z.string().uuid(), path: 
 export type ProjectLocalFolder = z.infer<typeof projectLocalFolderSchema>;
 
 /**
- * A project folder on a network drive, shared with a synced project as a
- * reference: colleagues open the same share on their own computers, so its
- * files never travel. Named by server, share and the path inside the share.
+ * A project folder that something other than LegalWork syncs (a network
+ * drive, or a cloud service's sync app), shared with a synced project as a
+ * reference: colleagues open the same folder on their own computers, so its
+ * files never travel through the firm. A network folder is named by server,
+ * share and path; a cloud folder by its service and the path inside it.
  */
-export const projectNetworkFolderSchema = z.object({
+const sharedFolderFields = {
   id: z.string().uuid(),
   /** The project's own folder, where its documents are; otherwise a further connected folder. */
   main: z.boolean(),
-  server: z.string().min(1).max(255),
-  share: z.string().min(1).max(255),
   path: z.string().max(4096),
   name: z.string().min(1).max(255),
-}).strict();
-export type ProjectNetworkFolder = z.infer<typeof projectNetworkFolderSchema>;
+};
+export const projectSharedFolderSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("network"), ...sharedFolderFields, server: z.string().min(1).max(255), share: z.string().min(1).max(255) }).strict(),
+  z.object({ kind: z.literal("cloud"), ...sharedFolderFields, service: z.string().min(1).max(100) }).strict(),
+]);
+export type ProjectSharedFolder = z.infer<typeof projectSharedFolderSchema>;
 
 /** The project's folders on this computer, as the Files page lists them. */
 export type UnconnectedProjectFolder = NonNullable<ProjectFolders["unconnected"]>[number];
@@ -91,13 +99,13 @@ export type UnconnectedProjectFolder = NonNullable<ProjectFolders["unconnected"]
 export type ProjectFolders = {
   /** The project folder: the agent's working folder, where new files go. */
   main: { path: string; name: string; location: ProjectFolderLocation };
-  /** `shared`: the network folder this connected folder opens, when the project shares it with colleagues. */
+  /** `shared`: the shared folder this connected folder opens, when the project shares it with colleagues. */
   folders: (ProjectLocalFolder & { name: string; location: ProjectFolderLocation; available: boolean; shared?: { main: boolean } })[];
   /**
-   * Network folders the project shares that are not connected on this
-   * computer yet. `address` names the share as people know it; `found` is
-   * where this computer already has it, ready to connect with one click.
-   * Absent from servers older than shared network folders.
+   * Network and cloud folders the project shares that this computer has not
+   * connected yet. `address` names the folder as people know it; `found` is
+   * where this computer already has it. Connecting the main one makes it the
+   * project folder. Absent from servers older than shared folders.
    */
   unconnected?: { id: string; name: string; main: boolean; address: string; found?: string }[];
 };
@@ -110,8 +118,8 @@ export type ProjectDetails = {
   personalizationPrompt?: string;
   remote?: ProjectRemote;
   localFolders?: ProjectLocalFolder[];
-  /** Network folders shared with the synced project as references (see projectNetworkFolderSchema). */
-  networkFolders?: ProjectNetworkFolder[];
+  /** Network and cloud folders shared with the synced project as references (see projectSharedFolderSchema). */
+  sharedFolders?: ProjectSharedFolder[];
   /**
    * The firm's id for this project once it syncs. Kept with the folder, so a
    * folder added again (or found again after a reinstall) is recognised as the

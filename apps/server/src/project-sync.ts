@@ -22,7 +22,7 @@ import { z } from "zod";
 import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
-import { joinProjectRemote, shareNetworkFolders, splitProjectRemote } from "./network-folders.js";
+import { findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
 import { hashInWorker } from "./file-hash-worker.js";
@@ -48,7 +48,7 @@ import {
   readProjectDetails,
   setProjectSyncId,
   updateProjectDetails,
-  updateProjectNetworkFolders,
+  updateProjectSharedFolders,
   updateProjectPersonalization,
 } from "./project-store.js";
 import {
@@ -240,23 +240,23 @@ function workspaceOf(config: ServerConfig, workspaceId: string): WorkspaceInfo |
 }
 
 /**
- * Why this project's files stay off the firm: its folder is a cloud sync
- * client's (documents go through that client), or on a network drive, where
- * colleagues open the same files from the same share. A copy whose project
- * folder is on a colleague's network drive keeps its files off the firm too.
+ * Why this project's files stay off the firm: its folder is in a cloud
+ * service's sync app or on a network drive, which already carries them to
+ * every colleague who has that service or drive. Its documents, notes and
+ * recordings stay there. A copy of a project whose folder is such a folder
+ * keeps its files off the firm too, wherever its own folder is.
  */
 type FileSharingBlock = "cloud_folder" | "network_folder" | undefined;
 
 async function fileSharingBlock(workspace: WorkspaceInfo, options: { fresh?: boolean } = {}): Promise<FileSharingBlock> {
   if (await isCloudFolder(workspaceContentPath(workspace), options)) return "cloud_folder";
   if (await isNetworkFolder(workspaceContentPath(workspace))) return "network_folder";
-  const details = await readProjectDetails(workspace.path).catch(() => null);
-  return details?.networkFolders?.some((folder) => folder.main) ? "network_folder" : undefined;
+  const main = (await readProjectDetails(workspace.path).catch(() => null))?.sharedFolders?.find((folder) => folder.main);
+  return main ? `${main.kind}_folder` : undefined;
 }
 
 function folderSettings(settings: ProjectSyncSettings, block: FileSharingBlock): ProjectSyncSettings {
-  if (block === "network_folder") return { ...settings, scope: { ...settings.scope, documents: false, notes: false, recordings: false } };
-  return block === "cloud_folder" ? { ...settings, scope: { ...settings.scope, documents: false } } : settings;
+  return block ? { ...settings, scope: { ...settings.scope, documents: false, notes: false, recordings: false } } : settings;
 }
 
 async function folderAvailable(path: string): Promise<boolean> {
@@ -345,10 +345,10 @@ async function pushOne(
     case "create": {
       const workspace = workspaceOf(config, link.workspaceId);
       if (!workspace) return;
-      // The project's folders on network drives go up as references with it.
-      await shareNetworkFolders(workspace).catch(() => false);
+      // The project's folders on network drives and in cloud services go up as references with it.
+      await shareProjectFolders(workspace).catch(() => false);
       const details = await readProjectDetails(workspace.path);
-      const folders = joinProjectRemote(details.remote, details.networkFolders);
+      const folders = joinProjectRemote(details.remote, details.sharedFolders);
       const remote = await platform.createProject(client, {
         id: link.projectId,
         name: nameOf(workspace),
@@ -414,11 +414,13 @@ async function pushPersonalization(platform: ProjectSyncPlatform, client: Intake
 // --- Pull ------------------------------------------------------------------------
 
 /** A registered local project whose folder already carries this firm project's id. */
-async function registeredCopy(config: ServerConfig, store: ProjectSyncStore, projectId: string): Promise<WorkspaceInfo | null> {
+async function registeredCopy(config: ServerConfig, store: ProjectSyncStore, projectId: string, sharedFolder?: string): Promise<WorkspaceInfo | null> {
   for (const workspace of config.workspaces) {
     if (store.linkByWorkspace(workspace.id)) continue;
     const details = await readProjectDetails(workspace.path).catch(() => null);
     if (details?.syncProjectId === projectId) return workspace;
+    // One of the member's own projects already is the project's shared folder.
+    if (sharedFolder && resolve(workspaceContentPath(workspace)) === resolve(sharedFolder)) return workspace;
   }
   return null;
 }
@@ -478,7 +480,9 @@ async function applyRemoteDetails(config: ServerConfig, store: ProjectSyncStore,
  * it as their copy or keep the two apart, and until then nothing arrives.
  */
 async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: string, remote: RemoteProject): Promise<boolean> {
-  let registered = await registeredCopy(config, store, remote.id);
+  // The project's folder on a network drive or in a cloud service, when this computer has it too.
+  const shared = remote.remote ? await findSharedProjectFolder(remote.remote).catch(() => undefined) : undefined;
+  let registered = await registeredCopy(config, store, remote.id, shared);
   if (registered && remote.role !== "owner") {
     if (store.isRemoved(remote.id)) return false;
     const offer = store.offer(remote.id);
@@ -497,6 +501,16 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
   // does the owner's own; a copy sync made (now, or in a round that was
   // interrupted) is one it may take away again.
   let origin: ProjectLink["origin"] = registered || remote.role === "owner" ? "local" : "remote";
+  // The copy is made on the shared folder, unless the member kept it apart from their own project there.
+  if (!workspace && shared && store.offer(remote.id)?.decision !== "separate" && !(await unregisteredCopy(config, config.projectsDirectory || defaultProjectRoot(), remote.id))) {
+    workspace = await registerLocalProject(config, { folderPath: shared, name: remote.name, preset: "starter", position: "last" })
+      .then((registration) => registration.workspace, () => null);
+    // The drive's or the service's folder, never sync's to delete.
+    if (workspace) {
+      await setProjectSyncId(workspace.path, remote.id);
+      origin = "local";
+    }
+  }
   if (!workspace) {
     const root = config.projectsDirectory || defaultProjectRoot();
     const existing = await unregisteredCopy(config, root, remote.id);
@@ -536,14 +550,14 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
   return true;
 }
 
-/** The firm's folder references: storage links become the project's remote folders, network folders its shared network folders. */
+/** The firm's folder references: storage links become the project's remote folders, network and cloud folders its shared folders. */
 async function applyRemoteFolders(workspace: WorkspaceInfo, folders: NonNullable<RemoteProject["remote"]>): Promise<void> {
   const current = await readProjectDetails(workspace.path);
-  const { remote, network } = splitProjectRemote(folders);
-  // Network references alone leave a project without storage links as it was.
+  const { remote, shared } = splitProjectRemote(folders);
+  // Shared folders alone leave a project without storage links as it was.
   const unchanged = current.remote ? JSON.stringify(current.remote) === JSON.stringify(remote) : !remote.folders.length && remote.initialization === "none";
   if (!unchanged) await updateProjectRemote(workspace.path, remote, current.revision);
-  if (JSON.stringify(current.networkFolders ?? []) !== JSON.stringify(network)) await updateProjectNetworkFolders(workspace.path, () => network);
+  if (JSON.stringify(current.sharedFolders ?? []) !== JSON.stringify(shared)) await updateProjectSharedFolders(workspace.path, () => shared);
 }
 
 async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink, remote: RemoteProject): Promise<void> {
@@ -1328,7 +1342,7 @@ export async function saveProjectSyncSettings(
   // Ask the OS again: a remembered "no" must never be what turns document sharing on.
   const block = await fileSharingBlock(workspace, { fresh: true });
   if (settings.scope.documents && block === "cloud_folder") {
-    throw new ApiError(409, "project_sync_cloud_folder", "File sharing cannot be enabled for cloud folders. Link a Cloud Folder instead.");
+    throw new ApiError(409, "project_sync_cloud_folder", "Files in a cloud folder are not uploaded: colleagues open them from their own sync app.");
   }
   if (settings.scope.documents && block === "network_folder") {
     throw new ApiError(409, "project_sync_network_folder", "Files on a network drive are not uploaded: colleagues open them from the same drive.");
@@ -1594,9 +1608,24 @@ export async function noteProjectFoldersChanged(config: ServerConfig, workspaceI
   const workspace = workspaceOf(config, workspaceId);
   if (!link || link.state !== "active" || !workspace) return;
   const details = await readProjectDetails(workspace.path);
-  const remote = joinProjectRemote(details.remote, details.networkFolders);
+  const remote = joinProjectRemote(details.remote, details.sharedFolders);
   if (!remote) return;
   store.enqueue(link.projectId, { kind: "remote", remote, changedAt: new Date().toISOString() });
+  scheduleProjectSync(config);
+}
+
+/**
+ * A copy's project folder is now the project's shared folder: the drive's or
+ * the cloud service's, never sync's to delete, and changes are watched there.
+ */
+export async function noteProjectFolderMoved(config: ServerConfig, workspaceId: string): Promise<void> {
+  const store = await projectSyncStore(config);
+  store.updateLink(workspaceId, { origin: "local" });
+  store.releaseCopy(workspaceId);
+  const current = watchers.get(keyOf(config));
+  current?.get(workspaceId)?.close();
+  current?.delete(workspaceId);
+  workspacesChanged(config);
   scheduleProjectSync(config);
 }
 

@@ -5,7 +5,7 @@ import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProjec
 import { prepareManagedCoreLibrary } from "../managed-core-library.js";
 import { validateProjectReferences, projectReferenceOptions } from "../back-office/project-references.js";
 import type { registerProjectFolderRoutes } from "./project-folders.js";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { canonicalFilePath, withFileWriteLock } from "../file-write-lock.js";
 import { recordAudit } from "../audit.js";
@@ -186,6 +186,27 @@ export async function createLocalProjectFolder(config: ServerConfig, name: strin
   const folderPath = join(projectHome(config, id), "files");
   await mkdir(folderPath, { recursive: true, mode: 0o700 });
   return { folderPath, id };
+}
+
+/**
+ * Moves a project to another folder, once: only while its folder is the one
+ * LegalWork made for it and still holds no files, as a shared project's copy
+ * does until it finds the project's shared folder. Its own data stays where
+ * it is. Undefined when the project cannot move.
+ */
+export async function moveLocalProjectFolder(config: ServerConfig, workspace: WorkspaceInfo, folderPath: string): Promise<WorkspaceInfo | undefined> {
+  const current = workspace.contentPath;
+  const target = await canonicalFilePath(resolve(folderPath));
+  if (!current || resolve(dirname(current)) !== resolve(workspace.path) || workspace.previousPath) return undefined;
+  if ((await readdir(current).catch(() => [])).some((name) => !name.startsWith("."))) return undefined;
+  if (config.workspaces.some((entry) => resolve(workspaceContentPath(entry)) === target)) return undefined;
+  await assertProjectFolderIndependent(target, await new WikiStore(config).list({ registrationsOnly: true }));
+  const moved: WorkspaceInfo = { ...workspace, contentPath: target };
+  config.workspaces = config.workspaces.map((entry) => entry.id === workspace.id ? moved : entry);
+  await commitRegisteredEngineProjects(config, () => persistServerWorkspaceState(config, [moved]), moved);
+  // Only an empty folder goes; anything left in it stays.
+  await rmdir(current).catch(() => undefined);
+  return moved;
 }
 
 /** Change a workspace's display name and persist the registry; false when there is no such workspace. */
