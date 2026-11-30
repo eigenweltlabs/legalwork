@@ -42,7 +42,7 @@ export function registerProjectFolderRoutes(options: {
       const item = await lookup(selection.sourceWorkspaceId, selection.connectionId);
       enabled(item);
       if (ctx) options.personalAccess?.(ctx, item);
-      oauth.bind(selection.sourceWorkspaceId, item.id, item);
+      oauth.bind(item.workspaceId, item.id, item);
       const folder = await withStorage(item, (adapter) => captureFolder(adapter, selection.path, item.name));
       if (result.some(({ location }) => location.connectionId === item.id && location.folder.path === folder.path)) continue;
       result.push({ sourceWorkspaceId: selection.sourceWorkspaceId, location: {
@@ -84,7 +84,7 @@ export function registerProjectFolderRoutes(options: {
       for (const candidate of new Set([workspaceId, ...config.workspaces.filter((workspace) => workspace.workspaceType === "local").map((workspace) => workspace.id)])) {
         const available = await lookup(candidate, location.connectionId).catch(() => null);
         if (!available || !available.enabled || available.team?.installed === false || available.team?.orgId !== location.organizationId || connectionFingerprint(available) !== location.connectionFingerprint) continue;
-        if (available.config.kind === "oauth" && !(await oauth.status(oauth.key(candidate, available.id, available))).connected) continue;
+        if (available.config.kind === "oauth" && !(await oauth.status(oauth.key(available.workspaceId, available.id, available))).connected) continue;
         source = candidate;
         break;
       }
@@ -97,7 +97,7 @@ export function registerProjectFolderRoutes(options: {
     enabled(item);
     if (location.organizationId !== item.team?.orgId || location.connectionFingerprint !== connectionFingerprint(item))
       throw new ApiError(409, "storage_namespace_changed", "This connection's account or root changed. Relink the folder to confirm its location.");
-    oauth.bind(source, item.id, item);
+    oauth.bind(item.workspaceId, item.id, item);
     projectFolderScopes.set(item, location.folder);
     return item;
   };

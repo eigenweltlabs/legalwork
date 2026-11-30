@@ -107,9 +107,9 @@ export function registerStorageRoutes({
     }
   };
   const base = "/workspace/:id/storage";
-  // The member's own connections, unless the firm allows none (they are kept, not shown).
+  // The member's own connections in every project, unless the firm allows none (they are kept, not shown).
   const personal = async (workspaceId: string) =>
-    (await appliedOrgPolicy(config, "storage.allowPersonal"))?.value === false ? [] : [...await store.list(workspaceId), ...await accounts.list(workspaceId)];
+    (await appliedOrgPolicy(config, "storage.allowPersonal"))?.value === false ? [] : [...await store.list(), ...await accounts.list(workspaceId)];
   const workspace = async (ctx: RequestContext) => (await resolveWorkspace(config, ctx.params.id)).id;
   const canWrite = (ctx: RequestContext) =>
     !config.readOnly &&
@@ -152,7 +152,7 @@ export function registerStorageRoutes({
           "This storage is read-only. Change its access in Integrations to write files.",
         );
     }
-    if (!isCloudStorage(item.config)) oauth.bind(await workspace(ctx), item.id, item);
+    if (!isCloudStorage(item.config)) oauth.bind(item.workspaceId, item.id, item);
     return item;
   };
   const parsedInput = async (ctx: RequestContext, id?: string) => {
@@ -173,7 +173,7 @@ export function registerStorageRoutes({
       await accounts.validate(input);
       input = await accounts.bind(input);
     }
-    if (id && !isCloudStorage(input.config)) oauth.bind(await workspace(ctx), id, input);
+    if (previous && !isCloudStorage(input.config)) oauth.bind(previous.workspaceId, previous.id, input);
     return input;
   };
   addRoute(routes, "GET", "/storage/project-sources", "host", async (ctx) => {
@@ -188,7 +188,7 @@ export function registerStorageRoutes({
       if (shared.status.error) error = shared.status.error;
       for (const item of [...personal, ...shared.connections]) {
         if (!item.enabled || item.team?.installed === false || seen.has(item.id) || (isCloudStorage(item.config) && item.config.provider === "sharepoint-files" && !item.config.driveId)) continue;
-        if (item.config.kind === "oauth" && !isCloudStorage(item.config) && !(await oauth.status(oauth.key(workspace.id, item.id, item))).connected) continue;
+        if (item.config.kind === "oauth" && !isCloudStorage(item.config) && !(await oauth.status(oauth.key(item.workspaceId, item.id, item))).connected) continue;
         seen.add(item.id);
         sources.push({ sourceWorkspaceId: workspace.id, connectionId: item.id, name: item.name });
       }
@@ -201,10 +201,9 @@ export function registerStorageRoutes({
   });
   addRoute(routes, "GET", `${base}/:storageId/oauth`, "host", async (ctx) => {
     requireClientScope(ctx, "owner");
-    const id = await workspace(ctx);
-    const item = await lookup(id, ctx.params.storageId);
+    const item = await lookup(await workspace(ctx), ctx.params.storageId);
     if (isCloudStorage(item.config)) return jsonResponse({ connected: true, pending: false });
-    return jsonResponse(await oauth.status(oauth.key(id, item.id, item)));
+    return jsonResponse(await oauth.status(oauth.key(item.workspaceId, item.id, item)));
   });
   addRoute(routes, "POST", `${base}/:storageId/oauth`, "host", async (ctx) => {
     requireClientScope(ctx, "owner");
@@ -212,21 +211,20 @@ export function registerStorageRoutes({
     const item = await selected(ctx);
     const id = await workspace(ctx);
     if (isCloudStorage(item.config)) throw new ApiError(409, "storage_account_reused", "Manage this account in File Storage settings. Folder views reuse its existing sign-in.");
-    const key = oauth.key(id, item.id, item);
+    const key = oauth.key(item.workspaceId, item.id, item);
     return jsonResponse(await oauth.start(key, item, async () => {
       try {
         const current = await lookup(id, item.id);
-        return current.enabled && current.team?.installed !== false && oauth.key(id, current.id, current) === key;
+        return current.enabled && current.team?.installed !== false && oauth.key(current.workspaceId, current.id, current) === key;
       } catch { return false; }
     }));
   });
   addRoute(routes, "DELETE", `${base}/:storageId/oauth`, "host", async (ctx) => {
     requireClientScope(ctx, "owner");
     ensureWritable(config);
-    const id = await workspace(ctx);
-    const item = await lookup(id, ctx.params.storageId);
+    const item = await lookup(await workspace(ctx), ctx.params.storageId);
     if (isCloudStorage(item.config)) throw new ApiError(409, "storage_account_reused", "Disconnect the account in File Storage settings. Removing a folder view preserves its sign-in.");
-    await oauth.disconnect(oauth.key(id, item.id, item));
+    await oauth.disconnect(oauth.key(item.workspaceId, item.id, item));
     return jsonResponse({ ok: true });
   });
   addRoute(routes, "GET", base, "host", async (ctx) => {
@@ -275,10 +273,9 @@ export function registerStorageRoutes({
       if (isConnectorStorageId(ctx.params.storageId ?? "")) throw new ApiError(409, "storage_account_reused", "Manage the account in File Storage settings, or add a separate folder view.");
       const input = await parsedInput(ctx, ctx.params.storageId);
       if (ctx.params.storageId) {
-        const id = await workspace(ctx);
-        const previous = await lookup(id, ctx.params.storageId);
+        const previous = await lookup(await workspace(ctx), ctx.params.storageId);
         if (JSON.stringify(previous.config) !== JSON.stringify(input.config) || previous.readOnly !== input.readOnly || !input.enabled)
-          await oauth.disconnect(oauth.key(id, previous.id, previous));
+          await oauth.disconnect(oauth.key(previous.workspaceId, previous.id, previous));
       }
       if (method === "PUT" && isTeamStorage(ctx.params.storageId)) {
         const version = z.coerce.number().int().positive().safeParse(ctx.url.searchParams.get("version"));
@@ -340,7 +337,7 @@ export function registerStorageRoutes({
     }
     // Promotion is explicit and the platform save has succeeded. Remove only
     // this local copy so it does not appear twice in the administrator's app.
-    if (localId && !isConnectorStorageId(localId)) await store.remove(workspaceId, localId);
+    if (localId && !isConnectorStorageId(localId)) await store.remove(localId);
     team.invalidate(workspaceId);
     return jsonResponse({ ok: true }, 201);
   });
@@ -373,9 +370,9 @@ export function registerStorageRoutes({
       await team.request(workspaceId, "DELETE", `/${teamStorageId(ctx.params.storageId)}`, { version: version.data });
       team.invalidate(workspaceId);
     } else {
-      const item = await store.get(workspaceId, ctx.params.storageId);
-      await oauth.disconnect(oauth.key(workspaceId, item.id, item));
-      await store.remove(workspaceId, ctx.params.storageId);
+      const item = await store.get(ctx.params.storageId);
+      await oauth.disconnect(oauth.key(item.workspaceId, item.id, item));
+      await store.remove(ctx.params.storageId);
     }
     return jsonResponse({ ok: true });
   });
