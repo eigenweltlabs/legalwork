@@ -18,7 +18,8 @@ export function ProjectFilesPage({ local, connected }: {
         <h1 className="text-2xl font-semibold tracking-tight">{t("projects.files")}</h1>
         <p className="mt-1.5 text-sm text-muted-foreground">{t("project_browser.files_description")}</p>
       </header>
-      <section className="min-h-[32rem] min-w-0 flex-1 overflow-hidden rounded-xl border border-border/70" aria-label={t("folders.title")}>
+      {/* The clip keeps the panel header's blur inside the rounded corners; the panel fills the card. */}
+      <section className="flex min-h-[32rem] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 [clip-path:inset(0_round_var(--radius-xl))] [&>*]:flex-1" aria-label={t("folders.title")}>
         <ProjectFoldersPanel local={{ ...local, searchable: true, uploadPlacement: "header" }} onOpenStorageFile={connected.onOpenStorageFile} />
       </section>
     </div>
