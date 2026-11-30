@@ -206,8 +206,8 @@ export function CreateProjectModal(props: {
                 removeLabel={t("projects.remove_source")} onRemove={notSure && !remoteFolders.length ? () => setNotSure(false) : undefined} />}
               {extraFolders.map((path) => <FolderRow key={path} name={folderNameFromPath(path)} title={path} location={locations.get(path)} detail={folderLocationLabel(locations.get(path))}
                 removeLabel={t("projects.remove_source")} onRemove={() => setExtraFolders((items) => items.filter((item) => item !== path))} />)}
-              {remoteFolders.map((item, index) => <FolderRow key={`${item.sourceWorkspaceId}:${item.connectionId}:${item.path}`} name={item.name} title={`${item.connectionName}/${item.path}`} location="storage"
-                detail={`${item.connectionName}${item.path ? ` / ${item.path}` : ""}`} removeLabel={t("projects.remote.unlink")}
+              {remoteFolders.map((item, index) => <FolderRow key={`${item.sourceWorkspaceId}:${item.connectionId}:${item.path}`} name={item.name} title={`${item.connectionName} / ${item.displayPath}`} location="storage"
+                detail={`${item.connectionName}${item.displayPath ? ` / ${item.displayPath}` : ""}`} removeLabel={t("projects.remote.unlink")}
                 onRemove={() => setRemoteFolders((items) => items.filter((_, i) => i !== index))} />)}
               {!hasFolders && !notSure && !showFolderInput ? <div className="flex min-h-36 flex-col items-center justify-center gap-4 p-5 text-center">
                 <p className="text-sm text-muted-foreground">{t("folders.empty_question")}</p>

@@ -5,6 +5,7 @@ import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { ProjectFolderLocation, UnconnectedProjectFolder } from "@legalwork/types/workspace";
 import type { LegalworkServerClient, LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { pickDirectory } from "@/app/lib/desktop";
+import { linkedFolderDisplayPath, storageDisplayPath } from "@/app/lib/storage-display-path";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -80,7 +81,7 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
   if (view !== "list" && view.kind === "remote") {
     const folder = remote.data?.folders.find((item) => item.location.id === view.id);
     if (folder && client && workspaceId) return <RemoteFolderView client={client} workspaceId={workspaceId} back={back} onOpenFile={onOpenStorageFile}
-      root={{ id: folder.connectionId, name: folder.location.folder.name, kind: "linked", writable: false }} />;
+      root={{ id: folder.connectionId, name: folder.location.folder.name, kind: "linked", writable: false, provider: folder.location.folder.namespace?.split(":")[0] }} />;
   }
 
   const main = folders.data?.main;
@@ -105,8 +106,8 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
         {folders.data.unconnected?.map((folder) => <UnconnectedFolderRow key={folder.id} folder={folder} busy={shared.busy === folder.id} canChoose={shared.canChoose} onConnect={() => void shared.connect(folder)} />)}
         {remote.data?.folders.map((folder) => <FileEntryActions key={folder.location.id} name={folder.location.folder.name} actions={[{ label: t("projects.remote.unlink"), icon: <Unlink />, destructive: true, disabled: busy,
           onClick: () => void change(async () => client!.unlinkProjectFolder(workspaceId!, (await client!.getProjectDetails(workspaceId!)).revision, folder.location.id), t("folders.removed")) }]}>
-          <FolderRow name={folder.location.folder.name} title={`${folder.location.connectionName} / ${folder.location.folder.path || "/"}`} location="storage" unavailable={folder.status !== "available"}
-            detail={folder.status === "available" ? `${folder.location.connectionName}${folder.location.folder.path ? ` / ${folder.location.folder.path}` : ""}` : folder.error ?? t("folders.unavailable")}
+          <FolderRow name={folder.location.folder.name} title={`${folder.location.connectionName} / ${linkedFolderDisplayPath(folder.location.folder) || "/"}`} location="storage" unavailable={folder.status !== "available"}
+            detail={folder.status === "available" ? `${folder.location.connectionName}${folder.location.folder.path ? ` / ${linkedFolderDisplayPath(folder.location.folder)}` : ""}` : folder.error ?? t("folders.unavailable")}
             onOpen={() => setOpened({ kind: "remote", id: folder.location.id })} />
         </FileEntryActions>)}
         {remote.error && <p role="status" className="px-2.5 py-2 text-xs text-muted-foreground">{projectErrorMessage(remote.error)}</p>}
@@ -212,7 +213,7 @@ function RemoteFolderView(props: { client: LegalworkServerClient; workspaceId: s
   });
   const segments = path ? path.split("/") : [];
   const go = (next: string) => { setPath(next); setPages([undefined]); };
-  return <FolderListing crumbs={crumbsFor(props.back, props.root.name, segments.map((segment) => segment.replace(/^~lw~[A-Za-z0-9_-]+~/, "")), (depth) => go(segments.slice(0, depth).join("/")))}
+  return <FolderListing crumbs={crumbsFor(props.back, props.root.name, segments.map((segment) => storageDisplayPath(props.root, segment)), (depth) => go(segments.slice(0, depth).join("/")))}
     entries={list.data?.entries} loading={list.isPending} error={list.error} fetching={list.isFetching} onRefresh={() => void list.refetch()}
     onOpen={(entry) => { const file = list.data?.entries.find((item) => item.path === entry.path); if (!file) return; if (file.kind === "folder") go(file.path); else props.onOpenFile(props.root, file); }}
     footer={list.data?.nextCursor ? <Button variant="ghost" size="sm" className="mt-1 w-full text-xs text-muted-foreground" onClick={() => setPages((items) => [...items, list.data?.nextCursor])}>{t("projects.remote.next_page")}</Button> : null} />;

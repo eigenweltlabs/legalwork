@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Folder, Link2, Plus, RefreshCw, Unlink } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { linkedFolderDisplayPath } from "@/app/lib/storage-display-path";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/sonner";
@@ -36,7 +37,7 @@ export function ProjectRemoteFolders({ client, workspaceId }: { client: Legalwor
         {linked.error && <p role="alert" className="text-sm text-destructive">{linked.error.message}</p>}
         {linked.data?.folders.map((folder) => <div key={folder.location.id} className="rounded-xl border p-3">
           <div className="flex items-center gap-2"><Folder className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate font-medium">{folder.location.folder.name}</span><Button variant="ghost" size="icon-sm" disabled={busy} aria-label={t("projects.remote.unlink")} title={t("projects.remote.unlink")} onClick={() => { void mutate(async () => { const current = await client.getProjectDetails(workspaceId); return client.unlinkProjectFolder(workspaceId, current.revision, folder.location.id); }); }}><Unlink /></Button></div>
-          <p className="truncate text-xs text-muted-foreground" title={folder.location.folder.path}>{folder.location.connectionName} / {folder.location.folder.path || "/"}</p>
+          <p className="truncate text-xs text-muted-foreground" title={linkedFolderDisplayPath(folder.location.folder)}>{folder.location.connectionName} / {linkedFolderDisplayPath(folder.location.folder) || "/"}</p>
           {folder.error ? <p role="status" className="mt-2 text-sm text-destructive">{folder.error}</p> : <p className="mt-2 text-xs text-muted-foreground">{t("projects.remote.available")}</p>}
         </div>)}
         {linked.data?.initialization === "pending" && <p className="text-sm text-muted-foreground">{t("projects.remote.pending")}</p>}
