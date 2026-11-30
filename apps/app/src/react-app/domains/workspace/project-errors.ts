@@ -21,8 +21,8 @@ export function projectErrorMessage(error: unknown, creating = false): string {
     if (error.code === "project_folder_unavailable") return t(creating ? "projects.create_folder_failed" : "projects.folder_unavailable");
     if (error.code === "invalid_project_metadata") return t("projects.metadata_invalid");
     if (error.code === "project_folder_overlaps") return t("folders.overlaps");
-    if (error.code === "project_network_folder_missing") return t("folders.drive_missing");
-    if (error.code === "project_network_folder_mismatch") {
+    if (error.code === "project_shared_folder_missing") return t("folders.drive_missing");
+    if (error.code === "project_shared_folder_mismatch") {
       const address = typeof error.details === "object" && error.details && "address" in error.details ? String(error.details.address) : "";
       return t("folders.mismatch", { address });
     }

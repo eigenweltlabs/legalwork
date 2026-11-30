@@ -38,19 +38,20 @@ export function ConnectFolderMenu(props: {
 /** Where a connected folder lives, in the words the Files page uses. */
 export function folderLocationLabel(location: ProjectFolderLocation | undefined): string {
   if (location?.kind === "network") return t("folders.location_network", { volume: location.volume });
-  if (location?.kind === "cloud") return t("folders.location_cloud");
+  if (location?.kind === "cloud") return location.service ?? t("folders.location_cloud");
   return t("folders.location_local");
 }
 
-export function FolderLocationIcon({ location, className }: { location: ProjectFolderLocation | "storage" | undefined; className?: string }) {
-  const Icon = location === "storage" || location?.kind === "cloud" ? Cloud : location?.kind === "network" ? Server : location ? Laptop : HardDrive;
+export function FolderLocationIcon({ kind, className }: { kind: ProjectFolderLocation["kind"] | "storage" | undefined; className?: string }) {
+  const Icon = kind === "storage" || kind === "cloud" ? Cloud : kind === "network" ? Server : kind ? Laptop : HardDrive;
   return <Icon aria-hidden className={className} />;
 }
 
 /**
- * Connects a network folder the project shares with colleagues: where this
- * computer has it already, or the folder the user chooses. The server checks
- * that it is the same folder on the same share.
+ * Connects a folder the project shares with colleagues (on a network drive or
+ * in a cloud service): where this computer has it already, or the folder the
+ * user chooses. The server checks that it is the same folder. The shared
+ * project folder becomes this project's folder.
  */
 export function useConnectSharedFolder(client: LegalworkServerClient | null | undefined, workspaceId: string | null | undefined) {
   const queries = useQueryClient();
@@ -63,8 +64,9 @@ export function useConnectSharedFolder(client: LegalworkServerClient | null | un
     setBusy(folder.id);
     try {
       queries.setQueryData(["project-folders", client.baseUrl, workspaceId], await client.connectSharedProjectFolder(workspaceId, folder.id, typeof picked === "string" ? picked : undefined));
-      void queries.invalidateQueries({ queryKey: ["project", workspaceId] });
-      toast.success(t("folders.connected"));
+      // A new project folder changes what every view of the project shows.
+      void queries.invalidateQueries({ predicate: (query) => query.queryKey.includes(workspaceId) && query.queryKey[0] !== "project-folders" });
+      toast.success(t(folder.main ? "folders.moved" : "folders.connected"));
     } catch (error) {
       toast.error(projectErrorMessage(error));
     } finally {

@@ -647,15 +647,15 @@ let previewFolders: ProjectFolders = {
   main: { path: "/Volumes/Mandate/Northstar Legal", name: "Northstar Legal", location: { kind: "network", server: "fs01", share: "mandate", path: "Northstar Legal", volume: "Mandate" } },
   folders: [{ id: "b2d0f7d4-0000-4000-8000-000000000002", path: "/synthetic/Expert Reports", name: "Expert Reports", available: true, location: { kind: "local" } }],
   unconnected: previewParams.has("sharedFolders") ? [
-    { id: "b2d0f7d4-0000-5000-8000-000000000003", name: "Acme Holdings", main: true, address: "smb://fs01/mandate/Clients/Acme Holdings", found: "/Volumes/Mandate/Clients/Acme Holdings" },
-    { id: "b2d0f7d4-0000-5000-8000-000000000004", name: "Expert Witnesses", main: false, address: "smb://fs01/archive/Expert Witnesses" },
+    { id: "b2d0f7d4-0000-5000-8000-000000000003", kind: "cloud", name: "Acme Holdings", main: true, address: "Google Drive › Shared drives/Mandate/Acme Holdings", found: "/Volumes/GoogleDrive/Shared drives/Mandate/Acme Holdings" },
+    { id: "b2d0f7d4-0000-5000-8000-000000000004", kind: "network", name: "Expert Witnesses", main: false, address: "smb://fs01/archive/Expert Witnesses" },
   ] : [],
 };
-// A colleague's synced project, for the network-folder notices (?sharedFolders).
+// A colleague's synced project, for the shared-folder notices (?sharedFolders).
 const previewSyncStatus = (workspaceId: string): ProjectSyncStatus => ({
   workspaceId, connected: true, mode: "synced", role: "member", viewerUserId: "user_synthetic_ben", ownerUserId: "user_synthetic_anna",
   settings: { access: "members", memberIds: ["user_synthetic_ben"], scope: { documents: false, notes: false, tasks: true, recordings: false, metadata: true, reviews: true } },
-  fileSharingDisabledReason: "network_folder", state: "synced", lastSyncAt: new Date(now).toISOString(), error: null,
+  fileSharingDisabledReason: "cloud_folder", state: "synced", lastSyncAt: new Date(now).toISOString(), error: null,
   pendingChanges: 0, conflicts: [], skipped: [], pausedDeletions: 0, ownFolder: false, offer: null,
 });
 const fixtureClient: LegalworkServerClient = {
@@ -907,8 +907,11 @@ const fixtureClient: LegalworkServerClient = {
   connectSharedProjectFolder: async (_workspaceId, id, path) => {
     const folder = previewFolders.unconnected?.find(item => item.id === id);
     const chosen = path ?? folder?.found;
-    if (folder && chosen) previewFolders = { ...previewFolders, unconnected: previewFolders.unconnected?.filter(item => item.id !== id),
-      folders: [...previewFolders.folders, { id: crypto.randomUUID(), path: chosen, name: folder.name, available: true, shared: { main: folder.main }, location: { kind: "network", server: "fs01", share: "mandate", path: "Clients/Acme Holdings", volume: "Mandate" } }] };
+    const unconnected = previewFolders.unconnected?.filter(item => item.id !== id);
+    // The shared project folder becomes the project folder; a further one is connected beside it.
+    if (folder?.main && chosen) previewFolders = { ...previewFolders, unconnected, main: { path: chosen, name: folder.name, location: { kind: "cloud", service: "Google Drive", path: "Shared drives/Mandate/Acme Holdings" } } };
+    else if (folder && chosen) previewFolders = { ...previewFolders, unconnected,
+      folders: [...previewFolders.folders, { id: crypto.randomUUID(), path: chosen, name: folder.name, available: true, shared: { main: false }, location: { kind: "network", server: "fs01", share: "archive", path: "Expert Witnesses", volume: "Archive" } }] };
     return previewFolders;
   },
   ...(previewParams.has("sharedFolders") ? {
