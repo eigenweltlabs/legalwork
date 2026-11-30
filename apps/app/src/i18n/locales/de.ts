@@ -3703,6 +3703,9 @@ const de = {
   "office_addins.loading": "Status wird geprüft…",
   "office_addins.cert_trusted": "Lokales Zertifikat vertraut",
   "office_addins.listener_running": "Add-in-Server läuft auf Port {port}",
+  "office_addins.port_moved_title": "Office-Apps neu starten",
+  "office_addins.port_moved_body":
+    "Port {previous} wird bereits verwendet, möglicherweise von einem anderen Benutzerkonto auf diesem Computer. Das Add-in verwendet jetzt Port {port}. Schließen Sie Word, Excel und PowerPoint und öffnen Sie sie erneut, um die Verbindung wiederherzustellen.",
   "office_addins.app_ready": "{app}: bereit",
   "office_addins.app_not_installed": "{app}: Add-in nicht installiert",
   "office_addins.no_office_apps_title": "Keine Office-Apps gefunden",

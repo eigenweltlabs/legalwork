@@ -360,7 +360,16 @@ export type OfficeAddinStatus = {
   toolAvailable: boolean;
   /** The add-in is installed and the HTTPS listener is enabled. */
   enabled: boolean;
-  port: number;
+  /** The listener's port in this launch, else the port in the installed manifests. */
+  port: number | null;
+  /** The HTTPS listener is bound in this launch. */
+  listenerRunning: boolean;
+  /**
+   * The stored port this launch had to leave because it was taken (on shared
+   * terminal servers usually by another user's LegalWork). Office apps that
+   * were already open still use it until they restart.
+   */
+  portMovedFrom: number | null;
   installedAt: number | null;
   certPresent: boolean;
   /** The localhost CA is trusted by the OS. */
