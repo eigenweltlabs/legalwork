@@ -154,6 +154,7 @@ import { serve, type ServeResult } from "./serve-node.js";
 import { adoptLaunchAnalyticsId } from "./launch-analytics-id.js";
 import { mcpOAuthRedirectUri } from "./loopback-ports.js";
 import { handleWordAddinRequest, loadWordAddinTls, setAnalyticsConsent, WORD_ADDIN_PATH_PREFIX } from "./word-addin.js";
+import { isWordAddinPortUnavailable, wordAddinPortCandidates } from "./word-addin-port.js";
 import { OfficeToolRelay } from "./office-tools.js";
 import { OfficeConnectionService, loadOfficeConnectionToken } from "./office-connection.js";
 import { registerOfficeToolRoutes } from "./routes/office-tools.js";
@@ -1271,14 +1272,30 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
           "Run `npx office-addin-dev-certs install` or pass --word-addin-cert/--word-addin-key.",
       );
     } else {
-      try {
-        wordAddinServer = await serve({
-          hostname: "127.0.0.1",
-          port: config.wordAddin.port,
-          fetch: serverOptions.fetch,
-          idleTimeout: 120,
-          tls: tlsMaterial.tls,
-        });
+      // Loopback is shared by all sessions on a terminal server: a taken port
+      // may belong to another user's LegalWork. Move along this user's own
+      // port sequence instead of an OS-assigned port, so the host can write
+      // a stable port into the manifests (see word-addin-port.ts).
+      const unavailable: number[] = [];
+      for (const port of wordAddinPortCandidates(config.wordAddin.port)) {
+        try {
+          wordAddinServer = await serve({
+            hostname: "127.0.0.1",
+            port,
+            fetch: serverOptions.fetch,
+            idleTimeout: 120,
+            tls: tlsMaterial.tls,
+            strictPort: true,
+          });
+          break;
+        } catch (error) {
+          if (isWordAddinPortUnavailable(error)) { unavailable.push(port); continue; }
+          logger.log("error", `Failed to start the Word add-in listener: ${String(error)}`);
+          break;
+        }
+      }
+      if (wordAddinServer) {
+        if (unavailable.length) logger.log("warn", `Word add-in port(s) ${unavailable.join(", ")} in use, possibly by another user on this computer`);
         // Keep the manifest in sync with the actually bound port.
         config.wordAddin = { ...config.wordAddin, port: wordAddinServer.port };
         logger.log(
@@ -1286,8 +1303,8 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
           `Word add-in listening on https://localhost:${wordAddinServer.port}${WORD_ADDIN_PATH_PREFIX}/ ` +
             `(manifest: https://localhost:${wordAddinServer.port}${WORD_ADDIN_PATH_PREFIX}/manifest.xml, cert: ${tlsMaterial.certPath})`,
         );
-      } catch (error) {
-        logger.log("error", `Failed to start the Word add-in listener: ${String(error)}`);
+      } else if (unavailable.length) {
+        logger.log("error", `Failed to start the Word add-in listener: ports ${unavailable.join(", ")} are all in use`);
       }
     }
   }

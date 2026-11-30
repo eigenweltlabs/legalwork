@@ -15,6 +15,7 @@ import type { OfficeConnectionService } from "./office-connection.js";
 import { ApiError } from "./errors.js";
 import { tokensMatch } from "./utils.js";
 export { loadOfficeConnectionToken } from "./office-connection.js";
+export { preferredWordAddinPort } from "./word-addin-port.js";
 import { launchAnalyticsId } from "./launch-analytics-id.js";
 import type { ServeTlsOptions } from "./serve-node.js";
 import { buildWordAddinRedirectorHtml, buildWordAddinShellHtml, WORD_ADDIN_SHELL_VERSION } from "./word-addin-shell.js";
