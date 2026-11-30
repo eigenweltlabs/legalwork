@@ -26,13 +26,15 @@ import type { Server } from "node:net";
 import { userInfo } from "node:os";
 
 type RangePool = { readonly kind: "range"; readonly salt: string; readonly first: number; readonly last: number };
-type RegisteredPool = { readonly kind: "registered"; readonly salt: string; readonly ports: readonly number[] };
+type RegisteredPool = { readonly kind: "registered"; readonly salt: string; readonly ports: readonly number[]; readonly fallback?: readonly number[] };
 
 /** Short-lived sign-in callbacks. The platform accepts this whole range for Eigenwelt sign-in. */
 export const LOOPBACK_CALLBACK_RANGE = { first: 47000, last: 48999 } as const;
 
 /** Registered in the Dropbox App Console as `http://localhost:<port>/callback`, each one exactly. */
-export const DROPBOX_CALLBACK_PORTS: readonly number[] = [...Array.from({ length: 16 }, (_, index) => 48984 + index), 53687];
+export const DROPBOX_CALLBACK_PORTS: readonly number[] = Array.from({ length: 16 }, (_, index) => 48984 + index);
+/** The earlier fixed Dropbox port, also registered. Older releases bind it, so it is tried last. */
+const DROPBOX_LEGACY_PORT = 53687;
 
 /** Fixed ports of earlier releases, which may still run beside this one on a shared host. */
 const LEGACY_PORTS = [
@@ -52,7 +54,7 @@ export const LOOPBACK_PORT_POOLS = {
   eigenweltSignIn: { kind: "range", salt: "eigenwelt-sign-in", ...LOOPBACK_CALLBACK_RANGE },
   /** Google (Desktop app) and Microsoft (localhost) connector sign-in; both providers ignore the loopback port. */
   connectorSignIn: { kind: "range", salt: "connector-sign-in", ...LOOPBACK_CALLBACK_RANGE },
-  dropboxSignIn: { kind: "registered", salt: "dropbox-sign-in", ports: DROPBOX_CALLBACK_PORTS },
+  dropboxSignIn: { kind: "registered", salt: "dropbox-sign-in", ports: DROPBOX_CALLBACK_PORTS, fallback: [DROPBOX_LEGACY_PORT] },
 } as const satisfies Record<string, RangePool | RegisteredPool>;
 
 export type LoopbackPortPool = keyof typeof LOOPBACK_PORT_POOLS;
@@ -62,7 +64,7 @@ export const LOOPBACK_PORT_ATTEMPTS = 16;
 
 const RESERVED_PORTS = new Set([
   ...LEGACY_PORTS,
-  ...Object.values(LOOPBACK_PORT_POOLS).flatMap((pool) => pool.kind === "registered" ? pool.ports : []),
+  ...Object.values(LOOPBACK_PORT_POOLS).flatMap((pool) => pool.kind === "registered" ? [...pool.ports, ...pool.fallback ?? []] : []),
 ]);
 
 /**
@@ -101,6 +103,7 @@ export function loopbackPortCandidates(
   let ports: number[];
   if (definition.kind === "registered") {
     ports = [...definition.ports].sort((left, right) => rank(definition.salt, identity, left) - rank(definition.salt, identity, right));
+    ports.push(...definition.fallback ?? []);
   } else {
     const count = options.count ?? LOOPBACK_PORT_ATTEMPTS;
     const size = definition.last - definition.first + 1;

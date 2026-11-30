@@ -69,10 +69,12 @@ describe("loopback port pools", () => {
 
   test("registered pools offer exactly the registered ports, in each account's own order", () => {
     const alice = loopbackPortCandidates("dropboxSignIn", { identity: "farm\\alice" });
-    expect([...alice].sort()).toEqual([...DROPBOX_CALLBACK_PORTS].sort());
+    expect(alice.slice(0, -1).sort()).toEqual([...DROPBOX_CALLBACK_PORTS].sort());
+    // The earlier fixed port, which older releases still bind, comes last.
+    expect(alice.at(-1)).toBe(53687);
     const firsts = new Set(Array.from({ length: 8 }, (_, index) => loopbackPortCandidates("dropboxSignIn", { identity: `farm\\user${index}` })[0]));
     expect(firsts.size).toBeGreaterThan(1);
-    for (const port of DROPBOX_CALLBACK_PORTS.slice(0, -1)) {
+    for (const port of DROPBOX_CALLBACK_PORTS) {
       expect(port).toBeGreaterThanOrEqual(LOOPBACK_CALLBACK_RANGE.first);
       expect(port).toBeLessThanOrEqual(LOOPBACK_CALLBACK_RANGE.last);
     }
