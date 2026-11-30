@@ -111,7 +111,6 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
             onOpen={() => setOpened({ kind: "remote", id: folder.location.id })} />
         </FileEntryActions>)}
         {remote.error && <p role="status" className="px-2.5 py-2 text-xs text-muted-foreground">{projectErrorMessage(remote.error)}</p>}
-        <p className="px-2.5 py-3 text-xs text-muted-foreground">{t("folders.description")}</p>
       </>}
     </div>
   </div>;

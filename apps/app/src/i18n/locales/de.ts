@@ -2481,7 +2481,6 @@ const de = {
   "projects.remote.refresh": "Aktualisieren",
   "projects.remote.link": "Remote-Ordner verknüpfen",
   "folders.title": "Projektordner",
-  "folders.description": "Mit diesem Projekt verbundene Ordner. Der Agent kann in allen arbeiten. Die Dateien bleiben, wo sie sind.",
   "folders.connect": "Ordner verbinden",
   "folders.connect_another": "Weiteren Ordner verbinden",
   "folders.on_computer": "Auf diesem Computer",

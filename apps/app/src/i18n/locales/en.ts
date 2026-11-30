@@ -2477,7 +2477,6 @@ export default {
   "projects.remote.refresh": "Refresh",
   "projects.remote.link": "Link a remote folder",
   "folders.title": "Project folders",
-  "folders.description": "Folders connected to this project. The agent can work in all of them. Files stay where they are.",
   "folders.connect": "Connect a folder",
   "folders.connect_another": "Connect another folder",
   "folders.on_computer": "On this computer",
