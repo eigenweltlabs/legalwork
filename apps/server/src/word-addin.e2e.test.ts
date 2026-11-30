@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { startServer } from "./server.js";
 import { serve } from "./serve-node.js";
-import { wordAddinPortCandidates } from "./word-addin-port.js";
+import { loopbackPortCandidates } from "./loopback-ports.js";
 import { buildWordAddinManifest, loadOfficeConnectionToken, WORD_ADDIN_MANIFEST_IDS } from "./word-addin.js";
 import { WORD_ADDIN_SHELL_VERSION } from "./word-addin-shell.js";
 import type { ServerConfig, WordAddinConfig } from "./types.js";
@@ -347,7 +347,7 @@ describe("word add-in listener port", () => {
     const config = baseConfig(root, { enabled: true, port: other.port, certPath, keyPath, distPath: await createDistBundle(root) });
     const { server } = await startTestServer(config);
 
-    const candidates = wordAddinPortCandidates(other.port);
+    const candidates = loopbackPortCandidates("officeAddin", { current: other.port });
     expect(server.wordAddinPort).not.toBe(other.port);
     expect(candidates.slice(1)).toContain(server.wordAddinPort!);
     expect(config.wordAddin?.port).toBe(server.wordAddinPort!);

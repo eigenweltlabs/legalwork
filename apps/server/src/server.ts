@@ -152,9 +152,8 @@ import {
 } from "./workspace-export-safety.js";
 import { serve, type ServeResult } from "./serve-node.js";
 import { adoptLaunchAnalyticsId } from "./launch-analytics-id.js";
-import { mcpOAuthRedirectUri } from "./loopback-ports.js";
+import { isLoopbackPortUnavailable, loopbackPortCandidates, mcpOAuthRedirectUri } from "./loopback-ports.js";
 import { handleWordAddinRequest, loadWordAddinTls, setAnalyticsConsent, WORD_ADDIN_PATH_PREFIX } from "./word-addin.js";
-import { isWordAddinPortUnavailable, wordAddinPortCandidates } from "./word-addin-port.js";
 import { OfficeToolRelay } from "./office-tools.js";
 import { OfficeConnectionService, loadOfficeConnectionToken } from "./office-connection.js";
 import { registerOfficeToolRoutes } from "./routes/office-tools.js";
@@ -1275,9 +1274,9 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       // Loopback is shared by all sessions on a terminal server: a taken port
       // may belong to another user's LegalWork. Move along this user's own
       // port sequence instead of an OS-assigned port, so the host can write
-      // a stable port into the manifests (see word-addin-port.ts).
+      // a stable port into the manifests (see loopback-ports.ts).
       const unavailable: number[] = [];
-      for (const port of wordAddinPortCandidates(config.wordAddin.port)) {
+      for (const port of loopbackPortCandidates("officeAddin", { current: config.wordAddin.port })) {
         try {
           wordAddinServer = await serve({
             hostname: "127.0.0.1",
@@ -1289,7 +1288,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
           });
           break;
         } catch (error) {
-          if (isWordAddinPortUnavailable(error)) { unavailable.push(port); continue; }
+          if (isLoopbackPortUnavailable(error)) { unavailable.push(port); continue; }
           logger.log("error", `Failed to start the Word add-in listener: ${String(error)}`);
           break;
         }

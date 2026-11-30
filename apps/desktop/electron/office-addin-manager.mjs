@@ -124,7 +124,7 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
    * all users would make one user's Office reach another user's LegalWork.
    */
   async function resolvePort(state) {
-    return state.port ?? (await loadServerModule())?.preferredWordAddinPort?.() ?? null;
+    return state.port ?? (await loadServerModule())?.preferredLoopbackPort?.("officeAddin") ?? null;
   }
 
   /**

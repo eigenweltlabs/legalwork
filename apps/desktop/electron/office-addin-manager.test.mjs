@@ -10,7 +10,7 @@ async function fixture() {
   const dist = join(root, "dist"), data = join(root, "profile");
   await Promise.all([mkdir(dist), mkdir(data)]);
   await writeFile(join(root, "package.json"), '{"type":"module"}');
-  await writeFile(join(dist, "word-addin.js"), 'export const buildWordAddinManifest=(input)=>"owned-fixture "+input.baseUrl;export const loadOfficeConnectionToken=async()=>"fixture";export const preferredWordAddinPort=()=>45123;');
+  await writeFile(join(dist, "word-addin.js"), 'export const buildWordAddinManifest=(input)=>"owned-fixture "+input.baseUrl;export const loadOfficeConnectionToken=async()=>"fixture";export const preferredLoopbackPort=(pool)=>pool==="officeAddin"?45123:0;');
   const cert = join(root, "cert.mjs"), platform = join(root, "platform.mjs");
   await writeFile(cert, 'export const ensureLocalCert=async()=>({leafCertPath:"unused",caCertPath:"unused"});export const leafCertValid=()=>true;export const officeAddinCertToolAvailable=()=>true;export const caFingerprint=()=>"fixture";');
   await writeFile(platform, `export const state={trusted:false,trustOK:true,untrustOK:true,manifestOK:true,written:{}};export function createOfficeAddinPlatformBackend(){return{listApps:()=>[{id:'word',label:'Word',installed:true}],caTrusted:()=>state.trusted,trustCa:()=>({ok:state.trustOK,error:state.trustOK?undefined:'declined'}),untrustCa:()=>({ok:state.untrustOK,error:state.untrustOK?undefined:'declined'}),manifestHost:()=> 'Word',writeManifest:(id,manifest)=>{if(state.manifestOK)state.written[id]=manifest;return{ok:state.manifestOK,error:state.manifestOK?undefined:'fixture manifest failure'}},removeManifest:()=>({ok:true})}}`);

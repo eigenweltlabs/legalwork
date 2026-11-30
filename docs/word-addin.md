@@ -265,7 +265,7 @@ Windows:
   server (RDS, Azure Virtual Desktop), so a common port would let the first
   user's LegalWork answer every other user's Office. A first install picks
   a port derived from the account name (`DOMAIN\user`, range 41000–46999,
-  `apps/server/src/word-addin-port.ts`), the same on every host a roaming
+  `apps/server/src/loopback-ports.ts`), the same on every host a roaming
   (FSLogix) profile lands on. The listener keeps the stored port while it
   is free; when it is taken it moves along the account's own sequence,
   never to a random port. After each start the desktop stores the bound
