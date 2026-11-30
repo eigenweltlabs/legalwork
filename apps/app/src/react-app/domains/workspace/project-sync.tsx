@@ -45,7 +45,7 @@ import { initialsOf, OptionText } from "../tasks/task-glyphs";
 import { useTaskMembers } from "../tasks/tasks-queries";
 import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store";
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
-import { useConnectSharedFolder } from "./connect-folder-menu";
+import { FolderLocationIcon, useConnectSharedFolder } from "./connect-folder-menu";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -440,7 +440,7 @@ function SharedFolderNotice(props: {
   return (
     <NoticeRow
       className={props.className}
-      icon={folder.kind === "cloud" ? <Cloud /> : <Server />}
+      icon={<FolderLocationIcon kind={folder.kind} brand={{ service: folder.service }} className="size-4" />}
       tone="warning"
       title={folder.main ? t("folders.shared_main_title") : t("folders.shared_title", { name: folder.name })}
       actions={<>
