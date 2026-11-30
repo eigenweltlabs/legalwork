@@ -3699,6 +3699,9 @@ export default {
   "office_addins.loading": "Checking status…",
   "office_addins.cert_trusted": "Local certificate trusted",
   "office_addins.listener_running": "Add-in server running on port {port}",
+  "office_addins.port_moved_title": "Restart your Office apps",
+  "office_addins.port_moved_body":
+    "Port {previous} is in use, possibly by another user on this computer, so the add-in now uses port {port}. Close and reopen Word, Excel and PowerPoint to reconnect.",
   "office_addins.app_ready": "{app}: ready",
   "office_addins.app_not_installed": "{app}: add-in not installed",
   "office_addins.no_office_apps_title": "No Office apps found",

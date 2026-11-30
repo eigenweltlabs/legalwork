@@ -26,6 +26,8 @@ A live Office edit changes the document open in that Office app. The in-app Lega
 
 Check that LegalWork is open, the relevant add-in is installed, the local certificate is trusted, and the add-in server is running according to the settings status. Fully restart Office after setup changes. If no Office app is detected, install a supported Office application first. A browser-only LegalWork session cannot install native Office add-ins.
 
+On a shared Windows computer, such as a terminal server or Azure Virtual Desktop, each user's add-in gets its own local port. If another user's LegalWork already uses that port, LegalWork moves to a free one and **Settings > Office Add-ins** shows **Restart your Office apps**. Close and reopen Word, Excel and PowerPoint to reconnect.
+
 The localhost connection runs locally, but the assistant still sends model requests to the selected provider. Do not interpret local add-in transport as a guarantee that a hosted model never receives document content needed for the task.
 
 Related: [Document editors](files-documents.md), [Models](models-fusion.md), [Troubleshooting](troubleshooting.md).

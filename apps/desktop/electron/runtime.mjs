@@ -1426,7 +1426,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     // startEmbeddedServer falls back to an OS-assigned port if `port` races
     // into EADDRINUSE (see apps/server/src/serve-node.ts), so the bound port
     // below is authoritative.
-    await officeAddinManager.refreshManifests();
+    const officeAddinConfig = await officeAddinManager.serverConfig();
     const existingNodeExecutable = () => {
       if (app.isPackaged) return path.join(bundledNodeDirectory(process.resourcesPath), process.platform === "win32" ? "node.exe" : "node");
       const executable = resolveBinary("node", [path.join(desktopRoot, "resources", "node")]);
@@ -1508,11 +1508,14 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       recorder,
       // Word/Excel/PowerPoint add-in listener — enabled via the Office Add-ins
       // settings tab; null when not installed so the listener stays off.
-      ...(officeAddinManager.serverConfig() ?? {}),
+      ...(officeAddinConfig ?? {}),
     }).catch((error) => {
       legalworkServerState.inProcess = false;
       throw error;
     });
+    // Manifests carry the port the add-in listener actually bound, which can
+    // differ from the stored one on shared (terminal server) machines.
+    await officeAddinManager.syncListenerPort(handle.wordAddinPort);
     publishServerConnection(handle);
     inProcessServer = handle;
     embeddedWorkspaceId = handle.selectedWorkspaceId;
