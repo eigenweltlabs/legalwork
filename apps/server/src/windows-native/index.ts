@@ -66,7 +66,8 @@ const REG_SZ = 1;
 const REG_EXPAND_SZ = 2;
 // HRESULT_FROM_WIN32 for: not under a sync root, file or path missing, and
 // "invalid function" (no cloud filter attached to the volume).
-const NOT_A_SYNC_ROOT = new Set([-2147024506, -2147024894, -2147024893, -2147024895]);
+// Not under a cloud root, file or path missing, or no Cloud Files support on the volume (a mapped network drive answers ERROR_NOT_SUPPORTED).
+const NOT_A_SYNC_ROOT = new Set([-2147024506, -2147024894, -2147024893, -2147024895, -2147024846]);
 
 /** `%NAME%` expansion as `ExpandEnvironmentStrings` does it; unknown names stay. */
 export function expandEnvironment(value: string, env: NodeJS.ProcessEnv = process.env): string {

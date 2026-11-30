@@ -9,6 +9,11 @@ const exec = promisify(execFile);
 
 export type Share = { server: string; share: string; path: string };
 
+/** A drive served by an app on this computer (Tresorit Drive over WebDAV, say): no colleague can reach it. */
+function isLoopback(host: string): boolean {
+  return /^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?)(?=$|[:@])/i.test(host);
+}
+
 /** One server under several names (fs01, fs01.firm.local, fs01._smb._tcp.local) is the same server. */
 function serverName(host: string): string {
   const name = host.toLowerCase().replace(/^\[|\]$/g, "").replace(/:\d+$/, "");
@@ -19,6 +24,8 @@ function serverName(host: string): string {
 export function shareFromSource(source: string): Share | null {
   const decode = (value: string) => { try { return decodeURIComponent(value); } catch { return value; } };
   const smb = /^\/\/(?:[^@/]*@)?([^/]+)\/([^/]+)(?:\/(.*))?$/.exec(source);
+  const host = smb?.[1] ?? /^(?:https?:\/\/(?:[^@/]*@)?|)([^/:\s]+)/i.exec(source)?.[1] ?? "";
+  if (isLoopback(host)) return null;
   if (smb) return { server: serverName(smb[1]), share: decode(smb[2]).toLowerCase(), path: decode(smb[3] ?? "") };
   const web = /^https?:\/\/(?:[^@/]*@)?([^/]+)(\/.*)?$/i.exec(source);
   if (web) return { server: serverName(web[1]), share: decode(web[2] ?? "/").replace(/\/+$/, "").toLowerCase() || "/", path: "" };
@@ -87,7 +94,7 @@ const mappedDrive = (drive: string) => powershell(driveScript, JSON.stringify(dr
 /** `\\server\share\rest` as a share, for UNC paths and the provider names of mapped drives. */
 export function shareFromUnc(unc: string): Share | null {
   const match = /^\\\\([^\\?.][^\\]*)\\([^\\]+)(?:\\(.*))?$/.exec(unc.replace(/[\\/]+$/, ""));
-  return match ? { server: serverName(match[1]), share: match[2].toLowerCase(), path: (match[3] ?? "").split("\\").join("/") } : null;
+  return match && !isLoopback(match[1]) ? { server: serverName(match[1]), share: match[2].toLowerCase(), path: (match[3] ?? "").split("\\").join("/") } : null;
 }
 
 async function windowsLocation(path: string): Promise<ProjectFolderLocation> {

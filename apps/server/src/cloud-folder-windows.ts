@@ -40,6 +40,9 @@ export function windowsCloudFolder(native: WindowsNative, path: string, env: Nod
     const parent = box ? native.registryString("HKLM", "Software\\Box\\Box", "CustomBoxLocation") : null;
     if (parent && inside(win32.join(parent, "Box"))) return true;
   }
+  // Tresorit syncs tresors into a plain folder, Tresorit in the profile by
+  // default, without registering it with Windows. Require its installation.
+  if (existsSync(win32.join(env.LOCALAPPDATA ?? "", "Tresorit")) && inside(win32.join(env.USERPROFILE ?? "", "Tresorit"))) return true;
   // Covers OneDrive/SharePoint, iCloud, Dropbox and other CFAPI providers,
   // regardless of hydration state. Unexpected API errors propagate.
   return native.isUnderCloudSyncRoot(target);
@@ -81,6 +84,7 @@ if ($share) {
   }
 }
 if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'Box')) { 'Box|'+(Join-Path $env:USERPROFILE 'Box') }
+if ((Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Tresorit')) -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'Tresorit'))) { 'Tresorit|'+(Join-Path $env:USERPROFILE 'Tresorit') }
 `;
 
 /** Every sync app's folder on this computer, by its registration with Windows or the app: its registration name and root. */
