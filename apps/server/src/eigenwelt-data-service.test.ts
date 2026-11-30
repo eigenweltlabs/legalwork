@@ -8,7 +8,7 @@ import { parseEigenweltDataAccess } from "./eigenwelt-auth.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { eigenweltDataTarget, validateEigenweltDataUrl } from "./eigenwelt-endpoints.js";
 import { intakeRequest, onAccessOutdated, requireIntakeClient } from "./eigenwelt-intake.js";
-import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
+import { ensureFreshPlatformToken, onDataTargetChange } from "./eigenwelt-refresh.js";
 import type { ServerConfig } from "./types.js";
 
 /**
@@ -99,6 +99,27 @@ describe("the firm's own data service", () => {
     data = undefined;
     await ensureFreshPlatformToken(config, { force: true });
     expect((await readEigenweltConnection(config)).dataAccess).toBeNull();
+  });
+
+  test("a refresh says when it names another place for the firm's data, not when only the token is new", async () => {
+    const config = await profile();
+    let data: Record<string, unknown> | undefined = { url: "https://data.kanzlei.example", token: "data-1", expiresAt: Date.now() + 900_000 };
+    process.env.EIGENWELT_PLATFORM_URL = await platform(() => ({
+      platformToken: `platform-${Math.random()}`, refreshToken: `refresh-${Math.random()}`, accessTokenExpiresAt: Date.now() + 900_000, account,
+      ...(data ? { data } : {}),
+    }));
+    await writeEigenweltConnection(config, { account, platformToken: "platform-1", refreshToken: "refresh-1", accessTokenExpiresAt: Date.now() - 1_000 });
+    const moves: string[] = [];
+    cleanups.push(onDataTargetChange((changed) => { moves.push(changed.configPath ?? ""); }));
+
+    await ensureFreshPlatformToken(config);
+    expect(moves).toEqual([config.configPath ?? ""]);
+    data = { ...data, token: "data-2" };
+    await ensureFreshPlatformToken(config, { force: true });
+    expect(moves).toHaveLength(1);
+    data = undefined;
+    await ensureFreshPlatformToken(config, { force: true });
+    expect(moves).toHaveLength(2);
   });
 
   test("signing out or in as another firm drops the data service", async () => {

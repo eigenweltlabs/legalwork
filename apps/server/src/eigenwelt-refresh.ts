@@ -1,4 +1,6 @@
-import { eigenweltConnectionIdentityUrl, eigenweltConnectionPlatformUrl, eigenweltRefreshPlatformUrl } from "./eigenwelt-endpoints.js";
+import {
+  eigenweltConnectionIdentityUrl, eigenweltConnectionPlatformUrl, eigenweltDataTarget, eigenweltRefreshPlatformUrl,
+} from "./eigenwelt-endpoints.js";
 /** Desktop refresh recovery. The request ID is saved before sending and kept
  * until the rotated credentials are saved, so retries survive sleep/restarts. */
 import {
@@ -24,6 +26,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 const inFlight = new Map<string, { refreshToken: string; run: Promise<string | null> }>();
+let dataTargetChanged: ((config: ServerConfig) => void) | null = null;
+
+/**
+ * What to do when a refresh names another place for the firm's data: its own
+ * data service, a new address of it, or the platform again. Sync rounds and
+ * the poke stream still aimed at the old place catch up at the new one.
+ */
+export function onDataTargetChange(handler: (config: ServerConfig) => void): () => void {
+  dataTargetChanged = handler;
+  return () => {
+    if (dataTargetChanged === handler) dataTargetChanged = null;
+  };
+}
 
 export async function ensureFreshPlatformToken(config: ServerConfig,
   options?: { force?: boolean }): Promise<string | null> {
@@ -118,9 +133,11 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
   const systemOne = payload.systemOne;
   // The firm's own data service, when it has one; absent means its data is hosted.
   const dataAccess = sameAccount ? parseEigenweltDataAccess(payload.data) : null;
+  const dataUrlBefore = eigenweltDataTarget(conn)?.url ?? null;
   let upgraded = false;
+  let saved = false;
   await withEigenweltConnectionLock(config, async () => {
-    const saved = await writeEigenweltConnectionIfCurrent(config, {
+    const written = await writeEigenweltConnectionIfCurrent(config, {
       platformToken, refreshToken, accessTokenExpiresAt: expiresAt,
       refreshRequestId: null, refreshError: null,
       ...(entitlements ? { entitlements } : {}), ...(account ? { account } : {}),
@@ -128,7 +145,8 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
       ...(regionalPlatformURL ? { regionalPlatformURL } : {}),
       dataAccess,
     }, expected);
-    if (!saved) return;
+    if (!written) return;
+    saved = true;
     upgraded = Boolean(regionalPlatformURL);
     if (Array.isArray(models)) {
       await applyEigenweltPaidManifestModels(config, parseManifestModels(models)).catch(() => undefined);
@@ -138,6 +156,7 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
   // Fetch authoritative regional gateway URLs around the existing paid key.
   // Do not guess replacements or hold the connection lock during network I/O.
   if (upgraded) await refreshEigenweltPaidManifest(config).catch(() => undefined);
+  if (saved && eigenweltDataTarget(await readEigenweltConnection(config))?.url !== dataUrlBefore) dataTargetChanged?.(config);
   return latestToken(config);
 }
 

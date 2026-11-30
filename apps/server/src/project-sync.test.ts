@@ -27,6 +27,7 @@ import {
   resolveProjectSync,
   runProjectSync,
   saveProjectSyncSettings,
+  scheduleProjectSync,
   signOutOfFirmProjects,
   startProjectSyncTimer,
   stopProjectSync,
@@ -405,6 +406,35 @@ describe("project sync between computers", () => {
       expect((await runProjectSync(owner.config, { platform })).error).toBeNull();
       await new Promise((resolve) => setTimeout(resolve, 650));
       expect(requests).toEqual([]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("a change or poke while a round runs brings one more round after it", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    let entered = () => {}, release = () => {};
+    const listing = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const slow: ProjectSyncPlatform = { ...platform, listProjects: async (...args) => { entered(); await gate; return platform.listProjects(...args); } };
+    const requests: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return new Response("unavailable", { status: 503 });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    try {
+      const round = runProjectSync(owner.config, { platform: slow });
+      await listing;
+      scheduleProjectSync(owner.config, 0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(requests).toEqual([]);
+      release();
+      expect((await round).error).toBeNull();
+      for (let waited = 0; requests.length === 0 && waited < 2_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+      // The round that follows is a background one, so it goes to the firm itself.
+      expect(requests.some((url) => url.startsWith("https://platform.test/"))).toBe(true);
+      await runProjectSync(owner.config);
     } finally {
       fetchSpy.mockRestore();
     }

@@ -146,6 +146,8 @@ const removedWorkspaces = new Map<string, Set<string>>();
 const roundStates = new Map<string, RoundState>();
 const rounds = new Map<string, { promise: Promise<ProjectSyncResult>; controller: AbortController; uploadOnly: boolean }>();
 const pendingRounds = new Map<string, ReturnType<typeof setTimeout>>();
+/** A change or poke came while a round ran, perhaps after it read: one more round follows. */
+const roundsAgain = new Set<string>();
 const watchers = new Map<string, Map<string, FSWatcher>>();
 
 /** The firm's pokes reach this computer (or stopped reaching it): the timer steps back (or in again). */
@@ -829,6 +831,7 @@ export function runProjectSync(
   const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config)]);
   const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal).finally(() => {
     if (rounds.get(key)?.promise === round) rounds.delete(key);
+    if (roundsAgain.delete(key)) scheduleProjectSync(config, 0);
   });
   rounds.set(key, { promise: round, controller, uploadOnly });
   return round;
@@ -898,6 +901,12 @@ export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHAN
   if (pending) clearTimeout(pending);
   const timer = setTimeout(() => {
     pendingRounds.delete(key);
+    // The round running now may have read before this change or poke, or be
+    // failing against an address the firm just left: it does not count.
+    if (rounds.has(key)) {
+      roundsAgain.add(key);
+      return;
+    }
     void runProjectSync(config).catch(() => undefined);
   }, delayMs);
   timer.unref?.();
@@ -950,8 +959,9 @@ export function startProjectSyncTimer(
 ): () => void {
   const key = keyOf(config);
   const timer = setInterval(() => {
-    const last = roundStates.get(key)?.at ?? 0;
-    if (poked.get(key) && Date.now() - last < POKED_INTERVAL_MS) return;
+    // While pokes come the timer is a safety net; a round that failed is tried again at the usual pace.
+    const last = roundStates.get(key);
+    if (poked.get(key) && last?.error === null && Date.now() - (last.at ?? 0) < POKED_INTERVAL_MS) return;
     void runProjectSync(config).catch(() => undefined);
   }, intervalMs);
   timer.unref?.();
@@ -961,6 +971,7 @@ export function startProjectSyncTimer(
     const pending = pendingRounds.get(key);
     if (pending) clearTimeout(pending);
     pendingRounds.delete(key);
+    roundsAgain.delete(key);
     for (const watcher of watchers.get(key)?.values() ?? []) watcher.close();
     watchers.delete(key);
   };

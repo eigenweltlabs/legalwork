@@ -362,6 +362,8 @@ async function pullChanges(
 
 const rounds = new Map<string, { promise: Promise<TaskSyncResult>; controller: AbortController; uploadOnly: boolean }>();
 const pendingRounds = new Map<string, ReturnType<typeof setTimeout>>();
+/** A change or poke came while a round ran, perhaps after it read: one more round follows. */
+const roundsAgain = new Set<string>();
 
 function keyOf(config: ServerConfig): string {
   return process.env.LEGALWORK_RUNTIME_DB?.trim() || config.configPath?.trim() || "default";
@@ -389,6 +391,7 @@ export function runTaskSync(
   const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config)]);
   const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal).finally(() => {
     if (rounds.get(key)?.promise === round) rounds.delete(key);
+    if (roundsAgain.delete(key)) scheduleTaskSync(config, 0);
   });
   rounds.set(key, { promise: round, controller, uploadOnly });
   return round;
@@ -484,6 +487,12 @@ export function scheduleTaskSync(config: ServerConfig, delayMs: number = WRITE_D
   if (pending) clearTimeout(pending);
   const timer = setTimeout(() => {
     pendingRounds.delete(key);
+    // The round running now may have read before this change or poke, or be
+    // failing against an address the firm just left: it does not count.
+    if (rounds.has(key)) {
+      roundsAgain.add(key);
+      return;
+    }
     void runTaskSync(config).catch(() => undefined);
   }, delayMs);
   timer.unref?.();
@@ -494,6 +503,7 @@ function cancelScheduledTaskSync(key: string): void {
   const pending = pendingRounds.get(key);
   if (pending) clearTimeout(pending);
   pendingRounds.delete(key);
+  roundsAgain.delete(key);
 }
 
 /**

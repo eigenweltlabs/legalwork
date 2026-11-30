@@ -10,7 +10,7 @@ import type { IntakeClient, IntakeTask, IntakeTaskPatch, IntakeTaskPullPage } fr
 import { ApiError } from "./errors.js";
 import { projectSyncStore, type ProjectLink } from "./project-sync-store.js";
 import { taskStore, type TaskStore } from "./task-store.js";
-import { runTaskSync, signOutOfFirmTasks, startTaskSyncTimer, type TaskSyncPlatform } from "./task-sync.js";
+import { runTaskSync, scheduleTaskSync, signOutOfFirmTasks, startTaskSyncTimer, type TaskSyncPlatform } from "./task-sync.js";
 import type { ServerConfig } from "./types.js";
 
 const ORG = "org_kanzlei";
@@ -576,5 +576,27 @@ describe("task-sync: the background timer", () => {
     stopEarly();
     await Bun.sleep(300);
     expect(platform.calls()).toBe(before);
+  });
+
+  test("a change or poke while a round runs brings one more round after it", async () => {
+    const { config } = await makeConfig();
+    await connect(config);
+    const counting = await countingPlatform();
+    const { platform } = fakePlatform();
+    let entered = () => {}, release = () => {};
+    const pulling = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const slow: TaskSyncPlatform = { ...platform, pullTasks: async (...args) => { entered(); await gate; return platform.pullTasks(...args); } };
+
+    const round = runTaskSync(config, { platform: slow });
+    await pulling;
+    scheduleTaskSync(config, 0);
+    await Bun.sleep(50);
+    expect(counting.calls()).toBe(0);
+    release();
+    await round;
+    for (let waited = 0; counting.calls() === 0 && waited < 2_000; waited += 20) await Bun.sleep(20);
+    expect(counting.calls()).toBeGreaterThan(0);
+    await runTaskSync(config);
   });
 });
