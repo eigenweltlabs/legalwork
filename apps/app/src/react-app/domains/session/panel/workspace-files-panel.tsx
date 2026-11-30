@@ -31,7 +31,6 @@ import { writeWorkspaceFileDrag } from "@/app/lib/workspace-file-drag";
 import { t } from "@/i18n";
 import { projectErrorMessage } from "../../workspace/project-errors";
 import { ProjectFilesDropzone } from "../../workspace/project-files-dropzone";
-import { FileSelectionProvider, useHasFileSelection } from "../../workspace/file-selection";
 import { WorkspaceFileMoveTarget } from "../../workspace/workspace-file-move-target";
 import { writeWorkspaceFileMove } from "@/app/lib/workspace-file-move";
 
@@ -63,11 +62,7 @@ function workspaceDisplayName(workspaceRoot: string): string {
 }
 
 export function WorkspaceFilesPanel(props: WorkspaceFilesPanelProps) {
-  const hasSelection = useHasFileSelection();
-  const files = useProjectFiles();
-  const project = props.client && props.workspaceId ? files?.identify(props.client, props.workspaceId, { path: "_", name: "_" }) : null;
-  const content = <WorkspaceFilesPanelContent key={`${props.client?.baseUrl}:${props.workspaceId}`} {...props} />;
-  return hasSelection ? content : <FileSelectionProvider key={`${props.client?.baseUrl}:${props.workspaceId}`} scope={project?.projectId ?? ""} compact>{toolbar => <>{toolbar}{content}</>}</FileSelectionProvider>;
+  return <WorkspaceFilesPanelContent key={`${props.client?.baseUrl}:${props.workspaceId}`} {...props} />;
 }
 
 function WorkspaceFilesPanelContent({
