@@ -68,6 +68,11 @@ if ($box -or (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Box\Box'))) {
     if ($parent -and (Contains-Path (Join-Path ([Environment]::ExpandEnvironmentVariables($parent)) 'Box') $path)) { 'true'; exit }
   }
 }
+# Tresorit syncs tresors into a plain folder, Tresorit in the profile by
+# default, without registering it with Windows. Require its installation.
+if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Tresorit')) {
+  if (Contains-Path (Join-Path $env:USERPROFILE 'Tresorit') $path) { 'true'; exit }
+}
 # Covers OneDrive/SharePoint, iCloud, Dropbox and other CFAPI providers,
 # regardless of hydration state. This call never opens document contents.
 [long]$info=0
@@ -75,9 +80,10 @@ if ($box -or (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Box\Box'))) {
 $hr=[CloudFolder]::CfGetSyncRootInfoByPath($path,0,[ref]$info,8,[ref]$returned)
 if ($hr -eq 0) { 'true' }
 # HRESULT_FROM_WIN32: not under a cloud root, file/path missing, or CFAPI not
-# supported on this volume (e.g. no cloud filter attached on clean Windows).
+# supported on this volume (e.g. no cloud filter attached on clean Windows,
+# or a mapped network drive, which answers ERROR_NOT_SUPPORTED).
 # Provider registrations/configuration above also cover non-CFAPI clients.
-elseif ($hr -in @(-2147024506,-2147024894,-2147024893,-2147024895)) { 'false' }
+elseif ($hr -in @(-2147024506,-2147024894,-2147024893,-2147024895,-2147024846)) { 'false' }
 else { [Runtime.InteropServices.Marshal]::ThrowExceptionForHR($hr) }
 `;
 
@@ -125,6 +131,7 @@ if ($share) {
   }
 }
 if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'Box')) { 'Box|'+(Join-Path $env:USERPROFILE 'Box') }
+if ((Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Tresorit')) -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'Tresorit'))) { 'Tresorit|'+(Join-Path $env:USERPROFILE 'Tresorit') }
 `;
 
 /** Every sync app's folder on this computer, by its registration with Windows or the app: its registration name and root. */

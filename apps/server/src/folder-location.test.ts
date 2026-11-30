@@ -24,6 +24,15 @@ test("NFS and WebDAV mounts are network shares; local disks are not", () => {
   expect(parseDf("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 50 50 50% /")).toEqual({ source: "/dev/sda1", mount: "/" });
 });
 
+test("a drive an app serves from this computer is no network share", () => {
+  expect(shareFromSource("http://127.0.0.1:8099/")).toBeNull();
+  expect(shareFromSource("https://localhost:57437/DavWWWRoot")).toBeNull();
+  expect(shareFromSource("//guest@localhost/Shared")).toBeNull();
+  expect(shareFromUnc("\\\\localhost@SSL@57437\\DavWWWRoot\\Acme")).toBeNull();
+  expect(shareFromUnc("\\\\127.0.0.1\\c$")).toBeNull();
+  expect(shareFromSource("//fs01/Mandate")).toEqual({ server: "fs01", share: "mandate", path: "" });
+});
+
 test("UNC paths and mapped drives name the same share on every computer", () => {
   expect(shareFromUnc("\\\\fs01\\Treasury\\Clients\\Acme\\")).toEqual({ server: "fs01", share: "treasury", path: "Clients/Acme" });
   expect(shareFromUnc("\\\\fs01.firm.local\\Treasury")).toEqual({ server: "fs01", share: "treasury", path: "" });
