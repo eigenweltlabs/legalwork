@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import type { UIMessage } from "ai";
+import type { SessionStatus } from "@opencode/client";
+import { keepLiveRetry } from "../src/react-app/domains/session/sync/session-sync";
 import { classifyChatError, parseChatErrorInfo, retryingChatErrorKind, sessionErrorInfo, sessionErrorStates } from "../src/react-app/domains/session/sync/chat-error";
 import { createSessionErrorUIMessage, describeChatError } from "../src/react-app/domains/session/sync/usechat-adapter";
 import { eigenweltSignInExpiredMessage } from "../src/react-app/domains/session/sync/eigenwelt-provider-error";
@@ -54,4 +56,12 @@ test("a carried-on failure is recovered, the last failure is latest, earlier one
   expect(sessionErrorStates([user("u1"), retried, user("u2"), reply("a5")]).get(retried.id)).toBe("superseded");
   const filtered = failure("a6", "provider.content-filter");
   expect(sessionErrorStates([user("u1"), filtered, reply("a7")]).get(filtered.id)).toBe("superseded");
+});
+
+test("a live retry countdown survives busy polls and snapshots until the next attempt", () => {
+  const retry: SessionStatus = { type: "retry", attempt: 3, message: "Connection lost", next: Date.now() + 8_000 };
+  expect(keepLiveRetry(retry, { type: "busy" })).toBe(retry);
+  expect(keepLiveRetry(retry, { type: "idle" })).toEqual({ type: "idle" });
+  expect(keepLiveRetry({ type: "busy" }, retry)).toBe(retry);
+  expect(keepLiveRetry(undefined, { type: "busy" })).toEqual({ type: "busy" });
 });
