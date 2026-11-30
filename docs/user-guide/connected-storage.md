@@ -6,6 +6,8 @@ Open in LegalWork: [File storage](legalwork://app/settings/extensions/storage).
 
 Open **Settings > Integrations > Files & storage**. Select a provider and choose **Connect**, enter its location and credentials or complete its sign-in flow, choose read-only or write access as appropriate, and test the connection. A successful test confirms that the root can be listed; it does not prove write permission. Enabled connections appear as named roots in Memory Drive and under **Installed** in Integrations. Select an installed connection and choose **Manage** to edit it, or **Add another connection** to create a separate named source.
 
+A connection you add is available in every project, not only in the project that was open when you added it. It appears under **File integrations** in Memory Drive in each project, and the assistant can use it in any project chat. Editing, pausing or disconnecting a connection changes it in every project. If two projects each had a connection with the same name, the later one is shown with a number, such as **Tresorit (2)**; rename or disconnect it under **Manage**. People you share a project with work on their own computer with their own connections; yours are not shared with them.
+
 Account-based storage uses your own sign-in on this device. File-server and bucket connections use the configured server credentials. The current app supports account connections offered in the provider picker as well as SMB, WebDAV, S3-compatible storage, Azure Blob Storage, Google Cloud Storage, SFTP and FTP/FTPS. Available providers and authentication methods can depend on the account and runtime.
 
 | Provider | Information to prepare |
