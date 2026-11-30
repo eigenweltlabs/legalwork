@@ -58,6 +58,20 @@ In an idle project, wiki or Assistant chat, a normal message appears immediately
 
 If the assistant's reply ends in an error and the queue is empty, send your next message as usual. If messages were already waiting when the reply failed, review them above the composer and choose **Resume queue** when you're ready to send them in order.
 
+When the connection drops or the model provider is busy or unavailable, LegalWork tries again automatically. A card in the chat names the problem, counts down to the next attempt and shows the attempt number. You do not need to do anything while it waits. If the reply then continues, the problem shrinks to a short note such as **Connection lost. Continued automatically.**
+
+If the automatic attempts run out, the card stays with a short explanation and one button:
+
+| Card | What to do |
+| --- | --- |
+| **Connection lost**, **The model is busy**, **The AI provider is not responding** | Check your internet connection if needed, then choose **Retry**. The assistant continues the same request; your message is not sent again. |
+| **The model declined to answer** | The provider's safety filter stopped the answer. Choose **Choose model** to switch models, or rephrase your request. LegalWork does not retry blocked answers. |
+| **This model is not available** | Choose **Choose model** and pick another model, then send your request again. |
+| **Sign-in with the AI provider failed**, **Usage limit reached** | Choose **Open AI Providers** to reconnect the provider or check its plan, or choose another model. |
+| **The model took too long**, **The model rejected the request**, **The answer could not be read** | Send your request again, rephrased or split into smaller steps. |
+
+Open **Details** on a card to see the provider's original error message, for example when contacting support. Only the most recent failure offers a button.
+
 ### Steer with a queued message
 
 While a chat is working, normal sends stay in the editable queue above the composer. To have a pending message considered sooner, choose **Steer** beside it. The agent receives it at the next model step, without stopping the current task or cancelling its tools. If the task has just finished, the message becomes the next input instead.
