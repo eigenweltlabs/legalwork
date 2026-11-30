@@ -336,6 +336,34 @@ if (previewParams.has("tool-failures")) {
     state: error ? { status: "error", input, error, time: { start: now, end: now + 1 } } : { status: "completed", input, output: "Done.", title: tool, metadata: {}, time: { start: now, end: now + 1 } } }));
   saveSnapshot({ ...turn, messages: [...history.messages, user, { ...assistant, parts: [...parts, ...assistant.parts] }] });
 }
+// `?chat-errors=<case>` shows one failed or retrying turn per case with
+// synthetic provider errors: retrying, recovered, connection, busy, blocked,
+// timeout, auth.
+const chatErrorCase = previewParams.get("chat-errors");
+if (chatErrorCase) {
+  const dropped = { type: "provider.transport", message: "Connection lost while reading the response: ECONNRESET: The socket connection was closed unexpectedly.", status: 200 };
+  const errors: Record<string, { type: string; message: string; status?: number }> = {
+    connection: dropped,
+    busy: { type: "provider.rate-limit", message: "exceeded retry limit, last status: 429 Too Many Requests", status: 429 },
+    blocked: { type: "provider.content-filter", message: "Provider blocked the response" },
+    timeout: { type: "provider.timeout", message: "The provider did not answer within 10 minutes." },
+    auth: { type: "provider.auth", message: "Incorrect API key provided.", status: 401 },
+  };
+  const turn = snapshot("visual-errors", "Notice periods", "Check the notice periods in the supplier agreement.", "Both parties can terminate with three months' notice. This is a simulated response for visual review.");
+  const [user, assistant] = turn.messages;
+  const partial = { ...assistant, info: { ...assistant.info, error: dropped }, parts: [{ ...assistant.parts[0], text: "I am reading the supplier agreement now." }] };
+  const next = (id: string, error?: { type: string; message: string; status?: number }) => ({
+    ...assistant, info: { ...assistant.info, id, time: { created: now - 50_000, completed: now - 45_000 }, ...(error ? { error } : {}) },
+    parts: error ? [] : assistant.parts.map(part => ({ ...part, id: `${id}-text`, messageID: id })),
+  });
+  const messages = chatErrorCase === "retrying" ? [user, { ...assistant, parts: [], info: { ...assistant.info, time: { created: now - 5_000 } } }]
+    : chatErrorCase === "recovered" ? [user, partial, next("visual-errors-continued")]
+    : chatErrorCase === "blocked" ? [user, partial, next("visual-errors-blocked", errors.blocked)]
+    : [user, { ...assistant, parts: [], info: { ...assistant.info, error: errors[chatErrorCase] ?? dropped } }];
+  saveSnapshot({ ...turn, messages, status: chatErrorCase === "retrying"
+    ? { type: "retry", attempt: 3, message: dropped.message, next: Date.now() + 45_000 }
+    : { type: "idle" } });
+}
 if (previewParams.has("sent-by")) {
   const delegated = snapshots.get("visual-review");
   const prompt = delegated?.messages[0]?.parts[0];
@@ -884,7 +912,7 @@ function SessionPreview() {
   } : undefined);
   // Repaint on language change, the way AppRoot does in the real app.
   useLocale();
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(window.location.hash.includes("view=workspace") ? null : subagentApprovals || subagentTabs || previewParams.has("sent-by") || previewParams.has("activity") || previewParams.has("tool-failures") ? "visual-review" : limitParam ? "visual-limit" : emptyChatId ?? welcomeId);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(window.location.hash.includes("view=workspace") ? null : subagentApprovals || subagentTabs || previewParams.has("sent-by") || previewParams.has("activity") || previewParams.has("tool-failures") ? "visual-review" : chatErrorCase ? "visual-errors" : limitParam ? "visual-limit" : emptyChatId ?? welcomeId);
   const [activeWorkspace, setActiveWorkspace] = useState(workspace);
   const location = useLocation();
   const navigate = useNavigate();

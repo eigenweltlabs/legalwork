@@ -3,6 +3,7 @@ import { ChevronRight, Info, LoaderCircle, RotateCcw } from "lucide-react"
 import type { SessionStatus } from "@opencode/client"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { toast } from "@/components/ui/sonner"
 import { useMessageList } from "@/components/chat/message-list-provider"
 import { openDesktopUrl } from "@/app/lib/desktop"
 import { t } from "@/i18n"
@@ -37,7 +38,7 @@ function Details({ text }: { text: string }) {
 
 function CardShell({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
   return (
-    <div className="not-prose flex w-full min-w-0 items-start gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
+    <div data-slot="chat-error-card" className="not-prose flex w-full min-w-0 items-start gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
       <Info size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1 space-y-1">{children}</div>
       {aside ? <div className="shrink-0">{aside}</div> : null}
@@ -49,10 +50,10 @@ function CardShell({ children, aside }: { children: React.ReactNode; aside?: Rea
  * resumes without repeating the user's request in the transcript. */
 function RetryButton() {
   const { legalworkClient, workspaceId, sessionId } = useMessageList()
-  const [state, setState] = React.useState<"idle" | "sending" | "failed">("idle")
+  const [sending, setSending] = React.useState(false)
   if (!legalworkClient) return null
   const retry = async () => {
-    setState("sending")
+    setSending(true)
     try {
       await legalworkClient.dispatchSession(workspaceId, sessionId, {
         kind: "synthetic",
@@ -60,19 +61,17 @@ function RetryButton() {
         metadata: { legalworkRetry: true },
       })
       useSessionActivityStore.getState().clearError(workspaceId, sessionId)
-      setState("idle")
     } catch {
-      setState("failed")
+      toast.error(t("chat.error_retry_failed"))
+    } finally {
+      setSending(false)
     }
   }
   return (
-    <div className="flex flex-col items-end gap-1">
-      <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs" disabled={state === "sending"} onClick={() => void retry()}>
-        {state === "sending" ? <LoaderCircle size={12} className="animate-spin" /> : <RotateCcw size={12} />}
-        {t("chat.error_action_retry")}
-      </Button>
-      {state === "failed" ? <p className="text-xs text-muted-foreground">{t("chat.error_retry_failed")}</p> : null}
-    </div>
+    <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs" disabled={sending} onClick={() => void retry()}>
+      {sending ? <LoaderCircle size={12} className="animate-spin" /> : <RotateCcw size={12} />}
+      {t("chat.error_action_retry")}
+    </Button>
   )
 }
 
@@ -98,7 +97,7 @@ export function ChatErrorCard({ text, info, state, idle }: { text: string; info?
   if (!info) return <CardShell><p className="whitespace-pre-wrap text-sm text-foreground">{text}</p></CardShell>
   if (state === "recovered") {
     return (
-      <div className="not-prose flex items-center gap-1.5 text-xs text-muted-foreground" title={text}>
+      <div data-slot="chat-error-recovered" className="not-prose flex items-center gap-1.5 text-xs text-muted-foreground" title={text}>
         <RotateCcw size={12} className="shrink-0" />
         {t("chat.error_recovered", { title: title(info.kind) })}
       </div>

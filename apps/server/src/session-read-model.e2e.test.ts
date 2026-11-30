@@ -67,6 +67,7 @@ function startMockOpencode(input: { revertMessageId?: string; messagePage?: (url
       outcome = input.promptOutcome?.();
       return Response.json({ data: { id, type: "user", text: value && typeof value === "object" && "text" in value ? value.text : "", time: { created: 202 } } });
     }
+    if (pathname === "/api/session/ses_1/synthetic") return Response.json({ data: { id: "msg_synthetic", type: "synthetic", text: "", time: { created: 202 } } });
     if (pathname === "/api/session/ses_1/message") return Response.json(input.messagePage?.(url) ?? { data: messages(), cursor: {} });
     if (pathname === "/api/session/ses_1/message/msg_1") return Response.json({ data: messages()[0] });
     if (pathname === "/api/session/ses_1/command") { await input.holdCommand; return new Response(null, { status: 204 }); }
@@ -443,6 +444,24 @@ describe("workspace session read APIs", () => {
       command.resolve();
     }
   }, 10_000);
+
+  test("the chat's Retry resumes the session with a hidden continuation note", async () => {
+    const workspaceRoot = await createWorkspaceRoot();
+    const mock = startMockOpencode({ directory: workspaceRoot, idle: () => true });
+    const legalwork = await startLegalworkServer({ workspaceRoot, opencodeBaseUrl: `http://127.0.0.1:${mock.server.port}`, readOnly: false });
+    const text = "The previous response was interrupted. Continue from where you left off without repeating completed content.";
+    const response = await fetch(`http://127.0.0.1:${legalwork.server.port}/workspace/ws_1/sessions/ses_1/dispatch`, {
+      method: "POST",
+      headers: { ...auth(legalwork.token), "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "synthetic", text, metadata: { legalworkRetry: true } }),
+    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ accepted: true, messageID: "msg_synthetic" });
+    const sent = mock.requests.find(request => request.pathname === "/api/session/ses_1/synthetic");
+    expect(sent?.body).toMatchObject({ text, metadata: { legalworkRetry: true } });
+    // Without `resume: false` the engine wakes the session and runs the turn.
+    expect(sent?.body).not.toHaveProperty("resume");
+  });
 
   test("keeps legacy /w workspace opencode proxy alias", async () => {
     const workspaceRoot = await createWorkspaceRoot();
