@@ -2099,6 +2099,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
                       onRevertToUserMessage={handleRevertToUserMessage}
                       onForkAtMessage={handleForkAtMessage}
                       onEditUserMessage={handleEditUserMessage}
+                      onChooseModel={props.modelSelectorLocked ? undefined : () => props.onModelPickerOpenChange(true)}
                     >
                       {dailyDate && <AssistantHistory assistantChat={Boolean(props.assistantDate)} client={props.client} workspaceId={props.workspaceId} sections={pastSections} onboarding={props.assistantOnboarding?.state} />}
                       {dailyDate && pastSections.length > 0 && <AssistantDateDivider date={dailyDate} />}

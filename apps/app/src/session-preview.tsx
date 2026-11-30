@@ -1127,7 +1127,7 @@ function SessionPreview() {
               limitFixture.usage = updated.usage;
               queryClient.setQueryData(eigenweltEntitlementsQueryKey(), updated.entitlements);
             },
-            modelPickerOpen, modelSelectorLocked: !modelSettingsPreview && !previewParams.has("composer-layout") && !previewParams.has("review-checks"), selectedModel, onModelPickerOpenChange: setModelPickerOpen,
+            modelPickerOpen, modelSelectorLocked: !modelSettingsPreview && !chatErrorCase && !previewParams.has("composer-layout") && !previewParams.has("review-checks"), selectedModel, onModelPickerOpenChange: setModelPickerOpen,
             onModelChange: next => { setSelectedModel(next); setModelPickerOpen(false); },
             onSendDraft: sendDraft, onDraftChange: () => {}, attachmentsEnabled: timekeepingPreview, attachmentsDisabledReason: timekeepingPreview ? null : "Use the connected app to upload files.",
             modelVariantLabel: "Standard", modelVariant, onModelVariantChange: setModelVariant,

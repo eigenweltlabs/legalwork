@@ -64,13 +64,14 @@ If the automatic attempts run out, the card stays with a short explanation and o
 
 | Card | What to do |
 | --- | --- |
-| **Connection lost**, **The model is busy**, **The AI provider is not responding** | Check your internet connection if needed, then choose **Retry**. The assistant continues the same request; your message is not sent again. |
+| **Connection lost**, **The AI provider is not responding** | Check your internet connection if needed, then choose **Retry**. The assistant continues the same request; your message is not sent again. |
+| **The model is busy** | Choose **Retry** to try the same model again, or **Choose model** to switch to another model and then send your request again. |
 | **The model declined to answer** | The provider's safety filter stopped the answer. Choose **Choose model** to switch models, or rephrase your request. LegalWork does not retry blocked answers. |
 | **This model is not available** | Choose **Choose model** and pick another model, then send your request again. |
 | **Sign-in with the AI provider failed**, **Usage limit reached** | Choose **Open AI Providers** to reconnect the provider or check its plan, or choose another model. |
 | **The model took too long**, **The model rejected the request**, **The answer could not be read** | Send your request again, rephrased or split into smaller steps. |
 
-Open **Details** on a card to see the provider's original error message, for example when contacting support. Only the most recent failure offers a button.
+Click a card, or the short note of an error the reply continued from, to see the provider's original error message, for example when contacting support. Click it again to hide the message. Only the most recent failure offers buttons.
 
 ### Steer with a queued message
 

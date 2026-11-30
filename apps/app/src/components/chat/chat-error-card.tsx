@@ -1,13 +1,12 @@
 import * as React from "react"
-import { ChevronRight, Info, LoaderCircle, RotateCcw } from "lucide-react"
+import { Info, LoaderCircle, RotateCcw } from "lucide-react"
 import type { SessionStatus } from "@opencode/client"
 import { Button } from "@/components/ui/button"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { toast } from "@/components/ui/sonner"
 import { useMessageList } from "@/components/chat/message-list-provider"
 import { openDesktopUrl } from "@/app/lib/desktop"
 import { t } from "@/i18n"
-import { openModelPickerEvent } from "@/react-app/shell/new-providers-listener"
+import { cn } from "@/lib/utils"
 import { useSessionActivityStore } from "@/react-app/domains/session/status/session-activity-store"
 import {
   RETRY_TURN_PROMPT,
@@ -22,26 +21,36 @@ type RetryStatus = Extract<SessionStatus, { type: "retry" }>
 
 const title = (kind: ChatErrorKind) => t(`chat.error_kind_${kind}_title`)
 
-function Details({ text }: { text: string }) {
-  return (
-    <Collapsible>
-      <CollapsibleTrigger className="group/details flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-        <ChevronRight size={12} className="transition-transform group-data-[panel-open]/details:rotate-90" />
-        {t("session.details")}
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <p className="mt-1 whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground">{text}</p>
-      </CollapsibleContent>
-    </Collapsible>
-  )
+function DetailsText({ text }: { text: string }) {
+  // Selecting the text to copy it must not fold the card again.
+  return <p className="mt-1 cursor-text whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground" onClick={event => event.stopPropagation()}>{text}</p>
 }
 
-function CardShell({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
+/**
+ * The card's title and body; clicking anywhere on the card shows the
+ * provider's original message below them. The title doubles as the
+ * keyboard toggle.
+ */
+function CardShell({ title, children, details, aside }: { title?: string; children?: React.ReactNode; details?: string; aside?: React.ReactNode }) {
+  const [open, setOpen] = React.useState(false)
+  const toggle = details ? () => setOpen(value => !value) : undefined
   return (
-    <div data-slot="chat-error-card" className="not-prose flex w-full min-w-0 items-start gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
+    <div data-slot="chat-error-card" onClick={toggle}
+      className={cn("not-prose flex w-full min-w-0 items-start gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3", toggle && "cursor-pointer")}>
       <Info size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
-      <div className="min-w-0 flex-1 space-y-1">{children}</div>
-      {aside ? <div className="shrink-0">{aside}</div> : null}
+      <div className="min-w-0 flex-1 space-y-1">
+        {title ? (
+          toggle ? (
+            <button type="button" aria-expanded={open} className="block text-left text-sm font-medium text-foreground focus-visible:underline focus-visible:outline-none"
+              onClick={event => { event.stopPropagation(); toggle() }}>
+              {title}
+            </button>
+          ) : <p className="text-sm font-medium text-foreground">{title}</p>
+        ) : null}
+        {children}
+        {open && details ? <DetailsText text={details} /> : null}
+      </div>
+      {aside ? <div className="flex shrink-0 flex-wrap justify-end gap-2" onClick={event => event.stopPropagation()}>{aside}</div> : null}
     </div>
   )
 }
@@ -76,11 +85,10 @@ function RetryButton() {
 }
 
 function ErrorAction({ action }: { action: ChatErrorAction }) {
-  const { dispatchAction } = useMessageList()
+  const { dispatchAction, onChooseModel } = useMessageList()
   if (action === "retry") return <RetryButton />
-  const open = action === "model"
-    ? () => window.dispatchEvent(new CustomEvent(openModelPickerEvent))
-    : () => dispatchAction({ target: "settings", action: "open", section: "providers" })
+  const open = action === "model" ? onChooseModel : () => dispatchAction({ target: "settings", action: "open", section: "providers" })
+  if (!open) return null
   return (
     <Button variant="outline" size="sm" className="h-7 text-xs" onClick={open}>
       {t(action === "model" ? "chat.error_action_model" : "chat.error_action_settings")}
@@ -95,21 +103,28 @@ function ErrorAction({ action }: { action: ChatErrorAction }) {
 export function ChatErrorCard({ text, info, state, idle }: { text: string; info?: ChatErrorInfo; state: ChatErrorCardState; idle: boolean }) {
   const { readOnly } = useMessageList()
   if (!info) return <CardShell><p className="whitespace-pre-wrap text-sm text-foreground">{text}</p></CardShell>
-  if (state === "recovered") {
-    return (
-      <div data-slot="chat-error-recovered" className="not-prose flex items-center gap-1.5 text-xs text-muted-foreground" title={text}>
-        <RotateCcw size={12} className="shrink-0" />
-        {t("chat.error_recovered", { title: title(info.kind) })}
-      </div>
-    )
-  }
-  const action = info.action && state === "latest" && idle && !readOnly ? info.action : undefined
+  if (state === "recovered") return <RecoveredNote text={text} kind={info.kind} />
+  const actions: ChatErrorAction[] = !info.action || state !== "latest" || !idle || readOnly ? []
+    // A busy model may stay busy; another model answers now.
+    : info.kind === "busy" ? ["model", info.action] : [info.action]
   return (
-    <CardShell aside={action ? <ErrorAction action={action} /> : undefined}>
-      <p className="text-sm font-medium text-foreground">{title(info.kind)}</p>
+    <CardShell title={title(info.kind)} details={text} aside={actions.length ? actions.map(action => <ErrorAction key={action} action={action} />) : undefined}>
       <p className="text-sm text-muted-foreground">{t(`chat.error_kind_${info.kind}_body`)}</p>
-      <Details text={text} />
     </CardShell>
+  )
+}
+
+/** A failure the turn already moved past; click it for the original message. */
+function RecoveredNote({ text, kind }: { text: string; kind: ChatErrorKind }) {
+  const [open, setOpen] = React.useState(false)
+  return (
+    <div data-slot="chat-error-recovered" className="not-prose text-xs text-muted-foreground">
+      <button type="button" aria-expanded={open} className="flex items-center gap-1.5 text-left hover:text-foreground" onClick={() => setOpen(value => !value)}>
+        <RotateCcw size={12} className="shrink-0" />
+        {t("chat.error_recovered", { title: title(kind) })}
+      </button>
+      {open ? <DetailsText text={text} /> : null}
+    </div>
   )
 }
 
@@ -152,17 +167,15 @@ function LinkButton({ link, label }: { link: string; label: string }) {
 export function RetryStatusCard({ status }: { status: RetryStatus }) {
   const action = status.action
   return (
-    <CardShell aside={<CountdownPill next={status.next} />}>
-      <p className="text-sm font-medium text-foreground">{title(retryingChatErrorKind(status.message))}</p>
+    <CardShell title={title(retryingChatErrorKind(status.message))} details={status.message} aside={<CountdownPill next={status.next} />}>
       <p className="text-sm text-muted-foreground">{t("chat.retrying_attempt", { attempt: status.attempt })}</p>
       {action ? (
-        <div className="space-y-1 pt-1">
+        <div className="space-y-1 pt-1" onClick={event => event.stopPropagation()}>
           <p className="text-xs font-medium text-foreground">{action.title}</p>
           <p className="text-xs text-muted-foreground">{action.message}</p>
           {action.link ? <LinkButton link={action.link} label={action.label} /> : null}
         </div>
       ) : null}
-      <Details text={status.message} />
     </CardShell>
   )
 }
