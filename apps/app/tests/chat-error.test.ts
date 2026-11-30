@@ -1,0 +1,49 @@
+import { expect, test } from "bun:test";
+import type { UIMessage } from "ai";
+import { classifyChatError, parseChatErrorInfo, retryingChatErrorKind, sessionErrorInfo, sessionErrorStates } from "../src/react-app/domains/session/sync/chat-error";
+import { createSessionErrorUIMessage, describeChatError } from "../src/react-app/domains/session/sync/usechat-adapter";
+
+test("only failures OpenCode retries itself offer Retry", () => {
+  for (const type of ["provider.transport", "provider.rate-limit", "provider.internal", "provider.unknown"])
+    expect(classifyChatError({ type })?.action).toBe("retry");
+  for (const type of ["provider.content-filter", "provider.auth", "provider.quota", "provider.timeout", "provider.invalid-request", "provider.invalid-output", "provider.no-route"])
+    expect(classifyChatError({ type })?.action).not.toBe("retry");
+  expect(classifyChatError({ type: "provider.content-filter" })).toEqual({ kind: "blocked", action: "model" });
+  expect(classifyChatError({ type: "tool.execution", message: "Tool failed" })).toBeUndefined();
+});
+
+test("errors without an OpenCode type are classified by status and message", () => {
+  expect(classifyChatError({ message: "exceeded retry limit, last status: 429 Too Many Requests" })?.kind).toBe("busy");
+  expect(classifyChatError({ status: 503, message: "Service unavailable" })?.kind).toBe("provider");
+  expect(classifyChatError({ message: "Connection lost while reading the response: ECONNRESET" })?.kind).toBe("connection");
+  expect(retryingChatErrorKind("Selected model is at capacity. Please try a different model.")).toBe("busy");
+  expect(retryingChatErrorKind("Something odd")).toBe("provider");
+});
+
+test("a failed turn keeps its category, and dedicated recovery messages keep none", () => {
+  const dropped = describeChatError({ type: "provider.transport", message: "Connection lost while reading the response: ECONNRESET", status: 200 }, "Session failed", "eigenwelt");
+  expect(dropped.info).toEqual({ kind: "connection", action: "retry" });
+  expect(dropped.text).toContain("ECONNRESET");
+  expect(sessionErrorInfo(createSessionErrorUIMessage("msg_1", dropped.text, { error: dropped.info }))).toEqual(dropped.info);
+  expect(describeChatError({ type: "provider.invalid-request", message: "Request too large", status: 413 }).info).toBeUndefined();
+  expect(parseChatErrorInfo({ kind: "connection", action: "model" })).toBeUndefined();
+});
+
+const user = (id: string): UIMessage => ({ id, role: "user", parts: [{ type: "text", text: "Question" }] });
+const reply = (id: string): UIMessage => ({ id, role: "assistant", parts: [{ type: "text", text: "Answer" }] });
+const failure = (id: string, type: string) => createSessionErrorUIMessage(id, "failed", { error: classifyChatError({ type }) });
+
+test("a carried-on failure is recovered, the last failure is latest, earlier ones are superseded", () => {
+  const dropped = failure("a1", "provider.transport");
+  const blocked = failure("a2", "provider.content-filter");
+  const states = sessionErrorStates([user("u1"), reply("a1"), dropped, blocked]);
+  expect(states.get(dropped.id)).toBe("recovered");
+  expect(states.get(blocked.id)).toBe("latest");
+
+  const retried = failure("a3", "provider.rate-limit");
+  expect(sessionErrorStates([user("u1"), retried]).get(retried.id)).toBe("latest");
+  expect(sessionErrorStates([user("u1"), retried, reply("a4")]).get(retried.id)).toBe("recovered");
+  expect(sessionErrorStates([user("u1"), retried, user("u2"), reply("a5")]).get(retried.id)).toBe("superseded");
+  const filtered = failure("a6", "provider.content-filter");
+  expect(sessionErrorStates([user("u1"), filtered, reply("a7")]).get(filtered.id)).toBe("superseded");
+});

@@ -71,7 +71,7 @@ import {
 } from "@/app/lib/eigenwelt-budget";
 import {
   createSessionErrorUIMessage,
-  describeOpencodeSessionError,
+  describeChatError,
   isSessionAbortError,
   snapshotToUIMessages,
 } from "./usechat-adapter";
@@ -1471,11 +1471,12 @@ function applyEvent(
         event.type === "session.execution.failed"
           ? event.data.error
           : undefined;
-      const text =
-        usageLimitStop ??
-        (stopped
-          ? t("chat.stopped")
-          : describeOpencodeSessionError(error, "Session failed", provider));
+      const described = usageLimitStop
+        ? { text: usageLimitStop }
+        : stopped
+          ? { text: t("chat.stopped") }
+          : describeChatError(error, "Session failed", provider);
+      const text = described.text;
       useComposerStateStore.getState().setQueuePaused(sessionId, true);
       if (stopped)
         useSessionActivityStore.getState().clearError(workspaceId, sessionId);
@@ -1492,7 +1493,7 @@ function applyEvent(
               createSessionErrorUIMessage(
                 latestAssistantMessageId(current) ?? sessionId,
                 text,
-                { stopped },
+                { stopped, error: described.info },
               ),
             ),
         );

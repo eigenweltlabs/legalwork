@@ -109,7 +109,7 @@ const GERMAN_KEEPS_ENGLISH = new Set<string>([
   "session.model", "session.workspace_fallback", "session.share_worker_url",
   "session.share_opencode_base_url", "session.share_collaborator_label", "session.details",
   "session.details_label", "session.permission_detail_files", "session.permission_kind_skill",
-  "session.cmd_switch", "share.workspace_fallback", "workspace_list.workspace_fallback",
+  "session.cmd_switch", "chat.retry_in_seconds", "share.workspace_fallback", "workspace_list.workspace_fallback",
   "workspace_list.test_connection", "skills.title", "skills.filter_hub", "skills.hub_label",
   "skills.filter_cloud", "skills.cloud_footer_label", "skills.ref_label",
   "skills.no_opencode_workspace", "skills.no_skills", "skills.failed_load_opencode",
