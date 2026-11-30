@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { UIMessage } from "ai";
 import { classifyChatError, parseChatErrorInfo, retryingChatErrorKind, sessionErrorInfo, sessionErrorStates } from "../src/react-app/domains/session/sync/chat-error";
 import { createSessionErrorUIMessage, describeChatError } from "../src/react-app/domains/session/sync/usechat-adapter";
+import { eigenweltSignInExpiredMessage } from "../src/react-app/domains/session/sync/eigenwelt-provider-error";
 
 test("only failures OpenCode retries itself offer Retry", () => {
   for (const type of ["provider.transport", "provider.rate-limit", "provider.internal", "provider.unknown"])
@@ -27,6 +28,13 @@ test("a failed turn keeps its category, and dedicated recovery messages keep non
   expect(sessionErrorInfo(createSessionErrorUIMessage("msg_1", dropped.text, { error: dropped.info }))).toEqual(dropped.info);
   expect(describeChatError({ type: "provider.invalid-request", message: "Request too large", status: 413 }).info).toBeUndefined();
   expect(parseChatErrorInfo({ kind: "connection", action: "model" })).toBeUndefined();
+});
+
+test("an expired Eigenwelt sign-in keeps its message and offers the Account page", () => {
+  const expired = describeChatError({ type: "provider.auth", message: "Authentication Error, Invalid proxy server token passed.", status: 401 }, "Session failed", "eigenwelt");
+  expect(expired).toEqual({ text: eigenweltSignInExpiredMessage(), info: { kind: "signin", action: "account" } });
+  expect(sessionErrorInfo(createSessionErrorUIMessage("msg_2", expired.text, { error: expired.info }))).toEqual(expired.info);
+  expect(describeChatError({ type: "provider.auth", message: "Incorrect API key provided.", status: 401 }, "Session failed", "openai").info).toEqual({ kind: "auth", action: "settings" });
 });
 
 const user = (id: string): UIMessage => ({ id, role: "user", parts: [{ type: "text", text: "Question" }] });

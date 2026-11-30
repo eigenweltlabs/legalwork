@@ -87,11 +87,12 @@ function RetryButton() {
 function ErrorAction({ action }: { action: ChatErrorAction }) {
   const { dispatchAction, onChooseModel } = useMessageList()
   if (action === "retry") return <RetryButton />
-  const open = action === "model" ? onChooseModel : () => dispatchAction({ target: "settings", action: "open", section: "providers" })
+  const open = action === "model" ? onChooseModel
+    : () => dispatchAction({ target: "settings", action: "open", section: action === "account" ? "account" : "providers" })
   if (!open) return null
   return (
     <Button variant="outline" size="sm" className="h-7 text-xs" onClick={open}>
-      {t(action === "model" ? "chat.error_action_model" : "chat.error_action_settings")}
+      {t(`chat.error_action_${action}`)}
     </Button>
   )
 }

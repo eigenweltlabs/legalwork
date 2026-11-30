@@ -338,7 +338,7 @@ if (previewParams.has("tool-failures")) {
 }
 // `?chat-errors=<case>` shows one failed or retrying turn per case with
 // synthetic provider errors: retrying, recovered, connection, busy, blocked,
-// timeout, auth.
+// timeout, auth, signin (an expired Eigenwelt sign-in).
 const chatErrorCase = previewParams.get("chat-errors");
 if (chatErrorCase) {
   const dropped = { type: "provider.transport", message: "Connection lost while reading the response: ECONNRESET: The socket connection was closed unexpectedly.", status: 200 };
@@ -348,6 +348,7 @@ if (chatErrorCase) {
     blocked: { type: "provider.content-filter", message: "Provider blocked the response" },
     timeout: { type: "provider.timeout", message: "The provider did not answer within 10 minutes." },
     auth: { type: "provider.auth", message: "Incorrect API key provided.", status: 401 },
+    signin: { type: "provider.auth", message: "Authentication Error, Invalid proxy server token passed.", status: 401 },
   };
   const turn = snapshot("visual-errors", "Notice periods", "Check the notice periods in the supplier agreement.", "Both parties can terminate with three months' notice. This is a simulated response for visual review.");
   const [user, assistant] = turn.messages;
@@ -359,7 +360,7 @@ if (chatErrorCase) {
   const messages = chatErrorCase === "retrying" ? [user, { ...assistant, parts: [], info: { ...assistant.info, time: { created: now - 5_000 } } }]
     : chatErrorCase === "recovered" ? [user, partial, next("visual-errors-continued")]
     : chatErrorCase === "blocked" ? [user, partial, next("visual-errors-blocked", errors.blocked)]
-    : [user, { ...assistant, parts: [], info: { ...assistant.info, error: errors[chatErrorCase] ?? dropped } }];
+    : [user, { ...assistant, parts: [], info: { ...assistant.info, ...(chatErrorCase === "signin" ? { providerID: "eigenwelt" } : {}), error: errors[chatErrorCase] ?? dropped } }];
   saveSnapshot({ ...turn, messages, status: chatErrorCase === "retrying"
     ? { type: "retry", attempt: 3, message: dropped.message, next: Date.now() + 45_000 }
     : { type: "idle" } });

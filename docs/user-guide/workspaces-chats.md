@@ -69,6 +69,7 @@ If the automatic attempts run out, the card stays with a short explanation and o
 | **The model declined to answer** | The provider's safety filter stopped the answer. Choose **Choose model** to switch models, or rephrase your request. LegalWork does not retry blocked answers. |
 | **This model is not available** | Choose **Choose model** and pick another model, then send your request again. |
 | **Sign-in with the AI provider failed**, **Usage limit reached** | Choose **Open AI Providers** to reconnect the provider or check its plan, or choose another model. |
+| **Your Eigenwelt sign-in has expired** | Choose **Open Account** and sign in to Eigenwelt again, then send your request again. |
 | **The model took too long**, **The model rejected the request**, **The answer could not be read** | Send your request again, rephrased or split into smaller steps. |
 
 Click a card, or the short note of an error the reply continued from, to see the provider's original error message, for example when contacting support. Click it again to hide the message. Only the most recent failure offers buttons.

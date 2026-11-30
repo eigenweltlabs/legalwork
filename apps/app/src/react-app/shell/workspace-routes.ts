@@ -2,7 +2,7 @@ import { isProjectView, type ProjectView } from "../domains/session/panel/projec
 import type { SettingsTab } from "../../app/types";
 
 export type ComposerToolSection = "workflows" | "skills" | "integrations";
-export type ComposerSettingsSection = ComposerToolSection | "plugins" | "connectors" | "providers";
+export type ComposerSettingsSection = ComposerToolSection | "plugins" | "connectors" | "providers" | "account";
 
 export function composerSettingsPath(section: ComposerSettingsSection) {
   switch (section) {
@@ -12,6 +12,7 @@ export function composerSettingsPath(section: ComposerSettingsSection) {
     case "connectors": return "/settings/extensions/mcp";
     case "skills": return "/settings/workflows/skills";
     case "providers": return "/settings/ai";
+    case "account": return "/settings/account";
   }
 }
 

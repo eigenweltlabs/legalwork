@@ -16,12 +16,13 @@ export type ChatErrorKind =
   | "timeout"
   | "blocked"
   | "auth"
+  | "signin"
   | "quota"
   | "model"
   | "request"
   | "output";
 
-export type ChatErrorAction = "retry" | "model" | "settings";
+export type ChatErrorAction = "retry" | "model" | "settings" | "account";
 
 export type ChatErrorInfo = { kind: ChatErrorKind; action?: ChatErrorAction };
 
@@ -53,11 +54,14 @@ const CONNECTION = /ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|
 const BUSY = /\b429\b|too many requests|rate.?limit|at capacity|overloaded/i;
 const PROVIDER = /\b5\d\d\b|service unavailable|internal server error|bad gateway|gateway timeout/i;
 
-/** The category stored on a synthetic error message, if it is one this table knows. */
+/** The Eigenwelt key behind this device was replaced or revoked; signing in again on the Account page fixes it. */
+export const EIGENWELT_SIGN_IN_EXPIRED: ChatErrorInfo = { kind: "signin", action: "account" };
+
+/** The category stored on a synthetic error message, if it is one this module knows. */
 export function parseChatErrorInfo(value: unknown): ChatErrorInfo | undefined {
   if (!value || typeof value !== "object" || !("kind" in value)) return undefined;
   const action = "action" in value ? value.action : undefined;
-  return Object.values(BY_TYPE).find((info) => info.kind === value.kind && info.action === action);
+  return [...Object.values(BY_TYPE), EIGENWELT_SIGN_IN_EXPIRED].find((info) => info.kind === value.kind && info.action === action);
 }
 
 /** Category from the HTTP status or message alone, for errors without an OpenCode type. */

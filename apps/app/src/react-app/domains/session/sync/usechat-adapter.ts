@@ -7,7 +7,7 @@ import type { FilePart, Part, ToolPart } from "@/app/lib/opencode-view";
 import type { LegalworkSessionSnapshot } from "../../../../app/lib/legalwork-server";
 import { safeStringify } from "../../../../app/utils";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "../../../../app/types";
-import { eigenweltProviderRecoveryMessage } from "./eigenwelt-provider-error";
+import { eigenweltProviderRecoveryMessage, eigenweltSignInExpiredMessage } from "./eigenwelt-provider-error";
 import {
   parseDynamicToolUIParts,
   visibleToolAttachments,
@@ -15,7 +15,7 @@ import {
   STRUCTURED_OUTPUT_TOOL,
 } from "./parse-tool-parts";
 import { t } from "@/i18n";
-import { classifyChatError, type ChatErrorInfo } from "./chat-error";
+import { classifyChatError, EIGENWELT_SIGN_IN_EXPIRED, type ChatErrorInfo } from "./chat-error";
 import { eigenweltUsageLimitFromError, isAnthropicUsageLimitError, providerUsageLimitErrorText } from "@/app/lib/provider-usage-limit";
 
 function recordValue(value: unknown, key: string) {
@@ -76,10 +76,15 @@ export function describeOpencodeSessionError(error: unknown, fallback = "Session
   return describeChatError(error, fallback, providerId).text;
 }
 
+/** Of the dedicated recovery messages, only an expired Eigenwelt sign-in gets a card with an action. */
+function recoveryInfo(text: string) {
+  return text === eigenweltSignInExpiredMessage() ? EIGENWELT_SIGN_IN_EXPIRED : undefined;
+}
+
 /** The text plus, when no dedicated recovery message applies, its plain-language category. */
 function describedText(raw: string, provider: string | null): { text: string; info?: ChatErrorInfo } {
   const text = describeErrorText(raw, provider);
-  return { text, info: text === raw ? classifyChatError({ message: raw }) : undefined };
+  return { text, info: text === raw ? classifyChatError({ message: raw }) : recoveryInfo(text) };
 }
 
 export function describeChatError(error: unknown, fallback = "Session failed", providerId?: string): { text: string; info?: ChatErrorInfo } {
@@ -108,7 +113,7 @@ export function describeChatError(error: unknown, fallback = "Session failed", p
   }
 
   const recovery = eigenweltProviderRecoveryMessage({ status, provider, texts: [message, responseBody, code] });
-  if (recovery) return { text: recovery };
+  if (recovery) return { text: recovery, info: recoveryInfo(recovery) };
   const info = classifyChatError({ type: name, status, message });
   const lines = [message ?? defaultErrorMessage(name, fallback)];
   if (status && !lines[0]?.includes(String(status))) lines.push(`Status: ${status}`);
