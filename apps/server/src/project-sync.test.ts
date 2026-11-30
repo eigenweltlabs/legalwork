@@ -1,7 +1,7 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as os from "node:os";
 import { join, resolve } from "node:path";
@@ -22,6 +22,7 @@ import {
   noteProjectDetailsSaved,
   noteProjectPersonalizationSaved,
   noteProjectFoldersChanged,
+  noteProjectFolderMoved,
   noteProjectRenamed,
   projectSyncOverview,
   projectSyncStatus,
@@ -34,7 +35,7 @@ import {
   type ProjectSyncPlatform,
 } from "./project-sync.js";
 import { ReviewStore } from "./reviews/storage.js";
-import { registerLocalProject } from "./routes/workspaces.js";
+import { moveLocalProjectFolder, registerLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import * as taskSync from "./task-sync.js";
 import { withSignOutSync } from "./signout-sync.js";
@@ -316,11 +317,11 @@ describe("project sync between computers", () => {
         code: "project_sync_cloud_folder", status: 409,
       });
       expect(await saveProjectSyncSettings(owner.config, project, settings({ scope: { ...ALL, documents: false } })))
-        .toMatchObject({ settings: { scope: { documents: false, notes: true, tasks: true, metadata: true } } });
+        .toMatchObject({ settings: { scope: { documents: false, notes: false, recordings: false, tasks: true, metadata: true } } });
     } finally { check.mockRestore(); }
   });
 
-  test("an existing shared cloud project stops copying documents while notes still sync", async () => {
+  test("an existing shared cloud project stops copying its documents and notes: the cloud service carries them", async () => {
     const { platform, projects } = fakeFirm();
     const owner = await machine("user_anna", "Anna");
     const project = await localProject(owner.config, "Existing cloud project");
@@ -338,9 +339,9 @@ describe("project sync between computers", () => {
       expect(remote.files.get("contract.txt")?.bytes.toString()).toBe("Previously shared");
       expect(remote.files.has("new.txt")).toBe(false);
       expect(await read(project, "remote.txt")).toBeNull();
-      expect(remote.files.get("notes/meeting.md")?.bytes.toString()).toBe("Shared app note");
+      expect(remote.files.has("notes/meeting.md")).toBe(false);
       expect(await projectSyncStatus(owner.config, project)).toMatchObject({
-        fileSharingDisabledReason: "cloud_folder", settings: { scope: { documents: false } },
+        fileSharingDisabledReason: "cloud_folder", settings: { scope: { documents: false, notes: false } },
       });
     } finally { check.mockRestore(); }
   });
@@ -388,7 +389,7 @@ describe("project sync between computers", () => {
       const remote = [...projects.values()][0];
       expect(remote.files.has("contract.pdf")).toBe(false);
       expect(remote.files.has(`.legalwork/reviews/${review.id}.json`)).toBe(true);
-      expect(remote.files.get("notes/meeting.md")?.bytes.toString()).toBe("App note");
+      expect(remote.files.has("notes/meeting.md")).toBe(false);
     } finally { check.mockRestore(); }
   });
 
@@ -1180,13 +1181,14 @@ test("team project configuration shares folder references and setup status even 
   expect((await readProjectDetails(akte.path)).remote).not.toHaveProperty("context");
 });
 
-test("a project folder on a network drive shares where it is with colleagues, never its files", async () => {
+test("a project folder on a network drive shares where it is; a copy moves there once its drive is connected", async () => {
   const { platform, projects } = fakeFirm();
   const owner = await machine("user_anna", "Anna");
   const member = await machine("user_ben", "Ben");
   const akte = await localProject(owner.config, "Treasury matter");
-  // Anna's project folder is T:\Clients\Acme on the firm's file server; Ben's computers have no such drive here.
-  const onShare = (path: string) => resolve(path) === resolve(workspaceContentPath(akte));
+  // Anna's project folder is on drive T: of the firm's file server. Ben connects the drive only later.
+  const bensDrive = join(await realpath(member.dir), "T", "Clients", "Acme");
+  const onShare = (path: string) => [workspaceContentPath(akte), bensDrive].some((folder) => resolve(path) === resolve(folder));
   const network = spyOn(folderLocations, "isNetworkFolder").mockImplementation(async (path) => onShare(path));
   const location = spyOn(folderLocations, "folderLocation").mockImplementation(async (path) => onShare(path)
     ? { kind: "network", server: "fs01", share: "treasury", path: "Clients/Acme", volume: "T:" } : { kind: "local" });
@@ -1200,13 +1202,13 @@ test("a project folder on a network drive shares where it is with colleagues, ne
   await runProjectSync(owner.config, { platform });
   const [shared] = [...projects.values()];
   expect(shared.files.size).toBe(0);
-  expect(shared.record.remote?.folders).toMatchObject([{ connectionId: "legalwork:network-folder", folder: { path: "Clients/Acme", name: "Acme", id: "main" } }]);
+  expect(shared.record.remote?.folders).toMatchObject([{ connectionId: "legalwork:shared-folder", folder: { path: "Clients/Acme", name: "Acme", id: "main" } }]);
   expect((await readProjectDetails(akte.path)).remote).toBeUndefined();
 
   await runProjectSync(member.config, { platform });
   const [copy] = projectsOf(member.config);
   const details = await readProjectDetails(copy.path);
-  expect(details.networkFolders).toMatchObject([{ main: true, server: "fs01", share: "treasury", path: "Clients/Acme", name: "Acme" }]);
+  expect(details.sharedFolders).toMatchObject([{ kind: "network", main: true, server: "fs01", share: "treasury", path: "Clients/Acme", name: "Acme" }]);
   expect(details.remote).toBeUndefined();
   expect(await read(copy, "contract.txt")).toBeNull();
   // Ben's copy keeps its files off the firm too: the documents are on the share.
@@ -1215,7 +1217,57 @@ test("a project folder on a network drive shares where it is with colleagues, ne
   expect(shared.files.size).toBe(0);
   expect(await projectSyncStatus(member.config, copy)).toMatchObject({ fileSharingDisabledReason: "network_folder" });
   await runProjectSync(owner.config, { platform });
-  expect((await readProjectDetails(akte.path)).networkFolders).toEqual(details.networkFolders);
+  expect((await readProjectDetails(akte.path)).sharedFolders).toEqual(details.sharedFolders);
+
+  // Ben connects the drive. His copy's own folder holds his note, so it does not move; once empty, it moves once.
+  await mkdir(bensDrive, { recursive: true });
+  await writeFile(join(bensDrive, "contract.txt"), "On the file server");
+  expect(await moveLocalProjectFolder(member.config, copy, bensDrive)).toBeUndefined();
+  await rm(join(workspaceContentPath(copy), "Notes"), { recursive: true });
+  const moved = await moveLocalProjectFolder(member.config, copy, bensDrive);
+  expect(moved && workspaceContentPath(moved)).toBe(bensDrive);
+  await noteProjectFolderMoved(member.config, copy.id);
+  expect((await projectSyncStore(member.config)).linkByWorkspace(copy.id)?.origin).toBe("local");
+  // The drive's folder is never sync's to delete: losing access keeps it and its files.
+  await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [], scope: { ...ALL, documents: false } }));
+  await runProjectSync(owner.config, { platform });
+  await runProjectSync(member.config, { platform });
+  expect(await readFile(join(bensDrive, "contract.txt"), "utf8")).toBe("On the file server");
+});
+
+test("a copy of a project in a firm-wide cloud folder is made on the colleague's own sync folder", async () => {
+  const { platform, projects } = fakeFirm();
+  const owner = await machine("user_anna", "Anna");
+  const member = await machine("user_ben", "Ben");
+  // Each computer has Google Drive in its own place, named after its account; the shared drive inside is the same.
+  const drives = await realpath(await mkdtemp(join(tmpdir(), "legalwork-drive-")));
+  cleanups.push(() => rm(drives, { recursive: true, force: true }));
+  const roots = [{ service: "Google Drive", root: join(drives, "GoogleDrive-anna") }, { service: "Google Drive", root: join(drives, "GoogleDrive-ben") }];
+  const annas = join(roots[0].root, "Shared drives", "Mandate", "Acme");
+  const bens = join(roots[1].root, "Shared drives", "Mandate", "Acme");
+  await mkdir(annas, { recursive: true });
+  await mkdir(bens, { recursive: true });
+  await writeFile(join(bens, "contract.txt"), "In the shared drive");
+  const cloud = spyOn(cloudFolders, "isCloudFolder").mockImplementation(async (path) => resolve(path).startsWith(drives));
+  // Both computers run in this one process: each phase sees only its own computer's sync folder.
+  const listed = spyOn(cloudFolders, "cloudRoots").mockResolvedValue([roots[0]]);
+  cleanups.push(async () => { cloud.mockRestore(); listed.mockRestore(); });
+  const akte = (await registerLocalProject(owner.config, { folderPath: annas, name: "Acme", preset: "starter" })).workspace;
+  await write(akte, "Notes/meeting.md", "Synced by Google Drive, not by the firm");
+
+  await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId], scope: { ...ALL, documents: false } }));
+  await runProjectSync(owner.config, { platform });
+  const [shared] = [...projects.values()];
+  expect(shared.files.size).toBe(0);
+  expect(shared.record.remote?.folders).toMatchObject([{ connectionName: "Google Drive", folder: { path: "Shared drives/Mandate/Acme", id: "main" } }]);
+
+  listed.mockResolvedValue([roots[1]]);
+  await runProjectSync(member.config, { platform });
+  const [copy] = projectsOf(member.config);
+  expect(workspaceContentPath(copy)).toBe(bens);
+  expect(await read(copy, "contract.txt")).toBe("In the shared drive");
+  expect((await projectSyncStore(member.config)).linkByWorkspace(copy.id)?.origin).toBe("local");
+  expect(await projectSyncStatus(member.config, copy)).toMatchObject({ fileSharingDisabledReason: "cloud_folder" });
 });
 
 test("sign-out uploads local edits without pulling projects or downloading remote changes", async () => {

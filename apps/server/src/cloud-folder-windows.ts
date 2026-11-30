@@ -94,3 +94,49 @@ export async function isWindowsCloudFolder(path: string): Promise<boolean> {
   if (result !== "true" && result !== "false") throw new Error("Unexpected Windows cloud folder response");
   return result === "true";
 }
+
+// Fixed code only, no input. One "service|root" line per sync app folder.
+const rootsScript = String.raw`
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+function Read-Key([string]$key) {
+  if (Test-Path -LiteralPath $key) { Get-Item -LiteralPath $key }
+}
+function Root([string]$root) {
+  $root=[Environment]::ExpandEnvironmentVariables($root)
+  if ($root -match '^[A-Za-z]:?$') { $root=$root.Substring(0,1)+':\' }
+  if ([IO.Path]::IsPathRooted($root)) { [IO.Path]::GetFullPath($root) }
+}
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$providers=Read-Key 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager'
+if ($providers) {
+  foreach ($provider in (Get-ChildItem -LiteralPath $providers.PSPath)) {
+    $parts=$provider.PSChildName.Split('!')
+    if ($parts.Length -gt 1 -and $parts[1] -ne $sid) { continue }
+    $roots=Read-Key ($provider.PSPath+'\UserSyncRoots')
+    if ($roots -and $roots.GetValue($sid)) { $parts[0]+'|'+(Root $roots.GetValue($sid)) }
+  }
+}
+$share=Read-Key 'HKCU:\Software\Google\DriveFS\Share'
+if ($share) {
+  foreach ($key in @($share)+@(Get-ChildItem -LiteralPath $share.PSPath -Recurse)) {
+    if ($key.GetValue('MountPoint')) { 'GoogleDrive|'+(Root $key.GetValue('MountPoint')) }
+  }
+}
+if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'Box')) { 'Box|'+(Join-Path $env:USERPROFILE 'Box') }
+`;
+
+/** Every sync app's folder on this computer, by its registration with Windows or the app: its registration name and root. */
+export async function windowsCloudRoots(): Promise<{ name: string; root: string }[]> {
+  const executable = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const stdout = await new Promise<string>((resolveOutput, reject) => {
+    execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(rootsScript, "utf16le").toString("base64")],
+      { windowsHide: true, timeout: 15_000, encoding: "utf8" },
+      (error, output) => error ? reject(error) : resolveOutput(output));
+  });
+  return stdout.split(/\r?\n/).flatMap((line) => {
+    const [name, root] = line.trim().split("|");
+    return name && root ? [{ name, root }] : [];
+  });
+}

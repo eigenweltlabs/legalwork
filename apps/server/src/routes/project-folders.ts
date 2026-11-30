@@ -9,7 +9,7 @@ import { providerError } from "../file-storage/common.js";
 import type { StorageOAuth } from "../file-storage/oauth/session.js";
 import type { StoredStorage } from "../file-storage/store.js";
 import { readProjectDetails, updateProjectRemote } from "../project-store.js";
-import { sharedDocumentsFolder } from "../network-folders.js";
+import { sharedDocumentsFolder } from "../shared-folders.js";
 import { renameRegisteredWorkspace } from "./workspaces.js";
 import type { ServerConfig, WorkspaceInfo, TokenScope } from "../types.js";
 import { addRoute, type Route, type RequestContext } from "./registry.js";

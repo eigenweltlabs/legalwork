@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { basename, join, posix, relative, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { ProjectFolderLocation } from "@legalwork/types/workspace";
-import { isCloudFolder } from "./cloud-folder.js";
+import { cloudPlace, cloudRoots, isCloudFolder } from "./cloud-folder.js";
 
 const exec = promisify(execFile);
 
@@ -109,7 +109,11 @@ export async function folderLocation(path: string): Promise<ProjectFolderLocatio
   const absolute = (process.platform === "win32" ? win32 : posix).isAbsolute(path) ? resolve(path) : path;
   const canonical = await realpath(absolute).catch(() => absolute);
   try {
-    if (await isCloudFolder(canonical)) return { kind: "cloud" };
+    if (await isCloudFolder(canonical)) {
+      const roots = await cloudRoots();
+      const place = cloudPlace(canonical, roots) ?? cloudPlace(absolute, roots);
+      return place ? { kind: "cloud", ...place } : { kind: "cloud" };
+    }
     return await volumeLocation(canonical);
   } catch (error) {
     console.warn("[folder-location] Could not inspect the folder's volume; treating it as local.", error instanceof Error ? error.message : error);
