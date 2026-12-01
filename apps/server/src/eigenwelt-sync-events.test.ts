@@ -145,20 +145,20 @@ describe("pokes from the firm", () => {
     let now = 1_000_000;
     const gate = resyncGate(() => now);
     // The first connection.
-    expect(gate(Infinity)).toEqual({ projects: true });
+    expect(gate(Infinity)).toEqual({ walk: true });
     // A quarter of an hour later the platform ends the stream; the next one is open two seconds after.
     now += 14 * 60_000;
-    expect(gate(2_000)).toEqual({ projects: false });
+    expect(gate(2_000)).toEqual({ walk: false });
     // The connection starts dropping: one more catches up, the next ones wait for the window's end.
     now += 60_000;
-    expect(gate(Infinity)).toEqual({ projects: true });
+    expect(gate(Infinity)).toEqual({ walk: true });
     now += 60_000;
     expect(gate(Infinity)).toEqual({ wait: 8 * 60_000 });
     expect(gate(2_000)).toEqual({ wait: 8 * 60_000 });
     // The firm's data moved (no stream's resync): everything, now.
-    expect(gate()).toEqual({ projects: true });
+    expect(gate()).toEqual({ walk: true });
     now += 10 * 60_000;
-    expect(gate(Infinity)).toEqual({ projects: true });
+    expect(gate(Infinity)).toEqual({ walk: true });
   });
 
   test("back online: a stream waiting out its backoff connects at once; an open one is left alone", async () => {

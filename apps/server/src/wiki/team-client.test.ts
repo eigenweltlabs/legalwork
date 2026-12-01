@@ -40,6 +40,27 @@ describe("Independent team wiki client", () => {
     const empty = await client.write(binding, "Empty.md", Buffer.alloc(0), null);
     expect(await client.read(binding, empty)).toEqual(Buffer.alloc(0));
   });
+  test("listings ask only what changed since the last one; a reset or an older server lists everything", async () => {
+    const { fixture, client } = await setup();
+    const id = randomUUID(); await client.create(id, "Knowledge", { access: "org", memberIds: [] }, "firm");
+    const binding: WikiTeamSyncSettings = { kind: "team", wikiId: id, orgId: "firm" };
+    const paths = (listing: { files: Array<{ path: string }> }) => listing.files.map(file => file.path).sort();
+    const one = await client.write(binding, "One.md", Buffer.from("# One\n"), null);
+    await client.write(binding, "Two.md", Buffer.from("# Two\n"), null);
+    const first = await client.listing(binding);
+    expect(paths(first)).toEqual(["One.md", "Two.md"]);
+    await client.delete(binding, "One.md", one.sha256);
+    await client.write(binding, "Three.md", Buffer.from("# Three\n"), null);
+    const mark = fixture.requests.length;
+    expect(paths(await client.listing(binding, first))).toEqual(["Three.md", "Two.md"]);
+    expect(fixture.requests.slice(mark).map(item => item.query)).toEqual([`?since=${first.seq}`]);
+    const remote = fixture.wikis.get(id);
+    if (!remote) throw new Error("Remote wiki missing");
+    remote.resetSeq = remote.seq;
+    expect(paths(await client.listing(binding, first))).toEqual(["Three.md", "Two.md"]);
+    fixture.control.ignoreSince = true;
+    expect(paths(await client.listing(binding, first))).toEqual(["Three.md", "Two.md"]);
+  });
   test("downloaded chunks must match declared size and SHA; malformed paths fail", async () => {
     const { fixture, client } = await setup();
     const id = randomUUID(); await client.create(id, "Knowledge", { access: "org", memberIds: [] }, "firm");

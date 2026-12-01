@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * A sync event says only that projects, tasks, the firm's policy or its hub changed; whoever hears it
+ * A sync event says only that projects, wikis, tasks, the firm's policy or its hub changed; whoever hears it
  * pulls, or re-reads, what changed. `resync` comes first on every
  * connection: what happened before it may have been missed. The platform
  * sends them to a LegalWork server (GET /api/sync/events), and a LegalWork
@@ -29,6 +29,7 @@ export type SyncScope = z.infer<typeof SyncScopeSchema>;
 
 const SyncPokeSchema = z.object({
   projects: z.boolean().optional(),
+  wikis: z.boolean().optional(),
   projectNotes: z.boolean().optional(),
   backOffice: z.boolean().optional(),
   tasks: z.boolean().optional(),

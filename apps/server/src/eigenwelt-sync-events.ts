@@ -11,11 +11,12 @@ import { scheduleProjectSync, setProjectSyncPoked } from "./project-sync.js";
 import { scheduleTaskSync } from "./task-sync.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
 import type { ServerConfig } from "./types.js";
+import { pokeWikiSync, setWikiSyncPoked } from "./wiki/sync.js";
 
 /**
  * Pokes from the firm: while this computer is signed in to a firm, it keeps
  * one server-sent event stream open to the platform (GET /api/sync/events).
- * A poke says only that projects, tasks or the policy of the firm changed; the rounds it
+ * A poke says only that projects, wikis, tasks or the policy of the firm changed; the rounds it
  * starts pull what changed, through the routes that check what this member
  * may see. The first poke on every connection is a resync (the platform
  * listens by then), so nothing from before, or from a dropped connection, is
@@ -27,7 +28,7 @@ import type { ServerConfig } from "./types.js";
  * the projects out (nothing was missed), and a connection that keeps dropping
  * gets only so many catch-ups (resyncGate).
  *
- * While pokes come, the project sync's timer only steps in every few minutes.
+ * While pokes come, the project and wiki sync timers only step in every few minutes.
  */
 
 /** A poke starts a round this soon: pokes close together are one round. */
@@ -50,9 +51,9 @@ const RECONNECT_SPREAD_MS = 5_000;
 const POKED_GRACE_MS = 2 * 60_000;
 /**
  * The platform ended the last stream itself (it does after a quarter of an
- * hour) and the next one's resync came this soon: no time to miss a project's
- * change, so the resync does not walk through every project. Pokes, and the
- * project sync's own timer, still do.
+ * hour) and the next one's resync came this soon: no time to miss a change,
+ * so the resync does not walk through every project and wiki. Pokes, and
+ * their own timers, still do.
  */
 const SEAMLESS_MS = 30_000;
 /**
@@ -74,11 +75,11 @@ type OnPoke = (poke: SyncPoke, gapMs?: number) => void;
 
 /**
  * What a resync starts. `wait`: too many lately, catch up that much later
- * instead. `projects`: whether to walk through the projects too. A resync
+ * instead. `walk`: whether to walk through the projects and wikis too. A resync
  * without a gap is not the stream's (the firm's data moved): it always
  * catches up on everything now.
  */
-export function resyncGate(now: () => number = Date.now): (gapMs?: number) => { wait: number } | { projects: boolean } {
+export function resyncGate(now: () => number = Date.now): (gapMs?: number) => { wait: number } | { walk: boolean } {
   let recent: number[] = [];
   return (gapMs) => {
     const at = now();
@@ -86,7 +87,7 @@ export function resyncGate(now: () => number = Date.now): (gapMs?: number) => { 
     const oldest = recent[0];
     if (gapMs !== undefined && oldest !== undefined && recent.length >= RESYNC_BURST) return { wait: oldest + RESYNC_WINDOW_MS - at };
     recent.push(at);
-    return { projects: gapMs === undefined || gapMs > SEAMLESS_MS };
+    return { walk: gapMs === undefined || gapMs > SEAMLESS_MS };
   };
 }
 
@@ -96,6 +97,7 @@ function catchUp(config: ServerConfig): OnPoke {
   const pull = (poke: SyncPoke) => {
     if (poke.backOffice) scheduleBackOfficeSync(config);
     if (poke.projects) scheduleProjectSync(config, POKE_DELAY_MS);
+    if (poke.wikis) pokeWikiSync(config);
     if (poke.tasks) scheduleTaskSync(config, POKE_DELAY_MS);
     if (poke.policy) void scheduleOrgPolicySync(config, { force: true }).then(() => scheduleBackOfficeSync(config), () => scheduleBackOfficeSync(config));
     if (poke.hub) void scheduleFirmHubSync(config, { force: true });
@@ -112,7 +114,7 @@ function catchUp(config: ServerConfig): OnPoke {
       // What the poke names besides goes now.
       return pull(poke);
     }
-    pull({ backOffice: true, projects: plan.projects || poke.projects, tasks: true, policy: true, hub: true });
+    pull({ backOffice: true, projects: plan.walk || poke.projects, wikis: plan.walk || poke.wikis, tasks: true, policy: true, hub: true });
   };
   return onPoke;
 }
@@ -209,6 +211,7 @@ export function startSyncEvents(
         if (unpoked) clearTimeout(unpoked);
         unpoked = null;
         setProjectSyncPoked(config, true);
+        setWikiSyncPoked(config, true);
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         const feed = serverSentEvents((data) => {
@@ -231,7 +234,7 @@ export function startSyncEvents(
       } finally {
         clearTimeout(silence);
         if (open) {
-          unpoked = setTimeout(() => setProjectSyncPoked(config, false), POKED_GRACE_MS);
+          unpoked = setTimeout(() => { setProjectSyncPoked(config, false); setWikiSyncPoked(config, false); }, POKED_GRACE_MS);
           unpoked.unref?.();
         }
         open = false;
@@ -247,6 +250,7 @@ export function startSyncEvents(
     stop.abort();
     if (unpoked) clearTimeout(unpoked);
     setProjectSyncPoked(config, false);
+    setWikiSyncPoked(config, false);
     if (streams.get(key) === entry) streams.delete(key);
   };
 }
