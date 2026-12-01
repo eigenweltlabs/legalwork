@@ -236,7 +236,7 @@ describe("the firm's Knowledge Hub", () => {
     // The firm's data service has a new, empty database.
     hub.dataset = "6d1c1a43-7c1e-4e57-8f0a-2b8e3c4d5e02";
     hub.items = [];
-    resetFirmDatasetCacheForTests();
+    // Right after the swap, what LegalWork heard of the dataset a moment ago is still the old one.
     await sync();
     await sync();
     expect(await exists(skillDir("citation-style"))).toBe(true);

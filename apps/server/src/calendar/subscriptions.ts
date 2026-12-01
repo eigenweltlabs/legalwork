@@ -86,8 +86,8 @@ const publicUrl = (ctx: Context, token: string) => `${ctx.platformURL}/api/calen
  * this member's subscription links. The links their calendar apps hold stay the same: each is made
  * there again under its token, instead of being forgotten here as a link the member removed.
  */
-async function restoreOnNewDataset(config: ServerConfig, ctx: Context): Promise<boolean> {
-  const dataset = await newFirmDataset(config, "calendar");
+async function restoreOnNewDataset(config: ServerConfig, ctx: Context, fresh = false): Promise<boolean> {
+  const dataset = await newFirmDataset(config, "calendar", fresh);
   if (dataset?.orgId !== ctx.identity.orgId) return false;
   const store = await calendarStore(config), remote = FeedList.parse(await request(ctx, "GET"));
   let complete = true;
@@ -114,11 +114,18 @@ async function restoreOnNewDataset(config: ServerConfig, ctx: Context): Promise<
 export async function calendarSubscription(config: ServerConfig, workspaceId: string | null) {
   const ctx = await context(config);
   if (!ctx) return { available: false, url: null, lastSyncedAt: null };
-  const restoring = await restoreOnNewDataset(config, ctx);
-  const remote = FeedList.parse(await request(ctx, "GET")), store = await calendarStore(config);
+  let restoring = await restoreOnNewDataset(config, ctx);
+  let remote = FeedList.parse(await request(ctx, "GET"));
+  const store = await calendarStore(config);
   await checkAccount(config, ctx);
   const local = store.subscriptions(ctx.account).find(feed => feed.workspaceId === workspaceId);
-  const feed = local ? remote.feeds.find(feed => feed.id === hash(local.token)) : null;
+  let feed = local ? remote.feeds.find(feed => feed.id === hash(local.token)) : null;
+  if (local && !feed) {
+    // About to forget it: only if the server is the copy it was made at.
+    restoring = await restoreOnNewDataset(config, ctx, true);
+    remote = FeedList.parse(await request(ctx, "GET"));
+    feed = remote.feeds.find(feed => feed.id === hash(local.token));
+  }
   // Still being made again on a new database: the member's link stays theirs, and works once it is there.
   if (local && !feed && restoring) return { available: remote.entitled, url: publicUrl(ctx, local.token), lastSyncedAt: null };
   if (local && !feed) store.removeSubscription(ctx.account, workspaceId);
@@ -160,9 +167,14 @@ export async function syncCalendarSubscriptions(config: ServerConfig) {
   const ctx = await context(config);
   if (!ctx) return;
   if (!(await calendarStore(config)).subscriptions(ctx.account).length) return;
-  const restoring = await restoreOnNewDataset(config, ctx);
+  let restoring = await restoreOnNewDataset(config, ctx);
   const store = await calendarStore(config), subscriptions = store.subscriptions(ctx.account);
-  const remote = FeedList.parse(await request(ctx, "GET"));
+  let remote = FeedList.parse(await request(ctx, "GET"));
+  if (subscriptions.some(feed => !remote.feeds.some(item => item.id === hash(feed.token)))) {
+    // About to forget links: only if the server is the copy they were made at.
+    restoring = await restoreOnNewDataset(config, ctx, true);
+    remote = FeedList.parse(await request(ctx, "GET"));
+  }
   for (const feed of subscriptions) {
     if (!remote.feeds.some(item => item.id === hash(feed.token))) {
       if (!restoring) store.removeSubscription(ctx.account, feed.workspaceId);

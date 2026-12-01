@@ -74,3 +74,13 @@ test("an older server without the route names no dataset", async () => {
   const config = await profile(await dataService(() => null));
   expect(await newFirmDataset(config, "projects")).toBeNull();
 });
+
+test("asks again, past what it heard a moment ago, before anything is forgotten", async () => {
+  let datasetId = first;
+  const config = await profile(await dataService(() => ({ datasetId })));
+  expect(await newFirmDataset(config, "calendar")).toBeNull();
+  datasetId = second;
+  // Within the moment it keeps what it heard; asked fresh, it sees the new database.
+  expect(await newFirmDataset(config, "calendar")).toBeNull();
+  expect(await newFirmDataset(config, "calendar", true)).toEqual({ orgId: "org_1", datasetId: second });
+});

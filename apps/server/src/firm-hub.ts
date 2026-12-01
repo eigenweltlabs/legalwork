@@ -286,7 +286,8 @@ async function pull(config: ServerConfig, runtime: Runtime, orgId: string): Prom
   const previous = await readJson(join(hubDir(config), "catalog.json"), CatalogSchema);
   const known = previous?.orgId === orgId && previous.items.length > 0 ? previous : null;
   let held = known?.held === true;
-  const dataset = await newFirmDataset(config, "hub");
+  // About to remove what the firm offered: only if the server is the copy it was offered at.
+  const dataset = await newFirmDataset(config, "hub", known !== null && items.length === 0);
   if (dataset?.orgId === orgId) {
     // Another copy of the firm's data (a new database): an empty hub there is not the admin removing it all.
     held = known !== null;

@@ -183,7 +183,7 @@ test("a firm's data service on a new database: the member's link is made there a
       const token = made.url.split("/").pop();
       // An operator connects a new, empty database.
       Object.assign(database, { id: "6d1c1a43-7c1e-4e57-8f0a-2b8e3c4d5e02", feeds: new Map() });
-      (await import(${JSON.stringify(source)} + "../firm-dataset.ts")).resetFirmDatasetCacheForTests();
+      // Right after the swap, what LegalWork heard of the dataset a moment ago is still the old one.
       // The first try is refused (its project is not back yet): the member keeps the link meanwhile.
       refusals = 1;
       assert.equal((await calendarSubscription(config, null)).url, made.url);

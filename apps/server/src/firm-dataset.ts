@@ -53,15 +53,19 @@ async function writeSeen(config: ServerConfig, change: (seen: z.infer<typeof See
   await run;
 }
 
-/** The dataset the firm's server names now; null when it names none or cannot be asked. */
-export async function currentFirmDataset(config: ServerConfig): Promise<FirmDataset | null> {
+/**
+ * The dataset the firm's server names now; null when it names none or cannot be asked.
+ * `fresh` asks again whatever was heard lately: before anything here is forgotten because
+ * the server lacks it, a database swapped in the last seconds must not go unnoticed.
+ */
+export async function currentFirmDataset(config: ServerConfig, fresh = false): Promise<FirmDataset | null> {
   const connection = await readEigenweltConnection(config);
   const orgId = connection.account?.orgId;
   // Only a firm's own data service keeps the firm's data in a database of its own; Eigenwelt's copy names none.
   if (!orgId || !connection.dataAccess) return null;
   const key = `${config.configPath ?? "default"}:${orgId}`;
   const cached = asked.get(key);
-  if (cached && Date.now() - cached.at < ASK_MS) return cached.dataset;
+  if (cached && !fresh && Date.now() - cached.at < ASK_MS) return cached.dataset;
   let dataset: FirmDataset | null = null;
   try {
     await ensureFreshPlatformToken(config);
@@ -81,8 +85,8 @@ export async function currentFirmDataset(config: ServerConfig): Promise<FirmData
  * that sync to put back what the server lacks; null otherwise. The first one
  * seen is only kept. Acknowledge it once its gaps are taken care of.
  */
-export async function newFirmDataset(config: ServerConfig, kind: FirmDataKind): Promise<FirmDataset | null> {
-  const dataset = await currentFirmDataset(config);
+export async function newFirmDataset(config: ServerConfig, kind: FirmDataKind, fresh = false): Promise<FirmDataset | null> {
+  const dataset = await currentFirmDataset(config, fresh);
   if (!dataset) return null;
   const previous = (await readSeen(config))[dataset.orgId]?.[kind];
   if (previous === dataset.datasetId) return null;
