@@ -152,6 +152,7 @@ test("a firm's data service on a new database: the member's link is made there a
     // The firm's data service, and the database it keeps its data in: feeds and the dataset's ID.
     const database = { id: "0b6f4f43-3a52-4d6f-9d38-1f7a2f1a0a01", feeds: new Map() };
     const restored = [];
+    let refusals = 0;
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
       const path = new URL(request.url).pathname;
       if (path === "/api/sync/dataset") return Response.json({ datasetId: database.id });
@@ -161,6 +162,8 @@ test("a firm's data service on a new database: the member's link is made there a
       const body = await request.json();
       if (request.method === "PUT") {
         if (!database.feeds.has(body.token) && !body.restore) return Response.json({ code: "not_found" }, { status: 404 });
+        // Its project is not back yet on the first try.
+        if (body.restore && refusals-- > 0) return Response.json({ code: "not_found", message: "no shared calendar" }, { status: 404 });
         if (!database.feeds.has(body.token)) restored.push(body.token);
         database.feeds.set(body.token, body);
         return Response.json({ ok: true });
@@ -181,6 +184,10 @@ test("a firm's data service on a new database: the member's link is made there a
       // An operator connects a new, empty database.
       Object.assign(database, { id: "6d1c1a43-7c1e-4e57-8f0a-2b8e3c4d5e02", feeds: new Map() });
       (await import(${JSON.stringify(source)} + "../firm-dataset.ts")).resetFirmDatasetCacheForTests();
+      // The first try is refused (its project is not back yet): the member keeps the link meanwhile.
+      refusals = 1;
+      assert.equal((await calendarSubscription(config, null)).url, made.url);
+      assert.deepEqual(restored, []);
       assert.equal((await calendarSubscription(config, null)).url, made.url);
       assert.deepEqual(restored, [token]);
       console.log("new database subscription checks passed");

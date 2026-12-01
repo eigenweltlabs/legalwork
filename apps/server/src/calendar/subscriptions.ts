@@ -86,9 +86,9 @@ const publicUrl = (ctx: Context, token: string) => `${ctx.platformURL}/api/calen
  * this member's subscription links. The links their calendar apps hold stay the same: each is made
  * there again under its token, instead of being forgotten here as a link the member removed.
  */
-async function restoreOnNewDataset(config: ServerConfig, ctx: Context) {
+async function restoreOnNewDataset(config: ServerConfig, ctx: Context): Promise<boolean> {
   const dataset = await newFirmDataset(config, "calendar");
-  if (dataset?.orgId !== ctx.identity.orgId) return;
+  if (dataset?.orgId !== ctx.identity.orgId) return false;
   const store = await calendarStore(config), remote = FeedList.parse(await request(ctx, "GET"));
   let complete = true;
   for (const feed of store.subscriptions(ctx.account)) {
@@ -107,16 +107,20 @@ async function restoreOnNewDataset(config: ServerConfig, ctx: Context) {
     }
   }
   if (complete) await acknowledgeFirmDataset(config, "calendar", dataset);
+  // Until every link is there again, one missing there is not one the member removed.
+  return !complete;
 }
 
 export async function calendarSubscription(config: ServerConfig, workspaceId: string | null) {
   const ctx = await context(config);
   if (!ctx) return { available: false, url: null, lastSyncedAt: null };
-  await restoreOnNewDataset(config, ctx);
+  const restoring = await restoreOnNewDataset(config, ctx);
   const remote = FeedList.parse(await request(ctx, "GET")), store = await calendarStore(config);
   await checkAccount(config, ctx);
   const local = store.subscriptions(ctx.account).find(feed => feed.workspaceId === workspaceId);
   const feed = local ? remote.feeds.find(feed => feed.id === hash(local.token)) : null;
+  // Still being made again on a new database: the member's link stays theirs, and works once it is there.
+  if (local && !feed && restoring) return { available: remote.entitled, url: publicUrl(ctx, local.token), lastSyncedAt: null };
   if (local && !feed) store.removeSubscription(ctx.account, workspaceId);
   return { available: remote.entitled, url: local && feed ? publicUrl(ctx, local.token) : null, lastSyncedAt: feed?.updatedAt ?? null };
 }
@@ -156,11 +160,14 @@ export async function syncCalendarSubscriptions(config: ServerConfig) {
   const ctx = await context(config);
   if (!ctx) return;
   if (!(await calendarStore(config)).subscriptions(ctx.account).length) return;
-  await restoreOnNewDataset(config, ctx);
+  const restoring = await restoreOnNewDataset(config, ctx);
   const store = await calendarStore(config), subscriptions = store.subscriptions(ctx.account);
   const remote = FeedList.parse(await request(ctx, "GET"));
   for (const feed of subscriptions) {
-    if (!remote.feeds.some(item => item.id === hash(feed.token))) { store.removeSubscription(ctx.account, feed.workspaceId); continue; }
+    if (!remote.feeds.some(item => item.id === hash(feed.token))) {
+      if (!restoring) store.removeSubscription(ctx.account, feed.workspaceId);
+      continue;
+    }
     if (!remote.entitled) continue;
     const payload = await subscriptionPayload(config, ctx.identity, feed.workspaceId);
     await checkAccount(config, ctx);
