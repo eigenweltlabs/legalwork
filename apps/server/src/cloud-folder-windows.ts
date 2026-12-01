@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
 import { expandEnvironment, windowsNative, windowsPathContains, type RegistryRoot, type WindowsNative } from "./windows-native/index.js";
@@ -43,6 +44,9 @@ export function windowsCloudFolder(native: WindowsNative, path: string, env: Nod
   // Tresorit syncs tresors into a plain folder, Tresorit in the profile by
   // default, without registering it with Windows. Require its installation.
   if (existsSync(win32.join(env.LOCALAPPDATA ?? "", "Tresorit")) && inside(win32.join(env.USERPROFILE ?? "", "Tresorit"))) return true;
+  // Tresorit Drive is a virtual network drive, T: by default, whose folders are
+  // the tresors: \\tresoritdrive_<id>.drive.tresorit.com\Tresorit Drive(<id>).
+  if (TRESORIT_DRIVE.test(target)) return true;
   // Covers OneDrive/SharePoint, iCloud, Dropbox and other CFAPI providers,
   // regardless of hydration state. Unexpected API errors propagate.
   return native.isUnderCloudSyncRoot(target);
@@ -56,7 +60,29 @@ function scriptEnv(userHome: string): NodeJS.ProcessEnv {
 export async function isWindowsCloudFolder(path: string, userHome: string): Promise<boolean> {
   const native = windowsNative();
   if (!native) throw new Error("Windows API access is unavailable");
-  return windowsCloudFolder(native, path, scriptEnv(userHome));
+  if (windowsCloudFolder(native, path, scriptEnv(userHome))) return true;
+  // Tresorit Drive by its drive letter.
+  return (await tresoritDriveRoots()).some((root) => windowsPathContains(root, win32.resolve(path)));
+}
+
+const TRESORIT_DRIVE = /^\\\\[^\\]+\.drive\.tresorit\.com\\/i;
+// Fixed code only, no input. One "letter|address" line per network drive.
+const networkDrivesScript = "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' | ForEach-Object { $_.DeviceID + '|' + $_.ProviderName }";
+let tresoritDrives: { at: number; roots: Promise<string[]> } | null = null;
+
+/** Tresorit Drive's letters and addresses, asked of Windows at most every 5 minutes: only a mapped drive's letter needs it. */
+function tresoritDriveRoots(): Promise<string[]> {
+  if (tresoritDrives && Date.now() - tresoritDrives.at < 5 * 60_000) return tresoritDrives.roots;
+  const executable = win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const roots = new Promise<string>((resolveOutput, reject) => {
+    execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(networkDrivesScript, "utf16le").toString("base64")],
+      { windowsHide: true, timeout: 15_000, encoding: "utf8" }, (error, output) => error ? reject(error) : resolveOutput(output));
+  }).then((output) => output.split(/\r?\n/).flatMap((line) => {
+    const [letter, address] = line.trim().split("|");
+    return letter && address && TRESORIT_DRIVE.test(address) ? [`${letter}\\`, address] : [];
+  }), () => []);
+  tresoritDrives = { at: Date.now(), roots };
+  return roots;
 }
 
 /** A registered root as Windows reads it: variables expanded, a bare drive letter as that drive. */
@@ -92,5 +118,7 @@ export async function windowsCloudRoots(userHome: string): Promise<{ name: strin
   if (existsSync(box)) add("Box", box);
   const tresorit = win32.join(env.USERPROFILE ?? "", "Tresorit");
   if (existsSync(win32.join(env.LOCALAPPDATA ?? "", "Tresorit")) && existsSync(tresorit)) add("Tresorit", tresorit);
+  // Tresorit Drive, by its drive letter and by the address paths resolve to.
+  for (const root of await tresoritDriveRoots()) roots.push({ name: "Tresorit", root });
   return roots;
 }

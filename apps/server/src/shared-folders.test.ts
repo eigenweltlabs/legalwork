@@ -74,6 +74,11 @@ test("another computer finds the folder under its own drive letter, mount point 
   const library = reference({ kind: "cloud", service: "SharePoint", path: "Mandate - Documents/Acme" }, true);
   expect(sharedFolderCandidates(library, { ...none, clouds: [{ service: "OneDrive", root: "C:\\Users\\ben\\Firm\\Mandate - Documents" }] }, "win32"))
     .toEqual(["C:\\Users\\ben\\Firm\\Mandate - Documents\\Mandate - Documents\\Acme", "C:\\Users\\ben\\Firm\\Mandate - Documents\\Acme"]);
+  // A tresor synced on one computer is the same tresor on another's Tresorit Drive.
+  const drives = [{ service: "Tresorit", root: "T:\\" }, { service: "Tresorit", root: "\\\\tresoritdrive_ab12.drive.tresorit.com\\Tresorit Drive(AB-12)" }];
+  const tresor = reference({ kind: "cloud", ...cloudPlace("/Users/anna/Tresorit/Mandate/Acme", [{ service: "Tresorit", root: "/Users/anna/Tresorit" }], "darwin") }, true);
+  expect(sharedFolderCandidates(tresor, { ...none, clouds: drives }, "win32")).toContain("T:\\Mandate\\Acme");
+  expect(cloudPlace("\\\\tresoritdrive_ab12.drive.tresorit.com\\tresorit drive(ab-12)\\Mandate\\Acme", drives, "win32")).toEqual({ service: "Tresorit", path: "Mandate/Acme" });
   const place = { server: "fs01", share: "treasury", path: "Clients/Acme" };
   expect(networkAddress(place, "win32")).toBe("\\\\fs01\\treasury\\Clients\\Acme");
   expect(networkAddress(place, "darwin")).toBe("smb://fs01/treasury/Clients/Acme");
