@@ -12,7 +12,7 @@ import { scheduleOrgPolicySync, resetOrgPolicyRuntimeForTests } from "../org-pol
 import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSnapshot } from "./schema.js";
 import { BackOfficeStore, backOfficeStore, closeBackOfficeStoreForTests } from "./store.js";
 import { backOfficeAccess } from "./access.js";
-import { backOfficePlatform, signOutBackOffice, syncBackOffice } from "./sync.js";
+import { backOfficePlatform, cancelScheduledBackOfficeSync, signOutBackOffice, syncBackOffice } from "./sync.js";
 import { backOfficePrincipalKey } from "./principal.js";
 import { platformBackOfficeHistory } from "./history.js";
 
@@ -331,6 +331,19 @@ test("another principal's draft cannot be acknowledged or discarded through the 
   expect(store.raw("firm", own.id)).toBeNull();
   expect(store.pending("firm").map(entry => entry.change.id)).toEqual([originalOperation]);
   expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
+
+test("a refused token keeps the team's unsent changes: Back Office tries again instead of suspending the team", async () => {
+  const { config, store, alice, original, backend } = await fixture();
+  // A role change, or a data token that ran out while Eigenwelt was unreachable: the firm's server refuses it.
+  store.saveRecord("firm", alice, { id: original.id, objectId: original.objectId, revision: original.revision, values: { vatId: "Edited offline" } });
+  const pending = store.pending("firm", 100, alice);
+  backend.respond = async () => Response.json({ error: { code: "unauthorized", message: "Data token refused" } }, { status: 401 });
+  await syncBackOffice(config);
+  cancelScheduledBackOfficeSync(config);
+  expect(store.pending("firm", 100, alice)).toEqual(pending);
+  expect(store.raw("firm", original.id)?.values.vatId).toBe("Edited offline");
+  expect(store.syncState("firm", alice)).toMatchObject({ enabled: true, error: expect.any(String) });
 });
 
 test("a late unauthorized history response does not erase a newly connected account", async () => {

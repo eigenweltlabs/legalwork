@@ -180,10 +180,9 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
         error instanceof Error
           ? error.message
           : "The team directory is temporarily unavailable.";
-      if (
-        error instanceof ApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      // A refused token is not lost access: the request already asked for a new one, and a
+      // member who lost access is signed out by that refresh. Only a refusal says so.
+      if (error instanceof ApiError && error.status === 403) {
         store.suspendTeam(scope, message);
         announceSyncChange(config, "backOffice");
         // Reconcile the cached grant before another screen can select this firm.

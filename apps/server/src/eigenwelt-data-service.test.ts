@@ -101,6 +101,22 @@ describe("the firm's own data service", () => {
     expect((await readEigenweltConnection(config)).dataAccess).toBeNull();
   });
 
+  test("a data token about to run out is renewed, though the platform token is still good", async () => {
+    const config = await profile();
+    process.env.EIGENWELT_PLATFORM_URL = await platform(() => ({
+      platformToken: "platform-2", refreshToken: `refresh-${Math.random()}`, accessTokenExpiresAt: Date.now() + 3_600_000, account,
+      data: { url: "https://data.kanzlei.example", token: "data-2", expiresAt: Date.now() + 900_000 },
+    }));
+    await writeEigenweltConnection(config, {
+      account, platformToken: "platform-1", refreshToken: "refresh-1", accessTokenExpiresAt: Date.now() + 3_600_000,
+      dataAccess: { url: "https://data.kanzlei.example", token: "data-1", expiresAt: Date.now() + 30_000 },
+    });
+    expect(await ensureFreshPlatformToken(config)).toBe("platform-2");
+    expect((await readEigenweltConnection(config)).dataAccess?.token).toBe("data-2");
+    // Both good for a while: nothing to do.
+    expect(await ensureFreshPlatformToken(config)).toBe("platform-2");
+  });
+
   test("a refresh says when it names another place for the firm's data, not when only the token is new", async () => {
     const config = await profile();
     let data: Record<string, unknown> | undefined = { url: "https://data.kanzlei.example", token: "data-1", expiresAt: Date.now() + 900_000 };

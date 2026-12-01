@@ -44,8 +44,10 @@ export async function ensureFreshPlatformToken(config: ServerConfig,
   options?: { force?: boolean }): Promise<string | null> {
   const conn = await readEigenweltConnection(config);
   if (!conn.refreshToken) return conn.platformToken;
+  // The firm's data token runs out with the platform token or before it; either needs a refresh.
+  const expiresAt = Math.min(conn.platformTokenExpiresAt ?? 0, conn.dataAccess?.expiresAt ?? Number.POSITIVE_INFINITY);
   if (!options?.force && !conn.refreshRequestId && conn.platformToken &&
-    (conn.platformTokenExpiresAt ?? 0) - Date.now() > REFRESH_SKEW_MS) return conn.platformToken;
+    expiresAt - Date.now() > REFRESH_SKEW_MS) return conn.platformToken;
   const path = runtimeDbPath(config);
   const existing = inFlight.get(path);
   if (existing?.refreshToken === conn.refreshToken) return existing.run;
