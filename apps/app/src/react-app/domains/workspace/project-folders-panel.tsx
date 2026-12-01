@@ -112,7 +112,7 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
             onOpen={() => setOpened({ kind: "local", id: folder.id })} />
         </FileEntryActions>)}
         {folders.data.unconnected?.map((folder) => <UnconnectedFolderRow key={folder.id} folder={folder} busy={shared.busy === folder.id} canChoose={shared.canChoose} onConnect={() => void shared.connect(folder)} />)}
-        {remote.data?.folders.map((folder) => <FileEntryActions key={folder.location.id} name={folder.location.folder.name} actions={[{ label: t("projects.remote.unlink"), icon: <Unlink />, destructive: true, disabled: busy,
+        {remote.data?.folders.map((folder) => <FileEntryActions key={folder.location.id} name={folder.location.folder.name} actions={[{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy,
           onClick: () => void change(async () => client!.unlinkProjectFolder(workspaceId!, (await client!.getProjectDetails(workspaceId!)).revision, folder.location.id), t("folders.removed")) }]}>
           <FolderRow name={folder.location.folder.name} title={`${folder.location.connectionName} / ${linkedFolderDisplayPath(folder.location.folder) || "/"}`} brand={{ provider: folder.location.folder.namespace?.split(":")[0] }} cloud unavailable={folder.status !== "available"}
             detail={folder.status === "available" ? `${folder.location.connectionName}${folder.location.folder.path ? ` / ${linkedFolderDisplayPath(folder.location.folder)}` : ""}` : folder.error ?? t("folders.unavailable")}

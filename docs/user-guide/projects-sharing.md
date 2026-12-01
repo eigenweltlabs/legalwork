@@ -77,7 +77,7 @@ Open the project's **Files** page to see **Project folders**: every folder conne
 
 To add a folder, choose **Connect a folder** on the Files page, then **On this computer** or **From connected storage**. The assistant can read and edit files in the folders on this computer that you connect. They also appear under **Settings > Permissions > Authorized folders**. A folder you allow only when the assistant asks during a chat stays a permission: it is not added to the project's folders.
 
-To remove a folder, right-click it or open its **…** menu and choose **Remove from project** (for connected storage: **Unlink folder**). The folder and its files stay where they are, and the assistant loses its project access to them. A folder that shows **Not available** is missing or on a drive that is not connected. Reconnect the drive or check the folder.
+To remove a folder, right-click it or open its **…** menu and choose **Remove from project**. The folder and its files stay where they are, and the assistant loses its project access to them. A folder that shows **Not available** is missing or on a drive that is not connected. Reconnect the drive or check the folder.
 
 Further folders on this computer stay with your copy of the project. Sharing the project does not send them or their files to colleagues. Folders on a network drive or in a cloud folder are the exception: see the next section.
 
