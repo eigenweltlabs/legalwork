@@ -311,7 +311,7 @@ describe("task-sync", () => {
     expect(store.getTask(task.id)?.sync.error).toBe("assignee is not a member of this firm");
   });
 
-  test("a task the platform no longer shows loses its pending writes", async () => {
+  test("a task the firm's server does not show keeps its pending writes until a pull says it is gone", async () => {
     const { config, store } = await makeConfig();
     await connect(config);
     const task = store.createTask({ title: "Entzogen" }, ADA);
@@ -319,11 +319,21 @@ describe("task-sync", () => {
     store.markSynced(task.id, ORG, null);
     store.patchTask(task.id, { status: "done" }, ADA);
     store.patchTask(task.id, { priority: 1 }, ADA);
-    const { platform, calls } = fakePlatform({ fail: { patchTask: new ApiError(404, "intake_not_found", "no such task") } });
+    const { platform, calls } = fakePlatform({
+      fail: { patchTask: new ApiError(404, "intake_not_found", "no such task") },
+      pages: [{ tasks: [], nextCursor: null, hidden: [] }, { tasks: [], nextCursor: null, hidden: [task.id] }],
+    });
 
+    // Not there (a new, empty data service would say the same): the changes wait, shown on the task.
     await runTaskSync(config, { platform });
-
     expect(calls.filter((call) => call.method === "patch")).toHaveLength(1);
+    expect(store.outboxSize()).toBe(2);
+    expect(store.getTask(task.id)).toMatchObject({ status: "done", priority: 1 });
+
+    // Gone for good: the pull says so, and the task and its changes go.
+    await runTaskSync(config, { platform });
+    await runTaskSync(config, { platform });
+    expect(store.getTask(task.id)).toBeNull();
     expect(store.outboxSize()).toBe(0);
   });
 

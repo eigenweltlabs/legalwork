@@ -106,9 +106,10 @@ const TIMER_INTERVAL_MS = 5 * 60_000;
 type OutboxOutcome = "retry" | "drop" | "gone" | "abort";
 
 /**
- * What a failed push means for its op. A 404 says the platform no longer
- * shows this task to the member (or never had it) — every pending op of the
- * task is moot. A 400/413 is a write the platform will never take — dropped,
+ * What a failed push means for its op. A 404 says the firm's server does not
+ * show this task to the member: deleted, out of their sight, or lost with a
+ * server that came back without it. The task's ops wait, shown as its error,
+ * until a pull says it is gone for good. A 400/413 is a write the platform will never take — dropped,
  * with the reason on the task. Auth, rate-limit and transport failures stop
  * the round: nothing else will go through either. Anything else is retried.
  */
@@ -291,7 +292,8 @@ async function pushOutbox(
         break;
       }
       if (outcome === "gone") {
-        store.discardOutbox(task.id);
+        // Kept: only a pull that hides the task ends them (a server without it must not cost them).
+        store.failOutbox(entry.seq, messageOf(error));
         refused.set(task.id, messageOf(error));
         blocked.add(task.id);
       } else if (outcome === "drop") {
