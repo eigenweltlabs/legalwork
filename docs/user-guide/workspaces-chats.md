@@ -60,7 +60,7 @@ If the assistant's reply ends in an error and the queue is empty, send your next
 
 When the connection drops or the model provider is busy or unavailable, LegalWork tries again automatically. A card in the chat names the problem, counts down to the next attempt and shows the attempt number. You do not need to do anything while it waits. If the reply then continues, automatically or after you choose **Retry**, the problem shrinks to a short note such as **Connection lost. The reply continued.**
 
-If the automatic attempts run out, the card stays with a short explanation and one button:
+If the reply cannot continue, for example because the automatic attempts ran out, a card stays with a short explanation and, where they help, buttons:
 
 | Card | What to do |
 | --- | --- |
@@ -70,9 +70,9 @@ If the automatic attempts run out, the card stays with a short explanation and o
 | **This model is not available** | Choose **Choose model** and pick another model, then send your request again. |
 | **Sign-in with the AI provider failed**, **Usage limit reached** | Choose **Open AI Providers** to reconnect the provider or check its plan, or choose another model. |
 | **Your Eigenwelt sign-in has expired** | Choose **Open Account** and sign in to Eigenwelt again, then send your request again. |
-| **The model took too long**, **The model rejected the request**, **The answer could not be read** | Send your request again, rephrased or split into smaller steps. |
+| **The model took too long**, **The model rejected the request**, **The answer could not be read** | These cards have no button. Send your request again, rephrased or split into smaller steps. |
 
-Click a card, or the short note of an error the reply continued from, to see the provider's original error message, for example when contacting support. Click it again to hide the message. Only the most recent failure offers buttons.
+**Choose model** appears only in chats where you can change the model. Click a card, or the short note of an error the reply continued from, to see the provider's original error message, for example when contacting support. Click it again to hide the message. Only the most recent failure offers buttons.
 
 ### Steer with a queued message
 

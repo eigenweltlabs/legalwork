@@ -854,7 +854,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
       queryClient.setQueryData(["subagent-run-status", props.client.baseUrl, props.workspaceId], { started: startedAt, statuses });
       const activity = useSessionActivityStore.getState().recordsByWorkspaceId[props.workspaceId]?.[props.sessionId];
       // A prompt submitted while this request was in flight supersedes its idle result.
-      if (activity?.runActive && activity.updatedAt > startedAt) return { type: "busy" };
+      if (activity?.runActive && activity.updatedAt > startedAt)
+        return keepLiveRetry(queryClient.getQueryData<SessionStatus>(statusQueryKey), { type: "busy" });
       const polled = statuses[props.sessionId] ?? IDLE_STATUS;
       // The engine's active list only says "running". Keep the retry countdown
       // from the event stream until the next attempt starts.

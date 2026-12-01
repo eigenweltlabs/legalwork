@@ -76,6 +76,10 @@ function fromText(status: number | null, message: string): ChatErrorInfo | undef
 export function classifyChatError(input: { type?: string | null; status?: number | null; message?: string | null }): ChatErrorInfo | undefined {
   const known = input.type ? BY_TYPE[input.type] : undefined;
   if (known) return known;
+  // Other OpenCode v2 types ("tool.execution", "unknown", ...) are not provider
+  // failures OpenCode retries. Only untyped and v1 errors ("APIError") are read
+  // from their status and text.
+  if (input.type && /^[a-z]/.test(input.type)) return undefined;
   return fromText(input.status ?? null, input.message ?? "");
 }
 
@@ -92,9 +96,9 @@ export function sessionErrorInfo(message: UIMessage): ChatErrorInfo | undefined 
 }
 
 /**
- * Where each failed turn stands. A retryable failure followed by more of the
- * same turn was carried on (by OpenCode or the Retry button); anything after a
- * failure supersedes its action; only the last failure is "latest".
+ * Where each failed turn stands. A failure followed by more of the same turn
+ * was carried on (by OpenCode or the Retry button); a later user message
+ * supersedes it; only the last failure is "latest".
  */
 export function sessionErrorStates(messages: UIMessage[]) {
   const states = new Map<string, ChatErrorCardState>();
@@ -104,7 +108,7 @@ export function sessionErrorStates(messages: UIMessage[]) {
     const message = messages[index];
     const failure = message.id.startsWith(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX);
     if (failure)
-      states.set(message.id, !later ? "latest" : laterInTurn && sessionErrorInfo(message)?.action === "retry" ? "recovered" : "superseded");
+      states.set(message.id, !later ? "latest" : laterInTurn ? "recovered" : "superseded");
     if (message.role === "user") laterInTurn = false;
     else if (failure || message.parts.length > 0) laterInTurn = true;
     later = later || message.role === "user" || failure || message.parts.length > 0;

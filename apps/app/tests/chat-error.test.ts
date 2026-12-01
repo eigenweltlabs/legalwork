@@ -13,6 +13,10 @@ test("only failures OpenCode retries itself offer Retry", () => {
     expect(classifyChatError({ type })?.action).not.toBe("retry");
   expect(classifyChatError({ type: "provider.content-filter" })).toEqual({ kind: "blocked", action: "model" });
   expect(classifyChatError({ type: "tool.execution", message: "Tool failed" })).toBeUndefined();
+  // Other v2 types are never guessed from their text; untyped and v1 errors are.
+  expect(classifyChatError({ type: "tool.execution", message: "fetch failed" })).toBeUndefined();
+  expect(classifyChatError({ type: "unknown", message: "ECONNREFUSED 127.0.0.1" })).toBeUndefined();
+  expect(classifyChatError({ type: "APIError", status: 503, message: "Service unavailable" })?.action).toBe("retry");
 });
 
 test("errors without an OpenCode type are classified by status and message", () => {
@@ -55,7 +59,10 @@ test("a carried-on failure is recovered, the last failure is latest, earlier one
   expect(sessionErrorStates([user("u1"), retried, reply("a4")]).get(retried.id)).toBe("recovered");
   expect(sessionErrorStates([user("u1"), retried, user("u2"), reply("a5")]).get(retried.id)).toBe("superseded");
   const filtered = failure("a6", "provider.content-filter");
-  expect(sessionErrorStates([user("u1"), filtered, reply("a7")]).get(filtered.id)).toBe("superseded");
+  expect(sessionErrorStates([user("u1"), filtered, user("u2")]).get(filtered.id)).toBe("superseded");
+  // OpenCode also continues an answer that stopped early, which has no Retry button.
+  const cutOff = failure("a8", "provider.invalid-output");
+  expect(sessionErrorStates([user("u1"), cutOff, reply("a9")]).get(cutOff.id)).toBe("recovered");
 });
 
 test("a live retry countdown survives busy polls and snapshots until the next attempt", () => {
@@ -64,4 +71,8 @@ test("a live retry countdown survives busy polls and snapshots until the next at
   expect(keepLiveRetry(retry, { type: "idle" })).toEqual({ type: "idle" });
   expect(keepLiveRetry({ type: "busy" }, retry)).toBe(retry);
   expect(keepLiveRetry(undefined, { type: "busy" })).toEqual({ type: "busy" });
+  // A countdown whose time has passed (an old saved snapshot) is not brought back.
+  const expired: SessionStatus = { type: "retry", attempt: 2, message: "Connection lost", next: Date.now() - 60_000 };
+  expect(keepLiveRetry({ type: "busy" }, expired)).toEqual({ type: "busy" });
+  expect(keepLiveRetry(expired, { type: "busy" })).toEqual({ type: "busy" });
 });

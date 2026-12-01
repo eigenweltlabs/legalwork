@@ -70,9 +70,11 @@ function RetryButton() {
         metadata: { legalworkRetry: true },
       })
       useSessionActivityStore.getState().clearError(workspaceId, sessionId)
+      // Stay disabled until the resumed turn replaces this card, so a second
+      // click cannot send the note twice; re-enable if the turn never starts.
+      window.setTimeout(() => setSending(false), 15_000)
     } catch {
       toast.error(t("chat.error_retry_failed"))
-    } finally {
       setSending(false)
     }
   }
@@ -105,8 +107,9 @@ export function ChatErrorCard({ text, info, state, idle }: { text: string; info?
   const { readOnly } = useMessageList()
   if (!info) return <CardShell><p className="whitespace-pre-wrap text-sm text-foreground">{text}</p></CardShell>
   if (state === "recovered") return <RecoveredNote text={text} kind={info.kind} />
-  // OpenCode is still retrying this failure; the retry card shows its progress.
-  if (state === "latest" && !idle && info.action === "retry") return null
+  // The turn is still running (OpenCode may retry or continue it); the retry
+  // card or the activity indicator shows its progress.
+  if (state === "latest" && !idle) return null
   const actions: ChatErrorAction[] = !info.action || state !== "latest" || !idle || readOnly ? []
     // A busy model may stay busy; another model answers now.
     : info.kind === "busy" ? ["model", info.action] : [info.action]
