@@ -4,6 +4,7 @@ import type { CalendarItem } from "@legalwork/types/calendar";
 import type { ServerConfig } from "../types.js";
 import { ApiError } from "../errors.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
+import { eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
 import { projectSyncStore } from "../project-sync-store.js";
@@ -19,7 +20,10 @@ async function context(config: ServerConfig) {
   const connection = await readEigenweltConnection(config);
   if (!connection.account || !connection.platformToken) return null;
   const client = requireIntakeClient(connection);
-  return { client, identity: connection.account, account: JSON.stringify([client.platformURL, connection.account.orgId, connection.account.userId]) };
+  // A subscription is the member's at Eigenwelt, wherever the firm's data is: moving it keeps the
+  // subscription, and calendar apps get a link at Eigenwelt, which sends them on to the data.
+  const platformURL = eigenweltConnectionPlatformUrl(connection).replace(/\/$/, "");
+  return { client, platformURL, identity: connection.account, account: JSON.stringify([platformURL, connection.account.orgId, connection.account.userId]) };
 }
 type Context = NonNullable<Awaited<ReturnType<typeof context>>>;
 async function checkAccount(config: ServerConfig, ctx: Context) {
@@ -74,7 +78,7 @@ async function request(ctx: Context, method: string, body?: unknown) {
     throw error;
   }
 }
-const publicUrl = (ctx: Context, token: string) => `${ctx.client.platformURL.replace(/\/$/, "")}/api/calendar/feed/${token}`;
+const publicUrl = (ctx: Context, token: string) => `${ctx.platformURL}/api/calendar/feed/${token}`;
 
 export async function calendarSubscription(config: ServerConfig, workspaceId: string | null) {
   const ctx = await context(config);
