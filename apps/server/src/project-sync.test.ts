@@ -804,6 +804,37 @@ describe("project sync between computers", () => {
     expect((await projectSyncStatus(member.config, copy)).conflicts).toEqual([]);
   });
 
+  test("a firm server restored from an older backup does not overwrite newer files here: both are kept", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await write(akte, "Klage.txt", "first");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    await write(akte, "Klage.txt", "second");
+    await runProjectSync(owner.config, { platform });
+    const [stored] = [...projects.values()];
+    expect(stored.files.get("klage.txt")?.bytes.toString()).toBe("second");
+
+    // The firm restores a backup from before the second version: its listing is behind the one kept here.
+    stored.files.set("klage.txt", { path: "Klage.txt", bytes: Buffer.from("first") });
+    stored.record = { ...stored.record, updatedAt: new Date(Date.parse(stored.record.updatedAt) + 1000).toISOString() };
+    let behind = true;
+    const restored: ProjectSyncPlatform = { ...platform, storage: (client, projectId, index) => {
+      const remote = platform.storage(client, projectId, index);
+      return { ...remote, listFiles: async (prefix, cursor) => {
+        if (behind) { behind = false; index.rewound?.(); }
+        return remote.listFiles!(prefix, cursor);
+      } };
+    } };
+    await runProjectSync(owner.config, { platform: restored });
+    // A conflict, as two edits are: the firm's version at its name, this computer's newer one beside it, sent too.
+    const [kept] = (await projectSyncStatus(owner.config, akte)).conflicts;
+    expect(await read(akte, "Klage.txt")).toBe("first");
+    expect(await read(akte, kept?.copyPath ?? "")).toBe("second");
+    expect(stored.files.get((kept?.copyPath ?? "").toLowerCase())?.bytes.toString()).toBe("second");
+  });
+
   test("after a conflict, keeping mine puts it back for everyone, and taking theirs drops mine, both into the sync trash", async () => {
     const { platform } = fakeFirm();
     const owner = await machine("user_anna", "Anna");

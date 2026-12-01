@@ -37,6 +37,11 @@ export type RemoteFileIndex = {
   apply(changes: RemoteProjectChanges): void;
   /** Forget it: the next listing is a whole one. */
   clear(): void;
+  /**
+   * Told when the firm's server is behind what was listed before (an older
+   * backup restored there): its versions are older, not changes.
+   */
+  rewound?(): void;
 };
 
 /** Projects listed whole since this server started: a kept listing is trusted from the second round on. */
@@ -65,6 +70,8 @@ export function eigenweltProjectStorage(client: IntakeClient, projectId: string,
       }
     }
     const whole = await listRemoteProjectFiles(client, projectId);
+    // Sequence numbers only grow; a smaller one is a server that went back in time.
+    if (index && seq !== null && whole.seq !== null && whole.seq < seq) index.rewound?.();
     index?.replace(whole.files, whole.seq);
     listedWhole.add(projectId);
     return whole.files;

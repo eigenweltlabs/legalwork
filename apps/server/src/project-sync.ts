@@ -738,10 +738,22 @@ async function syncDocuments(
   const reconcile = !uploadOnly && (link.filesReconciledAt === null || link.filesReconciledAt !== link.remoteUpdatedAt);
   if (scope.recordings) await exportRecordings(config, store, link, workspaceContentPath(workspace));
   if (!scope.reviews) store.clearReviewBase(link.projectId);
-  const index = store.remoteIndex(link.projectId);
+  let rewound = false;
+  const index: RemoteFileIndex = { ...store.remoteIndex(link.projectId), rewound: () => { rewound = true; } };
   // One listing for the round: its reviews and its documents.
   const remote = platform.storage(client, link.projectId, index);
   try {
+    if (reconcile && remote.listFiles) {
+      // Listed first: if the firm's server went back in time (an older backup restored), what both
+      // sides agreed before no longer holds there. Forgotten, its older versions become conflicts
+      // beside the newer ones here, never downloads over them or deletions.
+      await remote.listFiles("");
+      if (rewound) {
+        store.clearFileBase(link.projectId);
+        store.clearReviewBase(link.projectId);
+        console.warn("[project-sync] The firm's server is behind this computer for a project; its files are compared afresh.");
+      }
+    }
     // Reviews first: with only reviews shared, they say which documents go with them.
     const reviews = scope.reviews
       ? await syncProjectReviews({
