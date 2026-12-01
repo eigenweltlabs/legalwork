@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { z } from "zod";
@@ -8,6 +8,7 @@ import type { ServerConfig } from "../types.js";
 import { ApiError } from "../errors.js";
 import { parseFrontmatter, buildFrontmatter } from "../frontmatter.js";
 import { WikiTeamClient } from "./team-client.js";
+import { acknowledgeFirmDataset, newFirmDataset } from "../firm-dataset.js";
 import { mergeText, mergeableText, MERGEABLE_TEXT_MAX_BYTES } from "./text-merge.js";
 import type { WikiStore } from "./store.js";
 
@@ -28,6 +29,9 @@ const teamBinding = (wiki: WikiRegistration): WikiTeamSyncSettings => {
   return wiki.sync;
 };
 const localStatus = (): WikiSyncStatus => ({ state: "local", lastSyncedAt: null, error: null, conflicts: [] });
+/** What this computer last heard of a shared wiki, kept so its owner can put it back on a new database of the firm. */
+const keptRecordSchema = z.object({ role: z.enum(["owner", "member"]), access: z.enum(["org", "members"]), memberIds: z.array(z.string().min(1)).max(1000) });
+const notFound = (error: unknown) => error instanceof ApiError && error.status === 404;
 
 /** Saved Markdown files synchronize independently with per-file SHA revision checks. */
 export class WikiSync {
@@ -39,6 +43,7 @@ export class WikiSync {
   private scheduled = new Map<string, ReturnType<typeof setTimeout>>();
   private hashes = new Map<string, { size: number; updatedAt: number; changedAt: number | undefined; hash: string }>();
   private timer: ReturnType<typeof setInterval> | null = null;
+  private datasetCheck: Promise<void> | null = null;
   private stopped = false;
   private client: TeamClient;
   private stateDirectory: string;
@@ -105,9 +110,12 @@ export class WikiSync {
     const wiki = await this.store.get(id);
     if (!wiki.sync) return;
     await this.pending.get(id);
-    if ("kind" in wiki.sync) await this.client.remove(wiki.sync);
+    // A server without it (a new database of the firm) has nothing left to stop.
+    if ("kind" in wiki.sync) await this.client.remove(wiki.sync).catch((error: unknown) => { if (!notFound(error)) throw error; });
     await this.store.update(id, { sync: null });
     await rm(this.intentPath(id), { force: true });
+    await rm(this.recordPath(id), { force: true });
+    await rm(this.refillPath(id), { force: true });
     this.statuses.set(id, localStatus());
   }
   async join(input: { wikiId: string; root?: string }): Promise<WikiRegistration> {
@@ -204,6 +212,41 @@ export class WikiSync {
     finally { if (this.pending.get(id) === run) this.pending.delete(id); }
   }
   private statePath(id: string) { return join(this.stateDirectory, `${id}.md`); }
+  private recordPath(id: string) { return join(this.stateDirectory, `${id}.record.json`); }
+  private refillPath(id: string) { return join(this.stateDirectory, `${id}.refill`); }
+  private async keepRecord(id: string, record: WikiTeamRecord) {
+    await mkdir(this.stateDirectory, { recursive: true, mode: 0o700 });
+    const temp = `${this.recordPath(id)}.${randomUUID()}.tmp`;
+    await writeFile(temp, JSON.stringify({ role: record.role, access: record.access, memberIds: record.memberIds }), { mode: 0o600 });
+    await rename(temp, this.recordPath(id));
+  }
+  private async keptRecord(id: string) {
+    try { return keptRecordSchema.parse(JSON.parse(await readFile(this.recordPath(id), "utf8"))); }
+    catch { return null; }
+  }
+  /**
+   * Another copy of the firm's data answers (an operator connected a new database): every
+   * shared wiki of that firm is compared afresh, so nothing the server lacks is taken as
+   * deleted here, and each owner's computer puts its wikis back.
+   */
+  private async checkDataset() {
+    this.datasetCheck ??= (async () => {
+      try {
+        const dataset = await newFirmDataset(this.config, "wikis");
+        if (!dataset) return;
+        await mkdir(this.stateDirectory, { recursive: true, mode: 0o700 });
+        for (const wiki of await this.store.list()) {
+          if (!wiki.sync || !("kind" in wiki.sync) || wiki.sync.orgId !== dataset.orgId) continue;
+          await writeFile(this.refillPath(wiki.id), dataset.datasetId, { mode: 0o600 });
+          await this.saveBase(wiki.id, { binding: JSON.stringify(wiki.sync), files: [] });
+        }
+        await acknowledgeFirmDataset(this.config, "wikis", dataset);
+      } finally {
+        this.datasetCheck = null;
+      }
+    })();
+    await this.datasetCheck;
+  }
   private async unchanged(id: string, binding: string): Promise<WikiRegistration> {
     const wiki = await this.store.get(id);
     if (JSON.stringify(wiki.sync) !== binding) throw new ApiError(409, "wiki_binding_changed", "Wiki sharing changed during sync. Local files are retained.");
@@ -228,7 +271,19 @@ export class WikiSync {
     const wiki = await this.store.get(id);
     if (!wiki.sync) { const status = localStatus(); this.statuses.set(id, status); return status; }
     const syncSettings = teamBinding(wiki);
-    await this.client.record(syncSettings);
+    await this.checkDataset();
+    const refill = await stat(this.refillPath(id)).then(() => true, () => false);
+    let record: WikiTeamRecord;
+    try {
+      record = await this.client.record(syncSettings);
+    } catch (error) {
+      if (!refill || !notFound(error)) throw error;
+      const kept = await this.keptRecord(id);
+      if (kept?.role !== "owner") throw new ApiError(409, "wiki_waiting_for_owner", "Your firm's server has a new database. This wiki comes back there once its owner's LegalWork puts it back. Your files stay here.");
+      // The firm's new database lacks it: its owner shares it again under the same ID, and its files follow.
+      record = await this.client.create(syncSettings.wikiId, wiki.name, { access: kept.access, memberIds: kept.memberIds }, syncSettings.orgId);
+    }
+    await this.keepRecord(id, record);
     const binding = JSON.stringify(syncSettings);
     const base = await this.loadBase(id, binding);
     this.statuses.set(id, { ...this.status(id), state: "syncing", error: null });
@@ -367,6 +422,7 @@ export class WikiSync {
       await this.saveBase(id, saved);
       const conflictCopies = [...next.keys()].filter((path) => /\.conflict-[a-f0-9]{12}(?:\.|$)/.test(path));
       const result: WikiSyncStatus = { state: "idle", lastSyncedAt: Date.now(), error: null, conflicts: [...new Set([...conflicts, ...conflictCopies])] };
+    if (refill) await rm(this.refillPath(id), { force: true });
     this.statuses.set(id, result);
     return result;
   }

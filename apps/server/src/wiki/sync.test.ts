@@ -7,6 +7,7 @@ import { WikiStore } from "./store.js";
 import { WikiSync } from "./sync.js";
 import { WikiTeamClient } from "./team-client.js";
 import { wikiTeamFixture } from "./team-test-helper.js";
+import { resetFirmDatasetCacheForTests } from "../firm-dataset.js";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()?.(); });
 async function setup() {
@@ -221,6 +222,41 @@ describe("Automatic independent wiki sync across local folders", () => {
     await a.sync.stopSharing(local.id); expect((await a.store.read(local.id, "Private.md")).content).toBe("# Waiting for sharing\n");
     expect((await a.store.get(local.id)).sync).toBeNull(); const again = await a.sync.share(local.id, { access: "org", memberIds: [] }); expect(again.id).not.toBe(one.id);
   });
+  test("a new database of the firm: the owner puts the wiki back under its ID, and members keep their files", async () => {
+    const { fixture, a, b, wiki, joined, remote, save, exchange, readA, readB } = await setup();
+    await a.sync.stop(); await b.sync.stop();
+    cleanups.push(async () => resetFirmDatasetCacheForTests());
+    fixture.control.dataset = "0b6f4f43-3a52-4d6f-9d38-1f7a2f1a0a01";
+    await save(a, wiki.id, "Pages/Shared.md", "# Shared\n");
+    await exchange();
+    expect(await readB("Pages/Shared.md")).toContain("Shared");
+
+    // The firm's data service gets a new, empty database.
+    fixture.wikis.clear(); fixture.blobs.clear();
+    fixture.control.dataset = "6d1c1a43-7c1e-4e57-8f0a-2b8e3c4d5e02";
+    resetFirmDatasetCacheForTests();
+    // A member's computer keeps its files and waits for the owner; what it writes meanwhile stays too.
+    const waiting = await b.sync.sync(joined.id, true);
+    expect([waiting.state, waiting.error]).toEqual(["error", expect.stringContaining("owner")]);
+    await save(b, joined.id, "Pages/Member.md", "# Written while waiting\n");
+    expect(await readB("Pages/Shared.md")).toContain("Shared");
+
+    // The owner's computer puts it back under the same ID and sharing, with its files.
+    expect((await a.sync.sync(wiki.id, true)).state).toBe("idle");
+    expect(fixture.wikis.get(remote.id)).toMatchObject({ deleted: false, record: { access: "members", memberIds: ["member"] } });
+    // Nothing is taken as deleted: the member's page goes up, and both have everything.
+    await exchange();
+    expect((await a.sync.sync(wiki.id, true)).state).toBe("idle");
+    expect(await readA("Pages/Member.md")).toContain("Written while waiting");
+    expect(await readB("Pages/Shared.md")).toContain("Shared");
+
+    // Stopping a sharing the firm's server no longer has works, and keeps the files.
+    fixture.wikis.clear();
+    await a.sync.stopSharing(wiki.id);
+    expect((await a.store.get(wiki.id)).sync).toBeNull();
+    expect(await readA("Pages/Shared.md")).toContain("Shared");
+  });
+
   test("legacy registrations never auto-upload and explicit migration preserves content", async () => {
     const { fixture, a } = await setup();
     const local = await a.store.create({ name: "Legacy", root: join(a.directory, "legacy"), attach: true, sync: { workspaceId: "old-project", connectionId: "old-storage", path: "Old" } });
