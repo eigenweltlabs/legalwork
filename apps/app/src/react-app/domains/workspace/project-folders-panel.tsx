@@ -105,7 +105,7 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
         <Button variant="outline" size="sm" onClick={() => void folders.refetch()}>{t("workspace_files.try_again")}</Button>
       </PanelEmptyState> : <>
         {/* The project folder cannot be removed; its spacer keeps the chevrons aligned with the other rows' menus. */}
-        {main && <div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><FolderRow name={main.name} title={main.path} network={main.location.kind === "network"} cloud={main.location.kind === "cloud"} brand={main.location.kind === "cloud" ? { service: main.location.service } : undefined} detail={`${folderLocationLabel(main.location)} · ${t("folders.project_folder")}`} onOpen={() => setOpened({ kind: "main" })} /></div><span aria-hidden className="size-8 shrink-0" /></div>}
+        {main && <div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><FolderRow name={main.name} title={main.path} network={main.location.kind === "network"} cloud={main.location.kind === "cloud"} brand={main.location.kind === "cloud" ? { service: main.location.service } : undefined} badge={t("folders.project_folder")} detail={folderLocationLabel(main.location)} onOpen={() => setOpened({ kind: "main" })} /></div><span aria-hidden className="size-8 shrink-0" /></div>}
         {folders.data.folders.map((folder) => <FileEntryActions key={folder.id} name={folder.name} actions={[{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy,
           onClick: () => void change(() => client!.disconnectProjectFolder(workspaceId!, folder.id), t("folders.removed")) }]}>
           <FolderRow name={folder.name} title={folder.path} network={folder.location.kind === "network"} cloud={folder.location.kind === "cloud"} brand={folder.location.kind === "cloud" ? { service: folder.location.service } : undefined} unavailable={!folder.available}
@@ -125,12 +125,13 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
   </div>;
 }
 
-/** The folder's name beside its provider's logo (or a folder); where it is shows on hover. A problem shows below the name. */
-function FolderRow(props: { name: string; detail: string; title: string; brand?: FolderBrand; network?: boolean; cloud?: boolean; unavailable?: boolean; onOpen: () => void }) {
-  return <FileBrowserRow title={`${props.detail}\n${props.title}`} muted={props.unavailable} disabled={props.unavailable} onClick={props.onOpen} className="disabled:cursor-default"
+/** The folder's name beside its provider's logo (or a folder), and its role (`badge`); where it is shows on hover. A problem shows below the name. */
+function FolderRow(props: { name: string; detail: string; title: string; badge?: string; brand?: FolderBrand; network?: boolean; cloud?: boolean; unavailable?: boolean; onOpen: () => void }) {
+  return <FileBrowserRow title={`${props.badge ? `${props.detail} · ${props.badge}` : props.detail}\n${props.title}`} muted={props.unavailable} disabled={props.unavailable} onClick={props.onOpen} className="disabled:cursor-default"
     icon={<FolderMark brand={props.brand} network={props.network} cloud={props.cloud} empty={props.unavailable} />}
     trailing={!props.unavailable && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50" />}>
-    <span className="block truncate">{props.name}</span>
+    <span className="flex min-w-0 items-center gap-2"><span className="truncate">{props.name}</span>
+      {props.badge && <Badge variant="secondary" className="h-5 shrink-0 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground">{props.badge}</Badge>}</span>
     {props.unavailable && <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-destructive">
       <AlertCircle className="size-3 shrink-0" /><span className="truncate">{props.detail}</span>
     </span>}

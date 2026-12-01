@@ -2487,7 +2487,7 @@ export default {
   "folders.new_folder": "New project folder",
   "folders.new_folder_hint": "LegalWork creates it. You can connect folders later in Files.",
   "folders.empty_question": "Where are this project's documents?",
-  "folders.project_folder": "Project folder",
+  "folders.project_folder": "Main project folder",
   "folders.location_local": "This computer",
   "folders.location_network": "Network drive · {volume}",
   "folders.location_cloud": "Cloud sync folder",

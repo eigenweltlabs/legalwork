@@ -2491,7 +2491,7 @@ const de = {
   "folders.new_folder": "Neuer Projektordner",
   "folders.new_folder_hint": "LegalWork legt ihn an. Ordner können Sie später unter Dateien verbinden.",
   "folders.empty_question": "Wo liegen die Dokumente dieses Projekts?",
-  "folders.project_folder": "Projektordner",
+  "folders.project_folder": "Hauptprojektordner",
   "folders.location_local": "Dieser Computer",
   "folders.location_network": "Netzlaufwerk · {volume}",
   "folders.location_cloud": "Cloud-Sync-Ordner",

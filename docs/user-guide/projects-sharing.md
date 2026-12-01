@@ -19,7 +19,7 @@ Under **Project folders**, choose **Connect a folder** and pick where the projec
 - **On this computer**: any folder your computer shows, including a network drive such as **T:** on Windows or a server volume in Finder on a Mac. LegalWork recognizes network drives and cloud folders and labels them.
 - **From connected storage**: a folder in SharePoint, Google Drive or other storage you connected under **Settings > Integrations**. Only the folder you choose belongs to the project, not the whole drive.
 
-Choose **Not sure yet** if you don't know yet. LegalWork then creates a new project folder, and you can connect folders later on the **Files** page. The first folder on this computer becomes the **Project folder**: the assistant works there and saves new files there. Choose **Connect another folder** to add further folders.
+Choose **Not sure yet** if you don't know yet. LegalWork then creates a new project folder, and you can connect folders later on the **Files** page. The first folder on this computer becomes the **Main project folder**: the assistant works there and saves new files there. Choose **Connect another folder** to add further folders.
 
 LegalWork keeps its engine files and project state in its own local application-data folder. When you choose an existing document folder, your documents stay there. For a project without a chosen folder, LegalWork creates a local **files** folder for its documents. Downloads, saved recordings and exported images go to the project's document folder; temporary processing files stay in local project storage.
 
@@ -73,7 +73,7 @@ Open **Project Home > Notes** to see saved project notes, including ones created
 
 ## Project folders
 
-Open the project's **Files** page to see **Project folders**: every folder connected to the project in one list. Each row shows where the folder is: **This computer**, **Network drive** with the drive's name, the cloud service (such as **Google Drive**), or the connected storage and path. Select a folder to open it and browse its files. Use the folder names at the top to go back. A project that has only its project folder opens straight into it; choose **Project folders** at the top to see the list. The **Project Files** panel beside a chat shows the same list.
+Open the project's **Files** page to see **Project folders**: every folder connected to the project in one list. The folder the assistant works in is marked **Main project folder**. Each row shows where the folder is: **This computer**, **Network drive** with the drive's name, the cloud service (such as **Google Drive**), or the connected storage and path. Select a folder to open it and browse its files. Use the folder names at the top to go back. A project that has only its project folder opens straight into it; choose **Project folders** at the top to see the list. The **Project Files** panel beside a chat shows the same list.
 
 To add a folder, choose **Connect a folder** on the Files page, then **On this computer** or **From connected storage**. The assistant can read and edit files in the folders on this computer that you connect. They also appear under **Settings > Permissions > Authorized folders**. A folder you allow only when the assistant asks during a chat stays a permission: it is not added to the project's folders.
 
