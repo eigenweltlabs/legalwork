@@ -19,7 +19,24 @@ import {
 
 type RetryStatus = Extract<SessionStatus, { type: "retry" }>
 
-const title = (kind: ChatErrorKind) => t(`chat.error_kind_${kind}_title`)
+/** Static keys keep every string visible to the translation audit. */
+function errorCopy(kind: ChatErrorKind): { title: string; body: string } {
+  switch (kind) {
+    case "connection": return { title: t("chat.error_kind_connection_title"), body: t("chat.error_kind_connection_body") }
+    case "busy": return { title: t("chat.error_kind_busy_title"), body: t("chat.error_kind_busy_body") }
+    case "provider": return { title: t("chat.error_kind_provider_title"), body: t("chat.error_kind_provider_body") }
+    case "timeout": return { title: t("chat.error_kind_timeout_title"), body: t("chat.error_kind_timeout_body") }
+    case "blocked": return { title: t("chat.error_kind_blocked_title"), body: t("chat.error_kind_blocked_body") }
+    case "auth": return { title: t("chat.error_kind_auth_title"), body: t("chat.error_kind_auth_body") }
+    case "signin": return { title: t("chat.error_kind_signin_title"), body: t("chat.error_kind_signin_body") }
+    case "quota": return { title: t("chat.error_kind_quota_title"), body: t("chat.error_kind_quota_body") }
+    case "model": return { title: t("chat.error_kind_model_title"), body: t("chat.error_kind_model_body") }
+    case "request": return { title: t("chat.error_kind_request_title"), body: t("chat.error_kind_request_body") }
+    case "output": return { title: t("chat.error_kind_output_title"), body: t("chat.error_kind_output_body") }
+  }
+}
+
+const title = (kind: ChatErrorKind) => errorCopy(kind).title
 
 function DetailsText({ text }: { text: string }) {
   // Selecting the text to copy it must not fold the card again.
@@ -94,7 +111,7 @@ function ErrorAction({ action }: { action: ChatErrorAction }) {
   if (!open) return null
   return (
     <Button variant="outline" size="sm" className="h-7 text-xs" onClick={open}>
-      {t(`chat.error_action_${action}`)}
+      {action === "model" ? t("chat.error_action_model") : action === "account" ? t("chat.error_action_account") : t("chat.error_action_settings")}
     </Button>
   )
 }
@@ -115,7 +132,7 @@ export function ChatErrorCard({ text, info, state, idle }: { text: string; info?
     : info.kind === "busy" ? ["model", info.action] : [info.action]
   return (
     <CardShell title={title(info.kind)} details={text} aside={actions.length ? actions.map(action => <ErrorAction key={action} action={action} />) : undefined}>
-      <p className="text-sm text-muted-foreground">{t(`chat.error_kind_${info.kind}_body`)}</p>
+      <p className="text-sm text-muted-foreground">{errorCopy(info.kind).body}</p>
     </CardShell>
   )
 }
