@@ -26,6 +26,7 @@ import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { ApiError } from "../errors.js";
 import { projectSyncStore } from "../project-sync-store.js";
+import { acknowledgeFirmDataset, newFirmDataset } from "../firm-dataset.js";
 import type { ServerConfig } from "../types.js";
 import { BackOfficeSyncRounds } from "./sync-rounds.js";
 import { connectedBackOfficePrincipal, requireBackOfficePrincipal } from "./accounts.js";
@@ -82,6 +83,14 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
     const store = await backOfficeStore(config);
     try {
       store.restrictTeamAccess(scope, actor);
+      if (!options.uploadOnly) {
+        // Another copy of the firm's data answers now: read it whole, and put back what it lacks.
+        const dataset = await newFirmDataset(config, "backOffice");
+        if (dataset?.orgId === scope) {
+          store.startRebase(scope);
+          await acknowledgeFirmDataset(config, "backOffice", dataset);
+        }
+      }
       const before = store.syncState(scope, actor);
       const replicaBefore = store.replicaId(scope);
       const listFieldsBefore = store.supportsOrderedListFields(scope);
@@ -150,6 +159,9 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           supportsNativeLinks = result.nativeLinks;
           if (result.more) scheduleBackOfficeSync(config);
           if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields) break;
+          // A whole listing from before what this computer holds: the server went back (a restored
+          // backup). Nothing it lacks is deleted here, and newer versions go back to it.
+          if (store.isBehind(scope, snapshot.cursor, result.incremental)) store.startRebase(scope);
           if (!result.position) snapshot.records.forEach(translate);
           const replicaId=store.receive(scope,snapshot,actor,result.position,result.incremental,result.position ? inbox : undefined);
           if (replicaId) actor={...actor,replicaId};
