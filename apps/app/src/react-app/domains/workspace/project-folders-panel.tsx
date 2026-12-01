@@ -129,6 +129,16 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
             detail={folder.status === "available" ? `${folder.location.connectionName}${folder.location.folder.path ? ` / ${linkedFolderDisplayPath(folder.location.folder)}` : ""}` : folder.error ?? t("folders.unavailable")}
             onOpen={() => setOpened({ kind: "remote", id: folder.location.id })} />
         </FileEntryActions>)}
+        {/* A link taken off this computer stays in the project for everyone else and waits for Connect here. */}
+        {remote.data?.removed?.map((location) => {
+          const address = `${location.connectionName}${location.folder.path ? ` / ${linkedFolderDisplayPath(location.folder)}` : ""}`;
+          return <FileBrowserRow key={location.id} title={address} muted disabled={busy} onClick={() => void change(() => client!.reconnectProjectFolder(workspaceId!, location.id), t("folders.connected"))} className="min-h-12 disabled:cursor-default"
+            icon={<FolderMark brand={{ provider: location.folder.namespace?.split(":")[0] }} cloud empty />}
+            trailing={<Badge variant="outline" className="h-6 rounded-md">{t("folders.connect_found")}</Badge>}>
+            <span className="block truncate">{location.folder.name}</span>
+            <span className="block truncate text-[11px] text-muted-foreground">{t("folders.removed_here_row", { address })}</span>
+          </FileBrowserRow>;
+        })}
         {remote.error && <p role="status" className="px-2.5 py-2 text-xs text-muted-foreground">{projectErrorMessage(remote.error)}</p>}
       </>}
     </div>
@@ -175,7 +185,8 @@ function FolderMark({ brand, network, cloud, empty }: { brand?: FolderBrand; net
 function UnconnectedFolderRow(props: { folder: UnconnectedProjectFolder; busy: boolean; canChoose: boolean; onConnect: () => void }) {
   const { folder } = props;
   const action = !folder.found ? "folders.choose_folder" : folder.main ? "folders.use_folder" : "folders.connect_found";
-  const detail = folder.main ? folder.found ? t("folders.shared_main_found", { found: folder.found }) : t("folders.shared_main_not_connected", { address: folder.address })
+  const detail = folder.removed ? t("folders.removed_here_row", { address: folder.address })
+    : folder.main ? folder.found ? t("folders.shared_main_found", { found: folder.found }) : t("folders.shared_main_not_connected", { address: folder.address })
     : t("folders.not_connected", { address: folder.address });
   return <FileBrowserRow title={folder.found ?? folder.address} muted disabled={props.busy || (!folder.found && !props.canChoose)} onClick={props.onConnect} className="min-h-12 disabled:cursor-default"
     icon={<FolderMark brand={{ service: folder.service }} network={folder.kind === "network"} cloud={folder.kind === "cloud"} empty />}

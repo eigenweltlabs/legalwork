@@ -1263,10 +1263,16 @@ test("remote-folder project creation, agent scope, setup completion and unlink n
       settings: { access: "org", memberIds: [], scope: { documents: true, notes: true, tasks: true, recordings: false, metadata: true, reviews: true } },
       confirmed: true, remoteUpdatedAt: null, filesReconciledAt: null, state: "active", allowDeletions: false, lastSyncAt: null, lastError: null, report: null });
     expect((await call("DELETE", `${projectPath}/remote-folders/${state.folders[0]!.location.id}`, { revision: details.revision })).status).toBe(200);
-    expect(z.object({ folders: z.array(z.unknown()) }).parse(await (await call("GET", `${projectPath}/remote-folders`)).json()).folders).toEqual([]);
+    const hidden = z.object({ folders: z.array(z.unknown()), removed: z.array(z.object({ id: z.string() })) }).parse(await (await call("GET", `${projectPath}/remote-folders`)).json());
+    expect(hidden.folders).toEqual([]);
+    expect(hidden.removed.map((folder) => folder.id)).toEqual([state.folders[0]!.location.id]);
     expect(z.object({ remote: z.object({ folders: z.array(z.unknown()) }) }).parse(await (await call("GET", `${projectPath}/setup`)).json()).remote.folders).toEqual([]);
     expect(z.object({ remote: z.object({ folders: z.array(z.unknown()) }) }).parse(await (await call("GET", projectPath)).json()).remote.folders).toHaveLength(1);
     expect((await api("GET", `/${encodeURIComponent(alias)}/children`, undefined, "owner", workspaceId)).status).toBe(404);
+    // Connect shows it on this computer again.
+    expect((await call("POST", `${projectPath}/remote-folders/${state.folders[0]!.location.id}/connect`, {})).status).toBe(200);
+    const shown = z.object({ folders: z.array(z.unknown()), removed: z.array(z.unknown()) }).parse(await (await call("GET", `${projectPath}/remote-folders`)).json());
+    expect([shown.folders.length, shown.removed.length]).toEqual([1, 0]);
     // Its owner takes it off the project for everyone.
     sync.removeLink(workspaceId);
     expect((await call("DELETE", `${projectPath}/remote-folders/${state.folders[0]!.location.id}`, { revision: z.object({ revision: z.number() }).parse(await (await call("GET", projectPath)).json()).revision })).status).toBe(200);

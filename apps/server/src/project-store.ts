@@ -279,7 +279,7 @@ export async function updateProjectLocalFolders(root: string, change: (folders: 
   });
 }
 
-/** Shared folders and storage links taken off this computer's copy, by id: the app neither connects nor offers them here again. Only on this computer. */
+/** Shared folders and storage links taken off this computer's copy, by id: they wait for Connect there and never come back by themselves. Only on this computer. */
 export async function updateProjectRemovedSharedFolders(root: string, change: (ids: string[]) => string[]) {
   return writeProjectDetails(root, (current) => {
     const ids = [...new Set(change(current.removedSharedFolders ?? []))].slice(-30);

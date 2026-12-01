@@ -134,7 +134,18 @@ export function registerProjectFolderRoutes(options: {
   addRoute(routes, "GET", base, "client", async (ctx) => {
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const details = await readProjectDetails(workspace.path);
-    return jsonResponse({ revision: details.revision, initialization: details.remote?.initialization ?? "none", folders: await statuses(workspace, ctx) });
+    // Links taken off this computer wait for Connect.
+    const hidden = new Set(details.removedSharedFolders ?? []);
+    return jsonResponse({ revision: details.revision, initialization: details.remote?.initialization ?? "none", folders: await statuses(workspace, ctx),
+      removed: (details.remote?.folders ?? []).filter((folder) => hidden.has(folder.id)) });
+  });
+  addRoute(routes, "POST", `${base}/:folderId/connect`, "host", async (ctx) => {
+    options.ensureWritable(config); options.requireClientScope(ctx, "collaborator");
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const details = await readProjectDetails(workspace.path);
+    if (!details.remote?.folders.some((folder) => folder.id === ctx.params.folderId))
+      throw new ApiError(404, "storage_not_found", "This folder is no longer linked to the project.");
+    return jsonResponse(await updateProjectRemovedSharedFolders(workspace.path, (ids) => ids.filter((id) => id !== ctx.params.folderId)));
   });
   addRoute(routes, "POST", base, "host", async (ctx) => {
     options.ensureWritable(config); options.requireClientScope(ctx, "collaborator");

@@ -345,7 +345,8 @@ export function ProjectSyncNotice(props: {
     <Button size="sm" variant={primary ? "outline" : "ghost"} className="text-xs" disabled={busy} onClick={onClick}>{label}</Button>
   );
 
-  const notices: ReactElement[] = (folders.data?.unconnected ?? []).map((folder) => (
+  // One taken off this computer waits for Connect in Files, without asking here.
+  const notices: ReactElement[] = (folders.data?.unconnected ?? []).filter((folder) => !folder.removed).map((folder) => (
     <SharedFolderNotice key={`shared-${folder.id}`} client={props.client} workspaceId={props.workspaceId} folder={folder} ownerUserId={data.ownerUserId} viewerUserId={data.viewerUserId} className={NOTICE_ROW} />
   ));
   if (data.state === "revoked") {

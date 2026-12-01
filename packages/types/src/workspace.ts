@@ -110,7 +110,7 @@ export type ProjectFolders = {
    * where this computer already has it. Connecting the main one makes it the
    * project folder. Absent from servers older than shared folders.
    */
-  unconnected?: { id: string; kind: ProjectSharedFolder["kind"]; service?: string; name: string; main: boolean; address: string; found?: string }[];
+  unconnected?: { id: string; kind: ProjectSharedFolder["kind"]; service?: string; name: string; main: boolean; address: string; found?: string; /** Taken off this computer: waits for Connect. */ removed?: true }[];
 };
 
 export type ProjectDetails = {
@@ -123,7 +123,7 @@ export type ProjectDetails = {
   localFolders?: ProjectLocalFolder[];
   /** Network and cloud folders shared with the synced project as references (see projectSharedFolderSchema). */
   sharedFolders?: ProjectSharedFolder[];
-  /** Ids of shared folders and storage links taken off the project on this computer: the app neither connects nor offers them here again. */
+  /** Ids of shared folders and storage links taken off the project on this computer: they wait for Connect there and never come back by themselves. */
   removedSharedFolders?: string[];
   /**
    * The firm's id for this project once it syncs. Kept with the folder, so a
