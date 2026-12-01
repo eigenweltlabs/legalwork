@@ -134,7 +134,7 @@ export function forgetCloudFolderAnswers(): void {
 }
 
 async function osCloudProbe(canonical: string): Promise<boolean> {
-  if (process.platform === "win32") return await isWindowsCloudFolder(canonical);
+  if (process.platform === "win32") return await isWindowsCloudFolder(canonical, osUserHome());
   if (process.platform === "darwin") {
     // Legacy Google Drive streams use a dedicated filesystem, at any mount
     // location. stat reads directory metadata, not a file in the project.
@@ -190,7 +190,7 @@ export async function cloudRoots(): Promise<CloudRoot[]> {
     }
     roots.push({ service: "iCloud Drive", root: posix.join(userHome, "Library", "Mobile Documents", "com~apple~CloudDocs") });
   }
-  if (process.platform === "win32") roots.push(...(await windowsCloudRoots().catch(() => [])).map(({ name, root }) => ({ service: cloudService(name), root })));
+  if (process.platform === "win32") roots.push(...(await windowsCloudRoots(userHome).catch(() => [])).map(({ name, root }) => ({ service: cloudService(name), root })));
   for (const root of await configuredCloudRoots(process.platform, userHome, process.env)) roots.push({ service: cloudService(basename(root)), root });
   return roots;
 }

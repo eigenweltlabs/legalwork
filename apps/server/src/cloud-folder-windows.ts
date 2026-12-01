@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
-import { windowsNative, windowsPathContains, type RegistryRoot, type WindowsNative } from "./windows-native/index.js";
+import { expandEnvironment, windowsNative, windowsPathContains, type RegistryRoot, type WindowsNative } from "./windows-native/index.js";
 
 const SYNC_ROOTS = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager";
 const DRIVE_SHARES = "Software\\Google\\DriveFS\\Share";
@@ -48,55 +48,49 @@ export function windowsCloudFolder(native: WindowsNative, path: string, env: Nod
   return native.isUnderCloudSyncRoot(target);
 }
 
-export async function isWindowsCloudFolder(path: string): Promise<boolean> {
+/** The scripts and checks find sync folders in the OS user's own profile, also when dev gives the app an isolated one. */
+function scriptEnv(userHome: string): NodeJS.ProcessEnv {
+  return { ...process.env, USERPROFILE: userHome };
+}
+
+export async function isWindowsCloudFolder(path: string, userHome: string): Promise<boolean> {
   const native = windowsNative();
   if (!native) throw new Error("Windows API access is unavailable");
-  return windowsCloudFolder(native, path);
+  return windowsCloudFolder(native, path, scriptEnv(userHome));
 }
 
-// Fixed code only, no input. One "service|root" line per sync app folder.
-const rootsScript = String.raw`
-$ErrorActionPreference='Stop'
-$ProgressPreference='SilentlyContinue'
-[Console]::OutputEncoding=[Text.Encoding]::UTF8
-function Read-Key([string]$key) {
-  if (Test-Path -LiteralPath $key) { Get-Item -LiteralPath $key }
+/** A registered root as Windows reads it: variables expanded, a bare drive letter as that drive. */
+function registeredRoot(root: string, env: NodeJS.ProcessEnv): string | null {
+  let expanded = expandEnvironment(root, env);
+  if (/^[A-Za-z]:?$/.test(expanded)) expanded = `${expanded[0]}:\\`;
+  return win32.isAbsolute(expanded) ? win32.resolve(expanded) : null;
 }
-function Root([string]$root) {
-  $root=[Environment]::ExpandEnvironmentVariables($root)
-  if ($root -match '^[A-Za-z]:?$') { $root=$root.Substring(0,1)+':\' }
-  if ([IO.Path]::IsPathRooted($root)) { [IO.Path]::GetFullPath($root) }
-}
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$providers=Read-Key 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager'
-if ($providers) {
-  foreach ($provider in (Get-ChildItem -LiteralPath $providers.PSPath)) {
-    $parts=$provider.PSChildName.Split('!')
-    if ($parts.Length -gt 1 -and $parts[1] -ne $sid) { continue }
-    $roots=Read-Key ($provider.PSPath+'\UserSyncRoots')
-    if ($roots -and $roots.GetValue($sid)) { $parts[0]+'|'+(Root $roots.GetValue($sid)) }
-  }
-}
-$share=Read-Key 'HKCU:\Software\Google\DriveFS\Share'
-if ($share) {
-  foreach ($key in @($share)+@(Get-ChildItem -LiteralPath $share.PSPath -Recurse)) {
-    if ($key.GetValue('MountPoint')) { 'GoogleDrive|'+(Root $key.GetValue('MountPoint')) }
-  }
-}
-if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'Box')) { 'Box|'+(Join-Path $env:USERPROFILE 'Box') }
-if ((Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Tresorit')) -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'Tresorit'))) { 'Tresorit|'+(Join-Path $env:USERPROFILE 'Tresorit') }
-`;
 
-/** Every sync app's folder on this computer, by its registration with Windows or the app: its registration name and root. */
-export async function windowsCloudRoots(): Promise<{ name: string; root: string }[]> {
-  const executable = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const stdout = await new Promise<string>((resolveOutput, reject) => {
-    execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(rootsScript, "utf16le").toString("base64")],
-      { windowsHide: true, timeout: 15_000, encoding: "utf8" },
-      (error, output) => error ? reject(error) : resolveOutput(output));
-  });
-  return stdout.split(/\r?\n/).flatMap((line) => {
-    const [name, root] = line.trim().split("|");
-    return name && root ? [{ name, root }] : [];
-  });
+/**
+ * Every sync app's folder on this computer, by its registration with Windows
+ * or the app: its registration name and root. Reads the registry and folder
+ * names only, as the cloud check does.
+ */
+export async function windowsCloudRoots(userHome: string): Promise<{ name: string; root: string }[]> {
+  const native = windowsNative();
+  if (!native) return [];
+  const env = scriptEnv(userHome);
+  const roots: { name: string; root: string }[] = [];
+  const add = (name: string, root: string | null) => { const at = root && registeredRoot(root, env); if (at) roots.push({ name, root: at }); };
+  const sid = native.currentUserSid();
+  for (const provider of native.registrySubkeys("HKLM", SYNC_ROOTS) ?? []) {
+    const parts = provider.split("!");
+    if (parts.length > 1 && parts[1] !== sid) continue;
+    add(parts[0], native.registryString("HKLM", `${SYNC_ROOTS}\\${provider}\\UserSyncRoots`, sid));
+  }
+  const shares = native.registrySubkeys("HKCU", DRIVE_SHARES) === null ? [] : [DRIVE_SHARES];
+  for (let index = 0; index < shares.length; index++) {
+    add("GoogleDrive", native.registryString("HKCU", shares[index], "MountPoint"));
+    shares.push(...(native.registrySubkeys("HKCU", shares[index]) ?? []).map(name => `${shares[index]}\\${name}`));
+  }
+  const box = win32.join(env.USERPROFILE ?? "", "Box");
+  if (existsSync(box)) add("Box", box);
+  const tresorit = win32.join(env.USERPROFILE ?? "", "Tresorit");
+  if (existsSync(win32.join(env.LOCALAPPDATA ?? "", "Tresorit")) && existsSync(tresorit)) add("Tresorit", tresorit);
+  return roots;
 }
