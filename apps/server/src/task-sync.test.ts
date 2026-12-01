@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import type { IntakeClient, IntakeTask, IntakeTaskPatch, IntakeTaskPullPage } fr
 import { ApiError } from "./errors.js";
 import { projectSyncStore, type ProjectLink } from "./project-sync-store.js";
 import { taskStore, type TaskStore } from "./task-store.js";
+import { resetFirmDatasetCacheForTests } from "./firm-dataset.js";
 import { runTaskSync, scheduleTaskSync, signOutOfFirmTasks, startTaskSyncTimer, type TaskSyncPlatform } from "./task-sync.js";
 import type { ServerConfig } from "./types.js";
 
@@ -164,6 +165,42 @@ describe("task-sync", () => {
     expect(result).toMatchObject({ ran: false, orgId: null, pushed: 0 });
     expect(calls).toEqual([]);
     expect(store.outboxSize()).toBe(1);
+  });
+
+  test("a new database of the firm gets every task back: details, status, notes, attachments, inbox", async () => {
+    const { config, store } = await makeConfig();
+    // The firm keeps its data at its own data service, which names the database it holds.
+    await writeEigenweltConnection(config, { platformToken: "tok_test", account: ACCOUNT,
+      dataAccess: { url: "https://data.kanzlei.test", token: "tok_test", expiresAt: Date.now() + 3_600_000 } });
+    let datasetId = "0b6f4f43-3a52-4d6f-9d38-1f7a2f1a0a01";
+    const realFetch = globalThis.fetch;
+    const asked = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) =>
+      new URL(String(input)).pathname === "/api/sync/dataset" ? Response.json({ datasetId }) : realFetch(input, init)) as typeof fetch);
+    cleanups.push(async () => { asked.mockRestore(); resetFirmDatasetCacheForTests(); });
+
+    const task = store.createTask({ title: "Vollmacht", priority: 1 }, ADA, Date.parse("2026-09-16T07:00:00.000Z"));
+    store.patchTask(task.id, { status: "in_progress", note: "Angerufen." }, ADA, Date.parse("2026-09-16T07:30:00.000Z"));
+    await store.addAttachment(task.id, { filename: "a.txt", contentType: "text/plain", bytes: new Uint8Array([1, 2]) }, { id: "11111111-1111-4111-8111-111111111111" });
+    const inbox = "22222222-2222-4222-8222-222222222222";
+    const first = fakePlatform({ pages: [{ tasks: [{ ...remoteTask({ id: "33333333-3333-4333-8333-333333333333", title: "Rückruf", origin: "intake", endpointId: inbox, status: "done" }), notes: [], submission: null }], nextCursor: null, hidden: [] }] });
+    expect((await runTaskSync(config, { platform: first.platform })).error).toBeNull();
+    expect(store.outboxSize()).toBe(0);
+
+    // An operator connects a new, empty database.
+    datasetId = "6d1c1a43-7c1e-4e57-8f0a-2b8e3c4d5e02";
+    resetFirmDatasetCacheForTests();
+    const fresh = fakePlatform();
+    expect((await runTaskSync(config, { platform: fresh.platform })).error).toBeNull();
+    const sent = (id: string) => fresh.calls.filter((call) => call.taskId === id || (call.body as { id?: string })?.id === id);
+    expect(sent(task.id).map((call) => call.method)).toEqual(["create", "patch", "upload", "patch"]);
+    expect(sent(task.id)[0]!.body).toMatchObject({ id: task.id, title: "Vollmacht", priority: 1, createdAt: "2026-09-16T07:00:00.000Z" });
+    expect(sent(task.id)[1]!.body).toMatchObject({ note: "Angerufen.", noteId: expect.any(String) });
+    expect(sent(task.id)[3]!.body).toMatchObject({ status: "in_progress" });
+    // A task from the firm's inbox goes back to its inbox, so the inbox still decides who sees it.
+    const intake = sent("33333333-3333-4333-8333-333333333333");
+    expect(intake[0]).toMatchObject({ method: "create", body: { endpointId: inbox, title: "Rückruf" } });
+    expect(intake.at(-1)!.body).toMatchObject({ status: "done" });
+    expect(store.outboxSize()).toBe(0);
   });
 
   test("pushes the outbox in order with the firm's token, then marks the task synced", async () => {

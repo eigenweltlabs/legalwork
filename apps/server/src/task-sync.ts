@@ -149,6 +149,9 @@ async function pushOne(
     case "create": {
       const remote = await platform.createTask(client, {
         id: task.id,
+        // A task from the firm's inbox goes back to its inbox (only a new database of the firm
+        // is sent one again): the inbox decides who sees it.
+        ...(task.origin === "intake" && task.endpointId ? { endpointId: task.endpointId } : {}),
         title: task.title,
         description: task.description,
         priority: task.priority,
@@ -423,10 +426,12 @@ async function runRound(config: ServerConfig, platform: TaskSyncPlatform, upload
   }
 
   let cursor = state.pullCursor;
-  // Another copy of the firm's data answers (a new database): its tasks are read whole.
+  // Another copy of the firm's data answers (a new database).
   const dataset = uploadOnly ? null : await newFirmDataset(config, "tasks");
   if (dataset?.orgId === orgId) {
+    // Its tasks are read whole, and what this computer holds goes to it again.
     cursor = null;
+    store.republishForNewDataset(orgId);
     await acknowledgeFirmDataset(config, "tasks", dataset);
   }
   const now = Date.now();
