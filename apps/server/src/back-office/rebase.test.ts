@@ -21,6 +21,11 @@ const custom: BackOfficeModel = BackOfficeModelSchema.parse({
 const snapshot = (records: BackOfficeRecord[], cursor: number, model = plain, accepted: string[] = []): BackOfficeSnapshot =>
   ({ protocol: 1, model, records, views: [], cursor, accepted, conflicts: [] });
 
+const recordOf = (model: BackOfficeModel, id: string, objectId: string, values: BackOfficeRecord["values"]): BackOfficeRecord => BackOfficeRecordSchema.parse({
+  id, objectId, values, revision: 1, schemaRevision: model.revision, ownerId: "colleague", access: "org", members: [], archivedAt: null,
+  createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
+});
+
 async function firm(actor: BackOfficeActor, model = plain) {
   const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
   stores.push(store);
@@ -118,4 +123,41 @@ test("a server restored to an older backup gets this computer's newer versions b
   store.receive("firm", snapshot([older], 30), editor);
   expect(store.raw("firm", older.id)?.values.name).toBe("Client A, renamed later");
   expect(queued(store)).toEqual([{ kind: "record", base: 3, id: older.id }]);
+});
+
+test("records go back after the records they link to, and a refused one goes again once those are there", async () => {
+  const { store } = await firm(editor);
+  // The person's ID sorts before the company's it works at: sent as held, it would come first.
+  const matter = recordOf(plain, "75000000-0000-4000-8000-000000000001", "companies", { name: "Berg GmbH" });
+  const entry = recordOf(plain, "33000000-0000-4000-8000-000000000001", "people", { name: "Anna Berg", company: matter.id });
+  store.receive("firm", snapshot([matter, entry], 50), editor);
+  store.startRebase("firm");
+  store.receive("firm", snapshot([], 1), editor);
+  expect(queued(store).map(change => change.id)).toEqual([matter.id, entry.id]);
+
+  // The server refused the person anyway (the company was not there yet): it goes again, after it.
+  const [first, second] = store.pending("firm");
+  store.receive("firm", { ...snapshot([matter], 2), accepted: [first.change.id], conflicts: [{ id: second.change.id, message: "Choose an accessible related record." }] }, editor);
+  expect(queued(store)).toEqual([{ kind: "record", base: 0, id: entry.id }]);
+  expect(store.pending("firm")[0].error).toBeNull();
+  expect(store.rebaseState("firm")?.tries).toEqual({ [entry.id]: 1 });
+});
+
+test("records linking to each other go back: one without the link first, the link after it is there", async () => {
+  const { store } = await firm(editor);
+  const company = recordOf(plain, "10000000-0000-4000-8000-000000000001", "companies", { name: "Berg GmbH", contact: "20000000-0000-4000-8000-000000000001" });
+  const person = recordOf(plain, "20000000-0000-4000-8000-000000000001", "people", { name: "Anna Berg", company: company.id });
+  store.receive("firm", snapshot([company, person], 50), editor);
+  store.startRebase("firm");
+  store.receive("firm", snapshot([], 1), editor);
+  const sent = store.pending("firm").map(entry => BackOfficeRecordSchema.parse(entry.change.data));
+  expect(sent.map(record => [record.id, record.values])).toEqual([
+    [company.id, { name: "Berg GmbH" }],
+    [person.id, { name: "Anna Berg", company: company.id }],
+  ]);
+  // Both are there now, the company without its contact: the link follows as an edit.
+  store.receive("firm", snapshot([{ ...company, values: { name: "Berg GmbH" } }, person], 2, plain, store.pending("firm").map(entry => entry.change.id)), editor);
+  expect(queued(store)).toEqual([{ kind: "record", base: 1, id: company.id }]);
+  expect(BackOfficeRecordSchema.parse(store.pending("firm")[0].change.data).values).toEqual({ contact: person.id });
+  expect(store.rebaseState("firm")).toBeNull();
 });
