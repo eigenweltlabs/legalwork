@@ -45,7 +45,7 @@ import { initialsOf, OptionText } from "../tasks/task-glyphs";
 import { useTaskMembers } from "../tasks/tasks-queries";
 import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store";
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
-import { FolderLocationIcon, useConnectSharedFolder } from "./connect-folder-menu";
+import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -303,6 +303,7 @@ export function ProjectSyncNotice(props: {
     enabled: status.data?.mode === "synced",
     retry: false,
   });
+  useAnnounceConnectedFolders(props.workspaceId, folders.data?.folders);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const data = status.data;

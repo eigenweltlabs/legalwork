@@ -42,6 +42,7 @@ const detailsSchema = z.object({
   remote: projectRemoteSchema.optional(),
   localFolders: z.array(projectLocalFolderSchema).max(30).optional(),
   sharedFolders: z.array(projectSharedFolderSchema).max(30).optional(),
+  removedSharedFolders: z.array(z.string().uuid()).max(30).optional(),
 });
 const patchSchema = z.object({
   revision: z.number().int().nonnegative(),
@@ -265,15 +266,23 @@ export async function updateProjectRemote(root: string, remote: ProjectRemote, r
   });
 }
 
-/** Further folders on this computer stay with this computer's copy of the project; sync never carries them. */
 /** An emptied list is kept, so the next sync tells colleagues the references are gone. */
 export async function updateProjectSharedFolders(root: string, change: (folders: ProjectSharedFolder[]) => ProjectSharedFolder[]) {
   return writeProjectDetails(root, (current) => ({ ...current, sharedFolders: z.array(projectSharedFolderSchema).max(30).parse(change(current.sharedFolders ?? [])) }));
 }
 
+/** Further folders on this computer stay with this computer's copy of the project; sync never carries them. */
 export async function updateProjectLocalFolders(root: string, change: (folders: ProjectLocalFolder[]) => ProjectLocalFolder[] | Promise<ProjectLocalFolder[]>) {
   return writeProjectDetails(root, async (current) => {
     const folders = z.array(projectLocalFolderSchema).max(30, "Connect up to 30 folders.").parse(await change(current.localFolders ?? []));
     return { ...current, localFolders: folders.length ? folders : undefined };
+  });
+}
+
+/** Shared folders taken off this computer's copy, by id: the app does not connect them here again by itself. Only on this computer. */
+export async function updateProjectRemovedSharedFolders(root: string, change: (ids: string[]) => string[]) {
+  return writeProjectDetails(root, (current) => {
+    const ids = [...new Set(change(current.removedSharedFolders ?? []))].slice(-30);
+    return { ...current, removedSharedFolders: ids.length ? ids : undefined };
   });
 }

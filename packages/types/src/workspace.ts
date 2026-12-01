@@ -69,8 +69,11 @@ export type ProjectFolderLocation =
   | { kind: "cloud"; service?: string; path?: string }
   | { kind: "network"; server: string; share: string; path: string; volume: string };
 
-/** A further folder on this computer that the user connected to the project. Only on this computer. */
-export const projectLocalFolderSchema = z.object({ id: z.string().uuid(), path: z.string().min(1).max(4096) }).strict();
+/**
+ * A further folder on this computer that the user connected to the project. Only on this computer.
+ * `auto`: connected by the app, because the project shares it and this computer had it.
+ */
+export const projectLocalFolderSchema = z.object({ id: z.string().uuid(), path: z.string().min(1).max(4096), auto: z.literal(true).optional() }).strict();
 export type ProjectLocalFolder = z.infer<typeof projectLocalFolderSchema>;
 
 /**
@@ -120,6 +123,8 @@ export type ProjectDetails = {
   localFolders?: ProjectLocalFolder[];
   /** Network and cloud folders shared with the synced project as references (see projectSharedFolderSchema). */
   sharedFolders?: ProjectSharedFolder[];
+  /** Shared folders taken off the project on this computer: the app never connects them here again by itself. */
+  removedSharedFolders?: string[];
   /**
    * The firm's id for this project once it syncs. Kept with the folder, so a
    * folder added again (or found again after a reinstall) is recognised as the

@@ -22,7 +22,7 @@ import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { FileEntryActions } from "../session/panel/file-entry-actions";
 import { WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
-import { ConnectFolderMenu, folderLocationLabel, folderLogo, useConnectSharedFolder, type FolderBrand } from "./connect-folder-menu";
+import { ConnectFolderMenu, folderLocationLabel, folderLogo, useAnnounceConnectedFolders, useConnectSharedFolder, type FolderBrand } from "./connect-folder-menu";
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
 
@@ -47,6 +47,7 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
   const [busy, setBusy] = useState(false);
   const shared = useConnectSharedFolder(client, workspaceId);
   const folders = useQuery({ queryKey: ["project-folders", client?.baseUrl, workspaceId], queryFn: () => client!.projectFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
+  useAnnounceConnectedFolders(workspaceId, folders.data?.folders);
   const remote = useQuery({ queryKey: ["project-remote-folders", workspaceId], queryFn: () => client!.projectRemoteFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
   const refresh = () => Promise.all([
     queries.invalidateQueries({ queryKey: ["project-folders", client?.baseUrl, workspaceId] }),
@@ -108,7 +109,7 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
         {folders.data.folders.map((folder) => <FileEntryActions key={folder.id} name={folder.name} actions={[{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy,
           onClick: () => void change(() => client!.disconnectProjectFolder(workspaceId!, folder.id), t("folders.removed")) }]}>
           <FolderRow name={folder.name} title={folder.path} network={folder.location.kind === "network"} cloud={folder.location.kind === "cloud"} brand={folder.location.kind === "cloud" ? { service: folder.location.service } : undefined} unavailable={!folder.available}
-            detail={!folder.available ? t("folders.unavailable") : folder.shared?.main ? `${folderLocationLabel(folder.location)} · ${t("folders.shared_project_folder")}` : folderLocationLabel(folder.location)}
+            detail={!folder.available ? t("folders.unavailable") : folder.shared?.main ? `${folderLocationLabel(folder.location)} · ${t("folders.shared_project_folder")}` : folder.auto ? `${folderLocationLabel(folder.location)} · ${t("folders.connected_automatically")}` : folderLocationLabel(folder.location)}
             onOpen={() => setOpened({ kind: "local", id: folder.id })} />
         </FileEntryActions>)}
         {folders.data.unconnected?.map((folder) => <UnconnectedFolderRow key={folder.id} folder={folder} busy={shared.busy === folder.id} canChoose={shared.canChoose} onConnect={() => void shared.connect(folder)} />)}

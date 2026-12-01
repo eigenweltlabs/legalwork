@@ -1,8 +1,8 @@
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Cloud, HardDrive, Laptop, Server } from "lucide-react";
 import { connectorDefinitions } from "@legalwork/types/connectors";
-import type { ProjectFolderLocation, UnconnectedProjectFolder } from "@legalwork/types/workspace";
+import type { ProjectFolderLocation, ProjectFolders, UnconnectedProjectFolder } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { pickDirectory } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -97,4 +97,21 @@ export function useConnectSharedFolder(client: LegalworkServerClient | null | un
     }
   };
   return { connect, busy, canChoose };
+}
+
+const ANNOUNCED_FOLDERS = "legalwork.folders.announced";
+
+/** Says once on this computer that a folder the project shares was found here and connected by itself. */
+export function useAnnounceConnectedFolders(workspaceId: string | null | undefined, folders: ProjectFolders["folders"] | undefined) {
+  useEffect(() => {
+    const connected = workspaceId ? (folders ?? []).filter((folder) => folder.auto) : [];
+    if (!connected.length) return;
+    let stored: unknown = [];
+    try { stored = JSON.parse(localStorage.getItem(ANNOUNCED_FOLDERS) ?? "[]"); } catch { /* announce again */ }
+    const seen = Array.isArray(stored) ? stored.filter((item): item is string => typeof item === "string") : [];
+    const fresh = connected.filter((folder) => !seen.includes(`${workspaceId}:${folder.id}`));
+    if (!fresh.length) return;
+    try { localStorage.setItem(ANNOUNCED_FOLDERS, JSON.stringify([...seen, ...fresh.map((folder) => `${workspaceId}:${folder.id}`)].slice(-200))); } catch { /* still announce */ }
+    for (const folder of fresh) toast.success(t("folders.auto_connected", { name: folder.name }), { description: t("folders.auto_connected_detail", { place: folderLocationLabel(folder.location) }) });
+  }, [workspaceId, folders]);
 }
