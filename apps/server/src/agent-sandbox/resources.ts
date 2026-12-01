@@ -24,7 +24,7 @@ export function vmResources(cpus = availableParallelism(), memory = totalmem(), 
   const hostMiB = Math.floor(memory / 1024 ** 2);
   return { cpus: setting(env.LEGALWORK_SANDBOX_VM_CPUS, 1, cores) ?? Math.max(1, Math.min(shared ? 2 : 8, cores, Math.max(2, Math.floor(cores / 2)))),
     memoryMiB: setting(env.LEGALWORK_SANDBOX_VM_MEMORY_MIB, 2048, Math.max(2048, Math.floor(hostMiB / 2)))
-      ?? Math.max(2048, Math.min(shared ? 3072 : 8192, Math.floor(hostMiB / 4))) };
+      ?? Math.max(2048, Math.min(shared ? 4096 : 8192, Math.floor(hostMiB / 4))) };
 }
 
 function setting(value: string | undefined, min: number, max: number): number | undefined {

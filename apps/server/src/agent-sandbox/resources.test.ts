@@ -16,13 +16,14 @@ test("VM capacity leaves host headroom and does not depend on the number of chat
   expect(WARM_IDLE_MS).toBeGreaterThanOrEqual(5 * 60_000);
 });
 
-test("terminal servers give each user's VM at most 2 CPUs and 3 GiB", () => {
+test("terminal servers give each user's VM at most 2 CPUs and 4 GiB", () => {
   expect(multiSessionHost("win32", "Windows Server 2022 Datacenter")).toBe(true);
   expect(multiSessionHost("win32", "Windows 11 Enterprise multi-session")).toBe(true);
   expect(multiSessionHost("win32", "Windows 10 Enterprise for Virtual Desktops")).toBe(true);
   expect(multiSessionHost("win32", "Windows 11 Pro")).toBe(false);
   expect(multiSessionHost("linux", "Windows Server 2022 Datacenter")).toBe(false);
-  expect(vmResources(16, 64 * GiB, true, {})).toEqual({ cpus: 2, memoryMiB: 3072 });
+  expect(vmResources(16, 64 * GiB, true, {})).toEqual({ cpus: 2, memoryMiB: 4096 });
+  expect(vmResources(6, 12 * GiB, true, {})).toEqual({ cpus: 2, memoryMiB: 3072 });
   expect(vmResources(1, 8 * GiB, true, {})).toEqual({ cpus: 1, memoryMiB: 2048 });
 });
 
@@ -32,7 +33,7 @@ test("administrators can set the VM size within host limits", () => {
   expect(vmResources(2, 8 * GiB, false, { LEGALWORK_SANDBOX_VM_CPUS: "16", LEGALWORK_SANDBOX_VM_MEMORY_MIB: "65536" })).toEqual({ cpus: 2, memoryMiB: 4096 });
   expect(vmResources(16, 64 * GiB, false, { LEGALWORK_SANDBOX_VM_CPUS: "0", LEGALWORK_SANDBOX_VM_MEMORY_MIB: "512" })).toEqual({ cpus: 1, memoryMiB: 2048 });
   for (const value of ["", "auto", "-1", "2.5", "3e3"]) {
-    expect(vmResources(16, 64 * GiB, true, { LEGALWORK_SANDBOX_VM_CPUS: value, LEGALWORK_SANDBOX_VM_MEMORY_MIB: value })).toEqual({ cpus: 2, memoryMiB: 3072 });
+    expect(vmResources(16, 64 * GiB, true, { LEGALWORK_SANDBOX_VM_CPUS: value, LEGALWORK_SANDBOX_VM_MEMORY_MIB: value })).toEqual({ cpus: 2, memoryMiB: 4096 });
   }
 });
 
