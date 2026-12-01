@@ -102,6 +102,8 @@ test("a firm with its own data service: links are at Eigenwelt, and a subscripti
     // One firm's feeds, at whichever host its data service runs.
     const feeds = new Map();
     const dataService = () => Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      // Moved with its database: the same dataset on either host.
+      if (new URL(request.url).pathname === "/api/sync/dataset") return Response.json({ datasetId: "0b6f4f43-3a52-4d6f-9d38-1f7a2f1a0a01" });
       assert.equal(new URL(request.url).pathname, "/api/calendar/feeds");
       assert.equal(request.headers.get("authorization"), "Bearer data-alice");
       if (request.method === "GET") return Response.json({ entitled: true, feeds: [...feeds.keys()].map(token => ({ id: createHash("sha256").update(token).digest("hex"), updatedAt: new Date().toISOString() })) });
@@ -131,5 +133,63 @@ test("a firm with its own data service: links are at Eigenwelt, and a subscripti
     const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect({ exit, failure: exit === 0 ? "" : stderr + stdout }).toEqual({ exit: 0, failure: "" });
     expect(stdout).toContain("data service subscription checks passed");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a firm's data service on a new database: the member's link is made there again under its token", async () => {
+  const root = await mkdtemp(join(tmpdir(), "calendar-subscriptions-new-database-"));
+  const script = join(root, "check.mjs"), source = new URL("./", import.meta.url).href;
+  await writeFile(script, `
+    import assert from "node:assert/strict";
+    import { createHash, randomBytes } from "node:crypto";
+    import { join } from "node:path";
+    const { calendarSubscription, changeCalendarSubscription } = await import(${JSON.stringify(source)} + "subscriptions.ts");
+    const { writeEigenweltConnection } = await import(${JSON.stringify(source)} + "../eigenwelt-connection-store.ts");
+    const root = process.env.XDG_CONFIG_HOME;
+    const config = { host: "127.0.0.1", port: 0, token: "test", hostToken: "host", configPath: join(root, "server.json"),
+      approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: [], workspaces: [],
+      authorizedRoots: [], readOnly: false, startedAt: 0, tokenSource: "cli", hostTokenSource: "cli", logFormat: "pretty", logRequests: false };
+    // The firm's data service, and the database it keeps its data in: feeds and the dataset's ID.
+    const database = { id: "0b6f4f43-3a52-4d6f-9d38-1f7a2f1a0a01", feeds: new Map() };
+    const restored = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/sync/dataset") return Response.json({ datasetId: database.id });
+      assert.equal(path, "/api/calendar/feeds");
+      const listed = () => [...database.feeds.keys()].map(token => ({ id: createHash("sha256").update(token).digest("hex"), updatedAt: new Date().toISOString() }));
+      if (request.method === "GET") return Response.json({ entitled: true, feeds: listed() });
+      const body = await request.json();
+      if (request.method === "PUT") {
+        if (!database.feeds.has(body.token) && !body.restore) return Response.json({ code: "not_found" }, { status: 404 });
+        if (!database.feeds.has(body.token)) restored.push(body.token);
+        database.feeds.set(body.token, body);
+        return Response.json({ ok: true });
+      }
+      const token = randomBytes(32).toString("hex"); database.feeds.set(token, body);
+      return Response.json({ token });
+    } });
+    const eigenwelt = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null, { status: 404 }) });
+    process.env.EIGENWELT_PLATFORM_URL = "http://127.0.0.1:" + eigenwelt.port;
+    await writeEigenweltConnection(config, {
+      platformToken: "platform-alice", platformTokenExpiresAt: Date.now() + 3600000,
+      account: { userId: "alice", userName: "Alice", userEmail: null, orgId: "firm", orgName: "Test" },
+      dataAccess: { url: "http://127.0.0.1:" + server.port, token: "data-alice", expiresAt: Date.now() + 900000 },
+    });
+    try {
+      const made = await changeCalendarSubscription(config, null, true);
+      const token = made.url.split("/").pop();
+      // An operator connects a new, empty database.
+      Object.assign(database, { id: "6d1c1a43-7c1e-4e57-8f0a-2b8e3c4d5e02", feeds: new Map() });
+      (await import(${JSON.stringify(source)} + "../firm-dataset.ts")).resetFirmDatasetCacheForTests();
+      assert.equal((await calendarSubscription(config, null)).url, made.url);
+      assert.deepEqual(restored, [token]);
+      console.log("new database subscription checks passed");
+    } finally { server.stop(true); eigenwelt.stop(true); }
+  `);
+  try {
+    const child = Bun.spawn([process.execPath, script], { env: { ...process.env, XDG_CONFIG_HOME: root, LEGALWORK_RUNTIME_DB: join(root, "runtime.sqlite") }, stdout: "pipe", stderr: "pipe" });
+    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect({ exit, failure: exit === 0 ? "" : stderr + stdout }).toEqual({ exit: 0, failure: "" });
+    expect(stdout).toContain("new database subscription checks passed");
   } finally { await rm(root, { recursive: true, force: true }); }
 });

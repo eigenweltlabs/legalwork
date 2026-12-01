@@ -17,7 +17,7 @@ import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import type { ServerConfig } from "./types.js";
 
-export type FirmDataKind = "projects" | "tasks" | "backOffice" | "wikis" | "hub";
+export type FirmDataKind = "projects" | "tasks" | "backOffice" | "wikis" | "hub" | "calendar";
 export type FirmDataset = { orgId: string; datasetId: string };
 
 /** Asked again after this long; every kind of sync asks at the start of its round. */

@@ -11,6 +11,7 @@ import { projectSyncStore } from "../project-sync-store.js";
 import { calendarExportItems } from "./service.js";
 import { parseCalendar, serializeCalendar } from "./ical.js";
 import { calendarStore } from "./store.js";
+import { acknowledgeFirmDataset, newFirmDataset } from "../firm-dataset.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const FeedList = z.object({ entitled: z.boolean(), feeds: z.array(z.object({ id: z.string(), updatedAt: z.string() })) });
@@ -80,9 +81,38 @@ async function request(ctx: Context, method: string, body?: unknown) {
 }
 const publicUrl = (ctx: Context, token: string) => `${ctx.platformURL}/api/calendar/feed/${token}`;
 
+/**
+ * Another copy of the firm's data answers (an operator connected a new database): it has none of
+ * this member's subscription links. The links their calendar apps hold stay the same: each is made
+ * there again under its token, instead of being forgotten here as a link the member removed.
+ */
+async function restoreOnNewDataset(config: ServerConfig, ctx: Context) {
+  const dataset = await newFirmDataset(config, "calendar");
+  if (dataset?.orgId !== ctx.identity.orgId) return;
+  const store = await calendarStore(config), remote = FeedList.parse(await request(ctx, "GET"));
+  let complete = true;
+  for (const feed of store.subscriptions(ctx.account)) {
+    if (remote.feeds.some(item => item.id === hash(feed.token))) continue;
+    const payload = await subscriptionPayload(config, ctx.identity, feed.workspaceId);
+    // A calendar no longer shared is the regular sync's to remove.
+    if (!payload) continue;
+    await checkAccount(config, ctx);
+    try {
+      await request(ctx, "PUT", { ...payload, token: feed.token, restore: true });
+      store.saveSubscription(ctx.account, feed.workspaceId, feed.token, hash(JSON.stringify(payload)));
+    } catch (error) {
+      // Its project may not be back yet (its owner's computer shares it again): tried again next round.
+      console.warn("[calendar] A subscription link could not be made again yet", error instanceof Error ? error.message : "unknown error");
+      complete = false;
+    }
+  }
+  if (complete) await acknowledgeFirmDataset(config, "calendar", dataset);
+}
+
 export async function calendarSubscription(config: ServerConfig, workspaceId: string | null) {
   const ctx = await context(config);
   if (!ctx) return { available: false, url: null, lastSyncedAt: null };
+  await restoreOnNewDataset(config, ctx);
   const remote = FeedList.parse(await request(ctx, "GET")), store = await calendarStore(config);
   await checkAccount(config, ctx);
   const local = store.subscriptions(ctx.account).find(feed => feed.workspaceId === workspaceId);
@@ -98,6 +128,8 @@ export async function changeCalendarSubscription(config: ServerConfig, workspace
   if (!ctx) throw new ApiError(403, "calendar_subscription_required", "Sign in with an active subscription to create a calendar link.");
   const key = JSON.stringify([config.configPath, ctx.account, workspaceId]);
   const change = (changes.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+    // Also notes which copy of the firm's data the link is made at, to make it again on a new one.
+    await restoreOnNewDataset(config, ctx);
     const store = await calendarStore(config), local = store.subscriptions(ctx.account).find(feed => feed.workspaceId === workspaceId);
     if (!enable) {
       if (local) { await request(ctx, "DELETE", { token: local.token }); store.removeSubscription(ctx.account, workspaceId); }
@@ -123,8 +155,9 @@ export async function changeCalendarSubscription(config: ServerConfig, workspace
 export async function syncCalendarSubscriptions(config: ServerConfig) {
   const ctx = await context(config);
   if (!ctx) return;
+  if (!(await calendarStore(config)).subscriptions(ctx.account).length) return;
+  await restoreOnNewDataset(config, ctx);
   const store = await calendarStore(config), subscriptions = store.subscriptions(ctx.account);
-  if (!subscriptions.length) return;
   const remote = FeedList.parse(await request(ctx, "GET"));
   for (const feed of subscriptions) {
     if (!remote.feeds.some(item => item.id === hash(feed.token))) { store.removeSubscription(ctx.account, feed.workspaceId); continue; }
