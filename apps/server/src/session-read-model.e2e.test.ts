@@ -67,6 +67,7 @@ function startMockOpencode(input: { revertMessageId?: string; messagePage?: (url
       outcome = input.promptOutcome?.();
       return Response.json({ data: { id, type: "user", text: value && typeof value === "object" && "text" in value ? value.text : "", time: { created: 202 } } });
     }
+    if (pathname === "/api/session/ses_1/synthetic") return Response.json({ data: { id: "msg_synthetic", type: "synthetic", text: "", time: { created: 202 } } });
     if (pathname === "/api/session/ses_1/message") return Response.json(input.messagePage?.(url) ?? { data: messages(), cursor: {} });
     if (pathname === "/api/session/ses_1/message/msg_1") return Response.json({ data: messages()[0] });
     if (pathname === "/api/session/ses_1/command") { await input.holdCommand; return new Response(null, { status: 204 }); }
@@ -187,16 +188,16 @@ describe("workspace session read APIs", () => {
     expect(pages.every(request => new URLSearchParams(request.search).get("files") === "references")).toBe(true);
   });
 
-  test("persistent retry stops once bounded and its reason survives transcript reload", async () => {
+  test("a retry that cannot succeed stops and its reason survives transcript reload", async () => {
     const workspaceRoot = await createWorkspaceRoot();
-    let attempt = 2; const retryAt = Date.now() + 60_000;
-    const mock = startMockOpencode({ directory: workspaceRoot, retry: () => ({ type: "retry", attempt, message: "Service unavailable", next: retryAt }) });
+    let message = "Service unavailable"; const retryAt = Date.now() + 60_000;
+    const mock = startMockOpencode({ directory: workspaceRoot, retry: () => ({ type: "retry", attempt: 5, message, next: retryAt }) });
     const legalwork = await startLegalworkServer({ workspaceRoot, opencodeBaseUrl: `http://127.0.0.1:${mock.server.port}`, readOnly: false });
     const base = `http://127.0.0.1:${legalwork.server.port}/workspace/ws_1/sessions/ses_1`;
     const headers = auth(legalwork.token);
     expect(await fetch(`${base}/retry-stop`, { method: "POST", headers }).then(response => response.json())).toEqual({ stopped: false });
     expect(mock.requests.filter(request => request.pathname.endsWith("/interrupt"))).toHaveLength(0);
-    attempt = 3;
+    message = "Invalid API key";
     expect(await fetch(`${base}/retry-stop`, { method: "POST", headers }).then(response => response.json())).toEqual({ stopped: true });
     expect(mock.requests.filter(request => request.pathname.endsWith("/interrupt"))).toHaveLength(1);
     const snapshot = await fetch(`${base}/snapshot`, { headers }).then(response => response.json());
@@ -443,6 +444,24 @@ describe("workspace session read APIs", () => {
       command.resolve();
     }
   }, 10_000);
+
+  test("the chat's Retry resumes the session with a hidden continuation note", async () => {
+    const workspaceRoot = await createWorkspaceRoot();
+    const mock = startMockOpencode({ directory: workspaceRoot, idle: () => true });
+    const legalwork = await startLegalworkServer({ workspaceRoot, opencodeBaseUrl: `http://127.0.0.1:${mock.server.port}`, readOnly: false });
+    const text = "The previous response was interrupted. Continue from where you left off without repeating completed content.";
+    const response = await fetch(`http://127.0.0.1:${legalwork.server.port}/workspace/ws_1/sessions/ses_1/dispatch`, {
+      method: "POST",
+      headers: { ...auth(legalwork.token), "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "synthetic", text, metadata: { legalworkRetry: true } }),
+    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ accepted: true, messageID: "msg_synthetic" });
+    const sent = mock.requests.find(request => request.pathname === "/api/session/ses_1/synthetic");
+    expect(sent?.body).toMatchObject({ text, metadata: { legalworkRetry: true } });
+    // Without `resume: false` the engine wakes the session and runs the turn.
+    expect(sent?.body).not.toHaveProperty("resume");
+  });
 
   test("keeps legacy /w workspace opencode proxy alias", async () => {
     const workspaceRoot = await createWorkspaceRoot();

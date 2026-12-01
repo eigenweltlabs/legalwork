@@ -71,7 +71,7 @@ import {
 } from "@/app/lib/eigenwelt-budget";
 import {
   createSessionErrorUIMessage,
-  describeOpencodeSessionError,
+  describeChatError,
   isSessionAbortError,
   snapshotToUIMessages,
 } from "./usechat-adapter";
@@ -353,6 +353,23 @@ function isTrackedSession(entry: SyncEntry, sessionId: string) {
 
 function isLiveStatus(status: SessionStatus | null | undefined) {
   return status?.type === "busy" || status?.type === "retry";
+}
+
+/** Slack for an attempt that starts right as its countdown ends. */
+const RETRY_START_GRACE_MS = 5_000;
+
+function pendingRetry(status: SessionStatus | undefined): status is Extract<SessionStatus, { type: "retry" }> {
+  return status?.type === "retry" && status.next + RETRY_START_GRACE_MS > Date.now();
+}
+
+/**
+ * Snapshots and the engine's active list only know "busy". A retry countdown
+ * from the event stream stays until the next attempt starts or the turn ends;
+ * one whose time has passed (an old saved snapshot) counts as busy.
+ */
+export function keepLiveRetry(current: SessionStatus | undefined, next: SessionStatus): SessionStatus {
+  if (next.type === "retry" && !pendingRetry(next)) return { type: "busy" };
+  return next.type === "busy" && pendingRetry(current) ? current : next;
 }
 
 function messageHasVisibleAssistantOutput(message: UIMessage) {
@@ -1202,6 +1219,8 @@ function applyEvent(
       return;
     case "session.step.started": {
       entry.executionProviders.set(sessionId, event.data.model.providerID);
+      // A new attempt ends the wait of a scheduled retry.
+      setStatus({ type: "busy" });
       if (!isTrackedSession(entry, sessionId)) return;
       const message = {
         id: event.data.assistantMessageID,
@@ -1471,11 +1490,12 @@ function applyEvent(
         event.type === "session.execution.failed"
           ? event.data.error
           : undefined;
-      const text =
-        usageLimitStop ??
-        (stopped
-          ? t("chat.stopped")
-          : describeOpencodeSessionError(error, "Session failed", provider));
+      const described = usageLimitStop
+        ? { text: usageLimitStop }
+        : stopped
+          ? { text: t("chat.stopped") }
+          : describeChatError(error, "Session failed", provider);
+      const text = described.text;
       useComposerStateStore.getState().setQueuePaused(sessionId, true);
       if (stopped)
         useSessionActivityStore.getState().clearError(workspaceId, sessionId);
@@ -1492,7 +1512,7 @@ function applyEvent(
               createSessionErrorUIMessage(
                 latestAssistantMessageId(current) ?? sessionId,
                 text,
-                { stopped },
+                { stopped, error: described.info },
               ),
             ),
         );
@@ -1885,9 +1905,9 @@ export function seedSessionState(
       snapshot.session.id
     ];
   if (isLiveStatus(snapshot.status) || !activity?.runActive) {
-    queryClient.setQueryData(
+    queryClient.setQueryData<SessionStatus>(
       statusKey(workspaceId, snapshot.session.id),
-      snapshot.status,
+      (current) => keepLiveRetry(current, snapshot.status),
     );
   }
   seedTodoState(workspaceId, snapshot.session.id, snapshot.todos);
