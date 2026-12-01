@@ -127,7 +127,7 @@ export async function wikiTeamFixture() {
     const config: ServerConfig = { host: "127.0.0.1", port: 0, token: "client", hostToken: "host", configPath: join(directory, "server.json"), approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: ["*"], workspaces: [], authorizedRoots: [], readOnly: false, startedAt: Date.now(), tokenSource: "cli", hostTokenSource: "cli", logFormat: "pretty", logRequests: false };
     const token = `token-${copyIndex}`;
     identities.set(token, { userId, orgId });
-    await writeEigenweltConnection(config, { account: { userId, userName: userId, userEmail: `${userId}@example.test`, orgId, orgName: orgId }, platformToken: token, platformURL: server.url.origin });
+    await writeEigenweltConnection(config, { account: { userId, userName: userId, userEmail: `${userId}@example.test`, orgId, orgName: orgId }, platformToken: token, platformURL: server.url.origin, dataAccess: { url: server.url.origin, token, expiresAt: Date.now() + 3_600_000 } });
     return { directory, config, token, userId, orgId };
   }
   return { root, wikis, blobs, identities, revoked, requests, control, account, origin: server.url.origin,

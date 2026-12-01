@@ -287,6 +287,10 @@ export class CalendarStore {
     }
     return this.get(projectId, id);
   }
+  /** The firm's server has another copy of the firm's data (a new database): every item here goes to it again. */
+  resendAll(projectId: string) {
+    this.db.run("UPDATE calendar_items SET remote_revision = 0, dirty = 1 WHERE project_id = ?", [projectId]);
+  }
   withdraw(projectId: string, keepLocal: boolean) {
     if (keepLocal) this.db.run("UPDATE calendar_items SET replica = 0, remote_revision = 0, dirty = 1 WHERE project_id = ?", [projectId]);
     else this.db.run("DELETE FROM calendar_items WHERE project_id = ? AND replica = 1", [projectId]);

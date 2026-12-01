@@ -218,14 +218,18 @@ describe("the firm's Knowledge Hub", () => {
   });
 
   test("keeps the firm's items while a new database of the firm has no hub yet, until an admin shares again", async () => {
-    const { config, hub, signIn, sync, skillDir } = await setup();
+    const { config, hub, sync, skillDir } = await setup();
     cleanups.push(resetFirmDatasetCacheForTests);
     hub.dataset = "0b6f4f43-3a52-4d6f-9d38-1f7a2f1a0a01";
     hub.items = [
       { id: "skill-1", kind: "skill", name: "citation-style", version: 1, installation: "automatic", payload: skillFiles("citation-style") },
       { id: "skill-2", kind: "skill", name: "letter-style", version: 1, installation: "automatic", payload: skillFiles("letter-style") },
     ];
-    await signIn();
+    // The firm keeps its data at its own data service.
+    await writeEigenweltConnection(config, {
+      platformToken: "tok_anna", platformURL: eigenweltPlatformUrl(), account: kanzlei,
+      dataAccess: { url: "https://data.kanzlei.test", token: "data_anna", expiresAt: Date.now() + 3_600_000 },
+    });
     await sync();
     expect(await exists(skillDir("citation-style"))).toBe(true);
 

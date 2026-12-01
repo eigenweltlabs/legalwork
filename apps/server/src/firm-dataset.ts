@@ -57,7 +57,8 @@ async function writeSeen(config: ServerConfig, change: (seen: z.infer<typeof See
 export async function currentFirmDataset(config: ServerConfig): Promise<FirmDataset | null> {
   const connection = await readEigenweltConnection(config);
   const orgId = connection.account?.orgId;
-  if (!orgId || !connection.platformToken) return null;
+  // Only a firm's own data service keeps the firm's data in a database of its own; Eigenwelt's copy names none.
+  if (!orgId || !connection.dataAccess) return null;
   const key = `${config.configPath ?? "default"}:${orgId}`;
   const cached = asked.get(key);
   if (cached && Date.now() - cached.at < ASK_MS) return cached.dataset;

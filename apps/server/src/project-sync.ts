@@ -58,6 +58,7 @@ import { taskStore } from "./task-store.js";
 import { scheduleTaskSync } from "./task-sync.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
+import { acknowledgeFirmDataset, newFirmDataset } from "./firm-dataset.js";
 
 /**
  * Eigenwelt Sync for projects (Akten). A project is local until its owner
@@ -849,6 +850,30 @@ export function runProjectSync(
   return round;
 }
 
+/**
+ * Another copy of the firm's data answers (an operator connected a new, possibly empty
+ * database). Every project is compared with it afresh, so nothing missing there counts as
+ * deleted here; the owner's computer shares each of its projects again under the same ID,
+ * which brings its files back, and calendar items go to it again from every copy.
+ */
+async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, orgId: string): Promise<void> {
+  const dataset = await newFirmDataset(config, "projects");
+  if (dataset?.orgId !== orgId) return;
+  const calendar = await calendarStore(config);
+  for (const link of store.links(orgId)) {
+    store.clearFileBase(link.projectId);
+    store.clearReviewBase(link.projectId);
+    store.remoteIndex(link.projectId).clear();
+    store.updateLink(link.workspaceId, { filesReconciledAt: null });
+    calendar.resendAll(link.workspaceId);
+    if (link.role === "owner" && link.state === "active" && link.confirmed && !store.pendingOps(link.projectId).some((op) => op.kind === "create"))
+      store.enqueue(link.projectId, { kind: "create" });
+  }
+  store.setPullCursor(orgId, null);
+  await acknowledgeFirmDataset(config, "projects", dataset);
+  console.warn("[project-sync] The firm's server has another copy of the firm's data; projects are compared with it afresh and their owners share them again.");
+}
+
 async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, uploadOnly: boolean, signal: AbortSignal): Promise<ProjectSyncResult> {
   await ensureFreshPlatformToken(config).catch(() => null);
   const connection = await readEigenweltConnection(config);
@@ -861,6 +886,7 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
   try {
     const client = { ...requireIntakeClient(connection), signal };
     signal.throwIfAborted();
+    if (!uploadOnly) await refillNewDataset(config, store, orgId);
     result.pushed = await pushOutbox(config, platform, client, store);
     if (!uploadOnly) {
       const pull = await pullChanges(config, platform, client, store, orgId);

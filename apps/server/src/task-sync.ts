@@ -29,6 +29,7 @@ import { arrivalNotification, noteArrival } from "./task-notifications.js";
 import { taskStore, type Task, type TaskOutboxEntry, type TaskStore } from "./task-store.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
 import type { ServerConfig } from "./types.js";
+import { acknowledgeFirmDataset, newFirmDataset } from "./firm-dataset.js";
 
 /**
  * Sync between the local task store (task-store.ts) and the firm's Eigenwelt
@@ -422,6 +423,12 @@ async function runRound(config: ServerConfig, platform: TaskSyncPlatform, upload
   }
 
   let cursor = state.pullCursor;
+  // Another copy of the firm's data answers (a new database): its tasks are read whole.
+  const dataset = uploadOnly ? null : await newFirmDataset(config, "tasks");
+  if (dataset?.orgId === orgId) {
+    cursor = null;
+    await acknowledgeFirmDataset(config, "tasks", dataset);
+  }
   const now = Date.now();
   try {
     const push = await pushOutbox(platform, client, store, projects, orgId);
