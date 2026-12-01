@@ -11,7 +11,7 @@ import {
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import type { ProjectDetails, ProjectField, ProjectLocalFolder, ProjectSharedFolder, ProjectRemote } from "@legalwork/types/workspace";
+import type { ProjectDetails, ProjectField, ProjectLocalFolder, ProjectSharedFolder, ProjectRemote, ProjectRemoteFolder } from "@legalwork/types/workspace";
 import { projectLocalFolderSchema, projectSharedFolderSchema, projectRemoteSchema, projectFieldsSchema, projectFieldValueSchema } from "./project-schema.js";
 import { ApiError } from "./errors.js";
 import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "./runtime-opencode-config-store.js";
@@ -279,10 +279,16 @@ export async function updateProjectLocalFolders(root: string, change: (folders: 
   });
 }
 
-/** Shared folders taken off this computer's copy, by id: the app does not connect them here again by itself. Only on this computer. */
+/** Shared folders and storage links taken off this computer's copy, by id: the app neither connects nor offers them here again. Only on this computer. */
 export async function updateProjectRemovedSharedFolders(root: string, change: (ids: string[]) => string[]) {
   return writeProjectDetails(root, (current) => {
     const ids = [...new Set(change(current.removedSharedFolders ?? []))].slice(-30);
     return { ...current, removedSharedFolders: ids.length ? ids : undefined };
   });
+}
+
+/** The project's storage links this computer uses: every one but those taken off here. */
+export function projectLinkedFolders(details: Pick<ProjectDetails, "remote" | "removedSharedFolders">): ProjectRemoteFolder[] {
+  const removed = new Set(details.removedSharedFolders ?? []);
+  return (details.remote?.folders ?? []).filter((folder) => !removed.has(folder.id));
 }

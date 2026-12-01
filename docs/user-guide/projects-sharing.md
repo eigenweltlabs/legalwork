@@ -77,7 +77,7 @@ Open the project's **Files** page to see **Project folders**: every folder conne
 
 To add a folder, choose **Connect a folder** on the Files page, then **On this computer** or **From connected storage**. The assistant can read and edit files in the folders on this computer that you connect. They also appear under **Settings > Permissions > Authorized folders**. A folder you allow only when the assistant asks during a chat stays a permission: it is not added to the project's folders.
 
-To remove a folder, right-click it or open its **…** menu and choose **Remove from project**. The folder and its files stay where they are, and the assistant loses its project access to them. A folder that shows **Not available** is missing or on a drive that is not connected. Reconnect the drive or check the folder.
+To remove a folder, right-click it or open its **…** menu and choose **Remove from project**. The folder and its files stay where they are, and the assistant loses its project access to them. In a shared project, the owner removes a shared folder or a storage link for everyone: LegalWork asks **Remove for everyone?** first. A colleague removes it only on their computer. A folder that shows **Not available** is missing or on a drive that is not connected. Reconnect the drive or check the folder.
 
 Further folders on this computer stay with your copy of the project. Sharing the project does not send them or their files to colleagues. Folders on a network drive or in a cloud folder are the exception: see the next section.
 
@@ -100,11 +100,11 @@ When the project arrives on a colleague's computer:
 
 Further shared folders connect by themselves, beside the project folder, as soon as LegalWork finds them on a colleague's computer. A message names the folder, and in **Files** it shows **Connected automatically** when you point at it. A folder that is not on their computer yet shows on Home as **Connect "…" on this computer**: connect the drive or sync the folder, or select **Choose folder**. If your firm requires approval for changes, select **Connect** for a found folder.
 
-A shared folder belongs to the drive or the cloud service: when a colleague leaves the project or loses access, LegalWork never deletes it or its files. When the owner removes a further shared folder from the project, it leaves the project for everyone. When a member removes it, it is removed only on their computer and is not connected there by itself again. Home still offers it with **Connect**.
+A shared folder belongs to the drive or the cloud service: when a colleague leaves the project or loses access, LegalWork never deletes it or its files. When the owner removes a further shared folder from the project, it leaves the project for everyone. When a member removes it, it is removed only on their computer, and LegalWork neither connects nor offers it there again. To get it back, they choose **Connect a folder** and pick it.
 
 ## Linked folders
 
-Use **Linked folders** on Home to add or remove references to connected storage. Linking grants access only through the existing connector and its permissions. It does not copy the whole source, create a connection for another person or grant them provider access. Removing the link leaves the source folder intact. A disconnected service or moved folder can make a saved link unavailable.
+Use **Linked folders** on Home to add or remove references to connected storage. Linking grants access only through the existing connector and its permissions. It does not copy the whole source, create a connection for another person or grant them provider access. Removing the link leaves the source folder intact. In a shared project, the owner removes a link for everyone, and a colleague hides it only on their computer. Linking the same folder again brings it back. A disconnected service or moved folder can make a saved link unavailable.
 
 ## Share with colleagues
 

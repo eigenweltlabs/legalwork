@@ -8,7 +8,7 @@ import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
-import { readProjectDetails } from "../project-store.js";
+import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
 import { connectionFingerprint, projectFolderScopes } from "../file-storage/project-folders.js";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -55,6 +55,7 @@ import { storageDocumentText } from "../file-storage/document-text.js";
 type Options = {
   preparation: DocumentPreparation;
   onProjectFoldersChanged?: (workspaceId: string) => Promise<void>;
+  projectRole?: (workspaceId: string) => Promise<"owner" | "member" | null>;
   onProjectRenamed?: (workspaceId: string, name: string) => Promise<void>;
   routes: Route[];
   config: ServerConfig;
@@ -79,7 +80,7 @@ const writeSchema = z.object({
 
 export function registerStorageRoutes({
   preparation,
-  onProjectFoldersChanged, onProjectRenamed,
+  onProjectFoldersChanged, onProjectRenamed, projectRole,
   routes,
   config,
   jsonResponse,
@@ -127,7 +128,7 @@ export function registerStorageRoutes({
   const personalAccess = (ctx: RequestContext, item: { config: import("@legalwork/types/file-storage").StorageConfig; team?: StoredStorage["team"] }) => {
     if (isCloudStorage(item.config) && !personalOwner(ctx)) throw new ApiError(403, "storage_personal_account", "Only the server owner or their managed agent can use personal cloud accounts.");
   };
-  const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed });
+  const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed, projectRole });
   const selected = async (ctx: RequestContext, writing = false, storageId = ctx.params.storageId) => {
     if (storageId.startsWith("project:")) {
       if (writing) throw new ApiError(403, "storage_read_only", "Linked project folders are read-only references.");
@@ -243,7 +244,7 @@ export function registerStorageRoutes({
       .filter((item) => item.enabled && item.team?.installed !== false && (owner || !isCloudStorage(item.config)) && !(isCloudStorage(item.config) && item.config.provider === "sharepoint-files" && !item.config.driveId));
     const connections = await Promise.all(candidates.map(item => accounts.bind(item)));
     const details = await readProjectDetails((await resolveWorkspace(config, workspaceId)).path);
-    const linkedRoots = (details.remote?.folders ?? []).filter((folder) => owner || isTeamStorage(folder.connectionId) || !(isConnectorStorageId(folder.connectionId) || (folder.folder.namespace && /^(google-drive|onedrive|onedrive-personal|sharepoint-files):/.test(folder.folder.namespace)))).map((folder) => {
+    const linkedRoots = projectLinkedFolders(details).filter((folder) => owner || isTeamStorage(folder.connectionId) || !(isConnectorStorageId(folder.connectionId) || (folder.folder.namespace && /^(google-drive|onedrive|onedrive-personal|sharepoint-files):/.test(folder.folder.namespace)))).map((folder) => {
       const source = connections.find((item) => item.id === folder.connectionId && item.team?.orgId === folder.organizationId && connectionFingerprint(item) === folder.connectionFingerprint);
       return {
         id: `project:${folder.id}`, name: folder.folder.name, kind: "linked", writable: false,

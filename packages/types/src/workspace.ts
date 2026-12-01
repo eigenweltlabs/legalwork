@@ -123,7 +123,7 @@ export type ProjectDetails = {
   localFolders?: ProjectLocalFolder[];
   /** Network and cloud folders shared with the synced project as references (see projectSharedFolderSchema). */
   sharedFolders?: ProjectSharedFolder[];
-  /** Shared folders taken off the project on this computer: the app never connects them here again by itself. */
+  /** Ids of shared folders and storage links taken off the project on this computer: the app neither connects nor offers them here again. */
   removedSharedFolders?: string[];
   /**
    * The firm's id for this project once it syncs. Kept with the folder, so a

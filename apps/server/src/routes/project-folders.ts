@@ -8,7 +8,7 @@ import { withStorage } from "../file-storage/service.js";
 import { providerError } from "../file-storage/common.js";
 import type { StorageOAuth } from "../file-storage/oauth/session.js";
 import type { StoredStorage } from "../file-storage/store.js";
-import { readProjectDetails, updateProjectRemote } from "../project-store.js";
+import { projectLinkedFolders, readProjectDetails, updateProjectRemote, updateProjectRemovedSharedFolders } from "../project-store.js";
 import { sharedDocumentsFolder } from "../shared-folders.js";
 import { renameRegisteredWorkspace } from "./workspaces.js";
 import type { ServerConfig, WorkspaceInfo, TokenScope } from "../types.js";
@@ -27,6 +27,8 @@ export function registerProjectFolderRoutes(options: {
   personalAccess?: (ctx: RequestContext, item: StoredStorage) => void;
   onChanged?: (workspaceId: string) => Promise<void>;
   onRenamed?: (workspaceId: string, name: string) => Promise<void>;
+  /** Whose copy of a synced project this is: a member takes a link off only on their computer. */
+  projectRole?: (workspaceId: string) => Promise<"owner" | "member" | null>;
 }) {
   const { config, routes, resolveWorkspace, lookup, oauth, jsonResponse } = options;
   const bindings = new ProjectFolderBindings(options.storagePath);
@@ -58,12 +60,16 @@ export function registerProjectFolderRoutes(options: {
     const details = await readProjectDetails(workspace.path);
     const remote = details.remote ?? { version: 1, folders: [], initialization: "none" };
     const folders = [...remote.folders];
+    const linked = new Set<string>();
     for (const value of prepared) {
       const existing = folders.find((folder) => folder.connectionId === value.location.connectionId && folder.connectionFingerprint === value.location.connectionFingerprint && (folder.folder.id ? folder.folder.id === value.location.folder.id : folder.folder.path === value.location.folder.path));
       const location = existing ?? value.location;
+      linked.add(location.id);
       await bindings.save(workspace.id, location, value.sourceWorkspaceId);
       if (!existing) folders.push(location);
     }
+    // Linking a folder again brings back one taken off this computer.
+    if (details.removedSharedFolders?.some((id) => linked.has(id))) await updateProjectRemovedSharedFolders(workspace.path, (ids) => ids.filter((id) => !linked.has(id)));
     const saved = await updateProjectRemote(workspace.path, { ...remote, folders, initialization: initialize ? "pending" : remote.initialization }, revision ?? details.revision);
     await options.onChanged?.(workspace.id);
     return saved;
@@ -71,7 +77,7 @@ export function registerProjectFolderRoutes(options: {
   const selected = async (workspaceId: string, id: string) => {
     const workspace = await resolveWorkspace(config, workspaceId);
     const details = await readProjectDetails(workspace.path);
-    const location = details.remote?.folders.find((folder) => `project:${folder.id}` === id);
+    const location = projectLinkedFolders(details).find((folder) => `project:${folder.id}` === id);
     if (!location) throw new ApiError(404, "storage_not_found", "This folder is no longer linked to the project.");
     const boundSource = await bindings.source(workspaceId, location);
     // Personal references have no authority on another member's computer. Team references
@@ -104,7 +110,7 @@ export function registerProjectFolderRoutes(options: {
   };
   const statuses = async (workspace: WorkspaceInfo, ctx: RequestContext): Promise<ProjectRemoteFolderStatus[]> => {
     const details = await readProjectDetails(workspace.path);
-    return Promise.all((details.remote?.folders ?? []).map(async (location): Promise<ProjectRemoteFolderStatus> => {
+    return Promise.all(projectLinkedFolders(details).map(async (location): Promise<ProjectRemoteFolderStatus> => {
       const connectionId = `project:${location.id}`;
       try {
         const item = await selected(workspace.id, connectionId);
@@ -144,6 +150,9 @@ export function registerProjectFolderRoutes(options: {
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const details = await readProjectDetails(workspace.path);
     if (!details.remote) return jsonResponse(details);
+    // A colleague takes a link off only on their computer; its owner takes it off the project for everyone.
+    if (await options.projectRole?.(workspace.id) === "member")
+      return jsonResponse(await updateProjectRemovedSharedFolders(workspace.path, (ids) => [...ids, ctx.params.folderId]));
     const saved = await updateProjectRemote(workspace.path, { ...details.remote, folders: details.remote.folders.filter((folder) => folder.id !== ctx.params.folderId) }, revision);
     await options.onChanged?.(workspace.id);
     return jsonResponse(saved);
@@ -160,7 +169,7 @@ export function registerProjectFolderRoutes(options: {
       ...(documentsFolder ? { documentsFolder } : {}),
       engineFolder: workspace.path,
       initialization: details.remote?.initialization ?? "none",
-      remote: details.remote ?? null,
+      remote: details.remote ? { ...details.remote, folders: projectLinkedFolders(details) } : null,
     });
   });
   addRoute(routes, "PATCH", "/workspace/:id/project/setup", "client", async (ctx) => {

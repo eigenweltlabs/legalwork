@@ -2181,7 +2181,7 @@ function createRoutes(
   });
   registerDocumentPreparationRoutes({ routes, config, preparation, ocr, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace });
   registerOcrRoutes({ routes, config, ocr, jsonResponse, readJsonBodyLimited, ensureWritable });
-  const projectFolders = registerStorageRoutes({ routes, config, preparation, jsonResponse, readJsonBodyLimited, ensureWritable, requireApproval, requireClientScope, resolveWorkspace, onProjectFoldersChanged: (id) => noteProjectFoldersChanged(config, id), onProjectRenamed: (id, name) => noteProjectRenamed(config, id, name) });
+  const projectFolders = registerStorageRoutes({ routes, config, preparation, jsonResponse, readJsonBodyLimited, ensureWritable, requireApproval, requireClientScope, resolveWorkspace, onProjectFoldersChanged: (id) => noteProjectFoldersChanged(config, id), onProjectRenamed: (id, name) => noteProjectRenamed(config, id, name), projectRole: (id) => projectSyncRole(config, id) });
   const readCustomProviders = async (workspace: WorkspaceInfo): Promise<Record<string, unknown>> => {
     const persisted = mergeOpencodeConfigs(await readOpencodeConfig(config, workspace), await readRuntimeOpencodeConfig(config, workspace.id));
     // Authored definitions determine editability and secret endpoint binding.
@@ -2909,6 +2909,12 @@ function createRoutes(
     const granted = await authorizedFolders(workspace);
     const missing = added.map(normalizeAuthorizedFolderPath).filter(folder => !granted.includes(folder));
     if (missing.length) await saveAuthorizedFolders(ctx, workspace, [...granted, ...missing]);
+    // Connecting a shared folder again by hand brings back one taken off this computer.
+    if (details.removedSharedFolders?.length) {
+      const locations = await Promise.all(added.map(path => folderLocation(path)));
+      const restored = (details.sharedFolders ?? []).filter(folder => details.removedSharedFolders?.includes(folder.id) && locations.some(where => sameSharedFolder(folder, where))).map(folder => folder.id);
+      if (restored.length) await updateProjectRemovedSharedFolders(workspace.path, ids => ids.filter(id => !restored.includes(id)));
+    }
     // A folder on a network drive or in a cloud service is shared with colleagues as a reference once the project syncs.
     if (await shareProjectFolders(workspace)) await noteProjectFoldersChanged(config, workspace.id);
     return details;
@@ -2925,8 +2931,9 @@ function createRoutes(
     }));
     const shared = details.sharedFolders ?? [];
     const opens = (where: ProjectFolderLocation) => shared.find(folder => sameSharedFolder(folder, where));
-    // Shared folders this computer has not connected: found here already, or to choose.
-    const missing = shared.filter(folder => ![location, ...folders.map(item => item.location)].some(where => sameSharedFolder(folder, where)));
+    // Shared folders this computer has not connected: found here already, or to choose. One taken off here is not offered again.
+    const removed = new Set(details.removedSharedFolders ?? []);
+    const missing = shared.filter(folder => !removed.has(folder.id) && ![location, ...folders.map(item => item.location)].some(where => sameSharedFolder(folder, where)));
     const places = missing.length ? await sharedPlaces() : undefined;
     return {
       main: { path: main, name, location },
@@ -2940,7 +2947,7 @@ function createRoutes(
       })),
     };
   };
-  // A folder the project shares joins it by itself on a computer that has it, unless it was taken off here.
+  // A folder the project shares joins it by itself on a computer that has it (one taken off here is not listed).
   // Only where writes are approved automatically: otherwise its Connect button asks, as it always did.
   const autoConnecting = new Map<string, Promise<ProjectFolders>>();
   const connectFoundSharedFolders = (ctx: RequestContext, workspace: WorkspaceInfo, list: ProjectFolders): Promise<ProjectFolders> => {
@@ -2949,10 +2956,7 @@ function createRoutes(
     const running = autoConnecting.get(workspace.id);
     if (running) return running;
     const run = (async () => {
-      const removed = new Set((await readProjectDetails(workspace.path)).removedSharedFolders ?? []);
-      const paths = found.flatMap(folder => folder.found && !removed.has(folder.id) ? [folder.found] : []);
-      if (!paths.length) return list;
-      await connectProjectFolders(ctx, workspace, paths, true);
+      await connectProjectFolders(ctx, workspace, found.flatMap(folder => folder.found ? [folder.found] : []), true);
       return projectFolderList(workspace);
     })().catch((error: unknown) => {
       console.warn("[project-folders] A shared folder found on this computer could not be connected.", error instanceof Error ? error.message : error);

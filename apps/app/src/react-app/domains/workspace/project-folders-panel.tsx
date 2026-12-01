@@ -7,6 +7,7 @@ import type { LegalworkServerClient, LegalworkWorkspaceDirectoryEntry } from "@/
 import { pickDirectory } from "@/app/lib/desktop";
 import { linkedFolderDisplayPath, storageDisplayPath } from "@/app/lib/storage-display-path";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -48,6 +49,10 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
   const shared = useConnectSharedFolder(client, workspaceId);
   const folders = useQuery({ queryKey: ["project-folders", client?.baseUrl, workspaceId], queryFn: () => client!.projectFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
   useAnnounceConnectedFolders(workspaceId, folders.data?.folders);
+  // Same query as the project's sync notices: who removes a folder decides whether it leaves the project for everyone.
+  const sync = useQuery({ queryKey: ["project-sync", workspaceId], queryFn: () => client!.projectSyncStatus(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
+  const role = sync.data?.mode === "synced" ? sync.data.role : undefined;
+  const [confirming, setConfirming] = useState<{ name: string; run: () => Promise<unknown> } | null>(null);
   const remote = useQuery({ queryKey: ["project-remote-folders", workspaceId], queryFn: () => client!.projectRemoteFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
   const refresh = () => Promise.all([
     queries.invalidateQueries({ queryKey: ["project-folders", client?.baseUrl, workspaceId] }),
@@ -60,6 +65,11 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
     try { await operation(); await refresh(); if (done) toast.success(done); }
     catch (error) { toast.error(projectErrorMessage(error)); }
     finally { setBusy(false); }
+  };
+  /** A folder the shared project carries leaves it for everyone when its owner removes it (after asking), only here when a colleague does. */
+  const remove = (name: string, shared: boolean, run: () => Promise<unknown>) => {
+    if (shared && role === "owner") setConfirming({ name, run });
+    else void change(run, t(shared && role === "member" ? "folders.removed_here" : "folders.removed"));
   };
   const connectComputerFolder = async () => {
     const picked = await pickDirectory({ title: t("folders.connect") });
@@ -107,14 +117,14 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
         {/* The project folder cannot be removed; its spacer keeps the chevrons aligned with the other rows' menus. */}
         {main && <div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><FolderRow name={main.name} title={main.path} network={main.location.kind === "network"} cloud={main.location.kind === "cloud"} brand={main.location.kind === "cloud" ? { service: main.location.service } : undefined} badge={t("folders.project_folder")} detail={folderLocationLabel(main.location)} onOpen={() => setOpened({ kind: "main" })} /></div><span aria-hidden className="size-8 shrink-0" /></div>}
         {folders.data.folders.map((folder) => <FileEntryActions key={folder.id} name={folder.name} actions={[{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy,
-          onClick: () => void change(() => client!.disconnectProjectFolder(workspaceId!, folder.id), t("folders.removed")) }]}>
+          onClick: () => remove(folder.name, Boolean(folder.shared), () => client!.disconnectProjectFolder(workspaceId!, folder.id)) }]}>
           <FolderRow name={folder.name} title={folder.path} network={folder.location.kind === "network"} cloud={folder.location.kind === "cloud"} brand={folder.location.kind === "cloud" ? { service: folder.location.service } : undefined} unavailable={!folder.available}
             detail={!folder.available ? t("folders.unavailable") : folder.shared?.main ? `${folderLocationLabel(folder.location)} · ${t("folders.shared_project_folder")}` : folder.auto ? `${folderLocationLabel(folder.location)} · ${t("folders.connected_automatically")}` : folderLocationLabel(folder.location)}
             onOpen={() => setOpened({ kind: "local", id: folder.id })} />
         </FileEntryActions>)}
         {folders.data.unconnected?.map((folder) => <UnconnectedFolderRow key={folder.id} folder={folder} busy={shared.busy === folder.id} canChoose={shared.canChoose} onConnect={() => void shared.connect(folder)} />)}
         {remote.data?.folders.map((folder) => <FileEntryActions key={folder.location.id} name={folder.location.folder.name} actions={[{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy,
-          onClick: () => void change(async () => client!.unlinkProjectFolder(workspaceId!, (await client!.getProjectDetails(workspaceId!)).revision, folder.location.id), t("folders.removed")) }]}>
+          onClick: () => remove(folder.location.folder.name, true, async () => client!.unlinkProjectFolder(workspaceId!, (await client!.getProjectDetails(workspaceId!)).revision, folder.location.id)) }]}>
           <FolderRow name={folder.location.folder.name} title={`${folder.location.connectionName} / ${linkedFolderDisplayPath(folder.location.folder) || "/"}`} brand={{ provider: folder.location.folder.namespace?.split(":")[0] }} cloud unavailable={folder.status !== "available"}
             detail={folder.status === "available" ? `${folder.location.connectionName}${folder.location.folder.path ? ` / ${linkedFolderDisplayPath(folder.location.folder)}` : ""}` : folder.error ?? t("folders.unavailable")}
             onOpen={() => setOpened({ kind: "remote", id: folder.location.id })} />
@@ -122,6 +132,18 @@ export function ProjectFoldersPanel({ local, onOpenStorageFile }: {
         {remote.error && <p role="status" className="px-2.5 py-2 text-xs text-muted-foreground">{projectErrorMessage(remote.error)}</p>}
       </>}
     </div>
+    <AlertDialog open={confirming !== null} onOpenChange={(open) => { if (!open) setConfirming(null); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("folders.remove_everyone_title", { name: confirming?.name ?? "" })}</AlertDialogTitle>
+          <AlertDialogDescription>{t("folders.remove_everyone_body")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={() => { const run = confirming?.run; setConfirming(null); if (run) void change(run, t("folders.removed_everyone")); }}>{t("folders.remove_everyone")}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </div>;
 }
 

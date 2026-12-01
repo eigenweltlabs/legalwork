@@ -90,16 +90,16 @@ test("a folder the project shares joins it on a computer that has it, and stays 
   const granted = await (await fetch(`${base}/workspace/ws_1/authorized-folders`, { headers })).json() as { folders: string[] };
   expect(granted.folders.some((folder) => folder.includes("Acme"))).toBe(true);
 
-  // Taken off here, it stays off, even when the project shares it again.
+  // Taken off here, it stays off and is not offered again, even when the project shares it again.
   await folders(`/${first.folders[0]!.id}`, { method: "DELETE" });
   await updateProjectSharedFolders(project, () => [reference]);
   const removed = await folders();
   expect(removed.folders).toEqual([]);
-  expect(removed.unconnected).toMatchObject([{ id: reference.id, found: acme }]);
+  expect(removed.unconnected).toEqual([]);
   expect((await readProjectDetails(project)).removedSharedFolders).toEqual([reference.id]);
 
-  // Connect brings it back as an ordinary connection.
-  const connected = await folders(`/shared/${reference.id}`, { method: "POST", body: "{}" });
+  // Connecting the folder again by hand brings it back as an ordinary connection.
+  const connected = await folders("", { method: "POST", body: JSON.stringify({ paths: [acme] }) });
   expect(connected.folders).toMatchObject([{ path: acme, shared: { main: false } }]);
   expect(connected.folders[0]!.auto).toBeUndefined();
   expect((await readProjectDetails(project)).removedSharedFolders).toBeUndefined();

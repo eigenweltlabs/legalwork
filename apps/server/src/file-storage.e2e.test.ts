@@ -28,6 +28,7 @@ import {
 } from "@legalwork/types/file-storage";
 import { serverSentEvents } from "@legalwork/types/sync-events";
 import { captureProfile } from "./time-capture/profile.js";
+import { projectSyncStore } from "./project-sync-store.js";
 import { backOfficeAccess } from "./back-office/access.js";
 import { dayInZone } from "./calendar/dates.js";
 import { startServer } from "./server.js";
@@ -1256,7 +1257,20 @@ test("remote-folder project creation, agent scope, setup completion and unlink n
     await api("DELETE", `/${id}`);
     expect(await (await call("GET", `${projectPath}/remote-folders`)).text()).toContain('"status":"disconnected"');
     const details = z.object({ revision: z.number() }).parse(await (await call("GET", projectPath)).json());
+    // A colleague's removal hides the link on their computer only; it stays in the project for everyone else.
+    const sync = await projectSyncStore(config);
+    sync.saveLink({ workspaceId, projectId: crypto.randomUUID(), orgId: "org_storage_test", origin: "remote", role: "member", ownerUserId: "user_owner",
+      settings: { access: "org", memberIds: [], scope: { documents: true, notes: true, tasks: true, recordings: false, metadata: true, reviews: true } },
+      confirmed: true, remoteUpdatedAt: null, filesReconciledAt: null, state: "active", allowDeletions: false, lastSyncAt: null, lastError: null, report: null });
     expect((await call("DELETE", `${projectPath}/remote-folders/${state.folders[0]!.location.id}`, { revision: details.revision })).status).toBe(200);
+    expect(z.object({ folders: z.array(z.unknown()) }).parse(await (await call("GET", `${projectPath}/remote-folders`)).json()).folders).toEqual([]);
+    expect(z.object({ remote: z.object({ folders: z.array(z.unknown()) }) }).parse(await (await call("GET", `${projectPath}/setup`)).json()).remote.folders).toEqual([]);
+    expect(z.object({ remote: z.object({ folders: z.array(z.unknown()) }) }).parse(await (await call("GET", projectPath)).json()).remote.folders).toHaveLength(1);
+    expect((await api("GET", `/${encodeURIComponent(alias)}/children`, undefined, "owner", workspaceId)).status).toBe(404);
+    // Its owner takes it off the project for everyone.
+    sync.removeLink(workspaceId);
+    expect((await call("DELETE", `${projectPath}/remote-folders/${state.folders[0]!.location.id}`, { revision: z.object({ revision: z.number() }).parse(await (await call("GET", projectPath)).json()).revision })).status).toBe(200);
+    expect(z.object({ remote: z.object({ folders: z.array(z.unknown()) }) }).parse(await (await call("GET", projectPath)).json()).remote.folders).toEqual([]);
     expect((await api("GET", `/${encodeURIComponent(alias)}/children`, undefined, "owner", workspaceId)).status).toBe(404);
     expect((await call("DELETE", `/workspaces/${workspaceId}`)).status).toBe(200);
     expect(mutations).toBe(0);
