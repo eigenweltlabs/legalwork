@@ -52,6 +52,22 @@ export function windowsCloudFolder(native: WindowsNative, path: string, env: Nod
   return native.isUnderCloudSyncRoot(target);
 }
 
+/**
+ * A PowerShell answer (folder-location's mapped drives, Tresorit Drive) starts
+ * a process, and listing a project's folders asks the same questions many
+ * times: an answer this recent is reused, and questions asked at the same time
+ * share one run. A failed run is not kept.
+ */
+const RECENT_MS = 30_000;
+export function recentAnswer<T>(answers: Map<string, { at: number; value: Promise<T> }>, key: string, ask: () => Promise<T>): Promise<T> {
+  const hit = answers.get(key);
+  if (hit && Date.now() - hit.at < RECENT_MS) return hit.value;
+  const value = ask();
+  answers.set(key, { at: Date.now(), value });
+  value.catch(() => { if (answers.get(key)?.value === value) answers.delete(key); });
+  return value;
+}
+
 /** The scripts and checks find sync folders in the OS user's own profile, also when dev gives the app an isolated one. */
 function scriptEnv(userHome: string): NodeJS.ProcessEnv {
   return { ...process.env, USERPROFILE: userHome };

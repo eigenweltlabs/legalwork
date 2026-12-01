@@ -4,6 +4,7 @@ import { basename, join, posix, relative, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { ProjectFolderLocation } from "@legalwork/types/workspace";
 import { cloudPlace, cloudRoots, isCloudFolder } from "./cloud-folder.js";
+import { recentAnswer } from "./cloud-folder-windows.js";
 
 const exec = promisify(execFile);
 
@@ -89,7 +90,8 @@ function powershell(script: string, input = ""): Promise<string> {
   });
 }
 
-const mappedDrive = (drive: string) => powershell(driveScript, JSON.stringify(drive));
+const drives = new Map<string, { at: number; value: Promise<string> }>();
+const mappedDrive = (drive: string) => recentAnswer(drives, drive, () => powershell(driveScript, JSON.stringify(drive)));
 
 /** `\\server\share\rest` as a share, for UNC paths and the provider names of mapped drives. */
 export function shareFromUnc(unc: string): Share | null {
@@ -156,7 +158,7 @@ export async function isNetworkFolder(path: string, maxAgeMs = 60_000): Promise<
 export async function networkMounts(): Promise<{ share: Share; root: string; volume: string }[]> {
   try {
     if (process.platform === "win32") {
-      return (await powershell(drivesScript)).split(/\r?\n/).flatMap((line) => {
+      return (await recentAnswer(drives, "*", () => powershell(drivesScript))).split(/\r?\n/).flatMap((line) => {
         const [drive, provider] = line.trim().split("|");
         const share = /^[A-Za-z]:$/.test(drive ?? "") && provider ? shareFromUnc(provider) : null;
         return share ? [{ share, root: `${drive.toUpperCase()}\\`, volume: drive.toUpperCase() }] : [];
