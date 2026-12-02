@@ -1,0 +1,507 @@
+import {
+  canReadDirectoryRecord,
+  directorySnapshotRecords,
+  parseDirectoryRecord,
+} from "./permissions.ts";
+import { createHash } from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
+import { isInternalBillingObject, verifiedTimekeeper } from "./timesheet-storage.ts";
+import { z } from "zod";
+import {
+  BackOfficeModelSchema,
+  BackOfficeRecordSchema,
+  BackOfficeFilesSchema,
+  BackOfficeFileSchema,
+  BackOfficeSyncSchema,
+  directoryBuckets,
+  directoryBucketHashes,
+  BackOfficeViewSchema,
+  assertModelChange,
+  defaultBackOfficeModel,
+  defaultBackOfficeValues,
+  readableBackOfficeView,
+  validateBackOfficeValues,
+  validateBackOfficeView,
+  upgradeBackOfficeModel,
+  upgradeBackOfficeRecord,
+  upgradeBackOfficeView,
+  type BackOfficeActor,
+} from "../contract/index.ts";
+import { parentRecords, readSyncPage, recordsById } from "./sync-page.ts";
+import { withBackOfficeRevisions } from "./revision-history.ts";
+import {
+  backOfficeFiles,
+  backOfficeModels,
+  backOfficeOperations,
+  backOfficeRecords,
+  projects,
+} from "../db/schema.ts";
+import { enforcedOrgPolicy } from "../org-policy/service.ts";
+import { projectVisible } from "../projects/access.ts";
+import { backOfficeSyncEnabled } from "./policy.ts";
+import { IntakeError } from "../http/errors.ts";
+import { type DataCaller } from "../host/contract.ts";
+
+export async function directoryActor(
+  caller: DataCaller,
+): Promise<BackOfficeActor> {
+  if (!caller.plan.entitled)
+    throw new IntakeError(
+      403,
+      "not_entitled",
+      "Back Office sharing requires an active subscription.",
+    );
+  if (!backOfficeSyncEnabled(await enforcedOrgPolicy(caller.orgId, "backOffice.sync"), true))
+    throw new IntakeError(
+      403,
+      "forbidden",
+      "The platform administrator must enable Back Office sharing.",
+    );
+  return { userId: caller.userId, model: true, edit: true, finance: true };
+}
+function requirePermission(
+  condition: boolean,
+  message: string,
+): asserts condition {
+  if (!condition) throw new IntakeError(403, "forbidden", message);
+}
+export async function syncDirectory(caller: DataCaller, raw: unknown) {
+  await directoryActor(caller);
+  const input = BackOfficeSyncSchema.parse(raw);
+  if (input.page) {
+    let receipts: { accepted: string[]; conflicts: { id: string; message: string }[] } = { accepted: [], conflicts: [] };
+    if (input.changes.length) receipts = await applyDirectory(caller, input);
+    const settled = input.changes.flatMap(change => {
+      if (change.kind !== "record") return [];
+      const id = z.object({ id: z.string().uuid() }).safeParse(change.data);
+      return id.success ? [id.data.id] : [];
+    });
+    const page = () => readSyncPage(caller, input.page!, input.cursor, () => directoryActor(caller), settled);
+    let result = await page();
+    if (!result) {
+      await applyDirectory(caller, { ...input, changes: [] });
+      result = await page();
+    }
+    if (!result) throw new Error("The directory did not finish initializing.");
+    return { ...result, ...receipts };
+  }
+  return applyDirectory(caller, input);
+}
+
+async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>) {
+  return withBackOfficeRevisions(caller, "sync.apply", async (tx) => {
+    const actor = await directoryActor(caller);
+    await tx
+      .insert(backOfficeModels)
+      .values({ orgId: caller.orgId, model: defaultBackOfficeModel() })
+      .onConflictDoNothing();
+    const [root] = await tx
+      .select()
+      .from(backOfficeModels)
+      .where(eq(backOfficeModels.orgId, caller.orgId))
+      .for("update");
+    const previousModel = BackOfficeModelSchema.parse(root.model);
+    let model = upgradeBackOfficeModel(previousModel),
+      views = z.array(BackOfficeViewSchema).parse(root.views),
+      cursor = root.cursor;
+    const full = !input.page || previousModel !== model || input.changes.some(change => change.kind === "model");
+    let records;
+    if (full) {
+      const rows = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords).where(eq(backOfficeRecords.orgId, caller.orgId));
+      records = rows.map(row => parseDirectoryRecord(row.data));
+    } else {
+      const changes = input.changes.flatMap(change => {
+        if (change.kind !== "record") return [];
+        const parsed = BackOfficeRecordSchema.safeParse(change.data);
+        return parsed.success ? [parsed.data] : [];
+      });
+      const ids = changes.flatMap(record => [record.id, ...Object.values(record.values).flat().filter((id): id is string => typeof id === "string")]);
+      records = await recordsById(tx, caller.orgId, ids);
+      if (changes.some(record => record.objectId === "projectLinks")) {
+        const links = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords).where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.objectId, "projectLinks")));
+        const known = new Set(records.map(row => row.id));
+        records.push(...links.map(row => BackOfficeRecordSchema.parse(row.data)).filter(row => !known.has(row.id)));
+      }
+      records.push(...await parentRecords(tx, caller.orgId, records));
+    }
+    for (const [index, previous] of records.entries()) {
+      const record = upgradeBackOfficeRecord(previousModel, model, previous);
+      if (record === previous) continue;
+      cursor++;
+      await tx.update(backOfficeRecords).set({
+        data: sql`${JSON.stringify(record)}::jsonb || CASE WHEN ${backOfficeRecords.data} ? 'timesheet'
+          THEN jsonb_build_object('timesheet', ${backOfficeRecords.data}->'timesheet') ELSE '{}'::jsonb END ||
+          CASE WHEN ${backOfficeRecords.data} ? 'issuedInvoice'
+          THEN jsonb_build_object('issuedInvoice', ${backOfficeRecords.data}->'issuedInvoice') ELSE '{}'::jsonb END ||
+          CASE WHEN ${backOfficeRecords.data} ? 'invoiceCreateDigest'
+          THEN jsonb_build_object('invoiceCreateDigest', ${backOfficeRecords.data}->'invoiceCreateDigest') ELSE '{}'::jsonb END`,
+        revision: record.revision, seq: cursor,
+      }).where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, record.id)));
+      records[index] = record;
+    }
+    views = views.map(view => {
+      const next = upgradeBackOfficeView(previousModel, model, view);
+      if (next !== view) cursor++;
+      return next;
+    });
+    const accessibleProjects = await tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(projectVisible(caller));
+    const projectIds = new Set(accessibleProjects.map((project) => project.id));
+    const accepted: string[] = [],
+      conflicts: { id: string; message: string }[] = [];
+    for (const change of input.changes) {
+      const hash = createHash("sha256")
+        .update(JSON.stringify(change))
+        .digest("hex");
+      const [receipt] = await tx
+        .select()
+        .from(backOfficeOperations)
+        .where(
+          and(
+            eq(backOfficeOperations.orgId, caller.orgId),
+            eq(backOfficeOperations.id, change.id),
+          ),
+        );
+      if (receipt) {
+        requirePermission(
+          receipt.userId === caller.userId && receipt.hash === hash,
+          "This operation ID was used for a different change.",
+        );
+        accepted.push(change.id);
+        continue;
+      }
+      let reauthorize = false;
+      try {
+        if (change.kind !== "model" && change.schemaRevision > model.revision)
+          throw new IntakeError(
+            409,
+            "conflict",
+            "Apply the shared model before these records.",
+          );
+        if (change.kind === "model") {
+          requirePermission(
+            actor.model,
+            "Model administrator permission is required.",
+          );
+          if (change.baseRevision !== model.revision)
+            throw new IntakeError(
+              409,
+              "conflict",
+              "The shared model changed. Refresh and review the change.",
+            );
+          const candidate = BackOfficeModelSchema.parse(change.data);
+          try {
+            assertModelChange(model, candidate);
+          } catch (error) {
+            throw new IntakeError(
+              400,
+              "invalid_request",
+              error instanceof Error ? error.message : "Check the model.",
+            );
+          }
+          for (const record of records) {
+            const object = candidate.objects.find(
+              (object) => object.id === record.objectId,
+            );
+            if (!object)
+              throw new IntakeError(
+                409,
+                "conflict",
+                "Archive populated objects instead of removing them.",
+              );
+            try {
+              validateBackOfficeValues(object, record.values);
+            } catch (error) {
+              throw new IntakeError(
+                409,
+                "conflict",
+                error instanceof Error
+                  ? error.message
+                  : "A data migration is required.",
+              );
+            }
+          }
+          model = {
+            ...candidate,
+            templateVersion: model.templateVersion,
+            revision: model.revision + 1,
+          };
+        } else if (change.kind === "record") {
+          requirePermission(
+            actor.edit,
+            "Directory editor permission is required.",
+          );
+          let candidate = BackOfficeRecordSchema.parse(change.data);
+          requirePermission(
+            !["feeAgreements", "billingItems", "invoices"].includes(
+              candidate.objectId,
+            ) || actor.finance,
+            "Billing access is required for this object.",
+          );
+          const existing = records.find((record) => record.id === candidate.id);
+          if (isInternalBillingObject(candidate.objectId) || (existing && isInternalBillingObject(existing.objectId)))
+            throw new IntakeError(403, "forbidden", "Use billing settings to change timesheet rules.");
+          if (existing?.objectId === "invoices") {
+            const [generated] = await tx.select({ id: backOfficeRecords.id }).from(backOfficeRecords).where(and(
+              eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, candidate.id),
+              sql`${backOfficeRecords.data} ? 'issuedInvoice'`,
+            ));
+            if (generated) throw new IntakeError(409, "conflict", "Issued invoices are backed by signed billing revisions.");
+          }
+          if (existing?.objectId === "timeEntries") {
+            const [managed] = await tx.select({ id: backOfficeRecords.id }).from(backOfficeRecords).where(and(
+              eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, candidate.id),
+              sql`${backOfficeRecords.data} ? 'timesheet'`,
+            ));
+            if (managed) throw new IntakeError(409, "conflict", "Edit this entry in the firm timesheet.");
+            const contactId = existing.values.timekeeper;
+            const [contact] = typeof contactId === "string" ? await recordsById(tx, caller.orgId, [contactId]) : [];
+            const worker = verifiedTimekeeper(caller.orgId, contact) ?? existing.ownerId;
+            requirePermission(worker === actor.userId, "Edit another timekeeper's entry through its assigned review.");
+          }
+          if (existing && change.changedMetadata) {
+            const metadata = change.changedMetadata;
+            candidate = { ...candidate,
+              sourceId: metadata.includes("sourceId") ? candidate.sourceId : existing.sourceId,
+              access: metadata.includes("sharing") ? candidate.access : existing.access,
+              members: metadata.includes("sharing") ? candidate.members : existing.members,
+              archivedAt: metadata.includes("archive") ? candidate.archivedAt : existing.archivedAt,
+            };
+          }
+          const object = model.objects.find(
+            (object) => object.id === candidate.objectId && !object.archived,
+          );
+          if (
+            !object ||
+            (existing &&
+              (!canReadDirectoryRecord(existing, records, actor) ||
+                existing.objectId !== object.id))
+          )
+            throw new IntakeError(
+              404,
+              "not_found",
+              "The record is unavailable.",
+            );
+          if ((existing?.revision ?? 0) !== change.baseRevision)
+            throw new IntakeError(
+              409,
+              "conflict",
+              "The record changed on another device. Review both changes.",
+            );
+          if (
+            existing &&
+            (existing.access !== candidate.access ||
+              JSON.stringify(existing.members) !==
+                JSON.stringify(candidate.members))
+          )
+            requirePermission(
+              actor.model || existing.ownerId === actor.userId,
+              "Only the owner or model administrator may change access.",
+            );
+          const values = { ...(existing ? existing.values : defaultBackOfficeValues(object)) };
+          for (const key of change.changedFields ??
+            Object.keys(candidate.values)) {
+            const field = object.fields.find((field) => field.id === key);
+            if (!field)
+              throw new IntakeError(
+                409,
+                "conflict",
+                "Refresh the field definitions before sending this change.",
+              );
+            requirePermission(
+              field.visibility !== "finance" || actor.finance,
+              "Billing permission is required for this field.",
+            );
+            requirePermission(
+              field.visibility !== "private" ||
+                !existing ||
+                existing.ownerId === actor.userId,
+              "Private work notes belong to their author.",
+            );
+            const value = candidate.values[key] ?? null;
+            if (field.type === "file" && value !== null) {
+              for (const file of BackOfficeFilesSchema.parse(value)) {
+                const [storedFile] = await tx
+                  .select()
+                  .from(backOfficeFiles)
+                  .where(
+                    and(
+                      eq(backOfficeFiles.orgId, caller.orgId),
+                      eq(backOfficeFiles.id, file.id),
+                    ),
+                  );
+                if (
+                  !storedFile?.uploadedAt ||
+                  (!existing && storedFile.createdBy !== actor.userId) ||
+                  file.recordId !== candidate.id ||
+                  file.fieldId !== field.id ||
+                  storedFile.recordId !== candidate.id ||
+                  storedFile.fieldId !== field.id ||
+                  storedFile.objectId !== object.id ||
+                  JSON.stringify(
+                    BackOfficeFileSchema.parse(storedFile.data),
+                  ) !== JSON.stringify(file)
+                )
+                  throw new IntakeError(
+                    409,
+                    "invalid_request",
+                    "Upload and verify this attachment before linking it to the record.",
+                  );
+              }
+            }
+            if (field.type === "relation" && value)
+              for (const id of Array.isArray(value) ? value : [value]) {
+                const related = records.find(
+                  (record) =>
+                    record.id === id &&
+                    record.objectId === field.target &&
+                    !record.archivedAt,
+                );
+                if (
+                  !related ||
+                  !canReadDirectoryRecord(related, records, actor)
+                )
+                  throw new IntakeError(
+                    400,
+                    "invalid_request",
+                    "Choose an accessible related record.",
+                  );
+              }
+            values[key] = value;
+          }
+          try {
+            validateBackOfficeValues(object, values);
+          } catch (error) {
+            throw new IntakeError(
+              400,
+              "invalid_request",
+              error instanceof Error
+                ? error.message
+                : "Check the record values.",
+            );
+          }
+          if (object.id === "projectLinks") {
+            requirePermission(
+              typeof values.projectId === "string" &&
+                projectIds.has(values.projectId),
+              "You must have access to the linked project.",
+            );
+            if (
+              !values.matter ||
+              records.some(
+                (record) =>
+                  !record.archivedAt &&
+                  record.id !== candidate.id &&
+                  record.objectId === "projectLinks" &&
+                  record.values.projectId === values.projectId &&
+                  record.values.matter === values.matter,
+              )
+            )
+              throw new IntakeError(
+                409,
+                "duplicate",
+                "This project and matter are already linked, or the matter is missing.",
+              );
+          }
+          const now = new Date().toISOString();
+          const record = BackOfficeRecordSchema.parse({
+            ...candidate,
+            values,
+            sourceId:
+              candidate.sourceId === undefined
+                ? existing?.sourceId
+                : candidate.sourceId,
+            ownerId: existing?.ownerId ?? actor.userId,
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+            revision: change.baseRevision + 1,
+            schemaRevision: model.revision,
+          });
+          reauthorize = Boolean(existing && (existing.access !== record.access || existing.ownerId !== record.ownerId ||
+            JSON.stringify(existing.members) !== JSON.stringify(record.members) ||
+            existing.values.matter !== record.values.matter || existing.values.projectId !== record.values.projectId));
+          await tx
+            .insert(backOfficeRecords)
+            .values({
+              orgId: caller.orgId,
+              id: record.id,
+              objectId: record.objectId,
+              data: record,
+              revision: record.revision,
+              seq: cursor + 1,
+            })
+            .onConflictDoUpdate({
+              target: [backOfficeRecords.orgId, backOfficeRecords.id],
+              set: { data: record, revision: record.revision, seq: cursor + 1 },
+            });
+          const index = records.findIndex((item) => item.id === record.id);
+          if (index < 0) records.push(record);
+          else records[index] = record;
+        } else {
+          requirePermission(
+            actor.edit,
+            "Directory editor permission is required.",
+          );
+          const patch = z.record(z.string(), z.unknown()).parse(change.data);
+          const view = BackOfficeViewSchema.parse({
+            ...views.find((view) => view.id === patch.id),
+            ...patch,
+          });
+          try {
+            validateBackOfficeView(model, view);
+          } catch (error) {
+            throw new IntakeError(
+              400,
+              "invalid_request",
+              error instanceof Error
+                ? error.message
+                : "Check the view settings.",
+            );
+          }
+          views = views.some((item) => item.id === view.id)
+            ? views.map((item) => (item.id === view.id ? view : item))
+            : [...views, view];
+        }
+        cursor++;
+        await tx.insert(backOfficeOperations).values({
+          orgId: caller.orgId,
+          id: change.id,
+          userId: caller.userId,
+          hash,
+          result: reauthorize ? { cursor, reauthorize: true } : { cursor },
+        });
+        accepted.push(change.id);
+      } catch (error) {
+        if (error instanceof IntakeError || error instanceof z.ZodError)
+          conflicts.push({ id: change.id, message: error.message });
+        else throw error;
+        // Later changes may depend on this one, so keep the remaining batch queued.
+        break;
+      }
+    }
+    if (accepted.length || model.revision !== root.revision)
+      await tx
+        .update(backOfficeModels)
+        .set({ model, views, revision: model.revision, cursor })
+        .where(eq(backOfficeModels.orgId, caller.orgId));
+    if (input.page) return { accepted, conflicts };
+    const readableRecords = directorySnapshotRecords(model, records, actor, projectIds);
+    const readableIds = new Set(readableRecords.map(record => record.id));
+    const metadata = {
+      protocol: 1,
+      nativeLinks: true,
+      model,
+      views: views.flatMap(view => { const readable = readableBackOfficeView(view, model, actor, readableIds); return readable ? [readable] : []; }),
+      cursor,
+      accepted,
+      conflicts,
+    };
+    if (!input.recordBuckets) return { ...metadata, records: readableRecords };
+    const buckets = directoryBuckets(readableRecords);
+    const hashes = directoryBucketHashes(buckets, text => createHash("sha256").update(text).digest("hex"));
+    const replaced = hashes.flatMap((hash, index) => hash === input.recordBuckets?.[index] ? [] : [index]);
+    return { ...metadata, recordDelta: { replaced, records: replaced.flatMap(index => buckets[index]) } };
+  });
+}
