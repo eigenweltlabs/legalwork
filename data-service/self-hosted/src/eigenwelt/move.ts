@@ -53,13 +53,13 @@ async function insertPage(table: string, rows: Record<string, unknown>[], moveKe
   const grant = WRITTEN_ONLY_BY_THE_COPY.has(table);
   await ownerTransaction(async (client) => {
     await client.query(`ALTER TABLE public.${ident(table)} DISABLE TRIGGER USER`);
-    if (grant) await client.query(`GRANT INSERT ON public.${ident(table)} TO model_api_service`);
-    await client.query("SET LOCAL ROLE model_api_service");
+    if (grant) await client.query(`GRANT INSERT ON public.${ident(table)} TO legalwork_service`);
+    await client.query("SET LOCAL ROLE legalwork_service");
     await client.query(`INSERT INTO public.${ident(table)} (${columns}) OVERRIDING SYSTEM VALUE
       SELECT ${columns} FROM json_populate_recordset(NULL::public.${ident(table)}, $1::json)
       ON CONFLICT DO NOTHING`, [JSON.stringify(sealed)]);
     await client.query("RESET ROLE");
-    if (grant) await client.query(`REVOKE INSERT ON public.${ident(table)} FROM model_api_service`);
+    if (grant) await client.query(`REVOKE INSERT ON public.${ident(table)} FROM legalwork_service`);
     await client.query(`ALTER TABLE public.${ident(table)} ENABLE TRIGGER USER`);
   });
 }

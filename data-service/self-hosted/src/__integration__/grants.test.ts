@@ -19,7 +19,7 @@ async function query<T extends pg.QueryResultRow>(text: string, role?: string): 
 }
 
 const usage = async () => (await query<{ tenant: boolean; service: boolean }>(
-  "SELECT has_schema_privilege('model_api_tenant', 'public', 'USAGE') AS tenant, has_schema_privilege('model_api_service', 'public', 'USAGE') AS service",
+  "SELECT has_schema_privilege('legalwork_tenant', 'public', 'USAGE') AS tenant, has_schema_privilege('legalwork_service', 'public', 'USAGE') AS service",
 ))[0];
 
 afterAll(async () => {
@@ -29,14 +29,14 @@ afterAll(async () => {
 describe("the data service's grants on its schema", () => {
   it("come back at the next start after a restore lost them, where the schema is closed to PUBLIC", async () => {
     // A hardened database, restored without the schema's grants.
-    await query("REVOKE USAGE ON SCHEMA public FROM PUBLIC, model_api_tenant, model_api_service");
+    await query("REVOKE USAGE ON SCHEMA public FROM PUBLIC, legalwork_tenant, legalwork_service");
     expect(await usage()).toEqual({ tenant: false, service: false });
-    await expect(query("SELECT count(*) FROM public.projects", "model_api_tenant")).rejects.toThrow(/permission denied for schema public/);
+    await expect(query("SELECT count(*) FROM public.projects", "legalwork_tenant")).rejects.toThrow(/permission denied for schema public/);
 
     expect(await migrate(url)).toEqual([]);
 
     expect(await usage()).toEqual({ tenant: true, service: true });
-    expect(await query("SELECT count(*)::int AS n FROM public.projects", "model_api_tenant")).toEqual([{ n: 0 }]);
+    expect(await query("SELECT count(*)::int AS n FROM public.projects", "legalwork_tenant")).toEqual([{ n: 0 }]);
   });
 
   it("changes nothing when they are in place", async () => {

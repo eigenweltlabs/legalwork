@@ -73,10 +73,10 @@ The data moves with the data service; Eigenwelt copies nothing. Members keep wor
 3. **Files:** copy every object of the bucket to the new storage under the same names, e.g. `rclone copy old:<bucket> new:<bucket>`.
 4. **The new Postgres 16:** an owner login with `CREATEROLE`, and an empty database created by that login itself (on Postgres 16 another role may not give it one). As the owner, create the data service's roles first, if the server does not have them yet; the dump's grants and policies name them:
    ```sql
-   CREATE ROLE model_api_tenant NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-   CREATE ROLE model_api_service NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-   CREATE ROLE model_api_backup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-   GRANT model_api_tenant, model_api_service, model_api_backup TO CURRENT_USER;
+   CREATE ROLE legalwork_tenant NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+   CREATE ROLE legalwork_service NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+   CREATE ROLE legalwork_backup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+   GRANT legalwork_tenant, legalwork_service, legalwork_backup TO CURRENT_USER;
    ```
 5. **Restore** as the owner: `pg_restore --no-owner --role=<owner> -d <database> <dump>`, without `--exit-on-error`. Expected errors name the old server's own roles (`cloudsqlsuperuser`, `azure_pg_admin`) or `COMMENT ON EXTENSION`; the data service grants its schema again at every start. Stop at any other error.
 6. **Start the data service on the new host** with the same `HUB_SECRET_ENC_KEY`, `HUB_SECRET_ENC_KEY_VERSION` and Back Office audit keys, its new `DATABASE_URL`, storage and `DATA_SERVICE_PUBLIC_URL`. The restored database brings its key, so the fingerprint is the one the firm knows. A firm admin approves the code it logs; it serves at its new address and copies nothing.
@@ -86,7 +86,7 @@ The data moves with the data service; Eigenwelt copies nothing. Members keep wor
 
 | Variable | |
 |---|---|
-| `DATABASE_URL` | Its Postgres 16 (owner login with `CREATEROLE`; the data service creates the `model_api_tenant`, `model_api_service` and `model_api_backup` roles). Needs `pgcrypto`. |
+| `DATABASE_URL` | Its Postgres 16 (owner login with `CREATEROLE`; the data service creates the `legalwork_tenant`, `legalwork_service` and `legalwork_backup` roles). Needs `pgcrypto`. |
 | `DATA_SERVICE_PUBLIC_URL` | Where LegalWork and browsers reach it (HTTPS). |
 | `DATA_SERVICE_PLATFORM_URL` | The firm's Eigenwelt region, e.g. `https://eu.platform.eigenweltlabs.com`, over HTTPS. The data service trusts data tokens only from this address, whatever an answer on the way names. |
 | `HUB_SECRET_ENC_KEY`, `HUB_SECRET_ENC_KEY_VERSION` | The firm's own key ring for hub secrets, its provider keys and the data service's own key. |

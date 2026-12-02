@@ -5,27 +5,29 @@
 -- memberships, intake addresses and their settings, submissions), this
 -- database has the directory tables Eigenwelt keeps current for the firm.
 
--- Tenant queries always SET LOCAL ROLE model_api_tenant; service work uses
--- model_api_service. Neither is a login, superuser or BYPASSRLS role.
+-- Tenant queries always SET LOCAL ROLE legalwork_tenant; service work uses
+-- legalwork_service. Neither is a login, superuser or BYPASSRLS role.
 DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'model_api_tenant') THEN
-    CREATE ROLE model_api_tenant NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'legalwork_tenant') THEN
+    CREATE ROLE legalwork_tenant NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'model_api_service') THEN
-    CREATE ROLE model_api_service NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'legalwork_service') THEN
+    CREATE ROLE legalwork_service NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('model_api_tenant', 'model_api_service')
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('legalwork_tenant', 'legalwork_service')
     AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolcanlogin)) THEN
     RAISE EXCEPTION 'Data service roles have unsafe attributes';
   END IF;
-  IF pg_has_role('model_api_tenant', 'model_api_service', 'MEMBER') THEN
+  IF pg_has_role('legalwork_tenant', 'legalwork_service', 'MEMBER') THEN
     RAISE EXCEPTION 'Tenant role must not be a member of the service role';
   END IF;
 END $$;
-GRANT model_api_tenant, model_api_service TO CURRENT_USER;
-GRANT USAGE ON SCHEMA public TO model_api_tenant, model_api_service;
+GRANT legalwork_tenant, legalwork_service TO CURRENT_USER;
+GRANT USAGE ON SCHEMA public TO legalwork_tenant, legalwork_service;
 
--- --- Generated from Eigenwelt's platform migrations. Do not edit. ---
+-- --- The firm-data tables, as the platform's migrations leave them. The
+-- service role has no TRUNCATE, REFERENCES or TRIGGER: it works through row
+-- security and the tables' triggers like every other query. ---
 
 SET check_function_bodies = false;
 
@@ -86,7 +88,7 @@ CREATE TYPE public.project_access AS ENUM (
 );
 
 -- --- The directory: Eigenwelt's records the firm-data code reads -------------
--- Same names and columns as the platform's directory views (migration 0061).
+-- Same names and columns as the platform's directory views.
 -- The data service keeps them current from its poll; it never edits them otherwise.
 CREATE TABLE public.data_dir_firms (
   org_id text PRIMARY KEY,
@@ -1112,7 +1114,7 @@ ALTER TABLE public.calendar_reminder_deliveries ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.calendar_reminders ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY capture_insert ON public.object_deletions FOR INSERT WITH CHECK (pg_has_role(CURRENT_USER, 'model_api_service'::name, 'MEMBER'::text));
+CREATE POLICY capture_insert ON public.object_deletions FOR INSERT WITH CHECK (pg_has_role(CURRENT_USER, 'legalwork_service'::name, 'MEMBER'::text));
 
 ALTER TABLE public.desktop_settings ENABLE ROW LEVEL SECURITY;
 
@@ -1154,133 +1156,133 @@ ALTER TABLE public.project_members ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY service_access ON public.back_office_audit TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_audit TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.back_office_files TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_files TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.back_office_models TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_models TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.back_office_operations TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_operations TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.back_office_records TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_records TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.back_office_revision_entries TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_revision_entries TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.back_office_revision_keys TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_revision_keys TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.back_office_revision_pending TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_revision_pending TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.back_office_revision_state_nonces TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_revision_state_nonces TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.back_office_revision_streams TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.back_office_revision_streams TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.calendar_feeds TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.calendar_feeds TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.calendar_reminder_deliveries TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.calendar_reminder_deliveries TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.calendar_reminders TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.calendar_reminders TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.desktop_settings TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.desktop_settings TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.hub_items TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.hub_items TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.hub_secrets TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.hub_secrets TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.intake_attachments TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.intake_attachments TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.intake_task_notes TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.intake_task_notes TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.intake_tasks TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.intake_tasks TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.native_link_receipts TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.native_link_receipts TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.native_record_links TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.native_record_links TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.object_deletions TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.object_deletions TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.org_policies TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.org_policies TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.org_policy_revisions TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.org_policy_revisions TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.org_policy_secrets TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.org_policy_secrets TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.org_storage_connections TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.org_storage_connections TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.project_blob_chunks TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.project_blob_chunks TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.project_calendar_history TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.project_calendar_history TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.project_calendars TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.project_calendars TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.project_file_removals TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.project_file_removals TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.project_files TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.project_files TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.project_members TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.project_members TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY service_access ON public.projects TO model_api_service USING (true) WITH CHECK (true);
+CREATE POLICY service_access ON public.projects TO legalwork_service USING (true) WITH CHECK (true);
 
-CREATE POLICY tenant_isolation ON public.back_office_audit TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_audit TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.back_office_files TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_files TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.back_office_models TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_models TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.back_office_operations TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_operations TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.back_office_records TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_records TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.back_office_revision_entries TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_revision_entries TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.back_office_revision_keys TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_revision_keys TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.back_office_revision_pending TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_revision_pending TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.back_office_revision_state_nonces TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_revision_state_nonces TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.back_office_revision_streams TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.back_office_revision_streams TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.calendar_feeds TO model_api_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ((project_id IS NULL) OR (EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.calendar_feeds TO legalwork_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ((project_id IS NULL) OR (EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = calendar_feeds.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))))) WITH CHECK (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ((project_id IS NULL) OR (EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = calendar_feeds.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))))));
 
-CREATE POLICY tenant_isolation ON public.calendar_reminder_deliveries TO model_api_tenant USING ((EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.calendar_reminder_deliveries TO legalwork_tenant USING ((EXISTS ( SELECT 1
    FROM public.calendar_reminders parent
   WHERE (parent.key = calendar_reminder_deliveries.key)))) WITH CHECK ((EXISTS ( SELECT 1
    FROM public.calendar_reminders parent
   WHERE (parent.key = calendar_reminder_deliveries.key))));
 
-CREATE POLICY tenant_isolation ON public.calendar_reminders TO model_api_tenant USING ((EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.calendar_reminders TO legalwork_tenant USING ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = calendar_reminders.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = calendar_reminders.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))));
 
-CREATE POLICY tenant_isolation ON public.desktop_settings TO model_api_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (user_id = NULLIF(current_setting('app.user_id'::text, true), ''::text)))) WITH CHECK (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (user_id = NULLIF(current_setting('app.user_id'::text, true), ''::text))));
+CREATE POLICY tenant_isolation ON public.desktop_settings TO legalwork_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (user_id = NULLIF(current_setting('app.user_id'::text, true), ''::text)))) WITH CHECK (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (user_id = NULLIF(current_setting('app.user_id'::text, true), ''::text))));
 
-CREATE POLICY tenant_isolation ON public.hub_items TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.hub_items TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.hub_secrets TO model_api_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.hub_secrets TO legalwork_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (EXISTS ( SELECT 1
    FROM public.hub_items parent
   WHERE ((parent.id = hub_secrets.hub_item_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))))) WITH CHECK (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (EXISTS ( SELECT 1
    FROM public.hub_items parent
   WHERE ((parent.id = hub_secrets.hub_item_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))));
 
-CREATE POLICY tenant_isolation ON public.intake_attachments TO model_api_tenant USING ((EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.intake_attachments TO legalwork_tenant USING ((EXISTS ( SELECT 1
    FROM public.intake_tasks parent
   WHERE ((parent.id = intake_attachments.task_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM public.intake_tasks parent
   WHERE ((parent.id = intake_attachments.task_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))));
 
-CREATE POLICY tenant_isolation ON public.intake_task_notes TO model_api_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.intake_task_notes TO legalwork_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (EXISTS ( SELECT 1
    FROM public.intake_tasks parent
   WHERE ((parent.id = intake_task_notes.task_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))))) WITH CHECK (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND (EXISTS ( SELECT 1
    FROM public.intake_tasks parent
   WHERE ((parent.id = intake_task_notes.task_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))));
 
-CREATE POLICY tenant_isolation ON public.intake_tasks TO model_api_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ((endpoint_id IS NULL) OR (EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.intake_tasks TO legalwork_tenant USING (((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ((endpoint_id IS NULL) OR (EXISTS ( SELECT 1
    FROM public.data_dir_task_sources parent
   WHERE ((parent.endpoint_id = intake_tasks.endpoint_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))) AND ((submission_id IS NULL) OR (EXISTS ( SELECT 1
    FROM public.data_dir_submissions parent
@@ -1294,55 +1296,55 @@ CREATE POLICY tenant_isolation ON public.intake_tasks TO model_api_tenant USING 
    FROM public.projects parent
   WHERE ((parent.id = intake_tasks.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))))));
 
-CREATE POLICY tenant_isolation ON public.native_link_receipts TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.native_link_receipts TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.native_record_links TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.native_record_links TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.org_policies TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.org_policies TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.org_policy_revisions TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.org_policy_revisions TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.org_policy_secrets TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.org_policy_secrets TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.org_storage_connections TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.org_storage_connections TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
-CREATE POLICY tenant_isolation ON public.project_blob_chunks TO model_api_tenant USING ((EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.project_blob_chunks TO legalwork_tenant USING ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_blob_chunks.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_blob_chunks.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))));
 
-CREATE POLICY tenant_isolation ON public.project_calendar_history TO model_api_tenant USING ((EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.project_calendar_history TO legalwork_tenant USING ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_calendar_history.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_calendar_history.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))));
 
-CREATE POLICY tenant_isolation ON public.project_calendars TO model_api_tenant USING ((EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.project_calendars TO legalwork_tenant USING ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_calendars.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_calendars.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))));
 
-CREATE POLICY tenant_isolation ON public.project_file_removals TO model_api_tenant USING ((EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.project_file_removals TO legalwork_tenant USING ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_file_removals.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_file_removals.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))));
 
-CREATE POLICY tenant_isolation ON public.project_files TO model_api_tenant USING ((EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.project_files TO legalwork_tenant USING ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_files.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_files.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))));
 
-CREATE POLICY tenant_isolation ON public.project_members TO model_api_tenant USING ((EXISTS ( SELECT 1
+CREATE POLICY tenant_isolation ON public.project_members TO legalwork_tenant USING ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_members.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM public.projects parent
   WHERE ((parent.id = project_members.project_id) AND (parent.org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))))));
 
-CREATE POLICY tenant_isolation ON public.projects TO model_api_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+CREATE POLICY tenant_isolation ON public.projects TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 
 REVOKE ALL ON FUNCTION public.back_office_revision_append_guard() FROM PUBLIC;
 
@@ -1351,115 +1353,115 @@ REVOKE ALL ON FUNCTION public.back_office_revision_nonce_cache() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.capture_object_deletion() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION public.erase_moved_firm_back_office(firm text) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.erase_moved_firm_back_office(firm text) TO model_api_service;
+GRANT EXECUTE ON FUNCTION public.erase_moved_firm_back_office(firm text) TO legalwork_service;
 
 REVOKE ALL ON FUNCTION public.firm_data_erasable(firm text) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.firm_data_erasable(firm text) TO model_api_tenant;
-GRANT ALL ON FUNCTION public.firm_data_erasable(firm text) TO model_api_service;
+GRANT EXECUTE ON FUNCTION public.firm_data_erasable(firm text) TO legalwork_tenant;
+GRANT EXECUTE ON FUNCTION public.firm_data_erasable(firm text) TO legalwork_service;
 
-GRANT SELECT ON TABLE public.back_office_audit TO model_api_tenant;
-GRANT SELECT ON TABLE public.back_office_audit TO model_api_service;
+GRANT SELECT ON TABLE public.back_office_audit TO legalwork_tenant;
+GRANT SELECT ON TABLE public.back_office_audit TO legalwork_service;
 
-GRANT SELECT,USAGE ON SEQUENCE public.back_office_audit_id_seq TO model_api_tenant;
-GRANT SELECT,USAGE ON SEQUENCE public.back_office_audit_id_seq TO model_api_service;
+GRANT SELECT,USAGE ON SEQUENCE public.back_office_audit_id_seq TO legalwork_tenant;
+GRANT SELECT,USAGE ON SEQUENCE public.back_office_audit_id_seq TO legalwork_service;
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_files TO model_api_tenant;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_files TO model_api_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_files TO legalwork_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_files TO legalwork_service;
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_models TO model_api_tenant;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_models TO model_api_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_models TO legalwork_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_models TO legalwork_service;
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_operations TO model_api_tenant;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_operations TO model_api_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_operations TO legalwork_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_operations TO legalwork_service;
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_records TO model_api_tenant;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_records TO model_api_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_records TO legalwork_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.back_office_records TO legalwork_service;
 
-GRANT SELECT,INSERT ON TABLE public.back_office_revision_entries TO model_api_tenant;
-GRANT SELECT,INSERT ON TABLE public.back_office_revision_entries TO model_api_service;
+GRANT SELECT,INSERT ON TABLE public.back_office_revision_entries TO legalwork_tenant;
+GRANT SELECT,INSERT ON TABLE public.back_office_revision_entries TO legalwork_service;
 
-GRANT SELECT,INSERT ON TABLE public.back_office_revision_keys TO model_api_tenant;
-GRANT SELECT,INSERT ON TABLE public.back_office_revision_keys TO model_api_service;
+GRANT SELECT,INSERT ON TABLE public.back_office_revision_keys TO legalwork_tenant;
+GRANT SELECT,INSERT ON TABLE public.back_office_revision_keys TO legalwork_service;
 
-GRANT SELECT,INSERT,DELETE ON TABLE public.back_office_revision_pending TO model_api_tenant;
-GRANT SELECT,INSERT,DELETE ON TABLE public.back_office_revision_pending TO model_api_service;
+GRANT SELECT,INSERT,DELETE ON TABLE public.back_office_revision_pending TO legalwork_tenant;
+GRANT SELECT,INSERT,DELETE ON TABLE public.back_office_revision_pending TO legalwork_service;
 
-GRANT SELECT,USAGE ON SEQUENCE public.back_office_revision_pending_id_seq TO model_api_tenant;
-GRANT SELECT,USAGE ON SEQUENCE public.back_office_revision_pending_id_seq TO model_api_service;
+GRANT SELECT,USAGE ON SEQUENCE public.back_office_revision_pending_id_seq TO legalwork_tenant;
+GRANT SELECT,USAGE ON SEQUENCE public.back_office_revision_pending_id_seq TO legalwork_service;
 
-GRANT SELECT ON TABLE public.back_office_revision_state_nonces TO model_api_tenant;
-GRANT SELECT ON TABLE public.back_office_revision_state_nonces TO model_api_service;
+GRANT SELECT ON TABLE public.back_office_revision_state_nonces TO legalwork_tenant;
+GRANT SELECT ON TABLE public.back_office_revision_state_nonces TO legalwork_service;
 
-GRANT SELECT,INSERT ON TABLE public.back_office_revision_streams TO model_api_tenant;
-GRANT SELECT,INSERT ON TABLE public.back_office_revision_streams TO model_api_service;
+GRANT SELECT,INSERT ON TABLE public.back_office_revision_streams TO legalwork_tenant;
+GRANT SELECT,INSERT ON TABLE public.back_office_revision_streams TO legalwork_service;
 
-GRANT ALL ON TABLE public.calendar_feeds TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.calendar_feeds TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.calendar_feeds TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.calendar_feeds TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.calendar_reminder_deliveries TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.calendar_reminder_deliveries TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.calendar_reminder_deliveries TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.calendar_reminder_deliveries TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.calendar_reminders TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.calendar_reminders TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.calendar_reminders TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.calendar_reminders TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.desktop_settings TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.desktop_settings TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.desktop_settings TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.desktop_settings TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.hub_items TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.hub_items TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.hub_items TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.hub_items TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.hub_secrets TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.hub_secrets TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.hub_secrets TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.hub_secrets TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.intake_attachments TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.intake_attachments TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.intake_attachments TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.intake_attachments TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.intake_task_notes TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.intake_task_notes TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.intake_task_notes TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.intake_task_notes TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.intake_tasks TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.intake_tasks TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.intake_tasks TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.intake_tasks TO legalwork_tenant;
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.native_link_receipts TO model_api_tenant;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.native_link_receipts TO model_api_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.native_link_receipts TO legalwork_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.native_link_receipts TO legalwork_service;
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.native_record_links TO model_api_tenant;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.native_record_links TO model_api_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.native_record_links TO legalwork_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.native_record_links TO legalwork_service;
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.object_deletions TO model_api_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.object_deletions TO legalwork_service;
 
-GRANT ALL ON TABLE public.org_policies TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_policies TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_policies TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_policies TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.org_policy_revisions TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_policy_revisions TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_policy_revisions TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_policy_revisions TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.org_policy_secrets TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_policy_secrets TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_policy_secrets TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_policy_secrets TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.org_storage_connections TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_storage_connections TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_storage_connections TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.org_storage_connections TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.project_blob_chunks TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_blob_chunks TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_blob_chunks TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_blob_chunks TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.project_calendar_history TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_calendar_history TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_calendar_history TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_calendar_history TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.project_calendars TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_calendars TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_calendars TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_calendars TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.project_file_removals TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_file_removals TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_file_removals TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_file_removals TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.project_files TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_files TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_files TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_files TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.project_members TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_members TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_members TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.project_members TO legalwork_tenant;
 
-GRANT ALL ON TABLE public.projects TO model_api_service;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.projects TO model_api_tenant;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.projects TO legalwork_service;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.projects TO legalwork_tenant;
 
 RESET check_function_bodies;
 
@@ -1471,23 +1473,23 @@ BEGIN
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', table_name);
     EXECUTE format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY', table_name);
     EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC', table_name);
-    EXECUTE format('CREATE POLICY service_access ON public.%I FOR ALL TO model_api_service USING (true) WITH CHECK (true)', table_name);
-    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO model_api_service', table_name);
-    EXECUTE format('GRANT SELECT ON public.%I TO model_api_tenant', table_name);
+    EXECUTE format('CREATE POLICY service_access ON public.%I FOR ALL TO legalwork_service USING (true) WITH CHECK (true)', table_name);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO legalwork_service', table_name);
+    EXECUTE format('GRANT SELECT ON public.%I TO legalwork_tenant', table_name);
   END LOOP;
 END $$;
-CREATE POLICY tenant_isolation ON public.data_dir_firms FOR SELECT TO model_api_tenant
+CREATE POLICY tenant_isolation ON public.data_dir_firms FOR SELECT TO legalwork_tenant
   USING (org_id = nullif(current_setting('app.org_id', true), ''));
-CREATE POLICY tenant_isolation ON public.data_dir_members FOR SELECT TO model_api_tenant
+CREATE POLICY tenant_isolation ON public.data_dir_members FOR SELECT TO legalwork_tenant
   USING (org_id = nullif(current_setting('app.org_id', true), ''));
-CREATE POLICY tenant_isolation ON public.data_dir_task_sources FOR SELECT TO model_api_tenant
+CREATE POLICY tenant_isolation ON public.data_dir_task_sources FOR SELECT TO legalwork_tenant
   USING (org_id = nullif(current_setting('app.org_id', true), ''));
-CREATE POLICY tenant_isolation ON public.data_dir_task_settings FOR SELECT TO model_api_tenant
+CREATE POLICY tenant_isolation ON public.data_dir_task_settings FOR SELECT TO legalwork_tenant
   USING (org_id = nullif(current_setting('app.org_id', true), ''));
-CREATE POLICY tenant_isolation ON public.data_dir_submissions FOR SELECT TO model_api_tenant
+CREATE POLICY tenant_isolation ON public.data_dir_submissions FOR SELECT TO legalwork_tenant
   USING (org_id = nullif(current_setting('app.org_id', true), ''));
 -- People keep their names after they leave, so old tasks and notes still show them.
-CREATE POLICY tenant_isolation ON public.data_dir_users FOR SELECT TO model_api_tenant USING (true);
+CREATE POLICY tenant_isolation ON public.data_dir_users FOR SELECT TO legalwork_tenant USING (true);
 
 -- --- The data service's own state (service role only) ---------------------------
 -- Its own Ed25519 key, made at the first start: Eigenwelt knows the data
@@ -1537,8 +1539,8 @@ BEGIN
   FOREACH table_name IN ARRAY ARRAY['data_service_identity', 'data_service_state', 'data_service_revocations'] LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', table_name);
     EXECUTE format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY', table_name);
-    EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, model_api_tenant', table_name);
-    EXECUTE format('CREATE POLICY service_access ON public.%I FOR ALL TO model_api_service USING (true) WITH CHECK (true)', table_name);
-    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO model_api_service', table_name);
+    EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, legalwork_tenant', table_name);
+    EXECUTE format('CREATE POLICY service_access ON public.%I FOR ALL TO legalwork_service USING (true) WITH CHECK (true)', table_name);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO legalwork_service', table_name);
   END LOOP;
 END $$;

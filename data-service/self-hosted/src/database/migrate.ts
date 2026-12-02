@@ -29,10 +29,10 @@ import { backUpDatabase } from "./backup";
  */
 const SCHEMA_GRANTS = `DO $$
 BEGIN
-  IF NOT pg_has_role(current_user, 'model_api_tenant', 'SET') THEN GRANT model_api_tenant TO CURRENT_USER; END IF;
-  IF NOT pg_has_role(current_user, 'model_api_service', 'SET') THEN GRANT model_api_service TO CURRENT_USER; END IF;
-  IF NOT has_schema_privilege('model_api_tenant', 'public', 'USAGE') THEN GRANT USAGE ON SCHEMA public TO model_api_tenant; END IF;
-  IF NOT has_schema_privilege('model_api_service', 'public', 'USAGE') THEN GRANT USAGE ON SCHEMA public TO model_api_service; END IF;
+  IF NOT pg_has_role(current_user, 'legalwork_tenant', 'SET') THEN GRANT legalwork_tenant TO CURRENT_USER; END IF;
+  IF NOT pg_has_role(current_user, 'legalwork_service', 'SET') THEN GRANT legalwork_service TO CURRENT_USER; END IF;
+  IF NOT has_schema_privilege('legalwork_tenant', 'public', 'USAGE') THEN GRANT USAGE ON SCHEMA public TO legalwork_tenant; END IF;
+  IF NOT has_schema_privilege('legalwork_service', 'public', 'USAGE') THEN GRANT USAGE ON SCHEMA public TO legalwork_service; END IF;
 END $$`;
 
 /**

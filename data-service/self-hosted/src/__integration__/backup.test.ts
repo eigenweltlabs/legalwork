@@ -71,7 +71,7 @@ describe("backing up before migrating", () => {
     const withoutPassword = new URL(url);
     withoutPassword.password = "";
     expect((await readFile(join(dir, "args"), "utf8")).trim().split("\n"))
-      .toEqual(["--format=custom", "--role=model_api_backup", "--enable-row-security", `--dbname=${withoutPassword}`]);
+      .toEqual(["--format=custom", "--role=legalwork_backup", "--enable-row-security", `--dbname=${withoutPassword}`]);
     expect(await readFile(join(dir, "password"), "utf8")).toBe(decodeURIComponent(new URL(url).password));
 
     // Every table that forces row security lets the backup role read it.
@@ -114,6 +114,6 @@ describe("backing up before migrating", () => {
     expect(key).toMatch(/^backups\/data-service\/[^/]+\.dump$/);
     expect(key).not.toContain("-before-");
     expect(await backups()).toContain(key);
-    expect((await readFile(join(dir, "args"), "utf8")).split("\n")).toEqual(expect.arrayContaining(["--role=model_api_backup", "--enable-row-security"]));
+    expect((await readFile(join(dir, "args"), "utf8")).split("\n")).toEqual(expect.arrayContaining(["--role=legalwork_backup", "--enable-row-security"]));
   });
 });

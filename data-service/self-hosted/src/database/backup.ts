@@ -4,7 +4,7 @@
 // version.
 //
 // Most tables force row security, so even their owner reads nothing without a
-// policy. pg_dump therefore reads as model_api_backup: no login, read-only, and
+// policy. pg_dump therefore reads as legalwork_backup: no login, read-only, and
 // let through by a SELECT policy on each such table. It takes nothing from the
 // owner, who could turn row security off anyway.
 
@@ -18,27 +18,27 @@ import { databaseTls } from "@eigenweltlabs/data-service-core/db/tls";
 import { objectStore } from "@eigenweltlabs/data-service-core/storage/object-store";
 import { VERSION } from "../config";
 
-/** Gives model_api_backup read access to every table, including ones a migration added since the last backup. */
+/** Gives legalwork_backup read access to every table, including ones a migration added since the last backup. */
 const BACKUP_ACCESS = `DO $$
 DECLARE
   s record;
   t record;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'model_api_backup') THEN
-    CREATE ROLE model_api_backup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'legalwork_backup') THEN
+    CREATE ROLE legalwork_backup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
   END IF;
-  IF NOT pg_has_role(current_user, 'model_api_backup', 'SET') THEN
-    EXECUTE 'GRANT model_api_backup TO CURRENT_USER';
+  IF NOT pg_has_role(current_user, 'legalwork_backup', 'SET') THEN
+    EXECUTE 'GRANT legalwork_backup TO CURRENT_USER';
   END IF;
   FOR s IN SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%' AND nspname <> 'information_schema' LOOP
-    EXECUTE format('GRANT USAGE ON SCHEMA %I TO model_api_backup', s.nspname);
-    EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO model_api_backup', s.nspname);
-    EXECUTE format('GRANT SELECT ON ALL SEQUENCES IN SCHEMA %I TO model_api_backup', s.nspname);
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO legalwork_backup', s.nspname);
+    EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO legalwork_backup', s.nspname);
+    EXECUTE format('GRANT SELECT ON ALL SEQUENCES IN SCHEMA %I TO legalwork_backup', s.nspname);
   END LOOP;
   FOR t IN SELECT c.oid::regclass AS rel FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE c.relkind IN ('r', 'p') AND c.relrowsecurity AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'
         AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'data_service_backup') LOOP
-    EXECUTE format('CREATE POLICY data_service_backup ON %s FOR SELECT TO model_api_backup USING (true)', t.rel);
+    EXECUTE format('CREATE POLICY data_service_backup ON %s FOR SELECT TO legalwork_backup USING (true)', t.rel);
   END LOOP;
 END $$`;
 
@@ -72,7 +72,7 @@ export async function backUpDatabase(owner: pg.Client, databaseUrl: string, pgDu
   const key = `backups/data-service/${new Date().toISOString().replace(/[:.]/g, "-")}-${label}.dump`;
   const target = await dumpTarget(databaseUrl);
   try {
-    const child = spawn(pgDump, ["--format=custom", "--role=model_api_backup", "--enable-row-security", `--dbname=${target.connection}`], {
+    const child = spawn(pgDump, ["--format=custom", "--role=legalwork_backup", "--enable-row-security", `--dbname=${target.connection}`], {
       env: { ...process.env, PGPASSWORD: target.password },
       stdio: ["ignore", "pipe", "pipe"],
     });

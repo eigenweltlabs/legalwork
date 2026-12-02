@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { Pool, type QueryConfig } from "pg";
 import * as schema from "./schema.ts";
 import { databaseContext } from "./context.ts";
+import { databaseRoles } from "./roles.ts";
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -19,6 +20,11 @@ function context() {
   return current;
 }
 
+/** Checked names (db/roles.ts), so quoting them is enough. */
+function setRole(kind: "tenant" | "service"): string {
+  return `SET LOCAL ROLE "${databaseRoles()[kind]}"`;
+}
+
 // Standalone queries use short transactions. A request doing network I/O or
 // streaming must not hold a database connection for its entire lifetime.
 const adapter = {
@@ -28,7 +34,7 @@ const adapter = {
     let discardConnection = false;
     try {
       await client.query("BEGIN");
-      await client.query(scope.kind === "tenant" ? "SET LOCAL ROLE model_api_tenant" : "SET LOCAL ROLE model_api_service");
+      await client.query(setRole(scope.kind));
       await client.query("SELECT set_config('app.org_id', $1, true), set_config('app.user_id', $2, true)",
         [scope.kind === "tenant" ? scope.orgId ?? "" : "", scope.kind === "tenant" ? scope.userId ?? "" : ""]);
       const result = await client.query(query, values);
@@ -64,7 +70,7 @@ const transaction: Db["transaction"] = async (run, config) => {
     return scope.transaction.transaction(tx => databaseContext.run({ ...scope, transaction: tx }, () => run(tx)));
   }
   return ownerDb.transaction(async tx => {
-    await tx.execute(sql.raw(scope.kind === "tenant" ? "SET LOCAL ROLE model_api_tenant" : "SET LOCAL ROLE model_api_service"));
+    await tx.execute(sql.raw(setRole(scope.kind)));
     await tx.execute(sql`SELECT set_config('app.org_id', ${scope.kind === "tenant" ? scope.orgId ?? "" : ""}, true),
       set_config('app.user_id', ${scope.kind === "tenant" ? scope.userId ?? "" : ""}, true)`);
     return databaseContext.run({ ...scope, transaction: tx }, () => run(tx));
