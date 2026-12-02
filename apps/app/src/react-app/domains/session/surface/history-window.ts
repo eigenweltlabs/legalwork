@@ -6,10 +6,23 @@ export const HISTORY_BATCH_COUNT = 3;
 
 export type HistoryBatch = SessionHistoryPage & { messages: UIMessage[]; sessionId?: string; date?: string; startReached?: boolean };
 
-export function nearbyHistoryBatches(batches: HistoryBatch[], next: HistoryBatch, direction: "older" | "newer") {
-  return direction === "older"
-    ? [next, ...batches].slice(0, HISTORY_BATCH_COUNT)
-    : [...batches, next].slice(-HISTORY_BATCH_COUNT);
+/**
+ * Adds pages at one edge and trims the far edge. The window holds three full
+ * pages, or as many small pages (e.g. short assistant days) as fit in the
+ * same message budget, so tiny days do not shrink it to three days.
+ */
+export function nearbyHistoryBatches(batches: HistoryBatch[], next: HistoryBatch | HistoryBatch[], direction: "older" | "newer") {
+  const added = Array.isArray(next) ? next : [next];
+  const nearFirst = direction === "older" ? [...added, ...batches] : [...batches, ...added].reverse();
+  const budget = HISTORY_BATCH_SIZE * HISTORY_BATCH_COUNT;
+  const kept: HistoryBatch[] = [];
+  let total = 0;
+  for (const batch of nearFirst) {
+    if (kept.length >= HISTORY_BATCH_COUNT && total + batch.messages.length > budget) break;
+    kept.push(batch);
+    total += batch.messages.length;
+  }
+  return direction === "older" ? kept : kept.reverse();
 }
 
 export function historyBatchMessages(batches: HistoryBatch[], live: UIMessage[]) {

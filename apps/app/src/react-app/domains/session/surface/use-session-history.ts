@@ -6,6 +6,9 @@ import { snapshotToUIMessages } from "../sync/usechat-adapter";
 import { getSessionScrollState, useSessionScrollStore } from "./scroll-store";
 import { captureHistoryAnchor, restoreHistoryAnchor, nearbyHistoryBatches, historyBatchMessages, HISTORY_BATCH_SIZE, type HistoryAnchor, type HistoryBatch } from "./history-window";
 
+const ASSISTANT_DAYS_PER_LOAD = 7;
+const LOADING_PILL_DELAY_MS = 200;
+
 function batchOf(snapshot: LegalworkSessionSnapshot, date?: string): HistoryBatch {
   return { count: snapshot.messages.length, ...snapshot.historyPage, sessionId: snapshot.session.id, date, messages: snapshotToUIMessages(snapshot) };
 }
@@ -16,12 +19,23 @@ function includesLatest(batches: HistoryBatch[], live: UIMessage[], sessionId: s
   return Boolean(latest && tail?.sessionId === sessionId && tail.messages.some(message => message.id === latest.id));
 }
 
+/** The assistant window ends at today's live page: nothing newer exists, and live messages continue below it. */
+function reachesAssistantToday(batches: HistoryBatch[], live: UIMessage[], sessionId: string) {
+  const tail = batches.at(-1);
+  if (tail?.sessionId !== sessionId) return false;
+  if (tail.messages.length === 0) return true;
+  const liveIds = new Set(live.map(message => message.id));
+  return tail.messages.some(message => liveIds.has(message.id));
+}
+
 /** Frozen pages while reading history; live messages continue in their small shared cache. */
 export function useSessionHistory(input: {
   client: LegalworkServerClient; workspaceId: string; sessionId: string;
   snapshot: LegalworkSessionSnapshot | null; live: UIMessage[]; containerRef: RefObject<HTMLDivElement | null>;
   assistantDate?: string;
   dailyHistory?: LegalworkServerClient["mainAssistantHistory"];
+  /** Load earlier days up front so the transcript is scrollable as soon as it opens. */
+  preload?: boolean;
 }) {
   const scope = `${input.client.baseUrl}:${input.workspaceId}:${input.sessionId}`;
   const [state, setState] = useState<{ scope: string; batches: HistoryBatch[] } | null>(null);
@@ -33,21 +47,32 @@ export function useSessionHistory(input: {
   current.current = { input, batches, scope };
   const pending = useRef<AbortController | null>(null);
   const anchor = useRef<HistoryAnchor | null>(null);
+  // Distance from the bottom, kept when older pages are prepended above a
+  // view with no message in sight (e.g. an empty new assistant day).
+  const bottomOffset = useRef<number | null>(null);
   const adjusting = useRef(false);
   const latestReady = useRef<(() => void) | null>(null);
+  // Window edges already probed and found to have nothing older.
+  const startReached = useRef(new Set<string>());
+  // The view was following the live tail when history was inserted above it.
+  const following = useRef(false);
 
   const revertId = input.snapshot?.session.revert?.messageID;
   useEffect(() => () => { pending.current?.abort(); pending.current = null; latestReady.current = null; }, [scope, revertId]);
-  useEffect(() => { setState(null); setLoading(false); setError(null); }, [scope, revertId]);
+  useEffect(() => { setState(null); setLoading(false); setError(null); startReached.current.clear(); }, [scope, revertId]);
 
-  const replace = useCallback((next: HistoryBatch[]) => {
+  const replace = useCallback((next: HistoryBatch[], prepended = false) => {
     const { input, scope } = current.current;
     const container = input.containerRef.current;
     if (container) {
       adjusting.current = true;
       anchor.current = captureHistoryAnchor(container, new Set(next.flatMap(batch => batch.messages.map(message => message.id))));
+      bottomOffset.current = prepended ? container.scrollHeight - container.scrollTop : null;
       container.style.overflowAnchor = "none";
-      useSessionScrollStore.getState().setManualScroll(input.sessionId, container.scrollTop, null);
+      // History loading above the live tail must not stop the view following it.
+      following.current = Boolean(input.assistantDate) && reachesAssistantToday(next, input.live, input.sessionId) &&
+        getSessionScrollState(useSessionScrollStore.getState().sessions, input.sessionId).mode === "stickyBottom";
+      if (!following.current) useSessionScrollStore.getState().setManualScroll(input.sessionId, container.scrollTop, null);
     }
     setState({ scope, batches: next });
   }, []);
@@ -56,15 +81,20 @@ export function useSessionHistory(input: {
     const container = input.containerRef.current;
     if (!container || !adjusting.current) return;
     adjusting.current = false;
-    if (anchor.current) restoreHistoryAnchor(container, anchor.current);
+    if (following.current) container.scrollTop = container.scrollHeight;
+    else if (anchor.current) restoreHistoryAnchor(container, anchor.current);
+    else if (bottomOffset.current !== null) container.scrollTop = container.scrollHeight - bottomOffset.current;
     anchor.current = null;
-    useSessionScrollStore.getState().setManualScroll(input.sessionId, container.scrollTop, null);
-    container.style.overflowAnchor = "auto";
+    bottomOffset.current = null;
+    if (!following.current) useSessionScrollStore.getState().setManualScroll(input.sessionId, container.scrollTop, null);
+    container.style.overflowAnchor = following.current ? "none" : "auto";
+    following.current = false;
   }, [batches, input.containerRef, input.sessionId]);
 
   const latest = useCallback((onReady: () => void) => {
     pending.current?.abort(); pending.current = null;
     anchor.current = null;
+    bottomOffset.current = null;
     adjusting.current = false;
     latestReady.current = onReady;
     current.current.batches = null;
@@ -85,55 +115,89 @@ export function useSessionHistory(input: {
     // Native cursors can point past the end. The live tail already tells us
     // that this window contains the newest message, so no probe is needed.
     if (direction === "newer" && includesLatest(existing, input.live, input.sessionId)) return;
+    if (direction === "newer" && input.assistantDate && reachesAssistantToday(existing, input.live, input.sessionId)) return;
     const edge = direction === "older" ? existing[0] : existing.at(-1);
-    if (!edge || direction === "older" && edge.startReached) return;
+    if (!edge) return;
+    const edgeSessionId = edge.sessionId ?? input.sessionId;
+    const startKey = `${edgeSessionId}:${edge.messages[0]?.id ?? ""}`;
+    if (direction === "older" && startReached.current.has(startKey)) return;
     let cursor = direction === "older" ? edge.olderCursor : edge.newerCursor;
     if (!cursor && !input.assistantDate) return;
-    let sessionId = edge.sessionId ?? input.sessionId;
+    let sessionId = edgeSessionId;
     let date = edge.date;
     let order = edge.order ?? "desc";
     const controller = new AbortController(); pending.current = controller;
-    setLoading(true); setError(null);
+    const stale = () => controller.signal.aborted || scope !== current.current.scope;
+    setError(null);
+    // Most loads land within a frame or two; only a slow one shows the pill.
+    const pill = setTimeout(() => { if (pending.current === controller) setLoading(true); }, LOADING_PILL_DELAY_MS);
     try {
       const seen = new Set<string>();
       while (true) {
-        const key = `${sessionId}:${order}:${cursor ?? ""}`;
-        if (seen.has(key)) throw new Error("Repeated history cursor");
-        seen.add(key);
-        // With no cursor the current day is exhausted. An adjacent day
-        // starts at its first page and therefore has no cursor yet either.
-        if (cursor || sessionId !== (edge.sessionId ?? input.sessionId)) {
+        // Continue inside the current day or chat while it has a cursor.
+        if (cursor) {
+          const key = `${sessionId}:${order}:${cursor}`;
+          if (seen.has(key)) throw new Error("Repeated history cursor");
+          seen.add(key);
           const result = (await input.client.getSessionSnapshot(input.workspaceId, sessionId, {
             page: true, cursor, pageOrder: order, limit: HISTORY_BATCH_SIZE, fileReferences: true, signal: controller.signal,
           })).item;
-          if (controller.signal.aborted || scope !== current.current.scope) return;
+          if (stale()) return;
           const page = batchOf(result, date);
           if (page.count > 0) {
-            if (page.messages.length > 0) { replace(nearbyHistoryBatches(existing, page, direction)); return; }
+            if (page.messages.length > 0) { replace(nearbyHistoryBatches(existing, page, direction), direction === "older"); return; }
             cursor = direction === "older" ? page.olderCursor : page.newerCursor;
             if (cursor) continue;
           }
         }
+        // Assistant days: fetch several adjacent days at once and insert them
+        // in one update, so short days do not each cost a load and a re-anchor.
         if (input.assistantDate && date) {
-          const days = await (input.dailyHistory ?? input.client.mainAssistantHistory)(direction === "older" ? date : undefined, 1, direction === "newer" ? date : undefined);
-          if (controller.signal.aborted || scope !== current.current.scope) return;
-          const day = days.days[0];
-          if (day && day.date <= input.assistantDate) {
-            sessionId = day.sessionId; date = day.date; cursor = undefined;
-            order = direction === "older" ? "desc" : "asc";
+          const today = input.assistantDate;
+          const days = (await (input.dailyHistory ?? input.client.mainAssistantHistory)(direction === "older" ? date : undefined, ASSISTANT_DAYS_PER_LOAD, direction === "newer" ? date : undefined))
+            .days.filter(day => day.date <= today);
+          if (stale()) return;
+          if (days.length > 0) {
+            const pageOrder = direction === "older" ? "desc" : "asc";
+            const pages = await Promise.all(days.map(async day => batchOf((await input.client.getSessionSnapshot(input.workspaceId, day.sessionId, {
+              page: true, pageOrder, limit: HISTORY_BATCH_SIZE, fileReferences: true, signal: controller.signal,
+            })).item, day.date)));
+            if (stale()) return;
+            const loaded: HistoryBatch[] = [];
+            let total = 0;
+            for (const page of pages) {
+              if (page.messages.length === 0) continue;
+              loaded.push(page);
+              total += page.messages.length;
+              // A full page may continue that day: it must stay the window edge.
+              if (page.messages.length >= HISTORY_BATCH_SIZE || total >= HISTORY_BATCH_SIZE) break;
+            }
+            if (loaded.length > 0) {
+              replace(nearbyHistoryBatches(existing, direction === "older" ? loaded.reverse() : loaded, direction), direction === "older");
+              return;
+            }
+            const last = days.at(-1)!;
+            sessionId = last.sessionId; date = last.date; cursor = undefined; order = pageOrder;
             continue;
           }
         }
         if (direction === "newer") {
           const snapshot = current.current.input.snapshot;
+          // Assistant days stay one continuous scroll: an empty today joins
+          // the window below the older days instead of dropping them.
+          if (snapshot && input.assistantDate) { replace(nearbyHistoryBatches(existing, batchOf(snapshot, input.assistantDate), "newer")); return; }
           if (snapshot) replace([batchOf(snapshot, input.assistantDate)]);
           setState(null);
-        } else replace(existing.map((batch, index) => index === 0 ? { ...batch, olderCursor: undefined, startReached: true } : batch));
+        } else {
+          // Nothing older: remember it instead of re-rendering and re-anchoring.
+          startReached.current.add(startKey);
+        }
         return;
       }
     } catch {
       if (!controller.signal.aborted) setError(direction);
     } finally {
+      clearTimeout(pill);
       if (pending.current === controller) { pending.current = null; setLoading(false); }
     }
   }, [replace]);
@@ -143,13 +207,35 @@ export function useSessionHistory(input: {
     const container = input.containerRef.current;
     if (latestReady.current || !container || !input.snapshot?.historyPage) return;
     const atLatest = batches && includesLatest(batches, input.live, input.sessionId);
-    if (atLatest && container.scrollHeight - container.clientHeight - container.scrollTop <= 8) return true;
+    const atBottom = container.scrollHeight - container.clientHeight - container.scrollTop <= 8;
+    // A regular chat returns to its live tail at the bottom. Assistant days
+    // stay loaded as one continuous scroll.
+    if (atLatest && atBottom && !input.assistantDate) return true;
     const manual = getSessionScrollState(useSessionScrollStore.getState().sessions, input.sessionId).mode === "manual";
     if (!batches && manual) setState({ scope, batches: [batchOf(input.snapshot, input.assistantDate)] });
-    if (batches) useSessionScrollStore.getState().setManualScroll(input.sessionId, container.scrollTop, null);
-    if (container.scrollTop < 240 && manual) void load("older");
-    else if (batches && !atLatest && container.scrollHeight - container.clientHeight - container.scrollTop < 240) void load("newer");
+    // A window that ends in today's live messages scrolls like a live chat:
+    // the scroll controller decides whether the view follows new messages.
+    // Any other window is history, where its bottom is not the latest message.
+    const endsLive = Boolean(input.assistantDate && batches && reachesAssistantToday(batches, input.live, input.sessionId));
+    if (batches && !endsLive) useSessionScrollStore.getState().setManualScroll(input.sessionId, container.scrollTop, null);
+    // Assistant days load a screen ahead so they are in place before the edge is reached.
+    const ahead = input.assistantDate ? Math.max(240, container.clientHeight) : 240;
+    if (container.scrollTop < ahead && manual) void load("older");
+    else if (batches && !atLatest && container.scrollHeight - container.clientHeight - container.scrollTop < ahead) void load("newer");
   }, [load]);
+
+  // Fill the assistant transcript with earlier days as soon as it opens, so
+  // it never sits as a few messages above an empty screen and scrolling up
+  // does not wait on a load. Stops once it is a few screens tall, holds a
+  // page of messages, or the history is exhausted.
+  const preload = Boolean(input.preload && input.assistantDate && input.snapshot?.historyPage);
+  useEffect(() => {
+    const container = input.containerRef.current;
+    if (!preload || !container) return;
+    const loaded = (batches ?? []).reduce((count, batch) => count + batch.messages.length, 0);
+    if (loaded >= HISTORY_BATCH_SIZE || container.scrollHeight >= container.clientHeight * 3) return;
+    void load("older");
+  }, [preload, batches, scope, load, input.containerRef]);
 
   const find = useCallback(async (messageId: string) => {
     const { input, scope } = current.current;
@@ -197,7 +283,12 @@ export function useSessionHistory(input: {
     });
   }, []);
 
-  const messages = useMemo(() => batches ? historyBatchMessages(batches, input.live) : input.live, [batches, input.live]);
+  const messages = useMemo(() => {
+    if (!batches) return input.live;
+    // Today's new messages keep arriving below loaded past days.
+    const liveTail = input.assistantDate && reachesAssistantToday(batches, input.live, input.sessionId) ? [{ count: input.live.length, messages: input.live }] : [];
+    return historyBatchMessages([...batches, ...liveTail], input.live);
+  }, [batches, input.live, input.assistantDate, input.sessionId]);
   const sections = useMemo(() => {
     const sections: { sessionId: string; date?: string; messages: UIMessage[] }[] = [];
     for (const batch of batches ?? []) {
@@ -210,5 +301,7 @@ export function useSessionHistory(input: {
     }
     return sections;
   }, [batches, input.live, input.sessionId]);
-  return { messages, sections, loading, error, retry: () => error && void load(error), onScroll, load, latest, find, forkBoundary, browsing: Boolean(batches) };
+  // The loaded window already ends in today's live messages: jumping to the latest is only a scroll.
+  const endsLive = Boolean(input.assistantDate) && (!batches || reachesAssistantToday(batches, input.live, input.sessionId));
+  return { messages, sections, loading, error, retry: () => error && void load(error), onScroll, load, latest, find, forkBoundary, browsing: Boolean(batches), endsLive };
 }
