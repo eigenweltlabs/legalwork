@@ -9,7 +9,7 @@ import { tryLead, type Leadership } from "./database/leader";
 import { migrate } from "./database/migrate";
 import { closeOwnerPool } from "./database/owner";
 import { PlatformError } from "./eigenwelt/client";
-import { ensureConnected, followState } from "./eigenwelt/connect";
+import { ConnectTokenMissingError, ensureConnected, followState } from "./eigenwelt/connect";
 import { loadIdentity } from "./eigenwelt/identity";
 import { moveFirmData } from "./eigenwelt/move";
 import { pollOnce, startPolling } from "./eigenwelt/poll";
@@ -23,6 +23,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** What the firm's operators can do about a failed attempt to connect. */
 function connectHint(error: unknown): string {
   const code = error instanceof PlatformError ? error.code : null;
+  if (error instanceof ConnectTokenMissingError || code === "connect_token_invalid") {
+    return `A firm admin creates a connect token at ${config.platformUrl()}/data-service. Set it as DATA_SERVICE_CONNECT_TOKEN and start the data service again.`;
+  }
   if (code === "invalid_data_url") return "Eigenwelt refused DATA_SERVICE_PUBLIC_URL: it must be the HTTPS address LegalWork reaches this data service at.";
   if (code === "enrollment_expired" || code === "enrollment_not_found") return "No firm admin approved the code in time; a new one follows.";
   if (code === "unauthorized") return "Eigenwelt did not accept this data service's signature. Check that this machine's clock is right.";
@@ -77,6 +80,11 @@ async function serve(): Promise<void> {
       state = await ensureConnected();
     } catch (error) {
       log("data_service_connect_failed", { error: errorText(error), hint: connectHint(error) });
+      // Without a valid token only an operator can help; asking every 5 s would only fill the log.
+      if (error instanceof ConnectTokenMissingError || (error instanceof PlatformError && error.code === "connect_token_invalid")) {
+        await sleep(60_000);
+        continue;
+      }
     }
     if (state) break;
     await sleep(5_000);

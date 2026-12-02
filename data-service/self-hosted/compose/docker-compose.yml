@@ -5,6 +5,8 @@
 #   ./generate-keys.sh >> .env     # once; keep the keys with your backups
 #   docker compose up -d
 #   docker compose logs -f data    # shows the connect code for the Data service page
+# Before the first start, a firm admin creates a connect token on the Data
+# service page: DATA_SERVICE_CONNECT_TOKEN in .env.
 #
 # Two DNS names must point at this machine, ports 80 and 443 open:
 #   DATA_HOST (LegalWork and the platform's pages reach the data service there)
@@ -73,6 +75,8 @@ services:
       DATABASE_URL: postgresql://legalwork:${DATA_SERVICE_DB_PASSWORD}@postgres:5432/legalwork
       DATA_SERVICE_PUBLIC_URL: https://${DATA_HOST:?set DATA_HOST in .env}
       DATA_SERVICE_PLATFORM_URL: ${DATA_SERVICE_PLATFORM_URL:?set DATA_SERVICE_PLATFORM_URL in .env}
+      # From a firm admin (Data service page); needed until an admin approved this data service.
+      DATA_SERVICE_CONNECT_TOKEN: ${DATA_SERVICE_CONNECT_TOKEN:-}
       HUB_SECRET_ENC_KEY: ${HUB_SECRET_ENC_KEY:?run ./generate-keys.sh >> .env}
       HUB_SECRET_ENC_KEY_VERSION: "1"
       BACK_OFFICE_AUDIT_PRIVATE_KEY: ${BACK_OFFICE_AUDIT_PRIVATE_KEY:?run ./generate-keys.sh >> .env}

@@ -12,7 +12,7 @@ import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } fr
 import { db } from "@eigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
 import { newBackOfficeAuditKey } from "@eigenweltlabs/data-service-core/back-office/audit-integrity";
-import { ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
+import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
 import { pollOnce, resetPollingForTest, startPolling } from "../eigenwelt/poll";
 import { loadIdentity, requireIdentity } from "../eigenwelt/identity";
@@ -41,6 +41,8 @@ const otherOrg = `org_${randomUUID()}`;
 const admin = "user_admin";
 const member = "user_member";
 const inbox = randomUUID();
+/** The connect token a firm admin created, as the data service names it. */
+const CONNECT_TOKEN = "lwdc_test_connect_token";
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 
 type Plane = {
@@ -143,6 +145,8 @@ function startPlane(): Promise<void> {
         if (!(await signedBy(body.publicKey, method, url, req.headers.authorization))) return send(401, { code: "unauthorized" });
         // Signed for this very body, as Eigenwelt requires.
         if (decodeJwt(String(req.headers.authorization).replace(/^DataService /, "")).bh !== await dataRequestBodyHash(text)) return send(401, { code: "unauthorized" });
+        // Only with the connect token a firm admin created.
+        if (body.connectToken !== CONNECT_TOKEN) return send(403, { code: "connect_token_invalid" });
         plane.enrollCalls += 1;
         plane.holds.push(body.holdsOrgId);
         plane.enrolled = { id: randomUUID(), publicKey: body.publicKey };
@@ -223,6 +227,7 @@ async function reset() {
 beforeAll(async () => {
   plane = { url: "", moveRequired: false, status: "active", knownKey: null, connectionId: null, enrolled: null, approve: true, enrollCalls: 0, holds: [], revocations: [], handover: [], files: new Map(), acknowledged: [], workflows: null, exports: {}, moveKeys: [], sealTo: undefined, objects: new Map(), calendarFeeds: [], reports: [] };
   vi.stubEnv("BACK_OFFICE_AUDIT_PRIVATE_KEY", newBackOfficeAuditKey().privateKey);
+  vi.stubEnv("DATA_SERVICE_CONNECT_TOKEN", CONNECT_TOKEN);
   setStarted();
   await startPlane();
 });
@@ -236,6 +241,15 @@ beforeEach(async () => {
 });
 
 describe("a firm's own data service", () => {
+  it("asks to be connected only with the connect token a firm admin created", async () => {
+    vi.stubEnv("DATA_SERVICE_CONNECT_TOKEN", "");
+    await expect(ensureConnected()).rejects.toBeInstanceOf(ConnectTokenMissingError);
+    vi.stubEnv("DATA_SERVICE_CONNECT_TOKEN", "lwdc_someone_else");
+    await expect(ensureConnected()).rejects.toMatchObject({ code: "connect_token_invalid" });
+    expect(plane.enrollCalls).toBe(0);
+    vi.stubEnv("DATA_SERVICE_CONNECT_TOKEN", CONNECT_TOKEN);
+  });
+
   it("asks to be connected, logs its code, and serves nothing until a firm admin approves", async () => {
     plane.approve = false;
     const logged = vi.spyOn(console, "log");

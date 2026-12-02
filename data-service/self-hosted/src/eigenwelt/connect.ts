@@ -17,6 +17,14 @@ import { loadServiceState, saveServiceState, type ServiceState } from "./state";
 /** The enrollment waiting for a firm admin's approval, as long as its code is valid. */
 let waiting: { id: string; expiresAt: number } | null = null;
 
+/** No connect token to ask with: a firm admin creates one on the Data service page. */
+export class ConnectTokenMissingError extends Error {
+  readonly code = "connect_token_missing";
+  constructor() {
+    super("DATA_SERVICE_CONNECT_TOKEN is not set");
+  }
+}
+
 /** Test seam: forget a waiting enrollment, as a restart does. */
 export function resetConnectingForTest(): void {
   waiting = null;
@@ -24,8 +32,9 @@ export function resetConnectingForTest(): void {
 
 /**
  * Loads this data service's connection, or asks Eigenwelt to be connected.
- * It registers its key and logs a code with its fingerprint; a firm admin
- * enters the code on the Data service page, compares the fingerprint and
+ * It names the connect token a firm admin created (DATA_SERVICE_CONNECT_TOKEN),
+ * registers its key and logs a code with its fingerprint; an admin of that
+ * firm enters the code on the Data service page, compares the fingerprint and
  * approves. Until then nothing is connected or copied, and this answers null.
  *
  * A disconnected data service asks again the same way. Eigenwelt connects it
@@ -38,8 +47,10 @@ export async function ensureConnected(): Promise<ServiceState | null> {
   if (waiting && waiting.expiresAt <= Date.now()) waiting = null;
   if (!waiting) {
     const identity = requireIdentity();
+    const connectToken = config.connectToken();
+    if (!connectToken) throw new ConnectTokenMissingError();
     const asked = await platform.enroll(platformUrl, {
-      publicKey: identity.publicKey, dataURL: config.publicUrl(), version: VERSION, holdsOrgId: loaded?.orgId ?? null,
+      publicKey: identity.publicKey, dataURL: config.publicUrl(), version: VERSION, holdsOrgId: loaded?.orgId ?? null, connectToken,
     });
     // The fingerprint a firm admin compares is this service's own. An answer
     // naming another key means something on the way enrolled in its place.

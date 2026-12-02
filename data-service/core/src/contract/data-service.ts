@@ -92,6 +92,8 @@ export const DataEnrollRequestSchema = z.object({
   version: z.string().min(1).max(64),
   /** The firm whose data this data service already holds, or null while it is empty. */
   holdsOrgId: z.string().min(1).max(128).nullable(),
+  /** The connect token a firm admin created on the Data service page (DATA_SERVICE_CONNECT_TOKEN). */
+  connectToken: z.string().min(1).max(256),
 });
 export type DataEnrollRequest = z.infer<typeof DataEnrollRequestSchema>;
 

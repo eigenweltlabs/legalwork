@@ -55,6 +55,8 @@ export const config = {
   migrateOnStart: () => switchedOn("DATA_SERVICE_MIGRATE_ON_START"),
   /** Off only where the firm's own database backups cover updates. */
   backupBeforeMigrate: () => switchedOn("DATA_SERVICE_BACKUP_BEFORE_MIGRATE"),
+  /** What a firm admin created on the Data service page; needed only to ask to be connected. */
+  connectToken: (): string | null => value("DATA_SERVICE_CONNECT_TOKEN"),
   /** Shared with the firm's updater only; without it there is no updater to answer. */
   updaterToken: (): string | null => {
     const token = value("DATA_SERVICE_UPDATER_TOKEN");

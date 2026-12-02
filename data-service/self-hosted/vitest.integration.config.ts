@@ -11,7 +11,7 @@ export default defineConfig({
     globalSetup: ["src/test/setup.ts"],
     env: {
       DATABASE_URL: url,
-      DATA_SERVICE_PUBLIC_URL: "http://data.firm.test",
+      DATA_SERVICE_PUBLIC_URL: "https://data.firm.test",
       HUB_SECRET_ENC_KEY: Buffer.alloc(32, 9).toString("base64"),
       HUB_SECRET_ENC_KEY_VERSION: "1",
       BACK_OFFICE_AUDIT_ENCRYPTION_KEY: "b2".repeat(32),
