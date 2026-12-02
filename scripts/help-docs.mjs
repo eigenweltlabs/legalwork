@@ -42,6 +42,7 @@ const routeGuides = {
   "/time/*": "time-tracking.md",
   "/back-office/*": "back-office.md",
   "/projects": "projects-sharing.md",
+  "/files": "files-documents.md",
   "/workflows": "skills-workflows.md",
   "/recorder": "audio.md",
   "/workspace/:workspaceId/project": "projects-sharing.md",

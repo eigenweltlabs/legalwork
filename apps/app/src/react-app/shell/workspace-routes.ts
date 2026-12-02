@@ -106,6 +106,7 @@ export function sessionMainPage(pathname: string) {
   if (pathname.startsWith("/wikis/")) return "wikis";
   switch (pathname) {
     case "/projects": return "projects";
+    case "/files": return "files";
     case "/requests": return "requests";
     case "/tasks": return "tasks";
     case "/scheduled": return "scheduled";

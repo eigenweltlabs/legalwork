@@ -33,8 +33,8 @@ test("Assistant is placed below Home in new and existing navigation orders", () 
   const savedOrder = ["navProjects", "navCalendar", "navHome", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations"];
   const config = readConfig({ navOrder: savedOrder });
   expect(config?.navAssistant).toBe(true);
-  expect(config?.navOrder.filter(key => key !== "navAssistant")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
-  expect(config?.navOrder.slice(2, 4)).toEqual(["navHome", "navAssistant"]);
+  expect(config?.navOrder.filter(key => key !== "navAssistant" && key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
+  expect(config?.navOrder.indexOf("navAssistant")).toBe((config?.navOrder.indexOf("navHome") ?? -1) + 1);
 });
 
 test("Assistant keeps its saved position and visibility on reload", () => {
@@ -67,7 +67,7 @@ test("older sidebar preferences gain Wiki without changing existing choices", ()
   const savedOrder = ["navHome", "navAssistant", "navRecorder", "navEvaluations", "navProjects", "navCalendar", "navTasks", "navScheduled", "navWorkflows"];
   const config = readConfig({ navOrder: savedOrder, navRecorder: false, navTasks: false });
   expect(config?.navWikis).toBe(true);
-  expect(config?.navOrder.filter(key => key !== "navWikis")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
+  expect(config?.navOrder.filter(key => key !== "navWikis" && key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
   expect(config?.navOrder.indexOf("navWikis")).toBe((config?.navOrder.indexOf("navRecorder") ?? -1) + 1);
   expect(config?.navRecorder).toBe(false);
   expect(config?.navTasks).toBe(false);
@@ -90,4 +90,13 @@ test("Requests keeps its saved position and visibility when the sidebar reopens"
   const restored = readConfig({ navOrder: savedOrder, navRequests: false });
   expect(restored?.navOrder).toEqual(savedOrder);
   expect(restored?.navRequests).toBe(false);
+});
+
+test("older sidebar preferences gain Files right after Projects", () => {
+  expect(readConfig(null)?.navOrder.slice(2, 4)).toEqual(["navProjects", "navFiles"]);
+  const savedOrder = ["navHome", "navAssistant", "navCalendar", "navProjects", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations"];
+  const config = readConfig({ navOrder: savedOrder });
+  expect(config?.navOrder.filter(key => key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
+  expect(config?.navOrder.indexOf("navFiles")).toBe((config?.navOrder.indexOf("navProjects") ?? -1) + 1);
+  expect(config?.navFiles).toBe(true);
 });

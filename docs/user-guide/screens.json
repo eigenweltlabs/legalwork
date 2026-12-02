@@ -173,6 +173,11 @@
       "source": "apps/app/src/react-app/shell/app-root.tsx"
     },
     {
+      "path": "/files",
+      "guide": "files-documents.md",
+      "source": "apps/app/src/react-app/shell/app-root.tsx"
+    },
+    {
       "path": "/home",
       "guide": "workspaces-chats.md",
       "source": "apps/app/src/react-app/shell/app-root.tsx"

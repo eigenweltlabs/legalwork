@@ -33,6 +33,7 @@ describe("main page navigation", () => {
     expect(["/scheduled", "/calendar", "/workflows", "/recorder", "/wikis", "/evals"].map(sessionMainPage))
       .toEqual(["scheduled", "calendar", "workflows", "recorder", "wikis", "evals"]);
     expect(sessionMainPage("/workspace/project-a/evals")).toBe("evals");
+    expect(sessionMainPage("/files")).toBe("files");
   });
 
   test("project pages, Home and chats retain their own expanded sidebar layout", () => {

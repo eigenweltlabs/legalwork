@@ -77,6 +77,10 @@ export function CreateProjectModal(props: {
   const fields = editedFields ?? templateFields;
   const quickFields = fields.filter(isProjectQuickAction);
   const detailFields = fields.filter(field => !isProjectQuickAction(field));
+  // A folder LegalWork makes is in firm storage: under its matter on the Files page, or under Projects.
+  const matterId = fields.flatMap((field) => field.type === "backoffice" && field.objectId === "matters" && field.value ? field.value.recordIds : [])[0];
+  const matterName = matterId ? String(directory.data?.records.find((record) => record.id === matterId)?.values.name ?? "") : "";
+  const firmPlace = [t("files.firm_storage"), ...(matterName ? [t("files.matters"), matterName] : [t("files.projects"), name.trim() || t("folders.new_folder")])].join(" › ");
   const setValue = (id: string, value: ProjectField["value"]) =>
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
   const changeTemplate = (id: string | null) => {
@@ -202,7 +206,7 @@ export function CreateProjectModal(props: {
                 <Input aria-label={t("projects.location")} placeholder={t("projects.location")} value={folder} onChange={(event) => setFolder(event.target.value)} />
                 <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remove_source")} onClick={() => { setFolder(""); setShowFolderInput(false); }}><X /></Button>
               </div>}
-              {!folder.trim() && (notSure || remoteFolders.length > 0) && <FolderRow name={t("folders.new_folder")} detail={t("folders.new_folder_hint")} icon={<FolderPlus className="size-5 shrink-0 text-muted-foreground" />}
+              {!folder.trim() && (notSure || remoteFolders.length > 0) && <FolderRow name={t("folders.new_folder")} detail={t("folders.new_folder_place", { place: firmPlace })} icon={<FolderPlus className="size-5 shrink-0 text-muted-foreground" />}
                 removeLabel={t("projects.remove_source")} onRemove={notSure && !remoteFolders.length ? () => setNotSure(false) : undefined} />}
               {extraFolders.map((path) => <FolderRow key={path} name={folderNameFromPath(path)} title={path} location={locations.get(path)} detail={folderLocationLabel(locations.get(path))}
                 removeLabel={t("projects.remove_source")} onRemove={() => setExtraFolders((items) => items.filter((item) => item !== path))} />)}
