@@ -24,7 +24,7 @@ import { openSecretForMove } from "./secrets/moving.ts";
 
 export { isMoveKey, moveKeyDigest } from "./secrets/moving.ts";
 
-export { getOrgPolicy as orgPolicy, getOrgPolicyRevision as policyRevision } from "./org-policy/service.ts";
+export { enforcedOrgPolicy, getOrgPolicy as orgPolicy, getOrgPolicyRevision as policyRevision } from "./org-policy/service.ts";
 export { processObjectDeletions } from "./storage/object-deletions.ts";
 export { collectCloudCalendarReminders } from "./calendar/service.ts";
 export { deleteAttachmentsOfEndpoint } from "./tasks/attachment-storage.ts";

@@ -34,7 +34,10 @@ export const GET = withTenantRequest(async (req: Request) => {
         "Choose a valid history target, cursor and page size.",
       );
     const response = intakeJson(
-      await platformBackOfficeHistory(caller, target.data, options.data),
+      await platformBackOfficeHistory(caller, target.data, {
+        ...options.data,
+        orderedListFields: query.get("orderedListFields") === "true",
+      }),
     );
     if (options.data.export)
       response.headers.set(

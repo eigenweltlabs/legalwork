@@ -24,6 +24,8 @@ export const BackOfficeFieldSchema = z.object({
     "boolean",
     "select",
     "multiselect",
+    "textList",
+    "linkList",
     "relation",
     "file",
   ]),
@@ -80,8 +82,40 @@ export const BackOfficeFileSchema = z.object({
 export const BackOfficeFilesSchema = z.array(BackOfficeFileSchema).max(20);
 export type BackOfficeFile = z.infer<typeof BackOfficeFileSchema>;
 
+export function isOrderedListField(type: BackOfficeField["type"]) {
+  return type === "textList" || type === "linkList";
+}
+
+export function hasOrderedListFields(model: BackOfficeModel) {
+  return model.objects.some(object => object.fields.some(field => isOrderedListField(field.type)));
+}
+
+export function modelWithSupportedFields(
+  model: BackOfficeModel,
+  supportsField: ((field: BackOfficeField) => boolean) | undefined,
+): BackOfficeModel {
+  if (!supportsField) return model;
+  return {
+    ...model,
+    objects: model.objects.map(object => ({
+      ...object,
+      fields: object.fields.filter(supportsField),
+    })),
+  };
+}
+
+const listText = z.string().max(200).regex(/\S/);
+export const BackOfficeTextListSchema = z.array(listText).max(1000);
+export const BackOfficeWebLinkSchema = z.strictObject({
+  label: listText,
+  url: z.url({ protocol: /^https?$/ }).max(2048).regex(/^https?:\/\//i),
+});
+export const BackOfficeLinkListSchema = z.array(BackOfficeWebLinkSchema).max(100);
+export type BackOfficeWebLink = z.infer<typeof BackOfficeWebLinkSchema>;
+
 export const BackOfficeValueSchema = z.union([
   BackOfficeFilesSchema,
+  BackOfficeLinkListSchema,
   z.string().max(16000),
   z.number().finite(),
   z.boolean(),
@@ -141,6 +175,17 @@ export const BackOfficeRecordSchema = BackOfficeStoredRecordSchema.transform(
     };
   },
 );
+export const BACK_OFFICE_FIELD_PREVIEW_LIMIT = 512;
+export const BackOfficeFieldPreviewSchema = z.object({
+  id: identifier,
+  label: BackOfficeFieldSchema.shape.label,
+  visibility: BackOfficeFieldSchema.shape.visibility.unwrap(),
+  value: z.string().max(BACK_OFFICE_FIELD_PREVIEW_LIMIT).nullable(),
+});
+export const BackOfficeSyncRecordSchema = BackOfficeRecordSchema.and(z.object({
+  fieldPreviews: z.array(BackOfficeFieldPreviewSchema).max(100).optional(),
+}));
+export type BackOfficeSyncRecord = z.infer<typeof BackOfficeSyncRecordSchema>;
 export const BackOfficeViewSchema = z
   .object({
     id: z.string().uuid(),
@@ -218,6 +263,8 @@ export const BackOfficePageRequestSchema = z.object({
 });
 
 export const BackOfficeSyncSchema = z.object({
+  orderedListFields: z.literal(true).optional(),
+  readOnlyFieldPreviews: z.literal(true).optional(),
   page: BackOfficePageRequestSchema.optional(),
   recordBuckets: BackOfficeBucketHashes.optional(),
   protocol: z.literal(BACK_OFFICE_PROTOCOL),
@@ -485,6 +532,8 @@ export function assertModelChange(
     )
       throw new Error("Every object needs a text Name field.");
     for (const field of object.fields) {
+      if (isOrderedListField(field.type) && (field.multiple || field.target || field.options.length))
+        throw new Error("Ordered list fields do not take predefined options or relationship settings.");
       if (field.type === "relation" && !ids.includes(field.target ?? ""))
         throw new Error(`${field.label} needs an existing target object.`);
     }
@@ -498,7 +547,15 @@ export function validateBackOfficeValues(
   for (const [id, value] of Object.entries(values)) {
     const field = object.fields.find((field) => field.id === id);
     if (!field) throw new Error(`Unknown field ${id}. Refresh the data model.`);
-    if (value === null || value === "") continue;
+    if (value === null) continue;
+    if (isOrderedListField(field.type)) {
+      const schema = field.type === "textList" ? BackOfficeTextListSchema : BackOfficeLinkListSchema;
+      if (!schema.safeParse(value).success) throw new Error(
+        field.type === "textList" ? "Enter one non-empty text item per row." : "Enter a label and an HTTP or HTTPS URL for each link.",
+      );
+      continue;
+    }
+    if (value === "") continue;
     if (field.type === "file") {
       const files = BackOfficeFilesSchema.safeParse(value);
       if (
@@ -655,9 +712,10 @@ export function readableBackOfficeView(view: BackOfficeView, model: BackOfficeMo
 }
 
 export const BackOfficeSnapshotSchema = z.object({
+  orderedListFields: z.boolean().optional(),
   protocol: z.literal(BACK_OFFICE_PROTOCOL),
   model: BackOfficeModelSchema,
-  records: z.array(BackOfficeRecordSchema),
+  records: z.array(BackOfficeSyncRecordSchema),
   views: z.array(BackOfficeViewSchema),
   cursor: z.number().int().nonnegative(),
   accepted: z.array(z.string().uuid()).default([]),
@@ -1225,8 +1283,9 @@ export function readableBackOfficeHistory(options: {
   actor: BackOfficeActor;
   target: BackOfficeHistoryTarget;
   projectIds: ReadonlySet<string>;
+  supportsField?: (field: BackOfficeField) => boolean;
 }): BackOfficeHistoryItem[] {
-  const { actor, target } = options;
+  const { actor, target, supportsField } = options;
   const currentRecords = new Map(
     options.records.map((record) => [record.id, record]),
   );
@@ -1305,6 +1364,7 @@ export function readableBackOfficeHistory(options: {
           newField = newObject.fields.find((field) => field.id === id);
         if (
           !oldField ||
+          (supportsField && !supportsField(oldField)) ||
           !fieldReadable(oldField, record, actor) ||
           (newField ? !fieldReadable(newField, now, actor) : !actor.model)
         )
@@ -1351,6 +1411,7 @@ export function readableBackOfficeHistory(options: {
       return Boolean(
         before &&
           after &&
+          (!supportsField || (supportsField(before) && supportsField(after))) &&
           fieldReadable(before, null, actor) &&
           fieldReadable(after, null, actor),
       );
@@ -1467,15 +1528,17 @@ export function readableBackOfficeHistory(options: {
       after = recordSide(afterRecord, historicalRecords);
     } else if (target.type === "model") {
       if (payload.entityType !== "model") continue;
+      const previous = historyModel(payload.before);
+      const next = historyModel(payload.after);
       before = {
-        value: historyModel(payload.before)
-          ? auditJson(historyModel(payload.before))
+        value: previous
+          ? auditJson(modelWithSupportedFields(previous, supportsField))
           : null,
         fields: [],
       };
       after = {
-        value: historyModel(payload.after)
-          ? auditJson(historyModel(payload.after))
+        value: next
+          ? auditJson(modelWithSupportedFields(next, supportsField))
           : null,
         fields: [],
       };
@@ -1591,8 +1654,8 @@ export function backOfficeHistoryDisplayMatchesPayload(
 }
 
 /** Bucket by UUID prefix so inserting a row does not shift later pages. */
-export function directoryBuckets(records: readonly BackOfficeRecord[]) {
-  const buckets: BackOfficeRecord[][] = Array.from({ length: 16 }, () => []);
+export function directoryBuckets<T extends BackOfficeRecord>(records: readonly T[]) {
+  const buckets: T[][] = Array.from({ length: 16 }, () => []);
   for (const record of records) buckets[parseInt(record.id[0], 16)].push(record);
   return buckets;
 }
@@ -1609,7 +1672,7 @@ export function directoryBucketHashes(buckets: BackOfficeRecord[][], digest: (te
 export const BackOfficeDeltaSchema = BackOfficeSnapshotSchema.omit({ records: true }).extend({
   recordDelta: z.object({
     replaced: z.array(z.number().int().min(0).max(15)).max(16),
-    records: z.array(BackOfficeRecordSchema),
+    records: z.array(BackOfficeSyncRecordSchema),
   }),
 });
 

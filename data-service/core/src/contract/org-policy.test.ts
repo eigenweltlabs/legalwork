@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { orgPolicyIssues, orgPolicySecretRefs, parseOrgPolicyEntries } from "./org-policy.ts";
 
+it.each(["allow", "ask", "deny"])("stores Web Search as the existing webfetch permission (%s)", action => {
+  const entries = { "tools.permissions": { mode: "enforced", value: { webfetch: action, edit: "deny" } } };
+  expect(orgPolicyIssues(entries)).toEqual([]);
+  expect(parseOrgPolicyEntries(entries)).toEqual(entries);
+});
+
 const openai = {
   id: "org-openai-1",
   name: "OpenAI",

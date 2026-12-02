@@ -24,7 +24,7 @@ export function backOfficeFilterFields(object: BackOfficeObject, finance: boolea
   return object.fields.filter(field => field.visibility !== "private" && (field.visibility !== "finance" || finance));
 }
 export function backOfficeFilterOperators(field: BackOfficeField): BackOfficeFilterCondition["operator"][] {
-  if (field.type === "file") return ["contains", "not_contains", "empty", "not_empty"];
+  if (field.type === "linkList" || field.type === "textList" || field.type === "file") return ["contains", "not_contains", "empty", "not_empty"];
   if (["text", "email"].includes(field.type)) return ["contains", "not_contains", "is", "is_not", "empty", "not_empty"];
   if (["number", "currency", "date", "datetime"].includes(field.type)) return ["is", "is_not", "gt", "gte", "lt", "lte", "empty", "not_empty"];
   return ["is", "is_not", "empty", "not_empty"];
@@ -62,7 +62,7 @@ export function compileBackOfficeFilters(object: BackOfficeObject, criteria: Bac
     const values = Array.isArray(actual) ? actual : [actual];
     if (condition.operator === "contains" || condition.operator === "not_contains") {
       const found = values.some(value => {
-        const text = typeof value === "string" ? value : typeof value === "object" && value && "name" in value ? value.name : "";
+        const text = typeof value === "string" ? value : typeof value === "object" && value && "name" in value ? value.name : typeof value === "object" && value && "url" in value ? `${value.label} ${value.url}` : "";
         return normalized(text).includes(normalized(String(expected)));
       });
       return condition.operator === "contains" ? found : !found;
@@ -95,7 +95,7 @@ export function backOfficeViewFilters(view?: { filterCriteria?: BackOfficeFilter
   if (view?.filterCriteria) return view.filterCriteria;
   return { mode: "all", conditions: Object.entries(view?.filters ?? {}).flatMap(([fieldId, value]): BackOfficeFilterCondition[] => {
     if (value === null || value === "" || Array.isArray(value) && !value.length) return [{ fieldId, operator: "empty" satisfies "empty", values: [] }];
-    const values = (Array.isArray(value) ? value : [value]).flatMap(value => typeof value === "object" && "name" in value ? [] : [value]);
+    const values = (Array.isArray(value) ? value : [value]).flatMap(value => typeof value === "object" && !("amountMinor" in value) ? [] : [value]);
     return [{ fieldId, operator: "is" satisfies "is", values }];
   }) };
 }

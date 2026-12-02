@@ -16,6 +16,13 @@ async function GETWithDatabase(req: Request) {
   try {
     const caller = await policyMember(req);
     const policy = await getOrgPolicy(caller.orgId);
+    const entries = { ...policy.entries };
+    // Older clients reject the whole permission object when it has an unknown tool.
+    const permissions = policy.entries["tools.permissions"];
+    if (permissions?.value.webfetch !== undefined && req.headers.get("x-legalwork-policy-tools") !== "webfetch") {
+      const { webfetch: _, ...known } = permissions.value;
+      entries["tools.permissions"] = { ...permissions, value: known };
+    }
     const enabled = backOfficeSyncEnabled(policy.entries["backOffice.sync"]?.value, caller.plan.entitled);
     const snapshot: OrgPolicySnapshot = {
       schemaVersion: ORG_POLICY_SCHEMA_VERSION,
@@ -25,7 +32,7 @@ async function GETWithDatabase(req: Request) {
       revision: policy.revision,
       role: caller.isAdmin ? "admin" : "member",
       updatedAt: policy.updatedAt?.toISOString() ?? null,
-      entries: { ...policy.entries, "backOffice.sync": { mode: "enforced", value: backOfficeMemberPolicy(enabled, caller.userId) } },
+      entries: { ...entries, "backOffice.sync": { mode: "enforced", value: backOfficeMemberPolicy(enabled, caller.userId) } },
     };
     // The response now depends on the member, even at the same firm revision.
     // Old revision-only validators must miss once the new grants take effect.

@@ -9,11 +9,13 @@ import {
   type BackOfficeActor,
   type BackOfficePageRequestSchema,
   type BackOfficeRecord,
+  type BackOfficeSyncRecord,
 } from "../contract/index.ts";
 import { db, type Tx } from "../db/client.ts";
 import { backOfficeModels, backOfficeRecords } from "../db/schema.ts";
 import { directoryProjectIds, directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
 import { verifyDirectoryRead } from "./revision-history.ts";
+import { syncProjection, type BackOfficeSyncCapabilities } from "./sync-compatibility.ts";
 import { type DataCaller } from "../host/contract.ts";
 
 const pageSize = 512;
@@ -55,6 +57,7 @@ export async function readSyncPage(
   since: number,
   authorize: () => Promise<BackOfficeActor>,
   settle: string[],
+  capabilities: BackOfficeSyncCapabilities,
 ) {
   return db.transaction(
     async (tx) => {
@@ -70,6 +73,7 @@ export async function readSyncPage(
         !(await verifyDirectoryRead(tx, caller.orgId))
       )
         return null;
+      const { model: projectedModel, accessKey, previewFields } = syncProjection(model, capabilities);
       const projectIds = await directoryProjectIds(tx, caller);
       // A sharing change to a matter may change visibility of every child. A
       // project membership change can revoke links without advancing the CRM cursor.
@@ -85,6 +89,7 @@ export async function readSyncPage(
             model.revision,
             [...projectIds].sort(),
             epochs.rows[0]?.epoch ?? null,
+            ...(accessKey ? [accessKey] : []),
           ]),
         )
         .digest("hex");
@@ -96,13 +101,14 @@ export async function readSyncPage(
       let after = reset ? undefined : position.after;
       const project = async (rows: BackOfficeRecord[]) =>
         directorySnapshotRecords(
-          model,
+          projectedModel,
           rows,
           actor,
           projectIds,
           await parentRecords(tx, caller.orgId, rows),
+          previewFields,
         );
-      const visible: BackOfficeRecord[] = [];
+      const visible: BackOfficeSyncRecord[] = [];
       // Seek through inaccessible rows internally. Only visible IDs may appear
       // as continuation tokens. Initial reads also include imported seq=0 rows.
       if (reset || sinceCursor < through || after) {
@@ -158,11 +164,12 @@ export async function readSyncPage(
       return {
         protocol: 1 as const,
         nativeLinks: true,
+        orderedListFields: true,
         cursor: through,
-        model,
+        model: projectedModel,
         records,
         views: views.flatMap(
-          (view) => readableBackOfficeView(view, model, actor, readable) ?? [],
+          (view) => readableBackOfficeView(view, projectedModel, actor, readable) ?? [],
         ),
         page: { access, reset, next, latest: root.cursor },
       };

@@ -8,18 +8,8 @@ export class HubRequestBodyError extends Error {
   }
 }
 
-/** Read JSON without first buffering an unbounded request body. */
-export async function readLimitedJson(req: Request, maxBytes: number): Promise<unknown> {
-  const text = await readLimitedText(req, maxBytes);
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new HubRequestBodyError(400, "invalid JSON body");
-  }
-}
-
-/** Read a body as UTF-8 text without first buffering an unbounded request body. */
-export async function readLimitedText(req: Request, maxBytes: number): Promise<string> {
+/** Read the original bytes without buffering an unbounded request body. */
+export async function readLimitedBody(req: Request, maxBytes: number): Promise<Uint8Array> {
   const declared = req.headers.get("content-length");
   if (declared !== null) {
     const bytes = Number(declared);
@@ -49,9 +39,31 @@ export async function readLimitedText(req: Request, maxBytes: number): Promise<s
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
+  return bytes;
+}
+
+function decodeText(bytes: Uint8Array): string {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw new HubRequestBodyError(400, "request body is not UTF-8");
   }
+}
+
+export function decodeJsonBody(bytes: Uint8Array): unknown {
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new HubRequestBodyError(400, "invalid JSON body");
+  }
+}
+
+/** Read JSON without first buffering an unbounded request body. */
+export async function readLimitedJson(req: Request, maxBytes: number): Promise<unknown> {
+  return decodeJsonBody(await readLimitedBody(req, maxBytes));
+}
+
+/** Read a body as UTF-8 text without first buffering an unbounded request body. */
+export async function readLimitedText(req: Request, maxBytes: number): Promise<string> {
+  return decodeText(await readLimitedBody(req, maxBytes));
 }

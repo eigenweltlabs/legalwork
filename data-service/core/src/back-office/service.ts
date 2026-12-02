@@ -13,6 +13,7 @@ import {
   BackOfficeFilesSchema,
   BackOfficeFileSchema,
   BackOfficeSyncSchema,
+  hasOrderedListFields,
   directoryBuckets,
   directoryBucketHashes,
   BackOfficeViewSchema,
@@ -28,6 +29,7 @@ import {
   type BackOfficeActor,
 } from "../contract/index.ts";
 import { parentRecords, readSyncPage, recordsById } from "./sync-page.ts";
+import { syncProjection, supportsLegacyField, viewUsesOrderedLists } from "./sync-compatibility.ts";
 import { withBackOfficeRevisions } from "./revision-history.ts";
 import {
   backOfficeFiles,
@@ -68,7 +70,8 @@ function requirePermission(
 export async function syncDirectory(caller: DataCaller, raw: unknown) {
   await directoryActor(caller);
   const input = BackOfficeSyncSchema.parse(raw);
-  if (input.page) {
+  const { page: position } = input;
+  if (position) {
     let receipts: { accepted: string[]; conflicts: { id: string; message: string }[] } = { accepted: [], conflicts: [] };
     if (input.changes.length) receipts = await applyDirectory(caller, input);
     const settled = input.changes.flatMap(change => {
@@ -76,7 +79,14 @@ export async function syncDirectory(caller: DataCaller, raw: unknown) {
       const id = z.object({ id: z.string().uuid() }).safeParse(change.data);
       return id.success ? [id.data.id] : [];
     });
-    const page = () => readSyncPage(caller, input.page!, input.cursor, () => directoryActor(caller), settled);
+    const page = () => readSyncPage(
+      caller,
+      position,
+      input.cursor,
+      () => directoryActor(caller),
+      settled,
+      input,
+    );
     let result = await page();
     if (!result) {
       await applyDirectory(caller, { ...input, changes: [] });
@@ -192,6 +202,11 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
               "The shared model changed. Refresh and review the change.",
             );
           const candidate = BackOfficeModelSchema.parse(change.data);
+          if (
+            !input.orderedListFields &&
+            (hasOrderedListFields(model) || hasOrderedListFields(candidate))
+          )
+            throw new IntakeError(409, "conflict", "Update LegalWork to edit this data model. It uses ordered list fields.");
           try {
             assertModelChange(model, candidate);
           } catch (error) {
@@ -202,6 +217,8 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
             );
           }
           for (const record of records) {
+            // Billing state shares the record table but has its own schema.
+            if (isInternalBillingObject(record.objectId)) continue;
             const object = candidate.objects.find(
               (object) => object.id === record.objectId,
             );
@@ -209,7 +226,7 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
               throw new IntakeError(
                 409,
                 "conflict",
-                "Archive populated objects instead of removing them.",
+                `Archive populated object "${record.objectId}" instead of removing it.`,
               );
             try {
               validateBackOfficeValues(object, record.values);
@@ -301,6 +318,12 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
               "Only the owner or model administrator may change access.",
             );
           const values = { ...(existing ? existing.values : defaultBackOfficeValues(object)) };
+          if (
+            !input.orderedListFields &&
+            !existing &&
+            object.fields.some(field => field.required && !supportsLegacyField(field))
+          )
+            throw new IntakeError(409, "conflict", "Update LegalWork to create this record. It needs a required ordered list field.");
           for (const key of change.changedFields ??
             Object.keys(candidate.values)) {
             const field = object.fields.find((field) => field.id === key);
@@ -320,6 +343,8 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
                 existing.ownerId === actor.userId,
               "Private work notes belong to their author.",
             );
+            if (!input.orderedListFields && !supportsLegacyField(field))
+              throw new IntakeError(409, "conflict", "Update LegalWork to edit ordered list fields.");
             const value = candidate.values[key] ?? null;
             if (field.type === "file" && value !== null) {
               for (const file of BackOfficeFilesSchema.parse(value)) {
@@ -445,10 +470,14 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
             "Directory editor permission is required.",
           );
           const patch = z.record(z.string(), z.unknown()).parse(change.data);
-          const view = BackOfficeViewSchema.parse({
-            ...views.find((view) => view.id === patch.id),
-            ...patch,
-          });
+          const previous = views.find((view) => view.id === patch.id);
+          const view = BackOfficeViewSchema.parse({ ...previous, ...patch });
+          // The legacy editor sends its projected view as a full replacement.
+          if (
+            !input.orderedListFields &&
+            (viewUsesOrderedLists(model, view) || (previous && viewUsesOrderedLists(model, previous)))
+          )
+            throw new IntakeError(409, "conflict", "Update LegalWork to edit this view. It uses ordered list fields.");
           try {
             validateBackOfficeView(model, view);
           } catch (error) {
@@ -487,13 +516,15 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
         .set({ model, views, revision: model.revision, cursor })
         .where(eq(backOfficeModels.orgId, caller.orgId));
     if (input.page) return { accepted, conflicts };
-    const readableRecords = directorySnapshotRecords(model, records, actor, projectIds);
+    const { model: projectedModel, previewFields } = syncProjection(model, input);
+    const readableRecords = directorySnapshotRecords(projectedModel, records, actor, projectIds, [], previewFields);
     const readableIds = new Set(readableRecords.map(record => record.id));
     const metadata = {
       protocol: 1,
       nativeLinks: true,
-      model,
-      views: views.flatMap(view => { const readable = readableBackOfficeView(view, model, actor, readableIds); return readable ? [readable] : []; }),
+      orderedListFields: true,
+      model: projectedModel,
+      views: views.flatMap(view => { const readable = readableBackOfficeView(view, projectedModel, actor, readableIds); return readable ? [readable] : []; }),
       cursor,
       accepted,
       conflicts,

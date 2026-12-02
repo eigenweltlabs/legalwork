@@ -2,6 +2,7 @@ import type { Tx } from "../db/client.ts";
 import { projects } from "../db/schema.ts";
 import { projectVisible } from "../projects/access.ts";
 import { isInternalBillingObject } from "./timesheet-storage.ts";
+import { fieldPreview } from "./sync-compatibility.ts";
 import {
   BackOfficeRecordSchema,
   backOfficeProjectAllowed,
@@ -9,8 +10,10 @@ import {
   withStoredTimeProject,
   visibleBackOfficeRecord,
   type BackOfficeActor,
+  type BackOfficeField,
   type BackOfficeModel,
   type BackOfficeRecord,
+  type BackOfficeSyncRecord,
 } from "../contract/index.ts";
 import { type DataCaller } from "../host/contract.ts";
 
@@ -45,7 +48,8 @@ export function directorySnapshotRecords(
   actor: BackOfficeActor,
   projectIds: ReadonlySet<string>,
   parents: BackOfficeRecord[] = [],
-) {
+  previewFields?: ReadonlyMap<string, readonly BackOfficeField[]>,
+): BackOfficeSyncRecord[] {
   const byId = new Map([...records, ...parents].map(record => [record.id, record]));
   return records.flatMap((record) => {
     if (!canReadDirectoryRecord(record, byId, actor)) return [];
@@ -53,6 +57,14 @@ export function directorySnapshotRecords(
     const object = model.objects.find(
       (object) => object.id === record.objectId,
     );
-    return object ? [readableBackOfficeRecord(record, object, actor)] : [];
+    if (!object) return [];
+    const visible = readableBackOfficeRecord(record, object, actor);
+    const previews = previewFields?.get(object.id)?.flatMap(field => {
+      const { id, label, visibility } = field;
+      if ((visibility === "finance" && !actor.finance) ||
+          (visibility === "private" && record.ownerId !== actor.userId)) return [];
+      return [{ id, label, visibility, value: fieldPreview(field, record.values[id]) }];
+    });
+    return [previews?.length ? { ...visible, fieldPreviews: previews } : visible];
   });
 }

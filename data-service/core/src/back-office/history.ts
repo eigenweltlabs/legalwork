@@ -16,6 +16,7 @@ import {
 } from "../db/schema.ts";
 import { directoryActor } from "./service.ts";
 import { canReadDirectoryRecord, directoryProjectIds, parseDirectoryRecord } from "./permissions.ts";
+import { supportsLegacyField } from "./sync-compatibility.ts";
 import {
   platformAuditActor,
   readBackOfficeRevisions,
@@ -28,7 +29,7 @@ import { type DataCaller } from "../host/contract.ts";
 export async function platformBackOfficeHistory(
   caller: DataCaller,
   target: BackOfficeHistoryTarget,
-  options: { limit: number; cursor: string | null; export: boolean },
+  options: { limit: number; cursor: string | null; export: boolean; orderedListFields?: boolean },
 ) {
   await directoryActor(caller);
   return withBackOfficeRevisions(caller, "history.initialize", async (tx) => {
@@ -97,6 +98,7 @@ export async function platformBackOfficeHistory(
       actor,
       target,
       projectIds,
+      supportsField: options.orderedListFields === false ? supportsLegacyField : undefined,
     });
     const heads = [evidence.head];
     if (options.export)
