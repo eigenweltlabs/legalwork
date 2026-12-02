@@ -17,7 +17,9 @@
     "./*": "./src/*.ts"
   },
   "publishConfig": {
-    "registry": "https://npm.pkg.github.com",
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "provenance": true,
     "exports": {
       "./package.json": "./package.json",
       "./host": {

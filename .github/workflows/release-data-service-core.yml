@@ -1,7 +1,12 @@
-# Publishes @eigenweltlabs/data-service-core (data-service/core) to GitHub Packages:
-# the firm-data code Eigenwelt's platform serves its hosted firms with, at the
+# Publishes @eigenweltlabs/data-service-core (data-service/core) to npm: the
+# firm-data code Eigenwelt's platform serves its hosted firms with, at the
 # version a firm's own data service runs. Tag data-service-core-v<version> on a commit
 # on dev, with that version in data-service/core/package.json.
+#
+# Trusted publishing (data-service/RELEASING.md): npm takes this workflow's OIDC
+# token instead of a stored token and records where the package was built
+# (provenance). The workflow only stages the version; a maintainer approves it on
+# npm with 2FA before it is public.
 name: Release data-service-core package
 
 on:
@@ -16,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+      id-token: write
     defaults:
       run:
         working-directory: data-service
@@ -34,13 +39,16 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24.22.1
-          registry-url: https://npm.pkg.github.com
-          scope: "@eigenweltlabs"
+          registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @eigenweltlabs/data-service-core typecheck
       - run: pnpm --filter @eigenweltlabs/data-service-core test
       - run: pnpm --filter @eigenweltlabs/data-service-core build
-      - name: Publish
-        run: pnpm --filter @eigenweltlabs/data-service-core publish --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # pnpm packs it as published: its publishConfig points the exports at dist/,
+      # which npm's own publish would leave pointing at the sources.
+      - name: Pack
+        run: pnpm --filter @eigenweltlabs/data-service-core pack --pack-destination "$RUNNER_TEMP"
+      # Staged publishing needs npm 11.15 or later.
+      - run: npm install --global npm@11.21.3
+      - name: Stage for a maintainer's approval on npm
+        run: npm stage publish "$RUNNER_TEMP/eigenweltlabs-data-service-core-${GITHUB_REF_NAME#data-service-core-v}.tgz"
