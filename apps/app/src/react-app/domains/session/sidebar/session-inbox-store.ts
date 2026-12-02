@@ -55,6 +55,16 @@ export const createSessionInboxStore = (storage: () => StateStorage = () => loca
         pinnedRunIds[entry.sessionId] = pinRunId;
       }
     }
+    // A run the server no longer lists has ended (finished sub-agent chats such as Jev's per-document
+    // workers, archived or deleted chats). Its last cached status was "busy", and without this the
+    // project spinner kept spinning forever, across restarts, because the cache is persisted.
+    const listed = new Set(sessions.map(entry => entry.sessionId));
+    for (const [sessionId, old] of Object.entries(entries)) {
+      if (!listed.has(sessionId) && (old.status === "busy" || old.status === "retry")) {
+        delete entries[sessionId];
+        changed.add(old.workspaceId);
+      }
+    }
     if (state.trackingStartedAt === null || changed.size || JSON.stringify(readAt) !== JSON.stringify(state.readAt) || JSON.stringify(pinnedRunIds) !== JSON.stringify(state.pinnedRunIds)) set({ entries, readAt, pinnedRunIds, trackingStartedAt });
     return [...changed];
   },

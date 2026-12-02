@@ -190,3 +190,16 @@ test("an interrupted status read and tool-only scheduled delivery never count as
   inbox.getState().receive([{ ...entry(0), status: "idle", automation: { runId: "run", at: 80, pinRunId: null } }]);
   expect(unreadSession(inbox.getState(), "chat")).toBe(false);
 });
+
+test("a running chat the server no longer lists stops the project spinner", async () => {
+  const { runningWorkspace } = await import("../src/react-app/domains/session/sidebar/session-inbox-store");
+  const worker = { ...entry(10), sessionId: "jev-worker", status: "busy" as const };
+  inbox.getState().receive([entry(10), worker], 100);
+  expect(runningWorkspace(inbox.getState(), "project")).toBe(true);
+  // The sub-agent finished and dropped out of the inbox without a final idle entry.
+  inbox.getState().receive([entry(10)], 110);
+  expect(runningWorkspace(inbox.getState(), "project")).toBe(false);
+  expect(inbox.getState().entries["jev-worker"]).toBeUndefined();
+  // Idle chats outside the snapshot keep their read history.
+  expect(inbox.getState().entries.chat).toBeDefined();
+});
