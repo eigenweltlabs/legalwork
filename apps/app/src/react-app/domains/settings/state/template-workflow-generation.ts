@@ -309,8 +309,11 @@ export async function startTemplateWorkflowGeneration(
       workspaceId,
       workspaceRoot,
       sessionId: session.id,
-      templatesDir: workspaceRoot,
-      stagingDir: joinPath(workspaceRoot, STAGING_SUBDIR),
+      // The agent works in the chosen templates folder. For a linked folder the
+      // workspace path is the project's own home, not the folder, so staging
+      // must be resolved from the folder the user picked.
+      templatesDir,
+      stagingDir: joinPath(templatesDir, STAGING_SUBDIR),
       startedAt: Date.now(),
       status: "running",
       seenBusy: false,
