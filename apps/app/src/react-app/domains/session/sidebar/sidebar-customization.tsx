@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent } from "react";
-import { House, FolderOpen, LayoutGrid, Pin, Clock, Table2, ListTodo, Files, MessageSquare, Check, FlaskConical, GripVertical, Inbox, Loader2, Mic, PenLine, Upload, Workflow, X } from "lucide-react";
+import { Users, House, FolderOpen, LayoutGrid, Pin, Clock, Table2, ListTodo, Files, MessageSquare, Check, FlaskConical, GripVertical, Inbox, Loader2, Mic, PenLine, Upload, Workflow, X } from "lucide-react";
 import { LazyMotion, Reorder, domMax, useDragControls } from "motion/react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ export const SIDEBAR_ITEMS = {
   navProjects: { label: "projects.plural", icon: LayoutGrid },
   sectionPinned: { label: "sidebar.pinned_sessions", icon: Pin },
   sectionProjects: { label: "projects.plural", icon: FolderOpen },
+  sectionSharedProjects: { label: "projects.shared", icon: Users },
   sectionRecent: { label: "sidebar.recent_sessions", icon: Clock },
   projectHome: { label: "projects.home", icon: House },
   projectReviews: { label: "projects.tab_review", icon: Table2 },

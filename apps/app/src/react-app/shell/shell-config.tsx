@@ -9,9 +9,9 @@ export type ShellNavKey = "navHome" | "navProjects" | "navTasks" | "navWorkflows
 
 const DEFAULT_NAV_ORDER: ShellNavKey[] = ["navHome", "navProjects", "navTasks", "navWorkflows", "navRecorder", "navEvaluations"];
 
-export type ChatSectionKey = "navNewChat" | "sectionPinned" | "sectionProjects" | "sectionRecent";
+export type ChatSectionKey = "navNewChat" | "sectionPinned" | "sectionProjects" | "sectionSharedProjects" | "sectionRecent";
 export type ProjectNavKey = "projectHome" | "projectReviews" | "projectTasks" | "projectFiles" | "projectSessions";
-const DEFAULT_CHAT_ORDER: ChatSectionKey[] = ["navNewChat", "sectionPinned", "sectionProjects", "sectionRecent"];
+const DEFAULT_CHAT_ORDER: ChatSectionKey[] = ["navNewChat", "sectionPinned", "sectionSharedProjects", "sectionProjects", "sectionRecent"];
 const DEFAULT_PROJECT_ORDER: ProjectNavKey[] = ["projectHome", "projectReviews", "projectTasks", "projectFiles", "projectSessions"];
 
 export type ShellConfig = {
@@ -20,6 +20,7 @@ export type ShellConfig = {
   chatSectionOrder: ChatSectionKey[];
   sectionPinned: boolean;
   sectionProjects: boolean;
+  sectionSharedProjects: boolean;
   sectionRecent: boolean;
   projectNavOrder: ProjectNavKey[];
   projectHome: boolean;
@@ -74,6 +75,7 @@ export const DEFAULT_SHELL_CONFIG: ShellConfig = {
   chatSectionOrder: DEFAULT_CHAT_ORDER,
   sectionPinned: true,
   sectionProjects: true,
+  sectionSharedProjects: true,
   sectionRecent: true,
   projectNavOrder: DEFAULT_PROJECT_ORDER,
   projectHome: true,
@@ -116,7 +118,20 @@ function readOrder<K extends string>(value: unknown, defaults: K[]): K[] {
   return [...new Set([...saved, ...defaults])];
 }
 
-function readShellConfig(): ShellConfig {
+function readChatOrder(value: unknown): ChatSectionKey[] {
+  const order = readOrder(value, DEFAULT_CHAT_ORDER);
+  // Saved defaults follow the new default; explicit custom arrangements stay put.
+  if (order.join(",") === "navNewChat,sectionPinned,sectionProjects,sectionSharedProjects,sectionRecent")
+    return [...DEFAULT_CHAT_ORDER];
+  if (Array.isArray(value) && !value.includes("sectionSharedProjects")) {
+    const existing: ChatSectionKey[] = order.filter((key) => key !== "sectionSharedProjects");
+    existing.splice(existing.indexOf("sectionProjects"), 0, "sectionSharedProjects");
+    return existing;
+  }
+  return order;
+}
+
+export function readShellConfig(): ShellConfig {
   if (typeof window === "undefined") return DEFAULT_SHELL_CONFIG;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -126,7 +141,7 @@ function readShellConfig(): ShellConfig {
     return {
       ...next,
       navOrder: readOrder(Array.isArray(next.navOrder) ? next.navOrder.flatMap((key: unknown) => key === "navNewChat" ? ["navHome", "navProjects"] : [key]) : next.navOrder, DEFAULT_NAV_ORDER),
-      chatSectionOrder: readOrder(next.chatSectionOrder, DEFAULT_CHAT_ORDER),
+      chatSectionOrder: readChatOrder(next.chatSectionOrder),
       projectNavOrder: readOrder(next.projectNavOrder, DEFAULT_PROJECT_ORDER),
       projectSessions: true,
       // The notifications bell has no UI toggle anymore, so force it off even if

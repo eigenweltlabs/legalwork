@@ -33,7 +33,7 @@ import { t } from "@/i18n";
 /*  Main view                                                          */
 /* ------------------------------------------------------------------ */
 
-export function ShellCustomizationView() {
+export function ShellCustomizationView({ client = null }: { client?: import("@/app/lib/legalwork-server").LegalworkServerClient | null }) {
   const { config, update } = useShellConfig();
   const local = useLocal();
   const [brandLogoError, setBrandLogoError] = useState<string | null>(null);
@@ -96,7 +96,7 @@ export function ShellCustomizationView() {
       </LayoutSection>
       {/* ---- Language ---- carries its own section header and card. */}
       <LanguageSection />
-      <ProjectDefaultsSection />
+      <ProjectDefaultsSection client={client} />
 
       {/* ---- Branding ---- */}
       <LayoutSection>

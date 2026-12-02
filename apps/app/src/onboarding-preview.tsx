@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 // Dev-only fixture, deliberately absent from production Vite inputs.
 // Uses the real onboarding steps without creating projects or changing device settings.
+import { defaultProjectTemplates } from "@legalwork/types/workspace";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -25,6 +26,7 @@ const queryClient = new QueryClient();
 let previewConfig: Record<string, unknown> = {};
 const permissionsClient: LegalworkServerClient = {
   ...createLegalworkServerClient({ baseUrl: "http://127.0.0.1:0" }),
+  getProjectTemplates: async () => ({ revision: 1, defaultTemplateId: "legal_matter", templates: defaultProjectTemplates() }),
   getConfig: async () => ({ opencode: previewConfig, legalwork: {} }),
   patchConfig: async (_workspaceId, payload) => {
     previewConfig = { ...previewConfig, ...payload.opencode };
@@ -57,6 +59,7 @@ function OnboardingPreview() {
         onCheckModels={async () => false}
       />
       : <WelcomePage
+        client={permissionsClient}
         totalSteps={params.has("web") ? 3 : 5}
         analyticsEnabled={analytics}
         onAnalyticsChange={setAnalytics}
