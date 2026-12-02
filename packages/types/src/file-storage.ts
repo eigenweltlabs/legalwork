@@ -187,7 +187,8 @@ export type StorageTeamStatus = { connected: boolean; canManage: boolean; error?
 export type StorageRoot = {
   id: string;
   name: string;
-  kind: StorageKind | "linked";
+  /** `firm`: the firm's documents, matters and projects as one folder tree (Files page). */
+  kind: StorageKind | "linked" | "firm";
   writable: boolean;
   revision?: string;
   /** A linked folder already contained in this available connection. Browsers show the source once; tools keep the scoped root. */
@@ -206,6 +207,10 @@ export type StorageEntry = {
   webUrl?: string;
   /** Native Google documents open as editable exports with a separate save destination. */
   exported?: boolean;
+  /** Firm storage: the matter folder's Back Office details, for the Files page's columns. */
+  details?: { matter?: string; client?: string; practiceArea?: string };
+  /** Firm storage: where the file or folder is on this computer, to open it in its own app. */
+  localPath?: string;
 };
 // Window navigation transfers retain the source connection, never just its
 // temporary local working path (which would lose read-only/publish semantics).
@@ -213,7 +218,7 @@ export const storageFileSourceSchema = z.object({
   workspaceId: z.string(),
   root: z.object({
     id: z.string(), name: z.string(), writable: z.boolean(),
-    kind: z.enum(["oauth", "smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp", "linked"]),
+    kind: z.enum(["oauth", "smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp", "linked", "firm"]),
     revision: z.string().optional(), sourceConnectionId: z.string().optional(), provider: z.string().optional(),
   }),
   file: z.object({

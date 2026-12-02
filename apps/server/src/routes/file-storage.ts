@@ -8,6 +8,8 @@ import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
+import { FIRM_STORAGE_ID, firmStorageAdapter, type FirmStorageHooks } from "../file-storage/firm-storage.js";
+import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
 import { connectionFingerprint, projectFolderScopes } from "../file-storage/project-folders.js";
 import { mkdtemp, rm, stat } from "node:fs/promises";
@@ -55,6 +57,8 @@ import { storageDocumentText } from "../file-storage/document-text.js";
 type Options = {
   preparation: DocumentPreparation;
   onProjectFoldersChanged?: (workspaceId: string) => Promise<void>;
+  /** The firm's matters and projects as one folder tree (Files page). */
+  firmStorage?: FirmStorageHooks;
   projectRole?: (workspaceId: string) => Promise<"owner" | "member" | null>;
   onProjectRenamed?: (workspaceId: string, name: string) => Promise<void>;
   routes: Route[];
@@ -80,7 +84,7 @@ const writeSchema = z.object({
 
 export function registerStorageRoutes({
   preparation,
-  onProjectFoldersChanged, onProjectRenamed, projectRole,
+  onProjectFoldersChanged, onProjectRenamed, projectRole, firmStorage,
   routes,
   config,
   jsonResponse,
@@ -129,7 +133,22 @@ export function registerStorageRoutes({
     if (isCloudStorage(item.config) && !personalOwner(ctx)) throw new ApiError(403, "storage_personal_account", "Only the server owner or their managed agent can use personal cloud accounts.");
   };
   const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed, projectRole });
+  // Firm storage is no connection of its own: the projects' folders, ordered by the Back Office.
+  const firm = (workspaceId: string, hooks: FirmStorageHooks): StoredStorage => {
+    const connection: StoredStorage = { id: FIRM_STORAGE_ID, workspaceId, name: "Firm storage", updatedAt: 0, readOnly: false, enabled: true, secrets: {},
+      config: { kind: "webdav", endpoint: "https://firm-storage.invalid", username: "" } };
+    adapterBindings.set(connection, async () => firmStorageAdapter(config, hooks));
+    return connection;
+  };
   const selected = async (ctx: RequestContext, writing = false, storageId = ctx.params.storageId) => {
+    if (storageId === FIRM_STORAGE_ID) {
+      if (!firmStorage) throw new ApiError(404, "storage_not_found", "Firm storage is not available here.");
+      if (writing) {
+        requireClientScope(ctx, "collaborator");
+        ensureWritable(config);
+      }
+      return firm(await workspace(ctx), firmStorage);
+    }
     if (storageId.startsWith("project:")) {
       if (writing) throw new ApiError(403, "storage_read_only", "Linked project folders are read-only references.");
       const item = await projectFolders.selected(await workspace(ctx), storageId);
@@ -254,7 +273,7 @@ export function registerStorageRoutes({
     return jsonResponse({
       ...(shared.status.error ? { teamError: shared.status.error } : {}),
       ...(shared.unavailable ? { unavailableRoots: shared.unavailable.filter(item => owner || !item.ownerOnly).map(item => item.root) } : {}),
-      roots: [...linkedRoots, ...connections
+      roots: [...(firmStorage ? [{ id: FIRM_STORAGE_ID, name: "Firm storage", kind: "firm" as const, writable: canWrite(ctx) }] : []), ...linkedRoots, ...connections
         .map((item) => ({
           id: item.id,
           name: item.name,
