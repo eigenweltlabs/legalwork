@@ -16,9 +16,9 @@ import { fileURLToPath } from "node:url";
 const fail = (message) => { console.error(message); process.exit(1); };
 const [command, ...args] = process.argv.slice(2);
 
-/** The keys updaters accept: DATA_SERVICE_RELEASE_PUBLIC_KEYS for a test setup, else data-service-core's. */
+/** The keys updaters accept: data-service-core's, or DATA_SERVICE_RELEASE_PUBLIC_KEYS for a test setup, never in the release workflow. */
 function acceptedKeys() {
-  const configured = process.env.DATA_SERVICE_RELEASE_PUBLIC_KEYS?.split(",").map((key) => key.trim()).filter(Boolean);
+  const configured = process.env.GITHUB_ACTIONS === "true" ? [] : process.env.DATA_SERVICE_RELEASE_PUBLIC_KEYS?.split(",").map((key) => key.trim()).filter(Boolean);
   if (configured?.length) return configured;
   // Read from the checkout, not resolved as a package: the release workflow signs
   // without installing any dependencies next to the signing key.

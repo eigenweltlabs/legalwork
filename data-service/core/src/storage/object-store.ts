@@ -201,11 +201,13 @@ function s3Store(settings: S3Settings, google: GoogleIdentity | null): ObjectSto
         signableHeaders: new Set(["content-length"]),
       });
     },
+    // Always a download, never a page: an uploaded HTML file must not open in
+    // the browser at the bucket's address.
     downloadLink(key) {
       if (google) {
-        return googleSignedLink(google, { endpoint, region: settings.region, bucket: Bucket, key, method: "GET", seconds: DOWNLOAD_LINK_SECONDS });
+        return googleSignedLink(google, { endpoint, region: settings.region, bucket: Bucket, key, method: "GET", seconds: DOWNLOAD_LINK_SECONDS, download: true });
       }
-      return getSignedUrl(client, new GetObjectCommand({ Bucket, Key: key }), { expiresIn: DOWNLOAD_LINK_SECONDS });
+      return getSignedUrl(client, new GetObjectCommand({ Bucket, Key: key, ResponseContentDisposition: "attachment" }), { expiresIn: DOWNLOAD_LINK_SECONDS });
     },
   };
 }
@@ -289,7 +291,7 @@ function encodeStrict(value: string): string {
  */
 export async function googleSignedLink(
   identity: GoogleIdentity,
-  link: { endpoint: URL; region: string; bucket: string; key: string; method: "GET" | "PUT"; seconds: number; size?: number; now?: Date },
+  link: { endpoint: URL; region: string; bucket: string; key: string; method: "GET" | "PUT"; seconds: number; size?: number; now?: Date; download?: boolean },
 ): Promise<string> {
   const datetime = (link.now ?? new Date()).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
   const scope = `${datetime.slice(0, 8)}/${link.region}/storage/goog4_request`;
@@ -303,6 +305,8 @@ export async function googleSignedLink(
     ["X-Goog-Date", datetime],
     ["X-Goog-Expires", String(link.seconds)],
     ["X-Goog-SignedHeaders", signedHeaders],
+    // Sorted after the X-Goog- names, as the canonical query requires.
+    ...(link.download ? [["response-content-disposition", "attachment"]] : []),
   ]
     .map(([name, value]) => `${encodeStrict(name)}=${encodeStrict(value)}`)
     .join("&");

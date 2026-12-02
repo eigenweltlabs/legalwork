@@ -58,6 +58,23 @@ describe("links Google signs for the service account", () => {
   });
 });
 
+describe("a Google download link", () => {
+  it("signs the download disposition with the link", async () => {
+    const identity: GoogleIdentity = {
+      email: async () => "signer@project.iam.gserviceaccount.com",
+      token: async () => "unused",
+      sign: async () => Buffer.from("signature").toString("base64"),
+    };
+    const link = new URL(await googleSignedLink(identity, {
+      endpoint: new URL("https://storage.googleapis.com"), region: "europe-west3", bucket: "files", key: "projects/p1/a",
+      method: "GET", seconds: 900, download: true, now: new Date("2026-09-27T20:00:00Z"),
+    }));
+    expect(link.searchParams.get("response-content-disposition")).toBe("attachment");
+    // Signed: it comes before the signature, sorted after the X-Goog- names.
+    expect([...link.searchParams.keys()].slice(-2)).toEqual(["response-content-disposition", "X-Goog-Signature"]);
+  });
+});
+
 const env = (name: string) => process.env[name]?.trim() ?? "";
 const googleBucket =
   env("STORAGE_S3_ENDPOINT") === "https://storage.googleapis.com" && env("STORAGE_S3_BUCKET") !== "" && env("STORAGE_S3_ACCESS_KEY_ID") === "";

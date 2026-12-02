@@ -9,8 +9,17 @@ import {
   type SignedDataServiceRelease,
 } from "@eigenweltlabs/data-service-core/contract";
 
-/** Our release keys; a test setup may name its own (DATA_SERVICE_RELEASE_PUBLIC_KEYS). */
+/** Whether this is a released updater (scripts/build.mjs), not a local build or a test. */
+export function isReleaseBuild(): boolean {
+  return typeof RELEASE_BUILD !== "undefined" && RELEASE_BUILD;
+}
+
+/**
+ * Our release keys. A local build or a test may trust others instead
+ * (DATA_SERVICE_RELEASE_PUBLIC_KEYS); a released updater never does.
+ */
 export function releaseKeys(): readonly string[] {
+  if (isReleaseBuild()) return DATA_SERVICE_RELEASE_KEYS;
   const configured = process.env.DATA_SERVICE_RELEASE_PUBLIC_KEYS?.split(",").map((key) => key.trim()).filter(Boolean);
   return configured?.length ? configured : DATA_SERVICE_RELEASE_KEYS;
 }

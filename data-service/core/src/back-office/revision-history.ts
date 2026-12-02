@@ -96,6 +96,16 @@ function configuration() {
   };
 }
 
+/** Why the Back Office audit keys cannot be used, or null when they can. */
+export function backOfficeAuditKeysProblem(): string | null {
+  try {
+    configuration();
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
 export function signPlatformHistoryExport(body: BackOfficeHistoryExportBody) {
   return signBackOfficeHistoryExport(body, configuration());
 }

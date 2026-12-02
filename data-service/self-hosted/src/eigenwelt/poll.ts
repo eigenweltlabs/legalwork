@@ -12,7 +12,7 @@ import { listWorkflows, policyRevision } from "@eigenweltlabs/data-service-core/
 import { db } from "@eigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
 import { objectStore } from "@eigenweltlabs/data-service-core/storage/object-store";
-import { replaceRevocations } from "../auth/data-tokens";
+import { replaceRevocations, revokedBeforeMillis } from "../auth/data-tokens";
 import { config, VERSION } from "../config";
 import { errorText, log } from "../log";
 import { rememberUpdate, updaterStatus } from "../updates/updater-api";
@@ -52,7 +52,10 @@ export async function pollOnce(): Promise<DataStateResponse> {
   await withServiceDatabase("data-service/revocations", async () => await db.transaction(async (tx) => {
     await tx.execute(sql`DELETE FROM data_service_revocations`);
     for (const entry of answer.revocations) {
-      await tx.execute(sql`INSERT INTO data_service_revocations (user_id, revoked_before) VALUES (${entry.userId}, ${new Date(entry.revokedBefore)})`);
+      // A date that cannot be read revokes every token of that member ('infinity').
+      const before = revokedBeforeMillis(entry.revokedBefore);
+      await tx.execute(sql`INSERT INTO data_service_revocations (user_id, revoked_before)
+        VALUES (${entry.userId}, ${Number.isFinite(before) ? new Date(before).toISOString() : "infinity"}::timestamptz)`);
     }
   }));
   replaceRevocations(answer.revocations);

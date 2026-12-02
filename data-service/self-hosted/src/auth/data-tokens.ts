@@ -25,9 +25,15 @@ export function trustIssuer(input: { issuer: string; jwksUrl: string; orgId: str
   };
 }
 
-export function replaceRevocations(entries: { userId: string; revokedBefore: string | Date }[]): void {
+/** Epoch millis before which a member's tokens no longer count. A date that cannot be read revokes all of them. */
+export function revokedBeforeMillis(value: string | Date | number): number {
+  const time = value instanceof Date ? value.getTime() : typeof value === "number" ? value : Date.parse(value);
+  return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+}
+
+export function replaceRevocations(entries: { userId: string; revokedBefore: string | Date | number }[]): void {
   revoked.clear();
-  for (const entry of entries) revoked.set(entry.userId, new Date(entry.revokedBefore).getTime());
+  for (const entry of entries) revoked.set(entry.userId, revokedBeforeMillis(entry.revokedBefore));
 }
 
 export async function verifyDataToken(token: string): Promise<DataTokenClaims | null> {

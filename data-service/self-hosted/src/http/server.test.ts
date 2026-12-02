@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 
 let server: import("node:http").Server;
 beforeAll(async () => {
-  process.env.DATA_SERVICE_PUBLIC_URL ??= "http://data.firm.test";
+  process.env.DATA_SERVICE_PUBLIC_URL ??= "https://data.firm.test";
   const { startServer } = await import("./server");
   server = startServer(0);
   await new Promise((resolve) => server.once("listening", resolve));

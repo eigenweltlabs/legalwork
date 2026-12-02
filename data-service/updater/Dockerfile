@@ -12,7 +12,9 @@ COPY updater/package.json ./updater/package.json
 RUN pnpm install --frozen-lockfile --filter @legalwork/data-service-updater...
 COPY core ./core
 COPY updater ./updater
-RUN pnpm --filter @legalwork/data-service-updater build
+# The release workflow sets RELEASE_BUILD=1: the updater then trusts only the release keys built into it.
+ARG RELEASE_BUILD=0
+RUN RELEASE_BUILD=$RELEASE_BUILD pnpm --filter @legalwork/data-service-updater build
 
 FROM node:22.23.4-alpine AS runner
 ARG VERSION=development

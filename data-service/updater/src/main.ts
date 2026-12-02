@@ -8,6 +8,7 @@ import { DockerApi } from "./backends/docker-api";
 import { readSettings, type Settings } from "./config";
 import { DataService } from "./data-service";
 import { log } from "./log";
+import { isReleaseBuild } from "./release";
 import { Updater } from "./updater";
 
 function backendFor(settings: Settings["backend"]): Backend {
@@ -35,6 +36,9 @@ async function check(): Promise<void> {
 }
 
 log("updater_started", { target: settings.backend.kind });
+if (isReleaseBuild() && process.env.DATA_SERVICE_RELEASE_PUBLIC_KEYS?.trim()) {
+  log("updater_release_keys_ignored", { hint: "A released updater trusts only Eigenwelt's release keys; DATA_SERVICE_RELEASE_PUBLIC_KEYS is for local builds and tests." });
+}
 if (settings.once) {
   await check();
 } else {

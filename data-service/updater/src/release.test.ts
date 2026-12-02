@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { imageFor, verifyRelease } from "./release";
+import { DATA_SERVICE_RELEASE_KEYS } from "@eigenweltlabs/data-service-core/contract";
+import { imageFor, releaseKeys, verifyRelease } from "./release";
 import { signedRelease, testKey } from "./test/releases";
 
 beforeEach(() => {
@@ -16,6 +17,17 @@ describe("which releases run", () => {
     // Without a configured key: none of ours exists yet, so nothing verifies.
     vi.stubEnv("DATA_SERVICE_RELEASE_PUBLIC_KEYS", "");
     expect(verifyRelease(release)).toBeNull();
+  });
+
+  it("a released updater trusts only the keys built into it", () => {
+    expect(releaseKeys()).toEqual([testKey]);
+    vi.stubGlobal("RELEASE_BUILD", true);
+    try {
+      expect(releaseKeys()).toBe(DATA_SERVICE_RELEASE_KEYS);
+      expect(verifyRelease(signedRelease("1.2.0"))).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("the same digest from the firm's mirror", () => {

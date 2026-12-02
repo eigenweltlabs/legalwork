@@ -44,7 +44,8 @@ async function call(platformUrl: string, path: string, init: RequestInit & { cla
   };
   headers.set("Authorization", `DataService ${await requireIdentity().sign(method, `${url.pathname}${url.search}`, claims)}`);
   headers.set("User-Agent", `LegalWork-DataService/${VERSION}`);
-  const response = await fetch(url, { ...init, method, headers, signal: init.signal ?? AbortSignal.timeout(60_000) });
+  // A redirect would carry the signed request somewhere else: refused, never followed.
+  const response = await fetch(url, { ...init, method, headers, redirect: "error", signal: init.signal ?? AbortSignal.timeout(60_000) });
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { code?: string };
     throw new PlatformError(response.status, body.code ?? "unknown");

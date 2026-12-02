@@ -111,6 +111,6 @@ export async function followState(): Promise<ServiceState | null> {
 
 async function loadRevocations(): Promise<void> {
   const result = await withServiceDatabase("data-service/revocations", async () => await
-    db.execute<{ user_id: string; revoked_before: Date }>(sql`SELECT user_id, revoked_before FROM data_service_revocations`));
+    db.execute<{ user_id: string; revoked_before: Date | number }>(sql`SELECT user_id, revoked_before FROM data_service_revocations`));
   replaceRevocations(result.rows.map((row) => ({ userId: row.user_id, revokedBefore: row.revoked_before })));
 }

@@ -3,7 +3,7 @@
 //   node dist/main.js migrate   only apply migrations
 //   node dist/main.js backup    a dump of the database to the firm's bucket, to move to another host
 
-import { config } from "./config";
+import { config, settingsProblems } from "./config";
 import { backUpOnRequest } from "./database/backup";
 import { tryLead, type Leadership } from "./database/leader";
 import { migrate } from "./database/migrate";
@@ -31,8 +31,12 @@ function connectHint(error: unknown): string {
 }
 
 async function serve(): Promise<void> {
-  // A too short updater token stops the start, not the updater's first call.
-  config.updaterToken();
+  // A wrong setting stops the start, not the first request that needs it.
+  const problems = settingsProblems();
+  if (problems.length > 0) {
+    log("data_service_settings_invalid", { problems });
+    process.exit(2);
+  }
   // Listening first: a platform's start-up check (Cloud Run) does not kill a long backup before a migration.
   const server = startServer();
   log("data_service_listening", { port: config.port() });
