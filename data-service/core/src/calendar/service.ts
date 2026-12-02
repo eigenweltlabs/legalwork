@@ -32,6 +32,9 @@ export async function visibleCalendarExportItems(caller: ProjectCaller, projectI
 export async function visibleCalendarExport(caller: ProjectCaller, projectId?: string) {
   return exportCalendar(await visibleCalendarExportItems(caller, projectId));
 }
+/** Series that could not be expanded, at the revision that failed: skipped until they change, not tried every minute. */
+const unexpandable = new Map<string, number>();
+
 export async function collectCloudCalendarReminders(now = Date.now()) {
   const rows = await db.select({ data: projectCalendars.data, projectId: projectCalendars.projectId, itemId: projectCalendars.id,
     revision: projectCalendars.revision, name: projects.name, orgId: projects.orgId }).from(projectCalendars)
@@ -46,9 +49,17 @@ export async function collectCloudCalendarReminders(now = Date.now()) {
     if (!await active.get(row.orgId)) continue;
     const item = { ...CalendarItemSchema.parse(row.data), projectId: row.projectId, id: row.itemId, revision: row.revision };
     if (item.deletedAt || item.status !== "active") continue;
+    // One series per turn of the event loop: requests are served in between.
+    await new Promise((resolve) => setImmediate(resolve));
+    const seriesKey = `${row.projectId}:${row.itemId}`;
+    if (unexpandable.get(seriesKey) === row.revision) continue;
     let expanded;
     try { expanded = occurrences(item, row.name, addDays(today, -30), addDays(today, 366)); }
-    catch (error) { console.error("[calendar] Cannot expand reminder series", item.id, error); continue; }
+    catch (error) {
+      unexpandable.set(seriesKey, row.revision);
+      console.error("[calendar] Cannot expand reminder series; skipped until it changes", item.id, error);
+      continue;
+    }
     for (const occurrence of expanded) {
       const instant = Date.parse(reminderInstant(occurrence.start, occurrence.timeZone, occurrence.recurring, item.provenance.kind === "calculated" ? item.provenance.calculation : undefined));
       for (const minutes of item.reminders) {
