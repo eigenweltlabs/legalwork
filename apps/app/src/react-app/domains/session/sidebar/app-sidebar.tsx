@@ -130,7 +130,7 @@ import {
 import { cn } from "@/lib/utils";
 import { WorkspaceIcon } from "../../../design-system/workspace-icon";
 import { UnreadDot, SessionInboxIndicators, SessionStatusIndicator, isSessionActivityStatus, type SessionStatusIndicatorProps } from "@/components/chat/session-inbox-indicators";
-import { DEFAULT_SHELL_CONFIG, useShellConfig, type ShellWindowNavKey } from "../../../shell/shell-config";
+import { DEFAULT_SHELL_CONFIG, useShellConfig } from "../../../shell/shell-config";
 import { allProjectSessions, SessionProjectHover } from "./session-project-hover";
 import { SidebarCustomization, SIDEBAR_ITEMS } from "./sidebar-customization";
 import { startSessionDrag, acceptsSessionsDrag, readSessionsDrag } from "./session-drag";
@@ -497,7 +497,6 @@ export type AppSidebarProps = {
   selectedSessionId: string | null;
   onOpenProjectFiles: (workspaceId: string) => void;
   projectFilesOpen?: boolean;
-  onOpenNavWindow?: (key: ShellWindowNavKey) => void;
   onOpenSettings?: () => void;
   onOpenProjectWindow?: SidebarContextValue["onOpenProjectWindow"];
   activeProjectView?: SidebarContextValue["activeProjectFeature"];
@@ -789,7 +788,7 @@ function AppSidebarContent(props: AppSidebarProps) {
         className="group/project-sidebar mac:**:data-[sidebar=sidebar]:bg-transparent"
       >
         <div className="flex min-h-0 flex-1">
-        {(!customizingNavigation || collapsed) && <MainActionRail client={props.accountClient} workspaceId={props.selectedWorkspaceId} actions={actions} onOpenWindow={props.onOpenNavWindow} onOpenSettings={props.onOpenSettings} unreadTasks={unreadTasks}>
+        {(!customizingNavigation || collapsed) && <MainActionRail client={props.accountClient} workspaceId={props.selectedWorkspaceId} actions={actions} onOpenSettings={props.onOpenSettings} unreadTasks={unreadTasks}>
           <EigenweltAccountMenu client={props.accountClient} workspaceId={props.selectedWorkspaceId} />
         </MainActionRail>}
         <div className={cn("lw-chat-sidebar flex min-h-0 min-w-0 flex-1 flex-col group-data-[collapsible=icon]:hidden", props.assistantActive && "hidden")}>

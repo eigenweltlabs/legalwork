@@ -654,7 +654,8 @@ export function SessionRoute() {
       navigate(workspaceSessionRoute(workspace.id, assistant.data.day.sessionId), { replace: true });
     }
   }, [assistant.data, assistantActive, selectedSessionId, navigate, setWorkspaces]);
-  const openAssistant = useCallback(async () => {
+  const assistantDisabled = !client || (!assistant.data && eigenweltEntitlementsQuery.isPending && !eigenweltEntitlementsQuery.isError);
+  const openAssistant = useCallback(async (options?: { replace?: boolean }) => {
     if (!client) return;
     if (!assistantIncluded && !assistant.data) { pendingAssistantOpen.current = true; setAssistantUpgrade("intro"); return; }
     try {
@@ -664,7 +665,7 @@ export function SessionRoute() {
       panels.setAssistantWorkspace(current.workspace.id);
       panels.adoptChat(workspacePanelKey(current.workspace.id), current.day.sessionId, current.profile.name ?? t("assistant.title"), { preserveLayout: true });
       setWorkspaces(previous => previous.some(item => item.id === current.workspace.id) ? previous : [...previous, { ...current.workspace, displayNameResolved: current.profile.name ?? t("assistant.title") }]);
-      navigate(workspaceSessionRoute(current.workspace.id, current.day.sessionId));
+      navigate(workspaceSessionRoute(current.workspace.id, current.day.sessionId), { replace: options?.replace });
     } catch (error) { toast.error(error instanceof Error ? error.message : t("assistant.unavailable")); }
   }, [client, assistantIncluded, assistant.data, navigate, setWorkspaces]);
   useEffect(() => {
@@ -2051,6 +2052,17 @@ export function SessionRoute() {
     else setNewChatOpen(true);
   }, [client, handleCreateChatInWorkspace, loading, location.key, location.state, navigate, retryingWorkspaceIds, sidebarWorkspaces]);
 
+  // Settings asks for the Assistant this way: opening it needs this route's
+  // entitlement check and upgrade dialog. The Assistant replaces the request
+  // entry, so Back returns to Settings.
+  const assistantRequest = useRef<string | null>(null);
+  useEffect(() => {
+    if (location.state?.openAssistant !== true || assistantDisabled || loading || assistantRequest.current === location.key) return;
+    assistantRequest.current = location.key;
+    navigate(location.pathname, { replace: true, state: null });
+    void openAssistant({ replace: true });
+  }, [assistantDisabled, loading, location.key, location.pathname, location.state, navigate, openAssistant]);
+
   // Latest session-list state for prev/next session tab navigation. The
   // `options` field is updated by `onSessionTabsChange` from SessionPage so we
   // only cycle through tabs the user actually opened (not artifact sessions).
@@ -2979,7 +2991,7 @@ export function SessionRoute() {
         assistantWorkspaceId: assistant.data?.workspace.id,
         assistantDay: assistant.data?.day,
         onSaveAssistantProfile: saveAssistantProfile,
-        assistantDisabled: !client || (!assistant.data && eigenweltEntitlementsQuery.isPending && !eigenweltEntitlementsQuery.isError),
+        assistantDisabled,
         onShowChats: () => navigate("/home"),
         onShowProjects: () => navigate("/projects"),
         onShowWikis: () => preferredWiki ? openWikiWorkspace(preferredWiki) : navigate("/wikis"),
