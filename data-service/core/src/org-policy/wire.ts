@@ -1,4 +1,4 @@
-// Responses, bodies and errors of the policy routes .
+// Responses, bodies and errors of the policy routes.
 import { OrgPolicyUpdateSchema, type OrgPolicyUpdate } from "../contract/index.ts";
 import { HubAuthError } from "../hub/errors.ts";
 import { HubRequestBodyError, readLimitedJson } from "../hub/request.ts";

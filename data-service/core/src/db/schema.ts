@@ -138,7 +138,7 @@ export const orgStorageConnections = pgTable("org_storage_connections", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (t) => [index("org_storage_connections_org").on(t.orgId), ...rowSecurityPolicies("org_storage_connections")]).enableRLS();
 
-// Org policies : settings and permissions a firm's
+// Org policies: settings and permissions a firm's
 // admins set for every member, which LegalWork enforces. `entries` is the
 // wire format of contract/org-policy.ts; every save takes the next
 // revision and leaves a history row. Secret values (API keys of the firm's

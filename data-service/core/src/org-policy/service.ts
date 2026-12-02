@@ -1,4 +1,4 @@
-// The firm's policy : the settings and permissions its
+// The firm's policy: the settings and permissions its
 // admins set on the Policies page, which LegalWork enforces for every member
 // (contract/org-policy.ts). Admins edit it in a browser session; a
 // member's LegalWork reads it, and the secrets it refers to, with its token.
