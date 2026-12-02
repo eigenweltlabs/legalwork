@@ -329,9 +329,6 @@ export function useSessionScrollController(
 
     observedContentHeightRef.current = content.offsetHeight;
     observedViewportHeightRef.current = container.clientHeight;
-    // Lets transcript content size itself to exactly one viewport (the blank
-    // new assistant day) without guessing the header/composer heights.
-    container.style.setProperty("--lw-transcript-viewport", `${container.clientHeight}px`);
     const observer = new ResizeObserver(() => {
       const nextContent = options.contentRef.current;
       const nextContainer = options.containerRef.current;
@@ -340,7 +337,6 @@ export function useSessionScrollController(
       const nextHeight = nextContent.offsetHeight;
       const previousContentHeight = observedContentHeightRef.current;
       const nextViewportHeight = nextContainer.clientHeight;
-      nextContainer.style.setProperty("--lw-transcript-viewport", `${nextViewportHeight}px`);
       const heightChanged = Math.abs(nextHeight - previousContentHeight) > 1 || Math.abs(nextViewportHeight - observedViewportHeightRef.current) > 1;
       observedContentHeightRef.current = nextHeight;
       observedViewportHeightRef.current = nextViewportHeight;

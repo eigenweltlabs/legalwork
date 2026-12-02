@@ -156,8 +156,6 @@ import {
 
 const EMPTY_TRANSCRIPT: UIMessage[] = [];
 const IDLE_STATUS: SessionStatus = { type: "idle" };
-// Exactly one transcript viewport (minus the transcript's py-4 padding).
-const BLANK_ASSISTANT_DAY_STYLE = { minHeight: "calc(var(--lw-transcript-viewport, 100dvh) - 2rem)" };
 const DEFAULT_COMPOSER_CONTROL_TEXT = "Help me outline the next LegalWork task.";
 const VOICE_JOB_COMPLETION_SETTLE_MS = 3_000;
 
@@ -2049,7 +2047,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
           <div ref={contentRef} className={cn("lw-session-column", emptyWelcome && "flex min-h-full flex-col justify-center")}>
             {history.loading && <div role="status" className="pointer-events-none sticky top-0 z-10 h-0 overflow-visible text-center"><span className="inline-block rounded-full bg-background/90 px-3 py-1 text-xs text-muted-foreground">{t("assistant.loading_history")}</span></div>}
             {history.error && <div className="sticky top-0 z-10 h-0 overflow-visible text-center"><button type="button" className="rounded-full bg-background px-3 py-1 text-xs text-muted-foreground" onClick={history.retry}>{t("assistant.history_failed")} · {t("scheduled.retry")}</button></div>}
-            <div style={blankAssistantDay && !pastSections.length ? BLANK_ASSISTANT_DAY_STYLE : undefined}>
+            <div className={cn(blankAssistantDay && !pastSections.length && "min-h-[calc(100dvh-12rem)]")}>
             {showOnboarding && !pastSections.length && props.assistantOnboarding && <AssistantOnboardingConversation workspaceId={props.workspaceId} state={props.assistantOnboarding.state} onIcon={props.assistantOnboarding.onIcon} onAvatarQuestionComplete={() => { sessionScroll.jumpToMessage("assistant-onboarding-avatar"); }} />}
             {pendingSessionLoad ? (showDelayedLoading ? (
               <div className="px-6 py-16">
@@ -2114,7 +2112,6 @@ export function SessionSurface(props: SessionSurfaceProps) {
                     >
                       {dailyDate && <AssistantHistory assistantChat={Boolean(props.assistantDate)} client={props.client} workspaceId={props.workspaceId} sections={pastSections} onboarding={props.assistantOnboarding?.state} />}
                       {dailyDate && pastSections.length > 0 && <AssistantDateDivider date={dailyDate} />}
-                      <div style={blankAssistantDay && pastSections.length > 0 ? BLANK_ASSISTANT_DAY_STYLE : undefined}>
                       <MessageList
                         showWelcome={!props.assistantDate}
                         welcomeVariant={snapshot?.session.metadata?.legalworkSupport === true ? "support" : undefined}
@@ -2142,7 +2139,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
                         status={props.assistantDate && (props.activePermission || props.activeQuestion) ? "ready" : status}
                         retryStatus={props.assistantDate && (props.activePermission || props.activeQuestion) ? null : retryStatusForDisplay}
                       />
-                      </div>
+                      {blankAssistantDay && pastSections.length > 0 && <div aria-hidden className="min-h-[calc(100dvh-12rem)]" />}
                     </MessageListProvider>
                   </EnvironmentVariableProvider>
                 </OpenTargetProvider>
