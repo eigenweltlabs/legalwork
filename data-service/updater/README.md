@@ -21,7 +21,7 @@ src/
   test/releases.ts   a test release key and releases it signs
 scripts/
   build.mjs          bundles dist/main.js
-  release-key.mjs    makes Eigenwelt's release key and signs a release (docs/data-service.md, Releasing)
+  release-key.mjs    makes Eigenwelt's release key and signs a release (data-service/RELEASING.md)
 ```
 
 Tests and builds: [the workspace README](../README.md).

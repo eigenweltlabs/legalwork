@@ -390,7 +390,7 @@ export type DataServiceRelease = z.infer<typeof DataServiceReleaseSchema>;
 
 /**
  * Eigenwelt's release keys (Ed25519, base64url "x"): an updater at a firm runs only a release
- * one of them signed. Empty until the first release key is made (docs/data-service.md, Releasing):
+ * one of them signed. Empty until the first release key is made (data-service/RELEASING.md):
  * until then no release verifies, and nothing updates itself.
  */
 export const DATA_SERVICE_RELEASE_KEYS: readonly string[] = [];

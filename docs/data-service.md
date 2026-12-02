@@ -2,14 +2,14 @@
 
 A firm can keep LegalWork's synced data in its own database and storage: projects and documents, wikis, Back Office, tasks, calendars, Firm Hub, team storage settings, firm policies and desktop settings. Sign-in, billing, members, models, the gateway and intake stay with Eigenwelt.
 
-The code is in [`data-service/`](../data-service/README.md): the data service (`data-service/self-hosted`), its updater (`data-service/updater`) and the data-service-core package (`data-service/core`), which Eigenwelt's platform runs for the firms it hosts.
+The code is in [`data-service/`](../data-service/README.md): the data service (`data-service/self-hosted`), its updater (`data-service/updater`) and the data-service-core package (`data-service/core`), which Eigenwelt's platform runs for the firms it hosts. This guide is for a firm's operators and admins; how Eigenwelt releases it is in [data-service/RELEASING.md](../data-service/RELEASING.md).
 
 ## How it fits together
 
 - **The firm's data service** (`data-service/self-hosted`) runs in the firm's environment with the firm's own Postgres 16 and S3-compatible object storage: a cloud provider's S3 service, or self-hosted Garage, SeaweedFS, RustFS or Ceph. MinIO's community edition is no longer maintained.
 - **It only calls out to Eigenwelt; Eigenwelt never connects in.** It can therefore sit behind the firm's VPN. LegalWork and members' browsers must reach it, and its name needs a publicly trusted certificate.
 - **Its own key, no shared secret:** at its first start the data service makes an Ed25519 key pair and keeps it in its database, sealed with `HUB_SECRET_ENC_KEY`. It signs every call to Eigenwelt with a token for exactly that call (method and path, one minute, used once), and Eigenwelt knows it by the key's RFC 7638 thumbprint. A restore of its database with its keys is the same data service.
-- **Connecting** (RFC 8628's device flow): the data service registers its key with Eigenwelt and logs a short code and its fingerprint. A firm admin enters the code on the Data service page, checks the address and the fingerprint, and approves. Nothing is connected, copied or served before that. Every admin of the firm gets an email when a data service is connected or disconnected, or its copy is stopped.
+- **Connecting** (RFC 8628's device flow, behind a token): a firm admin creates a connect token on the Data service page, and the firm's operators give it to the data service. With it, the data service registers its key with Eigenwelt and logs a short code and its fingerprint. An admin of that firm enters the code on the Data service page, checks the address and the fingerprint, and approves. Without a token of the firm nobody gets a code, so nobody can hand the firm's admins the code of a data service of their own. Nothing is connected, copied or served before that. Every admin of the firm gets an email when a data service is connected or disconnected, or its copy is stopped.
 - **One connection at a time:** each approval is a new connection, and every call names the one it was approved under. A copy of the same database elsewhere (an old host after a move) has the same key but not that approval: Eigenwelt refuses it with `data_service_replaced`, and it stops serving and asks to be connected.
 - **The poll** (every 10 s, `POST /api/data-plane/state`):
   - It reports the version, health and policy revision.
@@ -17,21 +17,21 @@ The code is in [`data-service/`](../data-service/README.md): the data service (`
   - It also reports the firm's workflows, for intake triage.
 - **Data tokens:** at sign-in and every refresh, LegalWork gets `data: { url, token, expiresAt }` next to its platform token.
   - A data token is signed with Ed25519, lives 15 minutes, and names the member, firm, role and plan.
-  - The data service checks it against our public keys (`/api/data-plane/jwks`, cached for an hour).
+  - The data service checks it against Eigenwelt's public keys (`/api/data-plane/jwks`, cached for an hour).
   - It refuses tokens for another firm and tokens of members on the revocation list. Removing a member or changing their role puts them on that list.
   - Signing out does not: LegalWork gets no new token, and the one it holds expires within 15 minutes. The same holds for the platform's own token.
 - **The platform's pages** get a browser data token from `/api/data-token` and call the data service directly. CORS allows only the platform's origin.
-- **Intake** still receives mail at Eigenwelt. For such a firm the finished task, its submission and its files wait in `data_handover`. The data service fetches them and confirms. Then our copy goes, and only what deduplication and the per-key quota need of the submission stays here.
-- **Hosted firms** are unaffected. Our routes keep serving them, and LegalWork versions without data service support keep working for them. A firm that moved gets `409 data_service_required` from our firm-data routes. Its members need a LegalWork version that knows the data service.
+- **Intake** still receives mail at Eigenwelt. For such a firm the finished task, its submission and its files wait in `data_handover`. The data service fetches them and confirms. Then Eigenwelt's copy goes; Eigenwelt keeps only what deduplication and the per-key quota need of the submission.
+- **Hosted firms** are unaffected. Eigenwelt's platform keeps serving them, and LegalWork versions without data service support keep working for them. A firm that moved gets `409 data_service_required` from the platform's firm-data routes. Its members need a LegalWork version that knows the data service.
 
 ## Statuses
 
 | Status | Meaning |
 |---|---|
 | `invited` | An operator allowed the firm to connect a data service. Nothing changed for its members. |
-| `moving` | An admin approved the firm's data service, which is copying the firm's hosted data. Our firm-data routes answer 503; LegalWork pauses team sync. **Stop the copy** on the Data service page goes back to `invited`: the firm stays hosted here, Eigenwelt forgets the data service's key, and the partial copy serves nothing. To try again, start the data service on an empty database. |
+| `moving` | An admin approved the firm's data service, which is copying the firm's hosted data. The platform's firm-data routes answer 503; LegalWork pauses team sync. **Stop the copy** on the Data service page goes back to `invited`: the firm stays hosted at Eigenwelt, Eigenwelt forgets the data service's key, and the partial copy serves nothing. To try again, start the data service on an empty database. |
 | `active` | LegalWork and the platform's pages use the data service. |
-| `disabled` | An admin disconnected it. No data tokens are issued, and the data service stops serving at its next poll; the data stays at the firm. Our firm-data routes answer `409 data_service_disconnected`. |
+| `disabled` | An admin disconnected it. No data tokens are issued, and the data service stops serving at its next poll; the data stays at the firm. The platform's firm-data routes answer `409 data_service_disconnected`. |
 
 ## Setting up a firm
 
@@ -41,18 +41,19 @@ The code is in [`data-service/`](../data-service/README.md): the data service (`
    - Deploy the data service image by digest (`ghcr.io/eigenweltlabs/legalwork-data@sha256:…`, from the release notes) with a Postgres 16 database and an S3-compatible bucket.
    - Generate its own keys (below) and keep them in the firm's secret store, backed up like the database. They cannot be replaced: without the original `HUB_SECRET_ENC_KEY` and Back Office audit keys the data service refuses to start on its database, and its backups cannot be used either.
    - Point its name (`DATA_SERVICE_PUBLIC_URL`) at it.
-4. **The firm's operators:** start the data service. It logs `data_service_connect_code` with a code such as `BDKM-QTWZ`, its fingerprint and how long the code is valid (15 minutes; then it logs a new one). They give the code to a firm admin; the fingerprint is also logged at every start (`data_service_key`).
-5. **A firm admin:** open **Data service** on the platform, enter the code and click **Look up**. The page shows the data service's address, version and fingerprint, and whose data it holds. Check them against what the operators see, then click **Connect this data service**. It copies the firm's hosted data if there is any, and activates.
+4. **A firm admin:** open **Data service** on the platform and click **Create connect token**. The token is shown once; it works for 7 days, until a data service is approved, and a new one replaces it. Give it to the firm's operators, and to nobody else: Eigenwelt never asks for it.
+5. **The firm's operators:** set it as `DATA_SERVICE_CONNECT_TOKEN` and start the data service. Without a valid token Eigenwelt answers `connect_token_invalid`, and the data service logs how to get one. It logs `data_service_connect_code` with a code such as `BDKM-QTWZ`, its fingerprint and how long the code is valid (15 minutes; then it logs a new one). They give the code to a firm admin; the fingerprint is also logged at every start (`data_service_key`).
+6. **A firm admin:** enter the code on the Data service page and click **Look up**. Only codes of data services that named the firm's token are found. The page shows the data service's address, version and fingerprint, and whose data it holds. Check them against what the operators see, then click **Connect this data service**. It copies the firm's hosted data if there is any, and activates.
    - A data service connects only where the firm's data is. It tells Eigenwelt which firm's data it holds, if any, and Eigenwelt refuses: one holding another firm's data (`data_service_holds_other_firm`); for a firm that was connected before, one with another key (`data_service_key_changed`) or an empty one (`data_service_holds_no_data`); for a firm that never was, one holding data already (`data_service_not_empty`, e.g. left from a stopped copy). A refusal does not use up the code. Only an empty data service of a firm whose data is at Eigenwelt copies it.
    - A data service that restarts after the approval and before it took it up gets it when it asks again from the same address; no new code is needed.
    - Codes are short by design: an admin can look up at most 20 codes in 10 minutes. A code is worth nothing without an admin's approval, and the data service's key is what the approval binds.
    - Secrets in the copy (hub credentials, provider keys in policies, team storage sign-ins) are opened at Eigenwelt and sealed again with the data service's `HUB_SECRET_ENC_KEY`. On the way they are sealed to a key the data service makes for the copy and never stores (X25519 with a fresh key per secret, HKDF-SHA256, AES-256-GCM, bound to the secret's table and row). Proxies that decrypt TLS on either side, such as a TLS-inspecting outbound proxy, see only ciphertext. Eigenwelt sends them only while the firm is moving, and only to the approved data service.
-6. **A firm admin:** check the data at the data service, then click **Delete the copy at Eigenwelt** on the Data service page.
-   - The signed Back Office revision history stays with us without its content key. The firm's data service starts its own signed history, whose baseline embeds the copied audit rows.
-   - Calendar subscriptions made before the move keep working: we keep only where each link goes (its hash and the firm), and send calendar apps on to the data service.
+7. **A firm admin:** check the data at the data service, then click **Delete the copy at Eigenwelt** on the Data service page.
+   - The signed Back Office revision history stays at Eigenwelt without its content key. The firm's data service starts its own signed history, whose baseline embeds the copied audit rows.
+   - Calendar subscriptions made before the move keep working: Eigenwelt keeps only where each link goes (its hash and the firm), and send calendar apps on to the data service.
    - Links made later work the same way: LegalWork gives out links at Eigenwelt, and the data service tells Eigenwelt which links it has (their hashes and members, nothing of the calendars). They therefore survive a move to another host. Calendar apps still fetch the calendar from the data service, so they must reach it.
 
-**Connecting it again:** a disconnected data service logs a new code on its own. A firm admin enters it and approves as above; the data service then serves the data it holds and copies nothing. Only the same key connects the firm again. A new address (`DATA_SERVICE_PUBLIC_URL`) is taken over at the same time; LegalWork follows within about a minute.
+**Connecting it again:** a disconnected data service asks again on its own, with a new connect token from a firm admin (set `DATA_SERVICE_CONNECT_TOKEN` and restart it; the approval used up the first one). It logs a new code; a firm admin enters it and approves as above; the data service then serves the data it holds and copies nothing. Only the same key connects the firm again. A new address (`DATA_SERVICE_PUBLIC_URL`) is taken over at the same time; LegalWork follows within about a minute.
 
 **A lost data service:** if a firm's data service is gone with its database and every backup, its key is gone too, and no other data service can take the firm over. Eigenwelt then resets the firm's data service, after a firm admin disconnected it. A new, empty data service can then be approved; if a copy of the firm's data is still kept at Eigenwelt, that copy moves to it. Until then the firm stays disconnected: LegalWork keeps members' changes on their computers instead of syncing them with an older copy at Eigenwelt, or with none. Once it is approved, LegalWork tells the new database by its dataset ID (`GET /api/sync/dataset` names the ID made with the data service's database; a restart, a restored backup or a new approval keep it, Eigenwelt's own copy names none) and fills it from members' computers instead of taking what it lacks as deleted:
 
@@ -79,7 +80,7 @@ The data moves with the data service; Eigenwelt copies nothing. Members keep wor
    GRANT legalwork_tenant, legalwork_service, legalwork_backup TO CURRENT_USER;
    ```
 5. **Restore** as the owner: `pg_restore --no-owner --role=<owner> -d <database> <dump>`, without `--exit-on-error`. Expected errors name the old server's own roles (`cloudsqlsuperuser`, `azure_pg_admin`) or `COMMENT ON EXTENSION`; the data service grants its schema again at every start. Stop at any other error.
-6. **Start the data service on the new host** with the same `HUB_SECRET_ENC_KEY`, `HUB_SECRET_ENC_KEY_VERSION` and Back Office audit keys, its new `DATABASE_URL`, storage and `DATA_SERVICE_PUBLIC_URL`. The restored database brings its key, so the fingerprint is the one the firm knows. A firm admin approves the code it logs; it serves at its new address and copies nothing.
+6. **Start the data service on the new host** with the same `HUB_SECRET_ENC_KEY`, `HUB_SECRET_ENC_KEY_VERSION` and Back Office audit keys, its new `DATABASE_URL`, storage and `DATA_SERVICE_PUBLIC_URL`, and a new connect token from a firm admin (`DATA_SERVICE_CONNECT_TOKEN`). The restored database brings its key, so the fingerprint is the one the firm knows. A firm admin approves the code it logs; it serves at its new address and copies nothing.
 7. **Delete the old host** once the new one serves. It holds the same key but not the new approval: if it still runs, Eigenwelt refuses it (`data_service_replaced`) and it stops serving. It can only ask to be connected, and an admin would see a second request with the same fingerprint at the old address; don't approve it.
 
 ## The data service's settings
@@ -93,8 +94,11 @@ The data moves with the data service; Eigenwelt copies nothing. Members keep wor
 | `BACK_OFFICE_AUDIT_PRIVATE_KEY`, `BACK_OFFICE_AUDIT_ENCRYPTION_KEY` | The firm's own Back Office audit keys: the signing key of its Back Office history and the key that encrypts its contents. |
 | `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | Its S3-compatible bucket (Object storage, below). |
 | `DATABASE_CA_PEM`, `DATABASE_TLS_SERVER_NAME` | For TLS to Postgres: the CA certificate (PEM) and the server name its certificate is checked against, both or neither. `DATABASE_URL` then carries no `sslmode` or other SSL parameters. The backup's `pg_dump` uses the same check. |
+| `DATA_SERVICE_CONNECT_TOKEN` | The connect token a firm admin created on the Data service page. Needed only to ask to be connected: first, and again after a disconnect or a move to another host. |
 | `DATA_SERVICE_UPDATER_TOKEN` | Optional: the token its updater calls `/updater/` with, 32 characters or more (Updates, below). Without it there is no updater route. |
-| `DATA_SERVICE_POLL_SECONDS`, `DATA_SERVICE_MIGRATE_ON_START`, `DATA_SERVICE_BACKUP_BEFORE_MIGRATE`, `PORT` | Optional: 10, on, on, 8080. |
+| `DATA_SERVICE_POLL_SECONDS`, `DATA_SERVICE_MIGRATE_ON_START`, `DATA_SERVICE_BACKUP_BEFORE_MIGRATE`, `PORT` | Optional: 10 (2 to 3600), 1, 1, 8080. The switches take `0` or `1`. |
+
+The data service reads all of its settings when it starts. A missing or unreadable one stops it there, with every problem in one log line (`data_service_settings_invalid`). Download links it hands out always download (`Content-Disposition: attachment`), so a file in the bucket never opens as a page at the bucket's address.
 
 It can run as several replicas. All of them serve requests. The one holding a lock in Postgres also connects, copies, polls and runs the cleanup jobs; if it stops, another takes over within about a minute. `DATABASE_URL` must therefore reach Postgres directly, not through a pooler in transaction mode. `/health` answers from the first second: `starting` while it migrates and loads its key, then whether it is connected and serving.
 
@@ -174,15 +178,3 @@ Eigenwelt signs each release; the firm decides when its data service installs on
 - **Team sign-in to cloud storage through Eigenwelt's connector (Nango).** Members connect with their own sign-in.
 - **Re-running triage on a handed-over task** from the platform's submission archive. Triage runs once, when the task is handed over.
 
-## Releasing
-
-Eigenwelt releases the data service and the data-service-core package from this repository.
-
-- **Release key, once:** `node data-service/updater/scripts/release-key.mjs new release-key.pem`. Put the printed public key into `DATA_SERVICE_RELEASE_KEYS` (`data-service/core/src/contract/data-service.ts`), and release the package and the platform with it. Until then no release verifies and nothing updates itself.
-- **Where the key lives:** only as the secret `DATA_SERVICE_RELEASE_SIGNING_KEY` of the GitHub environment `data-service-release`, never as a repository secret. The environment requires a reviewer's approval and allows only `data-service-v*` tags. A tag ruleset on `data-service-v*` lets only maintainers create those tags and blocks updating and deleting them, so a version's tag never moves to another commit. Delete the file once it is stored.
-- **If the key leaks:** make a new one, replace the old public key in `DATA_SERVICE_RELEASE_KEYS`, and release the platform, the data service and the updater. Tell firms to update their updater and to stop it until then (`docker compose stop updater`, or pause the Cloud Run job's scheduler). To change keys without a leak, add the new public key first and keep signing with the old one until firms run an updater that knows the new one: an updater refuses a release signed with a key it does not know, and the Data service page says so.
-- **Images and release:** tag `data-service-v<version>` on a commit on `dev`. The release workflow (`.github/workflows/release-data-service.yml`) stops if that version's images exist already. It pushes the data service and updater images by digest, with build provenance. After a reviewer approves, it signs `release.json` (the oldest supported version comes from `data-service/self-hosted/minimum-version`, never above the release's own) and keeps it as the run's artifact; only then do the images get the version's tag, and the run's summary lists their digests for the release notes. Firms check an image with `gh attestation verify oci://ghcr.io/eigenweltlabs/legalwork-data:<version> -R eigenweltlabs/legalwork`, and the updater image the same way.
-- **Offering it:** Eigenwelt registers `release.json` in each region of its platform, which checks the signature; data services see it at their next poll.
-- **Oldest supported version:** raise `data-service/self-hosted/minimum-version` only when older versions must stop, such as for a security fix. Data services below it pause until they are updated.
-- **Schema changes:** a new migration in `data-service/core/migrations`, never a change to one already released. A release applies its new migrations at start, after the backup (above). Eigenwelt's platform makes the same change to its own database.
-- **The data-service-core package:** tag `data-service-core-v<version>` on a commit on `dev`, with that version in `data-service/core/package.json`. `.github/workflows/release-data-service-core.yml` tests, builds and publishes `@eigenweltlabs/data-service-core` to GitHub Packages, where Eigenwelt's platform takes it at that version.

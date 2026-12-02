@@ -4,7 +4,7 @@
 # and release.json: the manifest Eigenwelt's release key signed (version, image digest,
 # oldest supported version from data-service/self-hosted/minimum-version). Firms' updaters
 # run nothing else. Eigenwelt registers it in each region to offer the update
-# (docs/data-service.md, Releasing).
+# (data-service/RELEASING.md).
 #
 # Only commits on dev are released, and each version once: a tag ruleset keeps
 # data-service-v* tags from being moved or deleted, and the workflow stops when the

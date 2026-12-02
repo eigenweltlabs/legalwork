@@ -32,4 +32,4 @@ The integration tests need a Postgres 16 server; they create and drop the databa
 docker build -f self-hosted/Dockerfile -t legalwork-data:dev .
 ```
 
-CI: `.github/workflows/ci-data-service.yml`. Releases: `.github/workflows/release-data-service.yml` (images and the signed release) and `.github/workflows/release-data-service-core.yml` (the package); see docs/data-service.md, Releasing.
+CI: `.github/workflows/ci-data-service.yml`. Releases: `.github/workflows/release-data-service.yml` (images and the signed release) and `.github/workflows/release-data-service-core.yml` (the package); see [RELEASING.md](RELEASING.md).

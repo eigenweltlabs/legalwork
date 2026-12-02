@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Eigenwelt's data service release key (docs/data-service.md, Releasing).
+// Eigenwelt's data service release key (data-service/RELEASING.md).
 //
 //   node data-service/updater/scripts/release-key.mjs new <private-key.pem>
 //     Makes a key pair: the private key goes to the file (keep it only as the GitHub
