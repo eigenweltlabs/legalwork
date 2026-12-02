@@ -6,13 +6,11 @@
 
 import type {
   CalendarFeedPlacement,
-  ConnectorOwner,
   DataCaller,
   DataFeature,
   DataHost,
   DataMember,
   DataRequestMode,
-  TeamStorageConnector,
 } from "./contract.ts";
 
 export type * from "./contract.ts";
@@ -73,12 +71,3 @@ export const firmDatasetId = (orgId: string): Promise<string | null> => dataHost
 
 export const placeCalendarFeed = (req: Request, feed: { hash: string; orgId: string }): Promise<CalendarFeedPlacement> =>
   dataHost().placeCalendarFeed(req, feed);
-
-export const teamStorageConnector: TeamStorageConnector = {
-  accessToken: (owner: ConnectorOwner, provider: string, connectionId: string, forceRefresh: boolean) =>
-    dataHost().teamStorageConnector.accessToken(owner, provider, connectionId, forceRefresh),
-  connectionStatus: (owner: ConnectorOwner, provider: string, connectionId: string) =>
-    dataHost().teamStorageConnector.connectionStatus(owner, provider, connectionId),
-  startConnection: (owner: ConnectorOwner, provider: string, flowId: string, connectionId?: string) =>
-    dataHost().teamStorageConnector.startConnection(owner, provider, flowId, connectionId),
-};

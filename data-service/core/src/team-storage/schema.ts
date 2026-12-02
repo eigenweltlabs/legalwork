@@ -29,6 +29,8 @@ const configSchema = z.discriminatedUnion("kind", [
     root: z.string().max(2048).default(""),
     accountId: z.string().min(1).max(500).optional(),
     driveId: z.string().min(1).max(1000).optional(),
+    // "team" (one account shared with everyone) is only read from older records
+    // and clients; it is saved as each member signing in, or refused.
     sharingMode: z.enum(["member", "team"]).optional(),
   }),
   z.object({

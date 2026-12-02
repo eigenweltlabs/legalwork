@@ -3,7 +3,6 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db/client.ts";
 import { orgStorageConnections } from "../db/schema.ts";
 import { decryptSecret, encryptSecret } from "../secrets/crypto.ts";
-import { teamStorageConnector } from "../host/index.ts";
 import {
   storageInputSchema,
   storageSecretKeys,
@@ -26,7 +25,7 @@ const context = (row: Pick<Row, "orgId" | "id" | "createdByUserId">) => ({
   createdByUserId: row.createdByUserId,
 });
 function input(row: Row): StorageInput {
-  return storageInputSchema.parse(JSON.parse(decryptSecret(row, context(row))));
+  return asMemberSignIn(storageInputSchema.parse(JSON.parse(decryptSecret(row, context(row)))));
 }
 function view(row: Row, value: StorageInput): TeamStorageConnection {
   const { secrets, ...settings } = value;
@@ -39,45 +38,16 @@ function view(row: Row, value: StorageInput): TeamStorageConnection {
   };
 }
 export const cloudStorageProviders = ["google-drive", "onedrive", "onedrive-personal", "sharepoint-files"];
-// Connection capabilities never leave the encrypted platform record, including
-// in the desktop sync feed. Members use the team entry's public ID instead.
-function withoutGrant(value: StorageInput): StorageInput {
+// Every member signs in to Google and Microsoft storage with their own
+// account. Firms could once share one account's sign-in with everyone; a
+// record saved that way reads as each member signing in, and its grant is
+// dropped here, so it is never used or synced and goes at the next save.
+function asMemberSignIn(value: StorageInput): StorageInput {
+  if (value.config.kind !== "oauth" || value.config.sharingMode !== "team") return value;
   const secrets = { ...value.secrets };
   delete secrets.nangoConnectionId;
   delete secrets.nangoOwnerId;
-  return { ...value, secrets };
-}
-async function storedConnection(orgId: string, id: string) {
-  const [row] = await db.select().from(orgStorageConnections)
-    .where(and(eq(orgStorageConnections.orgId, orgId), eq(orgStorageConnections.id, id)));
-  if (!row) throw new StorageSettingsError(404, "storage_not_found");
-  return input(row);
-}
-export async function sharedStorageToken(orgId: string, id: string, version: number, forceRefresh: boolean, writing: boolean) {
-  const [row] = await db.select().from(orgStorageConnections)
-    .where(and(eq(orgStorageConnections.orgId, orgId), eq(orgStorageConnections.id, id)));
-  if (!row) throw new StorageSettingsError(404, "storage_not_found");
-  const value = input(row);
-  if (row.version !== version) throw new StorageSettingsError(409, "storage_settings_conflict");
-  if (!value.enabled || value.config.kind !== "oauth" || value.config.sharingMode !== "team"
-    || !cloudStorageProviders.includes(value.config.provider) || !value.secrets.nangoConnectionId || !value.secrets.nangoOwnerId)
-    throw new StorageSettingsError(403, "storage_forbidden");
-  // `writing` is what LegalWork says it is about to do. Read-only and the folder
-  // are kept by LegalWork, not by this token: it can do whatever the connected
-  // account can, as the admin's settings page says, which is why a firm connects
-  // a dedicated account here, not a person's own.
-  if (writing && value.readOnly) throw new StorageSettingsError(403, "storage_read_only");
-  const result = await teamStorageConnector.accessToken({ orgId, userId: value.secrets.nangoOwnerId }, value.config.provider, value.secrets.nangoConnectionId, forceRefresh);
-  const [current] = await db.select({ version: orgStorageConnections.version }).from(orgStorageConnections)
-    .where(and(eq(orgStorageConnections.orgId, orgId), eq(orgStorageConnections.id, id)));
-  if (current?.version !== version) throw new StorageSettingsError(409, "storage_settings_conflict");
-  return result;
-}
-export async function sharedStorageOwner(orgId: string, id: string) {
-  const value = await storedConnection(orgId, id);
-  if (value.config.kind !== "oauth" || value.config.sharingMode !== "team" || !value.secrets.nangoOwnerId || !value.secrets.nangoConnectionId)
-    throw new StorageSettingsError(400, "invalid_storage_configuration");
-  return { owner: { orgId, userId: value.secrets.nangoOwnerId }, provider: value.config.provider, connectionId: value.secrets.nangoConnectionId };
+  return { ...value, config: { ...value.config, sharingMode: "member" }, secrets };
 }
 export async function listStorageConnections(orgId: string) {
   const rows = await db
@@ -102,7 +72,7 @@ export async function syncStorageConnections(orgId: string, nativeCloudSharing =
       id: row.id,
       version: row.version,
       updatedAt: row.updatedAt.toISOString(),
-      input: value.enabled ? withoutGrant(value) : { ...value, secrets: {} },
+      input: value.enabled ? value : { ...value, secrets: {} },
       configuredSecrets: storageSecretKeys.filter((key) => Boolean(value.secrets[key])),
     };
   });
@@ -129,37 +99,18 @@ export async function saveStorageConnection(
       teamInstallation: value.teamInstallation ?? old?.teamInstallation,
       secrets: { ...old?.secrets, ...value.secrets },
     });
-    if (value.secrets.nangoOwnerId !== undefined) throw new StorageSettingsError(400, "invalid_storage_configuration");
+    // Sign-in grants are never taken: every member signs in with their own account.
+    if (value.secrets.nangoConnectionId !== undefined || value.secrets.nangoOwnerId !== undefined)
+      throw new StorageSettingsError(400, "invalid_storage_configuration");
     if (merged.config.kind === "oauth" && cloudStorageProviders.includes(merged.config.provider)) {
+      if (merged.config.sharingMode === "team") throw new StorageSettingsError(400, "storage_shared_account_unsupported");
+      merged.config.sharingMode = "member";
       // Local handles are not meaningful on another member's machine.
       delete merged.config.accountId;
       if (merged.config.provider === "sharepoint-files" && !merged.config.driveId)
         throw new StorageSettingsError(400, "storage_drive_required");
-      if (merged.config.sharingMode === "team") {
-        const capability = value.secrets.nangoConnectionId;
-        if (capability === "") {
-          delete merged.secrets.nangoConnectionId;
-          delete merged.secrets.nangoOwnerId;
-          merged.enabled = false;
-        } else if (capability) {
-          // Reconnecting an existing grant preserves its original owner. An
-          // arbitrary new reference must belong to the admin doing the save.
-          const ownerId = capability === old?.secrets.nangoConnectionId ? old.secrets.nangoOwnerId : userId;
-          if (!ownerId) throw new StorageSettingsError(400, "invalid_storage_configuration");
-          await teamStorageConnector.connectionStatus({ orgId, userId: ownerId }, merged.config.provider, capability);
-          merged.secrets.nangoOwnerId = ownerId;
-        }
-        if (merged.enabled && (!merged.secrets.nangoConnectionId || !merged.secrets.nangoOwnerId))
-          throw new StorageSettingsError(400, "storage_signin_required");
-      } else {
-        merged.config.sharingMode = "member";
-        delete merged.secrets.nangoConnectionId;
-        delete merged.secrets.nangoOwnerId;
-      }
-      if (old?.config.kind === "oauth" && old.config.provider !== merged.config.provider && !value.secrets.nangoConnectionId)
+      if (old?.config.kind === "oauth" && old.config.provider !== merged.config.provider)
         throw new StorageSettingsError(400, "storage_kind_mismatch");
-    } else if (value.secrets.nangoConnectionId !== undefined || merged.secrets.nangoOwnerId) {
-      throw new StorageSettingsError(400, "invalid_storage_configuration");
     }
     const identity = {
       id: previous?.id ?? randomUUID(),

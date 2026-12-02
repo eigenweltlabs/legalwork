@@ -50,16 +50,6 @@ export type CalendarFeedPlacement = { origin: string };
 /** Who a request must come from before a route's database scope opens. */
 export type DataRequestMode = "browser" | "member" | "desktop" | "intake" | "anonymous";
 
-/** Whose team storage sign-in a connection is. */
-export type ConnectorOwner = { orgId: string; userId: string };
-
-/** Team storage sign-ins held by a connector broker (the platform's), if the host has one. */
-export interface TeamStorageConnector {
-  accessToken(owner: ConnectorOwner, provider: string, connectionId: string, forceRefresh: boolean): Promise<{ accessToken: string; expiresAt: string | null }>;
-  connectionStatus(owner: ConnectorOwner, provider: string, connectionId: string): Promise<unknown>;
-  startConnection(owner: ConnectorOwner, provider: string, flowId: string, connectionId?: string): Promise<unknown>;
-}
-
 /**
  * Everything the firm-data code asks of where it runs: who is calling, the
  * firm's members, whether the firm is served here, and the database scope of
@@ -115,6 +105,4 @@ export interface DataHost {
 
   /** Records a new calendar subscription link and answers the origin it is published at. */
   placeCalendarFeed(req: Request, feed: { hash: string; orgId: string }): Promise<CalendarFeedPlacement>;
-  /** Team storage sign-ins through a connector broker. */
-  teamStorageConnector: TeamStorageConnector;
 }
