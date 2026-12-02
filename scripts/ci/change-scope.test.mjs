@@ -19,6 +19,17 @@ test('documentation, isolated UI MCP and presentation changes avoid unrelated bu
   assert.equal(help.docs, true); assert.equal(help.alpha, true); assert.equal(help.engine, false);
 });
 
+test('the data service workspace runs only its own checks', () => {
+  for (const file of ['data-service/core/src/db/client.ts', 'data-service/pnpm-lock.yaml', 'data-service/README.md']) {
+    assert.deepEqual(Object.entries(changeScope([file])).filter(([, run]) => run).map(([name]) => name), ['data_service']);
+  }
+  for (const file of ['.github/workflows/ci-data-service.yml', '.github/workflows/release-data-service-core.yml']) {
+    const scope = changeScope([file]);
+    assert.equal(scope.data_service, true); assert.equal(scope.app, false); assert.equal(scope.engine, false);
+  }
+  assert.equal(changeScope(['apps/server/src/index.ts']).data_service, false);
+});
+
 test('real consumer and platform dependencies retain their checks', () => {
   assert.equal(changeScope(['apps/app/src/react-app/domains/session/send.ts']).engine, true);
   assert.equal(changeScope(['apps/app/scripts/_util.mjs']).engine, true);

@@ -72,6 +72,7 @@ jobs:
       windows_meetings: ${{ steps.plan.outputs.windows_meetings || steps.scope.outputs.windows_meetings }}
       windows_drafts: ${{ steps.plan.outputs.windows_drafts || steps.scope.outputs.windows_drafts }}
       units: ${{ ((github.event_name != 'workflow_dispatch' || inputs.replay_pr) && 'false') || steps.scope.outputs.units }}
+      data_service: ${{ steps.scope.outputs.data_service }}
       changed_files: ${{ steps.plan.outputs.changed_files }}
       targets: ${{ steps.plan.outputs.targets }}
       full_engine: ${{ steps.plan.outputs.full_engine }}
@@ -431,6 +432,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docx == 'true'
     uses: ./.github/workflows/ci-docx.yml
+
+  data-service:
+    needs: changes
+    if: needs.changes.outputs.data_service == 'true'
+    uses: ./.github/workflows/ci-data-service.yml
 
   electron-ui:
     needs: [ changes, pr-renderer ]
@@ -825,6 +831,7 @@ jobs:
       - desktop-packaging
       - portable
       - docx
+      - data-service
       - electron-ui
       - windows-meetings
       - windows-drafts
