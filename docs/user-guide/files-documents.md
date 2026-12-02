@@ -12,6 +12,8 @@ Select **Files** in the left navigation to see all your documents in one place: 
 
 The same matter shows under **Matters** and under its client. Both are the same folder.
 
+When you create a project, select **New folder** under **Project folders** to choose its place in firm storage: open **Clients** or **Matters** and select the matter, or select **Projects** for a project without a matter. The matter you choose becomes the project's matter, with its clients. To add a client or matter first, use **New client** or **New matter** in the same window; they are saved in the Back Office right away. Select **Change** on the new folder to choose another place.
+
 To work with documents:
 
 - **Upload**: select **Upload**, or drag files and folders from your computer onto the list or onto a folder. Files go into a matter's or project's folder, not into **Matters**, **Clients** or **Projects** themselves.
