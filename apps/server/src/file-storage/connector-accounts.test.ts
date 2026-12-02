@@ -271,6 +271,20 @@ test("sharing a member location removes the personal handle and makes no Nango r
   expect(calls.some(path => path.startsWith("/api/connectors"))).toBe(false);
 });
 
+test("one account is never shared with the firm", async () => {
+  let published = false;
+  const priorFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (new URL(input instanceof Request ? input.url : String(input)).pathname === "/api/storage-connections") published = true;
+    return priorFetch(input, init);
+  }, { preconnect: nativeFetch.preconnect });
+  await serve(); calls.length = 0;
+  const response = await nativeFetch(`${base}/workspace/project/storage/team`, { method: "POST", headers: { "x-legalwork-host-token": config.hostToken, "Content-Type": "application/json" }, body: JSON.stringify({ name: "Drive", config: { kind: "oauth", provider: "google-drive", accountId: account.id, root: "", sharingMode: "team" } }) });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ code: "storage_shared_account_unsupported" });
+  expect(published).toBe(false);
+  expect(calls.some(path => path.startsWith("/api/connectors"))).toBe(false);
+});
 
 test("the owner's managed agent can use generic storage while ordinary collaborators cannot", async () => {
   await serve(); const capability = connectorRuntimeCapability(config);
@@ -305,16 +319,11 @@ function sharedCloud(mode: "team" | "member"): StoredStorage {
     id: "team:af506b2e-82eb-40cd-936a-fef613abc765", workspaceId: "project", updatedAt: 1,
     team: { orgId: "firm", version: 1, installed: true } };
 }
-test("shared accounts use a team token without looking up the server owner's personal account", async () => {
-  const item = sharedCloud("team"), team = new TeamStorage(config);
-  team.list = async () => ({ connections: [item], status: { connected: true, canManage: false } });
-  let tokens = 0;
-  team.accessToken = async (_workspace, id, version) => { expect(id).toBe(item.id); expect(version).toBe(1); tokens++; return "shared-storage-access"; };
-  const bound = await new ConnectorStorageAccounts(config, team).bind(item);
-  const adapter = await withStorage(bound, async adapter => { await adapter.list(""); return adapter; });
-  expect(tokens).toBe(1); expect(calls.some(path => path.startsWith("/api/connectors"))).toBe(false);
-  item.enabled = false;
-  await expect(adapter.list("")).rejects.toMatchObject({ code: "storage_team_unavailable" });
+test("a location saved for a shared team account is used with the member's own account", async () => {
+  const bound = await new ConnectorStorageAccounts(config, new TeamStorage(config)).bind(sharedCloud("team"));
+  await withStorage(bound, adapter => adapter.list(""));
+  expect(calls).toContain("/api/connectors/google-drive/connection/token");
+  expect(calls.some(path => path.startsWith("/api/storage-connections"))).toBe(false);
 });
 test("member locations reuse the sole personal account and preserve default-off write control", async () => {
   const item = sharedCloud("member"), team = new TeamStorage(config);

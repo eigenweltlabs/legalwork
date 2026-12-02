@@ -103,12 +103,6 @@ export class TeamStorage {
       throw new ApiError(401, "storage_team_sign_in", "Sign in with your firm to manage team connections.");
     return this.fetch(identity, method, suffix, body);
   }
-  async accessToken(workspaceId: string, storageId: string, version: number, forceRefresh: boolean) {
-    const response = await this.request(workspaceId, "POST", `/${teamStorageId(storageId)}/token`, { version, forceRefresh });
-    const parsed = z.object({ accessToken: z.string().min(1) }).safeParse(response);
-    if (!parsed.success) throw new ApiError(502, "storage_team_unavailable", "The team account response was invalid.");
-    return parsed.data.accessToken;
-  }
   private async fetch(identity: Identity, method: string, suffix: string, body?: unknown): Promise<unknown> {
     let response: Response;
     const signal = AbortSignal.timeout(15_000);
@@ -233,7 +227,7 @@ export class TeamStorage {
             root: { id: item.id, name: item.name, kind: item.config.kind, writable: false,
               ...(item.config.kind === "oauth" ? { provider: item.config.provider } : {}),
             },
-            ownerOnly: isCloudStorage(item.config) && item.config.sharingMode !== "team",
+            ownerOnly: isCloudStorage(item.config),
           })),
       });
       this.cache.set(workspaceId, { identity, snapshot, at: Date.now() });
