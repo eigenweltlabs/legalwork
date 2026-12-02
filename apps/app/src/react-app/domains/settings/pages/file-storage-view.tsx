@@ -1,5 +1,5 @@
 import { ShareCloudStorageDialog } from "./share-cloud-storage-dialog";
-import { ConnectorWriteSettings, CONNECTOR_SETTINGS_CHANGED } from "../connector-write-settings";
+import { CONNECTOR_SETTINGS_CHANGED } from "../connector-write-settings";
 /** @jsxImportSource react */
 import { IntegrationAddMenu, IntegrationMoreMenu, IntegrationLibraryRow, IntegrationLibraryHeader, IntegrationSearch, IntegrationGroupHeading, IntegrationEmptyState, useIntegrationAddRequest, useIntegrationLibraryLayout } from "./integration-library";
 import { useEffect, useRef, useState } from "react";
@@ -108,7 +108,7 @@ export function FileStorageView({
   const nativeAccounts = useQuery({
     queryKey: ["storage-native-accounts", workspaceId],
     queryFn: () => client!.connectorSavedStatus(),
-    enabled: Boolean(client && workspaceId && allConnections.some(connection => connection.enabled && connection.config.kind === "oauth" && connection.config.sharingMode !== "team" && nativeDefinition(connection))),
+    enabled: Boolean(client && workspaceId && allConnections.some(connection => connection.enabled && connection.config.kind === "oauth" && nativeDefinition(connection))),
     retry: false,
     refetchInterval: 30_000,
   });
@@ -242,8 +242,7 @@ export function FileStorageView({
             <p className="text-sm text-muted-foreground">{t(!detail.enabled ? "storage.paused" : detail.team?.installed === false ? "storage.available" : "storage.enabled")}</p>
             {detail.team ? <p className="text-sm text-muted-foreground">{t(detail.teamInstallation === "optional" ? "storage.team_optional" : "storage.team_automatic")}</p> : null}
             {detail.config.kind === "oauth" && !detail.config.accountId && !nativeDefinition(detail) && detail.enabled && detail.team?.installed !== false ? <StorageOAuthSignIn client={client} workspaceId={workspaceId} connectionId={detail.id} revision={detail.updatedAt} onChanged={refresh} /> : null}
-            {detail.config.kind === "oauth" && detail.config.sharingMode !== "team" && nativeDefinition(detail) ? <Button variant={needsSignIn(detail) ? "default" : "outline"} onClick={() => { const provider = nativeDefinition(detail); if (provider) openNativeAccount(provider.id); }}>{t(needsSignIn(detail) ? "storage.oauth_connect" : "storage.account_settings")}</Button> : null}
-            {detail.team && nativeDefinition(detail) && detail.config.kind === "oauth" && detail.config.sharingMode === "team" ? <ConnectorWriteSettings id={detail.config.provider} kind="files" client={client} /> : null}
+            {detail.config.kind === "oauth" && nativeDefinition(detail) ? <Button variant={needsSignIn(detail) ? "default" : "outline"} onClick={() => { const provider = nativeDefinition(detail); if (provider) openNativeAccount(provider.id); }}>{t(needsSignIn(detail) ? "storage.oauth_connect" : "storage.account_settings")}</Button> : null}
             {detail.team && detail.teamInstallation === "optional" ? <Button variant="outline" disabled={busy || (!detail.enabled && !detail.team.installed)} onClick={() => void setTeamInstalled(detail)}>{t(detail.team.installed ? "storage.remove_local" : "storage.install")}</Button> : null}
           </div> : null}
           <DialogFooter>

@@ -27,6 +27,8 @@ const configSchema = z.discriminatedUnion("kind", [
     root: z.string().max(2048).default(""),
     /** Reuses a native connector account; never another OAuth grant. */
     accountId: z.string().min(1).max(500).optional(),
+    // "team" (one account shared with everyone) is only read from older entries;
+    // each member signs in, and sharing with "team" is refused.
     sharingMode: z.enum(["member", "team"]).optional(),
     driveId: z.string().min(1).max(1000).optional(),
   }),
