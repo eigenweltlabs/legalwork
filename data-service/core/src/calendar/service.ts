@@ -34,17 +34,34 @@ export async function visibleCalendarExport(caller: ProjectCaller, projectId?: s
 }
 /** Series that could not be expanded, at the revision that failed: skipped until they change, not tried every minute. */
 const unexpandable = new Map<string, number>();
+/** Where the next sweep starts: one that ran out of time resumes there. */
+let resumeAt = 0;
 
-export async function collectCloudCalendarReminders(now = Date.now()) {
-  const rows = await db.select({ data: projectCalendars.data, projectId: projectCalendars.projectId, itemId: projectCalendars.id,
+/**
+ * Queues the reminders that are due. One sweep spends at most `budgetMs` on
+ * series (and the one it is on): the rest follow at the next sweep, so series
+ * a member keeps changing cannot take the process's time, only delay reminders.
+ */
+export async function collectCloudCalendarReminders(now = Date.now(), { budgetMs = 2000 }: { budgetMs?: number } = {}) {
+  const listed = await db.select({ data: projectCalendars.data, projectId: projectCalendars.projectId, itemId: projectCalendars.id,
     revision: projectCalendars.revision, name: projects.name, orgId: projects.orgId }).from(projectCalendars)
     .innerJoin(projects, eq(projects.id, projectCalendars.projectId))
-    .where(and(isNull(projects.deletedAt), sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`));
+    .where(and(isNull(projects.deletedAt), sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`))
+    .orderBy(projectCalendars.projectId, projectCalendars.id);
+  const start = listed.length ? resumeAt % listed.length : 0;
+  const rows = [...listed.slice(start), ...listed.slice(0, start)];
+  const started = performance.now();
+  resumeAt = 0;
   let queued = 0;
   const today = new Date(now).toISOString().slice(0, 10);
   // Only firms this data service serves now: hosted here and subscribed.
   const active = new Map<string, Promise<boolean>>();
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
+    // Out of time: this series and the rest come first at the next sweep.
+    if (index > 0 && performance.now() - started > budgetMs) {
+      resumeAt = start + index;
+      break;
+    }
     if (!active.has(row.orgId)) active.set(row.orgId, firmIsActive(row.orgId));
     if (!await active.get(row.orgId)) continue;
     const item = { ...CalendarItemSchema.parse(row.data), projectId: row.projectId, id: row.itemId, revision: row.revision };

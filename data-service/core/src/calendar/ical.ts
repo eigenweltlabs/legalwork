@@ -7,11 +7,11 @@ import { addDays, dayInZone, zonedInstant, zoneValid } from "./dates.ts";
 export const MAX_OCCURRENCES = 10000;
 /**
  * Steps through one series, from its start. The server expands series only for
- * reminders, every minute for every firm: a step costs some 50 µs, so a series
- * may hold the process for about a second at most. A daily series reaches 50
- * years back with room to spare.
+ * reminders, every minute for every firm: a step costs some 50 µs on a fast
+ * machine and a few times that on a slow one, so a series holds the process for
+ * half a second to two. A daily series reaches 27 years back.
  */
-const MAX_STEPS = 20000;
+const MAX_STEPS = 10000;
 const components = new Set(["vevent", "vtodo", "vjournal", "vfreebusy"]);
 export function parseCalendar(text: string): ICAL.Component {
   if (Buffer.byteLength(text) > 2_000_000) throw new ApiError(413, "calendar_too_large", "Calendar imports are limited to 2 MB.");
