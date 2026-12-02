@@ -4916,13 +4916,13 @@ const de = {
   "session.permission_kind_skill": "Skill",
   "session.permission_kind_task": "Teilaufgabe",
   "session.permission_kind_todowrite": "Aufgabenliste schreiben",
-  "session.permission_message": "OpenCode bittet um die Erlaubnis fortzufahren.",
+  "session.permission_message": "LegalWork bittet um die Erlaubnis fortzufahren.",
   "session.permission_message_bash":
-    "Prüfen Sie den Umfang des Befehls, bevor Sie OpenCode fortfahren lassen.",
+    "Prüfen Sie den Umfang des Befehls, bevor Sie LegalWork fortfahren lassen.",
   "session.permission_message_corpus_folder":
     "Prüfen Sie den Ordner, bevor Sie dem Agenten erlauben, Dokumente außerhalb des Projekts zu durchsuchen.",
   "session.permission_message_edit":
-    "Prüfen Sie Datei und Diff, bevor Sie OpenCode Änderungen vornehmen lassen.",
+    "Prüfen Sie Datei und Diff, bevor Sie LegalWork Änderungen vornehmen lassen.",
   "session.permission_message_external_directory":
     "Prüfen Sie den Ordner, bevor Sie Zugriff außerhalb des Workspace gewähren.",
   "session.permission_message_read": "Prüfen Sie den angeforderten Dateizugriff, bevor Sie ihn gewähren.",
