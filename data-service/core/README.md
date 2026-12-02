@@ -24,7 +24,7 @@ It answers:
 - **The request's database scope:** `withTenantRequest` and `withServiceRequest`.
 - **The firm's members:** `loadOrgMembers`, `currentMemberRole`.
 - **Whether the firm is served here:** `firmIsActive`, `firmDataServedHere`, `relocatedFirmDataUrl`, `firmDatasetId`.
-- **Calendar links and team storage sign-ins:** `placeCalendarFeed`, `teamStorageConnector`.
+- **Calendar links:** `placeCalendarFeed`.
 
 ## Routes
 

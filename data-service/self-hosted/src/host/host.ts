@@ -10,7 +10,6 @@ import { db } from "@eigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase, withTenantDatabase } from "@eigenweltlabs/data-service-core/db/context";
 import { dataDirMembers, dataDirUsers } from "@eigenweltlabs/data-service-core/db/schema";
 import { IntakeError } from "@eigenweltlabs/data-service-core/http/errors";
-import { ConnectorError } from "@eigenweltlabs/data-service-core/team-storage/connector-error";
 import { enforceHubRateLimit, HubAuthError } from "@eigenweltlabs/data-service-core/hub/errors";
 import { OrgPolicyError } from "@eigenweltlabs/data-service-core/org-policy/service";
 import type { DataTokenClaims } from "@eigenweltlabs/data-service-core/contract";
@@ -217,19 +216,6 @@ async function placeCalendarFeed(): Promise<{ origin: string }> {
   return { origin: config.publicUrl() };
 }
 
-// --- Team storage through the connector broker -----------------------------------
-
-function brokerUnavailable(): never {
-  throw new ConnectorError(409, "connector_unavailable",
-    "Team sign-in through Eigenwelt's connector is not available at the firm's own data service. Connect members with their own sign-in.");
-}
-
-const teamStorageConnector: DataHost["teamStorageConnector"] = {
-  accessToken: async (..._args: unknown[]): Promise<{ accessToken: string; expiresAt: string | null }> => brokerUnavailable(),
-  connectionStatus: async (..._args: unknown[]): Promise<never> => brokerUnavailable(),
-  startConnection: async (..._args: unknown[]): Promise<never> => brokerUnavailable(),
-};
-
 export const dataServiceHost: DataHost = {
   withTenantRequest,
   withServiceRequest,
@@ -249,7 +235,6 @@ export const dataServiceHost: DataHost = {
   relocatedFirmDataUrl,
   firmDatasetId,
   placeCalendarFeed,
-  teamStorageConnector,
 };
 
 installDataHost(dataServiceHost);

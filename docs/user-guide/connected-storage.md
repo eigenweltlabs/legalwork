@@ -64,4 +64,6 @@ In the desktop app, Memory Drive can still refresh through LegalWork's local ser
 
 Connections shared by your firm appear alongside your other connections and are marked **Firm managed** on their detail page. Personal connections are marked **My own**. The detail page shows status, ownership and access together, with **File Storage Integration** identifying the connection type. Admins can share a connection and choose whether everyone receives it automatically or members add it themselves with **Add to Memory Drive**. Removing it from one workspace differs from removing the team's connection. Team features depend on sign-in, entitlements and role. Local connection credentials belong to the LegalWork installation running the connection. A separately operated LegalWork server has its own credentials.
 
+When an admin shares a Google Drive, OneDrive or SharePoint location with **Share with team**, only the location and its settings are shared, never the admin's account. Each member signs in with their own account under **Settings > Integrations > Files & storage** and sees the files that account can access.
+
 Related: [Files](files-documents.md), [Integrations and LegalMemory](integrations.md), [Permissions](settings-privacy.md).

@@ -3,7 +3,6 @@ import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
 import { resolveWorkspaceFile } from "../project-storage-paths.js";
 import { workspaceFileRoot } from "../project-storage.js";
-import { managedStorageCapability } from "../connectors/broker.js";
 import { hasConnectorRuntimeCapability, hasConnectorHostAuthorization } from "../connectors/capability.js";
 import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/connector-accounts.js";
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
@@ -126,7 +125,7 @@ export function registerStorageRoutes({
   };
   const personalOwner = (ctx: RequestContext) => ctx.actor?.type === "host" || ctx.actor?.scope === "owner" || (ctx.actor?.scope === "collaborator" && (hasConnectorRuntimeCapability(config, ctx.request) || hasConnectorHostAuthorization(config, ctx.request)));
   const personalAccess = (ctx: RequestContext, item: { config: import("@legalwork/types/file-storage").StorageConfig; team?: StoredStorage["team"] }) => {
-    if (isCloudStorage(item.config) && !(item.team && item.config.sharingMode === "team") && !personalOwner(ctx)) throw new ApiError(403, "storage_personal_account", "Only the server owner or their managed agent can use personal cloud accounts.");
+    if (isCloudStorage(item.config) && !personalOwner(ctx)) throw new ApiError(403, "storage_personal_account", "Only the server owner or their managed agent can use personal cloud accounts.");
   };
   const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed });
   const selected = async (ctx: RequestContext, writing = false, storageId = ctx.params.storageId) => {
@@ -243,7 +242,7 @@ export function registerStorageRoutes({
     const shared = await team.list(workspaceId);
     const owner = personalOwner(ctx);
     const candidates = [...(await personal(workspaceId)), ...shared.connections]
-      .filter((item) => item.enabled && item.team?.installed !== false && (owner || !isCloudStorage(item.config) || (item.team && item.config.sharingMode === "team")) && !(isCloudStorage(item.config) && item.config.provider === "sharepoint-files" && !item.config.driveId));
+      .filter((item) => item.enabled && item.team?.installed !== false && (owner || !isCloudStorage(item.config)) && !(isCloudStorage(item.config) && item.config.provider === "sharepoint-files" && !item.config.driveId));
     const connections = await Promise.all(candidates.map(item => accounts.bind(item)));
     const details = await readProjectDetails((await resolveWorkspace(config, workspaceId)).path);
     const linkedRoots = (details.remote?.folders ?? []).filter((folder) => owner || isTeamStorage(folder.connectionId) || !(isConnectorStorageId(folder.connectionId) || (folder.folder.namespace && /^(google-drive|onedrive|onedrive-personal|sharepoint-files):/.test(folder.folder.namespace)))).map((folder) => {
@@ -319,12 +318,11 @@ export function registerStorageRoutes({
     if (!parsed.success) throw new ApiError(400, "invalid_storage_configuration", "Check the connection fields.");
     const value = parsed.data;
     if (isCloudStorage(value.config)) {
-      if (value.config.sharingMode === "team") {
-        if (!value.config.accountId) throw new ApiError(400, "storage_account_required", "Choose a connected account to share.");
-        value.secrets.nangoConnectionId = await managedStorageCapability(config, value.config.provider, value.config.accountId);
-      }
+      // Each member signs in with their own account; one account is never shared with the firm.
+      if (value.config.sharingMode === "team")
+        throw new ApiError(400, "storage_shared_account_unsupported", "Members sign in with their own account. A shared team account is not supported.");
       delete value.config.accountId;
-      value.config.sharingMode ??= "member";
+      value.config.sharingMode = "member";
     }
     const saved = await team.request(workspaceId, "POST", "", value);
     team.invalidate(workspaceId);

@@ -3,7 +3,6 @@ import { z } from "zod";
 import { HubAuthError } from "../hub/errors.ts";
 import { HubRequestBodyError, readLimitedJson } from "../hub/request.ts";
 import { StorageSettingsError } from "./connections.ts";
-import { ConnectorError } from "./connector-error.ts";
 
 const headers = { "Cache-Control": "no-store, private", Pragma: "no-cache" };
 export const storageResponse = (data: unknown, status = 200) => Response.json(data, { status, headers });
@@ -13,7 +12,6 @@ export async function storageBody<T extends z.ZodType>(req: Request, schema: T):
   return parsed.data;
 }
 export function storageError(error: unknown) {
-  if (error instanceof ConnectorError) return storageResponse({ code: error.code }, error.status);
   if (error instanceof StorageSettingsError) return storageResponse({ code: error.code }, error.status);
   if (error instanceof HubAuthError)
     return storageResponse(
