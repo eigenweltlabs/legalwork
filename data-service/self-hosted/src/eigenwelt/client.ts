@@ -19,10 +19,13 @@ import {
   type DataCalendarFeedReport,
   type DataWorkflowReport,
 } from "@eigenweltlabs/data-service-core/contract";
+import { z } from "zod";
 import { moveKeyDigest } from "@eigenweltlabs/data-service-core/secrets/moving";
 import { VERSION } from "../config";
 import { requireIdentity } from "./identity";
 import { serviceState } from "./state";
+
+const ErrorBodySchema = z.object({ code: z.string() });
 
 export class PlatformError extends Error {
   constructor(public readonly status: number, public readonly code: string) {
@@ -47,8 +50,8 @@ async function call(platformUrl: string, path: string, init: RequestInit & { cla
   // A redirect would carry the signed request somewhere else: refused, never followed.
   const response = await fetch(url, { ...init, method, headers, redirect: "error", signal: init.signal ?? AbortSignal.timeout(60_000) });
   if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { code?: string };
-    throw new PlatformError(response.status, body.code ?? "unknown");
+    const body = ErrorBodySchema.safeParse(await response.json().catch(() => null));
+    throw new PlatformError(response.status, body.success ? body.data.code : "unknown");
   }
   return response;
 }

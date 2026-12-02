@@ -32,6 +32,7 @@
         "types": "./dist/back-office/audit-authority.d.ts",
         "default": "./dist/back-office/audit-authority.js"
       },
+      "./testing/*": null,
       "./*": {
         "types": "./dist/*.d.ts",
         "default": "./dist/*.js"

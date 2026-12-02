@@ -5,7 +5,7 @@
 // file installs it (the server and the jobs do).
 
 import { and, eq } from "drizzle-orm";
-import { installDataHost, type DataCaller, type DataFeature, type DataHost, type DataMember, type DataRequestMode } from "@eigenweltlabs/data-service-core/host";
+import { installDataHost, isDataFeature, type DataCaller, type DataFeature, type DataHost, type DataMember, type DataRequestMode } from "@eigenweltlabs/data-service-core/host";
 import { db } from "@eigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase, withTenantDatabase } from "@eigenweltlabs/data-service-core/db/context";
 import { dataDirMembers, dataDirUsers } from "@eigenweltlabs/data-service-core/db/schema";
@@ -28,7 +28,7 @@ function callerOf(claims: DataTokenClaims, isAdmin: boolean): DataCaller {
     orgRole: claims.role,
     browser: claims.via === "browser",
     isAdmin,
-    plan: { entitled: claims.plan.entitled, features: claims.plan.features as DataFeature[], adminDashboard: claims.plan.adminDashboard },
+    plan: { entitled: claims.plan.entitled, features: claims.plan.features.filter(isDataFeature), adminDashboard: claims.plan.adminDashboard },
   };
 }
 
@@ -183,8 +183,7 @@ async function currentMemberRole(orgId: string, userId: string): Promise<string 
 }
 
 /** The directory is local: a read never waits on Eigenwelt. */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-function isDirectoryUnavailable(_error: unknown): boolean {
+function isDirectoryUnavailable(): boolean {
   return false;
 }
 
@@ -207,16 +206,14 @@ async function firmDatasetId(orgId: string): Promise<string | null> {
 }
 
 /** The firm's data is here. */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-async function relocatedFirmDataUrl(_orgId: string): Promise<string | null> {
+async function relocatedFirmDataUrl(): Promise<string | null> {
   return null;
 }
 
 // --- Calendar feeds ---------------------------------------------------------------
 
 /** Subscription links point at this data service. */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-async function placeCalendarFeed(_req: Request, _feed: { hash: string; orgId: string }): Promise<{ origin: string }> {
+async function placeCalendarFeed(): Promise<{ origin: string }> {
   return { origin: config.publicUrl() };
 }
 

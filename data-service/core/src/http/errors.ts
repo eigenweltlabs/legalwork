@@ -16,7 +16,7 @@ export type IntakeErrorCode =
   // The firm's policy (org-policy/service.ts) keeps members from sharing projects.
   | "org_policy_sharing_disabled";
 
-export type IntakeErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 429;
+export type IntakeErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429;
 
 export class IntakeError extends Error {
   constructor(

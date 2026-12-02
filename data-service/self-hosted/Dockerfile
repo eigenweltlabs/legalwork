@@ -2,7 +2,7 @@
 #   docker build -f self-hosted/Dockerfile --build-arg VERSION=<version> -t <registry>/legalwork-data:<version> .
 # Runs as a non-root user; migrations apply on start, after a backup (DATA_SERVICE_MIGRATE_ON_START=0 to run them separately with `migrate`).
 
-FROM node:22.23.4-alpine AS builder
+FROM node:24.22.1-alpine AS builder
 RUN corepack enable pnpm
 WORKDIR /workspace
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
@@ -13,7 +13,7 @@ COPY core ./core
 COPY self-hosted ./self-hosted
 RUN pnpm --filter @legalwork/data-service build
 
-FROM node:22.23.4-alpine AS runner
+FROM node:24.22.1-alpine AS runner
 # pg_dump for the backup before migrating, pg_restore for going back (docs/data-service.md); its major version is the server's.
 RUN apk add --no-cache postgresql16-client
 ARG VERSION=development

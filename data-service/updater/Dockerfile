@@ -3,7 +3,7 @@
 # It runs only releases Eigenwelt's release key signed. With Docker it needs the Docker
 # socket, which is root on that machine: run it nowhere else than next to the data service.
 
-FROM node:22.23.4-alpine AS builder
+FROM node:24.22.1-alpine AS builder
 RUN corepack enable pnpm
 WORKDIR /workspace
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
@@ -16,7 +16,7 @@ COPY updater ./updater
 ARG RELEASE_BUILD=0
 RUN RELEASE_BUILD=$RELEASE_BUILD pnpm --filter @legalwork/data-service-updater build
 
-FROM node:22.23.4-alpine AS runner
+FROM node:24.22.1-alpine AS runner
 ARG VERSION=development
 ENV NODE_ENV=production UPDATER_VERSION=$VERSION
 WORKDIR /app

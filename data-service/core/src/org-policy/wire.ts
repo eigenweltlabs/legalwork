@@ -14,9 +14,11 @@ export async function policyUpdate(req: Request): Promise<OrgPolicyUpdate> {
   return parsed.data;
 }
 
+const AUTH_CODES = { 401: "unauthorized", 403: "forbidden", 404: "not_found", 429: "rate_limited" } as const;
+
 export function policyError(error: unknown) {
   if (error instanceof OrgPolicyError) return policyResponse({ ...error.details, code: error.code }, error.status);
-  if (error instanceof HubAuthError) return policyResponse({ code: "rate_limited" }, error.status);
+  if (error instanceof HubAuthError) return policyResponse({ code: AUTH_CODES[error.status] }, error.status);
   if (error instanceof HubRequestBodyError) return policyResponse({ code: "invalid_org_policy_request" }, error.status);
   // Never serialize encryption, Clerk or database errors.
   console.error(JSON.stringify({ event: "org_policy_unavailable", errorType: error instanceof Error ? error.name : "Unknown" }));

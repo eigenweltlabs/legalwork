@@ -1,0 +1,11 @@
+# The image builds install their own dependencies and build from source:
+# nothing built or installed on the host goes into the build context.
+**/node_modules
+**/dist
+**/.turbo
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+!**/.env.example
+**/.DS_Store
+self-hosted/compose

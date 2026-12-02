@@ -5,13 +5,13 @@
 // directory Eigenwelt sends). Either installs itself with installDataHost().
 
 /** The plan features firm-data routes are gated on. */
-export type DataFeature =
-  | "admin_hub"
-  | "settings_presets"
-  | "org_management"
-  | "premium_models"
-  | "intake"
-  | "org_policies";
+export const DATA_FEATURES = ["admin_hub", "settings_presets", "org_management", "premium_models", "intake", "org_policies"] as const;
+export type DataFeature = (typeof DATA_FEATURES)[number];
+
+/** Whether a feature named on the wire is one the firm-data code knows; others are dropped. */
+export function isDataFeature(value: string): value is DataFeature {
+  return DATA_FEATURES.some((feature) => feature === value);
+}
 
 /** What the firm's subscription allows, decided by the control plane. */
 export type DataPlan = {

@@ -15,7 +15,7 @@ const result = await build({
   outfile: path.join(root, "dist/main.js"),
   bundle: true,
   platform: "node",
-  target: "node22",
+  target: "node24",
   format: "esm",
   sourcemap: true,
   metafile: true,

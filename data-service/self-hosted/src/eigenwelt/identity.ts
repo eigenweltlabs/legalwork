@@ -51,11 +51,11 @@ async function identityOf(publicKey: string, privateKey: string): Promise<Identi
 
 /** Loads this data service's key, making it at the first start. Replicas starting together keep the one that was stored first. */
 export async function loadIdentity(): Promise<Identity> {
-  const made = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
-  if (!made.x || !made.d) throw new Error("cannot make the data service's key");
+  const { x: publicKey, d: privateKey } = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
+  if (!publicKey || !privateKey) throw new Error("cannot make the data service's key");
   const row = await withServiceDatabase("data-service/identity", async () => {
     await db.execute(sql`INSERT INTO data_service_identity (id, public_key, private_key)
-      VALUES (1, ${made.x}, ${JSON.stringify(sealWithKeyRing(made.d as string, AAD))}::jsonb) ON CONFLICT (id) DO NOTHING`);
+      VALUES (1, ${publicKey}, ${JSON.stringify(sealWithKeyRing(privateKey, AAD))}::jsonb) ON CONFLICT (id) DO NOTHING`);
     const result = await db.execute<{ public_key: string; private_key: EncryptedSecret }>(sql`SELECT public_key, private_key FROM data_service_identity WHERE id = 1`);
     return result.rows[0];
   });

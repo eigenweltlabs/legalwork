@@ -53,7 +53,7 @@ export class Updater {
     } catch (error) {
       // An outcome must reach Eigenwelt, or it offers the same version again: kept for the next
       // check while the data service is away (no answer, or 5xx), not when it refused the report.
-      const code = (error as { status?: number }).status;
+      const code = error instanceof Object && "status" in error && typeof error.status === "number" ? error.status : undefined;
       if (OUTCOMES.has(status.state) && (code === undefined || code >= 500)) this.undelivered = status;
       else this.options.log?.("updater_report_not_delivered", { state: status.state, status: code ?? null });
     }

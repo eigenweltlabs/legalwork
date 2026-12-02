@@ -52,7 +52,7 @@ src/
   desktop/         members' desktop settings
   secrets/         secrets at rest, and sealed for moving a firm's data
   http/            request and error helpers
-  testing/         a stand-in S3 for tests
+  testing/         a stand-in S3 for this workspace's tests (not published)
 migrations/        the database of a firm's data service, applied in name order
 ```
 

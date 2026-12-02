@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { DataStateResponse } from "@eigenweltlabs/data-service-core/contract";
-import type { DataFeature } from "@eigenweltlabs/data-service-core/host";
+import { isDataFeature } from "@eigenweltlabs/data-service-core/host";
 import { listWorkflows, policyRevision } from "@eigenweltlabs/data-service-core/api";
 import { db } from "@eigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
@@ -63,7 +63,7 @@ export async function pollOnce(): Promise<DataStateResponse> {
   await updateServiceState({
     status,
     directoryHash: complete ? answer.directoryHash : state.directoryHash,
-    ...(answer.directory ? { plan: { ...answer.directory.firm.plan, features: answer.directory.firm.plan.features as DataFeature[] } } : {}),
+    ...(answer.directory ? { plan: { ...answer.directory.firm.plan, features: answer.directory.firm.plan.features.filter(isDataFeature) } } : {}),
   });
   // Tasks only once the firm's data is here; while it moves they wait upstream.
   if (status === "active") {

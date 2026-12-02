@@ -79,8 +79,8 @@ export async function handle(request: Request): Promise<Response> {
     }, { status: 503, headers: { ...cors, "Retry-After": "300", "Cache-Control": "no-store" } });
   }
   const matched = matchRoute(url.pathname);
-  type Handler = (req: Request, context: { params: Promise<Record<string, string | string[]>> }) => Promise<Response>;
-  const handler = matched && METHODS.has(request.method) ? (matched.route.module[request.method] as Handler | undefined) : undefined;
+  const exported = matched && METHODS.has(request.method) ? matched.route.module[request.method] : undefined;
+  const handler = isHandler(exported) ? exported : undefined;
   if (!matched || !handler) return new Response("Not found", { status: 404, headers: cors });
   const response = await handler(request, { params: Promise.resolve(matched.params) });
   if (Object.keys(cors).length === 0) return response;
@@ -118,6 +118,13 @@ function countedBody(req: IncomingMessage): Readable {
   return counted;
 }
 
+type Handler = (req: Request, context: { params: Promise<Record<string, string | string[]>> }) => Promise<Response>;
+
+/** A route module's export for a method: the generated routes export only handlers under those names. */
+function isHandler(value: unknown): value is Handler {
+  return typeof value === "function";
+}
+
 function toRequest(req: IncomingMessage): Request {
   const base = config.publicUrl();
   const headers = new Headers();
@@ -126,6 +133,8 @@ function toRequest(req: IncomingMessage): Request {
     for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
   }
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  // Node's web streams and fetch's are the same at runtime but typed apart:
+  // the only casts in this service bridge the two.
   return new Request(requestUrl(req.url, base), {
     method: req.method,
     headers,

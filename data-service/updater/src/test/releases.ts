@@ -3,7 +3,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import type { SignedDataServiceRelease } from "@eigenweltlabs/data-service-core/contract";
 
 const pair = generateKeyPairSync("ed25519");
-export const testKey = pair.publicKey.export({ format: "jwk" }).x as string;
+export const testKey = pair.publicKey.export({ format: "jwk" }).x ?? "";
 export const digest = (n: number) => n.toString(16).padStart(64, "0");
 
 export function signedRelease(version: string, fields: Record<string, unknown> = {}, key = pair.privateKey): SignedDataServiceRelease {

@@ -4,10 +4,25 @@
 // roles/iam.serviceAccountUser on the service's account). Cloud Run sends traffic to
 // a revision only once it is ready; one that serves the wrong version is taken out
 // by sending all traffic back to the previous revision.
+import { z } from "zod";
 import type { Backend } from "./backend";
 
-type Json = Record<string, any>;
 type Fetch = typeof fetch;
+
+// Only the fields used here; the service's template goes back as it came.
+const TokenSchema = z.object({ access_token: z.string() });
+const OperationSchema = z.object({
+  name: z.string().optional(),
+  done: z.boolean().optional(),
+  error: z.object({ message: z.string().optional() }).optional(),
+});
+type Operation = z.infer<typeof OperationSchema>;
+const ServiceSchema = z.object({
+  latestReadyRevision: z.string().optional(),
+  latestCreatedRevision: z.string().optional(),
+  trafficStatuses: z.array(z.object({ revision: z.string().optional(), percent: z.number().optional() })).optional(),
+  template: z.looseObject({ containers: z.array(z.looseObject({ image: z.string().optional() })).min(1), revision: z.string().optional() }),
+});
 /** The revision that served before the swap, to send traffic back to. */
 export type CloudRunHandle = { previousRevision: string | null };
 
@@ -26,10 +41,10 @@ export class CloudRunBackend implements Backend<CloudRunHandle> {
       headers: { "Metadata-Flavor": "Google" },
     });
     if (!response.ok) throw new Error(`no service account token (${response.status})`);
-    return (await response.json() as Json).access_token;
+    return TokenSchema.parse(await response.json()).access_token;
   }
 
-  private async call(method: string, url: string, body?: unknown): Promise<Json> {
+  private async call(method: string, url: string, body?: unknown): Promise<unknown> {
     const response = await this.fetcher(url, {
       method,
       headers: { Authorization: `Bearer ${await this.token()}`, "Content-Type": "application/json" },
@@ -40,12 +55,16 @@ export class CloudRunBackend implements Backend<CloudRunHandle> {
     return text ? JSON.parse(text) : {};
   }
 
+  private async readService(): Promise<z.infer<typeof ServiceSchema>> {
+    return ServiceSchema.parse(await this.call("GET", `${API}/${this.service}`));
+  }
+
   /** Waits for a long-running operation; its error, if it failed. */
-  private async settle(operation: Json): Promise<void> {
-    let current = operation;
+  private async settle(started: unknown): Promise<void> {
+    let current: Operation = OperationSchema.parse(started);
     for (let attempt = 0; !current.done && attempt < 180; attempt++) {
       await this.sleep(5_000);
-      current = await this.call("GET", `${API}/${current.name}`);
+      current = OperationSchema.parse(await this.call("GET", `${API}/${current.name}`));
     }
     if (!current.done) throw new Error("Cloud Run did not finish the deployment in 15 minutes");
     if (current.error) throw new Error(`Cloud Run: ${current.error.message ?? "the deployment failed"}`);
@@ -55,15 +74,15 @@ export class CloudRunBackend implements Backend<CloudRunHandle> {
   async prepare(): Promise<void> {}
 
   async swap(image: string): Promise<CloudRunHandle> {
-    const service = await this.call("GET", `${API}/${this.service}`);
+    const service = await this.readService();
     // The revision that serves now; after an earlier rollback that is not the latest ready one.
-    const serving = ((service.trafficStatuses ?? []) as Json[])
-      .filter((status) => status.revision && Number(status.percent ?? 0) > 0)
-      .sort((a, b) => Number(b.percent) - Number(a.percent))[0]?.revision as string | undefined;
-    const handle = { previousRevision: serving ?? (service.latestReadyRevision as string | undefined) ?? null };
-    const template = structuredClone(service.template);
-    template.containers[0].image = image;
-    delete template.revision;
+    const serving = (service.trafficStatuses ?? [])
+      .filter((status) => status.revision && (status.percent ?? 0) > 0)
+      .sort((a, b) => (b.percent ?? 0) - (a.percent ?? 0))[0]?.revision;
+    const handle = { previousRevision: serving ?? service.latestReadyRevision ?? null };
+    const [first, ...others] = service.template.containers;
+    const { revision: _revision, ...kept } = service.template;
+    const template = { ...kept, containers: [{ ...first, image }, ...others] };
     try {
       await this.settle(await this.call("PATCH", `${API}/${this.service}?updateMask=template,traffic`, {
         template,
@@ -78,7 +97,7 @@ export class CloudRunBackend implements Backend<CloudRunHandle> {
   }
 
   async alive(): Promise<boolean> {
-    const service = await this.call("GET", `${API}/${this.service}`);
+    const service = await this.readService();
     return service.latestReadyRevision === service.latestCreatedRevision;
   }
 
@@ -87,7 +106,7 @@ export class CloudRunBackend implements Backend<CloudRunHandle> {
   async rollBack(handle: CloudRunHandle): Promise<void> {
     const { previousRevision } = handle;
     if (!previousRevision) return;
-    const service = await this.call("GET", `${API}/${this.service}`);
+    const service = await this.readService();
     await this.settle(await this.call("PATCH", `${API}/${this.service}?updateMask=template,traffic`, {
       template: service.template,
       traffic: [{ type: "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION", revision: previousRevision.split("/").pop(), percent: 100 }],

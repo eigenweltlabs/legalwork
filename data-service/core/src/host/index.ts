@@ -16,20 +16,22 @@ import type {
 } from "./contract.ts";
 
 export type * from "./contract.ts";
+export { DATA_FEATURES, isDataFeature } from "./contract.ts";
 
 // Kept on the global object: a bundler that loads this module twice (one
 // copy per route bundle) still shares one host.
-const HOST = Symbol.for("@eigenweltlabs/data-service-core/host");
-type Registry = { [HOST]?: DataHost };
+declare global {
+  var __eigenweltlabsDataServiceHost: DataHost | undefined;
+}
 
 /** Makes `host` answer for the firm-data code in this process. */
 export function installDataHost(host: DataHost): void {
-  (globalThis as Registry)[HOST] = host;
+  globalThis.__eigenweltlabsDataServiceHost = host;
 }
 
 /** The installed host. */
 export function dataHost(): DataHost {
-  const host = (globalThis as Registry)[HOST];
+  const host = globalThis.__eigenweltlabsDataServiceHost;
   if (!host) throw new Error("No firm-data host is installed: call installDataHost() before serving firm data.");
   return host;
 }
