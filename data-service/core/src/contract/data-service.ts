@@ -390,10 +390,9 @@ export type DataServiceRelease = z.infer<typeof DataServiceReleaseSchema>;
 
 /**
  * Eigenwelt's release keys (Ed25519, base64url "x"): an updater at a firm runs only a release
- * one of them signed. Empty until the first release key is made (data-service/RELEASING.md):
- * until then no release verifies, and nothing updates itself.
+ * one of them signed (data-service/RELEASING.md). Made on 2 December 2026.
  */
-export const DATA_SERVICE_RELEASE_KEYS: readonly string[] = [];
+export const DATA_SERVICE_RELEASE_KEYS: readonly string[] = ["Ix8vKjlTAmbxVOvLyQwzKY3Jnm8RABsGg41_gZgYF_4"];
 
 /** The manifest exactly as signed (its bytes, not a re-serialization) and its Ed25519 signature (base64url). */
 export const SignedDataServiceReleaseSchema = z.object({
