@@ -10,6 +10,7 @@ import { probeMcpServer, registerMcpClient, legalworkMcpClientIdentity, type Mcp
 import type { PluginImportPlan } from "./plugin-imports.js";
 import { evaluateImportRequirements } from "./plugin-import-requirements.js";
 import { connectorProgramAvailable } from "./connector-program.js";
+import { mcpOAuthRedirectUri } from "./loopback-ports.js";
 
 type ImportTarget = { workspace: string; scope: PluginImportScope; current: Record<string, unknown>; installed?: CloudImportedPlugin; available?: CloudImportedPlugin[] };
 export async function currentPluginImportTarget(config: ServerConfig, workspaceId: string, workspace: string, scope: PluginImportScope, pluginId: string): Promise<ImportTarget> {
@@ -62,7 +63,7 @@ async function checkRemote(check: ConnectorImportCheck, config: Record<string, u
   // permissions does not justify replacing or rejecting the source restriction.
   if (typeof oauth.client_id === "string" && oauth.client_id) {
     if (oauth.client_id === (options.clientMetadataUrl || process.env.LEGALWORK_MCP_CLIENT_METADATA_URL)) {
-      try { await legalworkMcpClientIdentity(probe, typeof oauth.redirect_uri === "string" ? oauth.redirect_uri : "http://127.0.0.1:19876/mcp/oauth/callback", options); }
+      try { await legalworkMcpClientIdentity(probe, typeof oauth.redirect_uri === "string" ? oauth.redirect_uri : mcpOAuthRedirectUri(), options); }
       catch (error) { return blocked("client_metadata", error instanceof Error ? error.message : "LegalWork's client metadata is unavailable.", true); }
     }
     const methods = probe.oauth?.tokenEndpointAuthMethods;
@@ -73,7 +74,7 @@ async function checkRemote(check: ConnectorImportCheck, config: Record<string, u
     }
     return { ...check, status: "setup", code: "sign_in", message: "Sign in after importing. The provider must allow this registered application's callback, your account and connections from the LegalWork server." };
   }
-  const redirectUri = typeof oauth.redirect_uri === "string" ? oauth.redirect_uri : `http://127.0.0.1:${typeof oauth.callback_port === "number" ? oauth.callback_port : 19876}/mcp/oauth/callback`;
+  const redirectUri = typeof oauth.redirect_uri === "string" ? oauth.redirect_uri : typeof oauth.callback_port === "number" ? `http://127.0.0.1:${oauth.callback_port}/mcp/oauth/callback` : mcpOAuthRedirectUri();
   try {
     const identity = await legalworkMcpClientIdentity(probe, redirectUri, options);
     if (identity) {

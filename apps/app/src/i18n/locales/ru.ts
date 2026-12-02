@@ -390,7 +390,7 @@ export default {
   "mcp.auth.authorization_still_required": "Авторизация все еще требуется. Попробуйте еще раз, чтобы перезапустить поток.",
   "mcp.auth.callback_invalid": "Вставьте callback URL или параметр code, чтобы завершить OAuth.",
   "mcp.auth.callback_label": "Callback URL или code",
-  "mcp.auth.callback_placeholder": "http://127.0.0.1:19876/mcp/oauth/callback?code=...",
+  "mcp.auth.callback_placeholder": "http://127.0.0.1:<port>/callback?code=...",
   "mcp.auth.cancel": "Отмена",
   "mcp.auth.client_registration_required": "Перед продолжением OAuth требуется регистрация клиента.",
   "mcp.auth.complete_connection": "Завершить подключение",

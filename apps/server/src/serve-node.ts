@@ -23,6 +23,8 @@ export type ServeOptions = {
   idleTimeout?: number;
   /** When set, serve HTTPS instead of HTTP. */
   tls?: ServeTlsOptions;
+  /** Reject an occupied port instead of falling back to an OS-assigned one. */
+  strictPort?: boolean;
 };
 
 export type ServeResult = {
@@ -234,7 +236,7 @@ export function serve(options: ServeOptions): Promise<ServeResult> {
       let server;
       try { server = start(options.port); }
       catch (error) {
-        if (!(error instanceof Error) || !("code" in error) || error.code !== "EADDRINUSE") throw error;
+        if (options.strictPort || !(error instanceof Error) || !("code" in error) || error.code !== "EADDRINUSE") throw error;
         server = start(0);
       }
       const port = server.port;
@@ -301,7 +303,7 @@ export function serve(options: ServeOptions): Promise<ServeResult> {
     // (port 0) instead of failing the whole startup.
     let retriedFreePort = false;
     server.on("error", (error: NodeJS.ErrnoException) => {
-      if (error.code === "EADDRINUSE" && !retriedFreePort) {
+      if (error.code === "EADDRINUSE" && !retriedFreePort && !options.strictPort) {
         retriedFreePort = true;
         server.listen(0, hostname);
         return;

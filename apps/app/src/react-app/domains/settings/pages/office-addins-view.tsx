@@ -163,6 +163,14 @@ export function OfficeAddinsView() {
         <AlertDescription>{t("office_addins.about_body")}</AlertDescription>
       </Alert>
 
+      {status?.portMovedFrom && status.port ? (
+        <Alert>
+          <TriangleAlert />
+          <AlertTitle>{t("office_addins.port_moved_title")}</AlertTitle>
+          <AlertDescription>{t("office_addins.port_moved_body", { previous: status.portMovedFrom, port: status.port })}</AlertDescription>
+        </Alert>
+      ) : null}
+
       {status && !status.supported ? (
         <Alert>
           <Info />
@@ -241,7 +249,7 @@ export function OfficeAddinsView() {
             </LayoutSectionItemHeader>
             <div className="flex flex-col gap-1.5">
               <StatusRow ok={status.certTrusted} label={t("office_addins.cert_trusted")} />
-              <StatusRow ok={status.enabled} label={t("office_addins.listener_running", { port: status.port })} />
+              <StatusRow ok={status.listenerRunning} label={t("office_addins.listener_running", { port: status.port ?? "" })} />
             </div>
           </LayoutSectionItem>
         </LayoutSection>

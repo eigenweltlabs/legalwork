@@ -393,7 +393,7 @@ jobs:
         if: startsWith(matrix.area, 'server')
         run: |
           reserved="$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
-          sudo sysctl -w "net.ipv4.ip_local_reserved_ports=${reserved:+$reserved,}43117-43119"
+          sudo sysctl -w "net.ipv4.ip_local_reserved_ports=${reserved:+$reserved,}47000-48999"
       - name: Verify generated sources
         run: node scripts/gen-core-skills.mjs --check
       - if: matrix.area == 'openui'
@@ -574,11 +574,12 @@ jobs:
         with:
           bun-version: 1.4.4
 
+      # Sign-in fixtures bind ports of the loopback callback range (apps/server/src/loopback-ports.ts).
       - name: Reserve fixed sign-in ports from Linux ephemeral allocation
         if: runner.os == 'Linux' && needs.changes.outputs.server == 'true'
         run: |
           reserved="$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
-          sudo sysctl -w "net.ipv4.ip_local_reserved_ports=${reserved:+$reserved,}43117-43119"
+          sudo sysctl -w "net.ipv4.ip_local_reserved_ports=${reserved:+$reserved,}47000-48999"
 
       - name: Install dependencies
         uses: ./.github/actions/install-dependencies

@@ -8,8 +8,8 @@ import { EIGENWELT_SIGN_IN_TIMEOUT_MS } from "./eigenwelt-checkout.js";
  * dance so the desktop app never sees Clerk configuration and the engine
  * needs no auth plugin:
  *
- *   1. startEigenweltSignIn() binds a loopback port from a fixed,
- *      pre-registered list, generates PKCE verifier+challenge and a random
+ *   1. startEigenweltSignIn() binds a loopback port from the account's own
+ *      sign-in ports (loopback-ports.ts), generates PKCE verifier+challenge and a random
  *      `state`, and returns the platform interstitial URL
  *      (https://platform.eigenweltlabs.com/desktop/connect) for the app to open.
  *   2. The interstitial runs under the user's normal web session: sign-in if
@@ -31,6 +31,8 @@ import { EIGENWELT_SIGN_IN_TIMEOUT_MS } from "./eigenwelt-checkout.js";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
+import { listenOnLoopback, loopbackPortCandidates, LoopbackPortsBusyError } from "./loopback-ports.js";
+
 import {
   readRuntimeOpencodeConfig,
   writeRuntimeOpencodeConfig,
@@ -39,9 +41,12 @@ import { resolveModelLimit } from "./model-limits.js";
 import { nativeGatewayModelControls, nativeProviderModels, type OpenCodeModelConfig, type NativeProviderModels } from "./opencode-model-config.js";
 import type { ServerConfig } from "./types.js";
 
-/** Pre-registered as exact redirect URIs on the Clerk OAuth application —
- * loopback ports cannot be random. Keep in sync with the platform. */
-export const EIGENWELT_LOOPBACK_PORTS = [43117, 43118, 43119] as const;
+/** The ports this account's sign-ins try, in order. Clerk accepts any loopback
+ * port (RFC 8252); the platform accepts LOOPBACK_CALLBACK_RANGE. On a shared
+ * Windows host each account starts on a port of its own. */
+export function eigenweltSignInPorts(): number[] {
+  return loopbackPortCandidates("eigenweltSignIn");
+}
 
 const DEFAULT_WAIT_TIMEOUT_MS = 120_000;
 
@@ -330,31 +335,30 @@ export function parseEigenweltAccountIdentity(value: unknown): EigenweltAccountI
 
 type LoopbackHandler = (req: IncomingMessage, res: ServerResponse, port: number) => void;
 
-function listenOnLoopback(port: number, handler: LoopbackHandler): Promise<Server | null> {
-  return new Promise<Server | null>((resolve) => {
-    const candidate = createServer((req, res) => handler(req, res, port));
-    candidate.once("error", () => resolve(null));
-    candidate.listen(port, "127.0.0.1", () => resolve(candidate));
-  });
-}
-
 async function bindLoopback(handler: LoopbackHandler): Promise<{ server: Server; port: number }> {
-  for (const port of EIGENWELT_LOOPBACK_PORTS) {
-    const server = await listenOnLoopback(port, handler);
-    if (server) return { server, port };
-  }
+  let port = 0;
+  const server = createServer((req, res) => handler(req, res, port));
+  const bind = async (ports: readonly number[]) => {
+    try {
+      port = await listenOnLoopback(server, ports);
+      return true;
+    } catch (error) {
+      if (error instanceof LoopbackPortsBusyError) return false;
+      throw error;
+    }
+  };
+  if (await bind(eigenweltSignInPorts())) return { server, port };
   // Every port is taken. This server's own unfinished sign-ins give theirs
   // up, oldest first; the new sign-in takes the first port that frees.
-  for (const [port, loopback] of [...openLoopbacks]) {
+  for (const [openPort, loopback] of [...openLoopbacks]) {
     if (!loopback.replaceable()) continue;
     await loopback.replace();
-    const server = await listenOnLoopback(port, handler);
-    if (server) return { server, port };
+    if (await bind([openPort])) return { server, port };
   }
-  // Only another program can still hold them, typically another LegalWork
-  // app in the middle of its own sign-in.
+  // Only other programs can still hold them: on a shared computer, typically
+  // other people's LegalWork in the middle of their own sign-ins.
   throw new Error(
-    `Sign-in ports are busy (${EIGENWELT_LOOPBACK_PORTS.join(", ")}). Another LegalWork app is signing in to Eigenwelt. Finish or close that sign-in and try again.`,
+    "Sign-in ports are busy. Other LegalWork sign-ins on this computer are using them. Finish or close any open sign-in and try again.",
   );
 }
 

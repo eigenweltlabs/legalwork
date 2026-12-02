@@ -8,6 +8,7 @@ import { ApiError } from "./errors.js";
 import { connectorConfigVariables, isCredentialHeader } from "./connector-config.js";
 import { assessImportedConnector, importedConnectorScope } from "./connector-import-compatibility.js";
 import { connectorProgramAvailable } from "./connector-program.js";
+import { preferredLoopbackPort } from "./loopback-ports.js";
 
 const MAX_CONFIG_BYTES = 16 * 1024 * 1024;
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }
@@ -130,12 +131,12 @@ export function normalizeImportedConnector(original: Record<string, unknown>, wa
       ...(typeof (oauth.callbackPort ?? oauth.callback_port) === "number" ? { callbackPort: oauth.callbackPort ?? oauth.callback_port } : {}),
       ...(typeof (oauth.redirectUri ?? oauth.callbackUrl ?? oauth.callback_url) === "string" ? { redirectUri: oauth.redirectUri ?? oauth.callbackUrl ?? oauth.callback_url } : {}),
     };
-    if (record(config.oauth) && !config.oauth.redirectUri && config.oauth.clientId && provider === "claude") config.oauth.redirectUri = `http://localhost:${typeof config.oauth.callbackPort === "number" ? config.oauth.callbackPort : 19876}/callback`;
+    if (record(config.oauth) && !config.oauth.redirectUri && config.oauth.clientId && provider === "claude") config.oauth.redirectUri = `http://localhost:${typeof config.oauth.callbackPort === "number" ? config.oauth.callbackPort : preferredLoopbackPort("mcpOAuth")}/callback`;
     if (record(config.oauth) && typeof config.oauth.redirectUri === "string") {
       try {
         const callback = new URL(config.oauth.redirectUri);
         if (callback.hostname === "127.0.0.1" && callback.protocol === "http:" && !callback.port) {
-          callback.port = String(typeof config.oauth.callbackPort === "number" ? config.oauth.callbackPort : 19876);
+          callback.port = String(typeof config.oauth.callbackPort === "number" ? config.oauth.callbackPort : preferredLoopbackPort("mcpOAuth"));
           config.oauth.redirectUri = callback.toString();
         }
       } catch { /* Compatibility assessment reports invalid callbacks. */ }
@@ -152,7 +153,7 @@ export function normalizeImportedConnector(original: Record<string, unknown>, wa
       try {
         const url = new URL(config.url);
         if (url.hostname === "mcp.context7.com" && /^\/mcp(?:\/oauth)?\/?$/.test(url.pathname)) {
-          const port = typeof oauth.callbackPort === "number" ? oauth.callbackPort : 19876;
+          const port = typeof oauth.callbackPort === "number" ? oauth.callbackPort : preferredLoopbackPort("mcpOAuth");
           config.oauth = { ...oauth, redirectUri: `http://localhost:${port}/mcp/oauth/callback` };
         }
       } catch { /* Unresolved URL templates are handled by connector setup. */ }

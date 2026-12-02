@@ -393,7 +393,7 @@ export default {
   "mcp.auth.authorization_still_required": "Vẫn cần xác thực. Thử lại để khởi động lại luồng.",
   "mcp.auth.callback_invalid": "Dán URL callback hoặc tham số code để hoàn tất OAuth.",
   "mcp.auth.callback_label": "URL callback hoặc mã code",
-  "mcp.auth.callback_placeholder": "http://127.0.0.1:19876/mcp/oauth/callback?code=...",
+  "mcp.auth.callback_placeholder": "http://127.0.0.1:<port>/callback?code=...",
   "mcp.auth.cancel": "Hủy",
   "mcp.auth.client_registration_required": "Cần đăng ký client trước khi tiếp tục OAuth.",
   "mcp.auth.complete_connection": "Hoàn tất kết nối",

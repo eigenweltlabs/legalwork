@@ -10,10 +10,10 @@ async function fixture() {
   const dist = join(root, "dist"), data = join(root, "profile");
   await Promise.all([mkdir(dist), mkdir(data)]);
   await writeFile(join(root, "package.json"), '{"type":"module"}');
-  await writeFile(join(dist, "word-addin.js"), 'export const buildWordAddinManifest=()=>"owned-fixture";export const loadOfficeConnectionToken=async()=>"fixture";');
+  await writeFile(join(dist, "word-addin.js"), 'export const buildWordAddinManifest=(input)=>"owned-fixture "+input.baseUrl;export const loadOfficeConnectionToken=async()=>"fixture";export const preferredLoopbackPort=(pool)=>pool==="officeAddin"?45123:0;');
   const cert = join(root, "cert.mjs"), platform = join(root, "platform.mjs");
   await writeFile(cert, 'export const ensureLocalCert=async()=>({leafCertPath:"unused",caCertPath:"unused"});export const leafCertValid=()=>true;export const officeAddinCertToolAvailable=()=>true;export const caFingerprint=()=>"fixture";');
-  await writeFile(platform, `export const state={trusted:false,trustOK:true,untrustOK:true,manifestOK:true};export function createOfficeAddinPlatformBackend(){return{listApps:()=>[{id:'word',label:'Word',installed:true}],caTrusted:()=>state.trusted,trustCa:()=>({ok:state.trustOK,error:state.trustOK?undefined:'declined'}),untrustCa:()=>({ok:state.untrustOK,error:state.untrustOK?undefined:'declined'}),manifestHost:()=> 'Word',writeManifest:()=>({ok:state.manifestOK,error:state.manifestOK?undefined:'fixture manifest failure'}),removeManifest:()=>({ok:true})}}`);
+  await writeFile(platform, `export const state={trusted:false,trustOK:true,untrustOK:true,manifestOK:true,written:{}};export function createOfficeAddinPlatformBackend(){return{listApps:()=>[{id:'word',label:'Word',installed:true}],caTrusted:()=>state.trusted,trustCa:()=>({ok:state.trustOK,error:state.trustOK?undefined:'declined'}),untrustCa:()=>({ok:state.untrustOK,error:state.untrustOK?undefined:'declined'}),manifestHost:()=> 'Word',writeManifest:(id,manifest)=>{if(state.manifestOK)state.written[id]=manifest;return{ok:state.manifestOK,error:state.manifestOK?undefined:'fixture manifest failure'}},removeManifest:()=>({ok:true})}}`);
   // Link the actual manager to pure test backends. These tests never generate,
   // import, remove or inspect certificates in any real OS trust store.
   const source = await readFile(new URL("./office-addin-manager.mjs", import.meta.url), "utf8");
@@ -25,7 +25,7 @@ async function fixture() {
   const events = [];
   const manager = createOfficeAddinManager({ app: { getPath: () => data, getVersion: () => "0.0.0" }, locateServerDist: () => dist, locatePaneDist: () => null,
     requestServerRestart: async () => { events.push("restart"); }, onTrustStoreChanged: () => { events.push("trust-changed"); } });
-  return { state, manager, events, close: () => rm(root, { recursive: true, force: true }) };
+  return { state, manager, events, data, close: () => rm(root, { recursive: true, force: true }) };
 }
 
 test("successful explicit trust invalidates before a later manifest failure, without a restart or certificate IPC", async () => {
@@ -61,5 +61,40 @@ test("only a successful explicit final uninstall invalidates trust, preserving d
     f.state.untrustOK = true;
     assert.equal((await f.manager.uninstall("word")).ok, true);
     assert.deepEqual(f.events, ["trust-changed", "restart"]); assert.equal(f.manager.readState().apps.word, false);
+  } finally { await f.close(); }
+});
+
+test("a first install uses the account's own port, and a moved listener rewrites the manifests", async () => {
+  const f = await fixture();
+  try {
+    f.state.trusted = true;
+    assert.equal((await f.manager.install("word")).ok, true);
+    assert.equal(f.manager.readState().port, 45123);
+    assert.equal(f.state.written.word, "owned-fixture https://localhost:45123");
+    await mkdir(join(f.data, "office-addin-certs"), { recursive: true });
+    await Promise.all(["localhost.crt", "localhost.key"].map((name) => writeFile(join(f.data, "office-addin-certs", name), "fixture")));
+    assert.equal((await f.manager.serverConfig()).wordAddinPort, 45123);
+
+    // Another user's LegalWork holds 45123 on this terminal server.
+    await f.manager.syncListenerPort(45999);
+    assert.equal(f.manager.readState().port, 45999);
+    assert.equal(f.state.written.word, "owned-fixture https://localhost:45999");
+    const status = f.manager.status();
+    assert.equal(status.port, 45999); assert.equal(status.listenerRunning, true); assert.equal(status.portMovedFrom, 45123);
+    assert.equal((await f.manager.serverConfig()).wordAddinPort, 45999);
+  } finally { await f.close(); }
+});
+
+test("an existing install keeps its stored port while it is free and only refreshes the manifests", async () => {
+  const f = await fixture();
+  try {
+    await writeFile(join(f.data, "office-addins.json"), JSON.stringify({ apps: { word: true }, port: 47444, installedAt: 1 }));
+    await f.manager.syncListenerPort(47444);
+    assert.equal(f.manager.readState().port, 47444);
+    assert.equal(f.state.written.word, "owned-fixture https://localhost:47444");
+    assert.equal(f.manager.status().portMovedFrom, null);
+    await f.manager.syncListenerPort(null);
+    assert.equal(f.manager.status().listenerRunning, false);
+    assert.equal(f.manager.readState().port, 47444);
   } finally { await f.close(); }
 });

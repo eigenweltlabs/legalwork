@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import {
   EigenweltSignInTimeoutError,
-  EIGENWELT_LOOPBACK_PORTS,
+  eigenweltSignInPorts,
   buildEigenweltModelsMap,
   fetchEigenweltManifest,
   refreshEigenweltProviderModels,
@@ -157,6 +157,23 @@ async function setupRuntimeDb(): Promise<ServerConfig> {
   return serverConfig(root);
 }
 
+/** Hold loopback ports the way other people's sign-ins on a shared host would. */
+async function block(ports: readonly number[]): Promise<void> {
+  const blockers = await Promise.all(
+    ports.map(
+      (port) =>
+        new Promise<Server>((resolve, reject) => {
+          const blocker = createServer((_req, res) => res.end());
+          blocker.once("error", reject);
+          blocker.listen(port, "127.0.0.1", () => resolve(blocker));
+        }),
+    ),
+  );
+  cleanups.push(async () => {
+    await Promise.all(blockers.map((blocker) => new Promise<void>((resolve) => blocker.close(() => resolve()))));
+  });
+}
+
 describe("eigenwelt sign-in", () => {
   test.each(["eu", "us"])("exchanges a regional sign-in directly with %s and preserves the original state", async (region) => {
     delete process.env.EIGENWELT_PLATFORM_URL;
@@ -223,7 +240,7 @@ describe("eigenwelt sign-in", () => {
     const port = Number(url.searchParams.get("port"));
     expect(state?.length).toBeGreaterThanOrEqual(24);
     expect(url.searchParams.get("code_challenge")?.length).toBeGreaterThanOrEqual(40);
-    expect(EIGENWELT_LOOPBACK_PORTS.includes(port as (typeof EIGENWELT_LOOPBACK_PORTS)[number])).toBe(true);
+    expect(eigenweltSignInPorts()[0]).toBe(port);
 
     // Wrong state must be rejected by the loopback.
     const bad = await fetch(`http://127.0.0.1:${port}/callback?code=x&state=wrong`);
@@ -359,11 +376,14 @@ describe("eigenwelt sign-in", () => {
       return waitForEigenweltSignIn(started.sessionId);
     };
 
-    // Three abandoned browser tabs hold all three ports.
+    // Other people's sign-ins hold all but three of this account's ports, and
+    // three abandoned browser tabs hold the rest.
+    const ports = eigenweltSignInPorts();
+    await block(ports.slice(3));
     const first = await startEigenweltSignIn();
     const second = await startEigenweltSignIn();
     const third = await startEigenweltSignIn();
-    expect([first, second, third].map(portOf).sort((a, b) => a - b)).toEqual([...EIGENWELT_LOOPBACK_PORTS]);
+    expect([first, second, third].map(portOf)).toEqual(ports.slice(0, 3));
 
     // A fourth attempt starts anyway, on the oldest attempt's port.
     const fourth = await startEigenweltSignIn();
@@ -376,22 +396,21 @@ describe("eigenwelt sign-in", () => {
     expect(await finish(third)).toEqual(EXCHANGE_PAYLOAD);
   });
 
-  test("ports held by another program still fail, with a message that says so", async () => {
+  test("a port another person's LegalWork holds is skipped", async () => {
     await setupPlatform();
-    const blockers = await Promise.all(
-      EIGENWELT_LOOPBACK_PORTS.map(
-        (port) =>
-          new Promise<Server>((resolve, reject) => {
-            const blocker = createServer((_req, res) => res.end());
-            blocker.once("error", reject);
-            blocker.listen(port, "127.0.0.1", () => resolve(blocker));
-          }),
-      ),
-    );
-    cleanups.push(async () => {
-      await Promise.all(blockers.map((blocker) => new Promise<void>((resolve) => blocker.close(() => resolve()))));
-    });
-    await expect(startEigenweltSignIn()).rejects.toThrow(/Another LegalWork app is signing in/);
+    const ports = eigenweltSignInPorts();
+    await block(ports.slice(0, 1));
+    const started = await startEigenweltSignIn();
+    const url = new URL(started.authorizeUrl);
+    expect(Number(url.searchParams.get("port"))).toBe(ports[1]);
+    await fetch(`http://127.0.0.1:${ports[1]}/callback?code=test-code&state=${url.searchParams.get("state")}`);
+    expect(await waitForEigenweltSignIn(started.sessionId)).toEqual(EXCHANGE_PAYLOAD);
+  });
+
+  test("ports held by other programs still fail, with a message that says so", async () => {
+    await setupPlatform();
+    await block(eigenweltSignInPorts());
+    await expect(startEigenweltSignIn()).rejects.toThrow(/Other LegalWork sign-ins on this computer/);
   });
 });
 

@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startServer } from "./server.js";
+import { serve } from "./serve-node.js";
+import { loopbackPortCandidates } from "./loopback-ports.js";
 import { buildWordAddinManifest, loadOfficeConnectionToken, WORD_ADDIN_MANIFEST_IDS } from "./word-addin.js";
 import { WORD_ADDIN_SHELL_VERSION } from "./word-addin-shell.js";
 import type { ServerConfig, WordAddinConfig } from "./types.js";
@@ -330,4 +332,26 @@ describe("buildWordAddinManifest", () => {
     const ids = Object.values(WORD_ADDIN_MANIFEST_IDS);
     expect(new Set(ids).size).toBe(ids.length);
   });
+});
+
+describe("word add-in listener port", () => {
+  test("moves along the user's own port sequence when another user's LegalWork holds the port", async () => {
+    const root = await createTempRoot();
+    const certPath = join(root, "localhost.crt"), keyPath = join(root, "localhost.key");
+    const generated = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]);
+    expect(generated.exitCode).toBe(0);
+    // Stands in for the first user's add-in listener on the shared loopback.
+    const other = await serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("another user's LegalWork") });
+    stops.push(() => other.stop());
+
+    const config = baseConfig(root, { enabled: true, port: other.port, certPath, keyPath, distPath: await createDistBundle(root) });
+    const { server } = await startTestServer(config);
+
+    const candidates = loopbackPortCandidates("officeAddin", { current: other.port });
+    expect(server.wordAddinPort).not.toBe(other.port);
+    expect(candidates.slice(1)).toContain(server.wordAddinPort!);
+    expect(config.wordAddin?.port).toBe(server.wordAddinPort!);
+    const bootstrap = await fetch(`https://localhost:${server.wordAddinPort}/word-addin/bootstrap`, { tls: { rejectUnauthorized: false } });
+    expect((await bootstrap.json()).wordAddinPort).toBe(server.wordAddinPort!);
+  }, 15000);
 });

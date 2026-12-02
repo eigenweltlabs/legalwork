@@ -395,7 +395,7 @@ export default {
   "mcp.auth.authorization_still_required": "Encara cal autorització. Torna-ho a provar per reiniciar el flux.",
   "mcp.auth.callback_invalid": "Enganxa l'URL de devolució de trucada o el paràmetre de codi per finalitzar OAuth.",
   "mcp.auth.callback_label": "URL de retorn o codi",
-  "mcp.auth.callback_placeholder": "http://127.0.0.1:19876/mcp/oauth/callback?code=...",
+  "mcp.auth.callback_placeholder": "http://127.0.0.1:<port>/callback?code=...",
   "mcp.auth.cancel": "Cancel·la",
   "mcp.auth.client_registration_required": "Cal registrar el client abans que OAuth pugui continuar.",
   "mcp.auth.complete_connection": "Connexió completa",

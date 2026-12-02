@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { z } from "zod";
 import type { StorageInput, StorageOAuthStatus } from "@legalwork/types/file-storage";
 import { ApiError } from "../../errors.js";
+import { listenOnLoopback, loopbackPortCandidates, LoopbackPortsBusyError } from "../../loopback-ports.js";
 import { oauthProvider, type OAuthApplication, type AccessToken } from "./providers.js";
 import { OAuthVault, vaultLock, type Credential } from "./vault.js";
 
@@ -106,8 +107,12 @@ export class StorageOAuth {
     const timer = setTimeout(() => { flow.error = "Sign-in expired. Please try again."; flow.close(); }, 5 * 60_000);
     timer.unref();
     try {
-      await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(provider.port ?? 0, "127.0.0.1", resolve); });
-    } catch { flow.close(); throw new ApiError(409, "storage_signin_busy", "Another sign-in is using this connection. Finish it and try again."); }
+      await listenOnLoopback(server, provider.callbackPool ? loopbackPortCandidates(provider.callbackPool) : [0]);
+    } catch (error) {
+      flow.close();
+      if (!(error instanceof LoopbackPortsBusyError)) throw error;
+      throw new ApiError(409, "storage_signin_busy", "Other sign-ins on this computer are using every sign-in port for this connection. Try again in a few minutes.");
+    }
     const address = server.address();
     if (!address || typeof address === "string") { flow.close(); throw signinRequired(); }
     redirectUri = `http://${provider.redirectHost ?? "localhost"}:${address.port}/callback`;

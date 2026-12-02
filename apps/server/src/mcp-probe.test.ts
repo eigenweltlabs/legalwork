@@ -5,7 +5,6 @@ import { join } from "node:path";
 
 import {
   authorizationServerMetadataCandidates,
-  MCP_OAUTH_REDIRECT_URI,
   probeMcpServer,
   protectedResourceMetadataCandidates,
   registerMcpClient,
@@ -15,6 +14,7 @@ import {
 } from "./mcp-probe.js";
 import { startServer } from "./server.js";
 import type { ServerConfig } from "./types.js";
+import { mcpOAuthRedirectUri } from "./loopback-ports.js";
 
 type Served = { port: number; stop: (closeActiveConnections?: boolean) => void | Promise<void> };
 
@@ -232,10 +232,11 @@ describe("registerMcpClient", () => {
       registered: true,
       client: { clientId: "client-1" },
       registrationEndpoint: `${fake.origin}/auth/register`,
+      redirectUri: mcpOAuthRedirectUri(),
     });
     expect(registration).toEqual({
       client_name: "LegalWork",
-      redirect_uris: [MCP_OAUTH_REDIRECT_URI],
+      redirect_uris: [mcpOAuthRedirectUri()],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",
@@ -258,7 +259,7 @@ describe("registerMcpClient", () => {
   test("an expired secret is left out, and an answer without a client ID is a refusal", async () => {
     const expired = oauthServer({ register: () => Response.json({ client_id: "c", client_secret: "old", client_secret_expires_at: 1 }) });
     expect(await registerMcpClient(`${expired.origin}/mcp`)).toEqual({
-      registered: true, client: { clientId: "c" }, registrationEndpoint: `${expired.origin}/auth/register`,
+      registered: true, client: { clientId: "c" }, registrationEndpoint: `${expired.origin}/auth/register`, redirectUri: mcpOAuthRedirectUri(),
     });
     const empty = oauthServer({ register: () => Response.json({ ok: true }) });
     expect(await registerMcpClient(`${empty.origin}/mcp`)).toMatchObject({ registered: false, reason: "refused", status: 200 });
@@ -364,8 +365,11 @@ describe("POST /workspace/:id/mcp/probe and /register-client", () => {
       });
       expect(registered.status).toBe(200);
       expect(await registered.json()).toEqual({
-        registered: true, client: { clientId: "client-1" }, registrationEndpoint: `${fake.origin}/auth/register`,
+        registered: true, client: { clientId: "client-1" }, registrationEndpoint: `${fake.origin}/auth/register`, redirectUri: mcpOAuthRedirectUri(),
       });
+
+      const redirect = await fetch(`${base}/workspace/ws_1/mcp/oauth-redirect-uri`, { headers });
+      expect(await redirect.json()).toEqual({ redirectUri: mcpOAuthRedirectUri() });
 
       const invalid = await fetch(`${base}/workspace/ws_1/mcp/probe`, {
         method: "POST",

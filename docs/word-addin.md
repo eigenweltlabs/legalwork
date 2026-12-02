@@ -58,7 +58,8 @@ On this branch, `pnpm dev` sets up everything automatically:
    (Word, Excel, PowerPoint on macOS) — idempotent, only rewrites on change.
 3. Starts a watch build of the task pane bundle alongside the app UI.
 4. The dev desktop app's embedded server hosts the pane and starts the
-   HTTPS add-in listener on port 47443.
+   HTTPS add-in listener on port 47443 (or the next free port of your
+   account's sequence, see "Port per user").
 
 Then open Word/Excel/PowerPoint → Home → Add-ins → Developer Add-ins →
 LegalWork. (Restart the Office app once after the very first sideload.)
@@ -260,6 +261,17 @@ Windows:
   `startLegalworkServer` reads it and passes the cert/key/dist to the
   embedded server so the HTTPS listener comes up on every launch. Uninstall
   removes manifests, untrusts + deletes the CA, and stops the listener.
+- **Port per user.** Loopback is shared by every session on a terminal
+  server (RDS, Azure Virtual Desktop), so a common port would let the first
+  user's LegalWork answer every other user's Office. A first install picks
+  a port derived from the account name (`DOMAIN\user`, range 41000–46999,
+  `apps/server/src/loopback-ports.ts`), the same on every host a roaming
+  (FSLogix) profile lands on. The listener keeps the stored port while it
+  is free; when it is taken it moves along the account's own sequence,
+  never to a random port. After each start the desktop stores the bound
+  port in `office-addins.json` and rewrites the manifests with it; the
+  settings tab asks the user to restart Office when the port moved.
+  Installs from before this change keep 47443 until it collides.
 - **Windows uninstaller.** The NSIS uninstaller
   (`apps/desktop/build/installer.nsh`) removes the registry registrations
   and the trusted CA when LegalWork itself is uninstalled, so Office apps

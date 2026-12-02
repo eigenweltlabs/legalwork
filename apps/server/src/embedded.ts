@@ -86,6 +86,8 @@ export type EmbeddedServerOptions = CliArgs & {
 export type EmbeddedServerHandle = {
   /** Bound port the HTTP server is listening on. */
   port: number;
+  /** Bound port of the Office add-in HTTPS listener, or null when it is off. */
+  wordAddinPort: number | null;
   /** Full base URL, e.g. http://127.0.0.1:48123 */
   url: string;
   /** The resolved server config (with OpenCode URLs populated). */
@@ -304,6 +306,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
 
   return {
     port: server.port,
+    wordAddinPort: server.wordAddinPort,
     url: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${server.port}`,
     config,
     selectedWorkspaceId,

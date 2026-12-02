@@ -112,6 +112,8 @@ export type McpViewProps = {
   probeMcp?: (url: string, headers?: Record<string, string>) => Promise<LegalworkMcpProbeResult>;
   /** Register with the sign-in provider when a custom connector is added with automatic OAuth. */
   registerMcpClient?: (url: string, headers?: Record<string, string>) => Promise<LegalworkMcpRegisterClientResult>;
+  /** The callback a connector's own OAuth client must allow, for this person. */
+  mcpOAuthRedirectUri?: () => Promise<string>;
   cancelPendingMcpAuth?: () => void;
   authorizeMcp: (entry: McpServerEntry) => void;
   logoutMcpAuth: (name: string) => Promise<void> | void;
@@ -649,6 +651,7 @@ export function McpView(props: McpViewProps) {
         onAdd={(entry) => props.connectMcp(entry)}
         onProbe={props.probeMcp}
         onRegisterClient={props.registerMcpClient}
+        onRedirectUri={props.mcpOAuthRedirectUri}
         busy={props.busy}
         isRemoteWorkspace={props.isRemoteWorkspace}
       />

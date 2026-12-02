@@ -33,8 +33,6 @@ import {
 } from "./office-addin-cert.mjs";
 import { createOfficeAddinPlatformBackend } from "./office-addin-platform.mjs";
 
-const DEFAULT_PORT = 47443;
-
 function logError(message) {
   console.error(`[office-addin] ${message}`);
 }
@@ -61,6 +59,10 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
   }
 
   const backend = createOfficeAddinPlatformBackend({ userDataDir, certPaths: certPaths() });
+  // Runtime facts of the current launch: the port the listener actually
+  // bound, and the stored port it had to leave because it was taken.
+  let listenerPort = null;
+  let portMovedFrom = null;
 
   function unsupportedResult(steps = []) {
     return {
@@ -90,11 +92,12 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       }
       return {
         apps,
-        port: Number.isFinite(parsed.port) ? parsed.port : DEFAULT_PORT,
+        // The port written into this user's manifests; null until first install.
+        port: Number.isInteger(parsed.port) && parsed.port > 0 && parsed.port < 65536 ? parsed.port : null,
         installedAt: Number.isFinite(parsed.installedAt) ? parsed.installedAt : null,
       };
     } catch {
-      return { apps: emptyApps(), port: DEFAULT_PORT, installedAt: null };
+      return { apps: emptyApps(), port: null, installedAt: null };
     }
   }
 
@@ -107,19 +110,37 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
     return Object.values(state.apps).some(Boolean);
   }
 
+  async function loadServerModule() {
+    const dist = locateServerDist?.();
+    if (!dist) return null;
+    const modulePath = join(dist, "word-addin.js");
+    if (!existsSync(modulePath)) return null;
+    return import(pathToFileURL(modulePath).href);
+  }
+
+  /**
+   * The stored port, or this user's own preferred port for a first install.
+   * Terminal servers share loopback between sessions, so a port common to
+   * all users would make one user's Office reach another user's LegalWork.
+   */
+  async function resolvePort(state) {
+    return state.port ?? (await loadServerModule())?.preferredLoopbackPort?.("officeAddin") ?? null;
+  }
+
   /**
    * Server config the embedded server should launch with. Null when no app is
    * installed or the certificate is missing, so the listener stays off.
    */
-  function serverConfig() {
+  async function serverConfig() {
     const state = readState();
     if (!anyEnabled(state)) return null;
     const { leafCertPath, leafKeyPath } = certPaths();
     if (!existsSync(leafCertPath) || !existsSync(leafKeyPath)) return null;
     const distPath = locatePaneDist?.() ?? undefined;
+    const port = await resolvePort(state);
     return {
       wordAddin: true,
-      wordAddinPort: state.port,
+      ...(port ? { wordAddinPort: port } : {}),
       wordAddinCert: leafCertPath,
       wordAddinKey: leafKeyPath,
       ...(distPath ? { wordAddinDist: distPath } : {}),
@@ -128,11 +149,9 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
 
   // ── Manifests ─────────────────────────────────────────────────────────
   async function buildManifest(port, host) {
-    const dist = locateServerDist?.();
-    if (!dist) return null;
-    const modulePath = join(dist, "word-addin.js");
-    if (!existsSync(modulePath)) return null;
-    const { buildWordAddinManifest, loadOfficeConnectionToken } = await import(pathToFileURL(modulePath).href);
+    const serverModule = port ? await loadServerModule() : null;
+    if (!serverModule) return null;
+    const { buildWordAddinManifest, loadOfficeConnectionToken } = serverModule;
     const version = typeof app.getVersion === "function" ? `${app.getVersion()}.0` : undefined;
     return buildWordAddinManifest({
       baseUrl: `https://localhost:${port}`,
@@ -142,7 +161,27 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
     });
   }
 
-  // Refresh existing installations on upgrade without a confirmation step.
+  /**
+   * Called after every server start with the port the add-in listener bound
+   * (null when it is off). Stores a changed port and rewrites the manifests,
+   * which also refreshes existing installations on upgrade without a
+   * confirmation step. Office reads a manifest when it starts, so a moved
+   * port needs an Office restart; status() reports it for the settings tab.
+   */
+  async function syncListenerPort(boundPort) {
+    listenerPort = boundPort ?? null;
+    const state = readState();
+    if (!anyEnabled(state) || !listenerPort) return;
+    if (listenerPort !== state.port) {
+      if (state.port) {
+        portMovedFrom = state.port;
+        console.warn(`[office-addin] port ${state.port} is in use, possibly by another user on this computer; moved to port ${listenerPort}`);
+      }
+      writeState({ ...state, port: listenerPort });
+    }
+    await refreshManifests();
+  }
+
   async function refreshManifests() {
     if (!backend) return;
     const state = readState();
@@ -215,7 +254,9 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       platform: platform(),
       toolAvailable: officeAddinCertToolAvailable(),
       enabled: anyEnabled(state),
-      port: state.port,
+      port: listenerPort ?? state.port,
+      listenerRunning: listenerPort !== null,
+      portMovedFrom,
       installedAt: state.installedAt,
       certPresent: existsSync(leafCertPath),
       certTrusted: backend?.caTrusted() ?? false,
@@ -252,6 +293,7 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       return { ok: false, steps, status: status(), error: certError };
     }
 
+    state.port = await resolvePort(state);
     const manifest = await buildManifest(state.port, backend.manifestHost(appId));
     if (!manifest) {
       const detail = "Could not build the add-in manifest (server bundle missing).";
@@ -327,5 +369,5 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
     return backend.openApp(appId);
   }
 
-  return { readState, serverConfig, refreshManifests, status, install, uninstall, openApp };
+  return { readState, serverConfig, syncListenerPort, status, install, uninstall, openApp };
 }

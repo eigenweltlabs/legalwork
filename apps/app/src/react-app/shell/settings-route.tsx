@@ -2237,6 +2237,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             connectMcp={connectionsStore.connectMcp}
             probeMcp={connectionsStore.probeMcp}
             registerMcpClient={connectionsStore.registerMcpClient}
+            mcpOAuthRedirectUri={connectionsStore.mcpOAuthRedirectUri}
             cancelPendingMcpAuth={connectionsStore.cancelPendingMcpAuth}
             configSlotForEntry={extensionController.configSlotForEntry}
             isExtensionConnected={extensionController.isConnected}

@@ -395,7 +395,7 @@ export default {
   "mcp.auth.authorization_still_required": "L'autorisation est toujours requise. Réessayez pour redémarrer le flux.",
   "mcp.auth.callback_invalid": "Collez l'URL de rappel ou le paramètre code pour terminer OAuth.",
   "mcp.auth.callback_label": "URL de rappel ou code",
-  "mcp.auth.callback_placeholder": "http://127.0.0.1:19876/mcp/oauth/callback?code=...",
+  "mcp.auth.callback_placeholder": "http://127.0.0.1:<port>/callback?code=...",
   "mcp.auth.cancel": "Annuler",
   "mcp.auth.client_registration_required": "L'enregistrement du client est requis avant que OAuth puisse continuer.",
   "mcp.auth.complete_connection": "Terminer la connexion",
