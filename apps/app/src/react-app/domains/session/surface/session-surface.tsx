@@ -11,7 +11,7 @@ import { BackgroundTabStack } from "../background/background-tab-stack";
 import { MarkdownStreamLinks } from "../artifacts/markdown-stream-links";
 import { useProjectFiles } from "../../workspace/project-file-context";
 import type { QueueInput } from "@legalwork/types/session-queue";
-import { AssistantHistory, AssistantDateDivider } from "./assistant-history";
+import { AssistantHistory, AssistantDateDivider, AssistantBlankDay } from "./assistant-history";
 import { useSessionHistory } from "./use-session-history";
 import { HISTORY_BATCH_SIZE, messagesAfter } from "./history-window";
 import { assistantBubbleMessages, assistantIsWriting } from "./assistant-bubbles";
@@ -975,7 +975,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   );
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const history = useSessionHistory({ client: props.client, workspaceId: props.workspaceId, sessionId: props.sessionId, snapshot, live: renderedMessages, containerRef: scrollRef, assistantDate: props.timekeeping?.date ?? props.assistantDate, dailyHistory: props.timekeeping?.history });
+  const history = useSessionHistory({ client: props.client, workspaceId: props.workspaceId, sessionId: props.sessionId, snapshot, live: renderedMessages, containerRef: scrollRef, assistantDate: props.timekeeping?.date ?? props.assistantDate, dailyHistory: props.timekeeping?.history, preload: Boolean(props.assistantDate) });
   const subscriptionEndedAccessoryVisible = subscriptionEndedNoticeVisible &&
     !isSubscriptionRecoveryError(error?.message ?? "") &&
     !renderedMessages.some(message => message.id.startsWith(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX) &&
@@ -995,6 +995,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
   // older days load above it, so scrolling up reveals them continuously.
   const blankAssistantDay = Boolean(props.assistantDate) && currentDisplayedMessages.length === 0 && !showOnboarding &&
     (!history.browsing || history.sections.some(section => section.sessionId === props.sessionId));
+  // Today's messages sit at the bottom, where they stay once earlier days load above them.
+  const assistantBottomAligned = Boolean(props.assistantDate) && !showOnboarding && currentDisplayedMessages.length > 0;
   useEffect(() => {
     const confirmed = new Set(renderedMessages.map(message => message.id));
     rememberAcceptedSteeringMessages(outgoingScope, sharedQueue.state, confirmed);
@@ -1876,8 +1878,9 @@ export function SessionSurface(props: SessionSurfaceProps) {
     contentRef,
   });
   const jumpToLatest = useCallback(() => {
-    history.latest(() => sessionScroll.jumpToLatest("auto"));
-  }, [history.latest, sessionScroll.jumpToLatest]);
+    if (history.endsLive) sessionScroll.jumpToLatest("auto");
+    else history.latest(() => sessionScroll.jumpToLatest("auto"));
+  }, [history.endsLive, history.latest, sessionScroll.jumpToLatest]);
 
   const onboardingStep = props.assistantOnboarding?.state.step;
   useEffect(() => {
@@ -2044,10 +2047,10 @@ export function SessionSurface(props: SessionSurfaceProps) {
             props.realtimeVoiceActive && "pointer-events-none",
           )}
         >
-          <div ref={contentRef} className={cn("lw-session-column", emptyWelcome && "flex min-h-full flex-col justify-center")}>
+          <div ref={contentRef} className={cn("lw-session-column", emptyWelcome && "flex min-h-full flex-col justify-center", assistantBottomAligned && "flex min-h-full flex-col")}>
             {history.loading && <div role="status" className="pointer-events-none sticky top-0 z-10 h-0 overflow-visible text-center"><span className="inline-block rounded-full bg-background/90 px-3 py-1 text-xs text-muted-foreground">{t("assistant.loading_history")}</span></div>}
             {history.error && <div className="sticky top-0 z-10 h-0 overflow-visible text-center"><button type="button" className="rounded-full bg-background px-3 py-1 text-xs text-muted-foreground" onClick={history.retry}>{t("assistant.history_failed")} · {t("scheduled.retry")}</button></div>}
-            <div className={cn(blankAssistantDay && !pastSections.length && "min-h-[calc(100dvh-12rem)]")}>
+            <div className={cn(blankAssistantDay && !pastSections.length && "min-h-[calc(100dvh-12rem)]", assistantBottomAligned && "mt-auto")}>
             {showOnboarding && !pastSections.length && props.assistantOnboarding && <AssistantOnboardingConversation workspaceId={props.workspaceId} state={props.assistantOnboarding.state} onIcon={props.assistantOnboarding.onIcon} onAvatarQuestionComplete={() => { sessionScroll.jumpToMessage("assistant-onboarding-avatar"); }} />}
             {pendingSessionLoad ? (showDelayedLoading ? (
               <div className="px-6 py-16">
@@ -2139,7 +2142,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
                         status={props.assistantDate && (props.activePermission || props.activeQuestion) ? "ready" : status}
                         retryStatus={props.assistantDate && (props.activePermission || props.activeQuestion) ? null : retryStatusForDisplay}
                       />
-                      {blankAssistantDay && pastSections.length > 0 && <div aria-hidden className="min-h-[calc(100dvh-12rem)]" />}
+                      {blankAssistantDay && pastSections.length > 0 && <AssistantBlankDay />}
                     </MessageListProvider>
                   </EnvironmentVariableProvider>
                 </OpenTargetProvider>

@@ -63,3 +63,17 @@ test("branching at the actual end still includes the full chat", async () => {
 test("branching fails safely when the next batch cannot be read", async () => {
   await expect(resolvePagedForkBoundaryId(batch(0).messages, "message-139", async () => { throw new Error("offline"); })).rejects.toThrow("offline");
 });
+
+test("short assistant days share the window budget instead of being capped at three days", () => {
+  const day = (index: number, size: number): HistoryBatch => ({ count: size, sessionId: `day-${index}`, date: `2026-11-${String(index).padStart(2, "0")}`,
+    messages: Array.from({ length: size }, (_, offset) => message(index * 1000 + offset)) });
+  const today = day(30, 2);
+  // Seven one-message days arrive in one load, oldest first.
+  const week = [23, 24, 25, 26, 27, 28, 29].map(index => day(index, 1));
+  const pages = nearbyHistoryBatches([today], week, "older");
+  expect(pages.map(page => page.sessionId)).toEqual([...week.map(page => page.sessionId), "day-30"]);
+  // Full pages still trim the far edge to the three-page budget.
+  const full = nearbyHistoryBatches(pages, [batch(1), batch(2), batch(3)], "older");
+  expect(full.length).toBe(HISTORY_BATCH_COUNT);
+  expect(historyBatchMessages(full, []).length).toBe(HISTORY_BATCH_COUNT * HISTORY_BATCH_SIZE);
+});
