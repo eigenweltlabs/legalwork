@@ -1,4 +1,4 @@
-// Bounded JSON bodies and schema validation in the EIG-165 error envelope.
+// Bounded JSON bodies and schema validation in the `{code, message}` error envelope.
 // Shared by the control plane and the data service.
 
 import { z } from "zod";

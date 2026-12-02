@@ -1,3 +1,4 @@
+// Copied from LegalWork's packages/types/src/project-reference-filters.ts by data-service/scripts/sync-contract.mjs.
 import { z } from "zod";
 import type { BackOfficeField, BackOfficeObject, BackOfficeRecord } from "./back-office.ts";
 

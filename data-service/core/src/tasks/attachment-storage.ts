@@ -61,8 +61,6 @@ export async function putAttachment(input: {
         size: input.bytes.byteLength,
         sha256: createHash("sha256").update(input.bytes).digest("hex"),
         objectKey,
-        // Keep old revisions readable during the initial rolling deployment.
-        legacyBytes: process.env.STORAGE_LEGACY_MIRROR === "true" ? input.bytes : null,
       })
       .returning(META_COLUMNS);
     return row;

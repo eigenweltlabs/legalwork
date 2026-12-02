@@ -2,8 +2,8 @@ import { z } from "zod";
 import type { DataFeature } from "../host/contract.ts";
 
 // Team-hub categories mirror the LegalWork app's local surfaces. `integration`
-// (legacy — migrated to `mcp`) and `preset` (deferred to a future Pro plan)
-// stay accepted for back-compat but are not offered in the platform UI.
+// (legacy, migrated to `mcp`) and `preset` stay accepted for older clients but
+// are not offered in the UI.
 export const HUB_KINDS = ["skill", "workflow", "mcp", "plugin", "review_set"] as const;
 export type HubKind = (typeof HUB_KINDS)[number];
 

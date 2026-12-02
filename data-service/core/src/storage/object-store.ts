@@ -1,6 +1,6 @@
 // File contents (project documents, task attachments) live in S3-compatible
-// object storage: Google Cloud Storage in production, the gateway compose's
-// `s3` service locally, and any provider that speaks the S3 API later.
+// object storage: Google Cloud Storage, MinIO, AWS S3, or any other provider
+// that speaks the S3 API.
 //
 // Portable on purpose. Only put, get, head, copy and delete of single
 // objects, multipart upload of a large stream, and signed links for

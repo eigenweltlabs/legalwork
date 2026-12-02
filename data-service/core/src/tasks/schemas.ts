@@ -1,4 +1,4 @@
-// The task enumerations of the EIG-165 contract, as zod so they validate
+// The task enumerations of the task API, as zod so they validate
 // input. Shared: intake files tasks with them, the data service stores them.
 
 import { z } from "zod";

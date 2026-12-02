@@ -1,5 +1,5 @@
-// The task wire shapes and the queries every task read is built from
-// (EIG-165). Data side (data-service/core/README.md): names and visibility rules of
+// The task wire shapes and the queries every task read is built from.
+// Data side (data-service/core/README.md): names and visibility rules of
 // intake addresses come from the directory relations, not from our tables.
 //
 // It owns the two pieces of query-building that MUST NOT be reimplemented per

@@ -1,5 +1,5 @@
-// The calls this data service makes to Eigenwelt (the data plane,
-// Eigenwelt's platform). Always outbound: Eigenwelt never
+// The calls this data service makes to Eigenwelt (the platform's data-plane
+// API). Always outbound: Eigenwelt never
 // connects to the firm's network. Every call is signed with this data
 // service's own key, for exactly that call (./identity.ts).
 

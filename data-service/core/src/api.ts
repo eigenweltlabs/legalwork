@@ -299,7 +299,7 @@ export async function recordCalendarFeedLinks(orgId: string, feeds: readonly { h
  * that the firm's data service has it. Child rows go with their parents and
  * the objects behind them through the deletion queue. The transaction names
  * the firm, which is what lets the Back Office triggers accept the deletes
- * (migration 0061); the signed revision stream stays without its content key.
+ * (erase_moved_firm_back_office); the signed revision stream stays without its content key.
  */
 export async function eraseHostedCopy(orgId: string): Promise<void> {
   await withServiceDatabase("data-service/erase-hosted-copy", async () => await db.transaction(async (tx) => {

@@ -1,3 +1,6 @@
+// The data service's side of LegalWork's packages/types/src/back-office-filters.ts: what it
+// serves, to older LegalWork versions too. LegalWork may be ahead of it
+// (data-service/scripts/sync-contract.mjs --check lists the differences).
 import { z } from "zod";
 import type { BackOfficeField, BackOfficeObject, BackOfficeRecord, BackOfficeValue } from "./back-office.ts";
 

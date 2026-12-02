@@ -40,8 +40,7 @@ export const objectDeletions = pgTable("object_deletions", {
 
 // Org team hub: each member syncs their own skills, workflows, plugins and MCP
 // servers firm-wide; teammates browse (filter by member) and install. Gated by
-// subscription features (admin_hub; settings_presets stays for a future Pro
-// plan). Payload is a self-contained JSON document:
+// subscription features (admin_hub). Payload is a self-contained JSON document:
 //   skill / workflow -> { files: [{ path, contentBase64 }] }  (folder bundle)
 //   plugin           -> { files: [...] } (local dir) | { spec }  (url/npm)
 //   mcp              -> { mcp: {...} }  (secret-stripped; key rides hub_secrets)
@@ -267,7 +266,7 @@ export const intakeTasks = pgTable(
   ],
 ).enableRLS();
 
-// Temporary compatibility with the pre-GCS platform during its rolling rollout.
+// Attachments written before object storage kept their bytes in the row.
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
 
 export const intakeAttachments = pgTable(
@@ -283,7 +282,7 @@ export const intakeAttachments = pgTable(
     // Content hash, so a download can be integrity-checked and a duplicate
     // upload recognized without pulling the bytes back out.
     sha256: text("sha256").notNull(),
-    // Old revisions may still create bytes-only rows while traffic drains.
+    // Null only for those older rows, which keep their bytes in `bytes`.
     objectKey: text("object_key"),
     legacyBytes: bytea("bytes"),
   },
@@ -564,7 +563,7 @@ export const backOfficeRevisionStateNonces = pgTable("back_office_revision_state
   sealedNonce: jsonb("sealed_nonce").notNull(),
 }, table => [primaryKey({ columns: [table.orgId, table.entityKey] }), ...rowSecurityPolicies("back_office_revision_state_nonces")]).enableRLS();
 
-// --- Firm data at the firm (data-service/core/README.md) -------------
+// --- Firm data at the firm (data-service/core/README.md) -------------------
 
 // The directory: the facts about our records that firm-data code reads. Views
 // over our tables here; tables of the same shape at a firm's own data service

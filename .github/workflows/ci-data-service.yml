@@ -41,6 +41,11 @@ jobs:
           cache-dependency-path: data-service/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      # Informational: LegalWork may be ahead of what the data service serves.
+      - name: Where the data service's contract differs from packages/types
+        continue-on-error: true
+        working-directory: .
+        run: node data-service/scripts/sync-contract.mjs --check | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Unit tests
         run: pnpm test
       - name: Integration tests against Postgres 16

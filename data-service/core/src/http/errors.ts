@@ -1,6 +1,6 @@
-// The error envelope, JSON helpers and burst limiter of the firm-data and
-// intake APIs (EIG-165 envelope: `{code, message}`). Shared by the control
-// plane and the data service, so it imports nothing from either.
+// The error envelope (`{code, message}`), JSON helpers and burst limiter of
+// the firm-data and intake APIs. Shared by the control plane and the data
+// service, so it imports nothing from either.
 
 /** The wire error codes of the contract. Nothing else may reach a caller. */
 export type IntakeErrorCode =

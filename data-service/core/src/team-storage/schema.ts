@@ -1,4 +1,5 @@
-// Wire contract v1, mirrored from LegalWork packages/types/src/file-storage.ts.
+// Wire contract v1: the data service's part of LegalWork's
+// packages/types/src/file-storage.ts (team storage settings only).
 import { z } from "zod";
 
 const endpoint = z

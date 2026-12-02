@@ -1,6 +1,6 @@
 import { databaseTls } from "../db/tls.ts";
 // Pokes for connected LegalWork machines (/api/sync/events). Postgres signals
-// every change a machine has to fetch (triggers from migrations 0026, 0037, 0039 and 0042 NOTIFY
+// every change a machine has to fetch (the tables' sync triggers NOTIFY
 // `eigenwelt_sync` with the firm and what kind of thing changed, on commit
 // only); each platform instance listens on one connection of its own and
 // passes the signal to the machines of that firm connected to it. A poke

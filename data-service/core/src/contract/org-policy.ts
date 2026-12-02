@@ -3,9 +3,9 @@ import { z } from "zod";
 /**
  * Org policies: settings and permissions a firm's admin sets on the platform
  * for every member, which LegalWork enforces while the member is signed in to
- * that firm. Versioned wire contract shared by the platform and LegalWork:
- * this file is mirrored by Eigenwelt's platform;
- * update both together.
+ * that firm. Versioned wire contract: the data service's side of LegalWork's
+ * packages/types/src/org-policy.ts, which may be ahead of it
+ * (data-service/scripts/sync-contract.mjs --check lists the differences).
  *
  * Every setting is one key in `orgPolicyDefinitions`. An entry has a value
  * and a mode:
