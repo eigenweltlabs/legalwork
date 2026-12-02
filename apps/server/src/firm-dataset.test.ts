@@ -13,7 +13,7 @@ afterEach(async () => {
   resetFirmDatasetCacheForTests();
 });
 
-const account = { userId: "user_1", userName: null, userEmail: "anna@kanzlei.de", orgId: "org_1", orgName: "Kanzlei Berg" };
+const account = { userId: "user_1", userName: null, userEmail: "anna@kanzlei.test", orgId: "org_1", orgName: "Kanzlei Berg" };
 
 /** A firm's data service that names its dataset, or, as an older one, has no such route. */
 async function dataService(answer: () => { datasetId: string | null } | null): Promise<string> {

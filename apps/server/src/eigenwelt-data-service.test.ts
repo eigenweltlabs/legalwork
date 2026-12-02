@@ -26,7 +26,7 @@ afterEach(async () => {
   else process.env.EIGENWELT_PLATFORM_URL = previousPlatformUrl;
 });
 
-const account = { userId: "user_1", userName: null, userEmail: "anna@kanzlei.de", orgId: "org_1", orgName: "Kanzlei Berg" };
+const account = { userId: "user_1", userName: null, userEmail: "anna@kanzlei.test", orgId: "org_1", orgName: "Kanzlei Berg" };
 
 async function profile(): Promise<ServerConfig> {
   const root = await mkdtemp(join(tmpdir(), "legalwork-data-service-"));
