@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { UIMessage } from "ai";
 import type { SessionStatus } from "@opencode/client";
 import { keepLiveRetry } from "../src/react-app/domains/session/sync/session-sync";
-import { classifyChatError, parseChatErrorInfo, retryingChatErrorKind, sessionErrorInfo, sessionErrorStates } from "../src/react-app/domains/session/sync/chat-error";
+import { EIGENWELT_SIGN_IN_EXPIRED, chatErrorActions, classifyChatError, parseChatErrorInfo, retryingChatErrorKind, sessionErrorInfo, sessionErrorStates } from "../src/react-app/domains/session/sync/chat-error";
 import { createSessionErrorUIMessage, describeChatError } from "../src/react-app/domains/session/sync/usechat-adapter";
 import { eigenweltSignInExpiredMessage } from "../src/react-app/domains/session/sync/eigenwelt-provider-error";
 
@@ -75,4 +75,13 @@ test("a live retry countdown survives busy polls and snapshots until the next at
   const expired: SessionStatus = { type: "retry", attempt: 2, message: "Connection lost", next: Date.now() - 60_000 };
   expect(keepLiveRetry({ type: "busy" }, expired)).toEqual({ type: "busy" });
   expect(keepLiveRetry(expired, { type: "busy" })).toEqual({ type: "busy" });
+});
+
+test("every failed card offers Retry after the button that fixes the cause", () => {
+  expect(chatErrorActions({ kind: "connection", action: "retry" })).toEqual(["retry"]);
+  expect(chatErrorActions({ kind: "busy", action: "retry" })).toEqual(["model", "retry"]);
+  expect(chatErrorActions({ kind: "blocked", action: "model" })).toEqual(["model", "retry"]);
+  expect(chatErrorActions({ kind: "auth", action: "settings" })).toEqual(["settings", "retry"]);
+  expect(chatErrorActions(EIGENWELT_SIGN_IN_EXPIRED)).toEqual(["account", "retry"]);
+  expect(chatErrorActions({ kind: "timeout" })).toEqual(["retry"]);
 });
