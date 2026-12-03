@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Briefcase, Check, ChevronRight, FolderPlus, Loader2 } from "lucide-react";
+import { ArrowLeft, Briefcase, Check, ChevronRight, FolderPlus, Loader2, Lock } from "lucide-react";
 import type { StorageEntry, StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
@@ -110,7 +110,8 @@ export function ProjectFolderBrowser(props: {
   const recordsKey = JSON.stringify(records);
   useEffect(() => { props.onRecords?.(records); }, [recordsKey]);
   const chosen = (entry: StorageEntry) => value?.kind === "existing" && value.folder.rootId === root?.id && value.folder.path === entry.path;
-  const canName = Boolean(root?.writable && !here?.inProject && children.data && !props.disabled);
+  // A name-only folder (above what is shared with you) takes nothing: it only leads further in.
+  const canName = Boolean(root?.writable && !here?.inProject && !here?.limited && children.data && !props.disabled);
 
   return <div className="overflow-hidden rounded-xl border border-border">
     <div className="flex h-11 items-center gap-2 border-b border-border px-2 text-sm">
@@ -129,8 +130,10 @@ export function ProjectFolderBrowser(props: {
       {!root ? roots.isPending ? <Loading /> : drives.map((drive) => <Row key={drive.id} mark={<DriveMark root={drive} />} name={driveName(drive)} detail={driveHint(drive)} disabled={props.disabled} onOpen={() => open(drive)} />)
         : children.isPending ? <Loading /> : <>
           {here?.inProject && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_in_project")}</p>}
+          {here?.limited && !here.inProject && <p className="px-3 pb-1 pt-2 text-xs text-muted-foreground">{t("files.limited_here")}</p>}
           {!here?.inProject && folders.map((entry) => entry.projectId || root.kind === "projects"
             ? <Row key={entry.path} mark={<ProjectFolderMark />} name={entry.name} detail={t("folders.place_project_folder")} disabled />
+            : entry.limited ? <Row key={entry.path} mark={<LimitedFolderMark />} name={entry.name} detail={t("files.limited")} disabled={props.disabled} onOpen={() => open(root, entry.path)} />
             : <Row key={entry.path} mark={<FolderIcon className="size-5 shrink-0" />} name={entry.name} detail={entry.details?.matter ?? entry.details?.client} disabled={props.disabled}
               selected={chosen(entry)} onSelect={() => choose(entry)} onOpen={() => open(root, entry.path)} />)}
           {!here?.inProject && !folders.length && naming === null && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_empty")}</p>}
@@ -138,6 +141,14 @@ export function ProjectFolderBrowser(props: {
         </>}
     </div>
   </div>;
+}
+
+/** A folder seen by name only: it leads to what is shared inside it. */
+function LimitedFolderMark() {
+  return <span className="relative shrink-0" title={t("files.limited_hint")}>
+    <FolderIcon className="size-5 opacity-60" />
+    <Lock aria-hidden className="absolute -bottom-0.5 -right-1 size-3 rounded-sm bg-background text-muted-foreground" />
+  </span>;
 }
 
 export function ProjectFolderMark() {
