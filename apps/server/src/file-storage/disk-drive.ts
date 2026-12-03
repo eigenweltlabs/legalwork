@@ -11,7 +11,7 @@ import { projectReferenceDirectory } from "../back-office/project-references.js"
 import { cloudRoots } from "../cloud-folder.js";
 import { networkMounts } from "../folder-location.js";
 import { readProjectDetails } from "../project-store.js";
-import { localProjectsDirectory, workspaceContentPath } from "../project-storage.js";
+import { workspaceContentPath } from "../project-storage.js";
 import { runtimeDbPath } from "../runtime-db.js";
 import { isTimekeepingProject } from "../time-capture/profile.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
@@ -61,9 +61,9 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 const contentType = (path: string) => CONTENT_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
 
-/** LegalWork storage's folder: beside the projects' own data, on this computer. */
-export function legalworkDriveRoot(config: Pick<ServerConfig, "projectsDirectory">): string {
-  return join(dirname(config.projectsDirectory || localProjectsDirectory()), "Drive");
+/** LegalWork storage's folder: with this installation's (or dev profile's) own data, on this computer. */
+export function legalworkDriveRoot(config: ServerConfig): string {
+  return join(dirname(runtimeDbPath(config)), "Drive");
 }
 
 // --- Where the matters live ------------------------------------------------------
