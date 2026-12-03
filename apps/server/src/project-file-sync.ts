@@ -55,7 +55,7 @@ export type FileSyncOptions = {
   signal?: AbortSignal;
   root: string;
   stateRoot?: string;
-  remote: StorageAdapter;
+  remote: Pick<StorageAdapter, "listFiles" | "download" | "upload" | "deleteFile">;
   base: FileBaseStore;
   /** Whether a project-relative path is part of what this project syncs. */
   includes: (path: string) => boolean;
@@ -165,7 +165,7 @@ export function syncExcluded(name: string): boolean {
  */
 export function safeRemotePath(path: string): boolean {
   if (!path || /[\\:\x00-\x1f\x7f]/.test(path) || path.startsWith("/")) return false;
-  return path.split("/").every((part) => part.length > 0 && !syncExcluded(part));
+  return path.split("/").every((part) => part.length > 0 && part.length <= 255 && !syncExcluded(part));
 }
 
 /** Files are told apart without case, as the platform and two of the three desktop systems do. */
@@ -175,7 +175,7 @@ export function fileKey(path: string): string {
 
 type LocalFile = LocalEntry;
 
-const MAX_LOCAL_FILES = 50_000;
+export const MAX_LOCAL_FILES = 50_000;
 /** Files hashed at once (in workers, when the caller hashes there). */
 const HASH_CONCURRENCY = 4;
 /**
@@ -326,6 +326,8 @@ function fileLevel(error: unknown): boolean {
   if (!(error instanceof ApiError)) return true;
   return error.status === 404 || error.status === 409 || error.status === 413 || error.status === 400 || error.status === 403;
 }
+
+const refused = (error: unknown) => error instanceof ApiError && error.status === 403;
 
 function isStale(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 409 || error.status === 404);
@@ -690,6 +692,22 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
         return;
       }
       if (!fileLevel(error)) throw error;
+      // Not this user's to change there: the remote version comes back, and an edit made here stays beside it.
+      if (refused(error) && remoteFile && (action === "upload" || action === "delete-remote")) {
+        try {
+          if (file) {
+            const copyPath = conflictCopyPath(file.path, label, now(), (candidate) => takenPaths.has(fileKey(candidate)));
+            takenPaths.add(fileKey(copyPath));
+            await moveFileAcrossVolumes(file.abs, join(root, ...copyPath.split("/")));
+            result.conflicts.push({ path: file.path, copyPath });
+          }
+          base.drop(key);
+          await placeDownload(key, remoteFile.path, null);
+          continue;
+        } catch (again) {
+          if (!fileLevel(again)) throw again;
+        }
+      }
       if (isStale(error)) result.stale = true;
       else result.skipped.push({ path: pathOf(step.key), reason: error instanceof ApiError && error.status === 413 ? "too_large" : "failed", detail: messageOf(error) });
       if (step.action === "upload" || step.action === "delete-remote" || step.action === "conflict") result.pending += 1;

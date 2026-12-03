@@ -485,8 +485,8 @@ export function registerStorageRoutes({
     if (!body.success) throw new ApiError(400, "invalid_folder_sharing", "Choose who has access to the folder.");
     const { path, ...input } = body.data;
     const { storage, id } = await sharedFolder(ctx, path);
-    await storage.share(id, input);
-    return jsonResponse(await sharingOf(storage, id));
+    // Shared away from oneself: nothing more of it to show.
+    return jsonResponse(await storage.share(id, input) ? await sharingOf(storage, id) : { state: "not_synced" });
   });
   // Legal storage's versions of a file, and its trash.
   const legalStorageBase = `${base}/${LEGALWORK_DRIVE_ID}`;

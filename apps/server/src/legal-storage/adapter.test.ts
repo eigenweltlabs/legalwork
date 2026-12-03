@@ -105,3 +105,33 @@ test("a deep path costs the top and the folder once it is known, and is found ag
   await expect(adapter.folderAt("A/B/C")).rejects.toMatchObject({ status: 404 });
   expect((await adapter.folderAt("A/Renamed/C")).id).toBe(c);
 });
+
+test("writes never make top folders, check the version before making anything, and no new top folder takes a visible name", async () => {
+  const { dms, adapter } = setup();
+  dms.addFolder({ parentId: null, name: "Clients" });
+  dms.addFolder({ parentId: null, name: "Matters", ownerUserId: "user-ben", permission: "editor" });
+  const source = join(temp, "seven.txt");
+  await writeFile(source, "Seven");
+  const names = () => [...dms.folders.values()].map((folder) => folder.name).sort();
+
+  // A path whose top leads nowhere is refused, not made anew.
+  await expect(adapter.upload("Gone/Sub/a.txt", source, "text/plain", { createOnly: true })).rejects.toMatchObject({ status: 404 });
+  // A save names the revision it replaces: where that file is not, refused before any folder is made.
+  await expect(adapter.upload("Clients/New/a.txt", source, "text/plain", { version: "0".repeat(64) })).rejects.toMatchObject({ status: 409 });
+  expect(names()).toEqual(["Clients", "Matters"]);
+  // Below the top, a new file's folders are made on the way.
+  await adapter.upload("Clients/New/a.txt", source, "text/plain", { createOnly: true });
+  expect(names()).toEqual(["Clients", "Matters", "New"]);
+  // A colleague's top folder keeps its path: no new top folder takes its name.
+  await expect(adapter.mkdir("matters")).rejects.toMatchObject({ status: 409 });
+  await expect(adapter.rename?.("Clients/New", "Matters", "folder")).rejects.toMatchObject({ status: 409 });
+  expect((await adapter.list("")).entries.map((entry) => entry.path)).toEqual(["Clients", "Matters"]);
+});
+
+test("at the top, only a folder's managers move it there and only its owner renames it", async () => {
+  const { dms, adapter } = setup();
+  const theirs = dms.addFolder({ parentId: null, name: "Matters", ownerUserId: "user-ben", permission: "editor" });
+  dms.addFolder({ parentId: theirs, name: "Acme", ownerUserId: "user-ben", permission: "editor" });
+  await expect(adapter.rename?.("Matters", "Cases", "folder")).rejects.toMatchObject({ status: 403, code: "legal_storage_top_rename" });
+  await expect(adapter.rename?.("Matters/Acme", "Acme", "folder")).rejects.toMatchObject({ status: 403, code: "legal_storage_top_move" });
+});

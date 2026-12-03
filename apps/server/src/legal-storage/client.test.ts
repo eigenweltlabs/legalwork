@@ -11,6 +11,8 @@ const chunks = new Map<string, ArrayBuffer>();
 const confirmed: string[] = [];
 const files: { name: string; sha256: string }[] = [];
 const folderNames: string[] = [];
+const retried = new Set<string>();
+const trashItem = (id: string) => ({ kind: "file", id, name: `${id}.txt`, path: ["Acme"], deletedAt: "2026-12-01T10:00:00Z", deletedByUserId: "u1" });
 const file = (name: string, sha256: string, size: number) => ({ id: "f1", folderId: "d1", name, revision: files.length, sha256, size, contentType: "text/plain", updatedAt: "2026-12-01T10:00:00Z", updatedByUserId: "u1" });
 const server = Bun.serve({
   port: 0,
@@ -23,12 +25,22 @@ const server = Bun.serve({
     }
     const blob = url.pathname.match(/^\/api\/dms\/blobs\/([a-f0-9]{64})(?:\/(\d+))?$/);
     if (blob?.[2]) {
+      // Changed underneath once: the client uploads that file again.
+      if (blob[1] === "9eac3d05330f8fb67c5027881560b8159bb03ac0fb52a8f149ae4d2392ddced6" && !retried.has(blob[1])) {
+        retried.add(blob[1]);
+        chunks.delete(`/store/${blob[1]}`);
+        return json({ code: "conflict", message: "the content changed meanwhile: try again", reason: "retry" }, 409);
+      }
+      if (blob[1] === "98ad40408b8372bc0c09b5f5d37fd2a3349f61b9aa57d122a388c233131514cd") return json({ code: "invalid_request", message: "the chunk does not match the one the firm has" }, 422);
       confirmed.push(blob[2]);
       return json({ ok: true });
     }
     if (blob) return json({ uploads: chunks.has(`/store/${blob[1]}`) ? [] : [{ index: 0, url: `${url.origin}/store/${blob[1]}` }] });
+    if (url.pathname === "/api/dms/folders/d9/sharing") return json({ folder: null });
+    if (url.pathname === "/api/dms/trash") return json(url.searchParams.get("cursor") === "c1" ? { items: [trashItem("t2")], nextCursor: null } : { items: [trashItem("t1")], nextCursor: "c1" });
     if (url.pathname === "/api/dms/files" && request.method === "POST") {
       const body = await request.json();
+      if (body.name === "Damaged.txt") return json({ code: "content_mismatch", message: "The chunks are not this file." }, 422);
       const current = files.at(-1);
       if (current && body.ifSha256 !== current.sha256) return json({ code: "conflict", message: "Changed.", file: file(current.name, current.sha256, 1) }, 409);
       files.push({ name: body.name, sha256: body.sha256 });
@@ -72,4 +84,22 @@ test("a unique folder takes the next free name", async () => {
   await storage.createFolder({ parentId: null, name: "Acme" });
   expect((await storage.createFolder({ parentId: null, name: "Acme", unique: true })).name).toBe("Acme (2)");
   await expect(storage.createFolder({ parentId: null, name: "Acme" })).rejects.toMatchObject({ status: 409 });
+});
+
+test("a file whose content the service cannot confirm fails alone; sharing a folder away from oneself answers null", async () => {
+  const source = join(temp, "damaged.txt");
+  await writeFile(source, "Damaged");
+  await expect(storage.upload({ folderId: "d1", name: "Damaged.txt", source })).rejects.toMatchObject({ status: 400, code: "legal_storage_content_mismatch" });
+  expect(await storage.share("d9", { access: "members", orgRole: "editor", members: [] })).toBeNull();
+});
+
+test("a chunk changed underneath sends the file again; a chunk that is not the firm's fails the file alone; the trash comes in pages", async () => {
+  const retry = join(temp, "retry.txt");
+  await writeFile(retry, "Retry me");
+  expect(await storage.upload({ folderId: "d1", name: "Retry.txt", source: retry, ifSha256: files.at(-1)?.sha256 })).toMatchObject({ name: "Retry.txt" });
+  expect(retried.size).toBe(1);
+  const bad = join(temp, "bad.txt");
+  await writeFile(bad, "Bad chunk");
+  await expect(storage.upload({ folderId: "d1", name: "Bad.txt", source: bad })).rejects.toMatchObject({ status: 400 });
+  expect((await storage.trash()).map((item) => item.id)).toEqual(["t1", "t2"]);
 });

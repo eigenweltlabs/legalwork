@@ -25,7 +25,8 @@ export type LegalStorage = {
   /** `unique`: on a name conflict try "Name (2)", "Name (3)"… */
   createFolder(input: { parentId: string | null; name: string; unique?: boolean }): Promise<DmsFolder>;
   patchFolder(id: string, patch: { name?: string; parentId?: string | null; record?: DmsRecord | null }): Promise<DmsFolder>;
-  share(id: string, input: DmsSharingInput): Promise<DmsFolder>;
+  /** Null when the caller no longer sees the folder after the change. */
+  share(id: string, input: DmsSharingInput): Promise<DmsFolder | null>;
   deleteFolder(id: string): Promise<void>;
   restoreFolder(id: string): Promise<void>;
   tree(id: string): Promise<DmsTree>;
@@ -71,9 +72,13 @@ const treeSchema: z.ZodType<DmsTree> = z.object({
 const folderBody = z.object({ folder: folderSchema });
 const fileBody = z.object({ file: fileSchema });
 
-const isConflict = (error: unknown) => error instanceof ApiError && error.status === 409;
-const conflict = (error: ApiError) =>
-  new ApiError(409, "storage_conflict", "This file changed in Legal storage, or one of that name is there already. Reload and try again.", error.details);
+const isConflict = (error: unknown): error is ApiError => error instanceof ApiError && error.status === 409;
+const conflict = (details: unknown) =>
+  new ApiError(409, "storage_conflict", "This file changed in Legal storage, or one of that name is there already. Reload and try again.", details);
+const failureBody = z.object({ message: z.string().optional(), reason: z.string().optional() });
+/** The content changed underneath (here, or chunks at the firm): this file is uploaded again. */
+const RETRY = "legal_storage_retry";
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** A request to the firm's object store over a signed link: the link is the permission. */
 async function storageFetch(url: string, init: RequestInit): Promise<Response> {
@@ -111,18 +116,43 @@ export function dmsClient(client: IntakeClient): LegalStorage {
   const done = async (method: string, path: string, body?: unknown) => { await intakeRequest(client, method, `/api/dms${path}`, body); };
   const id = encodeURIComponent;
 
+  /**
+   * An upload's request, its answer read here rather than by the shared
+   * mapping (which makes a 422 a 502 that stops a mirror's round): a 409
+   * `reason: "retry" | "missing"` means this file goes up again, a 422 (the
+   * bytes are not what their hash says) fails this file only.
+   */
+  async function exchange(path: string, body: unknown): Promise<unknown> {
+    const response = await fetch(`${client.platformURL}/api/dms${path}`, {
+      method: "POST", redirect: "manual", signal: client.signal, body: JSON.stringify(body),
+      headers: { Authorization: `Bearer ${client.platformToken}`, Accept: "application/json", "Content-Type": "application/json" },
+    }).catch(() => {
+      throw new ApiError(502, "intake_unreachable", "Could not reach Legal storage.");
+    });
+    const json: unknown = await response.json().catch(() => null);
+    if (response.ok) return json;
+    const failure = failureBody.safeParse(json);
+    const reason = failure.success ? failure.data.reason : undefined;
+    const message = (failure.success ? failure.data.message : undefined) || `Legal storage did not take the file (HTTP ${response.status}).`;
+    if (response.status === 409 && (reason === "retry" || reason === "missing")) throw new ApiError(409, RETRY, message);
+    if (response.status === 409) throw conflict(json);
+    if (response.status === 422) throw new ApiError(400, "legal_storage_content_mismatch", "Legal storage could not confirm this file's content, so it was not saved. It is sent again later.");
+    if ([400, 401, 403, 404, 413].includes(response.status)) throw new ApiError(response.status, "legal_storage_refused", message);
+    throw new ApiError(502, "intake_request_failed", message);
+  }
+
   /** The chunks the service lacks go up; a file that changed meanwhile is not committed under a hash it does not have. */
   async function uploadChunks(source: string, sha256: string, size: number): Promise<void> {
     for (let round = 0, sent = false; ; round++) {
-      const { uploads } = await call(z.object({ uploads: z.array(z.object({ index: z.number(), url: z.string() })) }), "POST", `/blobs/${sha256}`, { size });
+      const { uploads } = parsed(z.object({ uploads: z.array(z.object({ index: z.number(), url: z.string() })) }), await exchange(`/blobs/${sha256}`, { size }));
       if (uploads.length === 0) {
-        if (sent && (await hashSource(source)).sha256 !== sha256) throw new ApiError(409, "storage_conflict", "The file changed while it was uploaded. It is sent again.");
+        if (sent && (await hashSource(source)).sha256 !== sha256) throw new ApiError(409, RETRY, "The file changed while it was uploaded.");
         return;
       }
       if (round > Math.ceil(size / PROJECT_CHUNK_BYTES)) throw new ApiError(502, "intake_bad_response", "Legal storage kept asking for the same chunks.");
       for (const upload of uploads) {
         await storageFetch(upload.url, { method: "PUT", body: await readRange(source, upload.index * PROJECT_CHUNK_BYTES), signal: client.signal });
-        await done("POST", `/blobs/${sha256}/${upload.index}`, { size });
+        await exchange(`/blobs/${sha256}/${upload.index}`, { size });
         sent = true;
       }
     }
@@ -141,20 +171,24 @@ export function dmsClient(client: IntakeClient): LegalStorage {
       }
     },
     patchFolder: async (folderId, patch) => (await call(folderBody, "PATCH", `/folders/${id(folderId)}`, patch)).folder,
-    share: async (folderId, input) => (await call(folderBody, "PUT", `/folders/${id(folderId)}/sharing`, input)).folder,
+    share: async (folderId, input) => (await call(z.object({ folder: folderSchema.nullable() }), "PUT", `/folders/${id(folderId)}/sharing`, input)).folder,
     deleteFolder: (folderId) => done("DELETE", `/folders/${id(folderId)}`),
     restoreFolder: (folderId) => done("POST", `/folders/${id(folderId)}/restore`),
     tree: (folderId) => call(treeSchema, "GET", `/folders/${id(folderId)}/tree`),
     access: (folderId, userIds) => call(z.object({ access: z.array(z.object({ userId: z.string(), role: role.nullable() })) }), "POST", `/folders/${id(folderId)}/access`, { userIds }),
     file: (fileId) => call(z.object({ file: fileSchema, revisions: z.array(revisionSchema), path: crumbs }), "GET", `/files/${id(fileId)}`),
     async upload({ folderId, name, source, ifSha256 }) {
-      const { sha256, size } = await hashSource(source);
-      if (size > PROJECT_MAX_FILE_BYTES) throw new ApiError(413, "storage_file_too_large", "This file is larger than 256 MiB. Legal storage takes files up to 256 MiB.");
-      await uploadChunks(source, sha256, size);
-      try {
-        return (await call(fileBody, "POST", "/files", { folderId, name, sha256, size, contentType: contentTypeOf(name), ...(ifSha256 ? { ifSha256 } : {}) })).file;
-      } catch (error) {
-        throw error instanceof ApiError && isConflict(error) ? conflict(error) : error;
+      // Changed underneath, the file goes up again, a few times; then it waits for the next round (a 409).
+      for (let attempt = 1; ; attempt++) {
+        const { sha256, size } = await hashSource(source);
+        if (size > PROJECT_MAX_FILE_BYTES) throw new ApiError(413, "storage_file_too_large", "This file is larger than 256 MiB. Legal storage takes files up to 256 MiB.");
+        try {
+          await uploadChunks(source, sha256, size);
+          return parsed(fileBody, await exchange("/files", { folderId, name, sha256, size, contentType: contentTypeOf(name), ...(ifSha256 ? { ifSha256 } : {}) })).file;
+        } catch (error) {
+          if (!(error instanceof ApiError && error.code === RETRY) || attempt >= 3) throw error;
+          await pause(250 * attempt);
+        }
       }
     },
     async download(fileId, target, revision) {
@@ -164,12 +198,22 @@ export function dmsClient(client: IntakeClient): LegalStorage {
     patchFile: async (fileId, patch) => (await call(fileBody, "PATCH", `/files/${id(fileId)}`, patch)).file,
     async deleteFile(fileId, ifSha256) {
       await done("DELETE", `/files/${id(fileId)}${ifSha256 ? `?ifSha256=${ifSha256}` : ""}`).catch((error: unknown) => {
-        throw error instanceof ApiError && isConflict(error) ? conflict(error) : error;
+        throw isConflict(error) ? conflict(error.details) : error;
       });
     },
     restoreFile: (fileId) => done("POST", `/files/${id(fileId)}/restore`),
     restoreRevision: async (fileId, n) => (await call(z.object({ revision: revisionSchema }), "POST", `/files/${id(fileId)}/revisions/${n}/restore`)).revision,
-    trash: async () => (await call(z.object({ items: z.array(trashSchema) }), "GET", "/trash")).items,
+    async trash() {
+      const items: DmsTrashItem[] = [];
+      const seen = new Set<string>();
+      for (let cursor = ""; ;) {
+        const page = await call(z.object({ items: z.array(trashSchema), nextCursor: z.string().nullable().optional() }), "GET", `/trash${cursor ? `?cursor=${id(cursor)}` : ""}`);
+        items.push(...page.items);
+        if (!page.nextCursor || seen.has(page.nextCursor)) return items;
+        seen.add(page.nextCursor);
+        cursor = page.nextCursor;
+      }
+    },
   };
   return storage;
 }

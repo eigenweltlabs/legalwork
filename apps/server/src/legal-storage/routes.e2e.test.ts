@@ -29,8 +29,8 @@ beforeAll(async () => {
     authorizedRoots: [home], readOnly: false, startedAt: Date.now(), tokenSource: "cli", hostTokenSource: "cli", logFormat: "pretty", logRequests: false,
   };
   spyOn(client, "legalStorage").mockImplementation(async () => dms);
-  const started = await startServer(config) as { port: number; stop: (close?: boolean) => unknown };
-  stop = () => started.stop(true);
+  const started = await startServer(config);
+  stop = () => started.stop();
   server = `http://127.0.0.1:${started.port}`;
 });
 
@@ -95,6 +95,9 @@ test("the Files page's Legal storage is the firm's DMS: files, versions, trash, 
   const shared = await send("PUT", "/folder-sharing", { path: "Clients", access: "org", orgRole: "viewer", members: [] });
   expect(shared.body).toMatchObject({ state: "ready", folder: { access: "org", orgRole: "viewer", shared: true } });
   expect((await send("GET", `/children?${new URLSearchParams({ path: "Clients/Acme" })}`)).body.entries[0]).toMatchObject({ shared: true });
+  // A manager who shares a colleague's folder away from themselves has nothing more to see of it.
+  dms.addFolder({ parentId: null, name: "Ben's", ownerUserId: "user-ben", permission: "manager" });
+  expect((await send("PUT", "/folder-sharing", { path: "Ben's", access: "members", orgRole: "editor", members: [{ userId: "user-ben", role: "manager" }] })).body).toEqual({ state: "not_synced" });
 
   // Linked to a matter at the firm, shown with its name.
   const { store, scope, actor, directoryId } = await projectReferenceDirectory(config);

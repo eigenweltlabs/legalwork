@@ -8,7 +8,7 @@ import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ApiError } from "./errors.js";
 import { canonicalFilePath } from "./file-write-lock.js";
 import { legalStorage } from "./legal-storage/client.js";
-import { mirrorPending, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
+import { mirrorDemand, mirrorPending, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
 import { commitRegisteredEngineProjects } from "./project-engine-registration.js";
 import { syncExcluded } from "./project-file-sync.js";
 import { workspaceContentPath } from "./project-storage.js";
@@ -101,19 +101,16 @@ export async function settleProjects(config: ServerConfig): Promise<void> {
   }
 }
 
-/** What each server last asked to mirror: asked again only when it changes. */
-const demands = new WeakMap<ServerConfig, string>();
-
 /** The Legal storage folders layout 2 projects on this computer connect: their mirrors are kept. */
 export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
   const ids = new Set<string>();
   for (const workspace of config.workspaces) {
     for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && folder.folderId) ids.add(folder.folderId);
   }
-  const demand = JSON.stringify([...ids].sort());
-  if (demand === (demands.get(config) ?? "[]")) return;
-  demands.set(config, demand);
-  setMirrorDemand(config, [...ids]);
+  // Unchanged, nothing is arranged again; after the mirrors stopped (no demand), they start again.
+  const demand = [...ids].sort();
+  if (JSON.stringify(demand) === JSON.stringify(mirrorDemand(config))) return;
+  setMirrorDemand(config, demand);
   mirrors.delete(config);
 }
 

@@ -37,6 +37,7 @@ const key = (name: string) => name.normalize("NFC").toLowerCase();
 const missing = () => new ApiError(404, "storage_not_found", "File or folder not found in Legal storage. Refresh and try again.");
 const topFile = () => new ApiError(400, "legal_storage_top_file", "Files go into a folder in Legal storage. Open or make a folder first.");
 const isMissing = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 403);
+const notFound = (error: unknown) => error instanceof ApiError && error.status === 404;
 const isConflict = (error: unknown) => error instanceof ApiError && error.status === 409;
 const within = (path: string, name: string) => path ? `${path}/${name}` : name;
 const split = (path: string) => {
@@ -122,17 +123,22 @@ export function legalStorageAdapter(storage: LegalStorage, options: { userId: st
     return { file, place };
   }
 
-  /** The folder at a path, made with the folders above it where missing. */
+  /**
+   * The folder at a path, made with the folders above it where missing, but
+   * never a top folder: those are made on purpose (New folder), and a path
+   * whose top no longer leads anywhere is refused rather than made anew.
+   */
   async function ensureFolder(path: string): Promise<Place> {
     try {
       return await folderAt(path);
     } catch (error) {
-      if (!(error instanceof ApiError && error.status === 404)) throw error;
+      if (!notFound(error)) throw error;
     }
     const { parent, name } = split(path);
-    const above = parent ? await ensureFolder(parent) : null;
+    if (!parent) throw missing();
+    const above = await ensureFolder(parent);
     try {
-      const folder = await storage.createFolder({ parentId: above?.id ?? null, name });
+      const folder = await storage.createFolder({ parentId: above.id, name });
       return { id: folder.id, listing: { folder, path: [], folders: [], files: [] } };
     } catch (error) {
       if (isConflict(error)) return folderAt(path);
@@ -140,13 +146,28 @@ export function legalStorageAdapter(storage: LegalStorage, options: { userId: st
     }
   }
 
+  /** A top folder may not take a name a visible one has: it would take that one's place in paths. */
+  async function topNameFree(name: string, except?: string) {
+    if ((await storage.list(null)).folders.some((folder) => folder.id !== except && key(folder.name) === key(name))) conflict();
+  }
+
   async function upload(path: string, source: string, condition: WriteCondition) {
     const { parent, name } = split(path);
     if (!parent) throw topFile();
+    // A save names the revision it replaces: that file must be there, and nothing is made on the way.
+    if (condition.version !== undefined) {
+      const { file, place } = await fileAt(path).catch((error: unknown) => {
+        if (notFound(error)) conflict();
+        throw error;
+      });
+      if (file.sha256 !== condition.version || place.id === null) conflict();
+      await storage.upload({ folderId: place.id, name: file.name, source, ifSha256: file.sha256 });
+      return;
+    }
     const place = await ensureFolder(parent);
     if (place.id === null) throw topFile();
     const existing = place.listing.files.find((file) => key(file.name) === key(name));
-    if ((condition.createOnly && existing) || (condition.version !== undefined && condition.version !== existing?.sha256)) conflict();
+    if (condition.createOnly && existing) conflict();
     await storage.upload({ folderId: place.id, name: existing?.name ?? name, source, ...(existing ? { ifSha256: existing.sha256 } : {}) });
   }
 
@@ -203,6 +224,7 @@ export function legalStorageAdapter(storage: LegalStorage, options: { userId: st
     async mkdir(path) {
       const { parent, name } = split(path);
       const above = parent ? await folderAt(parent) : null;
+      if (!above) await topNameFree(name);
       if (above?.listing.folders.some((folder) => key(folder.name) === key(name)) || above?.listing.files.some((file) => key(file.name) === key(name))) conflict();
       await storage.createFolder({ parentId: above?.id ?? null, name }).catch((error: unknown) => { if (isConflict(error)) conflict(); throw error; });
     },
@@ -212,7 +234,13 @@ export function legalStorageAdapter(storage: LegalStorage, options: { userId: st
       const from = split(path), to = split(destination);
       const target = key(from.parent) === key(to.parent) ? undefined : await folderAt(to.parent);
       const name = to.name !== source.name ? { name: to.name } : {};
-      if (kind === "folder") await storage.patchFolder(source.id, { ...name, ...(target ? { parentId: target.id } : {}) });
+      if (!to.parent && (target || name.name)) await topNameFree(to.name, source.id);
+      if (kind === "folder") await storage.patchFolder(source.id, { ...name, ...(target ? { parentId: target.id } : {}) }).catch((error: unknown) => {
+        if (!(error instanceof ApiError && error.status === 403)) throw error;
+        if (target && target.id === null) throw new ApiError(403, "legal_storage_top_move", "Only someone who manages this folder can move it to the top of Legal storage.");
+        if (!from.parent && name.name) throw new ApiError(403, "legal_storage_top_rename", "Only its owner can rename a folder at the top of Legal storage.");
+        throw error;
+      });
       else if (target?.id === null) throw topFile();
       else await storage.patchFile(source.id, { ...name, ...(target?.id ? { folderId: target.id } : {}) });
     },

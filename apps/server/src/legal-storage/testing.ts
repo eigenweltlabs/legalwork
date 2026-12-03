@@ -122,6 +122,8 @@ export function fakeLegalStorage(me = "user-me"): FakeLegalStorage {
       const folder = writable(id);
       if (patch.parentId !== undefined && patch.parentId !== null) writable(patch.parentId);
       const parentId = patch.parentId === undefined ? folder.parentId : patch.parentId;
+      if (parentId === null && folder.parentId !== null && folder.permission !== "manager") throw failure(403, "only a manager of this folder may do that");
+      if (parentId === null && folder.parentId === null && patch.name !== undefined && folder.ownerUserId !== me) throw failure(403, "only its owner renames a folder at the top");
       if ((patch.name !== undefined || patch.parentId !== undefined) && taken(parentId, patch.name ?? folder.name, id)) throw failure(409, "Taken.");
       Object.assign(folder, { ...(patch.name !== undefined ? { name: patch.name } : {}), parentId, ...(patch.record !== undefined ? { record: patch.record } : {}), updatedAt: now() });
       return full(folder);
@@ -130,6 +132,11 @@ export function fakeLegalStorage(me = "user-me"): FakeLegalStorage {
       const folder = writable(id);
       if (folder.permission !== "manager") throw failure(403, "Managers share.");
       Object.assign(folder, input, { shared: input.access === "org" || input.members.length > 0 });
+      // A manager who is not the owner may share it away from themselves.
+      if (folder.ownerUserId !== me && input.access === "members" && !input.members.some((member) => member.userId === me)) {
+        folder.permission = "none";
+        return null;
+      }
       return full(folder);
     },
     async deleteFolder(id) {
