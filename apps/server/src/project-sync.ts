@@ -58,6 +58,7 @@ import { taskStore } from "./task-store.js";
 import { scheduleTaskSync } from "./task-sync.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
+import { acknowledgeFirmDataset, newFirmDataset } from "./firm-dataset.js";
 
 /**
  * Eigenwelt Sync for projects (Akten). A project is local until its owner
@@ -146,6 +147,8 @@ const removedWorkspaces = new Map<string, Set<string>>();
 const roundStates = new Map<string, RoundState>();
 const rounds = new Map<string, { promise: Promise<ProjectSyncResult>; controller: AbortController; uploadOnly: boolean }>();
 const pendingRounds = new Map<string, ReturnType<typeof setTimeout>>();
+/** A change or poke came while a round ran, perhaps after it read: one more round follows. */
+const roundsAgain = new Set<string>();
 const watchers = new Map<string, Map<string, FSWatcher>>();
 
 /** The firm's pokes reach this computer (or stopped reaching it): the timer steps back (or in again). */
@@ -736,10 +739,22 @@ async function syncDocuments(
   const reconcile = !uploadOnly && (link.filesReconciledAt === null || link.filesReconciledAt !== link.remoteUpdatedAt);
   if (scope.recordings) await exportRecordings(config, store, link, workspaceContentPath(workspace));
   if (!scope.reviews) store.clearReviewBase(link.projectId);
-  const index = store.remoteIndex(link.projectId);
+  let rewound = false;
+  const index: RemoteFileIndex = { ...store.remoteIndex(link.projectId), rewound: () => { rewound = true; } };
   // One listing for the round: its reviews and its documents.
   const remote = platform.storage(client, link.projectId, index);
   try {
+    if (reconcile && remote.listFiles) {
+      // Listed first: if the firm's server went back in time (an older backup restored), what both
+      // sides agreed before no longer holds there. Forgotten, its older versions become conflicts
+      // beside the newer ones here, never downloads over them or deletions.
+      await remote.listFiles("");
+      if (rewound) {
+        store.clearFileBase(link.projectId);
+        store.clearReviewBase(link.projectId);
+        console.warn("[project-sync] The firm's server is behind this computer for a project; its files are compared afresh.");
+      }
+    }
     // Reviews first: with only reviews shared, they say which documents go with them.
     const reviews = scope.reviews
       ? await syncProjectReviews({
@@ -829,9 +844,34 @@ export function runProjectSync(
   const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config)]);
   const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal).finally(() => {
     if (rounds.get(key)?.promise === round) rounds.delete(key);
+    if (roundsAgain.delete(key)) scheduleProjectSync(config, 0);
   });
   rounds.set(key, { promise: round, controller, uploadOnly });
   return round;
+}
+
+/**
+ * Another copy of the firm's data answers (an operator connected a new, possibly empty
+ * database). Every project is compared with it afresh, so nothing missing there counts as
+ * deleted here; the owner's computer shares each of its projects again under the same ID,
+ * which brings its files back, and calendar items go to it again from every copy.
+ */
+async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, orgId: string): Promise<void> {
+  const dataset = await newFirmDataset(config, "projects");
+  if (dataset?.orgId !== orgId) return;
+  const calendar = await calendarStore(config);
+  for (const link of store.links(orgId)) {
+    store.clearFileBase(link.projectId);
+    store.clearReviewBase(link.projectId);
+    store.remoteIndex(link.projectId).clear();
+    store.updateLink(link.workspaceId, { filesReconciledAt: null });
+    calendar.resendAll(link.workspaceId);
+    if (link.role === "owner" && link.state === "active" && link.confirmed && !store.pendingOps(link.projectId).some((op) => op.kind === "create"))
+      store.enqueue(link.projectId, { kind: "create" });
+  }
+  store.setPullCursor(orgId, null);
+  await acknowledgeFirmDataset(config, "projects", dataset);
+  console.warn("[project-sync] The firm's server has another copy of the firm's data; projects are compared with it afresh and their owners share them again.");
 }
 
 async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, uploadOnly: boolean, signal: AbortSignal): Promise<ProjectSyncResult> {
@@ -846,6 +886,7 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
   try {
     const client = { ...requireIntakeClient(connection), signal };
     signal.throwIfAborted();
+    if (!uploadOnly) await refillNewDataset(config, store, orgId);
     result.pushed = await pushOutbox(config, platform, client, store);
     if (!uploadOnly) {
       const pull = await pullChanges(config, platform, client, store, orgId);
@@ -898,6 +939,12 @@ export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHAN
   if (pending) clearTimeout(pending);
   const timer = setTimeout(() => {
     pendingRounds.delete(key);
+    // The round running now may have read before this change or poke, or be
+    // failing against an address the firm just left: it does not count.
+    if (rounds.has(key)) {
+      roundsAgain.add(key);
+      return;
+    }
     void runProjectSync(config).catch(() => undefined);
   }, delayMs);
   timer.unref?.();
@@ -950,8 +997,9 @@ export function startProjectSyncTimer(
 ): () => void {
   const key = keyOf(config);
   const timer = setInterval(() => {
-    const last = roundStates.get(key)?.at ?? 0;
-    if (poked.get(key) && Date.now() - last < POKED_INTERVAL_MS) return;
+    // While pokes come the timer is a safety net; a round that failed is tried again at the usual pace.
+    const last = roundStates.get(key);
+    if (poked.get(key) && last?.error === null && Date.now() - (last.at ?? 0) < POKED_INTERVAL_MS) return;
     void runProjectSync(config).catch(() => undefined);
   }, intervalMs);
   timer.unref?.();
@@ -961,6 +1009,7 @@ export function startProjectSyncTimer(
     const pending = pendingRounds.get(key);
     if (pending) clearTimeout(pending);
     pendingRounds.delete(key);
+    roundsAgain.delete(key);
     for (const watcher of watchers.get(key)?.values() ?? []) watcher.close();
     watchers.delete(key);
   };

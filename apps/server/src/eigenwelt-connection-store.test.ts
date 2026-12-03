@@ -165,6 +165,7 @@ describe("eigenwelt-connection-store", () => {
       account: null,
       platformURL: null,
       regionalPlatformURL: null,
+      dataAccess: null,
       platformToken: null,
       refreshToken: null,
       refreshRequestId: null,

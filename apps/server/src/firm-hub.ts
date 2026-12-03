@@ -8,6 +8,7 @@ import { announceSyncChange } from "./app-sync-events.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { hubGet, hubGetSecret, hubListAll, installSkillFiles, requireHubClient, validateHubFilePath, type EigenweltHubItem } from "./eigenwelt-hub.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
+import { acknowledgeFirmDataset, newFirmDataset } from "./firm-dataset.js";
 import { ApiError } from "./errors.js";
 import { OcrVault } from "./ocr/vault.js";
 import { orgPolicyEngineDir } from "./org-policy-engine.js";
@@ -47,11 +48,13 @@ type CatalogItem = {
   hasSecret: boolean;
   canAccessSecret: boolean;
 };
-type Catalog = { orgId: string; items: CatalogItem[] };
+type Catalog = { orgId: string; items: CatalogItem[]; held?: boolean };
 type Change = "engine" | "app";
 
 const CatalogSchema = z.object({
   orgId: z.string(),
+  /** Another copy of the firm's data answers and has no hub yet: what the firm offered stays until an admin shares again. */
+  held: z.boolean().optional(),
   items: z.array(z.object({
     id: z.string(),
     kind: z.enum(["mcp", "skill", "workflow", "review_set"]),
@@ -280,6 +283,23 @@ async function pull(config: ServerConfig, runtime: Runtime, orgId: string): Prom
   // A sign-out or account switch may have won the race.
   if ((await connectedOrgId(config)) !== orgId) return;
   const items = listed.filter(isFirmKind).map(catalogItem);
+  const previous = await readJson(join(hubDir(config), "catalog.json"), CatalogSchema);
+  const known = previous?.orgId === orgId && previous.items.length > 0 ? previous : null;
+  let held = known?.held === true;
+  // About to remove what the firm offered: only if the server is the copy it was offered at.
+  const dataset = await newFirmDataset(config, "hub", known !== null && items.length === 0);
+  if (dataset?.orgId === orgId) {
+    // Another copy of the firm's data (a new database): an empty hub there is not the admin removing it all.
+    held = known !== null;
+    await acknowledgeFirmDataset(config, "hub", dataset);
+  }
+  if (held && known && items.length === 0) {
+    if (!known.held) {
+      await writeJson(join(hubDir(config), "catalog.json"), { ...known, held: true } satisfies Catalog);
+      console.warn("[firm-hub] The firm's server has another copy of its data, without a hub yet; the firm's items stay until an admin shares again.");
+    }
+    return;
+  }
   await writeJson(join(hubDir(config), "catalog.json"), { orgId, items } satisfies Catalog);
   const want = wantedItems(items, await addedIds(config, orgId));
 

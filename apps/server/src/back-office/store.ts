@@ -31,6 +31,7 @@ import {
   assertModelChange,
   defaultBackOfficeModel,
   defaultBackOfficeValues,
+  isInternalBackOfficeObject,
   readableBackOfficeRecord,
   readableBackOfficeView,
   canonicalBackOfficeAudit,
@@ -69,7 +70,34 @@ CREATE TABLE IF NOT EXISTS bo_replicas (scope TEXT PRIMARY KEY, data TEXT NOT NU
 CREATE TABLE IF NOT EXISTS bo_files (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, record_id TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bo_sync (scope TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 0, last_error TEXT);
+CREATE TABLE IF NOT EXISTS bo_rebase (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
 INSERT OR IGNORE INTO bo_migrations VALUES(1,datetime('now'));`;
+/**
+ * Another copy of the firm's data answers (a new database, or one restored to before what this
+ * computer holds). Until it has it all again, nothing it lacks is deleted here: the firm model
+ * goes back first (by a model admin), then the records, each queued once (id → operation).
+ */
+const RebaseSchema = z.object({
+  model: BackOfficeModelSchema.optional(),
+  modelOp: z.string().optional(),
+  held: z.record(z.string(), z.string().nullable()),
+  /** How often a refused put-back went again (once what it links to was there). */
+  tries: z.record(z.string(), z.number().int()).default({}),
+  /** Links a record went without (records linking to each other): they follow once it is there. */
+  links: z.record(z.string(), z.array(z.string())).default({}),
+});
+const PUT_BACK_TRIES = 3;
+type Rebase = z.infer<typeof RebaseSchema>;
+const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
+export const BACK_OFFICE_REBASE_NOTICE = "Your firm's server holds another copy of the directory. What it lacks is kept on this computer and put back.";
+/** Whether a model has every object and field of another, so its records fit. */
+function modelCovers(model: BackOfficeModel, other: BackOfficeModel): boolean {
+  return other.objects.every(object => {
+    const there = model.objects.find(candidate => candidate.id === object.id);
+    return there !== undefined && object.fields.every(field => there.fields.some(candidate => candidate.id === field.id));
+  });
+}
+
 const inputRecord = z.object({
   id: z.string().uuid().optional(),
   create: z.boolean().optional(),
@@ -1077,6 +1105,73 @@ export class BackOfficeStore {
       }
     });
   }
+  /**
+   * Whether a whole listing the sync round just asked for is from before what this computer holds:
+   * the firm's server went back (a restored backup). Its round then rebases instead of refusing it.
+   */
+  isBehind(scope: string, cursor: number, incremental: boolean): boolean {
+    return !incremental && cursor < Number(this.db.get("SELECT cursor FROM bo_sync WHERE scope=?", [scope])?.cursor ?? 0);
+  }
+  rebaseState(scope: string): Rebase | null {
+    const row = this.db.get("SELECT data FROM bo_rebase WHERE scope=?", [scope]);
+    return row ? RebaseSchema.parse(JSON.parse(String(row.data))) : null;
+  }
+  /**
+   * Another copy of the firm's data answers from now on: the next listing is read whole, and
+   * what it lacks of this computer's copy is kept and put back instead of deleted.
+   */
+  startRebase(scope: string) {
+    this.transaction(() => {
+      if (!this.rebaseState(scope)) {
+        const row = this.db.get("SELECT data FROM bo_models WHERE scope=?", [scope]);
+        const rebase: Rebase = { model: row ? BackOfficeModelSchema.parse(JSON.parse(String(row.data))) : undefined, held: {}, tries: {}, links: {} };
+        this.db.run("INSERT INTO bo_rebase VALUES(?,?)", [scope, JSON.stringify(rebase)]);
+      }
+      this.db.run("UPDATE bo_sync SET cursor=0 WHERE scope=?", [scope]);
+      const binding = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
+      if (binding) {
+        const previous = ReplicaBindingSchema.parse(JSON.parse(String(binding.data)));
+        this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...previous, position: undefined }), scope]);
+      }
+    });
+  }
+  /** Queues what the firm's server lacks of a rebase: the firm model first, then each kept record it fits. */
+  private putBack(scope: string, actor: BackOfficeActor, rebase: Rebase, serverModel: BackOfficeModel) {
+    if (rebase.model && !rebase.modelOp && actor.model)
+      rebase.modelOp = this.enqueue(scope, actor, "model", serverModel.revision, { ...rebase.model, revision: serverModel.revision });
+    if (!actor.edit) return;
+    const ready = new Map<string, BackOfficeRecord>();
+    for (const [id, op] of Object.entries(rebase.held)) {
+      if (op) continue;
+      const record = this.raw(scope, id);
+      const object = record && serverModel.objects.find(candidate => candidate.id === record.objectId);
+      if (!record || !object || isInternalBackOfficeObject(record.objectId) || (BILLING_OBJECTS.includes(record.objectId) && !actor.finance)) continue;
+      if (!Object.keys(record.values).every(field => object.fields.some(candidate => candidate.id === field))) continue;
+      ready.set(id, record);
+    }
+    // The server takes a record only when the records it links to are there, in the order sent:
+    // what is linked to goes first. A record still waiting for one that is not sent yet waits too.
+    const waitingFor = (record: BackOfficeRecord) => serverModel.objects.find(object => object.id === record.objectId)!.fields
+      .filter(field => field.type === "relation")
+      .filter(field => [record.values[field.id]].flat().some(target => typeof target === "string" && target !== record.id && rebase.held[target] === null))
+      .map(field => field.id);
+    const send = (id: string, record: BackOfficeRecord, without: string[]) => {
+      const values = Object.fromEntries(Object.entries(record.values).filter(([field]) => !without.includes(field)));
+      // The copy kept here already holds this computer's unsent edits; they go with it.
+      this.db.run("DELETE FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.id')=? AND json_extract(data,'$.authorKey')=?", [scope, id, backOfficeAuthorKey(actor)]);
+      rebase.held[id] = this.enqueue(scope, actor, "record", 0, { ...record, values, revision: 1, schemaRevision: serverModel.revision }, Object.keys(values)) ?? null;
+      if (without.length) rebase.links[id] = without;
+      ready.delete(id);
+    };
+    while (ready.size) {
+      const next = [...ready].filter(([, record]) => !waitingFor(record).length);
+      for (const [id, record] of next) send(id, record, []);
+      if (next.length) continue;
+      // Only records linking to each other are left: one goes without those links, which follow once it is there.
+      const [id, record] = [...ready][0];
+      send(id, record, waitingFor(record));
+    }
+  }
   receive(scope: string, snapshot: BackOfficeSnapshot, actor: BackOfficeActor, position?: DirectoryPosition, incremental = false, inbox?: SyncInbox) {
     const before = this.restrictionState(scope, actor);
     const localized = incremental && before.signature === this.lastRestricted?.signature;
@@ -1085,6 +1180,14 @@ export class BackOfficeStore {
       const cursor = Number(this.db.get("SELECT cursor FROM bo_sync WHERE scope=?", [scope])?.cursor ?? 0);
       if (snapshot.cursor < cursor)
         throw new ApiError(409, "back_office_snapshot_stale", "A newer team snapshot is already stored.");
+      const rebase = this.rebaseState(scope);
+      // A model admin keeps the firm model the server lacks until the server has it again.
+      const keepModel = Boolean(rebase?.model && !incremental && actor.model && !modelCovers(snapshot.model, rebase.model));
+      if (rebase?.model && !keepModel && modelCovers(snapshot.model, rebase.model)) {
+        if (rebase.modelOp) this.db.run("DELETE FROM bo_outbox WHERE scope=? AND id=?", [scope, rebase.modelOp]);
+        rebase.model = undefined;
+        rebase.modelOp = undefined;
+      }
       const previousModel = this.db.get("SELECT data FROM bo_models WHERE scope=?", [scope]);
       let revoked = Boolean(previousModel && canonicalBackOfficeAudit(BackOfficeModelSchema.parse(JSON.parse(String(previousModel.data)))) !== canonicalBackOfficeAudit(snapshot.model));
       const settledIds = new Set<string>();
@@ -1124,7 +1227,7 @@ export class BackOfficeStore {
         this.db.run("UPDATE bo_outbox SET error=?" + where, [conflict.message, ...params]);
       }
       const pending = this.pending(scope, 0, actor);
-      this.db.run(
+      if (!keepModel) this.db.run(
           "INSERT INTO bo_models VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET data=excluded.data WHERE bo_models.data<>excluded.data",
           [scope, JSON.stringify(snapshot.model)],
         );
@@ -1142,14 +1245,38 @@ export class BackOfficeStore {
         ? [...settledIds].filter(id => !(inbox ? inbox.get(id) : incomingIds.has(id))).map(id => ({id}))
         : inbox ? inbox.missing(this.db,scope) : this.db.all("SELECT id FROM bo_records WHERE scope=?", [scope]).filter(row => !incomingIds.has(String(row.id)));
       for (const row of missing) {
-        if (!newDrafts.has(String(row.id))) {
-          revoked = true;
-          this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, String(row.id)]);
+        const id = String(row.id);
+        if (newDrafts.has(id)) continue;
+        // Lacking from another copy of the firm's data is not deleted: it is kept and put back.
+        if (rebase && (!incremental || id in rebase.held)) {
+          rebase.held[id] ??= null;
+          continue;
         }
+        revoked = true;
+        this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, id]);
       }
       const changedIds: string[] = [];
       for (const record of inbox ? inbox.records() : snapshot.records) {
         const previous = this.raw(scope, record.id);
+        if (rebase && record.id in rebase.held) {
+          // The server has it again (put back from here or by a colleague): a queued copy is not needed.
+          const op = rebase.held[record.id];
+          if (op) this.db.run("DELETE FROM bo_outbox WHERE scope=? AND id=? AND json_extract(data,'$.authorKey')=?", [scope, op, backOfficeAuthorKey(actor)]);
+          delete rebase.held[record.id];
+          // It went without links to records sent after it: they follow now, as an edit.
+          const links = rebase.links[record.id]?.filter(field => previous && previous.values[field] !== undefined && record.values[field] === undefined);
+          delete rebase.links[record.id];
+          if (links?.length && previous && actor.edit) {
+            this.enqueue(scope, actor, "record", record.revision, { ...record, values: { ...record.values, ...Object.fromEntries(links.map(field => [field, previous.values[field]])) }, revision: record.revision + 1 }, links, [], record);
+          }
+        }
+        if (rebase && !incremental && previous && previous.revision > record.revision && previous.objectId === record.objectId) {
+          // The server went back to an older version: this computer's newer one stays and goes back.
+          const fields = Object.keys(previous.values).filter(id => JSON.stringify(previous.values[id]) !== JSON.stringify(record.values[id]));
+          if (actor.edit && fields.length && !pending.some(entry => entry.change.kind === "record" && BackOfficeRecordSchema.parse(entry.change.data).id === record.id))
+            this.enqueue(scope, actor, "record", record.revision, { ...previous, revision: record.revision + 1 }, fields, [], record);
+          continue;
+        }
         let projected = record;
         const object = snapshot.model.objects.find(object => object.id === record.objectId);
         for (const queued of pending) {
@@ -1197,9 +1324,23 @@ export class BackOfficeStore {
           );
         }
       }
+      if (rebase) {
+        // A put-back the server refused (a record it links to was not there yet) goes again, after it.
+        for (const [id, op] of Object.entries(rebase.held)) {
+          if (!op || (rebase.tries[id] ?? 0) >= PUT_BACK_TRIES) continue;
+          if (!this.db.get("SELECT 1 FROM bo_outbox WHERE scope=? AND id=? AND error IS NOT NULL", [scope, op])) continue;
+          this.db.run("DELETE FROM bo_outbox WHERE scope=? AND id=?", [scope, op]);
+          rebase.held[id] = null;
+          rebase.tries[id] = (rebase.tries[id] ?? 0) + 1;
+        }
+        this.putBack(scope, actor, rebase, keepModel ? snapshot.model : this.model(scope));
+        if (!rebase.model && !Object.keys(rebase.held).length) this.db.run("DELETE FROM bo_rebase WHERE scope=?", [scope]);
+        else this.db.run("UPDATE bo_rebase SET data=? WHERE scope=?", [JSON.stringify(rebase), scope]);
+      }
+      const open = Boolean(rebase && (rebase.model || Object.keys(rebase.held).length));
       this.db.run(
         "INSERT INTO bo_sync(scope,cursor,enabled,last_error) VALUES(?,?,1,?) ON CONFLICT(scope) DO UPDATE SET cursor=excluded.cursor,last_error=excluded.last_error WHERE bo_sync.cursor<>excluded.cursor OR bo_sync.enabled<>1 OR bo_sync.last_error IS NOT excluded.last_error",
-        [scope, snapshot.cursor, snapshot.conflicts[0]?.message ?? null],
+        [scope, snapshot.cursor, snapshot.conflicts[0]?.message ?? (open ? BACK_OFFICE_REBASE_NOTICE : null)],
       );
       this.restrictTeamAccess(scope, actor, localized && !revoked ? changedIds : undefined);
       if (revoked) this.retireCache(scope, actor);
@@ -1604,6 +1745,7 @@ export class BackOfficeStore {
         "bo_views",
         "bo_sync",
         "bo_replicas",
+        "bo_rebase",
       ])
         this.db.run(`DELETE FROM ${table} WHERE scope=?`, [scope]);
       this.db.run("DELETE FROM bo_outbox WHERE scope=?" + (actor ? " AND json_extract(data,'$.authorKey')=?" : ""), actor ? [scope, backOfficeAuthorKey(actor)] : [scope]);

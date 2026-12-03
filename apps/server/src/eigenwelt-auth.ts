@@ -56,7 +56,7 @@ export class EigenweltSignInTimeoutError extends Error {
   }
 }
 
-import { eigenweltPlatformUrl, validateEigenweltPlatformUrl, eigenweltCallbackPlatform } from "./eigenwelt-endpoints.js";
+import { eigenweltPlatformUrl, validateEigenweltDataUrl, validateEigenweltPlatformUrl, eigenweltCallbackPlatform } from "./eigenwelt-endpoints.js";
 export { eigenweltPlatformUrl, validateEigenweltPlatformUrl } from "./eigenwelt-endpoints.js";
 
 export type EigenweltManifestModel = OpenCodeModelConfig & {
@@ -158,6 +158,13 @@ export function eigenweltHasPremiumModels(
   return entitlements?.features.includes("premium_models") ?? false;
 }
 
+/**
+ * Where the firm's synced data lives when that is its own data service, and
+ * the short-lived data token for it (sign-in and every refresh bring both).
+ * Absent for firms whose data Eigenwelt hosts.
+ */
+export type EigenweltDataAccess = { url: string; token: string; expiresAt: number };
+
 export type EigenweltSignInPayload = {
   preferredAiProvider?: "openai" | "other";
   systemOne?: SystemOneConfiguration;
@@ -177,6 +184,8 @@ export type EigenweltSignInPayload = {
   refreshToken?: string;
   /** Platform origin for hub/billing links, e.g. https://platform.eigenweltlabs.com. */
   platformURL?: string;
+  /** The firm's own data service, when its data lives there. Secret token. */
+  dataAccess?: EigenweltDataAccess;
 };
 
 export type EigenweltManifest = {
@@ -314,6 +323,18 @@ export function parseEigenweltEntitlements(value: unknown): EigenweltEntitlement
       prepaidBalanceCents: toFiniteNumber(usageRaw.prepaidBalanceCents),
     },
   };
+}
+
+/**
+ * The optional `data` block of sign-in and refresh: where the firm's own data
+ * service is and a data token for it. Anything malformed or not HTTPS counts
+ * as absent, so the platform stays the destination.
+ */
+export function parseEigenweltDataAccess(value: unknown): EigenweltDataAccess | null {
+  if (!isRecord(value) || typeof value.url !== "string" || typeof value.token !== "string" || !value.token ||
+    typeof value.expiresAt !== "number" || !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= 0) return null;
+  try { return { url: validateEigenweltDataUrl(value.url), token: value.token, expiresAt: value.expiresAt }; }
+  catch { return null; }
 }
 
 export function parseEigenweltAccountIdentity(value: unknown): EigenweltAccountIdentity | undefined {
@@ -483,6 +504,8 @@ export async function startEigenweltSignIn(opts?: {
         if (delivered.platformURL !== exchangePlatform) return fail("Eigenwelt sign-in returned a different deployment.");
       }
       if (!delivered.platformURL && exchangePlatform !== eigenweltPlatformUrl()) delivered.platformURL = exchangePlatform;
+      const dataAccess = parseEigenweltDataAccess("data" in payload ? payload.data : undefined);
+      if (dataAccess) delivered.dataAccess = dataAccess;
       settleOk(delivered);
       return { ok: true };
     } catch {

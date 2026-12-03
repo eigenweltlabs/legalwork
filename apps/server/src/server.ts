@@ -252,7 +252,7 @@ import {
   fetchEigenweltManifest,
   isEigenweltSignInPlan,
   parseEigenweltAccountIdentity,
-  parseEigenweltEntitlements,
+  parseEigenweltDataAccess, parseEigenweltEntitlements,
   startEigenweltSignIn,
   validateEigenweltPlatformUrl,
   waitForEigenweltSignIn,
@@ -272,6 +272,7 @@ import {
 } from "./eigenwelt-connection-store.js";
 import {
   ensureFreshPlatformToken,
+  onDataTargetChange,
   readFreshEntitlementsView,
   revokeEigenweltConnection,
 } from "./eigenwelt-refresh.js";
@@ -297,7 +298,7 @@ import {
   type EigenweltHubItemDetail,
   type EigenweltHubKind,
 } from "./eigenwelt-hub.js";
-import { startSyncEvents } from "./eigenwelt-sync-events.js";
+import { followFirmData, startSyncEvents } from "./eigenwelt-sync-events.js";
 import { firmHubConnectorNames, firmHubSkills, onFirmHubChange, readFirmHubSkill, readFirmHubView, scheduleFirmHubSync, setFirmHubAdded, setFirmHubMemberKey } from "./firm-hub.js";
 import { appliedOrgPolicy, onOrgPolicyChange, readOrgPolicyView, releaseOrgPolicyKey, requireOrgPolicyAllows, requireOrgPolicyToolsUnmanaged, requireOrgPolicyUnmanaged, scheduleOrgPolicySync } from "./org-policy.js";
 import { orgPolicyEngineLayerIntact, orgPolicyPermissions, writeOrgPolicyEngineLayer } from "./org-policy-engine.js";
@@ -309,6 +310,7 @@ import {
   EIGENWELT_INTAKE_MAX_UPLOAD_FILES,
   intakeDownloadAttachment,
   intakeListMembers,
+  onAccessOutdated,
   requireIntakeClient,
 } from "./eigenwelt-intake.js";
 import { parseTaskConflictChoice, taskStore } from "./task-store.js";
@@ -890,6 +892,20 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   // Register change handlers now; background writers start after engine and
   // project-storage initialization have completed.
   configureProjectSync(config, { onWorkspacesChanged: () => restartReloadWatchers() });
+  // The firm moved its data to its own data service, or a token was refused:
+  // refresh now (at most once a minute) for the current address and tokens,
+  // instead of when the platform token runs out.
+  let accessRefreshAt = 0;
+  onAccessOutdated(() => {
+    if (Date.now() - accessRefreshAt < 60_000) return;
+    accessRefreshAt = Date.now();
+    void ensureFreshPlatformToken(config, { force: true }).catch(() => undefined);
+  });
+  // A refresh that names another place for the firm's data: catch up there
+  // now, rather than when the timers or the stream's backoff come round.
+  const stopFollowingFirmData = onDataTargetChange((changed) => {
+    if (backgroundStarted) followFirmData(changed);
+  });
   const stopOrgPolicy = onOrgPolicyChange(config, (scopes) => {
     if (scopes.has("engine")) applyOrgPolicyToEngines(config);
     if (scopes.has("server")) scheduleBackOfficeSync(config);
@@ -1328,6 +1344,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       preparation.stop();
       ocr.stop();
       stopOrgPolicy();
+      stopFollowingFirmData();
       cancelScheduledBackOfficeSync(config);
       stopFirmHub();
       await wikiSync.stop();
@@ -3137,6 +3154,8 @@ function createRoutes(
         : typeof body.accessTokenExpiresAt === "number"
           ? body.accessTokenExpiresAt
           : null;
+    // Sign-in: the firm's own data service, when its data lives there.
+    const dataAccess = body.dataAccess === undefined ? undefined : parseEigenweltDataAccess(body.dataAccess);
     const view = await withEigenweltConnectionLock(config, async () => {
       const view = await writeEigenweltConnection(config, {
         entitlements,
@@ -3145,6 +3164,7 @@ function createRoutes(
         platformToken,
         refreshToken,
         accessTokenExpiresAt,
+        ...(dataAccess === undefined ? {} : { dataAccess }),
       });
 
       // Sign-in: cache the GLOBAL paid manifest {baseURL, apiKey, models} and

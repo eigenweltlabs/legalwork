@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { ProjectField, ProjectSyncSettings } from "@legalwork/types/workspace";
 
 import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
+import { resetFirmDatasetCacheForTests } from "./firm-dataset.js";
 import * as cloudFolders from "./cloud-folder.js";
 import * as fileSync from "./project-file-sync.js";
 import type { IntakeClient } from "./eigenwelt-intake.js";
@@ -27,6 +28,7 @@ import {
   resolveProjectSync,
   runProjectSync,
   saveProjectSyncSettings,
+  scheduleProjectSync,
   signOutOfFirmProjects,
   startProjectSyncTimer,
   stopProjectSync,
@@ -410,6 +412,35 @@ describe("project sync between computers", () => {
     }
   });
 
+  test("a change or poke while a round runs brings one more round after it", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    let entered = () => {}, release = () => {};
+    const listing = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const slow: ProjectSyncPlatform = { ...platform, listProjects: async (...args) => { entered(); await gate; return platform.listProjects(...args); } };
+    const requests: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return new Response("unavailable", { status: 503 });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    try {
+      const round = runProjectSync(owner.config, { platform: slow });
+      await listing;
+      scheduleProjectSync(owner.config, 0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(requests).toEqual([]);
+      release();
+      expect((await round).error).toBeNull();
+      for (let waited = 0; requests.length === 0 && waited < 2_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+      // The round that follows is a background one, so it goes to the firm itself.
+      expect(requests.some((url) => url.startsWith("https://platform.test/"))).toBe(true);
+      await runProjectSync(owner.config);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   test("stopping a fixture cancels queued project writes before its files are removed", async () => {
     const { platform } = fakeFirm();
     const owner = await machine("user_anna", "Anna");
@@ -772,6 +803,81 @@ describe("project sync between computers", () => {
     }
     await resolveProjectSync(member.config, copy, { action: "dismiss_conflict", copyPath: copyName });
     expect((await projectSyncStatus(member.config, copy)).conflicts).toEqual([]);
+  });
+
+  test("a firm server restored from an older backup does not overwrite newer files here: both are kept", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await write(akte, "Klage.txt", "first");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    await write(akte, "Klage.txt", "second");
+    await runProjectSync(owner.config, { platform });
+    const [stored] = [...projects.values()];
+    expect(stored.files.get("klage.txt")?.bytes.toString()).toBe("second");
+
+    // The firm restores a backup from before the second version: its listing is behind the one kept here.
+    stored.files.set("klage.txt", { path: "Klage.txt", bytes: Buffer.from("first") });
+    stored.record = { ...stored.record, updatedAt: new Date(Date.parse(stored.record.updatedAt) + 1000).toISOString() };
+    let behind = true;
+    const restored: ProjectSyncPlatform = { ...platform, storage: (client, projectId, index) => {
+      const remote = platform.storage(client, projectId, index);
+      return { ...remote, listFiles: async (prefix, cursor) => {
+        if (behind) { behind = false; index.rewound?.(); }
+        return remote.listFiles!(prefix, cursor);
+      } };
+    } };
+    await runProjectSync(owner.config, { platform: restored });
+    // A conflict, as two edits are: the firm's version at its name, this computer's newer one beside it, sent too.
+    const [kept] = (await projectSyncStatus(owner.config, akte)).conflicts;
+    expect(await read(akte, "Klage.txt")).toBe("first");
+    expect(await read(akte, kept?.copyPath ?? "")).toBe("second");
+    expect(stored.files.get((kept?.copyPath ?? "").toLowerCase())?.bytes.toString()).toBe("second");
+  });
+
+  test("a new, empty database of the firm: the owner shares each project again and nothing is taken as deleted", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    // The firm keeps its data at its own data service, which names the database it holds.
+    let datasetId = "0b6f4f43-3a52-4d6f-9d38-1f7a2f1a0a01";
+    const realFetch = globalThis.fetch;
+    const asked = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) =>
+      new URL(String(input)).pathname === "/api/sync/dataset" ? Response.json({ datasetId }) : realFetch(input, init)) as typeof fetch);
+    cleanups.push(async () => { asked.mockRestore(); resetFirmDatasetCacheForTests(); });
+    for (const each of [owner, member]) await writeEigenweltConnection(each.config, {
+      platformToken: `tok_${each.userId}`,
+      account: { userId: each.userId, userName: each.userId, userEmail: `${each.userId}@kanzlei.test`, orgId: ORG, orgName: "Kanzlei" },
+      dataAccess: { url: "https://data.kanzlei.test", token: `tok_${each.userId}`, expiresAt: Date.now() + 3_600_000 },
+    });
+
+    const akte = await localProject(owner.config, "Akte");
+    await write(akte, "Klage.txt", "klage");
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
+    expect((await runProjectSync(owner.config, { platform })).error).toBeNull();
+    expect((await runProjectSync(member.config, { platform })).error).toBeNull();
+    const [copy] = projectsOf(member.config);
+    expect(await read(copy, "Klage.txt")).toBe("klage");
+    const [before] = [...projects.keys()];
+
+    // An operator connects a new, empty database: the firm's server knows no project.
+    projects.clear();
+    datasetId = "6d1c1a43-7c1e-4e57-8f0a-2b8e3c4d5e02";
+    resetFirmDatasetCacheForTests();
+    await write(copy, "Notizen.txt", "written by Ben meanwhile");
+    await runProjectSync(member.config, { platform });
+    expect(await read(copy, "Klage.txt")).toBe("klage");
+
+    // The owner's computer shares it again under the same ID, with its files.
+    await runProjectSync(owner.config, { platform });
+    expect([...projects.keys()]).toEqual([before]);
+    expect(projects.get(before)?.files.get("klage.txt")?.bytes.toString()).toBe("klage");
+    // The member's copy is compared afresh: nothing is deleted, and what it has goes up too.
+    await runProjectSync(member.config, { platform });
+    await runProjectSync(owner.config, { platform });
+    expect(await read(copy, "Klage.txt")).toBe("klage");
+    expect(await read(akte, "Notizen.txt")).toBe("written by Ben meanwhile");
   });
 
   test("after a conflict, keeping mine puts it back for everyone, and taking theirs drops mine, both into the sync trash", async () => {

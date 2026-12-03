@@ -912,6 +912,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     accessTokenExpiresAt?: number;
     refreshToken?: string;
     platformURL?: string;
+    dataAccess?: { url: string; token: string; expiresAt: number };
   }) => {
     const baseURL = payload.baseURL?.trim();
     const models = Array.isArray(payload.models) ? payload.models : [];
@@ -944,6 +945,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       platformToken: payload.platformToken ?? null,
       refreshToken: payload.refreshToken ?? null,
       accessTokenExpiresAt: payload.accessTokenExpiresAt ?? null,
+      ...(payload.dataAccess ? { dataAccess: payload.dataAccess } : {}),
       ...(baseURL && payload.apiKey ? { baseURL, apiKey: payload.apiKey, models } : {}),
     });
     invalidateEigenweltEntitlements();

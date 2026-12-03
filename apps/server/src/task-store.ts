@@ -1063,6 +1063,27 @@ export class TaskStore {
    * A task that so far stayed on this machine goes to the firm whole: the
    * task as it stands, its history and its files.
    */
+  /**
+   * Another copy of the firm's data answers (an operator connected a new, possibly empty
+   * database): every task of the firm this computer holds goes to it again under its ID,
+   * with its status, notes and the attachments whose bytes are here. The firm's server keeps
+   * one of each by ID, whichever computer sends it first; a task it already has stays as it is.
+   */
+  republishForNewDataset(orgId: string, now: number = Date.now()): number {
+    return this.transaction(() => {
+      const ids = this.db
+        .all("SELECT id FROM tasks WHERE remote_org_id = ? AND deleted_at IS NULL", [orgId])
+        .map((row) => text(row.id));
+      for (const id of ids) {
+        this.publish(id, now);
+        const task = this.requireTask(id);
+        // Created as "open" (or the inbox's first status): its own status goes after it.
+        this.enqueue(id, { kind: "patch", fields: { status: task.status }, changedAt: task.updatedAt }, now);
+      }
+      return ids.length;
+    });
+  }
+
   private publish(taskId: string, now: number): void {
     this.db.run("DELETE FROM task_sync_outbox WHERE task_id = ?", [taskId]);
     const task = this.requireTask(taskId);

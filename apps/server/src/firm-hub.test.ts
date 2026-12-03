@@ -18,6 +18,7 @@ import {
   setFirmHubAdded,
   setFirmHubMemberKey,
 } from "./firm-hub.js";
+import { resetFirmDatasetCacheForTests } from "./firm-dataset.js";
 import { Config } from "@opencode/schema/config";
 import { Schema } from "effect";
 import { buildOrgPolicyEngineLayer, orgPolicyEngineDir } from "./org-policy-engine.js";
@@ -53,13 +54,15 @@ async function setup() {
     resetFirmHubRuntimeForTests(config);
     await rm(dir, { recursive: true, force: true });
   });
-  const hub: { items: Item[]; plan: boolean } = { items: [], plan: true };
+  const hub: { items: Item[]; plan: boolean; dataset: string | null } = { items: [], plan: true, dataset: null };
   const fetched: string[] = [];
   globalThis.fetch = Object.assign(
     async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       fetched.push(url.pathname + url.search);
       if (!hub.plan) return new Response("subscription feature admin_hub required", { status: 403 });
+      if (url.pathname === "/api/sync/dataset")
+        return hub.dataset ? Response.json({ datasetId: hub.dataset }) : new Response("not found", { status: 404 });
       if (url.pathname === "/api/hub" && url.searchParams.get("all") === "1") {
         return Response.json({
           items: hub.items.map(({ payload: _payload, secret, ...item }) => ({
@@ -212,6 +215,43 @@ describe("the firm's Knowledge Hub", () => {
       expect(warning).toHaveBeenCalledWith("[firm-hub] Connector malformed has invalid settings and was not loaded.");
       expect(JSON.stringify(warning.mock.calls)).not.toContain("synthetic-secret-never-log");
     } finally { warning.mockRestore(); }
+  });
+
+  test("keeps the firm's items while a new database of the firm has no hub yet, until an admin shares again", async () => {
+    const { config, hub, sync, skillDir } = await setup();
+    cleanups.push(resetFirmDatasetCacheForTests);
+    hub.dataset = "0b6f4f43-3a52-4d6f-9d38-1f7a2f1a0a01";
+    hub.items = [
+      { id: "skill-1", kind: "skill", name: "citation-style", version: 1, installation: "automatic", payload: skillFiles("citation-style") },
+      { id: "skill-2", kind: "skill", name: "letter-style", version: 1, installation: "automatic", payload: skillFiles("letter-style") },
+    ];
+    // The firm keeps its data at its own data service.
+    await writeEigenweltConnection(config, {
+      platformToken: "tok_anna", platformURL: eigenweltPlatformUrl(), account: kanzlei,
+      dataAccess: { url: "https://data.kanzlei.test", token: "data_anna", expiresAt: Date.now() + 3_600_000 },
+    });
+    await sync();
+    expect(await exists(skillDir("citation-style"))).toBe(true);
+
+    // The firm's data service has a new, empty database.
+    hub.dataset = "6d1c1a43-7c1e-4e57-8f0a-2b8e3c4d5e02";
+    hub.items = [];
+    // Right after the swap, what LegalWork heard of the dataset a moment ago is still the old one.
+    await sync();
+    await sync();
+    expect(await exists(skillDir("citation-style"))).toBe(true);
+    expect((await readFirmHubView(config)).items.map((item) => item.id)).toEqual(["skill-1", "skill-2"]);
+
+    // An admin shares again: the hub is the firm's as it is from then on.
+    hub.items = [{ id: "skill-3", kind: "skill", name: "citation-style", version: 1, installation: "automatic", payload: skillFiles("citation-style", "Shared again.") }];
+    await sync();
+    expect(await readFile(join(skillDir("citation-style"), "SKILL.md"), "utf8")).toContain("Shared again.");
+    expect(await exists(skillDir("letter-style"))).toBe(false);
+
+    // Under the same database, an admin removing everything still removes it.
+    hub.items = [];
+    await sync();
+    expect(await exists(skillDir("citation-style"))).toBe(false);
   });
 
   test("a firm without the hub in its plan has none on this computer", async () => {

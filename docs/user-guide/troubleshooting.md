@@ -42,6 +42,7 @@ LegalWork also upgrades older saved connector settings during startup and retrie
 | Cloud transcription is unavailable | Check the selected transcription source, connection, firm model permission and region. An installed local model is a separate option. |
 | Meeting detection offers nothing | Check supported OS/app, visible meeting tab and permissions. Start recording manually if detection is unavailable. |
 | Shared project or wiki is not current | Inspect sync/access status and pending conflict decisions. Offline local changes are not proof of a completed upload. |
+| Team sync stops with "update LegalWork" or does not reach your firm's data service | Some firms keep their shared projects, Back Office, tasks, calendars and Firm Hub on their own server. LegalWork then syncs with that server instead of Eigenwelt; older LegalWork versions cannot. Install the current version, then sign in with Eigenwelt again. If your firm's server is only reachable inside its network, connect to that network or VPN. While your firm moves its data to its own server, team sync pauses for a few minutes. If a firm admin disconnected that server, team sync stops until they connect it again. Your local copies stay on this computer. |
 
 ## Reload and restart
 

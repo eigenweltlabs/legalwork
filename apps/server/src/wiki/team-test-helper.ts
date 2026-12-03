@@ -11,7 +11,7 @@ import { WIKI_CHUNK_BYTES } from "./team-client.js";
 const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 type Remote = { orgId: string; deleted: boolean; record: WikiTeamRecord; files: Map<string, { data: Buffer; contentType: string; updatedByUserId: string; updatedAt: string }> };
 type Blob = { size: number; chunks: Map<number, Buffer>; confirmed: Set<number> };
-type Control = { failure: number; capability: boolean; unknownCreate: boolean; unknownDelete: boolean; corruptDownload: boolean; malformedFiles: boolean; repeatedCursor: boolean; beforeCommit: ((wikiId: string, path: string) => Promise<void>) | null; beforeDownload: (() => Promise<void>) | null };
+type Control = { failure: number; capability: boolean; unknownCreate: boolean; unknownDelete: boolean; corruptDownload: boolean; malformedFiles: boolean; repeatedCursor: boolean; beforeCommit: ((wikiId: string, path: string) => Promise<void>) | null; beforeDownload: (() => Promise<void>) | null; dataset: string | null };
 const createSchema = z.object({ id: z.string().uuid(), name: z.string(), access: z.enum(["org", "members"]), memberIds: z.array(z.string()) });
 const patchSchema = z.object({ name: z.string().optional(), access: z.enum(["org", "members"]).optional(), memberIds: z.array(z.string()).optional() });
 const commitSchema = z.object({ path: z.string(), sha256: z.string(), size: z.number(), contentType: z.string(), ifMatch: z.string().nullable() });
@@ -26,7 +26,7 @@ export async function wikiTeamFixture() {
   const identities = new Map<string, { userId: string; orgId: string }>();
   const revoked = new Set<string>();
   const requests: Array<{ method: string; path: string; authorization: string | null }> = [];
-  const control: Control = { failure: 0, capability: true, unknownCreate: false, unknownDelete: false, corruptDownload: false, malformedFiles: false, repeatedCursor: false, beforeCommit: null, beforeDownload: null };
+  const control: Control = { failure: 0, capability: true, unknownCreate: false, unknownDelete: false, corruptDownload: false, malformedFiles: false, repeatedCursor: false, beforeCommit: null, beforeDownload: null, dataset: null };
   const json = (value: unknown, status = 200) => Response.json(value, { status });
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request): Promise<Response> {
     const url = new URL(request.url), path = url.pathname;
@@ -45,6 +45,7 @@ export async function wikiTeamFixture() {
     const token = request.headers.get("authorization")?.replace(/^Bearer /, "");
     const identity = token ? identities.get(token) : undefined;
     if (!identity) return json({ code: "unauthorized" }, 401);
+    if (path === "/api/sync/dataset") return control.dataset ? json({ datasetId: control.dataset }) : json({ code: "not_found" }, 404);
     // Desktop hosts discover projects independently of wiki sharing.
     if (path === "/api/projects" && request.method === "GET") {
       return json({ projects: [], nextCursor: null, hidden: [] });
@@ -126,7 +127,7 @@ export async function wikiTeamFixture() {
     const config: ServerConfig = { host: "127.0.0.1", port: 0, token: "client", hostToken: "host", configPath: join(directory, "server.json"), approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: ["*"], workspaces: [], authorizedRoots: [], readOnly: false, startedAt: Date.now(), tokenSource: "cli", hostTokenSource: "cli", logFormat: "pretty", logRequests: false };
     const token = `token-${copyIndex}`;
     identities.set(token, { userId, orgId });
-    await writeEigenweltConnection(config, { account: { userId, userName: userId, userEmail: `${userId}@example.test`, orgId, orgName: orgId }, platformToken: token, platformURL: server.url.origin });
+    await writeEigenweltConnection(config, { account: { userId, userName: userId, userEmail: `${userId}@example.test`, orgId, orgName: orgId }, platformToken: token, platformURL: server.url.origin, dataAccess: { url: server.url.origin, token, expiresAt: Date.now() + 3_600_000 } });
     return { directory, config, token, userId, orgId };
   }
   return { root, wikis, blobs, identities, revoked, requests, control, account, origin: server.url.origin,

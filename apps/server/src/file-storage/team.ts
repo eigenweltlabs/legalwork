@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ApiError } from "../errors.js";
-import { eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
+import { eigenweltDataTarget } from "../eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import type { ServerConfig } from "../types.js";
@@ -78,8 +78,10 @@ export class TeamStorage {
   }
   private async storedIdentity(): Promise<Identity | null> {
     const connection = await readEigenweltConnection(this.config);
-    return connection.platformToken && connection.account?.orgId
-      ? { platformURL: eigenweltConnectionPlatformUrl(connection), token: connection.platformToken, orgId: connection.account.orgId, userId: connection.account.userId } : null;
+    // Team storage settings are firm data: at the firm's own data service when it has one.
+    const target = eigenweltDataTarget(connection);
+    return target && connection.account?.orgId
+      ? { platformURL: target.url, token: target.token, orgId: connection.account.orgId, userId: connection.account.userId } : null;
   }
   private clear(workspaceId: string) {
     this.cache.delete(workspaceId);

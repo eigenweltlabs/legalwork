@@ -1,8 +1,10 @@
-import { eigenweltConnectionIdentityUrl, eigenweltConnectionPlatformUrl, eigenweltRefreshPlatformUrl } from "./eigenwelt-endpoints.js";
+import {
+  eigenweltConnectionIdentityUrl, eigenweltConnectionPlatformUrl, eigenweltDataTarget, eigenweltRefreshPlatformUrl,
+} from "./eigenwelt-endpoints.js";
 /** Desktop refresh recovery. The request ID is saved before sending and kept
  * until the rotated credentials are saved, so retries survive sleep/restarts. */
 import {
-  parseEigenweltAccountIdentity, parseEigenweltEntitlements,
+  parseEigenweltAccountIdentity, parseEigenweltDataAccess, parseEigenweltEntitlements,
   validateEigenweltPlatformUrl,
 } from "./eigenwelt-auth.js";
 import {
@@ -24,13 +26,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 const inFlight = new Map<string, { refreshToken: string; run: Promise<string | null> }>();
+let dataTargetChanged: ((config: ServerConfig) => void) | null = null;
+
+/**
+ * What to do when a refresh names another place for the firm's data: its own
+ * data service, a new address of it, or the platform again. Sync rounds and
+ * the poke stream still aimed at the old place catch up at the new one.
+ */
+export function onDataTargetChange(handler: (config: ServerConfig) => void): () => void {
+  dataTargetChanged = handler;
+  return () => {
+    if (dataTargetChanged === handler) dataTargetChanged = null;
+  };
+}
 
 export async function ensureFreshPlatformToken(config: ServerConfig,
   options?: { force?: boolean }): Promise<string | null> {
   const conn = await readEigenweltConnection(config);
   if (!conn.refreshToken) return conn.platformToken;
+  // The firm's data token runs out with the platform token or before it; either needs a refresh.
+  const expiresAt = Math.min(conn.platformTokenExpiresAt ?? 0, conn.dataAccess?.expiresAt ?? Number.POSITIVE_INFINITY);
   if (!options?.force && !conn.refreshRequestId && conn.platformToken &&
-    (conn.platformTokenExpiresAt ?? 0) - Date.now() > REFRESH_SKEW_MS) return conn.platformToken;
+    expiresAt - Date.now() > REFRESH_SKEW_MS) return conn.platformToken;
   const path = runtimeDbPath(config);
   const existing = inFlight.get(path);
   if (existing?.refreshToken === conn.refreshToken) return existing.run;
@@ -116,16 +133,22 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
   const expiresAt = payload.accessTokenExpiresAt;
   const models = payload.models;
   const systemOne = payload.systemOne;
+  // The firm's own data service, when it has one; absent means its data is hosted.
+  const dataAccess = sameAccount ? parseEigenweltDataAccess(payload.data) : null;
+  const dataUrlBefore = eigenweltDataTarget(conn)?.url ?? null;
   let upgraded = false;
+  let saved = false;
   await withEigenweltConnectionLock(config, async () => {
-    const saved = await writeEigenweltConnectionIfCurrent(config, {
+    const written = await writeEigenweltConnectionIfCurrent(config, {
       platformToken, refreshToken, accessTokenExpiresAt: expiresAt,
       refreshRequestId: null, refreshError: null,
       ...(entitlements ? { entitlements } : {}), ...(account ? { account } : {}),
       ...(platformURL ? { platformURL } : {}),
       ...(regionalPlatformURL ? { regionalPlatformURL } : {}),
+      dataAccess,
     }, expected);
-    if (!saved) return;
+    if (!written) return;
+    saved = true;
     upgraded = Boolean(regionalPlatformURL);
     if (Array.isArray(models)) {
       await applyEigenweltPaidManifestModels(config, parseManifestModels(models)).catch(() => undefined);
@@ -135,6 +158,7 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
   // Fetch authoritative regional gateway URLs around the existing paid key.
   // Do not guess replacements or hold the connection lock during network I/O.
   if (upgraded) await refreshEigenweltPaidManifest(config).catch(() => undefined);
+  if (saved && eigenweltDataTarget(await readEigenweltConnection(config))?.url !== dataUrlBefore) dataTargetChanged?.(config);
   return latestToken(config);
 }
 
