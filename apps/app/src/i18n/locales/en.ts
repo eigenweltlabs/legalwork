@@ -2495,7 +2495,7 @@ export default {
   "files.legalwork_storage": "LegalWork storage",
   "files.legalwork_storage_hint": "Your firm's folders and files, with projects in any folder",
   "files.local_projects": "Local projects",
-  "files.local_projects_hint": "Projects that are in no drive",
+  "files.local_projects_hint": "Projects that are on your computer",
   "files.network_drive_hint": "Network drive on this computer",
   "files.sync_folder_hint": "{service} folder on this computer",
   "files.open_project": "Open project",

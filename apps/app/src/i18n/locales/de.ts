@@ -2499,7 +2499,7 @@ const de = {
   "files.legalwork_storage": "LegalWork-Speicher",
   "files.legalwork_storage_hint": "Ordner und Dateien Ihrer Kanzlei, mit Projekten in jedem Ordner",
   "files.local_projects": "Lokale Projekte",
-  "files.local_projects_hint": "Projekte, die in keinem Laufwerk liegen",
+  "files.local_projects_hint": "Projekte, die auf Ihrem Computer liegen",
   "files.network_drive_hint": "Netzlaufwerk auf diesem Computer",
   "files.sync_folder_hint": "{service}-Ordner auf diesem Computer",
   "files.open_project": "Projekt öffnen",
