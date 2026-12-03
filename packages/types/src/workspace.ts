@@ -113,10 +113,51 @@ export type ProjectFolders = {
   unconnected?: { id: string; kind: ProjectSharedFolder["kind"]; service?: string; name: string; main: boolean; address: string; found?: string; /** Taken off this computer: waits for Connect. */ removed?: true }[];
 };
 
+/**
+ * A project's folder connection (layout 2): only a reference to a folder in
+ * Legal storage, a cloud drive (connector), or on this computer. The first
+ * is the project's main folder. See docs/projects-and-legal-storage.md.
+ */
+export type ProjectFolder = {
+  id: string;
+  kind: "legal-storage" | "cloud" | "local";
+  /** The folder's name when it was linked. */
+  name: string;
+  /** legal-storage: the DMS folder. */
+  folderId?: string;
+  /** cloud: the connector reference. */
+  remote?: ProjectRemoteFolder;
+  /** local: where it is on this computer. */
+  path?: string;
+  /** Goes with the project to its people (never for local folders). */
+  shared: boolean;
+};
+
+export type ProjectFolderInput =
+  | { kind: "legal-storage"; folderId: string }
+  | { kind: "legal-storage-new"; parentId: string | null; name: string }
+  | { kind: "local"; path: string }
+  | { kind: "cloud"; remote: ProjectRemoteFolder };
+
+export type ProjectFolderStatus = ProjectFolder & {
+  /** Where the agent reads it on this computer (local path or mirror). */
+  localPath?: string;
+  /** Where it is, for people: "Legal storage › Clients › Acme", "On this computer › Documents". */
+  location: string;
+  state: "ready" | "syncing" | "no-access" | "missing" | "offline";
+};
+
+/** For the Share dialog: who of the project's people cannot open a shared Legal storage folder. */
+export type ProjectFolderAccessGap = { folderConnectionId: string; folderId: string; name: string; userIds: string[] };
+
 export type ProjectDetails = {
   version: 1;
   revision: number;
   fields: ProjectField[];
+  /** 2: the project is a record with folder connections (`folders`), not a folder. Absent: legacy layout. */
+  layout?: 2;
+  /** Layout 2: the folder connections, main first. */
+  folders?: ProjectFolder[];
   /** User-provided writing preferences for every chat in this project. */
   personalizationPrompt?: string;
   remote?: ProjectRemote;

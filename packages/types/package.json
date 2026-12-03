@@ -33,6 +33,7 @@
     },
     "./office-editor": "./src/office-editor.ts",
     "./file-storage": "./src/file-storage.ts",
+    "./legal-storage": "./src/legal-storage.ts",
     "./model-limits": "./src/model-limits.ts",
     "./native-model-display": "./src/native-model-display.ts",
     "./usage-control": "./src/usage-control.ts",
