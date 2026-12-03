@@ -24,7 +24,7 @@ On the Files page, **New project** opens the dialog with a new folder in the fol
 
 ### Link a folder to a client or matter
 
-Right-click a folder or open its **…** menu and choose **Link to client or matter…**, then choose the client or matter. Projects you create in the folder, or in a folder inside it, get that client or matter.
+Any folder can be linked, whether it is a project or not. Right-click a folder or open its **…** menu and choose **Link to client or matter…**, then choose the client or matter. A linked folder shows the client or matter as a badge beside its name. When the folder is a project, the client or matter becomes the project's own, as in its project details. Projects you create in the folder, or in a folder inside it, get it too. Folders inside a project can't be linked on their own.
 
 - In **LegalWork storage**, the Back Office decides who gets the folder's projects: they are shared as the client or matter is. The window says with whom before you link. Projects already in the folder that you own are shared that way too.
 - On a network drive or in a sync folder, whoever can open the folder gets its projects (see [Projects and sharing](projects-sharing.md)).

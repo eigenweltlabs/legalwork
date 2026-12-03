@@ -172,15 +172,28 @@ export async function nearestFolderLink(folder: string): Promise<FolderLink | nu
   return null;
 }
 
-/** A folder on a drive by its path there, for New project and folder links: never in a project's folder. */
-export async function driveFolder(config: ServerConfig, storageId: string, path: string): Promise<string> {
+/** The record a project names in its details: its first matter, or else its first client. */
+export async function projectRecordLink(workspace: WorkspaceInfo): Promise<FolderLink | null> {
+  const fields = (await readProjectDetails(workspace.path).catch(() => null))?.fields ?? [];
+  for (const objectId of ["matters", "clients"] as const) {
+    for (const field of fields) {
+      if (field.type === "backoffice" && field.objectId === objectId && field.value?.recordIds[0]) return { directoryId: field.value.directoryId, objectId, recordId: field.value.recordIds[0] };
+    }
+  }
+  return null;
+}
+
+/** A folder on a drive by its path there, for folder links, and the project it is: a project's own folder, never one inside it. */
+export async function driveFolder(config: ServerConfig, storageId: string, path: string): Promise<{ folder: string; project?: WorkspaceInfo }> {
   const root = await driveRootFolder(config, storageId);
   if (!root) throw new ApiError(404, "storage_not_found", "This drive is not available on this computer.");
   const folder = await real(join(root, ...path.split("/").filter(Boolean)));
   if (!within(root, folder) || !(await isFolder(folder))) throw missing();
-  if ((await localProjects(config)).some((project) => within(project.root, folder)))
-    throw new ApiError(409, "drive_folder_in_project", "This folder is a project's. Link the project to its client or matter in its project details.");
-  return folder;
+  const projects = await localProjects(config);
+  const project = projects.find((item) => item.root === folder)?.workspace;
+  if (!project && projects.some((item) => within(item.root, folder)))
+    throw new ApiError(409, "drive_folder_in_project", "This folder is inside a project. Link the project's own folder to its client or matter.");
+  return { folder, ...(project ? { project } : {}) };
 }
 
 /** Whether a folder is the top of a drive here: a drive is no project. */
@@ -257,13 +270,16 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
         const entryPath = [...target.base, ...target.rel, item.name].join("/");
         if (!item.isDirectory()) return { path: entryPath, name: item.name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath: local };
         const project = byRoot.get(await real(local));
-        const link = project ? null : await readFolderLink(local);
+        // The folder's own link, or for a project's folder the record in its details: shown as a badge.
+        const link = await readFolderLink(local) ?? (project ? await projectRecordLink(project.workspace) : null);
+        const linkName = link ? recordName(records, link.recordId) : "";
         const details = project ? await projectDetails(records, project)
           : link ? recordDetails(records, link.objectId === "matters" ? [link.recordId] : [], link.objectId === "clients" ? [link.recordId] : []) : undefined;
-        return folder(entryPath, item.name, { modifiedAt: info.mtime.toISOString(), localPath: local, ...(project ? { projectId: project.workspace.id } : {}), ...(link ? { link } : {}), ...(details ? { details } : {}) });
+        return folder(entryPath, item.name, { modifiedAt: info.mtime.toISOString(), localPath: local, ...(project ? { projectId: project.workspace.id } : {}), ...(link && linkName ? { link: { ...link, name: linkName } } : {}), ...(details ? { details } : {}) });
       }));
     const here = await real(directoryPath);
-    const link = await readFolderLink(here);
+    const hereProject = byRoot.get(here);
+    const link = await readFolderLink(here) ?? (hereProject ? await projectRecordLink(hereProject.workspace) : null);
     const info: StorageFolder = {
       localPath: here,
       ...(byRoot.get(here) ? { projectId: byRoot.get(here)?.workspace.id } : {}),

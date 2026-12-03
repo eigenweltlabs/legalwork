@@ -8,7 +8,7 @@ import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
-import { LEGALWORK_DRIVE_ID, LOCAL_PROJECTS_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, legalworkDriveRoot, writeFolderLink } from "../file-storage/disk-drive.js";
+import { LEGALWORK_DRIVE_ID, LOCAL_PROJECTS_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, legalworkDriveRoot, projectRecordLink, readFolderLink, writeFolderLink } from "../file-storage/disk-drive.js";
 import type { DriveProjects } from "../file-storage/drive-projects.js";
 import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
@@ -435,9 +435,11 @@ export function registerStorageRoutes({
     const body = z.object({ path: z.string().max(4096), record: folderLinkSchema.nullable() }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
     if (!body.success) throw new ApiError(400, "invalid_folder_link", "Choose a client or matter for the folder.");
     await workspace(ctx);
-    const folder = await driveFolder(config, ctx.params.storageId, storagePath(body.data.path));
+    const { folder, project } = await driveFolder(config, ctx.params.storageId, storagePath(body.data.path));
+    // A project's own folder: its record is the project's client or matter, in its details too.
+    if (project) await drives.linkProject(project, body.data.record, await readFolderLink(folder) ?? await projectRecordLink(project));
     await writeFolderLink(folder, body.data.record);
-    // The Back Office decides: projects in the folder are shared as its record is.
+    // The Back Office decides: the projects in the folder, and the folder's own, are shared as its record is.
     return jsonResponse({ shared: body.data.record ? await drives.shareLinked(folder) : 0 });
   });
   addRoute(routes, "GET", `${base}/:storageId/children`, "client", async (ctx) => {

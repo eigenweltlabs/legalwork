@@ -2,12 +2,13 @@ import { mkdir, rmdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { FolderLink } from "@legalwork/types/file-storage";
 import type { ProjectField, ProjectSyncSettings } from "@legalwork/types/workspace";
-import { projectReferenceDirectory } from "../back-office/project-references.js";
+import { projectReferenceDirectory, validateProjectReferences } from "../back-office/project-references.js";
 import { ApiError } from "../errors.js";
 import { folderLocation } from "../folder-location.js";
 import { withProjectMatters } from "../project-schema.js";
 import { workspaceContentPath } from "../project-storage.js";
-import { DEFAULT_PROJECT_SCOPE, noteProjectRenamed, projectSyncRole, saveProjectSyncSettings } from "../project-sync.js";
+import { parseProjectFields, readProjectDetails, updateProjectDetails } from "../project-store.js";
+import { DEFAULT_PROJECT_SCOPE, noteProjectDetailsSaved, noteProjectRenamed, projectSyncRole, saveProjectSyncSettings } from "../project-sync.js";
 import { renameRegisteredWorkspace } from "../routes/workspaces.js";
 import { certainPlace } from "../shared-folders.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
@@ -34,6 +35,8 @@ export type DriveProjects = DriveHooks & {
   share(workspace: WorkspaceInfo): Promise<void>;
   /** A folder just named for a record: the projects in it that this user may share are shared as the record is. */
   shareLinked(folder: string): Promise<number>;
+  /** A project's own folder named for a record (or no longer, `previous`): the project's client or matter in its details follows. */
+  linkProject(workspace: WorkspaceInfo, link: FolderLink | null, previous: FolderLink | null): Promise<void>;
 };
 
 const ids = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : typeof value === "string" && value ? [value] : [];
@@ -109,6 +112,33 @@ export function driveProjects(config: ServerConfig, onWorkspacesChanged: () => v
         if (settings && await saveProjectSyncSettings(config, workspace, settings).then(() => true, (error: unknown) => { warn(error); return false; })) shared += 1;
       }
       return shared;
+    },
+    async linkProject(workspace, link, previous) {
+      const before = await readProjectDetails(workspace.path);
+      // The record the folder named before leaves the project's details.
+      let fields = previous ? before.fields.map((field) => {
+        if (field.type !== "backoffice" || field.objectId !== previous.objectId || field.value?.directoryId !== previous.directoryId) return field;
+        const recordIds = field.value.recordIds.filter((id) => id !== previous.recordId);
+        return { ...field, value: recordIds.length ? { ...field.value, recordIds } : null };
+      }) : before.fields;
+      if (link) {
+        const found = await record(link);
+        if (!found) throw new ApiError(404, "project_reference_unavailable", "This client or matter is not available in the Back Office.");
+        const { directoryId } = found.directory;
+        // The record comes first; a field that takes several keeps the others.
+        const kept = (objectId: string) => fields.flatMap((field) => field.type === "backoffice" && field.objectId === objectId && field.multiple && field.value?.directoryId === directoryId
+          ? field.value.recordIds.filter((id) => id !== found.record.id) : []);
+        if (found.record.objectId === "matters") fields = withProjectMatters(fields, { directoryId, recordIds: [found.record.id, ...kept("matters")] });
+        // A client named, or a matter's clients where the project names none.
+        const clientIds = found.record.objectId === "clients" ? [found.record.id, ...kept("clients")] : ids(found.record.values.clients);
+        const named = fields.some((field) => field.type === "backoffice" && field.objectId === "clients" && field.value?.recordIds.length);
+        if (clientIds.length && (found.record.objectId === "clients" || !named)) fields = fields.map((field) => field.type === "backoffice" && field.objectId === "clients"
+          ? { ...field, value: { directoryId, recordIds: field.multiple ? clientIds : clientIds.slice(0, 1) } } : field);
+      }
+      const after = parseProjectFields(fields);
+      if (JSON.stringify(after) === JSON.stringify(before.fields)) return;
+      const updated = await updateProjectDetails(workspace.path, { revision: before.revision, fields: after }, (current, next) => validateProjectReferences(config, current, next));
+      await noteProjectDetailsSaved(config, workspace.id, before.fields, updated.fields);
     },
     async renameProject(workspace, name) {
       await renameRegisteredWorkspace(config, workspace.id, name);

@@ -220,8 +220,8 @@ export type StorageEntry = {
   localPath?: string;
   /** A drive on this computer: the project this folder is. */
   projectId?: string;
-  /** A drive on this computer: the client or matter this folder names. */
-  link?: FolderLink;
+  /** A drive on this computer: the Back Office client or matter this folder names (a project's own folder: the one in its details), with its name. */
+  link?: FolderLink & { name: string };
 };
 /** The Back Office client or matter a folder on a drive names: projects made in it get that record. */
 export const folderLinkSchema = z.object({

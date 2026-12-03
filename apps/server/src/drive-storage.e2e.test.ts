@@ -41,7 +41,7 @@ afterAll(async () => {
 });
 
 const headers = { authorization: "Bearer drive-client", "x-legalwork-host-token": "drive-host", "content-type": "application/json" };
-type Entry = { path: string; name: string; kind: "file" | "folder"; details?: { matter?: string; client?: string }; localPath?: string; projectId?: string };
+type Entry = { path: string; name: string; kind: "file" | "folder"; details?: { matter?: string; client?: string }; localPath?: string; projectId?: string; link?: { recordId: string } };
 type Page = { entries: Entry[]; folder?: { projectId?: string; inProject?: boolean; link?: { recordId: string; name: string } } };
 const drive = (id: string) => `${server}/workspace/ws_home/storage/${id}`;
 const page = async (path: string, id = "firm"): Promise<Page> => {
@@ -102,6 +102,19 @@ test("LegalWork storage is a plain drive: folders and files anywhere, and projec
   // A folder holding a project, or the top of a drive, is no project.
   expect((await send("POST", `${server}/workspaces/local`, { name: "Northstar", folderMode: "selected", folderPath: join(parentFolder!, ".."), driveFolder: true, preset: "starter" })).status).toBe(409);
   expect((await send("POST", `${server}/workspaces/local`, { name: "Drive", folderMode: "selected", folderPath: join(parentFolder!, "..", "..", ".."), driveFolder: true, preset: "starter" })).status).toBe(400);
+
+  // A project's own folder can name a record too: it becomes the project's matter, and leaves it again.
+  const other = store.saveRecord(scope, actor, { objectId: "matters", revision: 0, values: { name: "Arbitration", clients: [client.id] } });
+  const claimPath = "Clients/Northstar GmbH/Commercial dispute/Claim";
+  expect((await send("PUT", `${drive("firm")}/folder-link`, { path: claimPath, record: { directoryId, objectId: "matters", recordId: other.id } })).status).toBe(200);
+  const matterIds = async () => (await readProjectDetails(project!.path)).fields.flatMap((field) => field.type === "backoffice" && field.objectId === "matters" ? field.value?.recordIds ?? [] : []);
+  expect((await matterIds())[0]).toBe(other.id);
+  expect((await page("Clients/Northstar GmbH/Commercial dispute")).entries.find((entry) => entry.name === "Claim")).toMatchObject({ projectId: project!.id, link: { recordId: other.id } });
+  expect((await send("PUT", `${drive("firm")}/folder-link`, { path: claimPath, record: null })).status).toBe(200);
+  expect(await matterIds()).not.toContain(other.id);
+  // Inside a project, folders are the project's: they name no record of their own.
+  expect((await send("POST", `${drive("firm")}/folders`, { path: `${claimPath}/Exhibits` })).status).toBe(201);
+  expect((await send("PUT", `${drive("firm")}/folder-link`, { path: `${claimPath}/Exhibits`, record: { directoryId, objectId: "matters", recordId: other.id } })).status).toBe(409);
 
   // A folder that is or holds a project stays where its project is.
   expect((await send("POST", `${drive("firm")}/rename`, { path: "Clients/Northstar GmbH", name: "Northstar", kind: "folder" })).status).toBe(409);
