@@ -44,6 +44,7 @@ const version = (info: { mtimeMs: number; size: number }) => `${Math.trunc(info.
 const missing = () => new ApiError(404, "storage_not_found", "File or folder not found. Refresh and try again.");
 const projectsOnly = () => new ApiError(400, "drive_projects_only", "Only projects are here. Make a new project, or put files and folders into one.");
 const holdsProject = () => new ApiError(409, "drive_folder_has_project", "This folder is or holds a project. Projects can't be moved, renamed or deleted here yet: rename a project in the app.");
+const limitedFolder = () => new ApiError(403, "drive_folder_limited", "You only see this folder's name: it leads to what is shared with you. Ask its owner for access to add to it or change it.");
 export const within = (root: string, path: string) => {
   const rest = relative(root, path);
   return rest === "" || (rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest));
@@ -152,8 +153,11 @@ async function projectDetails(records: Directory, project: Project): Promise<Sto
 
 // --- Folder links -------------------------------------------------------------------
 
-/** What LegalWork keeps in a folder: its id at the firm (Legal storage), and the client or matter it names. */
-const markerSchema = z.object({ version: z.literal(1), id: z.string().uuid().optional(), record: folderLinkSchema.optional() });
+/**
+ * What LegalWork keeps in a folder: its id at the firm (Legal storage), the
+ * client or matter it names, and whether this user sees only its name there.
+ */
+const markerSchema = z.object({ version: z.literal(1), id: z.string().uuid().optional(), record: folderLinkSchema.optional(), limited: z.literal(true).optional() });
 type FolderMarker = z.infer<typeof markerSchema>;
 
 async function readMarker(folder: string): Promise<FolderMarker> {
@@ -180,8 +184,16 @@ export async function readFolderId(folder: string): Promise<string | null> {
   return (await readMarker(folder)).id ?? null;
 }
 
-export async function writeFolderId(folder: string, id: string): Promise<void> {
-  await writeMarker(folder, { ...await readMarker(folder), id });
+/** A folder's id at the firm, and whether this user sees only its name there (limited access). */
+export async function writeFolderId(folder: string, id: string, limited = false): Promise<void> {
+  const { limited: was, ...marker } = await readMarker(folder);
+  if (marker.id === id && Boolean(was) === limited) return;
+  await writeMarker(folder, { ...marker, id, ...(limited ? { limited: true } : {}) });
+}
+
+/** A folder of Legal storage whose name and place only are this user's: nothing goes in or changes there. */
+export async function isLimitedFolder(folder: string): Promise<boolean> {
+  return (await readMarker(folder)).limited === true;
 }
 
 /** The record the folder or the nearest folder above it names. */
@@ -316,7 +328,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
         const linkName = link ? recordName(records, link.recordId) : "";
         const details = project ? await projectDetails(records, project)
           : link ? recordDetails(records, link.objectId === "matters" ? [link.recordId] : [], link.objectId === "clients" ? [link.recordId] : []) : undefined;
-        return folder(entryPath, item.name, { modifiedAt: info.mtime.toISOString(), localPath: local, ...(project ? { projectId: project.workspace.id } : {}), ...(link && linkName ? { link: { ...link, name: linkName } } : {}), ...(details ? { details } : {}) });
+        return folder(entryPath, item.name, { modifiedAt: info.mtime.toISOString(), localPath: local, ...(project ? { projectId: project.workspace.id } : {}), ...(link && linkName ? { link: { ...link, name: linkName } } : {}), ...(details ? { details } : {}), ...(await isLimitedFolder(local) ? { limited: true } : {}) });
       }));
     const here = await real(directoryPath);
     const hereProject = byRoot.get(here);
@@ -327,12 +339,18 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
       // The project the folder is, or is inside: Open project works from any of its folders.
       ...(containing ? { projectId: containing.workspace.id, inProject: true } : {}),
       ...(link ? { link: { ...link, name: recordName(records, link.recordId) } } : {}),
+      ...(await isLimitedFolder(here) ? { limited: true } : {}),
       records: {
         ...(inherited.matter ? { matter: { ...inherited.matter, name: recordName(records, inherited.matter.recordId) } } : {}),
         ...(inherited.client ? { client: { ...inherited.client, name: recordName(records, inherited.client.recordId) } } : {}),
       },
     };
     return { ...pageEntries(entries, cursor), folder: info };
+  }
+
+  /** Nothing goes into, or out of, a folder whose name only is this user's. */
+  async function refuseLimited(...folders: string[]) {
+    for (const folder of folders) if (await isLimitedFolder(folder)) throw limitedFolder();
   }
 
   /** A folder that is or holds a project stays where it is: the project's registration names it. */
@@ -347,6 +365,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
     if (current?.isDirectory()) conflict();
     if (current && (condition.createOnly || (condition.version !== undefined && condition.version !== version(current)))) conflict();
     if (!current && condition.version) conflict();
+    await refuseLimited(dirname(local));
     await mkdir(dirname(local), { recursive: true });
     const temporary = join(dirname(local), `.legalwork-${randomUUID()}.tmp`);
     try {
@@ -392,6 +411,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
       if (!target || !target.rel.length) throw projectsOnly();
       const local = await onDisk(path);
       if (await stat(local).then(() => true, () => false)) conflict();
+      await refuseLimited(dirname(local));
       await mkdir(local);
     },
     async rename(path, destination) {
@@ -404,6 +424,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
         return;
       }
       const from = await onDisk(path), to = await onDisk(destination);
+      await refuseLimited(from, ...(dirname(from) === dirname(to) ? [] : [dirname(from), dirname(to)]));
       if ((await stat(from).catch(() => null))?.isDirectory()) await keepProjects(from);
       if (await stat(to).then(() => true, () => false)) conflict();
       await mkdir(dirname(to), { recursive: true });
@@ -417,6 +438,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
     async deleteFile(path, condition) {
       const { local, info } = await fileOnDisk(path);
       if (condition?.version && condition.version !== version(info)) conflict();
+      await refuseLimited(dirname(local));
       await rm(local);
     },
     async deleteFolder(path, recursive) {
@@ -424,6 +446,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
       if (!target || !target.rel.length) throw holdsProject();
       const local = await onDisk(path);
       if (!(await stat(local).catch(() => null))?.isDirectory()) throw missing();
+      await refuseLimited(local);
       await keepProjects(local);
       if (recursive) await rm(local, { recursive: true });
       else await rmdir(local).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOTEMPTY" || error.code === "EEXIST") conflict(); throw error; });

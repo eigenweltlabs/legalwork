@@ -487,8 +487,10 @@ async function applyRemoteDetails(config: ServerConfig, store: ProjectSyncStore,
  * One of the member's own projects that carries it (the same folder on a
  * shared drive, say) is never taken over unasked: the member decides to use
  * it as their copy or keep the two apart, and until then nothing arrives.
+ * With Legal storage here, a copy goes where the project is there: in its
+ * folder, or at its top; everything shared is in Legal storage.
  */
-async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: string, remote: RemoteProject): Promise<boolean> {
+async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: string, remote: RemoteProject, driveRoot: string | null): Promise<boolean> {
   // The project's folder on a network drive or in a cloud service, when this computer has it too.
   const shared = remote.remote ? await findSharedProjectFolder(remote.remote).catch(() => undefined) : undefined;
   let registered = await registeredCopy(config, store, remote.id, shared);
@@ -526,10 +528,10 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
       origin = "local";
     }
   }
-  // In a folder of Legal storage this computer has: the copy goes there.
-  const driveFolder = !workspace && remote.parentId ? store.driveFolder(remote.parentId) : null;
-  if (!workspace && driveFolder && await folderAvailable(driveFolder.localPath)) {
-    const folderPath = join(driveFolder.localPath, cleanFolderName(remote.name) || "Project");
+  // In a folder of Legal storage this computer has, or at its top: the copy goes there.
+  const drivePlace = workspace ? null : remote.parentId ? store.driveFolder(remote.parentId)?.localPath : remote.parentId === null ? driveRoot : null;
+  if (!workspace && drivePlace && await folderAvailable(drivePlace)) {
+    const folderPath = join(drivePlace, cleanFolderName(remote.name) || "Project");
     if (!await folderAvailable(folderPath) || !(await readdir(folderPath)).some((name) => !name.startsWith("."))) {
       await mkdir(folderPath, { recursive: true });
       workspace = (await registerLocalProject(config, { folderPath, name: remote.name, preset: "starter", position: "last" })).workspace;
@@ -769,13 +771,14 @@ async function pullChanges(
   let removed = 0;
   const hidden = new Set<string>();
   const listed = new Set<string>();
+  const driveRoot = platform.drive ? legalworkDriveRoot(config) : null;
   do {
     const page = await platform.listProjects(client, { updatedSince: since, cursor: pageCursor });
     for (const remote of page.projects) {
       listed.add(remote.id);
       const link = store.linkByProject(remote.id);
       if (link) await applyRemote(config, store, link, remote);
-      else if (await arrive(config, store, orgId, remote)) arrived += 1;
+      else if (await arrive(config, store, orgId, remote, driveRoot)) arrived += 1;
       if (newest === null || remote.updatedAt > newest) newest = remote.updatedAt;
       pulled += 1;
     }
@@ -785,7 +788,7 @@ async function pullChanges(
   // Projects waiting for their folder: each round looks again whether this computer opens it now.
   for (const remote of store.waiting(orgId)) {
     if (hidden.has(remote.id)) store.dropWaiting(remote.id);
-    else if (!listed.has(remote.id) && await arrive(config, store, orgId, remote)) arrived += 1;
+    else if (!listed.has(remote.id) && await arrive(config, store, orgId, remote, driveRoot)) arrived += 1;
   }
   for (const id of hidden) {
     const link = store.linkByProject(id);

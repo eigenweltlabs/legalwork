@@ -8,7 +8,7 @@ import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
-import { LEGALWORK_DRIVE_ID, LOCAL_PROJECTS_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, legalworkDriveRoot, projectRecordLink, readFolderLink, writeFolderLink } from "../file-storage/disk-drive.js";
+import { LEGALWORK_DRIVE_ID, LOCAL_PROJECTS_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, isLimitedFolder, legalworkDriveRoot, projectRecordLink, readFolderLink, writeFolderLink } from "../file-storage/disk-drive.js";
 import type { DriveProjects } from "../file-storage/drive-projects.js";
 import { folderSharing, shareFolder } from "../drive-sharing.js";
 import { adapterBindings } from "../file-storage/service.js";
@@ -437,6 +437,7 @@ export function registerStorageRoutes({
     if (!body.success) throw new ApiError(400, "invalid_folder_link", "Choose a client or matter for the folder.");
     await workspace(ctx);
     const { folder, project } = await driveFolder(config, ctx.params.storageId, storagePath(body.data.path));
+    if (await isLimitedFolder(folder)) throw new ApiError(403, "drive_folder_limited", "You only see this folder's name: its client or matter is not yours to set.");
     // A project's own folder: its record is the project's client or matter, in its details too.
     if (project) await drives.linkProject(project, body.data.record, await readFolderLink(folder) ?? await projectRecordLink(project));
     await writeFolderLink(folder, body.data.record);
@@ -449,6 +450,7 @@ export function registerStorageRoutes({
     await workspace(ctx);
     const { folder, project } = await driveFolder(config, ctx.params.storageId, storagePath(path));
     if (project) throw new ApiError(409, "folder_is_project", "This folder is a project. Share it from the project's Home.");
+    if (await isLimitedFolder(folder)) throw new ApiError(403, "drive_folder_limited", "You only see this folder's name: who has access to it is its owner's to say.");
     return folder;
   };
   addRoute(routes, "GET", `${base}/:storageId/folder-sharing`, "client", async (ctx) =>

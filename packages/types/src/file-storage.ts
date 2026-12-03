@@ -222,6 +222,8 @@ export type StorageEntry = {
   projectId?: string;
   /** A drive on this computer: the Back Office client or matter this folder names (a project's own folder: the one in its details), with its name. */
   link?: FolderLink & { name: string };
+  /** Legal storage: a folder above what is shared with this user, whose name and place only are theirs (limited access). */
+  limited?: boolean;
 };
 /** The Back Office client or matter a folder on a drive names: projects made in it get that record. */
 export const folderLinkSchema = z.object({
@@ -235,6 +237,8 @@ export type StorageFolder = {
   localPath?: string; projectId?: string; inProject?: boolean; link?: FolderLink & { name: string };
   /** The nearest matter and client the folder or the folders above it name: what a new project here gets. */
   records?: { matter?: FolderLink & { name: string }; client?: FolderLink & { name: string } };
+  /** Legal storage: this user sees only the folder's name and what is shared with them in it; nothing goes in. */
+  limited?: boolean;
 };
 // Window navigation transfers retain the source connection, never just its
 // temporary local working path (which would lose read-only/publish semantics).

@@ -18,7 +18,7 @@ import * as fileSync from "./project-file-sync.js";
 import type { IntakeClient } from "./eigenwelt-intake.js";
 import type { RemoteProject } from "./eigenwelt-projects.js";
 import type { FolderRole, RemoteFolder } from "./eigenwelt-drive.js";
-import { legalworkDriveRoot } from "./file-storage/disk-drive.js";
+import { isLimitedFolder, legalworkDriveRoot } from "./file-storage/disk-drive.js";
 import { ApiError } from "./errors.js";
 import { syncEventStream } from "./app-sync-events.js";
 import { checkCondition, conflict, entry, type StorageAdapter } from "./file-storage/common.js";
@@ -187,10 +187,21 @@ function fakeFirm() {
         const since = params.updatedSince ?? "";
         const changed = [...folders.values()].filter((folder) => folder.updatedAt > since);
         const seen = (folder: Folder) => !folder.deleted && folderRank(folder.id, userId) > 0;
+        // The folders above what this user sees, that they do not see themselves: by name only.
+        const seenIds = new Set([...folders.values()].filter(seen).map((folder) => folder.id));
+        const limited = new Map<string, { id: string; name: string; parentId: string | null }>();
+        const above = [...[...folders.values()].filter(seen).map((folder) => folder.parentId), ...[...projects.values()].filter((stored) => visible(stored, userId)).map((stored) => stored.record.parentId)];
+        for (let id of above) {
+          for (let folder = id ? folders.get(id) : undefined; folder && !folder.deleted && !seenIds.has(folder.id) && !limited.has(folder.id); folder = id ? folders.get(id) : undefined) {
+            limited.set(folder.id, { id: folder.id, name: folder.name, parentId: folder.parentId });
+            id = folder.parentId;
+          }
+        }
         return {
           folders: changed.filter(seen).map((folder) => folderWire(folder, userId)),
           nextCursor: null,
           hidden: params.updatedSince ? changed.filter((folder) => !seen(folder)).map((folder) => folder.id) : [],
+          limited: [...limited.values()],
         };
       },
       createFolder: async (client, input) => {
@@ -289,7 +300,7 @@ function fakeFirm() {
     return {
       id: folder.id, name: folder.name, ownerUserId: folder.ownerUserId, access: folder.access, orgRole: "editor", members: folder.members,
       permission: rank >= 3 ? "manager" : rank === 2 ? "editor" : "viewer",
-      parentId: folder.parentId && folderRank(folder.parentId, userId) > 0 ? folder.parentId : null, updatedAt: folder.updatedAt,
+      parentId: folder.parentId, updatedAt: folder.updatedAt,
     };
   }
   return { platform, projects, folders, shareFolder };
@@ -1889,4 +1900,65 @@ test("Legal storage syncs with the firm: a shared folder brings what is in it, a
   shareFolder(byName("Clients")!.id, []);
   await runProjectSync(member.config, { platform });
   expect(await readdir(bens)).toEqual([]);
+});
+
+test("Legal storage is the same tree for everyone: the folders above what is shared come by name only", async () => {
+  const { platform, folders, shareFolder } = fakeFirm();
+  const owner = await machine("user_anna", "Anna");
+  const member = await machine("user_ben", "Ben");
+  const annas = legalworkDriveRoot(owner.config), bens = legalworkDriveRoot(member.config);
+  const own = async (folder: string) => (await readdir(folder)).filter((name) => !name.startsWith(".")).sort();
+  await mkdir(join(annas, "Clients", "Acme", "Claims"), { recursive: true });
+  await mkdir(join(annas, "Clients", "Beta"), { recursive: true });
+  const past = new Date(Date.now() - 60_000);
+  for (const [path, text] of [[join(annas, "Clients", "Acme", "engagement.txt"), "Engagement letter"], [join(annas, "Clients", "Acme", "Claims", "claim.txt"), "Statement of claim"]]) {
+    await writeFile(path, text);
+    await utimes(path, past, past);
+  }
+  const beta = (await registerLocalProject(owner.config, { folderPath: join(annas, "Clients", "Beta", "Dispute"), name: "Dispute", preset: "starter" })).workspace;
+  await runProjectSync(owner.config, { platform });
+  await runProjectSync(owner.config, { platform });
+  const byName = (name: string) => [...folders.values()].find((folder) => folder.name === name && !folder.deleted);
+
+  // A folder deep in, and a project in another, shared with Ben: each where it is at the firm, the folders above by name only.
+  shareFolder(byName("Claims")!.id, [{ userId: member.userId, role: "editor" }]);
+  await saveProjectSyncSettings(owner.config, beta, settings({ memberIds: [member.userId] }));
+  await runProjectSync(owner.config, { platform });
+  await runProjectSync(member.config, { platform });
+  expect(await readFile(join(bens, "Clients", "Acme", "Claims", "claim.txt"), "utf8")).toBe("Statement of claim");
+  expect(await own(join(bens, "Clients"))).toEqual(["Acme", "Beta"]);
+  expect(await own(join(bens, "Clients", "Acme"))).toEqual(["Claims"]);
+  expect(await isLimitedFolder(join(bens, "Clients"))).toBe(true);
+  expect(await isLimitedFolder(join(bens, "Clients", "Acme"))).toBe(true);
+  expect(await isLimitedFolder(join(bens, "Clients", "Acme", "Claims"))).toBe(false);
+  const [copy] = projectsOf(member.config);
+  expect(workspaceContentPath(copy)).toBe(join(await realpath(bens), "Clients", "Beta", "Dispute"));
+
+  // Nothing goes into a folder Ben sees by name only, and changed there, it goes back.
+  await mkdir(join(bens, "Clients", "Mine"));
+  await rename(join(bens, "Clients", "Acme"), join(bens, "Clients", "ACME"));
+  await runProjectSync(member.config, { platform });
+  expect(byName("Mine")).toBeUndefined();
+  expect(byName("Acme")?.parentId).toBe(byName("Clients")?.id);
+  expect(await own(join(bens, "Clients"))).toEqual(["Acme", "Beta", "Mine"]);
+  expect(await readFile(join(bens, "Clients", "Acme", "Claims", "claim.txt"), "utf8")).toBe("Statement of claim");
+
+  // What Ben adds in what is shared with him goes to Anna at the same path.
+  await mkdir(join(bens, "Clients", "Acme", "Claims", "Drafts"));
+  await runProjectSync(member.config, { platform });
+  await runProjectSync(owner.config, { platform });
+  expect(await own(join(annas, "Clients", "Acme", "Claims"))).toEqual(["Drafts", "claim.txt"]);
+
+  // Shared from the top, the folders are Ben's to see, with their files.
+  shareFolder(byName("Clients")!.id, [{ userId: member.userId, role: "viewer" }]);
+  await runProjectSync(member.config, { platform });
+  expect(await isLimitedFolder(join(bens, "Clients", "Acme"))).toBe(false);
+  expect(await readFile(join(bens, "Clients", "Acme", "engagement.txt"), "utf8")).toBe("Engagement letter");
+
+  // And taken away again: only the names above what stays shared remain, nothing is deleted.
+  shareFolder(byName("Clients")!.id, []);
+  await runProjectSync(member.config, { platform });
+  expect(await isLimitedFolder(join(bens, "Clients", "Acme"))).toBe(true);
+  expect(await own(join(bens, "Clients", "Acme"))).toEqual(["Claims"]);
+  expect(await readFile(join(bens, "Clients", "Acme", "Claims", "claim.txt"), "utf8")).toBe("Statement of claim");
 });

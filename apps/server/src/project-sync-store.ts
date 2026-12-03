@@ -303,7 +303,8 @@ export type DriveFolderState = {
   name: string;
   parentId: string | null;
   localPath: string;
-  permission: "viewer" | "editor" | "manager";
+  /** This user's role on it; `limited` when they see only its name, above what is shared with them. */
+  permission: "viewer" | "editor" | "manager" | "limited";
   ownerUserId: string;
 };
 
@@ -311,7 +312,7 @@ function toDriveFolder(row: Row): DriveFolderState {
   const permission = text(row.permission);
   return {
     folderId: text(row.folder_id), orgId: text(row.org_id), name: text(row.name), parentId: nullableText(row.parent_id),
-    localPath: text(row.local_path), permission: permission === "viewer" || permission === "manager" ? permission : "editor", ownerUserId: text(row.owner_user_id),
+    localPath: text(row.local_path), permission: permission === "viewer" || permission === "manager" || permission === "limited" ? permission : "editor", ownerUserId: text(row.owner_user_id),
   };
 }
 

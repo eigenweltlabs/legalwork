@@ -26,13 +26,22 @@ export type RemoteFolderSharing = { access?: "org" | "members"; orgRole?: Folder
 
 const path = (id: string) => `/api/drive/folders/${encodeURIComponent(id)}`;
 
-export async function listRemoteFolders(client: IntakeClient, params: { updatedSince?: string | null; cursor?: string | null }): Promise<{ folders: RemoteFolder[]; nextCursor: string | null; hidden: string[] }> {
+/** A folder above what is shared with this user, that they do not see themselves: its name and place only (limited access). */
+const limitedFolderSchema = z.object({ id: z.string().uuid(), name: z.string(), parentId: z.string().uuid().nullable() });
+export type LimitedFolder = z.infer<typeof limitedFolderSchema>;
+
+/**
+ * The folders this user sees, changed since a time, and those no longer in
+ * view. The first page also names, each time, all folders above them that
+ * the user sees by name only; a service from before sends none.
+ */
+export async function listRemoteFolders(client: IntakeClient, params: { updatedSince?: string | null; cursor?: string | null }): Promise<{ folders: RemoteFolder[]; nextCursor: string | null; hidden: string[]; limited?: LimitedFolder[] }> {
   const query = new URLSearchParams();
   if (params.updatedSince) query.set("updatedSince", params.updatedSince);
   if (params.cursor) query.set("cursor", params.cursor);
-  const page = parsed(z.object({ folders: z.array(remoteFolderSchema), nextCursor: z.string().nullable(), hidden: z.array(z.string()).optional() }),
+  const page = parsed(z.object({ folders: z.array(remoteFolderSchema), nextCursor: z.string().nullable(), hidden: z.array(z.string()).optional(), limited: z.array(limitedFolderSchema).optional() }),
     await intakeRequest(client, "GET", `/api/drive/folders${query.size ? `?${query}` : ""}`));
-  return { folders: page.folders, nextCursor: page.nextCursor, hidden: page.hidden ?? [] };
+  return { folders: page.folders, nextCursor: page.nextCursor, hidden: page.hidden ?? [], ...(page.limited ? { limited: page.limited } : {}) };
 }
 
 export async function readRemoteFolder(client: IntakeClient, id: string): Promise<RemoteFolder> {
