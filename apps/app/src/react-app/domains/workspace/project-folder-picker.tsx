@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Building2, ChevronRight, FolderPlus, Laptop, Loader2, X } from "lucide-react";
+import { Building2, ChevronRight, Eye, FolderPlus, Laptop, Loader2, X } from "lucide-react";
 import type { StorageFolder } from "@legalwork/types/file-storage";
 import type { ProjectFolder, ProjectFolderInput } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -18,8 +18,6 @@ import { useRemoteFolderSources, type FolderSource } from "./remote-folder-picke
 /** Legal storage's id among the storages of this computer. */
 export const LEGAL_STORAGE = "firm";
 
-export type FolderRecords = NonNullable<StorageFolder["records"]>;
-
 /** A folder chosen for a project, before it is connected. */
 export type PickedFolder = {
   input: ProjectFolderInput;
@@ -28,7 +26,9 @@ export type PickedFolder = {
   /** Where it is, for people: the folders it is in. */
   location: string;
   /** Legal storage: the matter and client the folder, or the folders above it, name. */
-  records?: FolderRecords;
+  records?: NonNullable<StorageFolder["records"]>;
+  /** Legal storage: the user may only view it, so the assistant only reads it. */
+  readOnly?: boolean;
 };
 
 /** A folder name every file system takes. */
@@ -36,6 +36,9 @@ export const validFolderName = (name: string) => Boolean(name.trim()) && !/[/\\:
 
 /** A folder name made from a project's name: characters no folder takes become dashes. */
 export const folderNameFor = (name: string) => name.trim().replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, "-").replace(/[. ]+$/, "");
+
+/** Whether something goes into a Legal storage folder of this permission. */
+export const canAddTo = (permission: StorageFolder["permission"]) => permission === "editor" || permission === "manager";
 
 /** Where a folder on this computer is: its name and the folder it is in. */
 export function computerFolder(path: string): PickedFolder {
@@ -54,33 +57,54 @@ export function FolderKindIcon({ kind, className }: { kind: ProjectFolder["kind"
   </span>;
 }
 
-/** Where a project's folders can come from here: Legal storage (signed in to a firm), connected cloud storages, this computer. */
+/**
+ * Whether this computer has Legal storage (signed in to a firm that keeps
+ * it), and the project through which its folders are browsed: the one given,
+ * or any registered here (the assistant's always is) before the first project.
+ */
+export function useLegalStorage(client: LegalworkServerClient | null, workspaceId: string | null, enabled = true) {
+  const any = useQuery({
+    queryKey: ["any-local-workspace", client?.baseUrl],
+    queryFn: async () => (await client!.listWorkspaces()).items.find((workspace) => workspace.workspaceType === "local")?.id ?? null,
+    enabled: Boolean(enabled && client && !workspaceId),
+  });
+  const browseWorkspace = workspaceId ?? any.data ?? null;
+  const roots = useQuery({ queryKey: ["files-roots", client?.baseUrl, browseWorkspace], queryFn: () => client!.storageRoots(browseWorkspace!), enabled: Boolean(enabled && client && browseWorkspace) });
+  return { available: Boolean(roots.data?.roots.some((root) => root.id === LEGAL_STORAGE)), workspaceId: browseWorkspace, loading: any.isLoading || roots.isLoading };
+}
+
+/** Where a project's folders can come from here: Legal storage, connected cloud storages, this computer. */
 export function useFolderPlaces(client: LegalworkServerClient | null, workspaceId: string | null, enabled = true) {
-  const roots = useQuery({ queryKey: ["files-roots", client?.baseUrl, workspaceId], queryFn: () => client!.storageRoots(workspaceId!), enabled: Boolean(enabled && client && workspaceId) });
+  const legal = useLegalStorage(client, workspaceId, enabled);
   const sources = useRemoteFolderSources(client, enabled);
   return {
-    legalStorage: Boolean(roots.data?.roots.some((root) => root.kind === LEGAL_STORAGE)),
+    legalStorage: legal.available,
+    /** The project Legal storage is browsed through. */
+    workspaceId: legal.workspaceId,
     sources: sources.data?.sources ?? [],
     computer: isDesktopRuntime(),
-    loading: roots.isLoading || sources.isLoading,
+    loading: legal.loading || sources.isLoading,
   };
 }
 
 /**
  * Choosing a folder for a project: a dialog with Legal storage, the
  * connected cloud storages and this computer, or straight away the computer's
- * own window when there is nothing else.
+ * own window when there is nothing else. `main` says what the folder is for
+ * (replacing the main folder), and comes back with it.
  */
-export function useFolderPicker(props: { client: LegalworkServerClient | null; workspaceId: string | null; enabled?: boolean; newFolderName?: string; onPick: (folder: PickedFolder) => void }) {
+export function useFolderPicker(props: { client: LegalworkServerClient | null; workspaceId: string | null; enabled?: boolean; newFolderName?: string; onPick: (folder: PickedFolder, main: boolean) => void }) {
   const places = useFolderPlaces(props.client, props.workspaceId, props.enabled);
   const [open, setOpen] = useState(false);
-  const choose = async () => {
+  const main = useRef(false);
+  const choose = async (forMain = false) => {
+    main.current = forMain;
     if (places.loading || places.legalStorage || places.sources.length) { setOpen(true); return; }
     const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
-    if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
+    if (typeof picked === "string" && picked) props.onPick(computerFolder(picked), forMain);
   };
-  const dialog = open && props.client ? <FolderPickerDialog client={props.client} workspaceId={props.workspaceId} places={places} newFolderName={props.newFolderName}
-    onClose={() => setOpen(false)} onPick={(folder) => { setOpen(false); props.onPick(folder); }} /> : null;
+  const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places} newFolderName={props.newFolderName}
+    onClose={() => setOpen(false)} onPick={(folder) => { setOpen(false); props.onPick(folder, main.current); }} /> : null;
   return { choose, dialog, places, available: places.legalStorage || places.sources.length > 0 || places.computer };
 }
 
@@ -88,7 +112,6 @@ type Place = { kind: "legal-storage" } | { kind: "cloud"; source: FolderSource }
 
 function FolderPickerDialog(props: {
   client: LegalworkServerClient;
-  workspaceId: string | null;
   places: ReturnType<typeof useFolderPlaces>;
   newFolderName?: string;
   onClose: () => void;
@@ -96,6 +119,13 @@ function FolderPickerDialog(props: {
 }) {
   const [place, setPlace] = useState<Place | null>(null);
   const { places } = props;
+  // The rows clicked leave the page as the view changes: focus goes to the first control of the new view.
+  const body = useRef<HTMLDivElement>(null);
+  const moved = useRef(false);
+  useEffect(() => {
+    if (moved.current) body.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+    moved.current = true;
+  }, [place]);
   const fromComputer = async () => {
     const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
     if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
@@ -106,20 +136,22 @@ function FolderPickerDialog(props: {
         <DialogTitle className="text-2xl font-semibold tracking-tight">{t("project_folders.choose_title")}</DialogTitle>
         <DialogDescription>{t("project_folders.choose_description")}</DialogDescription>
       </DialogHeader>
-      {place ? <PlaceBrowser client={props.client} workspaceId={props.workspaceId} place={place} newFolderName={props.newFolderName}
-        onBack={() => setPlace(null)} onCancel={props.onClose} onPick={props.onPick} />
-        : <>
-          {places.loading ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
-            : <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-              {places.legalStorage && <PlaceRow icon={<FolderIcon className="size-6" />} name={t("files.legalwork_storage")} detail={t("project_folders.legal_storage_hint")} onClick={() => setPlace({ kind: "legal-storage" })} />}
-              {places.sources.map((source) => <PlaceRow key={`${source.sourceWorkspaceId}:${source.connectionId}`} icon={<FolderLocationIcon kind="storage" className="size-5 text-muted-foreground" />}
-                name={source.name} detail={t("project_folders.cloud_hint")} onClick={() => setPlace({ kind: "cloud", source })} />)}
-              {places.computer && <PlaceRow icon={<Laptop className="size-5 text-muted-foreground" />} name={t("folders.choose_on_computer")} detail={t("folders.on_computer_hint")} onClick={() => void fromComputer()} />}
-            </div>}
-          <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
-            <Button type="button" variant="ghost" onClick={props.onClose}>{t("common.cancel")}</Button>
-          </DialogFooter>
-        </>}
+      <div ref={body} className="contents">
+        {place ? <PlaceBrowser client={props.client} workspaceId={places.workspaceId} place={place} newFolderName={props.newFolderName}
+          onBack={() => setPlace(null)} onCancel={props.onClose} onPick={props.onPick} />
+          : <>
+            {places.loading ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
+              : <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+                {places.legalStorage && <PlaceRow icon={<FolderIcon className="size-6" />} name={t("files.legalwork_storage")} detail={t("project_folders.legal_storage_hint")} onClick={() => setPlace({ kind: "legal-storage" })} />}
+                {places.sources.map((source) => <PlaceRow key={`${source.sourceWorkspaceId}:${source.connectionId}`} icon={<FolderLocationIcon kind="storage" className="size-5 text-muted-foreground" />}
+                  name={source.name} detail={t("project_folders.cloud_hint")} onClick={() => setPlace({ kind: "cloud", source })} />)}
+                {places.computer && <PlaceRow icon={<Laptop className="size-5 text-muted-foreground" />} name={t("folders.choose_on_computer")} detail={t("folders.on_computer_hint")} onClick={() => void fromComputer()} />}
+              </div>}
+            <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
+              <Button type="button" variant="ghost" onClick={props.onClose}>{t("common.cancel")}</Button>
+            </DialogFooter>
+          </>}
+      </div>
     </DialogContent>
   </Dialog>;
 }
@@ -135,7 +167,11 @@ function PlaceRow(props: { icon: ReactNode; name: string; detail: string; onClic
   </button>;
 }
 
-/** One place, browsed down to the folder to use; in Legal storage a new folder can be made where you are. */
+/**
+ * One place, browsed down to the folder to use (never a storage's top). In
+ * Legal storage a new folder can be made where the user may add folders; a
+ * folder they may only view can be used, read only.
+ */
 function PlaceBrowser(props: {
   client: LegalworkServerClient;
   workspaceId: string | null;
@@ -152,21 +188,25 @@ function PlaceBrowser(props: {
   const rootName = place.kind === "cloud" ? place.source.name : t("files.legalwork_storage");
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
   const [naming, setNaming] = useState<string | null>(null);
+  const hint = useId();
   const listing = useStorageFolder(props.client, storageWorkspace, storageId, trail.at(-1)?.path ?? "");
   const here = listing.data?.pages[0]?.folder;
   const open = trail.at(-1);
-  // Legal storage's top is no folder; a folder seen by name only takes nothing.
+  // A folder seen by name only takes nothing; at Legal storage's top, anyone makes folders.
   const listed = Boolean(listing.data && !here?.limited);
-  const canName = legal && listed && (!open || Boolean(open.id));
-  const usable = naming !== null ? validFolderName(naming) : listed && (legal ? Boolean(open?.id) : true);
+  const canName = legal && listed && (!open || (Boolean(open.id) && canAddTo(here?.permission)));
+  const usable = naming !== null ? validFolderName(naming) : listed && Boolean(open) && (!legal || Boolean(open?.id));
+  const readOnly = legal && Boolean(open) && here?.permission === "viewer";
   const parents = [rootName, ...trail.slice(0, -1).map((crumb) => crumb.name)].join(" › ");
+  const invalid = Boolean(naming) && naming !== null && !validFolderName(naming);
   const use = () => {
+    if (!usable) return;
     if (naming !== null) {
       props.onPick({ input: { kind: "legal-storage-new", parentId: open?.id ?? null, name: naming.trim() }, kind: "legal-storage", name: naming.trim(), location: [rootName, ...trail.map((crumb) => crumb.name)].join(" › "), records: here?.records });
-    } else if (place.kind === "cloud") {
-      props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: open?.path ?? "" }, kind: "cloud", name: open?.name ?? rootName, location: open ? parents : t("project_folders.cloud_hint") });
+    } else if (place.kind === "cloud" && open) {
+      props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: open.path }, kind: "cloud", name: open.name, location: parents });
     } else if (open?.id) {
-      props.onPick({ input: { kind: "legal-storage", folderId: open.id }, kind: "legal-storage", name: open.name, location: parents, records: here?.records });
+      props.onPick({ input: { kind: "legal-storage", folderId: open.id }, kind: "legal-storage", name: open.name, location: parents, records: here?.records, ...(readOnly ? { readOnly } : {}) });
     }
   };
   return <>
@@ -178,12 +218,13 @@ function PlaceBrowser(props: {
       {naming !== null && <div className="mb-1 flex items-center gap-3 rounded-lg bg-muted px-3 py-1.5">
         <FolderPlus className="size-5 shrink-0 text-muted-foreground" />
         <Input autoFocus value={naming} maxLength={120} aria-label={t("folders.new_folder_name")} placeholder={t("folders.new_folder_name")}
-          aria-invalid={Boolean(naming) && !validFolderName(naming)} className="h-8 bg-background" onChange={(event) => setNaming(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Enter" && usable) { event.preventDefault(); use(); } }} />
+          aria-invalid={invalid} aria-describedby={invalid ? hint : undefined} className="h-8 bg-background" onChange={(event) => setNaming(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); use(); } }} />
         <Button type="button" variant="ghost" size="icon-sm" aria-label={t("common.cancel")} onClick={() => setNaming(null)}><X /></Button>
       </div>}
     </StorageFolderPicker>
-    {naming !== null && naming && !validFolderName(naming) && <p role="alert" className="text-sm text-destructive">{t("storage.invalid_name")}</p>}
+    {invalid ? <p id={hint} role="alert" className="text-sm text-destructive">{t("storage.invalid_name")}</p>
+      : readOnly && naming === null ? <p className="flex items-center gap-2 rounded-xl bg-muted px-4 py-3 text-sm"><Eye aria-hidden className="size-4 shrink-0 text-muted-foreground" />{t("project_folders.view_only_hint")}</p> : null}
     <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
       <Button type="button" variant="ghost" onClick={props.onCancel}>{t("common.cancel")}</Button>
       <Button type="button" disabled={!usable} onClick={use}>{t(naming !== null ? "project_folders.use_new_folder" : "folders.use_folder")}</Button>

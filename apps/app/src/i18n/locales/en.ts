@@ -2644,6 +2644,9 @@ export default {
   "project_folders.access_gap_one": "{names} can't open “{name}”. Share the folder in Legal storage too.",
   "project_folders.access_gap_other": "{names} can't open “{name}”. Share the folder in Legal storage too.",
   "project_folders.share_folder": "Share folder…",
+  "project_folders.open_in_files": "Open in Files",
+  "project_folders.view_only_hint": "You can only view this folder. The assistant can read it but not change it.",
+  "project_folders.copy_not_here": "You can only view this folder. Open a folder you can add to.",
 
   "projects.open": "Open",
   "projects.open_project": "Open project",

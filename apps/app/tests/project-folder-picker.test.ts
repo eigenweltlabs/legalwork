@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { computerFolder, folderNameFor, validFolderName } from "../src/react-app/domains/workspace/project-folder-picker";
-import { legalStoragePath } from "../src/react-app/domains/workspace/project-folder-connections";
+import { folderPlace } from "../src/react-app/domains/workspace/project-folder-connections";
 
 test("a folder on this computer is named by its last part and placed in its parent", () => {
   expect(computerFolder("/Users/ben/Documents/Acme")).toEqual({ input: { kind: "local", path: "/Users/ben/Documents/Acme" }, kind: "local", name: "Acme", location: "/Users/ben/Documents" });
@@ -16,7 +16,9 @@ test("a new folder named after the project takes only names every file system ta
   expect(validFolderName(folderNameFor("A/B: Merger?"))).toBe(true);
 });
 
-test("a Legal storage folder's path in the Files routes comes from where it is", () => {
-  expect(legalStoragePath("Legal storage › Clients › Acme")).toBe("Clients/Acme");
-  expect(legalStoragePath("Legal storage › Acme")).toBe("Acme");
+test("where a connected folder is reads from its place by kind and the folders it is in", () => {
+  const folder = { id: crypto.randomUUID(), name: "Acme", shared: true, state: "ready" as const };
+  expect(folderPlace({ ...folder, kind: "legal-storage", location: ["Clients", "Acme"] })).toBe("Legal storage › Clients");
+  expect(folderPlace({ ...folder, kind: "local", location: ["Documents", "Acme"] })).toBe("On this computer › Documents");
+  expect(folderPlace({ ...folder, kind: "cloud", location: ["Acme"] })).toBe("Connected storage");
 });

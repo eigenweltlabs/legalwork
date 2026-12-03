@@ -139,7 +139,7 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { MainActionRail, type MainRailActions } from "./main-action-rail";
 import { EigenweltAccountMenu } from "./eigenwelt-account-menu";
 import { ProjectFolderIcon } from "../../workspace/project-sync";
-import { useProjectFolderConnections } from "../../workspace/project-folder-connections";
+import { useProjectFolderConnections, withoutConnections } from "../../workspace/project-folder-connections";
 import { revealDesktopItemInDir } from "@/app/lib/desktop";
 import { useProjectRemoving } from "@/app/lib/project-removal-state";
 import { projectSectionGroups, reorderProjectSection } from "./project-sections";
@@ -415,16 +415,17 @@ const SidebarClientContext = React.createContext<LegalworkServerClient | null>(n
 
 /**
  * Reveal in Finder or Explorer: a project's main folder where this computer
- * has it, and no item for one that is only online. A project made before
- * folder connections shows its folder as before.
+ * has it, and no item for one only online or in Legal storage (whose copy
+ * here is the app's own). A project made before folder connections, or on an
+ * older server, shows its folder as before.
  */
 function RevealProjectItem({ workspace }: { workspace: WorkspaceInfo }) {
   const ctx = useSidebarContext();
   const client = React.use(SidebarClientContext);
   const connections = useProjectFolderConnections(client, workspace.id);
   const main = connections.data?.layout === 2 ? connections.data.folders.at(0) : undefined;
-  if (client && !connections.data && !connections.error) return null;
-  if (connections.data?.layout === 2 && !main?.localPath) return null;
+  if (client && !connections.data && !withoutConnections(connections.error)) return null;
+  if (connections.data?.layout === 2 && (!main?.localPath || main.kind === "legal-storage")) return null;
   return (
     <DropdownMenuItem onClick={() => main?.localPath ? void revealDesktopItemInDir(main.localPath).catch(() => undefined) : ctx.onRevealWorkspace(workspace.id)}>
       <FolderOpen className="size-4" />

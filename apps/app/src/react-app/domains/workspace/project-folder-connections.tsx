@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CloudOff, Eye, Loader2 } from "lucide-react";
 import type { ProjectFolderStatus } from "@legalwork/types/workspace";
-import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,7 +11,7 @@ import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { StorageFolderPicker, useStorageFolder, type FolderCrumb } from "../files/storage-folder-picker";
 import { projectErrorMessage } from "./project-errors";
-import { LEGAL_STORAGE, validFolderName } from "./project-folder-picker";
+import { canAddTo, LEGAL_STORAGE, validFolderName } from "./project-folder-picker";
 
 /**
  * A project's folder connections (layout 2), shared by its folders panel,
@@ -50,8 +50,14 @@ export function useChangeProjectFolders(client: LegalworkServerClient | null | u
   return { change, busy };
 }
 
-/** Where a Legal storage folder is in the Files routes, from where it is for people ("Legal storage › Clients › Acme" is "Clients/Acme"). */
-export const legalStoragePath = (location: string) => location.split(" › ").slice(1).join("/");
+/** A server without folder connections: the project shows what it had before. Any other failure shows, with Try again. */
+export const withoutConnections = (error: unknown) => error instanceof LegalworkServerError && error.status === 404;
+
+/** Where a folder is, for people: the place its kind names (Legal storage, the cloud connection, this computer) and the folders it is in. */
+export function folderPlace(folder: ProjectFolderStatus): string {
+  const root = folder.kind === "legal-storage" ? t("files.legalwork_storage") : folder.kind === "cloud" ? folder.remote?.connectionName ?? t("project_folders.cloud_hint") : t("folders.on_computer");
+  return [root, ...folder.location.slice(0, -1)].join(" › ");
+}
 
 const STATE_LABELS: Partial<Record<ProjectFolderStatus["state"], () => string>> = {
   syncing: () => t("project_folders.state_syncing"),
@@ -83,15 +89,21 @@ export function CopyToLegalStorageDialog(props: { client: LegalworkServerClient;
   const queries = useQueryClient();
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
   const [name, setName] = useState(folder.name);
+  const hint = useId();
   const open = trail.at(-1);
   const listing = useStorageFolder(client, workspaceId, LEGAL_STORAGE, open?.path ?? "");
-  const usable = Boolean(listing.data && !listing.data.pages[0]?.folder?.limited && (!open || open.id)) && validFolderName(name);
+  const here = listing.data?.pages[0]?.folder;
+  // The top of Legal storage takes anyone's folders; a folder only when the user may add to it.
+  const allowed = Boolean(listing.data && !here?.limited && (!open || (open.id && canAddTo(here?.permission))));
+  const invalid = Boolean(name) && !validFolderName(name);
+  const usable = allowed && validFolderName(name);
   const start = () => {
     if (!usable) return;
     const key = connectionsKey(client, workspaceId);
+    // Copying shows at once, and the folder offers no second copy meanwhile.
+    queries.setQueryData(key, (current: { layout: 2 | "legacy"; folders: ProjectFolderStatus[] } | undefined) =>
+      current && { ...current, folders: current.folders.map((item) => item.id === folder.id ? { ...item, state: "copying" as const } : item) });
     const copying = client.copyProjectFolderToLegalStorage(workspaceId, folder.id, { parentId: open?.id ?? null, name: name.trim() });
-    // The folder shows Copying from now on; the dialog is not needed for that.
-    void queries.invalidateQueries({ queryKey: key });
     props.onClose();
     void copying.then((result) => {
       queries.setQueryData(key, { layout: 2, folders: result.folders });
@@ -111,11 +123,12 @@ export function CopyToLegalStorageDialog(props: { client: LegalworkServerClient;
       <section className="min-w-0 space-y-2">
         <h3 className="text-sm font-medium">{t("project_folders.copy_where")}</h3>
         <StorageFolderPicker client={client} workspaceId={workspaceId} storageId={LEGAL_STORAGE} name={t("files.legalwork_storage")} trail={trail} onChange={setTrail} />
+        {listing.data && !here?.limited && !allowed && <p className="text-xs text-muted-foreground">{t("project_folders.copy_not_here")}</p>}
       </section>
       <section className="space-y-2">
         <label htmlFor="copy-folder-name" className="text-sm font-medium">{t("folders.new_folder_name")}</label>
-        <Input id="copy-folder-name" value={name} maxLength={120} aria-invalid={Boolean(name) && !validFolderName(name)} onChange={(event) => setName(event.target.value)} />
-        <p className="text-xs text-muted-foreground">{name && !validFolderName(name) ? t("storage.invalid_name") : t("project_folders.copy_hint")}</p>
+        <Input id="copy-folder-name" value={name} maxLength={120} aria-invalid={invalid} aria-describedby={hint} onChange={(event) => setName(event.target.value)} />
+        <p id={hint} className={invalid ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{invalid ? t("storage.invalid_name") : t("project_folders.copy_hint")}</p>
       </section>
       <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
         <Button variant="ghost" onClick={props.onClose}>{t("common.cancel")}</Button>

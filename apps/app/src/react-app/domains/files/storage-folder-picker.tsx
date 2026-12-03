@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { ArrowLeft, ChevronRight, Loader2, Lock } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -32,7 +32,6 @@ export function StorageFolderPicker(props: {
   name: string;
   /** The folders opened, from the top. */
   trail: FolderCrumb[];
-  disabled?: boolean;
   onChange: (trail: FolderCrumb[]) => void;
   /** Back from the storage's top, when there is somewhere to go back to. */
   onLeave?: () => void;
@@ -47,21 +46,28 @@ export function StorageFolderPicker(props: {
   const folders = (children.data?.pages ?? []).flatMap((page) => page.entries).filter((entry) => entry.kind === "folder");
   const label = [props.name, ...trail.map((crumb) => crumb.name)].join(" › ");
   const back = trail.length ? () => props.onChange(trail.slice(0, -1)) : props.onLeave;
+  // The folder clicked leaves the page as the next one opens: focus stays in the list.
+  const list = useRef<HTMLDivElement>(null);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current) list.current?.focus();
+    opened.current = true;
+  }, [trail.length]);
 
   return <div className="overflow-hidden rounded-xl border border-border">
     <div className="flex h-11 items-center gap-2 border-b border-border px-2 text-sm">
-      {back && <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remote.back")} disabled={props.disabled} onClick={back}><ArrowLeft /></Button>}
+      {back && <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remote.back")} onClick={back}><ArrowLeft /></Button>}
       <span className="min-w-0 flex-1 truncate px-1 font-medium" title={label}>{label}</span>
       {props.action}
     </div>
-    <div className="h-60 overflow-y-auto p-1.5">
+    <div ref={list} tabIndex={-1} role="group" aria-label={label} className="h-60 overflow-y-auto p-1.5 outline-none">
       {props.children}
       {children.isPending ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
         : children.error ? <p role="alert" className="p-3 text-sm text-destructive">{children.error instanceof Error ? children.error.message : t("storage.failed")}</p>
         : <>
           {here?.limited && <p className="flex items-center gap-2 p-2 text-xs text-muted-foreground"><Lock className="size-3.5 shrink-0" />{t("files.limited_here")}</p>}
-          {folders.map((entry) => <button key={entry.path} type="button" disabled={props.disabled} onClick={() => props.onChange([...trail, { path: entry.path, name: entry.name, id: entry.id }])}
-            className="flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50">
+          {folders.map((entry) => <button key={entry.path} type="button" onClick={() => props.onChange([...trail, { path: entry.path, name: entry.name, id: entry.id }])}
+            className="flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
             <FolderIcon className="size-5 shrink-0" shared={entry.shared} />
             <span className="min-w-0 flex-1 truncate">{entry.name}</span>
             {entry.limited && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label={t("files.limited")} />}

@@ -50,6 +50,7 @@ const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   getProjectTemplates: async () => catalog,
   projectFolderSources: async () => ({ sources: [] }),
+  listWorkspaces: async () => ({ items: [] }),
   storageRoots: async () => ({ roots: [{ id: "firm", name: "Legal storage", kind: "firm" as const, writable: true }] }),
   storageChildren: async (_workspaceId: string, _id: string, path: string) => ({ entries: path ? [] : [{ path: "Clients", name: "Clients", kind: "folder" as const, size: null, modifiedAt: null, id: clientsFolderId }], folder: {} }),
   backOffice: async (path: string, options?: { body?: unknown }) => {
@@ -276,6 +277,22 @@ try {
   await act(async () => button(t("projects.create")).click());
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage-new", parentId: null, name: "Acme- claim" }, { kind: "legal-storage", folderId: clientsFolderId }]);
   assert.equal(submissions.at(-1)?.name, "Acme: claim");
+  // Change… replaces the new folder: the project gets the folder chosen alone.
+  await render(false);
+  await render(true, null, "workspace-1");
+  await type(t("projects.name"), "Beta");
+  await act(async () => button(t("project_folders.change")).click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  const place = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === `${t("files.legalwork_storage")}${t("project_folders.legal_storage_hint")}`);
+  assert.ok(place);
+  await act(async () => place.click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => button("Clients").click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => button(t("folders.use_folder")).click());
+  assert.ok(!document.body.textContent?.includes(t("project_folders.main_hint")), "One folder needs no word on the main folder");
+  await act(async () => button(t("projects.create")).click());
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }]);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

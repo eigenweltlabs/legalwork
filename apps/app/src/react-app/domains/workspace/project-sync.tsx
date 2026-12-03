@@ -1,5 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Building2,
@@ -39,6 +39,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { projectFileDisplayName } from "./project-note-title";
+import { useProjectNotesFolder } from "./project-note-dialog";
 import { WorkspaceIcon } from "@/react-app/design-system/workspace-icon";
 import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { currentLocale, t } from "@/i18n";
@@ -49,8 +50,8 @@ import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store"
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { FolderShareDialog } from "../files/folder-share-dialog";
-import { connectionsKey, CopyToLegalStorageDialog, FolderStateChip, legalStoragePath, useProjectFolderConnections } from "./project-folder-connections";
-import { FolderKindIcon, useFolderPlaces } from "./project-folder-picker";
+import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
+import { FolderKindIcon, LEGAL_STORAGE, useLegalStorage } from "./project-folder-picker";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -296,6 +297,9 @@ export function ProjectSyncNotice(props: {
     retry: false,
   });
   useAnnounceConnectedFolders(props.workspaceId, folders.data?.folders);
+  // A project with folder connections names a note's conflict by the note's file name; its notes are in their own folder.
+  const notesFolder = useProjectNotesFolder(props.client, props.workspaceId);
+  const notePath = (path: string) => notesFolder && notesFolder !== "Notes" && !/[\\/]/.test(path) ? `${notesFolder}/${path}` : path;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const data = status.data;
@@ -370,7 +374,7 @@ export function ProjectSyncNotice(props: {
         className={NOTICE_ROW}
         icon={<AlertTriangle />}
         tone="warning"
-        title={projectFileDisplayName(conflict.path, conflict.path.split("/").at(-1) ?? conflict.path)}
+        title={projectFileDisplayName(notePath(conflict.path), conflict.path.split("/").at(-1) ?? conflict.path)}
         actions={<>
           {choice(t("project_sync.keep_both"), () => void resolve({ action: "dismiss_conflict", copyPath }), true)}
           {choice(t("project_sync.use_theirs"), () => void resolve({ action: "use_theirs", copyPath }))}
@@ -380,8 +384,8 @@ export function ProjectSyncNotice(props: {
         <p>{t("project_sync.conflict")}</p>
         {props.onOpenFile ? (
           <p className="flex flex-wrap gap-x-3">
-            <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => open(conflict.path)}>{t("project_sync.open_theirs")}</button>
-            <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => open(copyPath)}>{t("project_sync.open_mine")}</button>
+            <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(conflict.path))}>{t("project_sync.open_theirs")}</button>
+            <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(copyPath))}>{t("project_sync.open_mine")}</button>
           </p>
         ) : null}
       </NoticeRow>,
@@ -549,14 +553,29 @@ function ProjectShareDialog(props: {
     if (settings) setDraft({ ...settings, ...next });
   };
 
-  const run = async (action: () => Promise<ProjectSyncStatus>) => {
+  // Who gets the project as chosen now; the firm tells who of them can't open its shared Legal storage folders, before Save.
+  const people = !settings ? [] : settings.access === "org" ? everyone.map((member) => member.userId)
+    : [data?.ownerUserId, ...settings.memberIds].filter((id): id is string => Boolean(id));
+  const sharedNow = (folder: ProjectFolderStatus) => folderDraft[folder.id] ?? folder.shared;
+  const access = useQuery({
+    queryKey: ["project-folder-access", props.workspaceId, people.join(",")],
+    queryFn: () => props.client.projectFolderAccess(props.workspaceId, people),
+    enabled: Boolean(data?.connected && people.length && folders?.some((folder) => folder.kind === "legal-storage" && folder.shared)),
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  const gaps = (access.data?.gaps ?? []).filter((gap) => gap.userIds.length > 0 && folders?.some((folder) => folder.id === gap.folderConnectionId && sharedNow(folder)));
+
+  /** `stay`: something still needs the owner here (who can't open a shared folder), so the dialog stays with it. */
+  const run = async (action: () => Promise<ProjectSyncStatus>, stay = () => false) => {
     setBusy(true);
     setError(null);
     try {
       const next = await action();
       queryClient.setQueryData(["project-sync", props.workspaceId], next);
       useProjectSyncStore.getState().refresh();
-      props.onClose();
+      if (stay()) { setDraft(null); setFolderDraft({}); }
+      else props.onClose();
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -565,16 +584,23 @@ function ProjectShareDialog(props: {
   };
 
   // With no one else left, saving ends the sharing: the project stays here. Folders switched go first, so the people get them.
-  const save = (next: ProjectSyncSettings) =>
-    run(async () => {
+  const save = (next: ProjectSyncSettings) => {
+    let left = false;
+    return run(async () => {
       for (const folder of changedFolders) {
         queryClient.setQueryData(connectionsKey(props.client, props.workspaceId), { layout: 2, folders: (await props.client.shareProjectFolderConnection(props.workspaceId, folder.id, !folder.shared)).folders });
       }
-      void queryClient.invalidateQueries({ queryKey: ["project-folder-access", props.workspaceId] });
-      if (shared && !peopleChanged && data) return data;
-      return shared && alone ? props.client.stopProjectSync(props.workspaceId) : props.client.saveProjectSync(props.workspaceId,
-        documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next);
-    });
+      const saved = shared && !peopleChanged && data ? data : await (shared && alone ? props.client.stopProjectSync(props.workspaceId) : props.client.saveProjectSync(props.workspaceId,
+        documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next));
+      // Saved: who still can't open a shared folder keeps the dialog open, with Share folder… beside them.
+      if (folders && !(shared && alone) && people.length) {
+        const check = await props.client.projectFolderAccess(props.workspaceId, people).catch(() => null);
+        if (check) queryClient.setQueryData(["project-folder-access", props.workspaceId, people.join(",")], check);
+        left = Boolean(check?.gaps.some((gap) => gap.userIds.length > 0));
+      }
+      return saved;
+    }, () => left);
+  };
 
   const lastSync = formatTaskDateTime(data?.lastSyncAt);
   const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && documentsDisabled
@@ -701,9 +727,17 @@ function ProjectShareDialog(props: {
             </section>
 
             {folders ? (
-              <ProjectFoldersSharing client={props.client} workspaceId={props.workspaceId} folders={folders} draft={folderDraft} isOwner={isOwner}
-                disabled={busy || !data.connected} shared={shared} members={everyone} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} />
-            ) : connections.isLoading ? null : <section>
+              <ProjectFoldersSharing client={props.client} workspaceId={props.workspaceId} folders={folders} draft={folderDraft} isOwner={isOwner} gaps={gaps}
+                disabled={busy || !data.connected} members={everyone} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} />
+            ) : connections.isLoading ? null : connections.error && !withoutConnections(connections.error) ? (
+              <section>
+                <SectionTitle>{t("project_folders.title")}</SectionTitle>
+                <p role="alert" className="flex flex-wrap items-center gap-x-2 text-sm text-destructive">
+                  {errorText(connections.error)}
+                  <Button variant="link" className="h-auto p-0" onClick={() => void connections.refetch()}>{t("project_sync.retry")}</Button>
+                </p>
+              </section>
+            ) : <section>
               <SectionTitle>{t("project_sync.scope_title")}</SectionTitle>
               {documentsDisabled ? (
                 <p className="mb-3 flex items-start gap-2 rounded-xl bg-muted px-4 py-3 text-sm text-muted-foreground">
@@ -797,14 +831,13 @@ function ProjectFoldersSharing(props: {
   draft: Record<string, boolean>;
   isOwner: boolean;
   disabled: boolean;
-  /** Shared already: the firm can tell who can open its folders. */
-  shared: boolean;
   members: LegalworkTaskMember[];
+  /** Who of the people chosen can't open a shared Legal storage folder. */
+  gaps: ProjectFolderAccessGap[];
   onChange: (id: string, shared: boolean) => void;
 }) {
   const queryClient = useQueryClient();
-  const places = useFolderPlaces(props.client, props.workspaceId);
-  const access = useQuery({ queryKey: ["project-folder-access", props.workspaceId], queryFn: () => props.client.projectFolderAccess(props.workspaceId), enabled: props.shared, retry: false });
+  const legalStorage = useLegalStorage(props.client, props.workspaceId);
   const [copying, setCopying] = useState<ProjectFolderStatus | null>(null);
   const [sharing, setSharing] = useState<ProjectFolderAccessGap | null>(null);
   const names = (ids: string[]) => new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(ids.map((id) => {
@@ -823,10 +856,10 @@ function ProjectFoldersSharing(props: {
               <FolderKindIcon kind={folder.kind} className="size-6" />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{folder.name}</span><FolderStateChip folder={folder} /></span>
-                <span className="truncate text-xs text-muted-foreground" title={folder.location}>{folder.kind === "local" ? t("project_folders.only_here") : folder.location}</span>
+                <span className="truncate text-xs text-muted-foreground">{folder.kind === "local" ? t("project_folders.only_here") : folderPlace(folder)}</span>
               </span>
               {folder.kind === "local" ? (
-                props.isOwner && places.legalStorage && folder.state !== "copying" ? (
+                props.isOwner && legalStorage.available && folder.state !== "copying" ? (
                   <Button size="sm" variant="outline" className="shrink-0 text-xs" disabled={props.disabled} onClick={() => setCopying(folder)}>{t("project_folders.copy_action")}</Button>
                 ) : null
               ) : props.isOwner ? (
@@ -842,16 +875,17 @@ function ProjectFoldersSharing(props: {
         })}
       </ul>
       <p className="mt-2 text-xs text-muted-foreground">{t("project_folders.share_hint")}</p>
-      {(access.data?.gaps ?? []).filter((gap) => gap.userIds.length > 0).map((gap) => (
-        <div key={gap.folderConnectionId} className="mt-3 flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
+      {props.gaps.map((gap) => (
+        <div key={gap.folderConnectionId} role="status" className="mt-3 flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
           <AlertTriangle aria-hidden className="size-4 shrink-0 text-warning" />
           <p className="min-w-40 flex-1">{t("project_folders.access_gap", { count: gap.userIds.length, names: names(gap.userIds), name: gap.name })}</p>
-          <Button size="sm" variant="outline" className="text-xs" onClick={() => setSharing(gap)}>{t("project_folders.share_folder")}</Button>
+          {props.folders.some((folder) => folder.id === gap.folderConnectionId && folder.storagePath !== undefined)
+            ? <Button size="sm" variant="outline" className="text-xs" onClick={() => setSharing(gap)}>{t("project_folders.share_folder")}</Button> : null}
         </div>
       ))}
       {copying ? <CopyToLegalStorageDialog client={props.client} workspaceId={props.workspaceId} folder={copying} onClose={() => setCopying(null)} /> : null}
       {sharing ? (
-        <FolderShareDialog client={props.client} workspaceId={props.workspaceId} storageId="firm" path={legalStoragePath(sharingFolder?.location ?? "")} name={sharing.name}
+        <FolderShareDialog client={props.client} workspaceId={props.workspaceId} storageId={LEGAL_STORAGE} path={sharingFolder?.storagePath ?? ""} name={sharing.name}
           onClose={() => { setSharing(null); void queryClient.invalidateQueries({ queryKey: ["project-folder-access", props.workspaceId] }); }} />
       ) : null}
     </section>

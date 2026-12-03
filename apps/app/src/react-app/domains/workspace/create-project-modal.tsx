@@ -8,8 +8,9 @@ import { useProjectBackOffice } from "./project-record-field";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Briefcase, ChevronRight, Plus, Settings2, X } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Briefcase, ChevronRight, Eye, Plus, Settings2, X } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -76,13 +77,13 @@ export function CreateProjectModal(props: {
   // The folders: a new one named after the project until the user chooses (`withDefault`), then theirs, main first.
   const [chosen, setChosen] = useState<PickedFolder[]>([]);
   const [withDefault, setWithDefault] = useState(true);
-  const [replacingMain, setReplacingMain] = useState(false);
   const picker = useFolderPicker({
     client: props.client, workspaceId: props.workspaceId ?? null, enabled: props.open, newFolderName: name,
-    onPick: (folder) => {
+    // `main`: Change… replaces the main folder (the new one named after the project, or the first chosen).
+    onPick: (folder, main) => {
       const others = chosen.filter((item) => JSON.stringify(item.input) !== JSON.stringify(folder.input));
-      setChosen(replacingMain ? [folder, ...(withDefault ? others : others.filter((item) => item !== chosen[0]))] : [...others, folder]);
-      if (replacingMain) setWithDefault(false);
+      setChosen(main ? [folder, ...(withDefault ? others : others.filter((item) => item !== chosen[0]))] : [...others, folder]);
+      if (main) setWithDefault(false);
     },
   });
   const legalStorage = picker.places.legalStorage;
@@ -96,9 +97,13 @@ export function CreateProjectModal(props: {
   const defaultFolder = folderNameFor(name);
   // A new folder on this computer is the server's own default only: it takes no further folders.
   const canAdd = picker.available && chosen.length < 30 && (!withDefault || legalStorage);
+  // The new folder named after the project goes along explicitly only in Legal storage; the one on this computer is the server's default alone.
+  const explicitDefault = withDefault && chosen.length > 0 && legalStorage;
   const folders: ProjectFolderInput[] | undefined = withDefault && !chosen.length ? undefined
-    : [...(withDefault ? [{ kind: "legal-storage-new" as const, parentId: null, name: defaultFolder }] : []), ...chosen.map((folder) => folder.input)];
-  const foldersValid = !withDefault || !chosen.length || validFolderName(defaultFolder);
+    : [...(explicitDefault ? [{ kind: "legal-storage-new" as const, parentId: null, name: defaultFolder }] : []), ...chosen.map((folder) => folder.input)];
+  const foldersValid = !explicitDefault || validFolderName(defaultFolder);
+  const folderCount = chosen.length + (withDefault ? 1 : 0);
+  const folderHint = useId();
   // The main folder brings its matter and client: filled in live where the user picked none, and replaced when another folder becomes main.
   const filled = useRef<Record<string, string[]>>({});
   const records = withDefault ? undefined : chosen[0]?.records;
@@ -163,7 +168,7 @@ export function CreateProjectModal(props: {
   const existing = chosen.find((folder) => folder.input.kind !== "legal-storage-new");
   const setup = initializeFromFolders && Boolean(existing);
   const projectName = (name.trim() || (setup ? existing?.name : "") || "").slice(0, 120);
-  const choose = (main: boolean) => { setReplacingMain(main); void picker.choose(); };
+  const choose = (main: boolean) => { void picker.choose(main); };
   return (
     <>
     <Dialog
@@ -197,7 +202,7 @@ export function CreateProjectModal(props: {
         >
           <InputGroup className="h-12 rounded-xl bg-background">
             <InputGroupAddon className="h-full border-r border-border px-4 text-foreground"><Briefcase className="size-5" /></InputGroupAddon>
-            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} placeholder={t("projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => setName(event.target.value)} />
+            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} aria-invalid={Boolean(name.trim()) && !foldersValid} aria-describedby={!foldersValid ? folderHint : undefined} placeholder={t("projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => setName(event.target.value)} />
           </InputGroup>
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -223,12 +228,14 @@ export function CreateProjectModal(props: {
               {withDefault && <FolderRow kind={legalStorage ? "legal-storage" : "local"} main={chosen.length > 0}
                 name={!legalStorage ? t("project_folders.default_computer") : defaultFolder ? t("project_folders.default_legal_storage", { name: defaultFolder }) : t("project_folders.default_legal_storage_unnamed")}
                 onChange={picker.available ? () => choose(true) : undefined} onRemove={chosen.length ? () => remove(null) : undefined} />}
-              {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={!withDefault && index === 0 && chosen.length > 1}
+              {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={!withDefault && index === 0 && chosen.length > 1} readOnly={folder.readOnly}
                 name={folder.name} detail={folder.input.kind === "legal-storage-new" ? t("project_folders.new_folder_in", { place: folder.location }) : folder.location}
                 onChange={!withDefault && index === 0 ? () => choose(true) : undefined} onRemove={withDefault || chosen.length > 1 ? () => remove(folder) : undefined} />)}
             </ul>
             <div className="flex min-w-0 items-center justify-between gap-3">
-              <p className="min-w-0 text-xs text-muted-foreground">{name.trim() && !foldersValid ? t("storage.invalid_name") : t("project_folders.main_hint")}</p>
+              <p id={folderHint} className={cn("min-w-0 text-xs", !foldersValid && name.trim() ? "text-destructive" : "text-muted-foreground")}>
+                {name.trim() && !foldersValid ? t("storage.invalid_name") : folderCount > 1 ? t("project_folders.main_hint") : null}
+              </p>
               {canAdd && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => choose(false)}><Plus className="size-3.5" />{t("project_folders.add_another")}</Button>}
             </div>
           </fieldset>
@@ -272,13 +279,14 @@ export function CreateProjectModal(props: {
 }
 
 /** One of the new project's folders: what and where it is, Main on the first of several, Change… on the first. */
-function FolderRow(props: { kind: PickedFolder["kind"]; name: string; detail?: string; main: boolean; onChange?: () => void; onRemove?: () => void }) {
+function FolderRow(props: { kind: PickedFolder["kind"]; name: string; detail?: string; main: boolean; readOnly?: boolean; onChange?: () => void; onRemove?: () => void }) {
   return <li className="flex min-h-14 min-w-0 items-center gap-3 py-2 pl-4 pr-2">
     <FolderKindIcon kind={props.kind} className="size-6" />
     <span className="min-w-0 flex-1">
       <span className="flex min-w-0 items-center gap-2">
         <span className="truncate text-sm" title={props.name}>{props.name}</span>
         {props.main && <Badge variant="secondary" className="h-5 shrink-0 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground">{t("project_folders.main")}</Badge>}
+        {props.readOnly && <Badge variant="secondary" className="h-5 shrink-0 gap-1 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground"><Eye aria-hidden />{t("project_folders.read_only")}</Badge>}
       </span>
       {props.detail && <span className="block truncate text-xs text-muted-foreground" title={props.detail}>{props.detail}</span>}
     </span>

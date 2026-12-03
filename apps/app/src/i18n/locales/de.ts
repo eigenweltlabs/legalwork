@@ -2648,6 +2648,9 @@ const de = {
   "project_folders.access_gap_one": "{names} kann „{name}“ nicht öffnen. Teilen Sie den Ordner auch im Legal-Speicher.",
   "project_folders.access_gap_other": "{names} können „{name}“ nicht öffnen. Teilen Sie den Ordner auch im Legal-Speicher.",
   "project_folders.share_folder": "Ordner teilen …",
+  "project_folders.open_in_files": "In Dateien öffnen",
+  "project_folders.view_only_hint": "Sie können diesen Ordner nur ansehen. Der Assistent kann ihn lesen, aber nicht ändern.",
+  "project_folders.copy_not_here": "Sie können diesen Ordner nur ansehen. Öffnen Sie einen Ordner, in den Sie etwas hinzufügen können.",
 
   "projects.open": "Öffnen",
   "projects.open_project": "Projekt öffnen",
