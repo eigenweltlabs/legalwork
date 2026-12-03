@@ -4,7 +4,7 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { FolderLocationIcon, folderLogo } from "../workspace/connect-folder-menu";
 
-/** The drives on this computer: LegalWork storage, network drives and sync folders, and the projects in none of them. */
+/** The drives on this computer: Legal storage, network drives and sync folders, and the projects in none of them. */
 export const isDrive = (root: StorageRoot) => root.kind === "firm" || root.kind === "disk" || root.kind === "projects";
 
 export function driveName(root: StorageRoot): string {

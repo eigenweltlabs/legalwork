@@ -17,12 +17,12 @@ A firm that uses only LegalWork has a real document management system: a drive l
 
 | Where | Files kept by | Who decides access | Project data shared with |
 |---|---|---|---|
-| LegalWork storage | our platform | LegalWork folder sharing | people with folder access |
+| Legal storage | our platform | LegalWork folder sharing | people with folder access |
 | SharePoint / OneDrive, Google Drive | the provider | the provider's folder permissions | people with folder access, matched by email |
 | Network drive; Tresorit, Dropbox, Box sync apps | file server or sync app | the server or provider (we can't read it) | LegalWork project sharing, as today |
 | Local projects | this computer | the user | nobody |
 
-## LegalWork storage
+## Legal storage
 
 - A plain drive: folders and files anywhere, nothing created automatically.
 - Share a folder with people or the whole firm. Everything inside inherits the access, projects included.
@@ -65,7 +65,7 @@ A firm that uses only LegalWork has a real document management system: a drive l
 ## What changes from today
 
 - **Files page:** the tree built from the Back Office (Matters / Clients / Projects) is replaced by the real drives. The place picker (b53d91fe6) goes away.
-- **Share dialog:** for LegalWork storage, SharePoint and Google Drive it becomes folder sharing. Project sharing stays for network drives and sync apps.
+- **Share dialog:** for Legal storage, SharePoint and Google Drive it becomes folder sharing. Project sharing stays for network drives and sync apps.
 - **Platform (`model-api`):** today it stores files per project, keeps no empty folders, and puts every shared project on every member's computer. It needs:
   - a folder tree with files outside projects;
   - folder permissions with inheritance and restricted folders;
@@ -84,6 +84,6 @@ A firm that uses only LegalWork has a real document management system: a drive l
 
 ## Slices
 
-- **Slice 1 (built):** LegalWork storage as a plain drive on this computer, drives found here, New project in any folder, folder links, whoever opens a drive folder gets its project.
-- **Slice 2:** LegalWork storage folders and loose files shared with the firm, access levels, inheritance. Needs platform changes and a deploy.
+- **Slice 1 (built):** Legal storage as a plain drive on this computer, drives found here, New project in any folder, folder links, whoever opens a drive folder gets its project.
+- **Slice 2:** Legal storage folders and loose files shared with the firm, access levels, inheritance. Needs platform changes and a deploy.
 - **Slice 3:** SharePoint and Google Drive through their APIs, without a sync app.

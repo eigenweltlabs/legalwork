@@ -87,7 +87,7 @@ export type FileSyncOptions = {
   hash?: (file: LocalEntry) => Promise<string>;
   /** Told of every file this round writes, moves or removes here, as it is afterwards (null: gone). */
   onWrite?: (path: string, after: { size: number; mtimeMs: number } | null) => void;
-  /** Only the folder's own files, not its subfolders' (a folder of LegalWork storage: each subfolder syncs on its own). */
+  /** Only the folder's own files, not its subfolders' (a folder of Legal storage: each subfolder syncs on its own). */
   shallow?: boolean;
 };
 

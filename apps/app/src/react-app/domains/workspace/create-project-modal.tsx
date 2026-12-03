@@ -35,7 +35,7 @@ export type CreateProjectInput = {
   folderPath?: string;
   /** `folderPath` is a folder on a drive that becomes the project as it is. */
   driveFolder?: boolean;
-  /** A new folder, named as the project, in this folder on a drive (LegalWork storage, a network drive or a sync folder). */
+  /** A new folder, named as the project, in this folder on a drive (Legal storage, a network drive or a sync folder). */
   parentFolder?: string;
 };
 
@@ -74,7 +74,7 @@ export function CreateProjectModal(props: {
   const fields = editedFields ?? templateFields;
   const quickFields = fields.filter(isProjectQuickAction);
   const detailFields = fields.filter(field => !isProjectQuickAction(field));
-  // Choosing starts in LegalWork storage, unless the project is created from a folder on the Files page.
+  // Choosing starts in Legal storage, unless the project is created from a folder on the Files page.
   const roots = useQuery({ queryKey: ["files-roots", props.client?.baseUrl, props.workspaceId], queryFn: () => props.client!.storageRoots(props.workspaceId!), enabled: Boolean(props.open && props.client && props.workspaceId) });
   const start: ProjectFolderStart | null = props.start ?? (roots.data ? { place: legalworkStorageTop(roots.data.roots) } : null);
   const [choice, setChoice] = useState<ProjectFolderChoice | null>(null);

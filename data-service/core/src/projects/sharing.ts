@@ -1,4 +1,4 @@
-// Who has access to a project or a folder of LegalWork storage, with which
+// Who has access to a project or a folder of Legal storage, with which
 // role, and where it sits: what projects and folders share. A grant on a
 // folder reaches everything in it (projects/access.ts), so a change of a
 // folder's access, or a move, is a change for everything in it too.

@@ -699,7 +699,7 @@ describe("a firm's own data service", () => {
   });
 });
 
-describe("LegalWork storage's folders", () => {
+describe("Legal storage's folders", () => {
   const scope = { documents: true, notes: true, tasks: false, recordings: false, metadata: true };
   const sha = "a".repeat(64);
   const json = async (response: Response) => await response.json() as Record<string, unknown>;

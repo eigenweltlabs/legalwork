@@ -135,7 +135,7 @@ export const PROJECT_SYNC_SCHEMA = [
     decision TEXT,
     created_at INTEGER NOT NULL
   )`,
-  // The folders of LegalWork storage as this computer last agreed them with
+  // The folders of Legal storage as this computer last agreed them with
   // the firm (name, the folder they are in), where each is here, and this
   // user's role on it; and how far the folder listing was read.
   `CREATE TABLE IF NOT EXISTS drive_folders (
@@ -151,7 +151,7 @@ export const PROJECT_SYNC_SCHEMA = [
     org_id TEXT PRIMARY KEY NOT NULL,
     cursor TEXT
   )`,
-  // The folder of LegalWork storage each synced project was last placed in at the firm.
+  // The folder of Legal storage each synced project was last placed in at the firm.
   `CREATE TABLE IF NOT EXISTS drive_project_parents (
     project_id TEXT PRIMARY KEY NOT NULL,
     parent_id TEXT
@@ -359,7 +359,7 @@ export class ProjectSyncStore {
     if (prior && (prior.projectId !== projectId || prior.contentPath !== contentPath)) throw new Error("The downloaded project's saved content ownership does not match this folder.");
     this.db.run("INSERT INTO project_copy_ownership (workspace_id,project_id,content_path) VALUES (?,?,?) ON CONFLICT(workspace_id) DO NOTHING", [workspaceId, projectId, contentPath]);
   }
-  /** A copy's folder moved with the folder of LegalWork storage it is in: still the copy sync made. */
+  /** A copy's folder moved with the folder of Legal storage it is in: still the copy sync made. */
   moveCopy(workspaceId: string, contentPath: string) { this.db.run("UPDATE project_copy_ownership SET content_path=? WHERE workspace_id=?", [contentPath, workspaceId]); }
   markCopyContentRemoved(workspaceId: string) { this.db.run("UPDATE project_copy_ownership SET content_removed=1 WHERE workspace_id=?", [workspaceId]); }
   releaseCopy(workspaceId: string) { this.db.run("DELETE FROM project_copy_ownership WHERE workspace_id=?", [workspaceId]); }
@@ -728,7 +728,7 @@ export class ProjectSyncStore {
     this.db.run("DELETE FROM project_offers WHERE project_id = ?", [projectId]);
   }
 
-  // --- LegalWork storage's folders ------------------------------------------------
+  // --- Legal storage's folders ------------------------------------------------
 
   driveFolders(orgId: string): DriveFolderState[] {
     return this.db.all("SELECT * FROM drive_folders WHERE org_id = ?", [orgId]).map(toDriveFolder);

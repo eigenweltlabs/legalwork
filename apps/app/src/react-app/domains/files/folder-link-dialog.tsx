@@ -14,7 +14,7 @@ import { useProjectBackOffice } from "../workspace/project-record-field";
 
 /**
  * Names a folder's Back Office client or matter. Projects made in the folder
- * get that record. In LegalWork storage the Back Office decides who gets them:
+ * get that record. In Legal storage the Back Office decides who gets them:
  * they are shared as the record is, which the dialog says before saving.
  */
 export function FolderLinkDialog(props: {

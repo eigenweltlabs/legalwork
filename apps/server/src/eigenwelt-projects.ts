@@ -50,7 +50,7 @@ export const remoteProjectSchema = z.object({
   // Absent on older services; null on projects that have not shared instructions yet.
   personalizationPrompt: z.string().max(MAX_CUSTOM_INSTRUCTIONS_LENGTH).nullable().optional(),
   remote: projectRemoteSchema.nullable().optional(),
-  // Absent on older services: the folder of LegalWork storage it is in, and the caller's role on it.
+  // Absent on older services: the folder of Legal storage it is in, and the caller's role on it.
   parentId: z.string().uuid().nullable().optional(),
   permission: z.enum(["viewer", "editor", "manager"]).optional(),
   createdAt: z.string(),
@@ -83,7 +83,7 @@ export function parsed<T>(schema: z.ZodType<T>, json: unknown): T {
   return result.data;
 }
 
-/** A project's routes, or a folder of LegalWork storage's (`folder:<id>`), which carry their files alike. */
+/** A project's routes, or a folder of Legal storage's (`folder:<id>`), which carry their files alike. */
 const base = (projectId: string) => projectId.startsWith("folder:")
   ? `/api/drive/folders/${encodeURIComponent(projectId.slice("folder:".length))}`
   : `/api/projects/${encodeURIComponent(projectId)}`;
@@ -111,7 +111,7 @@ export type RemoteProjectCreate = {
   scope: z.infer<typeof scopeSchema>;
   access: "org" | "members";
   memberIds: string[];
-  /** The folder of LegalWork storage it is in. */
+  /** The folder of Legal storage it is in. */
   parentId?: string | null;
 };
 

@@ -1,4 +1,4 @@
-// The folders of LegalWork storage, as LegalWork reads them: each folder with
+// The folders of Legal storage, as LegalWork reads them: each folder with
 // the folder it is in, who has access with which role, and the caller's own
 // role. Its loose files are its documents (projects/http, kind `folder`).
 

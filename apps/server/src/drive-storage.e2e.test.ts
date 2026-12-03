@@ -52,7 +52,7 @@ const page = async (path: string, id = "firm"): Promise<Page> => {
 const names = async (path: string, id = "firm") => (await page(path, id)).entries.map((entry) => entry.name);
 const send = (method: string, url: string, body: unknown) => fetch(url, { method, headers, body: JSON.stringify(body) });
 
-test("LegalWork storage is a plain drive: folders and files anywhere, and projects in any folder", async () => {
+test("Legal storage is a plain drive: folders and files anywhere, and projects in any folder", async () => {
   // Nothing is made for you: the drive starts empty.
   expect(await names("")).toEqual([]);
   expect((await send("POST", `${drive("firm")}/folders`, { path: "Clients" })).status).toBe(201);

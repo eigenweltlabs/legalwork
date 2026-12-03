@@ -32,7 +32,7 @@ export function projectFolderLabel(choice: ProjectFolderChoice): string {
 /** A folder name every file system takes. */
 export const validFolderName = (name: string) => Boolean(name.trim()) && !/[/\\:*?"<>|\x00-\x1f\x7f]/.test(name) && !/^\.+$/.test(name.trim()) && !/[. ]$/.test(name);
 
-/** The top of LegalWork storage, or Local projects without it. */
+/** The top of Legal storage, or Local projects without it. */
 export function legalworkStorageTop(roots: StorageRoot[]): DrivePlace {
   const root = roots.find((item) => item.kind === "firm");
   return root?.localPath ? { kind: "drive", rootId: root.id, rootName: driveName(root), path: "", localPath: root.localPath } : { kind: "local" };

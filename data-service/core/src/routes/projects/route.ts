@@ -108,7 +108,7 @@ const CreateSchema = z.object({
   orgRole: ProjectRoleSchema.default("editor"),
   memberIds: MemberIdsSchema.default([]),
   members: ProjectMembersSchema.optional(),
-  /** The folder of LegalWork storage it is in. */
+  /** The folder of Legal storage it is in. */
   parentId: UuidSchema.nullable().default(null),
 });
 

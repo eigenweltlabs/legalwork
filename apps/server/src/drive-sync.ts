@@ -15,7 +15,7 @@ import { runtimeDbPath } from "./runtime-db.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 /**
- * LegalWork storage at the firm. Every folder in it is a folder at the
+ * Legal storage at the firm. Every folder in it is a folder at the
  * firm's data service, known by the id in its `.legalwork-folder.json`, with
  * its own files; a project in it is a synced project placed in that folder
  * (project-sync.ts). A new folder is its maker's alone until it, or a folder
@@ -49,13 +49,13 @@ const refused = (error: unknown) => error instanceof ApiError && (error.status =
 /** Where this installation keeps drive sync's own state: each folder's sync files, and folders taken out of view. */
 const stateDirectory = (config: ServerConfig) => join(dirname(runtimeDbPath(config)), "drive-sync");
 
-/** The content folders of this computer's projects: no folder of LegalWork storage is in one. */
+/** The content folders of this computer's projects: no folder of Legal storage is in one. */
 async function projectRoots(config: ServerConfig): Promise<string[]> {
   return Promise.all(config.workspaces.filter((workspace) => workspace.workspaceType === "local")
     .map((workspace) => realpath(workspaceContentPath(workspace)).catch(() => resolve(workspaceContentPath(workspace)))));
 }
 
-/** LegalWork storage's folders here, each with its id; a folder without one, or a copy of another's, gets an id of its own. */
+/** Legal storage's folders here, each with its id; a folder without one, or a copy of another's, gets an id of its own. */
 async function scanDrive(root: string, projects: string[]): Promise<Map<string, LocalFolder>> {
   const folders = new Map<string, LocalFolder>();
   const queue: { path: string; parentId: string | null; depth: number }[] = [{ path: root, parentId: null, depth: 0 }];
@@ -87,7 +87,7 @@ async function moveFolder(from: string, to: string): Promise<void> {
   });
 }
 
-/** The folder a project is in, in LegalWork storage: null at its top, undefined outside it. */
+/** The folder a project is in, in Legal storage: null at its top, undefined outside it. */
 export async function driveParentOf(config: ServerConfig, workspace: WorkspaceInfo): Promise<string | null | undefined> {
   const root = await realpath(legalworkDriveRoot(config)).catch(() => null);
   const content = await realpath(workspaceContentPath(workspace)).catch(() => resolve(workspaceContentPath(workspace)));

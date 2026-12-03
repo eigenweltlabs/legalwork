@@ -280,7 +280,7 @@ export function registerStorageRoutes({
       ...(shared.status.error ? { teamError: shared.status.error } : {}),
       ...(shared.unavailable ? { unavailableRoots: shared.unavailable.filter(item => owner || !item.ownerOnly).map(item => item.root) } : {}),
       roots: [...(drives ? [
-        { id: LEGALWORK_DRIVE_ID, name: "LegalWork storage", kind: "firm" as const, writable: canWrite(ctx), localPath: legalworkDriveRoot(config) },
+        { id: LEGALWORK_DRIVE_ID, name: "Legal storage", kind: "firm" as const, writable: canWrite(ctx), localPath: legalworkDriveRoot(config) },
         ...(await diskLocations()).map((item) => ({ id: item.id, name: item.name, kind: "disk" as const, service: item.service, writable: canWrite(ctx), localPath: item.root })),
         { id: LOCAL_PROJECTS_ID, name: "Local projects", kind: "projects" as const, writable: canWrite(ctx) },
       ] : []), ...linkedRoots, ...connections
@@ -443,9 +443,9 @@ export function registerStorageRoutes({
     // The Back Office decides: the projects in the folder, and the folder's own, are shared as its record is.
     return jsonResponse({ shared: body.data.record ? await drives.shareLinked(folder) : 0 });
   });
-  // Who has access to a folder of LegalWork storage, with which role, and what the folders above pass down.
+  // Who has access to a folder of Legal storage, with which role, and what the folders above pass down.
   const sharedFolder = async (ctx: RequestContext, path: string) => {
-    if (ctx.params.storageId !== LEGALWORK_DRIVE_ID) throw new ApiError(400, "folder_sharing_unsupported", "Only folders in LegalWork storage are shared from here.");
+    if (ctx.params.storageId !== LEGALWORK_DRIVE_ID) throw new ApiError(400, "folder_sharing_unsupported", "Only folders in Legal storage are shared from here.");
     await workspace(ctx);
     const { folder, project } = await driveFolder(config, ctx.params.storageId, storagePath(path));
     if (project) throw new ApiError(409, "folder_is_project", "This folder is a project. Share it from the project's Home.");

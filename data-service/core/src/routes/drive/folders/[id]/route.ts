@@ -75,7 +75,7 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
 }
 
 /**
- * A folder removed from LegalWork storage: its files go, and every computer
+ * A folder removed from Legal storage: its files go, and every computer
  * that had it lets it go. Only an empty folder goes; what is in it goes first.
  * Editors remove folders, as they remove files. A retry is fine.
  */

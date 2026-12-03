@@ -6,7 +6,7 @@ Select **Files** in the left navigation to see all your documents in one place, 
 
 The locations are:
 
-- **LegalWork storage**: LegalWork's own drive. It starts empty: make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere.
+- **Legal storage**: LegalWork's own drive. It starts empty: make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere.
 - Your network drives and the folders of sync apps on this computer, such as SharePoint, OneDrive, Google Drive or Tresorit.
 - **Local projects**: projects that are in none of these drives, only on this computer.
 - Every storage you connected under **Settings > Integrations**.
@@ -18,15 +18,15 @@ A project is a folder, and the folder's name is the project's name. When you cre
 - select a folder to make that folder the project, for example a matter's folder that already holds its documents, or
 - select **New folder** and type a name: the project gets a new folder with that name where you are.
 
-A project can't go inside another project, and a folder that holds a project can't become one. In **Local projects** you can only make a new folder. The dialog starts in LegalWork storage.
+A project can't go inside another project, and a folder that holds a project can't become one. In **Local projects** you can only make a new folder. The dialog starts in Legal storage.
 
 On the Files page, **New project** opens the dialog with a new folder in the folder you are in. A folder's **…** menu has **Make this a project**. A project's folder shows a project mark; select **Open project** to go to it.
 
 ### Share a folder
 
-LegalWork storage is your firm's: while you are signed in to your firm, its folders and files sync with your firm's service, and colleagues see the folders shared with them at the same place in their own LegalWork storage. A new folder is yours alone until you share it, or a folder it is in.
+Legal storage is your firm's: while you are signed in to your firm, its folders and files sync with your firm's service, and colleagues see the folders shared with them at the same place in their own Legal storage. A new folder is yours alone until you share it, or a folder it is in.
 
-Right-click a folder in **LegalWork storage** or open its **…** menu and choose **Share…**. Turn on **Everyone in your firm**, or add colleagues one by one with **Add a colleague…**, and give each a role:
+Right-click a folder in **Legal storage** or open its **…** menu and choose **Share…**. Turn on **Everyone in your firm**, or add colleagues one by one with **Add a colleague…**, and give each a role:
 
 - **Can view**: sees the folder with everything in it, and reads its files.
 - **Can edit**: also adds, changes and removes files and folders, and creates projects in it.
@@ -36,13 +36,13 @@ Access to a folder includes everything in it: its folders, files and projects. *
 
 When a colleague's access ends, the folder leaves their computer. Nothing is deleted: LegalWork keeps that copy in its own data folder. Files of the folder that were not synced yet stay in that copy too.
 
-If **Share…** says the folder is not at your firm yet, sign in to your firm. Your firm's service must also support LegalWork storage; until it does, LegalWork storage stays on this computer and its projects are shared as usual.
+If **Share…** says the folder is not at your firm yet, sign in to your firm. Your firm's service must also support Legal storage; until it does, Legal storage stays on this computer and its projects are shared as usual.
 
 ### Link a folder to a client or matter
 
 Any folder can be linked, whether it is a project or not. Right-click a folder or open its **…** menu and choose **Link to client or matter…**, then choose the client or matter. A linked folder shows the client or matter as a badge beside its name. When the folder is a project, the client or matter becomes the project's own, as in its project details. Projects you create in the folder, or in a folder inside it, get it too. Folders inside a project can't be linked on their own.
 
-- In **LegalWork storage**, the Back Office decides who gets the folder's projects: they are shared as the client or matter is. The window says with whom before you link. Projects already in the folder that you own are shared that way too.
+- In **Legal storage**, the Back Office decides who gets the folder's projects: they are shared as the client or matter is. The window says with whom before you link. Projects already in the folder that you own are shared that way too.
 - On a network drive or in a sync folder, whoever can open the folder gets its projects (see [Projects and sharing](projects-sharing.md)).
 
 To change or remove a link, use **Link to client or matter…** again.
@@ -56,7 +56,7 @@ To change or remove a link, use **Link to client or matter…** again.
 - **Search**: type in **Search files** to find files by name in the current folder and its subfolders.
 - **Open**: select a file. Files on your drives open in their own app, such as Word, and changes save in place. Files in connected storage open at their web address when the service has one, otherwise as a copy.
 
-A project in LegalWork storage is synced with your firm as soon as it is there: it is yours alone until it, or a folder it is in, is shared. When a colleague renames or moves a folder, or you do it in Finder or File Explorer, the projects in it move along.
+A project in Legal storage is synced with your firm as soon as it is there: it is yours alone until it, or a folder it is in, is shared. When a colleague renames or moves a folder, or you do it in Finder or File Explorer, the projects in it move along.
 
 ## Find and open a file
 

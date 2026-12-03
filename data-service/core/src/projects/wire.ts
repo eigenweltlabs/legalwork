@@ -66,7 +66,7 @@ export type ProjectWire = {
   orgRole: ProjectRole;
   memberIds: string[];
   members: ProjectMember[];
-  /** The folder of LegalWork storage it is in, when the caller sees that folder. */
+  /** The folder of Legal storage it is in, when the caller sees that folder. */
   parentId: string | null;
   scope: ProjectScope;
   fields: ProjectField[];

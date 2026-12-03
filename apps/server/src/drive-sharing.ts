@@ -11,7 +11,7 @@ import type { ServerConfig } from "./types.js";
 /** Who has access to a folder above, and so to this one too. */
 export type InheritedSharing = Pick<RemoteFolder, "id" | "name" | "ownerUserId" | "access" | "orgRole" | "members">;
 /**
- * A folder of LegalWork storage's sharing, as the Share dialog shows it: its
+ * A folder of Legal storage's sharing, as the Share dialog shows it: its
  * own, and what the folders above it pass down. `not_synced` before the
  * folder is at the firm (not signed in, or a service without folders yet).
  */
@@ -47,7 +47,7 @@ export async function folderSharing(config: ServerConfig, folder: string): Promi
 /** A manager shares the folder: everything in it follows at the firm, and on every computer with the next round. */
 export async function shareFolder(config: ServerConfig, folder: string, input: FolderSharingInput): Promise<FolderSharing> {
   const id = await syncedId(config, folder);
-  if (!id) throw new ApiError(409, "folder_not_synced", "This folder is not at your firm yet. Sign in to your firm and wait for LegalWork storage to sync.");
+  if (!id) throw new ApiError(409, "folder_not_synced", "This folder is not at your firm yet. Sign in to your firm and wait for Legal storage to sync.");
   await patchRemoteFolder(await firm(config), id, input);
   scheduleProjectSync(config, 0);
   return folderSharing(config, folder);

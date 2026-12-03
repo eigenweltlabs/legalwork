@@ -23,7 +23,7 @@ import { FolderLinkDialog } from "./folder-link-dialog";
 import { FolderShareDialog } from "./folder-share-dialog";
 
 /**
- * The firm's documents like a DMS: LegalWork storage, the network drives and
+ * The firm's documents like a DMS: Legal storage, the network drives and
  * sync folders on this computer, the projects only on this computer, and
  * every connected storage, browsed, searched and arranged in one table.
  * Folders and files go anywhere; New project makes a project in any folder.
@@ -223,7 +223,7 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
                   ...(entry.projectId ? [{ label: t("files.open_project"), icon: <Briefcase />, onClick: () => onOpenProject(entry.projectId!) }] : []),
                   ...(linkable(entry) && !entry.projectId ? [{ label: t("files.make_project"), icon: <Briefcase />, onClick: () => makeProject(entry) }] : []),
                   ...(linkable(entry) ? [{ label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) }] : []),
-                  // LegalWork storage's folders are shared at the firm; a project's folder is shared as the project.
+                  // Legal storage's folders are shared at the firm; a project's folder is shared as the project.
                   ...(root.kind === "firm" && entry.kind === "folder" && !entry.projectId && !here?.inProject ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
                 ]}>
                 <div role="button" tabIndex={0} draggable={root.writable} title={entry.localPath ?? entry.path}

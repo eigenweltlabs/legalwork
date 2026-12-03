@@ -92,7 +92,7 @@ function fakeFirm() {
     files: Map<string, { path: string; bytes: Buffer }>;
   };
   const projects = new Map<string, Stored>();
-  // LegalWork storage's folders: a grant on a folder reaches what is in it.
+  // Legal storage's folders: a grant on a folder reaches what is in it.
   type Folder = { id: string; name: string; ownerUserId: string; parentId: string | null; access: "org" | "members"; members: { userId: string; role: FolderRole }[]; deleted: boolean; updatedAt: string; files: Map<string, { path: string; bytes: Buffer }> };
   const folders = new Map<string, Folder>();
   const userOf = (client: IntakeClient) => client.platformToken.replace(/^tok_/, "");
@@ -1842,7 +1842,7 @@ describe("what the app hears", () => {
     } finally { stop(); }
   });
 
-test("LegalWork storage syncs with the firm: a shared folder brings what is in it, and its projects go where it is", async () => {
+test("Legal storage syncs with the firm: a shared folder brings what is in it, and its projects go where it is", async () => {
   const { platform, folders, shareFolder } = fakeFirm();
   const owner = await machine("user_anna", "Anna");
   const member = await machine("user_ben", "Ben");

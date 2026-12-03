@@ -19,7 +19,7 @@ import { conflict, ensureFileSize, pageEntries, receiveFile, type DownloadedFile
 
 /**
  * The drives on this computer, browsed like a DMS on the Files page:
- * LegalWork storage (a folder of LegalWork's own), network drives and sync
+ * Legal storage (a folder of LegalWork's own), network drives and sync
  * apps' folders (SharePoint, Google Drive, Tresorit…), and the projects in
  * none of them, only on this computer. Folders and files go anywhere, and a
  * project is a folder: New project makes one in any folder but a project's.
@@ -61,7 +61,7 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 const contentType = (path: string) => CONTENT_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
 
-/** LegalWork storage's folder: with this installation's (or dev profile's) own data, on this computer. */
+/** Legal storage's folder: with this installation's (or dev profile's) own data, on this computer. */
 export function legalworkDriveRoot(config: ServerConfig): string {
   return join(dirname(runtimeDbPath(config)), "Drive");
 }
@@ -89,7 +89,7 @@ async function findDiskLocations(): Promise<DiskLocation[]> {
   return found;
 }
 
-/** The folder on this computer a drive's id names: LegalWork storage's, or a drive found here now. */
+/** The folder on this computer a drive's id names: Legal storage's, or a drive found here now. */
 export async function driveRootFolder(config: ServerConfig, id: string): Promise<string | null> {
   if (id === LEGALWORK_DRIVE_ID) {
     const root = legalworkDriveRoot(config);
@@ -152,7 +152,7 @@ async function projectDetails(records: Directory, project: Project): Promise<Sto
 
 // --- Folder links -------------------------------------------------------------------
 
-/** What LegalWork keeps in a folder: its id at the firm (LegalWork storage), and the client or matter it names. */
+/** What LegalWork keeps in a folder: its id at the firm (Legal storage), and the client or matter it names. */
 const markerSchema = z.object({ version: z.literal(1), id: z.string().uuid().optional(), record: folderLinkSchema.optional() });
 type FolderMarker = z.infer<typeof markerSchema>;
 

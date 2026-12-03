@@ -16,7 +16,7 @@ const roleLabel = (role: FolderRole) => t(`files.share_role_${role}`);
 const roleOf = (value: unknown) => ROLES.find((role) => role === value);
 
 /**
- * Who has access to a folder of LegalWork storage, and with which role:
+ * Who has access to a folder of Legal storage, and with which role:
  * people one by one, or the whole firm. Everyone with access sees the folder
  * with everything in it; what the folders above pass down shows below. Only
  * managers change it.

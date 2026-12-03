@@ -16,7 +16,7 @@ const PAGE_SIZE = 100;
 const QuerySchema = z.object({ updatedSince: z.iso.datetime().nullable(), cursor: UuidSchema.nullable() });
 
 /**
- * The folders of LegalWork storage the caller sees, changed since a time, in
+ * The folders of Legal storage the caller sees, changed since a time, in
  * pages; with `hidden`, those changed since that are no longer in view (their
  * access, or a folder's they are in, changed, or they were removed).
  */
@@ -56,7 +56,7 @@ const CreateSchema = z.object({
 }).strict();
 
 /**
- * A folder of LegalWork storage, under the id the member's computer minted,
+ * A folder of Legal storage, under the id the member's computer minted,
  * in the folder named (one the caller may edit) or at the top. A new folder
  * is its maker's alone, apart from who has access to the folder it is in.
  * The same id again is the same folder.

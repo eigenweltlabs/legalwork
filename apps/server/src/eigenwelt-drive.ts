@@ -3,7 +3,7 @@ import { intakeRequest, type IntakeClient } from "./eigenwelt-intake.js";
 import { parsed } from "./eigenwelt-projects.js";
 
 /**
- * The folders of LegalWork storage at the firm's data service: each with the
+ * The folders of Legal storage at the firm's data service: each with the
  * folder it is in, who has access with which role, and this user's own role.
  * Their files move like a project's documents (eigenwelt-project-storage.ts,
  * with the id `folder:<id>`).

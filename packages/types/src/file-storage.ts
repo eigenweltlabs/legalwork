@@ -188,7 +188,7 @@ export type StorageRoot = {
   id: string;
   name: string;
   /**
-   * Drives on this computer (Files page): `firm`, LegalWork storage; `disk`, a
+   * Drives on this computer (Files page): `firm`, Legal storage; `disk`, a
    * network drive or a sync app's folder; `projects`, the projects in neither.
    */
   kind: StorageKind | "linked" | "firm" | "disk" | "projects";
@@ -248,7 +248,7 @@ export const storageFileSourceSchema = z.object({
   }),
 });
 
-/** Who may do what with a folder of LegalWork storage: viewers read, editors also write, managers also share. */
+/** Who may do what with a folder of Legal storage: viewers read, editors also write, managers also share. */
 export type FolderRole = "viewer" | "editor" | "manager";
 export type FolderGrant = { userId: string; role: FolderRole };
 export type FolderSharingInput = { access: "org" | "members"; orgRole: FolderRole; members: FolderGrant[] };

@@ -328,9 +328,9 @@ export const projects = pgTable(
     // Minted by the desktop, so a retried create is the same project.
     id: uuid("id").primaryKey(),
     // Shared storage infrastructure; a wiki has its own identity and no parent project.
-    // A folder is one of LegalWork storage's folders: its loose files are its documents.
+    // A folder is one of Legal storage's folders: its loose files are its documents.
     kind: text("kind").$type<"project" | "wiki" | "folder">().notNull().default("project"),
-    // The folder a folder or project is in, in LegalWork storage. Whoever may see
+    // The folder a folder or project is in, in Legal storage. Whoever may see
     // a folder sees what is in it (projects/access.ts).
     parentId: uuid("parent_id").references((): AnyPgColumn => projects.id, { onDelete: "set null" }),
     orgId: text("org_id")
