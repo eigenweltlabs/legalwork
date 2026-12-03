@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DATA_SERVICE_RELEASE_KEYS } from "@eigenweltlabs/data-service-core/contract";
+import { DATA_SERVICE_RELEASE_KEYS } from "@teameigenweltlabs/data-service-core/contract";
 import { imageFor, releaseKeys, verifyRelease } from "./release";
 import { signedRelease, testKey } from "./test/releases";
 

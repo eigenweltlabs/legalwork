@@ -1,11 +1,11 @@
 // Tasks intake handed over (docs/data-service.md): filed here with their files, then
 // confirmed to Eigenwelt, which keeps nothing of them after that.
 
-import type { HandoverItem } from "@eigenweltlabs/data-service-core/contract";
+import type { HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { sql } from "drizzle-orm";
-import { fileIntakeTask, fileMissingAttachments } from "@eigenweltlabs/data-service-core/api";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
+import { fileIntakeTask, fileMissingAttachments } from "@teameigenweltlabs/data-service-core/api";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { log } from "../log";
 import * as platform from "./client";
 import type { ServiceState } from "./state";

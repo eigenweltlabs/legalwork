@@ -10,10 +10,10 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { calculateJwkThumbprint, importJWK, SignJWT } from "jose";
-import { DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataServiceFingerprint } from "@eigenweltlabs/data-service-core/contract";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
-import { openWithKeyRing, sealWithKeyRing, type EncryptedSecret } from "@eigenweltlabs/data-service-core/secrets/crypto";
+import { DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataServiceFingerprint } from "@teameigenweltlabs/data-service-core/contract";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
+import { openWithKeyRing, sealWithKeyRing, type EncryptedSecret } from "@teameigenweltlabs/data-service-core/secrets/crypto";
 
 const AAD = Buffer.from("LegalWork.DataService.Identity.v1");
 const TOKEN_SECONDS = 60;

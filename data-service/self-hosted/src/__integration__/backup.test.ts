@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { objectStore } from "@eigenweltlabs/data-service-core/storage/object-store";
+import { objectStore } from "@teameigenweltlabs/data-service-core/storage/object-store";
 import { backUpOnRequest } from "../database/backup";
 import { migrate, migrationsFolder } from "../database/migrate";
 

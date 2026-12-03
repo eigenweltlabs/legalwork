@@ -1,6 +1,6 @@
 /** This service's database, migrated, has every table, view and column the
  * firm-data code reads and writes (the package's Drizzle schema). */
-import * as schema from "@eigenweltlabs/data-service-core/db/schema";
+import * as schema from "@teameigenweltlabs/data-service-core/db/schema";
 import { getTableConfig, getViewConfig, PgTable, PgView } from "drizzle-orm/pg-core";
 import pg from "pg";
 import { expect, it } from "vitest";

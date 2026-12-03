@@ -4,7 +4,7 @@ LegalWork's firm data (projects and their files, wikis, Back Office, tasks, cale
 
 | Folder | Package | |
 |---|---|---|
-| [`core/`](core/README.md) | `@eigenweltlabs/data-service-core` | The firm-data routes, their logic, tables, migrations and wire contract. Published to npm; Eigenwelt's platform runs it for hosted firms. |
+| [`core/`](core/README.md) | `@teameigenweltlabs/data-service-core` | The firm-data routes, their logic, tables, migrations and wire contract. Published to npm; Eigenwelt's platform runs it for hosted firms. |
 | [`self-hosted/`](self-hosted/README.md) | `@legalwork/data-service` | A firm's data service: the package's host at the firm, its line to Eigenwelt, migrations and backups. Image `ghcr.io/eigenweltlabs/legalwork-data`. |
 | [`updater/`](updater/README.md) | `@legalwork/data-service-updater` | Installs the signed releases a firm allows, next to its data service. Image `ghcr.io/eigenweltlabs/legalwork-data-updater`. |
 

@@ -1,5 +1,5 @@
 import pg from "pg";
-import { startFakeS3 } from "@eigenweltlabs/data-service-core/testing/fake-s3";
+import { startFakeS3 } from "@teameigenweltlabs/data-service-core/testing/fake-s3";
 import { migrate } from "../database/migrate";
 
 /** A fresh database for each run, migrated as the service migrates itself, and a stand-in S3. */

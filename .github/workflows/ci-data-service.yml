@@ -53,7 +53,7 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/data_service_test
       - name: Build the data-service-core package as it is published
-        run: pnpm --filter @eigenweltlabs/data-service-core build
+        run: pnpm --filter @teameigenweltlabs/data-service-core build
       - name: Build the data service (fails if Eigenwelt's control-plane packages would be bundled)
         run: pnpm --filter @legalwork/data-service build
       - name: Build the updater

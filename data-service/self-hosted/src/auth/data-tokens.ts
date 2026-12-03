@@ -3,7 +3,7 @@
 // firm, and their member is not on the revocation list Eigenwelt sends.
 
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
-import { DATA_TOKEN_AUDIENCE, DataTokenClaimsSchema, type DataTokenClaims } from "@eigenweltlabs/data-service-core/contract";
+import { DATA_TOKEN_AUDIENCE, DataTokenClaimsSchema, type DataTokenClaims } from "@teameigenweltlabs/data-service-core/contract";
 
 type Trust = { issuer: string; jwksUrl: string; orgId: string; keys: JWTVerifyGetKey };
 

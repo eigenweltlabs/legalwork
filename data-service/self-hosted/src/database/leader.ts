@@ -4,7 +4,7 @@
 // so it goes with that replica and another one takes over.
 
 import pg from "pg";
-import { databaseTls } from "@eigenweltlabs/data-service-core/db/tls";
+import { databaseTls } from "@teameigenweltlabs/data-service-core/db/tls";
 
 const LOCK = "LegalWork.DataService.Leader.v1";
 const HEARTBEAT_MS = 15_000;

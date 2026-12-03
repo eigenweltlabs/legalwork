@@ -53,7 +53,7 @@ importers:
 
   self-hosted:
     dependencies:
-      '@eigenweltlabs/data-service-core':
+      '@teameigenweltlabs/data-service-core':
         specifier: workspace:*
         version: link:../core
       drizzle-orm:
@@ -87,7 +87,7 @@ importers:
 
   updater:
     dependencies:
-      '@eigenweltlabs/data-service-core':
+      '@teameigenweltlabs/data-service-core':
         specifier: workspace:*
         version: link:../core
       zod:

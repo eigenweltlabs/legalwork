@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Bundles the data service into dist/main.js: this service, its core
-// (@eigenweltlabs/data-service-core) with this service as its host, and their
+// (@teameigenweltlabs/data-service-core) with this service as its host, and their
 // dependencies. The build fails if anything of Eigenwelt's control plane
 // would be bundled: its packages are not this service's to run.
 import { build } from "esbuild";

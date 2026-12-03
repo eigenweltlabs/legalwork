@@ -10,11 +10,11 @@
 // its first change, whose baseline embeds the copied audit rows.
 
 import { sql } from "drizzle-orm";
-import { DATA_EXPORT_DIRECTORY, DATA_EXPORT_TABLES } from "@eigenweltlabs/data-service-core/contract";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
-import { objectStore } from "@eigenweltlabs/data-service-core/storage/object-store";
-import { createMoveKey, sealMovedSecret, type MoveKey } from "@eigenweltlabs/data-service-core/secrets/moving";
+import { DATA_EXPORT_DIRECTORY, DATA_EXPORT_TABLES } from "@teameigenweltlabs/data-service-core/contract";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
+import { objectStore } from "@teameigenweltlabs/data-service-core/storage/object-store";
+import { createMoveKey, sealMovedSecret, type MoveKey } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { ownerTransaction } from "../database/owner";
 import { log } from "../log";
 import * as platform from "./client";

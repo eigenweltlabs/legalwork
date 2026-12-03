@@ -7,7 +7,7 @@ import {
   DataServiceReleaseSchema,
   type DataServiceRelease,
   type SignedDataServiceRelease,
-} from "@eigenweltlabs/data-service-core/contract";
+} from "@teameigenweltlabs/data-service-core/contract";
 
 /** Whether this is a released updater (scripts/build.mjs), not a local build or a test. */
 export function isReleaseBuild(): boolean {

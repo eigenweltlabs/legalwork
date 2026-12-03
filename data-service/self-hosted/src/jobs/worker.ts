@@ -2,8 +2,8 @@
 // does it for hosted firms: deleting objects whose rows went, and queueing
 // calendar reminders that are due.
 
-import { collectCloudCalendarReminders, processObjectDeletions } from "@eigenweltlabs/data-service-core/api";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
+import { collectCloudCalendarReminders, processObjectDeletions } from "@teameigenweltlabs/data-service-core/api";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import "../host/host";
 import { log } from "../log";
 

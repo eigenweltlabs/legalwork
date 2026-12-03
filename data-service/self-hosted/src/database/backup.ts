@@ -14,8 +14,8 @@ import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { databaseTls } from "@eigenweltlabs/data-service-core/db/tls";
-import { objectStore } from "@eigenweltlabs/data-service-core/storage/object-store";
+import { databaseTls } from "@teameigenweltlabs/data-service-core/db/tls";
+import { objectStore } from "@teameigenweltlabs/data-service-core/storage/object-store";
 import { VERSION } from "../config";
 
 /** Gives legalwork_backup read access to every table, including ones a migration added since the last backup. */

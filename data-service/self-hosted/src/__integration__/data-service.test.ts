@@ -7,11 +7,11 @@ import { createServer, type Server } from "node:http";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@eigenweltlabs/data-service-core/contract";
-import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@eigenweltlabs/data-service-core/secrets/moving";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
-import { newBackOfficeAuditKey } from "@eigenweltlabs/data-service-core/back-office/audit-integrity";
+import { DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
+import { newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
 import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
 import { pollOnce, resetPollingForTest, startPolling } from "../eigenwelt/poll";
@@ -26,8 +26,8 @@ import { resetUpdatesForTest } from "../updates/updater-api";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
 const storage = vi.hoisted(() => ({ on: false, objects: new Map<string, Buffer>() }));
-vi.mock("@eigenweltlabs/data-service-core/storage/object-store", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@eigenweltlabs/data-service-core/storage/object-store")>();
+vi.mock("@teameigenweltlabs/data-service-core/storage/object-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@teameigenweltlabs/data-service-core/storage/object-store")>();
   const memory = {
     put: async (key: string, bytes: Buffer) => { storage.objects.set(key, Buffer.from(bytes)); },
     get: async (key: string) => storage.objects.get(key) ?? null,

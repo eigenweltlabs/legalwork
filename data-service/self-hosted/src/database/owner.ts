@@ -3,7 +3,7 @@
 // request and job uses @/db/client, which always acts as a scoped role.
 
 import pg from "pg";
-import { databaseTls } from "@eigenweltlabs/data-service-core/db/tls";
+import { databaseTls } from "@teameigenweltlabs/data-service-core/db/tls";
 
 let pool: pg.Pool | null = null;
 
