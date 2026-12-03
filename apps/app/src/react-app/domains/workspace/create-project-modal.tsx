@@ -4,7 +4,7 @@ import { useProjectTemplateCatalog } from "./project-template-catalog";
 import { ProjectTemplateSelect } from "./project-template-select";
 import { projectFieldsSchema, type ProjectField, type ProjectRecordReference, type RemoteFolderSelection } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
-import { FirmPlacePicker, firmPlaceLabel, matterClientIds, type FirmPlace } from "./firm-place-picker";
+import { DrivePlacePicker, drivePlaceLabel, drivePlaceOf, type DrivePlace } from "./drive-place-picker";
 import { useProjectBackOffice } from "./project-record-field";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
@@ -14,7 +14,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { folderNameFromPath } from "@/react-app/shell/route-workspaces";
 import { ChevronRight, Folder, FolderPlus, Plus, Settings2, X } from "lucide-react";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import type { ProjectFolderLocation } from "@legalwork/types/workspace";
 import { ConnectFolderMenu, FolderLocationIcon, folderLocationLabel } from "./connect-folder-menu";
 import { Button } from "@/components/ui/button";
@@ -45,11 +45,17 @@ export type CreateProjectInput = {
   initializeFromFolders?: boolean;
   folderMode: "default" | "selected";
   folderPath?: string;
+  /** A new project folder in this folder on a drive (LegalWork storage, a network drive or a sync folder). */
+  parentFolder?: string;
 };
 
 export function CreateProjectModal(props: {
   open: boolean;
   client: LegalworkServerClient | null;
+  /** A project of this server, to browse its drives. */
+  workspaceId: string | null;
+  /** Where its new folder goes when created from a folder on the Files page. */
+  initialPlace?: DrivePlace | null;
   submitting: boolean;
   error: string | null;
   onClose: () => void;
@@ -78,40 +84,13 @@ export function CreateProjectModal(props: {
   const fields = editedFields ?? templateFields;
   const quickFields = fields.filter(isProjectQuickAction);
   const detailFields = fields.filter(field => !isProjectQuickAction(field));
-  // A folder LegalWork makes is in firm storage: in its matter's folder on the Files page, or under Projects.
+  // A folder LegalWork makes goes where the firm's matters live, or where the user picks: in any folder on a drive here, or only on this computer.
   const [placePicker, setPlacePicker] = useState(false);
-  const [placeMatters, setPlaceMatters] = useState<ProjectRecordReference | null>(null);
-  const [placeClientId, setPlaceClientId] = useState<string | undefined>();
-  const hasMatterField = fields.some((field) => field.type === "backoffice" && field.objectId === "matters");
-  const matterId = fields.flatMap((field) => field.type === "backoffice" && field.objectId === "matters" && field.value ? field.value.recordIds : [])[0]
-    ?? (hasMatterField ? undefined : placeMatters?.recordIds[0]);
-  const matter = matterId ? directory.data?.records.find((record) => record.id === matterId) : undefined;
-  const place: FirmPlace = matterId
-    ? { kind: "matter", matterId, ...(placeClientId && matterClientIds(matter).includes(placeClientId) ? { clientId: placeClientId } : {}) }
-    : { kind: "projects" };
-  const firmPlace = firmPlaceLabel(directory.data, place, name.trim());
-  // The place is the project's matter: the matter field (with the matter's clients), or the matter the project is created with.
-  const choosePlace = (next: FirmPlace) => {
-    const data = directory.data;
-    setPlacePicker(false);
-    setNotSure(true);
-    if (!data?.directoryId) return;
-    const directoryId = data.directoryId;
-    const reference = next.kind === "matter" ? { directoryId, recordIds: [next.matterId] } : null;
-    const clientIds = next.kind === "matter" ? matterClientIds(data.records.find((record) => record.id === next.matterId)) : [];
-    setPlaceClientId(next.kind === "matter" ? next.clientId : undefined);
-    setPlaceMatters(hasMatterField ? null : reference);
-    if (!hasMatterField && !clientIds.length) return;
-    setEditedFields(projectFieldsSchema.parse(fields.map((field) => {
-      if (field.type !== "backoffice") return field;
-      if (field.objectId === "matters") {
-        const others = field.multiple && field.value?.directoryId === directoryId ? field.value.recordIds.filter((id) => id !== reference?.recordIds[0]) : [];
-        return { ...field, value: reference ? { directoryId, recordIds: [...reference.recordIds, ...others] } : null };
-      }
-      if (field.objectId === "clients" && clientIds.length) return { ...field, value: { directoryId, recordIds: field.multiple ? clientIds : clientIds.slice(0, 1) } };
-      return field;
-    })));
-  };
+  const [chosenPlace, setChosenPlace] = useState<DrivePlace | null>(null);
+  const roots = useQuery({ queryKey: ["files-roots", props.client?.baseUrl, props.workspaceId], queryFn: () => props.client!.storageRoots(props.workspaceId!), enabled: Boolean(props.open && props.client && props.workspaceId) });
+  const mattersPlace = useQuery({ queryKey: ["matters-place", props.client?.baseUrl], queryFn: () => props.client!.mattersPlace(), enabled: Boolean(props.open && props.client) });
+  const place: DrivePlace = chosenPlace ?? props.initialPlace ?? (roots.data && mattersPlace.data ? drivePlaceOf(mattersPlace.data.place, roots.data.roots) : null) ?? { kind: "local" };
+  const placeLabel = drivePlaceLabel(place);
   const setValue = (id: string, value: ProjectField["value"]) =>
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
   const changeTemplate = (id: string | null) => {
@@ -124,7 +103,6 @@ export function CreateProjectModal(props: {
   const [showFolderInput, setShowFolderInput] = useState(false);
   const [folder, setFolder] = useState("");
   const [extraFolders, setExtraFolders] = useState<string[]>([]);
-  const [notSure, setNotSure] = useState(false);
   const locations = useFolderLocations(props.client, [folder, ...extraFolders]);
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -139,9 +117,8 @@ export function CreateProjectModal(props: {
       setShowFolderInput(false);
       setFolder("");
       setExtraFolders([]);
-      setNotSure(false);
       setPickError(null);
-      setPlacePicker(false); setPlaceMatters(null); setPlaceClientId(undefined);
+      setPlacePicker(false); setChosenPlace(null);
     }
   }, [props.open]);
   const hasFolders = Boolean(folder.trim() || remoteFolders.length);
@@ -155,7 +132,6 @@ export function CreateProjectModal(props: {
     try {
       const path = await props.onPickFolder();
       if (!path) return;
-      setNotSure(false);
       // The first folder becomes the project folder; further ones are connected beside it.
       if (!folder.trim()) setFolder(path);
       else if (path !== folder) setExtraFolders((items) => items.includes(path) ? items : [...items, path]);
@@ -201,9 +177,8 @@ export function CreateProjectModal(props: {
               initializeFromFolders: setup,
               remoteFolders: remoteFolders.map(({ sourceWorkspaceId, connectionId, path }) => ({ sourceWorkspaceId, connectionId, path })),
               ...(folder.trim() && extraFolders.length ? { localFolders: extraFolders } : {}),
-              folderMode: folder.trim() ? "selected" : "default",
-              ...(folder.trim() ? { folderPath: folder.trim() } : {}),
-              ...(placeMatters && !hasMatterField ? { matters: placeMatters } : {}),
+              folderMode: folder.trim() || place.kind === "drive" ? "selected" : "default",
+              ...(folder.trim() ? { folderPath: folder.trim() } : place.kind === "drive" ? { parentFolder: place.localPath } : {}),
             });
           }}
         >
@@ -239,24 +214,17 @@ export function CreateProjectModal(props: {
                 <Input aria-label={t("projects.location")} placeholder={t("projects.location")} value={folder} onChange={(event) => setFolder(event.target.value)} />
                 <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remove_source")} onClick={() => { setFolder(""); setShowFolderInput(false); }}><X /></Button>
               </div>}
-              {!folder.trim() && (notSure || remoteFolders.length > 0) && <FolderRow name={t("folders.new_folder")} detail={t("folders.new_folder_place", { place: firmPlace })} title={firmPlace} wrapDetail icon={<FolderPlus className="size-5 shrink-0 text-muted-foreground" />}
-                action={<Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setPlacePicker(true)}>{t("folders.place_change")}</Button>}
-                removeLabel={t("projects.remove_source")} onRemove={notSure && !remoteFolders.length ? () => setNotSure(false) : undefined} />}
+              {!folder.trim() && !showFolderInput && <FolderRow name={t("folders.new_folder")} detail={t(place.kind === "local" ? "folders.new_folder_local" : "folders.new_folder_place", { place: placeLabel })} title={placeLabel} wrapDetail icon={<FolderPlus className="size-5 shrink-0 text-muted-foreground" />}
+                action={props.workspaceId && <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setPlacePicker(true)}>{t("folders.place_change")}</Button>}
+                removeLabel={t("projects.remove_source")} />}
               {extraFolders.map((path) => <FolderRow key={path} name={folderNameFromPath(path)} title={path} location={locations.get(path)} detail={folderLocationLabel(locations.get(path))}
                 removeLabel={t("projects.remove_source")} onRemove={() => setExtraFolders((items) => items.filter((item) => item !== path))} />)}
               {remoteFolders.map((item, index) => <FolderRow key={`${item.sourceWorkspaceId}:${item.connectionId}:${item.path}`} name={item.name} title={`${item.connectionName} / ${item.displayPath}`} location="storage"
                 detail={`${item.connectionName}${item.displayPath ? ` / ${item.displayPath}` : ""}`} removeLabel={t("folders.remove")}
                 onRemove={() => setRemoteFolders((items) => items.filter((_, i) => i !== index))} />)}
-              {!hasFolders && !notSure && !showFolderInput ? <div className="flex min-h-36 flex-col items-center justify-center gap-4 p-5 text-center">
-                <p className="text-sm text-muted-foreground">{t("folders.empty_question")}</p>
-                <div className="flex flex-wrap justify-center gap-2">
-                  <Button type="button" variant="secondary" size="sm" className="rounded-full" onClick={() => setPlacePicker(true)}><FolderPlus />{t("files.new_folder")}</Button>
-                  <ConnectFolderMenu trigger={<Button type="button" variant="secondary" size="sm" className="rounded-full"><Plus />{t("folders.connect")}</Button>} onComputer={connectComputerFolder} onStorage={onStorage} />
-                  <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={() => setNotSure(true)}>{t("folders.not_sure")}</Button>
-                </div>
-              </div> : <div className="px-2 py-1.5">
-                <ConnectFolderMenu align="start" trigger={<Button type="button" variant="ghost" size="sm" className="text-muted-foreground"><Plus />{t(hasFolders ? "folders.connect_another" : "folders.connect")}</Button>} onComputer={connectComputerFolder} onStorage={onStorage} />
-              </div>}
+              <div className="px-2 py-1.5">
+                <ConnectFolderMenu align="start" trigger={<Button type="button" variant="ghost" size="sm" className="text-muted-foreground"><Plus />{t(hasFolders ? "folders.connect_another" : "folders.connect_instead")}</Button>} onComputer={connectComputerFolder} onStorage={onStorage} />
+              </div>
             </div>
             <p className="text-xs text-muted-foreground">{t(hasFolders ? "projects.setup.source_hint" : "projects.source_default_hint")}</p>
           </fieldset>
@@ -298,7 +266,7 @@ export function CreateProjectModal(props: {
         <ProjectMetadata client={props.client} details={{ fields }} showTemplates={false} onCancel={() => setCustomizing(false)} onSave={async next => { setEditedFields(next); setCustomizing(false); }} />
       </DialogContent>
     </Dialog>}
-    {placePicker && <FirmPlacePicker client={props.client} state={directory.data} projectName={name.trim()} value={place} onClose={() => setPlacePicker(false)} onChoose={choosePlace} />}
+    {placePicker && props.client && props.workspaceId && <DrivePlacePicker client={props.client} workspaceId={props.workspaceId} value={place} onClose={() => setPlacePicker(false)} onChoose={(next) => { setChosenPlace(next); setPlacePicker(false); }} />}
     {remotePicker && props.client && <RemoteFolderPicker client={props.client} sources={sources.data?.sources ?? []} onClose={() => setRemotePicker(false)} onSelect={(item) => { setRemoteFolders((items) => items.some((value) => value.sourceWorkspaceId === item.sourceWorkspaceId && value.connectionId === item.connectionId && value.path === item.path) ? items : [...items, item]); setRemotePicker(false); }} />}
     </>
   );

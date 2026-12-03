@@ -256,7 +256,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
         projectId: project.workspace.id, localPath: project.root, details: await projectDetails(records, project),
         modifiedAt: await stat(project.root).then((info) => info.mtime.toISOString(), () => null),
       })));
-      return { ...pageEntries(entries, cursor), folder: { inProject: true } };
+      return { ...pageEntries(entries, cursor), folder: {} };
     }
     const directoryPath = await onDisk(path);
     const names = await readdir(directoryPath, { withFileTypes: true }).catch(() => { throw missing(); });
@@ -272,11 +272,12 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
         const link = project ? null : await readFolderLink(local);
         const details = project ? await projectDetails(records, project)
           : link ? recordDetails(records, link.objectId === "matters" ? [link.recordId] : [], link.objectId === "clients" ? [link.recordId] : []) : undefined;
-        return folder(entryPath, item.name, { modifiedAt: info.mtime.toISOString(), localPath: local, ...(project ? { projectId: project.workspace.id } : {}), ...(details ? { details } : {}) });
+        return folder(entryPath, item.name, { modifiedAt: info.mtime.toISOString(), localPath: local, ...(project ? { projectId: project.workspace.id } : {}), ...(link ? { link } : {}), ...(details ? { details } : {}) });
       }));
     const here = await real(directoryPath);
     const link = await readFolderLink(here);
     const info: StorageFolder = {
+      localPath: here,
       ...(byRoot.get(here) ? { projectId: byRoot.get(here)?.workspace.id } : {}),
       ...(projects.some((project) => within(project.root, here)) ? { inProject: true } : {}),
       ...(link ? { link: { ...link, name: recordName(records, link.recordId) } } : {}),

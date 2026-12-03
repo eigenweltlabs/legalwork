@@ -220,6 +220,8 @@ export type StorageEntry = {
   localPath?: string;
   /** A drive on this computer: the project this folder is. */
   projectId?: string;
+  /** A drive on this computer: the client or matter this folder names. */
+  link?: FolderLink;
 };
 /** The Back Office client or matter a folder on a drive names: projects made in it get that record. */
 export const folderLinkSchema = z.object({
@@ -229,7 +231,7 @@ export const folderLinkSchema = z.object({
 }).strict();
 export type FolderLink = z.infer<typeof folderLinkSchema>;
 /** The folder a drive's listing is of: the project it is or is in, and the record it names. */
-export type StorageFolder = { projectId?: string; inProject?: boolean; link?: FolderLink & { name: string } };
+export type StorageFolder = { localPath?: string; projectId?: string; inProject?: boolean; link?: FolderLink & { name: string } };
 /** Where the firm's matters live, so where new projects go: LegalWork storage, a folder on this computer (a drive), or only on this computer. */
 export const mattersPlaceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("legalwork") }).strict(),

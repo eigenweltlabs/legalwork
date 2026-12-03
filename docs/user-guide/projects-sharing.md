@@ -90,6 +90,8 @@ A network drive (for example **T:** on Windows or a server volume in Finder) and
 
 **What is shared** shows that these files are not uploaded. Documents, notes and recordings stay in the folder, and the drive or the cloud service brings them to your colleagues. Tabular Reviews, tasks, calendars and project details are still shared.
 
+**Whoever can open the folder gets the project.** When such a project is shared with **Everyone in your firm**, it comes to a colleague only once their computer can open its folder: on the network drive, in a SharePoint library or in a Google shared drive. Until then the project doesn't show for them. LegalWork looks again at every sync, so when someone is given access on the drive, the project arrives. A project made with **New project** in such a folder on the **Files** page is shared this way by itself. Its tasks, reviews and details are kept on the firm's service for the whole firm; LegalWork shows them only to colleagues whose computer opens the folder.
+
 When the project arrives on a colleague's computer:
 
 - If their computer has the folder at a place that is the same for everyone (a network share, a SharePoint library or a Google shared drive), LegalWork makes their copy directly on that folder. Nothing else is needed.

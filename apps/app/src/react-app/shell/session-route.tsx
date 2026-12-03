@@ -183,6 +183,7 @@ import { useModelPicker } from "@/react-app/domains/session/modals/use-model-pic
 import { appMentionInstruction } from "@/react-app/domains/session/surface/composer/app-mentions";
 import { useProjectTemplateCatalog } from "@/react-app/domains/workspace/project-template-catalog";
 import { CreateProjectModal, type CreateProjectInput } from "@/react-app/domains/workspace/create-project-modal";
+import type { DrivePlace } from "@/react-app/domains/workspace/drive-place-picker";
 import { NewChatDialog } from "@/react-app/domains/session/sidebar/new-chat-dialog";
 import { useSessionProviderAuth } from "@/react-app/domains/connections/provider-auth/use-session-provider-auth";
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
@@ -747,6 +748,8 @@ export function SessionRoute() {
   // overlapping route refreshes from queueing up when the user clicks fast.
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
   const [requestChat, setRequestChat] = useState<{server:string;id:string} | null>(null);
+  // Where the new project's folder goes, when it is created from a folder on the Files page.
+  const [createProjectPlace, setCreateProjectPlace] = useState<DrivePlace | null>(null);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [viewDeleteRequest, setViewDeleteRequest] = useState<SessionViewDeleteRequest | null>(null);
   const [selectCreatedProjectForHome, setSelectCreatedProjectForHome] = useState(false);
@@ -842,6 +845,8 @@ export function SessionRoute() {
   const hiddenTemplateWorkspaceIds = useHiddenTemplateWorkspaceIds();
   const sessionActivityByWorkspaceId = useSessionActivityStore(state => state.statusesByWorkspaceId);
   const projectPickerWorkspaces = useMemo(() => workspaces.filter(workspace => !isTimekeepingProject(workspace)), [workspaces]);
+  // The Files page and the project dialog browse this server's drives through one of its local projects.
+  const filesWorkspaceId = (projectPickerWorkspaces.find(workspace => workspace.id === selectedWorkspaceId && workspace.workspaceType === "local") ?? projectPickerWorkspaces.find(workspace => workspace.workspaceType === "local"))?.id ?? null;
   const observedAgents = useMemo(() => projectPickerWorkspaces.flatMap(workspace => {
     const projectId = workspaceServerId(workspace);
     if (!projectId) return [];
@@ -2417,6 +2422,7 @@ export function SessionRoute() {
       local.setPrefs((prev) => ({ ...prev, hasCompletedOnboarding: true }));
       showCreatedWorkspace(created);
       setCreateWorkspaceOpen(false);
+      setCreateProjectPlace(null);
       if (selectCreatedProjectForHome && !input.initializeFromFolders) {
         setHomeProjectId(id);
         pendingHomeMessage.current = null;
@@ -2904,7 +2910,9 @@ export function SessionRoute() {
             openTaskId={new URLSearchParams(location.search).get("task")}
             onOpenSession={(workspaceId, sessionId) => navigateToWorkspaceSession(workspaceId, sessionId)} />
         ) : mainPage === "files" ? (
-          <FilesPage client={client} workspaceId={(projectPickerWorkspaces.find(workspace => workspace.id === selectedWorkspaceId && workspace.workspaceType === "local") ?? projectPickerWorkspaces.find(workspace => workspace.workspaceType === "local"))?.id ?? null} />
+          <FilesPage client={client} workspaceId={filesWorkspaceId}
+            onCreateProject={(place) => { setCreateProjectPlace(place); setSelectCreatedProjectForHome(false); setCreateWorkspaceError(null); setCreateWorkspaceOpen(true); }}
+            onOpenProject={(id) => navigate(workspaceProjectRoute(id))} />
         ) : calendarPage ? (
           <CalendarView client={client}
             projects={projectPickerWorkspaces.flatMap(workspace => { const endpoint = resolveWorkspaceEndpoint(workspace, { baseUrl, token, hostToken }); return endpoint ? [{ id: workspace.id, name: workspace.displayNameResolved || workspace.name || workspace.id, workspaceId: endpoint.workspaceId, client: endpoint.client }] : []; })}
@@ -3177,10 +3185,13 @@ export function SessionRoute() {
     />}
     <CreateProjectModal
       client={client}
+      workspaceId={filesWorkspaceId}
+      initialPlace={createProjectPlace}
       open={createWorkspaceOpen}
       onClose={() => {
         setCreateWorkspaceOpen(false);
         setCreateWorkspaceError(null);
+        setCreateProjectPlace(null);
       }}
       onConfirm={handleCreateProject}
       onPickFolder={async () => {

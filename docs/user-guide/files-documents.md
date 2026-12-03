@@ -2,26 +2,44 @@
 
 ## The Files page
 
-Select **Files** in the left navigation to see all your documents in one place: **Firm storage** first, then every storage you connected (such as OneDrive, SharePoint or Google Drive). Select a location, then open folders as in a file manager. The path at the top takes you back. The browser's back and forward buttons work too.
+Select **Files** in the left navigation to see all your documents in one place, like a document management system. Select a location, then open folders as in a file manager. The path at the top takes you back. The browser's back and forward buttons work too.
 
-**Firm storage** shows your matters, clients and projects with their documents:
+The locations are:
 
-- **Matters**: one folder per matter in the Back Office. It holds the documents of the project that works on the matter. The columns show the matter's file number, its client and its practice area.
-- **Clients**: one folder per client, with that client's matters.
-- **Projects**: projects that belong to no matter.
+- **LegalWork storage**: LegalWork's own drive. It starts empty: make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere.
+- Your network drives and the folders of sync apps on this computer, such as SharePoint, OneDrive, Google Drive or Tresorit.
+- **Only on this computer**: projects that are in none of these drives.
+- Every storage you connected under **Settings > Integrations**.
 
-The same matter shows under **Matters** and under its client. Both are the same folder.
+### Where do your matters live?
 
-When you create a project, select **New folder** under **Project folders** to choose its place in firm storage: open **Clients** or **Matters** and select the matter, or select **Projects** for a project without a matter. The matter you choose becomes the project's matter, with its clients. To add a client or matter first, use **New client** or **New matter** in the same window; they are saved in the Back Office right away. Select **Change** on the new folder to choose another place.
+At the top of the Files page, choose where new projects get their folder: **LegalWork storage**, one of your drives, **Another folder…** on this computer, or **Only on this computer**. Select **Change** to choose again. This only sets the default: you can put any project somewhere else.
 
-To work with documents:
+### Projects in folders
 
-- **Upload**: select **Upload**, or drag files and folders from your computer onto the list or onto a folder. Files go into a matter's or project's folder, not into **Matters**, **Clients** or **Projects** themselves.
-- **New folder**: inside a matter or project, it adds a folder. In **Clients** the button is **New client**, in **Matters** or in a client's folder it is **New matter**, and in **Projects** it is **New project**. A new matter is added to the Back Office with a project for its documents. When the matter belongs to your firm, its project is shared as the matter is, so colleagues work in the same folder.
-- **Move**: drag a file or folder onto another folder. Dragging a matter onto another client's folder makes it that client's matter.
-- **Rename** and **Delete**: right-click a row or open its **…** menu. Renaming a matter, client or project renames it in the Back Office or the project list. Remove matters and clients in the Back Office, not here.
+A project is a folder. To create one, open the folder it belongs in and select **New project**. This works in any folder of LegalWork storage, a network drive or a sync folder, except inside another project. A project's folder shows a project mark; select **Open project** to go to it.
+
+When you create a project from **Projects** instead, **Project folders** shows **New project folder** with its place. Select **Change** to choose another folder on a drive, or **Only on this computer**. Select **Use an existing folder instead** to connect a folder that already holds the project's documents.
+
+### Link a folder to a client or matter
+
+Right-click a folder or open its **…** menu and choose **Link to client or matter…**, then choose the client or matter. The columns then show its matter, client and practice area. Projects you create in the folder, or in a folder inside it, get that client or matter.
+
+- In **LegalWork storage**, the Back Office decides who gets the folder's projects: they are shared as the client or matter is. The window says with whom before you link. Projects already in the folder that you own are shared that way too.
+- On a network drive or in a sync folder, whoever can open the folder gets its projects (see [Projects and sharing](projects-sharing.md)).
+
+To change or remove a link, open the folder and select its client or matter beside the path, or use **Link to client or matter…** again.
+
+### Work with documents
+
+- **Upload**: select **Upload**, or drag files and folders from your computer onto the list or onto a folder.
+- **New folder**: adds a folder where you are.
+- **Move**: drag a file or folder onto another folder. A folder that is or holds a project can't be moved, renamed or deleted here yet; rename a project in the app.
+- **Rename** and **Delete**: right-click a row or open its **…** menu.
 - **Search**: type in **Search files** to find files by name in the current folder and its subfolders.
-- **Open**: select a file. Firm storage files open in their own app, such as Word, and changes save in place and sync with the project. Files in connected storage open at their web address when the service has one, otherwise as a copy.
+- **Open**: select a file. Files on your drives open in their own app, such as Word, and changes save in place. Files in connected storage open at their web address when the service has one, otherwise as a copy.
+
+LegalWork storage is on this computer for now: its folders and files are not shared with colleagues yet. Projects in it are shared as usual.
 
 ## Find and open a file
 
