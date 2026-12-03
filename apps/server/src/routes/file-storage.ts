@@ -282,7 +282,7 @@ export function registerStorageRoutes({
       roots: [...(drives ? [
         { id: LEGALWORK_DRIVE_ID, name: "LegalWork storage", kind: "firm" as const, writable: canWrite(ctx), localPath: legalworkDriveRoot(config) },
         ...(await diskLocations()).map((item) => ({ id: item.id, name: item.name, kind: "disk" as const, service: item.service, writable: canWrite(ctx), localPath: item.root })),
-        { id: LOCAL_PROJECTS_ID, name: "Only on this computer", kind: "projects" as const, writable: canWrite(ctx) },
+        { id: LOCAL_PROJECTS_ID, name: "Local projects", kind: "projects" as const, writable: canWrite(ctx) },
       ] : []), ...linkedRoots, ...connections
         .map((item) => ({
           id: item.id,

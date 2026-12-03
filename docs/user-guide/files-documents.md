@@ -8,7 +8,7 @@ The locations are:
 
 - **LegalWork storage**: LegalWork's own drive. It starts empty: make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere.
 - Your network drives and the folders of sync apps on this computer, such as SharePoint, OneDrive, Google Drive or Tresorit.
-- **Only on this computer**: projects that are in none of these drives.
+- **Local projects**: projects that are in none of these drives, only on this computer.
 - Every storage you connected under **Settings > Integrations**.
 
 ### Projects in folders
@@ -18,7 +18,7 @@ A project is a folder, and the folder's name is the project's name. When you cre
 - select a folder to make that folder the project, for example a matter's folder that already holds its documents, or
 - select **New folder** and type a name: the project gets a new folder with that name where you are.
 
-A project can't go inside another project, and a folder that holds a project can't become one. In **Only on this computer** you can only make a new folder. The dialog starts in LegalWork storage.
+A project can't go inside another project, and a folder that holds a project can't become one. In **Local projects** you can only make a new folder. The dialog starts in LegalWork storage.
 
 On the Files page, **New project** opens the dialog with a new folder in the folder you are in. A folder's **…** menu has **Make this a project**. A project's folder shows a project mark; select **Open project** to go to it.
 

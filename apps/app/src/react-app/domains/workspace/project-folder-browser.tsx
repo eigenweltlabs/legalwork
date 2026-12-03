@@ -10,7 +10,7 @@ import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { t } from "@/i18n";
 import { DriveMark, driveHint, driveName, isDrive } from "../files/drive-mark";
 
-/** A folder on a drive on this computer, or Only on this computer. */
+/** A folder on a drive on this computer, or Local projects. */
 export type DrivePlace = { kind: "drive"; rootId: string; rootName: string; path: string; localPath: string } | { kind: "local" };
 type DriveFolder = Extract<DrivePlace, { kind: "drive" }>;
 /**
@@ -32,7 +32,7 @@ export function projectFolderLabel(choice: ProjectFolderChoice): string {
 /** A folder name every file system takes. */
 export const validFolderName = (name: string) => Boolean(name.trim()) && !/[/\\:*?"<>|\x00-\x1f\x7f]/.test(name) && !/^\.+$/.test(name.trim()) && !/[. ]$/.test(name);
 
-/** The top of LegalWork storage, or Only on this computer without it. */
+/** The top of LegalWork storage, or Local projects without it. */
 export function legalworkStorageTop(roots: StorageRoot[]): DrivePlace {
   const root = roots.find((item) => item.kind === "firm");
   return root?.localPath ? { kind: "drive", rootId: root.id, rootName: driveName(root), path: "", localPath: root.localPath } : { kind: "local" };
@@ -41,7 +41,7 @@ export function legalworkStorageTop(roots: StorageRoot[]): DrivePlace {
 /**
  * Chooses a new project's folder among the drives on this computer: select
  * a folder to make it the project, or make a new folder for it. A project's
- * folder holds no further project; Only on this computer takes new folders only.
+ * folder holds no further project; Local projects takes new folders only.
  */
 export function ProjectFolderBrowser(props: {
   client: LegalworkServerClient;

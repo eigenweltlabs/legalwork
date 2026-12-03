@@ -20,7 +20,7 @@ A firm that uses only LegalWork has a real document management system: a drive l
 | LegalWork storage | our platform | LegalWork folder sharing | people with folder access |
 | SharePoint / OneDrive, Google Drive | the provider | the provider's folder permissions | people with folder access, matched by email |
 | Network drive; Tresorit, Dropbox, Box sync apps | file server or sync app | the server or provider (we can't read it) | LegalWork project sharing, as today |
-| Only on this computer | this computer | the user | nobody |
+| Local projects | this computer | the user | nobody |
 
 ## LegalWork storage
 
@@ -51,7 +51,7 @@ A firm that uses only LegalWork has a real document management system: a drive l
 - Project data (notes, tasks, reviews) uses LegalWork project sharing, as today.
 - Later option: a secret in the project's `.legalwork` folder, so whoever can read the folder gets the project. Caveat: someone who loses folder access keeps the secret until it is rotated.
 
-## Only on this computer
+## Local projects
 
 - A choice when creating a project. The project isn't synced.
 - Firm setting: whether local projects are allowed at all.
