@@ -219,12 +219,13 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       {root && <Button disabled={!foldersHere} onClick={() => { setFolderName(""); setError(""); setCreating(true); }}><FolderPlus />{newFolderLabel(root, path)}</Button>}
       <input ref={uploadInput} type="file" multiple hidden onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void upload(storageUploadFiles(files)); }} />
     </header>
-    <nav aria-label={t("files.location")} className="flex min-w-0 items-center gap-1 px-8 pb-3 text-sm text-muted-foreground">
+    {/* On the list of locations the path is only "Files", which the heading already says. */}
+    {root ? <nav aria-label={t("files.location")} className="flex min-w-0 items-center gap-1 px-8 pb-3 text-sm text-muted-foreground">
       {crumbs.map((crumb, index) => <span key={index} className="flex min-w-0 items-center gap-1">
         {index > 0 && <ChevronRight className="size-3.5 shrink-0" />}
         <button type="button" onClick={crumb.onClick} className={cn("truncate rounded px-1 hover:text-foreground", index === crumbs.length - 1 && "font-medium text-foreground")}>{crumb.label}</button>
       </span>)}
-    </nav>
+    </nav> : <div className="pb-3" />}
     <div className="mx-8 mb-6 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70"
       onDragOver={(event) => { if (filesHere && event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDropTarget(""); } }}
       onDragLeave={(event) => { if (event.currentTarget === event.target) setDropTarget(null); }}
