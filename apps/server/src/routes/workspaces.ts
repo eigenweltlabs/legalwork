@@ -371,13 +371,16 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : basename(folderPath || "Workspace");
     const preset = typeof body.preset === "string" && body.preset.trim() ? body.preset.trim() : "starter";
 
-    // A new project in a folder on a drive: its own new folder there, with the client or matter the folder names.
+    // A project in a folder on a drive: a new folder named as the project (`parentFolder`), or the chosen folder itself
+    // (`driveFolder`), with the client or matter the folder names.
     const parentFolder = typeof body.parentFolder === "string" ? body.parentFolder.trim() : "";
-    if (parentFolder) {
-      if (newProjectOnly || folderPath || body.folderMode === "default" || !options.drives) throw new ApiError(400, "invalid_payload", "A project in a drive folder needs that folder only.");
-      ({ folderPath, fields: projectFields } = await options.drives.prepare(parentFolder, name, projectFields));
+    const driveFolder = body.driveFolder === true;
+    if (parentFolder || driveFolder) {
+      if (newProjectOnly || !options.drives || body.folderMode === "default" || (parentFolder ? folderPath || driveFolder : !folderPath))
+        throw new ApiError(400, "invalid_payload", "A project in a drive folder needs that folder only.");
+      ({ folderPath, fields: projectFields } = parentFolder ? await options.drives.prepare(parentFolder, name, projectFields) : await options.drives.prepareExisting(folderPath, projectFields));
       projectFields = parseProjectFields(projectFields);
-      await validateProjectReferences(config, [], projectFields).catch(async (error: unknown) => { await options.drives?.discard(folderPath); throw error; });
+      await validateProjectReferences(config, [], projectFields).catch(async (error: unknown) => { if (parentFolder) await options.drives?.discard(folderPath); throw error; });
     }
     const hasRecordLinks = projectFields.some(field => field.type === "backoffice" && field.value?.recordIds.length);
     if ((body.matters !== undefined || hasRecordLinks) && folderPath && (await readProjectDetails(folderPath)).revision > 0)
@@ -401,7 +404,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
 
     const { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields })
       .catch(async (error: unknown) => { if (parentFolder) await options.drives?.discard(folderPath); throw error; });
-    if (parentFolder) await options.drives?.share(workspace);
+    if (parentFolder || driveFolder) await options.drives?.share(workspace);
     if (preparedFolders?.length || initializeFromFolders)
       await options.projectFolders?.attach(workspace, preparedFolders ?? [], initializeFromFolders);
     if (localFolders.length) await options.connectProjectFolders?.(ctx, workspace, localFolders);

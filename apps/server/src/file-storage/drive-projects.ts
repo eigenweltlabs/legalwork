@@ -1,5 +1,5 @@
 import { mkdir, rmdir, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { FolderLink } from "@legalwork/types/file-storage";
 import type { ProjectField, ProjectSyncSettings } from "@legalwork/types/workspace";
 import { projectReferenceDirectory } from "../back-office/project-references.js";
@@ -11,7 +11,7 @@ import { DEFAULT_PROJECT_SCOPE, noteProjectRenamed, projectSyncRole, saveProject
 import { renameRegisteredWorkspace } from "../routes/workspaces.js";
 import { certainPlace } from "../shared-folders.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
-import { cleanFolderName, inProjectFolder, nearestFolderLink, projectsInFolder, type DriveHooks } from "./disk-drive.js";
+import { cleanFolderName, inProjectFolder, isDriveRoot, nearestFolderLink, projectsInFolder, type DriveHooks } from "./disk-drive.js";
 
 /**
  * Projects in folders on drives. A new project is a new folder in the folder
@@ -24,8 +24,10 @@ import { cleanFolderName, inProjectFolder, nearestFolderLink, projectsInFolder, 
  * project is shared as that record is.
  */
 export type DriveProjects = DriveHooks & {
-  /** The new project's own folder in `parent`, and its fields with the folder's record. */
+  /** The new project's own folder in `parent`, named as the project, and its fields with the folder's record. */
   prepare(parent: string, name: string, fields: ProjectField[]): Promise<{ folderPath: string; fields: ProjectField[] }>;
+  /** A folder on a drive that becomes a project itself, and the project's fields with the folder's record. */
+  prepareExisting(folder: string, fields: ProjectField[]): Promise<{ folderPath: string; fields: ProjectField[] }>;
   /** Removes a prepared folder a project did not take, while it is still empty. */
   discard(folderPath: string): Promise<void>;
   /** A new project in a drive: shared as its place says. */
@@ -52,34 +54,45 @@ export function driveProjects(config: ServerConfig, onWorkspacesChanged: () => v
     // On a drive colleagues have: whoever can open the folder. Its files stay on the drive.
     if (location && location.kind !== "local")
       return certainPlace(location) ? { access: "org", memberIds: [], scope: { ...DEFAULT_PROJECT_SCOPE, documents: false, notes: false, recordings: false } } : null;
-    const found = await record(await nearestFolderLink(dirname(folder)));
+    const found = await record(await nearestFolderLink(folder));
     if (!found || found.directory.scope === "local" || (found.record.access === "members" && !found.record.members.length)) return null;
     return { access: found.record.access, memberIds: found.record.members, scope: DEFAULT_PROJECT_SCOPE };
   }
 
+  /** The project's fields with the client or matter its folder (or one above it) names, unless the project names its own. */
+  async function withFolderRecord(folder: string, fields: ProjectField[]): Promise<ProjectField[]> {
+    const found = await record(await nearestFolderLink(folder));
+    if (!found) return fields;
+    const { directoryId } = found.directory;
+    const chosen = (objectId: string) => fields.some((field) => field.type === "backoffice" && field.objectId === objectId && field.value?.recordIds.length);
+    let next = found.record.objectId === "matters" && !chosen("matters") ? withProjectMatters(fields, { directoryId, recordIds: [found.record.id] }) : fields;
+    const clientIds = found.record.objectId === "clients" ? [found.record.id] : ids(found.record.values.clients);
+    if (clientIds.length && !chosen("clients")) next = next.map((field) => field.type === "backoffice" && field.objectId === "clients"
+      ? { ...field, value: { directoryId, recordIds: field.multiple ? clientIds : clientIds.slice(0, 1) } } : field);
+    return next;
+  }
+
+  const available = async (folder: string) => {
+    if (!(await stat(folder).then((info) => info.isDirectory(), () => false))) throw new ApiError(404, "storage_not_found", "This folder is not available on this computer.");
+    if (await inProjectFolder(config, folder)) throw new ApiError(409, "drive_folder_in_project", "This folder is a project, or inside one. A project can't be inside another project.");
+  };
+
   return {
     async prepare(parent, name, fields) {
-      if (!(await stat(parent).then((info) => info.isDirectory(), () => false))) throw new ApiError(404, "storage_not_found", "This folder is not available on this computer.");
-      if (await inProjectFolder(config, parent)) throw new ApiError(409, "drive_folder_in_project", "A project can't be inside another project. Choose a folder outside it.");
-      const base = cleanFolderName(name) || "Project";
-      let folderPath = "";
-      for (let index = 1; !folderPath; index++) {
-        const candidate = join(parent, index === 1 ? base : `${base} (${index})`);
-        folderPath = await mkdir(candidate).then(() => candidate, (error: NodeJS.ErrnoException) => {
-          if (error.code === "EEXIST" && index < 100) return "";
-          throw error;
-        });
-      }
-      const found = await record(await nearestFolderLink(parent));
-      if (!found) return { folderPath, fields };
-      // The folder's client or matter, unless the project names its own.
-      const { directoryId } = found.directory;
-      const chosen = (objectId: string) => fields.some((field) => field.type === "backoffice" && field.objectId === objectId && field.value?.recordIds.length);
-      let next = found.record.objectId === "matters" && !chosen("matters") ? withProjectMatters(fields, { directoryId, recordIds: [found.record.id] }) : fields;
-      const clientIds = found.record.objectId === "clients" ? [found.record.id] : ids(found.record.values.clients);
-      if (clientIds.length && !chosen("clients")) next = next.map((field) => field.type === "backoffice" && field.objectId === "clients"
-        ? { ...field, value: { directoryId, recordIds: field.multiple ? clientIds : clientIds.slice(0, 1) } } : field);
-      return { folderPath, fields: next };
+      await available(parent);
+      const folderPath = join(parent, cleanFolderName(name) || "Project");
+      // The folder is named as the project: an existing one is used as it is, not made again.
+      await mkdir(folderPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "EEXIST") throw new ApiError(409, "drive_folder_exists", "A folder with this name is already here. Use that folder as the project, or choose another name.");
+        throw error;
+      });
+      return { folderPath, fields: await withFolderRecord(folderPath, fields) };
+    },
+    async prepareExisting(folder, fields) {
+      await available(folder);
+      if (await isDriveRoot(config, folder)) throw new ApiError(400, "drive_folder_is_drive", "Choose a folder inside the drive, or make a new one.");
+      if ((await projectsInFolder(config, folder)).length) throw new ApiError(409, "drive_folder_has_project", "This folder holds a project. A project can't be inside another project.");
+      return { folderPath: folder, fields: await withFolderRecord(folder, fields) };
     },
     async discard(folderPath) {
       await rmdir(folderPath).catch(() => undefined);

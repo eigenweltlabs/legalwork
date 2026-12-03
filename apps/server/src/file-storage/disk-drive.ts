@@ -202,6 +202,13 @@ export async function driveFolder(config: ServerConfig, storageId: string, path:
   return folder;
 }
 
+/** Whether a folder is the top of a drive here: a drive is no project. */
+export async function isDriveRoot(config: ServerConfig, folder: string): Promise<boolean> {
+  const path = await real(folder);
+  const roots = [await real(legalworkDriveRoot(config)), ...(await diskLocations(config)).map((item) => item.root)];
+  return roots.includes(path);
+}
+
 /** Whether a folder is or is inside a project's folder: no project goes there. */
 export async function inProjectFolder(config: ServerConfig, folder: string): Promise<boolean> {
   const path = await real(folder);

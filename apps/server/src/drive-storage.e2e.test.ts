@@ -90,6 +90,19 @@ test("LegalWork storage is a plain drive: folders and files anywhere, and projec
   const nested = await send("POST", `${server}/workspaces/local`, { name: "Inner", folderMode: "selected", parentFolder: join(parentFolder!, "Claim"), preset: "starter" });
   expect(nested.status).toBe(409);
 
+  // The folder is named as the project: the name of a folder already there is refused, that folder can be used instead.
+  expect((await send("POST", `${server}/workspaces/local`, { name: "Claim", folderMode: "selected", parentFolder, preset: "starter" })).status).toBe(409);
+  expect((await send("POST", `${drive("firm")}/folders`, { path: "Clients/Northstar GmbH/Commercial dispute/Settlement" })).status).toBe(201);
+  const settlement = (await page("Clients/Northstar GmbH/Commercial dispute")).entries.find((entry) => entry.name === "Settlement");
+  const used = await send("POST", `${server}/workspaces/local`, { name: "Settlement", folderMode: "selected", folderPath: settlement?.localPath, driveFolder: true, preset: "starter" });
+  expect(used.status).toBe(201);
+  const usedProject = config.workspaces.find((workspace) => workspace.name === "Settlement");
+  expect((await readProjectDetails(usedProject!.path)).fields.some((field) => field.type === "backoffice" && field.objectId === "matters" && field.value?.recordIds[0] === matter.id)).toBe(true);
+  expect((await page("Clients/Northstar GmbH/Commercial dispute")).entries.find((entry) => entry.name === "Settlement")?.projectId).toBe(usedProject!.id);
+  // A folder holding a project, or the top of a drive, is no project.
+  expect((await send("POST", `${server}/workspaces/local`, { name: "Northstar", folderMode: "selected", folderPath: join(parentFolder!, ".."), driveFolder: true, preset: "starter" })).status).toBe(409);
+  expect((await send("POST", `${server}/workspaces/local`, { name: "Drive", folderMode: "selected", folderPath: join(parentFolder!, "..", "..", ".."), driveFolder: true, preset: "starter" })).status).toBe(400);
+
   // A folder that is or holds a project stays where its project is.
   expect((await send("POST", `${drive("firm")}/rename`, { path: "Clients/Northstar GmbH", name: "Northstar", kind: "folder" })).status).toBe(409);
   const removed = await fetch(`${drive("firm")}/folders?${new URLSearchParams({ path: "Clients/Northstar GmbH/Commercial dispute", recursive: "true" })}`, { method: "DELETE", headers });
