@@ -2550,7 +2550,6 @@ export default {
   "folders.place_empty": "Nothing here yet.",
   "folders.place_no_matches": "Nothing matches your search.",
   "folders.place_no_back_office": "Open the Back Office to see matters and clients.",
-  "folders.choose_project_folder": "Select a folder, or make a new one with New folder.",
   "folders.choose_on_computer": "Choose a folder on this computer…",
   "folders.choice_existing": "The project is the folder {place}",
   "folders.choice_new": "The project is a new folder: {place}",

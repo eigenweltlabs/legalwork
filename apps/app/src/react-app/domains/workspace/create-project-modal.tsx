@@ -194,7 +194,7 @@ export function CreateProjectModal(props: {
               : <div className="h-72 rounded-xl border border-border" />}
             <div className="flex min-w-0 items-center gap-3">
               <p className="min-h-4 min-w-0 flex-1 truncate text-xs text-muted-foreground" title={choice ? projectFolderLabel(choice) : undefined}>
-                {!choice ? t("folders.choose_project_folder") : !nameValid ? t("storage.invalid_name")
+                {!choice ? null : !nameValid ? t("storage.invalid_name")
                   : t(choice.kind === "new" ? "folders.choice_new" : "folders.choice_existing", { place: projectFolderLabel(choice) })}
               </p>
               {isDesktopRuntime() && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => void chooseOnComputer()}>
