@@ -839,7 +839,7 @@ function ErrorMessage({ error, messageId, info, scope }: ErrorMessageProps) {
   }
   return (
     <Message className="not-prose flex w-full min-w-0 flex-col items-start gap-2">
-      <ChatErrorCard text={error} info={info} state={(messageId && states.get(messageId)) || "latest"} idle={idle} />
+      <ChatErrorCard text={error} info={info} state={messageId ? states.get(messageId) ?? "latest" : undefined} idle={idle} />
     </Message>
   )
 }

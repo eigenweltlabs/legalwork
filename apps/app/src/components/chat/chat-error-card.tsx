@@ -6,10 +6,10 @@ import { toast } from "@/components/ui/sonner"
 import { useMessageList } from "@/components/chat/message-list-provider"
 import { openDesktopUrl } from "@/app/lib/desktop"
 import { t } from "@/i18n"
-import { cn } from "@/lib/utils"
 import { useSessionActivityStore } from "@/react-app/domains/session/status/session-activity-store"
 import {
   RETRY_TURN_PROMPT,
+  chatErrorActions,
   retryingChatErrorKind,
   type ChatErrorAction,
   type ChatErrorCardState,
@@ -46,19 +46,19 @@ function DetailsText({ text }: { text: string }) {
 /**
  * The card's title and body; clicking anywhere on the card shows the
  * provider's original message below them. The title doubles as the
- * keyboard toggle.
+ * keyboard toggle. Only the action buttons show a pointer.
  */
 function CardShell({ title, children, details, aside }: { title?: string; children?: React.ReactNode; details?: string; aside?: React.ReactNode }) {
   const [open, setOpen] = React.useState(false)
   const toggle = details ? () => setOpen(value => !value) : undefined
   return (
     <div data-slot="chat-error-card" onClick={toggle}
-      className={cn("not-prose flex w-full min-w-0 items-start gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3", toggle && "cursor-pointer")}>
+      className="not-prose flex w-full min-w-0 items-start gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
       <Info size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1 space-y-1">
         {title ? (
           toggle ? (
-            <button type="button" aria-expanded={open} className="block text-left text-sm font-medium text-foreground focus-visible:underline focus-visible:outline-none"
+            <button type="button" aria-expanded={open} className="block cursor-default! text-left text-sm font-medium text-foreground focus-visible:underline focus-visible:outline-none"
               onClick={event => { event.stopPropagation(); toggle() }}>
               {title}
             </button>
@@ -117,19 +117,26 @@ function ErrorAction({ action }: { action: ChatErrorAction }) {
 }
 
 /**
- * A failed turn. Recovered failures (OpenCode, or the Retry button, carried
- * the turn on) shrink to a quiet note; only the latest failure offers an action.
+ * A failure. Recovered failures (OpenCode, or the Retry button, carried the
+ * turn on) shrink to a quiet note. The latest failed turn offers Retry, next
+ * to the button that fixes its cause. Without `state` the failure is not a
+ * turn (a send that failed keeps its draft in the composer), so no Retry.
  */
-export function ChatErrorCard({ text, info, state, idle }: { text: string; info?: ChatErrorInfo; state: ChatErrorCardState; idle: boolean }) {
+export function ChatErrorCard({ text, info, state, idle }: { text: string; info?: ChatErrorInfo; state?: ChatErrorCardState; idle: boolean }) {
   const { readOnly } = useMessageList()
-  if (!info) return <CardShell><p className="whitespace-pre-wrap text-sm text-foreground">{text}</p></CardShell>
+  const retry = state === "latest" && idle && !readOnly
+  if (!info) {
+    return (
+      <CardShell aside={retry ? <RetryButton /> : undefined}>
+        <p className="whitespace-pre-wrap text-sm text-foreground">{text}</p>
+      </CardShell>
+    )
+  }
   if (state === "recovered") return <RecoveredNote text={text} kind={info.kind} />
   // The turn is still running (OpenCode may retry or continue it); the retry
   // card or the activity indicator shows its progress.
   if (state === "latest" && !idle) return null
-  const actions: ChatErrorAction[] = !info.action || state !== "latest" || !idle || readOnly ? []
-    // A busy model may stay busy; another model answers now.
-    : info.kind === "busy" ? ["model", info.action] : [info.action]
+  const actions = retry ? chatErrorActions(info) : []
   return (
     <CardShell title={title(info.kind)} details={text} aside={actions.length ? actions.map(action => <ErrorAction key={action} action={action} />) : undefined}>
       <p className="text-sm text-muted-foreground">{errorCopy(info.kind).body}</p>
@@ -142,7 +149,7 @@ function RecoveredNote({ text, kind }: { text: string; kind: ChatErrorKind }) {
   const [open, setOpen] = React.useState(false)
   return (
     <div data-slot="chat-error-recovered" className="not-prose text-xs text-muted-foreground">
-      <button type="button" aria-expanded={open} className="flex items-center gap-1.5 text-left hover:text-foreground" onClick={() => setOpen(value => !value)}>
+      <button type="button" aria-expanded={open} className="flex cursor-default! items-center gap-1.5 text-left" onClick={() => setOpen(value => !value)}>
         <RotateCcw size={12} className="shrink-0" />
         {t("chat.error_recovered", { title: title(kind) })}
       </button>

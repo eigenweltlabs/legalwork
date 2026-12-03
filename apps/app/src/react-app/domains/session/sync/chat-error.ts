@@ -2,9 +2,10 @@
  * Plain-language categories for chat errors, keyed by the error type OpenCode
  * records on the failed assistant message (`provider.transport`, ...).
  *
- * `retry` follows OpenCode's own retry rules: the button is only offered for
- * failures OpenCode retries itself (rate limits, provider failures, dropped
- * connections, unrecognized provider failures), after its retries ran out.
+ * `action` is the button that fixes the cause. Every failed turn's card also
+ * offers Retry; `retry` marks the failures OpenCode retries itself (rate
+ * limits, provider failures, dropped connections, unrecognized provider
+ * failures), where Retry is the only button.
  */
 import type { UIMessage } from "ai";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "../../../../app/types";
@@ -56,6 +57,13 @@ const PROVIDER = /\b5\d\d\b|service unavailable|internal server error|bad gatewa
 
 /** The Eigenwelt key behind this device was replaced or revoked; signing in again on the Account page fixes it. */
 export const EIGENWELT_SIGN_IN_EXPIRED: ChatErrorInfo = { kind: "signin", action: "account" };
+
+/** The failed card's buttons: the one that fixes the cause, then Retry. */
+export function chatErrorActions(info: ChatErrorInfo): ChatErrorAction[] {
+  // A busy model may stay busy; another model answers now.
+  const fix = info.kind === "busy" ? "model" : info.action;
+  return fix && fix !== "retry" ? [fix, "retry"] : ["retry"];
+}
 
 /** The category stored on a synthetic error message, if it is one this module knows. */
 export function parseChatErrorInfo(value: unknown): ChatErrorInfo | undefined {
