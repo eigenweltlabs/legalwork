@@ -3,9 +3,9 @@
 // except what connecting and the poll return. checkSettings() reads all of
 // them at the start, so a typo stops the data service there and names itself.
 
-import { backOfficeAuditKeysProblem } from "@eigenweltlabs/data-service-core/back-office/revision-history";
-import { secretKeyRingConfigured } from "@eigenweltlabs/data-service-core/secrets/crypto";
-import { objectStore } from "@eigenweltlabs/data-service-core/storage/object-store";
+import { backOfficeAuditKeysProblem } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
+import { secretKeyRingConfigured } from "@teameigenweltlabs/data-service-core/secrets/crypto";
+import { objectStore } from "@teameigenweltlabs/data-service-core/storage/object-store";
 
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 

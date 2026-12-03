@@ -6,12 +6,12 @@
 
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
-import type { DataStateResponse } from "@eigenweltlabs/data-service-core/contract";
-import { isDataFeature } from "@eigenweltlabs/data-service-core/host";
-import { listWorkflows, policyRevision } from "@eigenweltlabs/data-service-core/api";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
-import { objectStore } from "@eigenweltlabs/data-service-core/storage/object-store";
+import type { DataStateResponse } from "@teameigenweltlabs/data-service-core/contract";
+import { isDataFeature } from "@teameigenweltlabs/data-service-core/host";
+import { listWorkflows, policyRevision } from "@teameigenweltlabs/data-service-core/api";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
+import { objectStore } from "@teameigenweltlabs/data-service-core/storage/object-store";
 import { replaceRevocations, revokedBeforeMillis } from "../auth/data-tokens";
 import { config, VERSION } from "../config";
 import { errorText, log } from "../log";

@@ -12,9 +12,9 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { databaseTls } from "@eigenweltlabs/data-service-core/db/tls";
+import { databaseTls } from "@teameigenweltlabs/data-service-core/db/tls";
 // The same setup Eigenwelt's platform runs at its deploys.
-import { configureBackOfficeAuditAuthority } from "@eigenweltlabs/data-service-core/back-office/audit-authority";
+import { configureBackOfficeAuditAuthority } from "@teameigenweltlabs/data-service-core/back-office/audit-authority";
 import { config, VERSION } from "../config";
 import { log } from "../log";
 import { backUpDatabase } from "./backup";
@@ -44,7 +44,7 @@ export function migrationsFolder(): string {
   if (process.env.DATA_SERVICE_MIGRATIONS) return fileURLToPath(new URL(process.env.DATA_SERVICE_MIGRATIONS, import.meta.url));
   const beside = fileURLToPath(new URL("../migrations/", import.meta.url));
   if (existsSync(beside)) return beside;
-  return path.join(path.dirname(createRequire(import.meta.url).resolve("@eigenweltlabs/data-service-core/package.json")), "migrations");
+  return path.join(path.dirname(createRequire(import.meta.url).resolve("@teameigenweltlabs/data-service-core/package.json")), "migrations");
 }
 
 export async function migrate(databaseUrl = process.env.DATABASE_URL, options: { pgDump?: string } = {}): Promise<string[]> {

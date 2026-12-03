@@ -7,7 +7,7 @@ import {
   DataServiceReleaseSchema,
   compareDataServiceVersions,
   type DataUpdaterStatus,
-} from "@eigenweltlabs/data-service-core/contract";
+} from "@teameigenweltlabs/data-service-core/contract";
 import type { Backend } from "./backends/backend";
 import type { DataService } from "./data-service";
 import { imageFor, verifyRelease } from "./release";

@@ -1,6 +1,6 @@
 // A release key for tests, and releases it signs.
 import { generateKeyPairSync, sign } from "node:crypto";
-import type { SignedDataServiceRelease } from "@eigenweltlabs/data-service-core/contract";
+import type { SignedDataServiceRelease } from "@teameigenweltlabs/data-service-core/contract";
 
 const pair = generateKeyPairSync("ed25519");
 export const testKey = pair.publicKey.export({ format: "jwk" }).x ?? "";

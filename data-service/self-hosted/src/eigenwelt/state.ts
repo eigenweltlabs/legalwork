@@ -3,9 +3,9 @@
 // data tokens. It calls Eigenwelt signed with its own key (./identity.ts).
 
 import { sql } from "drizzle-orm";
-import type { DataPlan } from "@eigenweltlabs/data-service-core/host";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
+import type { DataPlan } from "@teameigenweltlabs/data-service-core/host";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 
 export type ServiceStatus = "moving" | "active" | "disabled";
 

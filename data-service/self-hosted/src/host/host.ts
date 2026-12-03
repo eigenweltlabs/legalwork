@@ -5,14 +5,14 @@
 // file installs it (the server and the jobs do).
 
 import { and, eq } from "drizzle-orm";
-import { installDataHost, isDataFeature, type DataCaller, type DataFeature, type DataHost, type DataMember, type DataRequestMode } from "@eigenweltlabs/data-service-core/host";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase, withTenantDatabase } from "@eigenweltlabs/data-service-core/db/context";
-import { dataDirMembers, dataDirUsers } from "@eigenweltlabs/data-service-core/db/schema";
-import { IntakeError } from "@eigenweltlabs/data-service-core/http/errors";
-import { enforceHubRateLimit, HubAuthError } from "@eigenweltlabs/data-service-core/hub/errors";
-import { OrgPolicyError } from "@eigenweltlabs/data-service-core/org-policy/service";
-import type { DataTokenClaims } from "@eigenweltlabs/data-service-core/contract";
+import { installDataHost, isDataFeature, type DataCaller, type DataFeature, type DataHost, type DataMember, type DataRequestMode } from "@teameigenweltlabs/data-service-core/host";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase, withTenantDatabase } from "@teameigenweltlabs/data-service-core/db/context";
+import { dataDirMembers, dataDirUsers } from "@teameigenweltlabs/data-service-core/db/schema";
+import { IntakeError } from "@teameigenweltlabs/data-service-core/http/errors";
+import { enforceHubRateLimit, HubAuthError } from "@teameigenweltlabs/data-service-core/hub/errors";
+import { OrgPolicyError } from "@teameigenweltlabs/data-service-core/org-policy/service";
+import type { DataTokenClaims } from "@teameigenweltlabs/data-service-core/contract";
 import { config } from "../config";
 import { serviceState } from "../eigenwelt/state";
 import { requestClaims } from "../auth/data-tokens";

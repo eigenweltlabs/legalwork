@@ -1,7 +1,7 @@
 // The data service's updater API (data-service/self-hosted, src/updates/updater-api.ts): which release to
 // run, and where to report what the updater did. Inside the firm's network, with the
 // token the two share; the updater never talks to Eigenwelt.
-import { SignedDataServiceReleaseSchema, type DataUpdaterStatus } from "@eigenweltlabs/data-service-core/contract";
+import { SignedDataServiceReleaseSchema, type DataUpdaterStatus } from "@teameigenweltlabs/data-service-core/contract";
 import { z } from "zod";
 
 const TargetSchema = z.object({

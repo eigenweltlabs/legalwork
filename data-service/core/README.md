@@ -1,4 +1,4 @@
-# @eigenweltlabs/data-service-core
+# @teameigenweltlabs/data-service-core
 
 LegalWork's firm data: projects and their files, wikis, the Back Office, tasks, calendars, the firm's hub, policies and team storage settings. The same code serves it in two places:
 
@@ -12,7 +12,7 @@ Sign-in, billing and the model gateway stay with Eigenwelt. This package never t
 A host implements `DataHost` (`src/host/contract.ts`) and installs itself once, before the first request:
 
 ```ts
-import { installDataHost, type DataHost } from "@eigenweltlabs/data-service-core/host";
+import { installDataHost, type DataHost } from "@teameigenweltlabs/data-service-core/host";
 
 const host: DataHost = { /* who is calling, the firm's members and plan, … */ };
 installDataHost(host);
@@ -58,7 +58,7 @@ migrations/        the database of a firm's data service, applied in name order
 
 ## Developing
 
-In [`data-service/`](../README.md): `pnpm --filter @eigenweltlabs/data-service-core typecheck`, `test` and `build`.
+In [`data-service/`](../README.md): `pnpm --filter @teameigenweltlabs/data-service-core typecheck`, `test` and `build`.
 
 Imports inside the package name the `.ts` file; the build writes `dist/` with `.js` imports and type declarations. In a workspace, consumers read `src/` directly (they need `allowImportingTsExtensions` in their tsconfig); the published package has `dist/`.
 

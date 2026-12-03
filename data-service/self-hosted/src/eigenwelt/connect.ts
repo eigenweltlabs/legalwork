@@ -3,9 +3,9 @@
 // one that talks to Eigenwelt stored.
 
 import { sql } from "drizzle-orm";
-import type { DataEnrollStatus } from "@eigenweltlabs/data-service-core/contract";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
+import type { DataEnrollStatus } from "@teameigenweltlabs/data-service-core/contract";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { replaceRevocations, trustIssuer } from "../auth/data-tokens";
 import { config, VERSION } from "../config";
 import { log } from "../log";

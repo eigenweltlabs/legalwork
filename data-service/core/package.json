@@ -1,5 +1,5 @@
 {
-  "name": "@eigenweltlabs/data-service-core",
+  "name": "@teameigenweltlabs/data-service-core",
   "version": "0.1.0",
   "description": "LegalWork's firm data (projects, files, wikis, Back Office, tasks, calendars, hub, policies, team storage) as Eigenwelt's platform and a firm's own data service serve it.",
   "license": "MIT",

@@ -11,9 +11,9 @@ import {
   compareDataServiceVersions,
   type DataUpdateAnswer,
   type DataUpdaterStatus,
-} from "@eigenweltlabs/data-service-core/contract";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
+} from "@teameigenweltlabs/data-service-core/contract";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { VERSION, config } from "../config";
 
 let answer: DataUpdateAnswer | null = null;

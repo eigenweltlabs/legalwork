@@ -12,7 +12,7 @@
     "routes": "node scripts/routes.mjs"
   },
   "dependencies": {
-    "@eigenweltlabs/data-service-core": "workspace:*",
+    "@teameigenweltlabs/data-service-core": "workspace:*",
     "drizzle-orm": "^0.45.2",
     "jose": "^6.2.3",
     "pg": "^8.22.0",

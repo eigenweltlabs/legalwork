@@ -1,4 +1,4 @@
-# Publishes @eigenweltlabs/data-service-core (data-service/core) to npm: the
+# Publishes @teameigenweltlabs/data-service-core (data-service/core) to npm: the
 # firm-data code Eigenwelt's platform serves its hosted firms with, at the
 # version a firm's own data service runs. Tag data-service-core-v<version> on a commit
 # on dev, with that version in data-service/core/package.json.
@@ -41,14 +41,14 @@ jobs:
           node-version: 24.22.1
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @eigenweltlabs/data-service-core typecheck
-      - run: pnpm --filter @eigenweltlabs/data-service-core test
-      - run: pnpm --filter @eigenweltlabs/data-service-core build
+      - run: pnpm --filter @teameigenweltlabs/data-service-core typecheck
+      - run: pnpm --filter @teameigenweltlabs/data-service-core test
+      - run: pnpm --filter @teameigenweltlabs/data-service-core build
       # pnpm packs it as published: its publishConfig points the exports at dist/,
       # which npm's own publish would leave pointing at the sources.
       - name: Pack
-        run: pnpm --filter @eigenweltlabs/data-service-core pack --pack-destination "$RUNNER_TEMP"
+        run: pnpm --filter @teameigenweltlabs/data-service-core pack --pack-destination "$RUNNER_TEMP"
       # Staged publishing needs npm 11.15 or later.
       - run: npm install --global npm@11.21.3
       - name: Stage for a maintainer's approval on npm
-        run: npm stage publish "$RUNNER_TEMP/eigenweltlabs-data-service-core-${GITHUB_REF_NAME#data-service-core-v}.tgz"
+        run: npm stage publish "$RUNNER_TEMP/teameigenweltlabs-data-service-core-${GITHUB_REF_NAME#data-service-core-v}.tgz"

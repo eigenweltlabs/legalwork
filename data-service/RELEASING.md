@@ -26,11 +26,11 @@ Firms check an image with `gh attestation verify oci://ghcr.io/eigenweltlabs/leg
 
 ## The data-service-core package
 
-`@eigenweltlabs/data-service-core` is on npm, published with trusted publishing: npm accepts it only from this repository's workflow, without a stored token, and shows where each version was built (provenance).
+`@teameigenweltlabs/data-service-core` is on npm, published with trusted publishing: npm accepts it only from this repository's workflow, without a stored token, and shows where each version was built (provenance).
 
 **Once, on npm:**
 1. The npm organization `eigenweltlabs` with the maintainers, all with 2FA.
-2. The package must exist before it can trust a workflow. From `data-service/`, after `pnpm --filter @eigenweltlabs/data-service-core build`, run `pnpm --filter @eigenweltlabs/data-service-core pack` and, signed in to npm as a maintainer, `npm stage publish <the .tgz>` (npm 11.15 or later). npm creates the package with a placeholder version `0.0.0-stage`; reject the staged version itself on npmjs.com.
+2. The package must exist before it can trust a workflow. From `data-service/`, after `pnpm --filter @teameigenweltlabs/data-service-core build`, run `pnpm --filter @teameigenweltlabs/data-service-core pack` and, signed in to npm as a maintainer, `npm stage publish <the .tgz>` (npm 11.15 or later). npm creates the package with a placeholder version `0.0.0-stage`; reject the staged version itself on npmjs.com.
 3. In the package's settings on npmjs.com, under **Trusted publishing**, add GitHub Actions: organization `eigenweltlabs`, repository `legalwork`, workflow `release-data-service-core.yml`, allowed action **stage publish**. Under **Publishing access**, require 2FA and disallow tokens.
 
 **A release:** tag `data-service-core-v<version>` on a commit on `dev`, with that version in `data-service/core/package.json`. `.github/workflows/release-data-service-core.yml` tests and builds it, packs it as published (exports point at `dist/`; `testing/` is left out) and stages it on npm. A maintainer approves the staged version on npmjs.com, with 2FA; only then is it public. Eigenwelt's platform then takes it at that version.

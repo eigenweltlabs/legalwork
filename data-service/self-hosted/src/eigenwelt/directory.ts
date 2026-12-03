@@ -2,11 +2,11 @@
 // members, their names and the task sources, kept in the data_dir_* tables the
 // firm-data code reads instead of the platform's own.
 
-import type { DataDirectory } from "@eigenweltlabs/data-service-core/contract";
+import type { DataDirectory } from "@teameigenweltlabs/data-service-core/contract";
 import { sql } from "drizzle-orm";
-import { removeMemberFromFirmData } from "@eigenweltlabs/data-service-core/api";
-import { db } from "@eigenweltlabs/data-service-core/db/client";
-import { withServiceDatabase } from "@eigenweltlabs/data-service-core/db/context";
+import { removeMemberFromFirmData } from "@teameigenweltlabs/data-service-core/api";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { log } from "../log";
 
 /** A directory that would drop this share of the firm at once is held back as implausible. */

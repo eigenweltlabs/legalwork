@@ -18,9 +18,9 @@ import {
   type DataStatusReport,
   type DataCalendarFeedReport,
   type DataWorkflowReport,
-} from "@eigenweltlabs/data-service-core/contract";
+} from "@teameigenweltlabs/data-service-core/contract";
 import { z } from "zod";
-import { moveKeyDigest } from "@eigenweltlabs/data-service-core/secrets/moving";
+import { moveKeyDigest } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { VERSION } from "../config";
 import { requireIdentity } from "./identity";
 import { serviceState } from "./state";
