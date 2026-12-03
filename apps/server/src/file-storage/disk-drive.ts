@@ -327,6 +327,10 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
       // The project the folder is, or is inside: Open project works from any of its folders.
       ...(containing ? { projectId: containing.workspace.id, inProject: true } : {}),
       ...(link ? { link: { ...link, name: recordName(records, link.recordId) } } : {}),
+      records: {
+        ...(inherited.matter ? { matter: { ...inherited.matter, name: recordName(records, inherited.matter.recordId) } } : {}),
+        ...(inherited.client ? { client: { ...inherited.client, name: recordName(records, inherited.client.recordId) } } : {}),
+      },
     };
     return { ...pageEntries(entries, cursor), folder: info };
   }

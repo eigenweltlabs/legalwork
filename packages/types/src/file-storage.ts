@@ -231,7 +231,11 @@ export const folderLinkSchema = z.object({
 }).strict();
 export type FolderLink = z.infer<typeof folderLinkSchema>;
 /** The folder a drive's listing is of: the project it is or is in, and the record it names. */
-export type StorageFolder = { localPath?: string; projectId?: string; inProject?: boolean; link?: FolderLink & { name: string } };
+export type StorageFolder = {
+  localPath?: string; projectId?: string; inProject?: boolean; link?: FolderLink & { name: string };
+  /** The nearest matter and client the folder or the folders above it name: what a new project here gets. */
+  records?: { matter?: FolderLink & { name: string }; client?: FolderLink & { name: string } };
+};
 // Window navigation transfers retain the source connection, never just its
 // temporary local working path (which would lose read-only/publish semantics).
 export const storageFileSourceSchema = z.object({
