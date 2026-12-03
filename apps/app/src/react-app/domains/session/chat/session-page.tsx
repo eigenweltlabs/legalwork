@@ -92,7 +92,7 @@ import { useReactRenderWatchdog } from "../../../shell/react-render-watchdog";
 import { navigationTab } from "../../../shell/panel-navigation-history";
 import { syncRouteChatTab } from "../panel/route-chat-tab";
 import { usePanelNavigationHistory } from "../../../shell/use-panel-navigation-history";
-import { useShellConfig, type ShellWindowNavKey } from "../../../shell/shell-config";
+import { useShellConfig } from "../../../shell/shell-config";
 import { readWikiNavigationWidth, writeWikiNavigationWidth, readWikiNavigationOpen, writeWikiNavigationOpen } from "../../../shell/session-memory";
 import { wikiWorkspaceRoute, workspaceSessionRoute, workspaceProjectRoute, workspaceReviewsRoute, workspaceTasksRoute, workspaceCalendarRoute } from "../../../shell/workspace-routes";
 import { type SidePanelItem, useUiStateStore } from "../../../shell/ui-state-store";
@@ -1025,16 +1025,6 @@ export function SessionPage(props: SessionPageProps) {
     });
   }, [props.sidebar.workspaceSessionGroups]);
 
-  const openNavWindow = useCallback((key: ShellWindowNavKey) => {
-    const pages = {
-      navHome: "home", navScheduled: "scheduled", navCalendar: "calendar", navProjects: "projects", navWorkflows: "workflows",
-      navTasks: "tasks", navRecorder: "recorder", navWikis: "wikis", navEvaluations: "evals",
-    } satisfies Record<ShellWindowNavKey, Parameters<typeof desktopBridge.openAppWindow>[0]["page"]>;
-    void desktopBridge.openAppWindow({ page: pages[key] }).catch(() => {
-      toast.error(t("projects.open_in_new_window_failed"));
-    });
-  }, []);
-
   const openProjectWindow = useCallback((workspaceId: string, page: "home" | "calendar" | "reviews" | "tasks" | "files") => {
     if (!isElectronRuntime()) return;
     const title = t(page === "calendar" ? "calendar.title" : page === "reviews" ? "projects.tab_review" : page === "tasks" ? "projects.tasks" : page === "files" ? "projects.files" : "projects.home");
@@ -1406,7 +1396,6 @@ export function SessionPage(props: SessionPageProps) {
           selectedSessionId={props.sidebar.selectedSessionId}
           projectFilesOpen={!hasMainView && fileSidebar === "files"}
           activeProjectView={props.projectPage ?? (hasMainView ? null : "workspace")}
-          onOpenNavWindow={isElectronRuntime() ? openNavWindow : undefined}
           onOpenSettings={props.onOpenSettings}
           onOpenProjectFiles={workspaceId => {
             void Promise.resolve(props.sidebar.onSelectWorkspace(workspaceId, { navigate: false })).then(ok => { if (ok !== false) navigate(workspaceViewRoute(workspaceId, "files")); });

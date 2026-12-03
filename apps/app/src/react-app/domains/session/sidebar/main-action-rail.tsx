@@ -1,6 +1,9 @@
 import { useCallback, useMemo, useRef, type ReactNode } from "react";
 import { Settings } from "lucide-react";
+import { toast } from "sonner";
+import { desktopBridge } from "@/app/lib/desktop";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { isElectronRuntime } from "@/app/utils";
 import { useQuery } from "@tanstack/react-query";
 import { timeTrackingProfile } from "../../back-office/time-tracking-profile";
 import { timePage } from "../../back-office/time-routes";
@@ -27,15 +30,26 @@ type MainRailAction = {
   disabled?: boolean;
 };
 
+// Every screen that shows the rail must say what each entry does, so none drops out.
 export type MainRailActions = Record<ShellWindowNavKey, MainRailAction> & {
-  navAssistant?: MainRailAction & { profile?: AssistantProfile; unread?: boolean };
+  navAssistant: MainRailAction & { profile?: AssistantProfile; unread?: boolean };
 };
 
-export function MainActionRail({ client, workspaceId, actions, onOpenWindow, onOpenSettings, settingsActive = false, unreadTasks = 0, children }: {
+const WINDOW_PAGES = {
+  navHome: "home", navScheduled: "scheduled", navCalendar: "calendar", navProjects: "projects", navWorkflows: "workflows",
+  navTasks: "tasks", navRecorder: "recorder", navWikis: "wikis", navEvaluations: "evals",
+} satisfies Record<ShellWindowNavKey, Parameters<typeof desktopBridge.openAppWindow>[0]["page"]>;
+
+function openNavWindow(key: ShellWindowNavKey) {
+  void desktopBridge.openAppWindow({ page: WINDOW_PAGES[key] }).catch(() => {
+    toast.error(t("projects.open_in_new_window_failed"));
+  });
+}
+
+export function MainActionRail({ client, workspaceId, actions, onOpenSettings, settingsActive = false, unreadTasks = 0, children }: {
   client: LegalworkServerClient | null;
   workspaceId: string;
   actions: MainRailActions;
-  onOpenWindow?: (key: ShellWindowNavKey) => void;
   onOpenSettings?: () => void;
   settingsActive?: boolean;
   unreadTasks?: number;
@@ -82,7 +96,7 @@ export function MainActionRail({ client, workspaceId, actions, onOpenWindow, onO
             <TooltipTrigger render={<Button variant="ghost" size="icon"
               className={cn(RAIL_BUTTON_CLASS, action.active && RAIL_BUTTON_ACTIVE_CLASS)}
               aria-label={label} aria-pressed={assistant ? undefined : Boolean(action.active)} aria-current={assistant?.active ? "page" : undefined}
-              disabled={action.disabled} onClick={action.onClick} onDoubleClick={key === "navAssistant" || key === "navBackOffice" || key === "navTimeTracking" ? undefined : () => onOpenWindow?.(key)} />}>
+              disabled={action.disabled} onClick={action.onClick} onDoubleClick={!isElectronRuntime() || key === "navAssistant" || key === "navBackOffice" || key === "navTimeTracking" ? undefined : () => openNavWindow(key)} />}>
               {Icon ? <Icon className="size-[18px]" strokeWidth={1.6} /> : <AssistantAvatar icon={assistant?.profile?.icon} />}
               {assistant?.unread && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-green-9" role="img" aria-label={t("assistant.unread_activity")} title={t("assistant.unread_activity")} />}
               {key === "navTasks" && unreadTasks > 0 && !action.active && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />}

@@ -3,6 +3,7 @@ import type * as React from "react";
 import type { AssistantIcon } from "@legalwork/types/main-assistant";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, ChevronDown, X } from "lucide-react";
 
 import { WindowMenubar } from "@/react-app/shell/window-menubar";
@@ -40,7 +41,9 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { MainActionRail, type MainRailActions } from "../../session/sidebar/main-action-rail";
 import { EigenweltAccountMenu } from "../../session/sidebar/eigenwelt-account-menu";
+import { unreadWorkspace, useSessionInboxStore } from "../../session/sidebar/session-inbox-store";
 import { useUnreadTaskCount } from "../../../kernel/notification-store";
+import { savedAssistantQuery } from "../../../shell/assistant-navigation";
 import { useWorkspaceShellLayout } from "../../../shell/workspace-shell-layout";
 
 type SettingsPageFrameProps = Omit<React.ComponentProps<typeof SettingsPage>, "children">;
@@ -74,13 +77,22 @@ export function SettingsShell(props: SettingsShellProps) {
   const setSidebarOpen = props.activeTab === "extensions" ? setIntegrationNavigationOpen : setSettingsNavigationOpen;
   const mobile = useIsMobile();
   const unreadTasks = useUnreadTaskCount();
+  const savedAssistant = useQuery(savedAssistantQuery(props.compact ? null : props.accountClient)).data;
+  const assistantUnread = useSessionInboxStore(state => unreadWorkspace(state, savedAssistant?.workspace?.id));
   const { leftSidebarWidth, leftSidebarResizing, startLeftSidebarResize } = useWorkspaceShellLayout({ expandedRightWidth: 520 });
   const sidebarStyle: React.CSSProperties & Record<"--sidebar-width" | "--sidebar-width-icon", string> = {
     "--sidebar-width": `calc(${leftSidebarWidth}px + var(--lw-window-left-rail-width))`,
     "--sidebar-width-icon": "var(--lw-window-left-rail-width)",
   };
   const actions: MainRailActions = {
-    navHome: { onClick: props.onClose },
+    navHome: { onClick: () => navigate("/home") },
+    navAssistant: {
+      profile: savedAssistant?.profile,
+      disabled: !props.accountClient,
+      unread: Boolean(savedAssistant?.onboarding?.greetingUnread || assistantUnread),
+      // The session screen owns the upgrade dialog and today's Assistant chat.
+      onClick: () => navigate("/home", { state: { openAssistant: true } }),
+    },
     navScheduled: { onClick: () => navigate("/scheduled") },
     navCalendar: { onClick: () => navigate("/calendar") },
     navProjects: { onClick: () => navigate("/projects") },
