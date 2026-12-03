@@ -39,15 +39,38 @@ function dropboxRoots(source: string): string[] {
   return Object.values(data).flatMap(account => account && typeof account === "object" && "path" in account && typeof account.path === "string" ? [account.path] : []);
 }
 
-async function optionalConfigRoots(path: string, parse: (source: string) => string[]): Promise<string[]> {
-  try {
-    const source = await readConfig(path);
+/**
+ * macOS holds a read of another app's container (sandboxed Nextcloud) until
+ * the user answers its privacy prompt, which may be never. One read per file
+ * stays in flight; callers wait at most CONFIG_READ_MS and go on with what is
+ * known, and the read's answer is learned whenever it comes.
+ */
+const CONFIG_READ_MS = 2_000;
+const readsInFlight = new Map<string, Promise<string[] | undefined>>();
+/** Reads that already kept a caller waiting: later callers don't wait for them again. */
+const heldReads = new Set<string>();
+
+function learnConfigRoots(path: string, parse: (source: string) => string[]): Promise<string[] | undefined> {
+  const pending = readsInFlight.get(path);
+  if (pending) return pending;
+  const read = readConfig(path).then((source) => {
     // Clients may briefly remove their settings during an atomic replacement.
-    if (source === undefined) return knownConfigRoots.get(path) ?? [];
+    if (source === undefined) return undefined;
     const roots = parse(source);
     knownConfigRoots.set(path, roots);
     configWarnings.delete(path);
     return roots;
+  }).finally(() => { readsInFlight.delete(path); heldReads.delete(path); });
+  readsInFlight.set(path, read);
+  return read;
+}
+
+async function optionalConfigRoots(path: string, parse: (source: string) => string[]): Promise<string[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (heldReads.has(path)) return knownConfigRoots.get(path) ?? [];
+    const slow = new Promise<never>((_, reject) => { timer = setTimeout(() => { heldReads.add(path); reject(new Error("Settings read is held")); }, CONFIG_READ_MS); });
+    return await Promise.race([learnConfigRoots(path, parse), slow]) ?? knownConfigRoots.get(path) ?? [];
   } catch {
     // One broken hint must not cancel the OS probe or other clients' roots.
     // Keep positives already learned in this process during transient failures.
@@ -56,6 +79,8 @@ async function optionalConfigRoots(path: string, parse: (source: string) => stri
       configWarnings.add(path);
     }
     return knownConfigRoots.get(path) ?? [];
+  } finally {
+    clearTimeout(timer);
   }
 }
 

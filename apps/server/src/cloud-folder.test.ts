@@ -3,6 +3,7 @@ import { access, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises
 import { homedir, tmpdir } from "node:os";
 import * as os from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { cloudProbeTtlMs, configuredCloudRoots, forgetCloudFolderAnswers, isCloudFolder, isMacCloudFolder, isWithinCloudRoot, rememberedCloudProbe, syncClientRoots } from "./cloud-folder.js";
 
 test("File Provider folders include their nested projects and fully local contents", () => {
@@ -141,6 +142,25 @@ test("read errors in optional settings do not abort detection", async () => {
   // including when CI runs as a user that can bypass chmod permissions.
   await mkdir(join(root, ".dropbox", "info.json"), { recursive: true });
   expect(await configuredCloudRoots("darwin", root, {})).toEqual([]);
+});
+
+test("a settings read the OS holds (a privacy prompt) neither blocks nor is waited for twice", async () => {
+  if (process.platform === "win32") return;
+  const root = await home();
+  const path = join(root, ".dropbox", "info.json");
+  await mkdir(join(root, ".dropbox"), { recursive: true });
+  // Reading a pipe nobody writes blocks, as macOS blocks a read of another app's container.
+  expect(spawnSync("mkfifo", [path]).status).toBe(0);
+  let started = Date.now();
+  expect(await configuredCloudRoots("darwin", root, {})).toEqual([]);
+  expect(Date.now() - started).toBeLessThan(5_000);
+  started = Date.now();
+  expect(await configuredCloudRoots("darwin", root, {})).toEqual([]);
+  expect(Date.now() - started).toBeLessThan(500);
+  // Once the read is answered, its roots are learned.
+  await writeFile(path, JSON.stringify({ personal: { path: join(root, "Dropbox") } }));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(await configuredCloudRoots("darwin", root, {})).toEqual([join(root, "Dropbox")]);
 });
 
 test("learned cloud roots survive corrupt or missing settings and refresh after recovery", async () => {
