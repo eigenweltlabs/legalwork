@@ -43,6 +43,7 @@ import type { DesktopActivitySample, CaptureAction, CaptureState, CaptureProposa
 import type { OcrServerInput, OcrSettingsView } from "@legalwork/types/ocr";
 import { serverSentEvents, syncPokeOf, type LiveSubscriptionRequest, type SyncPoke } from "@legalwork/types/sync-events";
 import type { FolderLink, FolderSharing, FolderSharingInput, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
+import type { DmsRevision, DmsTrashItem } from "@legalwork/types/legal-storage";
 import type { ConnectorStatus, ConnectorConnect, ConnectorFlow, ConnectorOAuthClient, ConnectorOAuthClientInput } from "@legalwork/types/connectors";
 import { storageTransferEventSchema, type StorageInput, type StorageTeamStatus, type StorageWorkingCopy, type StorageConnection, type StorageRoot, type StoragePage, type StorageFilenameSearch, type StorageFilenameSearchPage, type StorageFile, type StorageTransfer, type StorageTransferProgress } from "@legalwork/types/file-storage";
 import type { DeletedWiki, WikiGraphResponse, WikiCreateInput, WikiDocument, WikiEntry, WikiEntryOperation, WikiPage, WikiRegistration, WikiRevision, WikiSnapshot, WikiSyncStatus, WikiTrashEntry, WikiUpdateInput, WikiVault, WikiTeamOverview, WikiSharingInput } from "@legalwork/types/wiki";
@@ -2741,6 +2742,19 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       requestJson<FolderSharing>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-sharing?${new URLSearchParams({ path })}`, { token, hostToken, timeoutMs: 60_000 }),
     saveFolderSharing: (workspaceId: string, id: string, path: string, input: FolderSharingInput) =>
       requestJson<FolderSharing>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-sharing`, { token, hostToken, method: "PUT", body: { path, ...input }, timeoutMs: 60_000 }),
+    /** Legal storage: a file's versions. */
+    legalStorageVersions: (workspaceId: string, path: string) =>
+      requestJson<{ fileId: string; revisions: DmsRevision[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions?${new URLSearchParams({ path })}`, { token, hostToken, timeoutMs: 60_000 }),
+    /** Legal storage: makes an earlier version the current one, as a new version. */
+    restoreLegalStorageVersion: (workspaceId: string, path: string, revision: number) =>
+      requestJson<{ revision: DmsRevision }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions/restore`, { token, hostToken, method: "POST", body: { path, revision }, timeoutMs: 120_000 }),
+    /** Legal storage: saves a version to a read-only copy on this computer, to open it. */
+    openLegalStorageVersion: (workspaceId: string, path: string, revision: number) =>
+      requestJson<{ localPath: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions/open`, { token, hostToken, method: "POST", body: { path, revision }, timeoutMs: 900_000 }),
+    legalStorageTrash: (workspaceId: string) =>
+      requestJson<{ items: DmsTrashItem[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/trash`, { token, hostToken, timeoutMs: 60_000 }),
+    restoreLegalStorageTrashItem: (workspaceId: string, item: Pick<DmsTrashItem, "kind" | "id">) =>
+      requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/trash/restore`, { token, hostToken, method: "POST", body: { kind: item.kind, id: item.id }, timeoutMs: 120_000 }),
     createStorageFolder: (workspaceId: string, id: string, path: string) =>
       requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folders`, { token, hostToken, method: "POST", body: { path }, timeoutMs: 90_000 }),
     deleteStorageFile: (workspaceId: string, id: string, path: string) =>
