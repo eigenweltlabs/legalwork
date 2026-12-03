@@ -66,7 +66,7 @@ export type ProjectWire = {
   orgRole: ProjectRole;
   memberIds: string[];
   members: ProjectMember[];
-  /** The folder of Legal storage it is in, when the caller sees that folder. */
+  /** The folder of Legal storage it is in: one the caller sees, or sees by name only (drive/wire.ts). */
   parentId: string | null;
   scope: ProjectScope;
   fields: ProjectField[];
@@ -108,18 +108,17 @@ export async function loadMemberIds(projectIds: string[]): Promise<Map<string, s
   return byProject;
 }
 
-/** Each row's members with roles, the caller's role on it, and its folder when the caller sees that. */
+/** Each row's members with roles, the caller's role on it, and its folder. */
 export async function sharingOf(rows: ProjectRow[], caller: ProjectCaller) {
   const members = await loadMembers(rows.map((row) => row.id));
-  const parents = rows.flatMap((row) => row.parentId ? [row.parentId] : []);
-  const roles = await projectRoles(caller, [...new Set([...rows.map((row) => row.id), ...parents])]);
+  const roles = await projectRoles(caller, rows.map((row) => row.id));
   return (row: ProjectRow) => ({
     permission: roles.get(row.id) ?? "viewer",
     access: row.access,
     orgRole: row.orgRole,
     memberIds: (members.get(row.id) ?? []).map((member) => member.userId),
     members: members.get(row.id) ?? [],
-    parentId: row.parentId && roles.has(row.parentId) ? row.parentId : null,
+    parentId: row.parentId,
   });
 }
 

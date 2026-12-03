@@ -770,6 +770,8 @@ describe("Legal storage's folders", () => {
     expect((await call("PATCH", `/api/projects/${claim}`, owner, { members: [{ userId: member, role: "viewer" }] })).status).toBe(200);
     const seen = await folders(colleague);
     expect(ids(seen.folders)).toEqual([claims]);
+    expect(seen.folders).toEqual([expect.objectContaining({ id: claims, parentId: acme })]);
+    expect((await projectsOf(colleague)).projects).toEqual(expect.arrayContaining([expect.objectContaining({ id: claim, parentId: other })]));
     const limited = Array.isArray(seen.limited) ? seen.limited : [];
     expect([...limited].sort((left, right) => String(left.id).localeCompare(String(right.id))))
       .toEqual([{ id: clients, name: "Clients", parentId: null }, { id: acme, name: "Acme", parentId: clients }, { id: other, name: "Other client", parentId: clients }]
