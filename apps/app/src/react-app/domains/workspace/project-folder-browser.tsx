@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Briefcase, Check, ChevronRight, FolderPlus, Loader2 } from "lucide-react";
-import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
+import type { StorageEntry, StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,7 +17,17 @@ type DriveFolder = Extract<DrivePlace, { kind: "drive" }>;
  * A project's folder, which names the project: a folder on a drive as it is
  * (`existing`), or a new folder in a place (`new`).
  */
-export type ProjectFolderChoice = { kind: "existing"; folder: DriveFolder; name: string } | { kind: "new"; place: DrivePlace; name: string };
+export type ProjectFolderChoice = ({ kind: "existing"; folder: DriveFolder; name: string } | { kind: "new"; place: DrivePlace; name: string }) & {
+  /** The matter and client the folder, or the folders above it, name: what the project gets. */
+  records?: FolderRecords;
+};
+export type FolderRecords = NonNullable<StorageFolder["records"]>;
+
+/** A folder's own link before what it takes from the folders above it. */
+function withOwnLink(records: FolderRecords | undefined, link: StorageEntry["link"]): FolderRecords {
+  if (!link) return records ?? {};
+  return { ...records, ...(link.objectId === "matters" ? { matter: link } : { client: link }) };
+}
 /** Where choosing starts: a folder, with a folder already chosen, or with a new folder being named. */
 export type ProjectFolderStart = { place: DrivePlace; choice?: ProjectFolderChoice; naming?: boolean };
 
@@ -77,13 +87,20 @@ export function ProjectFolderBrowser(props: {
   const crumbs = root ? [driveName(root), ...path.split("/").filter(Boolean)] : [t("files.title")];
   const name = (next: string) => {
     setNaming(next);
-    props.onChange(place && (place.kind === "local" || place.localPath) && next.trim() ? { kind: "new", place, name: next.trim() } : null);
+    props.onChange(place && (place.kind === "local" || place.localPath) && next.trim() ? { kind: "new", place, name: next.trim(), records: here?.records ?? {} } : null);
   };
   const choose = (entry: StorageEntry) => {
     if (!root || root.kind === "projects" || !entry.localPath) return;
     setNaming(null);
-    props.onChange({ kind: "existing", folder: { kind: "drive", rootId: root.id, rootName: driveName(root), path: entry.path, localPath: entry.localPath }, name: entry.name });
+    props.onChange({ kind: "existing", folder: { kind: "drive", rootId: root.id, rootName: driveName(root), path: entry.path, localPath: entry.localPath }, name: entry.name, records: withOwnLink(here?.records, entry.link) });
   };
+  // A folder chosen before its folder was listed (Make this a project) learns its matter and client once it is.
+  useEffect(() => {
+    if (!value || value.records || !children.data) return;
+    if (value.kind === "new") { props.onChange({ ...value, records: here?.records ?? {} }); return; }
+    const entry = folders.find((item) => value.folder.rootId === root?.id && item.path === value.folder.path);
+    if (entry) props.onChange({ ...value, records: withOwnLink(here?.records, entry.link) });
+  }, [value, children.data]);
   const chosen = (entry: StorageEntry) => value?.kind === "existing" && value.folder.rootId === root?.id && value.folder.path === entry.path;
   const canName = Boolean(root?.writable && !here?.inProject && children.data && !props.disabled);
 

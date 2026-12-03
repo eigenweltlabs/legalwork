@@ -18,6 +18,8 @@ A project is a folder, and the folder's name is the project's name. When you cre
 - select a folder to make that folder the project, for example a matter's folder that already holds its documents, or
 - select **New folder** and type a name: the project gets a new folder with that name where you are.
 
+When the folder you choose, or a folder above it, is linked to a matter or client, the dialog fills in **Link Matter** and **Link Client** with it right away. Choosing another folder updates them; a matter or client you picked yourself stays.
+
 A project can't go inside another project, and a folder that holds a project can't become one. In **Local projects** you can only make a new folder. The dialog starts in Legal storage.
 
 On the Files page, **New project** opens the dialog with a new folder in the folder you are in. A folder's **…** menu has **Make this a project**. A project's folder shows a project mark; select **Open project** to go to it.

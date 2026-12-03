@@ -8,7 +8,7 @@ import { useProjectBackOffice } from "./project-record-field";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, Settings2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -80,8 +80,44 @@ export function CreateProjectModal(props: {
   const [choice, setChoice] = useState<ProjectFolderChoice | null>(null);
   const name = choice?.name.trim() ?? "";
   const nameValid = choice?.kind !== "new" || validFolderName(choice.name);
-  const setValue = (id: string, value: ProjectField["value"]) =>
+  // The folder chosen brings its matter and client: filled in live where the user picked none, and replaced when another folder is chosen.
+  const filled = useRef<Record<string, string[]>>({});
+  useEffect(() => {
+    const records = choice?.records;
+    const directoryId = (records?.matter ?? records?.client)?.directoryId;
+    const matter = records?.matter ? directory.data?.records.find((record) => record.id === records.matter?.recordId) : undefined;
+    const matterClients = matter?.values.clients;
+    const wanted = {
+      matters: records?.matter ? [records.matter.recordId] : [],
+      clients: records?.client ? [records.client.recordId] : Array.isArray(matterClients) ? matterClients.filter((id): id is string => typeof id === "string") : [],
+    };
+    const same = (left: string[], right: string[]) => left.join() === right.join();
+    setEditedFields((current) => {
+      let changed = false;
+      const next = (current ?? templateFields).map((field) => {
+        if (field.type !== "backoffice" || (field.objectId !== "matters" && field.objectId !== "clients")) return field;
+        const ours = filled.current[field.id];
+        // A record the user picked stays.
+        if (field.value?.recordIds.length && !(ours && same(field.value.recordIds, ours))) return field;
+        const recordIds = field.multiple ? wanted[field.objectId] : wanted[field.objectId].slice(0, 1);
+        if (!directoryId || !recordIds.length) {
+          if (!ours) return field;
+          delete filled.current[field.id];
+          changed = true;
+          return { ...field, value: null };
+        }
+        if (ours && same(ours, recordIds)) return field;
+        filled.current[field.id] = recordIds;
+        changed = true;
+        return { ...field, value: { directoryId, recordIds } };
+      });
+      return changed ? projectFieldsSchema.parse(next) : current;
+    });
+  }, [choice?.records, directory.data]);
+  const setValue = (id: string, value: ProjectField["value"]) => {
+    delete filled.current[id];
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
+  };
   const changeTemplate = (id: string | null) => {
     const template = templates.find(item => item.id === id) ?? { id: "none", name: "", fields: [] };
     const next = applyProjectTemplate(fields, template);
@@ -97,6 +133,7 @@ export function CreateProjectModal(props: {
       setTemplateId(undefined);
       setInitializeFromFolders(false);
       setTemplateError(null);
+      filled.current = {};
       setChoice(props.start?.choice ?? null);
     }
   }, [props.open, props.start]);

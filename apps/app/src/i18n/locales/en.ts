@@ -3185,6 +3185,7 @@ export default {
   "projects.reference.label_hint": "Label in this project only. Linked records remain in {source}.",
   "projects.connections.saved_separately": "Created records stay in Back Office even if you cancel this project.",
   "projects.connections.add_record": "Add {name}",
+  "projects.connections.link_record": "Link {name}",
   "projects.connections.inherited_clients": "Clients from linked matters",
   "projects.connections.via": "via {matters}",
   "projects.connections.unavailable": "Records are unavailable. Try again after reconnecting.",

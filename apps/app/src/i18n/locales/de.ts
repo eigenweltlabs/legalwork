@@ -3187,6 +3187,7 @@ const de = {
   "projects.reference.label_hint": "Nur die Beschriftung in diesem Projekt. Verknüpfte Datensätze bleiben unter {source}.",
   "projects.connections.saved_separately": "Angelegte Einträge bleiben im Back Office, auch wenn dieses Projekt abgebrochen wird.",
   "projects.connections.add_record": "{name} hinzufügen",
+  "projects.connections.link_record": "{name} verknüpfen",
   "projects.connections.inherited_clients": "Mandanten aus verknüpften Mandaten",
   "projects.connections.via": "über {matters}",
   "projects.connections.unavailable": "Datensätze sind derzeit nicht verfügbar. Nach Wiederherstellung der Verbindung erneut versuchen.",
