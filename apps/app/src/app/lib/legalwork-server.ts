@@ -2729,8 +2729,10 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     /** Uploads the folder into a new Legal storage folder; the connection shows `copying` until done. */
     copyProjectFolderToLegalStorage: (workspaceId: string, connectionId: string, input: { parentId: string | null; name: string }) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/copy-to-legal-storage`, { token, hostToken, method: "POST", body: input, timeoutMs: 3_600_000 }),
     syncProjectFolderConnections: (workspaceId: string) => requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/sync`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
-    /** Who of the project's people cannot open its shared Legal storage folders. */
-    projectFolderAccess: (workspaceId: string) => requestJson<{ gaps: ProjectFolderAccessGap[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/access`, { token, hostToken, timeoutMs: 60_000 }),
+    /** Who of the project's people (or of `userIds`, people not saved yet) cannot open its shared Legal storage folders. */
+    projectFolderAccess: (workspaceId: string, userIds?: string[]) => requestJson<{ gaps: ProjectFolderAccessGap[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/access${userIds ? `?${new URLSearchParams({ userIds: userIds.join(",") })}` : ""}`, { token, hostToken, timeoutMs: 60_000 }),
+    /** Where a project's notes are: a project with folder connections keeps them in `notesFolder` (absolute); others in `Notes` of their folder. */
+    projectSetup: (workspaceId: string) => requestJson<{ notesFolder?: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/setup`, { token, hostToken, timeoutMs: 30_000 }),
     storageRoots: (workspaceId: string) =>
       requestJson<{ roots: StorageRoot[]; unavailableRoots?: StorageRoot[]; teamError?: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/roots`, { token, hostToken, timeoutMs: 30_000 }),
     storageChildren: (workspaceId: string, id: string, path: string, cursor?: string) =>
