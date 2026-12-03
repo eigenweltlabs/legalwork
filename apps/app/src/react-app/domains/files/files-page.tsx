@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Briefcase, Building2, ChevronRight, FolderPlus, Link2, Loader2, Search, Upload, UserRound, Users } from "lucide-react";
+import { Briefcase, Building2, ChevronRight, FolderPlus, Link2, Loader2, Lock, Search, Upload, UserRound, Users } from "lucide-react";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { openDesktopPath, openDesktopUrl } from "@/app/lib/desktop";
@@ -79,9 +79,9 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
   const entries = search ? results.data?.entries ?? [] : (children.data?.pages ?? []).flatMap((page) => page.entries);
   const here = children.data?.pages[0]?.folder;
   const drive = Boolean(root && isDrive(root));
-  // The list of projects only on this computer holds projects only; files go into one.
-  const filesHere = Boolean(root?.writable && (root.kind !== "projects" || path));
-  const projectsHere = Boolean(drive && root?.writable && children.data && !here?.inProject);
+  // The list of projects only on this computer holds projects only; files go into one. Nothing goes into a folder seen by name only.
+  const filesHere = Boolean(root?.writable && (root.kind !== "projects" || path) && !here?.limited);
+  const projectsHere = Boolean(drive && root?.writable && children.data && !here?.inProject && !here?.limited);
 
   const go = (next: StorageRoot | null, nextPath = "") => {
     const search = new URLSearchParams();
@@ -174,7 +174,7 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
   }
   const loading = roots.isPending || (root && (search ? results.isFetching && !results.data : children.isPending));
   const failed = roots.error ?? (search ? results.error : children.error);
-  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk") && entry.kind === "folder" && !here?.inProject);
+  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk") && entry.kind === "folder" && !here?.inProject && !entry.limited);
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
     <header className="flex flex-wrap items-center gap-3 px-8 pb-2 pt-7">
@@ -215,22 +215,24 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
           </button>) : <Message>{t("files.no_locations")}</Message>}
       </div> : <>
         <div className="border-b border-border/70 px-4 py-2 text-xs font-medium text-muted-foreground">{t("files.column_name")}</div>
+        {here?.limited && !search && <p className="flex items-center gap-2 border-b border-border/70 bg-muted/40 px-4 py-2 text-xs text-muted-foreground"><Lock className="size-3.5 shrink-0" />{t("files.limited_here")}</p>}
         <div className={cn("min-h-0 flex-1 overflow-y-auto p-1", dropTarget === "" && "bg-primary/5")}>
           {loading ? <Loading /> : failed ? <Message>{failed instanceof Error ? failed.message : t("storage.failed")}</Message>
             : !entries.length ? <Message>{search ? t("files.no_results", { query: search }) : root.kind === "projects" && !path ? t("files.no_local_projects") : t(drive && !path ? "files.empty_drive" : "files.empty_folder")}</Message>
-              : entries.map((entry) => <StorageEntryMenu key={entry.path} client={client!} workspaceId={workspaceId!} root={root} file={entry}
+              // A folder seen by name only is not this user's to rename, move or delete.
+              : entries.map((entry) => <StorageEntryMenu key={entry.path} client={client!} workspaceId={workspaceId!} root={entry.limited ? { ...root, writable: false } : root} file={entry}
                 onOpen={() => void open(entry)} onDeleted={refresh} actions={[
                   ...(entry.projectId ? [{ label: t("files.open_project"), icon: <Briefcase />, onClick: () => onOpenProject(entry.projectId!) }] : []),
                   ...(linkable(entry) && !entry.projectId ? [{ label: t("files.make_project"), icon: <Briefcase />, onClick: () => makeProject(entry) }] : []),
                   ...(linkable(entry) ? [{ label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) }] : []),
                   // Legal storage's folders are shared at the firm; a project's folder is shared as the project.
-                  ...(root.kind === "firm" && entry.kind === "folder" && !entry.projectId && !here?.inProject ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
+                  ...(root.kind === "firm" && entry.kind === "folder" && !entry.projectId && !here?.inProject && !entry.limited ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
                 ]}>
-                <div role="button" tabIndex={0} draggable={root.writable} title={entry.localPath ?? entry.path}
+                <div role="button" tabIndex={0} draggable={root.writable && !entry.limited} title={entry.limited ? t("files.limited_hint") : entry.localPath ?? entry.path}
                   onClick={() => void open(entry)} onKeyDown={(event) => { if (event.key === "Enter") void open(entry); }}
                   onDragStart={(event) => { dragged.current = entry; event.dataTransfer.effectAllowed = "move"; }}
                   onDragEnd={() => { dragged.current = null; setDropTarget(null); }}
-                  onDragOver={(event) => { if (entry.kind === "folder" && (dragged.current || event.dataTransfer.types.includes("Files"))) { event.preventDefault(); event.stopPropagation(); setDropTarget(entry.path); } }}
+                  onDragOver={(event) => { if (entry.kind === "folder" && !entry.limited && (dragged.current || event.dataTransfer.types.includes("Files"))) { event.preventDefault(); event.stopPropagation(); setDropTarget(entry.path); } }}
                   onDrop={(event) => {
                     if (entry.kind !== "folder") return;
                     event.preventDefault(); event.stopPropagation(); setDropTarget(null);
@@ -242,7 +244,8 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
                   <span className="min-w-0">
                     <span className="block truncate">{entry.name}</span>
                     {search ? <span className="block truncate text-[11px] text-muted-foreground">{entry.path.split("/").slice(0, -1).join(" › ")}</span>
-                      : entry.projectId && <span className="block truncate text-[11px] text-muted-foreground">{t("files.project")}</span>}
+                      : entry.projectId ? <span className="block truncate text-[11px] text-muted-foreground">{t("files.project")}</span>
+                      : entry.limited && <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground"><Lock className="size-3 shrink-0" />{t("files.limited")}</span>}
                   </span>
                   {/* Linked to a Back Office client or matter, project or not. */}
                   {entry.link && <Badge variant="secondary" className="min-w-0 max-w-56 shrink gap-1 font-normal" title={entry.link.name}>

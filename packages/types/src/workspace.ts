@@ -218,6 +218,8 @@ export type ProjectSyncStatus = {
   ownFolder: boolean;
   /** A project shared with this member whose folder this local project already is, waiting for their decision. */
   offer: { projectId: string; name: string; ownerUserId: string } | null;
+  /** In Local projects: sharing it moves it into Legal storage first, where everything shared is. Absent on older servers. */
+  localProject?: boolean;
 };
 
 /** Every project's state at once, for the sidebar; `revision` moves when projects arrive, leave or are renamed. */

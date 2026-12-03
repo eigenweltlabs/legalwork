@@ -3003,6 +3003,15 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
         hostToken,
         timeoutMs: timeouts.config,
       }),
+    /** A project of Local projects goes into the folder `path` of Legal storage, to be shared there. */
+    moveProjectToStorage: (workspaceId: string, path: string) =>
+      requestJson<ProjectSyncStatus>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/move-to-storage`, {
+        token,
+        hostToken,
+        method: "POST",
+        body: { path },
+        timeoutMs: timeouts.config,
+      }),
     /** Turn sync on, or change who sees the project and what it syncs (its owner). */
     saveProjectSync: (workspaceId: string, settings: ProjectSyncSettings) =>
       requestJson<ProjectSyncStatus>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/sync`, {

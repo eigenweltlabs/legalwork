@@ -8,7 +8,7 @@ The locations are:
 
 - **Legal storage**: LegalWork's own drive. It starts empty: make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere.
 - Your network drives and the folders of sync apps on this computer, such as SharePoint, OneDrive, Google Drive or Tresorit.
-- **Local projects**: projects that are in none of these drives, only on this computer.
+- **Local projects**: projects that are in none of these drives, only on this computer. They are never shared: sharing one moves it into Legal storage first.
 - Every storage you connected under **Settings > Integrations**.
 
 ### Projects in folders
@@ -26,7 +26,7 @@ On the Files page, **New project** opens the dialog with a new folder in the fol
 
 ### Share a folder
 
-Legal storage is your firm's: while you are signed in to your firm, its folders and files sync with your firm's service, and colleagues see the folders shared with them at the same place in their own Legal storage. A new folder is yours alone until you share it, or a folder it is in.
+Legal storage is your firm's: while you are signed in to your firm, its folders and files sync with your firm's service. Everyone has the same folders in the same places, but sees only what is shared with them. A new folder is yours alone until you share it, or a folder it is in.
 
 Right-click a folder in **Legal storage** or open its **…** menu and choose **Share…**. Turn on **Everyone in your firm**, or add colleagues one by one with **Add a colleague…**, and give each a role:
 
@@ -37,6 +37,10 @@ Right-click a folder in **Legal storage** or open its **…** menu and choose **
 Access to a folder includes everything in it: its folders, files and projects. **Access from folders above** lists what folders above pass down to this one. Only managers change who has access; others see it read-only. A project's own folder is shared from the project's **Home**.
 
 When a colleague's access ends, the folder leaves their computer. Nothing is deleted: LegalWork keeps that copy in its own data folder. Files of the folder that were not synced yet stay in that copy too.
+
+### Folders marked Name only
+
+When a colleague shares a folder or project that sits deeper in their folders, it appears at the same place for you. The folders above it show **Name only** with a lock: you see their names, so you find what is shared with you where it is, but nothing else in them. You can't add files, folders or projects to them, or rename, move, delete, link or share them. Changes you make to them in Finder or File Explorer are undone. Inside the folder shared with you, work as usual. When the owner shares the folder above with you too, it becomes a normal folder.
 
 If **Share…** says the folder is not at your firm yet, sign in to your firm. Your firm's service must also support Legal storage; until it does, Legal storage stays on this computer and its projects are shared as usual.
 
@@ -58,7 +62,7 @@ To change or remove a link, use **Link to client or matter…** again.
 - **Search**: type in **Search files** to find files by name in the current folder and its subfolders.
 - **Open**: select a file. Files on your drives open in their own app, such as Word, and changes save in place. Files in connected storage open at their web address when the service has one, otherwise as a copy.
 
-A project in Legal storage is synced with your firm as soon as it is there: it is yours alone until it, or a folder it is in, is shared. When a colleague renames or moves a folder, or you do it in Finder or File Explorer, the projects in it move along.
+A project in Legal storage is synced with your firm as soon as it is there: it is yours alone until it, or a folder it is in, is shared. When a colleague renames or moves a folder, or you do it in Finder or File Explorer, the projects in it move along. A project a colleague shares with you appears where it is in their Legal storage, or at the top of yours when it is in no folder there.
 
 ## Find and open a file
 

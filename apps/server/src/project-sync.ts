@@ -7,8 +7,8 @@ import { calendarStore } from "./calendar/store.js";
 import { updateProjectRemote } from "./project-store.js";
 import { randomUUID } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { copyFile, mkdir, readdir, realpath, rm, stat } from "node:fs/promises";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { copyFile, cp, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type {
   ProjectField,
   ProjectSyncOverview,
@@ -23,7 +23,7 @@ import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
 import { driveParentOf, REAL_DRIVE, runDriveSync } from "./drive-sync.js";
-import { cleanFolderName, legalworkDriveRoot, within } from "./file-storage/disk-drive.js";
+import { cleanFolderName, inProjectFolder, isLimitedFolder, legalworkDriveRoot, within } from "./file-storage/disk-drive.js";
 import { findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
@@ -1353,8 +1353,42 @@ function stateOf(
   return "synced";
 }
 
+/** A project in Local projects: its files in the folder LegalWork made for it, beside its own data. */
+const inLocalProjects = (workspace: WorkspaceInfo) => workspace.workspaceType === "local" && workspace.contentPath !== undefined && resolve(dirname(workspace.contentPath)) === resolve(workspace.path);
+
+/**
+ * A project of Local projects goes into Legal storage, in a new folder named
+ * as it in the folder `path` there: everything shared is in Legal storage.
+ * Only its files move; its chats, settings and id stay as they are.
+ */
+export async function moveProjectToStorage(config: ServerConfig, workspace: WorkspaceInfo, path: string): Promise<ProjectSyncStatus> {
+  if (!inLocalProjects(workspace)) throw new ApiError(409, "project_not_local", "This project is not in Local projects. Move its folder in Files instead.");
+  const store = await projectSyncStore(config);
+  const link = store.linkByWorkspace(workspace.id);
+  if (link && link.role !== "owner") throw new ApiError(403, "project_not_owner", "Only the project's owner moves it.");
+  await mkdir(legalworkDriveRoot(config), { recursive: true });
+  const root = await realpath(legalworkDriveRoot(config));
+  const parent = await realpath(join(root, ...path.split("/").filter(Boolean))).catch(() => null);
+  if (!parent || !within(root, parent) || !(await stat(parent)).isDirectory()) throw new ApiError(404, "storage_not_found", "This folder is not in Legal storage any more. Choose another one.");
+  if (await isLimitedFolder(parent)) throw new ApiError(403, "drive_folder_limited", "You only see this folder's name: it leads to what is shared with you. Choose one of those folders, or a folder of your own.");
+  if (await inProjectFolder(config, parent)) throw new ApiError(409, "drive_folder_in_project", "This folder is a project, or inside one. A project can't be inside another project.");
+  const from = workspaceContentPath(workspace);
+  const to = join(parent, cleanFolderName(workspace.displayName || workspace.name) || "Project");
+  if (await stat(to).then(() => true, () => false)) throw new ApiError(409, "drive_folder_exists", "A folder with this project's name is already there. Choose another folder, or rename the project first.");
+  await rename(from, to).catch(async (error: NodeJS.ErrnoException) => {
+    // Another volume: copy, then remove the original.
+    if (error.code !== "EXDEV") throw error;
+    await cp(from, to, { recursive: true, errorOnExist: true, force: false });
+    await rm(from, { recursive: true });
+  });
+  await projectsMoved(config, store, from, to);
+  scheduleProjectSync(config, 0);
+  return projectSyncStatus(config, config.workspaces.find((entry) => entry.id === workspace.id) ?? workspace);
+}
+
 export async function projectSyncStatus(config: ServerConfig, workspace: WorkspaceInfo): Promise<ProjectSyncStatus> {
   const fileSharingDisabledReason = await fileSharingBlock(workspace);
+  const localProject = inLocalProjects(workspace);
   const store = await projectSyncStore(config);
   const { orgId, userId } = await connectedOrg(config);
   const link = store.linkByWorkspace(workspace.id);
@@ -1379,6 +1413,7 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
       pausedDeletions: 0,
       ownFolder: false,
       offer: offer ? { projectId: offer.projectId, name: offer.name, ownerUserId: offer.ownerUserId } : null,
+      localProject,
     };
   }
   const round = roundStates.get(keyOf(config));
@@ -1407,6 +1442,7 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
     pausedDeletions: link.report?.heldDeletions ?? 0,
     ownFolder: link.origin === "local" && link.role === "member",
     offer: null,
+    localProject,
   };
 }
 

@@ -31,6 +31,7 @@ import {
   noteProjectFoldersChanged,
   noteProjectFolderMoved,
   noteProjectRenamed,
+  moveProjectToStorage,
   projectSyncOverview,
   projectSyncStatus,
   resolveProjectSync,
@@ -43,7 +44,7 @@ import {
   type ProjectSyncPlatform,
 } from "./project-sync.js";
 import { ReviewStore } from "./reviews/storage.js";
-import { moveLocalProjectFolder, registerLocalProject } from "./routes/workspaces.js";
+import { createLocalProjectFolder, moveLocalProjectFolder, registerLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import * as taskSync from "./task-sync.js";
 import { withSignOutSync } from "./signout-sync.js";
@@ -1961,4 +1962,31 @@ test("Legal storage is the same tree for everyone: the folders above what is sha
   expect(await isLimitedFolder(join(bens, "Clients", "Acme"))).toBe(true);
   expect(await own(join(bens, "Clients", "Acme"))).toEqual(["Claims"]);
   expect(await readFile(join(bens, "Clients", "Acme", "Claims", "claim.txt"), "utf8")).toBe("Statement of claim");
+});
+
+test("Sharing a project of Local projects moves it into Legal storage: its files go, its own data stays", async () => {
+  const { platform, projects, folders } = fakeFirm();
+  const owner = await machine("user_anna", "Anna");
+  const drive = legalworkDriveRoot(owner.config);
+  const akte = (await registerLocalProject(owner.config, { ...await createLocalProjectFolder(owner.config, "Akte"), name: "Akte", preset: "starter" })).workspace;
+  await write(akte, "contract.txt", "Retained contract");
+  expect((await projectSyncStatus(owner.config, akte)).localProject).toBe(true);
+  await mkdir(join(drive, "Clients"), { recursive: true });
+  await mkdir(join(drive, "Clients", "Akte"));
+  await expect(moveProjectToStorage(owner.config, akte, "Clients")).rejects.toThrow("already there");
+  await rm(join(drive, "Clients", "Akte"), { recursive: true });
+
+  const status = await moveProjectToStorage(owner.config, akte, "Clients");
+  expect(status.localProject).toBe(false);
+  const moved = owner.config.workspaces.find((workspace) => workspace.id === akte.id)!;
+  expect(moved.path).toBe(akte.path);
+  expect(workspaceContentPath(moved)).toBe(join(await realpath(drive), "Clients", "Akte"));
+  expect(await read(moved, "contract.txt")).toBe("Retained contract");
+
+  // Shared there, it is at the firm in its folder.
+  await saveProjectSyncSettings(owner.config, moved, settings({ access: "org" }));
+  await runProjectSync(owner.config, { platform });
+  await runProjectSync(owner.config, { platform });
+  const clients = [...folders.values()].find((folder) => folder.name === "Clients");
+  expect([...projects.values()].map((stored) => [stored.record.name, stored.record.parentId])).toEqual([["Akte", clients?.id]]);
 });

@@ -208,6 +208,7 @@ import { assertManagedCommandIntegration, interruptEngineSession } from "./nativ
 import { isInternalSession } from "./native-shared-values.js";
 import { moveLocalProjectFolder, registerWorkspaceRoutes } from "./routes/workspaces.js";
 import { driveProjects } from "./file-storage/drive-projects.js";
+import { storagePath } from "./file-storage/common.js";
 import { prepareConnectorStorage } from "./connectors/store.js";
 import {
   applyGlobalToolPermissions,
@@ -340,6 +341,7 @@ import {
   projectSyncRole,
   projectSyncOverview,
   projectSyncStatus,
+  moveProjectToStorage,
   resolveProjectSync,
   runProjectSync,
   scheduleProjectSync,
@@ -4653,6 +4655,16 @@ function createRoutes(
       parsed.data.scope.calendar = (await projectSyncStore(config)).linkByWorkspace(workspace.id)?.settings.scope.calendar !== false;
     }
     return jsonResponse(await saveProjectSyncSettings(config, workspace, parsed.data));
+  });
+
+  // A project of Local projects moves into Legal storage, to be shared there.
+  addRoute(routes, "POST", "/workspace/:id/project/move-to-storage", "client", async (ctx) => {
+    ensureWritable(config);
+    requireClientScope(ctx, "collaborator");
+    const body = z.object({ path: z.string().max(4096) }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
+    if (!body.success) throw new ApiError(400, "invalid_storage_path", "Choose a folder in Legal storage.");
+    const workspace = await resolveWorkspace(config, syncedWorkspace(ctx.params.id).id);
+    return jsonResponse(await moveProjectToStorage(config, workspace, storagePath(body.data.path)));
   });
 
   addRoute(routes, "DELETE", "/workspace/:id/project/sync", "client", async (ctx) => {

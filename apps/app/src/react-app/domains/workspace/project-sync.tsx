@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useCallback, useState, type ReactElement, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -46,6 +46,7 @@ import { useTaskMembers } from "../tasks/tasks-queries";
 import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store";
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
+import { StorageFolderPicker } from "../files/storage-folder-picker";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -523,10 +524,16 @@ function ProjectShareDialog(props: {
   const [leaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Where in Legal storage a project of Local projects goes when it is shared.
+  const [destination, setDestination] = useState("");
+  const [usable, setUsable] = useState(false);
+  const onUsable = useCallback((next: boolean) => setUsable(next), []);
 
   const data = status.data;
   const shared = data?.mode === "synced";
   const isOwner = !shared || data.role === "owner";
+  // Everything shared is in Legal storage: a project of Local projects goes there first.
+  const moving = Boolean(data?.localProject && isOwner);
   const fileBlock = data?.fileSharingDisabledReason;
   const documentsDisabled = fileBlock !== undefined;
   // Files on a network drive or in a cloud folder stay there for everyone, notes and recordings too.
@@ -568,8 +575,15 @@ function ProjectShareDialog(props: {
 
   // With no one else left, saving ends the sharing: the project stays here.
   const save = (next: ProjectSyncSettings) =>
-    run(() => (shared && alone ? props.client.stopProjectSync(props.workspaceId) : props.client.saveProjectSync(props.workspaceId,
-      documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next)));
+    run(async () => {
+      // Moved first: should sharing fail, the dialog knows the project is in Legal storage now.
+      if (moving && !shared) {
+        queryClient.setQueryData(["project-sync", props.workspaceId], await props.client.moveProjectToStorage(props.workspaceId, destination));
+        void queryClient.invalidateQueries({ queryKey: ["storage-children"] });
+      }
+      return shared && alone ? props.client.stopProjectSync(props.workspaceId) : props.client.saveProjectSync(props.workspaceId,
+        documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next);
+    });
 
   const lastSync = formatTaskDateTime(data?.lastSyncAt);
   const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && documentsDisabled
@@ -695,6 +709,23 @@ function ProjectShareDialog(props: {
               </ul>
             </section>
 
+            {moving && !sharingOff && data.connected ? (
+              <section className="space-y-3">
+                <SectionTitle>{t("project_sync.move_title")}</SectionTitle>
+                <p className="text-sm text-muted-foreground">{t(shared ? "project_sync.move_shared_note" : "project_sync.move_note")}</p>
+                <StorageFolderPicker client={props.client} workspaceId={props.workspaceId} path={destination} disabled={busy} onChange={setDestination} onUsable={onUsable} />
+                {shared ? (
+                  <Button variant="outline" disabled={busy || !usable} onClick={() => void run(async () => {
+                    const next = await props.client.moveProjectToStorage(props.workspaceId, destination);
+                    void queryClient.invalidateQueries({ queryKey: ["storage-children"] });
+                    return next;
+                  })}>
+                    {t("project_sync.move_action")}
+                  </Button>
+                ) : null}
+              </section>
+            ) : null}
+
             <section>
               <SectionTitle>{t("project_sync.scope_title")}</SectionTitle>
               {documentsDisabled ? (
@@ -760,7 +791,7 @@ function ProjectShareDialog(props: {
               <div className="flex gap-3">
                 {!shared || dirty ? <Button variant="ghost" disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button> : null}
                 {!shared || dirty ? (
-                  <Button disabled={busy || !data.connected || (!shared && alone)} onClick={() => void save(settings)}>
+                  <Button disabled={busy || !data.connected || (!shared && alone) || (moving && !shared && !usable)} onClick={() => void save(settings)}>
                     {t(shared ? "common.save" : "project_sync.share")}
                   </Button>
                 ) : (
