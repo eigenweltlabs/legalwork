@@ -249,6 +249,12 @@ export async function resolveMirror(config: ServerConfig, folderId: string): Pro
  * their mirrors start or keep running, the others push and go. Arranged in
  * the background; `syncMirrors` waits for it.
  */
+/** Told when a mirror has everything after it had not: projects can now work in it. */
+const readyListeners = new Set<(config: ServerConfig) => void>();
+export function onMirrorReady(listener: (config: ServerConfig) => void): void {
+  readyListeners.add(listener);
+}
+
 export function setMirrorDemand(config: ServerConfig, folderIds: string[]): void {
   const state = mirrorsOf(config);
   const demand = [...new Set(folderIds)].sort();
@@ -478,7 +484,9 @@ async function round(config: ServerConfig, state: Mirrors, mirror: Mirror): Prom
     await syncFolders({ dir, storage, rootId: mirror.id, remote, agreed: store.folders(mirror.id), before, includes, readOnly });
     if (signal.aborted) return;
     // Held deletions are pending too.
+    const was = mirror.pending;
     mirror.pending = result.pending;
+    if (was !== 0 && mirror.pending === 0) for (const listener of readyListeners) listener(config);
     const settled = mirror.pending === 0 && !result.stale && result.conflicts.length === 0 && result.skipped.length === 0;
     store.saveRound(mirror.id, { pending: mirror.pending, settled });
     if (settled && !state.wanted.has(mirror.id)) {

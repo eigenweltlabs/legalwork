@@ -8,7 +8,7 @@ import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ApiError } from "./errors.js";
 import { canonicalFilePath } from "./file-write-lock.js";
 import { legalStorage } from "./legal-storage/client.js";
-import { allowMirrorDeletions, mirrorDemand, mirrorPending, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
+import { allowMirrorDeletions, mirrorDemand, mirrorPending, onMirrorReady, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
 import { commitRegisteredEngineProjects } from "./project-engine-registration.js";
 import { hashFile, syncExcluded } from "./project-file-sync.js";
 import { workspaceContentPath } from "./project-storage.js";
@@ -107,6 +107,9 @@ export async function settleProjects(config: ServerConfig): Promise<void> {
     published.set(workspace.id, paths);
   }
 }
+
+// A project whose main folder's mirror is now ready works in it at once, not from the next sync round.
+onMirrorReady((config) => void settleProjects(config).catch((error: unknown) => console.warn("[legal-storage] Projects could not move into their folders.", error instanceof Error ? error.message : error)));
 
 /** The Legal storage folders layout 2 projects on this computer connect: their mirrors are kept. */
 export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
