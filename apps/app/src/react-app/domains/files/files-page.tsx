@@ -286,13 +286,14 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
  * file a small people mark, as shared projects have in the sidebar.
  */
 function EntryIcon({ entry }: { entry: StorageEntry }) {
-  const shared = useProjectSyncStore((store) => entry.projectId !== undefined && store.states[entry.projectId] !== undefined);
+  const projectShared = useProjectSyncStore((store) => entry.projectId !== undefined && store.states[entry.projectId] !== undefined);
+  const shared = projectShared || entry.shared === true;
   const title = shared ? t("files.shared") : undefined;
   if (entry.projectId) return <span className="relative shrink-0" title={title}>
     <FolderIcon className="size-6" shared={shared} />
     <Briefcase aria-hidden className="absolute -bottom-0.5 -right-1 size-3 rounded-sm bg-background text-primary" />
   </span>;
-  if (entry.kind === "folder") return <FolderIcon className="size-6 shrink-0" shared={shared} />;
+  if (entry.kind === "folder") return <span className="flex shrink-0" title={title}><FolderIcon className="size-6" shared={shared} /></span>;
   return <span className="relative shrink-0" title={title}>
     <ArtifactIcon type={classifyOpenTarget(entry.name, "file")} className="size-6" />
     {shared && <Users aria-hidden className="absolute -bottom-1 -right-1 size-3.5 rounded-full bg-background p-0.5 text-primary" />}
