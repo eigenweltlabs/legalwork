@@ -35,9 +35,8 @@ export type CreateProjectInput = {
   initializeFromFolders?: boolean;
   /** The project's folders, main first. */
   folders?: ProjectFolderInput[];
-  /** `default` without `folders`: a new folder named after the project, in Legal storage when signed in to a firm, else on this computer. Onboarding's `selected` names a folder on this computer (`folderPath`). */
-  folderMode?: "default" | "selected";
-  folderPath?: string;
+  /** Without `folders`: a new folder named after the project, in Legal storage when signed in to a firm, else on this computer. */
+  folderMode?: "default";
 };
 
 /**

@@ -79,8 +79,8 @@ export function WelcomePage(props: WelcomePageProps) {
                 name: name.trim(),
                 templateId,
                 templateLanguage: currentLocale(),
-                folderMode: folder.trim() ? "selected" : "default",
-                ...(folder.trim() ? { folderPath: folder.trim() } : {}),
+                // A project with folder connections: the folder picked, or the default new folder.
+                ...(folder.trim() ? { folders: [{ kind: "local", path: folder.trim() }] } : { folderMode: "default" }),
               });
             }}>
               <div className="space-y-2">
