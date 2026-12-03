@@ -1,6 +1,6 @@
 # Firm drive: projects anywhere, access by folder
 
-Status: draft for decision. Date: 2026-12-03.
+Status: slice 1 built. Date: 2026-12-03.
 
 ## Goal
 
@@ -79,11 +79,17 @@ A firm that uses only LegalWork has a real document management system: a drive l
 - **Existing projects:** they start in the drive's root. An optional step sorts them by their matter link.
 - **Assistant:** it still sees only the project folder and the folders connected to it, not the folders above.
 
-## Open decisions
+## Decisions
 
-1. Restricted folders (ethical walls) in the first version?
-2. When a linked folder and its matter record differ: the folder decides, with a warning?
-3. Roles: Viewer / Editor / Manager, or keep "everyone with access edits" as today?
-4. SharePoint / Google Drive: read permissions with a firm admin account, or check each member's own sign-in?
-5. Network drives: project sharing now, and the folder secret later?
-6. Sharing with people outside the firm (clients, opposing counsel): later?
+1. No ethical walls (restricted folders).
+2. A folder linked to a client or matter: the Back Office decides who gets its projects, and LegalWork says so when linking.
+3. Access levels Viewer / Editor / Manager: slice 2.
+4. SharePoint / Google Drive: no admin sign-in, no webhooks. Each colleague's LegalWork checks whether their own computer opens the folder, at every sync.
+5. Network drives work the same way: whoever can open the folder gets the project.
+6. Sharing with people outside the firm: later.
+
+## Slices
+
+- **Slice 1 (built):** LegalWork storage as a plain drive on this computer, drives found here, New project in any folder, folder links, "Where do your matters live?", whoever opens a drive folder gets its project.
+- **Slice 2:** LegalWork storage folders and loose files shared with the firm, access levels, inheritance. Needs platform changes and a deploy.
+- **Slice 3:** SharePoint and Google Drive through their APIs, without a sync app.
