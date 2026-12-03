@@ -1,0 +1,35 @@
+import { EventEmitter } from "node:events";
+import { expect, it, vi } from "vitest";
+
+const pg = vi.hoisted(() => ({ clients: [] as EventEmitter[] }));
+vi.mock("pg", async () => {
+  const { EventEmitter } = await import("node:events");
+  class Client extends EventEmitter {
+    constructor() {
+      super();
+      pg.clients.push(this);
+    }
+    async connect() {}
+    async query() {}
+    async end() {}
+  }
+  return { Client };
+});
+
+import { subscribeToSyncPokes, type PokeKind } from "./events.ts";
+
+it("passes a policy change to the firm's machines only, and ignores kinds it does not know", async () => {
+  const firm: PokeKind[] = [];
+  const other: PokeKind[] = [];
+  subscribeToSyncPokes("org_firm", (kind) => firm.push(kind));
+  subscribeToSyncPokes("org_other", (kind) => other.push(kind));
+  await vi.waitFor(() => expect(firm).toEqual(["resync"]));
+  const notify = (payload: unknown) => pg.clients[0].emit("notification", { channel: "eigenwelt_sync", payload: JSON.stringify(payload) });
+  notify({ org: "org_firm", kind: "policy" });
+  notify({ org: "org_firm", kind: "invoices" });
+  notify({ org: "org_firm", kind: "projects" });
+  notify({ org: "org_firm", kind: "wikis" });
+  notify({ org: "org_firm", kind: "hub" });
+  expect(firm).toEqual(["resync", "policy", "projects", "wikis", "hub"]);
+  expect(other).toEqual(["resync"]);
+});

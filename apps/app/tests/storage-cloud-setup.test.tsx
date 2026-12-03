@@ -34,7 +34,7 @@ for (const scenario of [
   { name: "installed member storage without an account needs sign-in", mode: "member", accounts: [], needsSignIn: true },
   { name: "installed member storage with expired sign-in needs attention", mode: "member", accounts: [{ id: "account", createdAt: null, needsReconnect: true }], needsSignIn: true },
   { name: "member storage reuses a valid own-app account without platform sign-in", mode: "member", accounts: [{ id: "account", createdAt: null, needsReconnect: false, source: "custom" }], needsSignIn: false },
-  { name: "shared team account does not require the member's personal sign-in", mode: "team", accounts: [], needsSignIn: false },
+  { name: "a location saved for a shared team account needs the member's own sign-in", mode: "team", accounts: [], needsSignIn: true },
 ]) test(scenario.name, () => {
   const queryClient = cache();
   queryClient.setQueryData(["storage-connections", "workspace"], { connections: [{

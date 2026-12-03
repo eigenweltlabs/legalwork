@@ -1,0 +1,73 @@
+# The data service workspace (data-service/): a firm's own data service, its
+# updater and the data-service-core package. The merge gate (ci-tests.yml) runs
+# it when the change scope (scripts/ci/change-scope.mjs) says data_service.
+name: Data service
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Typecheck, unit and integration tests, builds
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: data-service
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: data-service/package.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24.22.1
+          cache: pnpm
+          cache-dependency-path: data-service/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      # Informational: LegalWork may be ahead of what the data service serves.
+      - name: Where the data service's contract differs from packages/types
+        continue-on-error: true
+        working-directory: .
+        run: node data-service/scripts/sync-contract.mjs --check | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Unit tests
+        run: pnpm test
+      - name: Integration tests against Postgres 16
+        run: pnpm --filter @legalwork/data-service test:integration
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/data_service_test
+      - name: Build the data-service-core package as it is published
+        run: pnpm --filter @eigenweltlabs/data-service-core build
+      - name: Build the data service (fails if Eigenwelt's control-plane packages would be bundled)
+        run: pnpm --filter @legalwork/data-service build
+      - name: Build the updater
+        run: pnpm --filter @legalwork/data-service-updater build
+
+  images:
+    name: Images build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: data-service
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Data service image
+        run: docker build -f self-hosted/Dockerfile --build-arg VERSION=ci -t legalwork-data:ci .
+      - name: Updater image
+        run: docker build -f updater/Dockerfile --build-arg VERSION=ci -t legalwork-data-updater:ci .

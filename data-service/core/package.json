@@ -1,0 +1,76 @@
+{
+  "name": "@eigenweltlabs/data-service-core",
+  "version": "0.1.0",
+  "description": "LegalWork's firm data (projects, files, wikis, Back Office, tasks, calendars, hub, policies, team storage) as Eigenwelt's platform and a firm's own data service serve it.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eigenweltlabs/legalwork.git",
+    "directory": "data-service/core"
+  },
+  "type": "module",
+  "exports": {
+    "./package.json": "./package.json",
+    "./host": "./src/host/index.ts",
+    "./contract": "./src/contract/index.ts",
+    "./back-office/audit-authority": "./src/back-office/audit-authority.js",
+    "./*": "./src/*.ts"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "provenance": true,
+    "exports": {
+      "./package.json": "./package.json",
+      "./host": {
+        "types": "./dist/host/index.d.ts",
+        "default": "./dist/host/index.js"
+      },
+      "./contract": {
+        "types": "./dist/contract/index.d.ts",
+        "default": "./dist/contract/index.js"
+      },
+      "./back-office/audit-authority": {
+        "types": "./dist/back-office/audit-authority.d.ts",
+        "default": "./dist/back-office/audit-authority.js"
+      },
+      "./testing/*": null,
+      "./*": {
+        "types": "./dist/*.d.ts",
+        "default": "./dist/*.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "migrations",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:gcs": "node --env-file=.env.gcs-test.local ./node_modules/vitest/vitest.mjs run src/storage/object-store-google.test.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1140.0",
+    "@aws-sdk/lib-storage": "^3.1140.0",
+    "@aws-sdk/s3-request-presigner": "^3.1140.0",
+    "drizzle-orm": "^0.45.2",
+    "google-auth-library": "^11.1.0",
+    "ical.js": "2.2.1",
+    "node-diff3": "^3.2.1",
+    "pg": "^8.22.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/pg": "^8.20.0",
+    "typescript": "^5",
+    "vitest": "^4.1.10"
+  }
+}

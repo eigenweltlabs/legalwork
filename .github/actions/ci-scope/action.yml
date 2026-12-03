@@ -36,6 +36,8 @@ outputs:
     value: ${{ steps.scope.outputs.alpha }}
   units:
     value: ${{ steps.scope.outputs.units }}
+  data_service:
+    value: ${{ steps.scope.outputs.data_service }}
 runs:
   using: composite
   steps:

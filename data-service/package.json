@@ -1,0 +1,15 @@
+{
+  "name": "@legalwork/data-service-workspace",
+  "private": true,
+  "description": "A firm's own data service for LegalWork, its updater, and the data-service-core package they share with Eigenwelt's platform.",
+  "license": "MIT",
+  "packageManager": "pnpm@11.4.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build": "pnpm -r build"
+  }
+}

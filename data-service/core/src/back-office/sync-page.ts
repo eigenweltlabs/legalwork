@@ -1,0 +1,179 @@
+import { createHash } from "node:crypto";
+import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
+import {
+  BackOfficeModelSchema,
+  BackOfficeViewSchema,
+  readableBackOfficeView,
+  upgradeBackOfficeModel,
+  z,
+  type BackOfficeActor,
+  type BackOfficePageRequestSchema,
+  type BackOfficeRecord,
+  type BackOfficeSyncRecord,
+} from "../contract/index.ts";
+import { db, type Tx } from "../db/client.ts";
+import { backOfficeModels, backOfficeRecords } from "../db/schema.ts";
+import { directoryProjectIds, directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
+import { verifyDirectoryRead } from "./revision-history.ts";
+import { syncProjection, type BackOfficeSyncCapabilities } from "./sync-compatibility.ts";
+import { type DataCaller } from "../host/contract.ts";
+
+const pageSize = 512;
+const isId = (id: unknown): id is string =>
+  typeof id === "string" && z.string().uuid().safeParse(id).success;
+
+export async function recordsById(tx: Tx, org: string, ids: Iterable<string>) {
+  const unique = [...new Set(ids)].filter(isId);
+  if (!unique.length) return [];
+  const rows = await tx
+    .select({ data: backOfficeRecords.data })
+    .from(backOfficeRecords)
+    .where(
+      and(
+        eq(backOfficeRecords.orgId, org),
+        sql`${backOfficeRecords.id} = ANY(${sql.param(unique)}::uuid[])`,
+      ),
+    );
+  return rows.map((row) => parseDirectoryRecord(row.data));
+}
+export async function parentRecords(
+  tx: Tx,
+  org: string,
+  records: BackOfficeRecord[],
+) {
+  const seen = new Set(records.map((row) => row.id));
+  return recordsById(
+    tx,
+    org,
+    records
+      .map((row) => row.values.matter)
+      .filter(isId)
+      .filter((id) => !seen.has(id)),
+  );
+}
+export async function readSyncPage(
+  caller: DataCaller,
+  position: z.infer<typeof BackOfficePageRequestSchema>,
+  since: number,
+  authorize: () => Promise<BackOfficeActor>,
+  settle: string[],
+  capabilities: BackOfficeSyncCapabilities,
+) {
+  return db.transaction(
+    async (tx) => {
+      const actor = await authorize();
+      const [root] = await tx
+        .select()
+        .from(backOfficeModels)
+        .where(eq(backOfficeModels.orgId, caller.orgId));
+      if (!root) return null;
+      const model = BackOfficeModelSchema.parse(root.model);
+      if (
+        upgradeBackOfficeModel(model) !== model ||
+        !(await verifyDirectoryRead(tx, caller.orgId))
+      )
+        return null;
+      const { model: projectedModel, accessKey, previewFields } = syncProjection(model, capabilities);
+      const projectIds = await directoryProjectIds(tx, caller);
+      // A sharing change to a matter may change visibility of every child. A
+      // project membership change can revoke links without advancing the CRM cursor.
+      const epochs =
+        await tx.execute(sql`SELECT max((result->>'cursor')::bigint) AS epoch
+      FROM back_office_operations WHERE org_id=${caller.orgId} AND result ? 'reauthorize'`);
+      const access = createHash("sha256")
+        .update(
+          JSON.stringify([
+            "project-bound-time",
+            caller.orgId,
+            actor,
+            model.revision,
+            [...projectIds].sort(),
+            epochs.rows[0]?.epoch ?? null,
+            ...(accessKey ? [accessKey] : []),
+          ]),
+        )
+        .digest("hex");
+      const reset = position.access !== access || since > root.cursor;
+      const through = reset
+        ? root.cursor
+        : Math.min(position.through ?? root.cursor, root.cursor);
+      const sinceCursor = reset ? 0 : since;
+      let after = reset ? undefined : position.after;
+      const project = async (rows: BackOfficeRecord[]) =>
+        directorySnapshotRecords(
+          projectedModel,
+          rows,
+          actor,
+          projectIds,
+          await parentRecords(tx, caller.orgId, rows),
+          previewFields,
+        );
+      const visible: BackOfficeSyncRecord[] = [];
+      // Seek through inaccessible rows internally. Only visible IDs may appear
+      // as continuation tokens. Initial reads also include imported seq=0 rows.
+      if (reset || sinceCursor < through || after) {
+        while (visible.length <= pageSize) {
+          const rows = await tx
+            .select({ data: backOfficeRecords.data, id: backOfficeRecords.id })
+            .from(backOfficeRecords)
+            .where(
+              and(
+                eq(backOfficeRecords.orgId, caller.orgId),
+                sinceCursor
+                  ? gt(backOfficeRecords.seq, sinceCursor)
+                  : undefined,
+                lte(backOfficeRecords.seq, through),
+                after ? gt(backOfficeRecords.id, after) : undefined,
+              ),
+            )
+            .orderBy(asc(backOfficeRecords.id))
+            .limit(pageSize + 1);
+          visible.push(
+            ...(await project(
+              rows.map((row) => parseDirectoryRecord(row.data)),
+            )),
+          );
+          if (rows.length < pageSize + 1) break;
+          after = rows[rows.length - 1].id;
+        }
+      }
+      const next = visible.length > pageSize ? visible[pageSize - 1].id : null;
+      const records = visible.slice(0, pageSize);
+      const views = z.array(BackOfficeViewSchema).parse(root.views);
+      const filterIds = views
+        .flatMap((view) => [
+          ...Object.values(view.filters).flat(),
+          ...(view.filterCriteria?.conditions.flatMap(
+            (condition) => condition.values,
+          ) ?? []),
+        ])
+        .filter(isId);
+      const readable = new Set(
+        (await project(await recordsById(tx, caller.orgId, filterIds))).map(
+          (row) => row.id,
+        ),
+      );
+      if (settle.length) {
+        const known = new Set(records.map((row) => row.id));
+        records.push(
+          ...(
+            await project(await recordsById(tx, caller.orgId, settle))
+          ).filter((row) => !known.has(row.id)),
+        );
+      }
+      return {
+        protocol: 1 as const,
+        nativeLinks: true,
+        orderedListFields: true,
+        cursor: through,
+        model: projectedModel,
+        records,
+        views: views.flatMap(
+          (view) => readableBackOfficeView(view, projectedModel, actor, readable) ?? [],
+        ),
+        page: { access, reset, next, latest: root.cursor },
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}

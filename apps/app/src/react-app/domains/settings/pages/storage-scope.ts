@@ -11,7 +11,7 @@ export function storageConnectionsForScope(connections: StorageConnection[], sco
 /** Team installation and the member's saved sign-in are independent. */
 export function storageNeedsSignIn(connection: StorageConnection, status?: ConnectorStatus) {
   const config = connection.config;
-  if (!status || !connection.enabled || config.kind !== "oauth" || config.sharingMode === "team"
+  if (!status || !connection.enabled || config.kind !== "oauth"
     || !connectorDefinitions.some(provider => provider.kind === "files" && provider.id === config.provider)) return false;
   const provider = status.connectors.find(provider => provider.id === config.provider);
   return !provider || !connectorIsConnected(provider)

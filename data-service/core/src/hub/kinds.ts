@@ -1,0 +1,45 @@
+import { z } from "zod";
+import type { DataFeature } from "../host/contract.ts";
+
+// Team-hub categories mirror the LegalWork app's local surfaces. `integration`
+// (legacy, migrated to `mcp`) and `preset` stay accepted for older clients but
+// are not offered in the UI.
+export const HUB_KINDS = ["skill", "workflow", "mcp", "plugin", "review_set"] as const;
+export type HubKind = (typeof HUB_KINDS)[number];
+
+/** Every kind the API accepts (UI kinds + retained legacy/deferred kinds). */
+export const KindSchema = z.enum(["skill", "workflow", "mcp", "plugin", "integration", "preset", "review_set"]);
+
+/** Who gets an item: installed for everyone (members cannot remove it), or offered for members to add themselves. */
+export const HUB_INSTALLATIONS = ["automatic", "optional"] as const;
+export type HubInstallation = (typeof HUB_INSTALLATIONS)[number];
+
+/** Human title from a hub slug: "nda-review" -> "Nda Review". A prompt set is named by a person already. */
+export function prettifyHubName(slug: string, kind?: string): string {
+  if (kind === "review_set") return slug;
+  return slug.replace(/[-_]+/g, " ").trim().replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Kinds an admin adds on the platform and decides who gets. Engine plugins are code for developers, not a firm's to hand out. */
+export const ADDABLE_KINDS = ["mcp", "skill", "workflow", "review_set"] as const;
+export type AddableKind = (typeof ADDABLE_KINDS)[number];
+
+export function isAddableKind(kind: string): kind is AddableKind {
+  return ADDABLE_KINDS.some((each) => each === kind);
+}
+
+/** Subscription feature each kind is gated behind. */
+export const KIND_FEATURE: Record<string, DataFeature> = {
+  skill: "admin_hub",
+  workflow: "admin_hub",
+  mcp: "admin_hub",
+  plugin: "admin_hub",
+  integration: "admin_hub",
+  preset: "settings_presets",
+  review_set: "admin_hub",
+};
+
+/** Who shared a hub item, as the hub lists show it. */
+export function sharerLabel(userId: string, email: string | null, name: string | null): string {
+  return email ?? name ?? `${userId.slice(0, 12)}…`;
+}

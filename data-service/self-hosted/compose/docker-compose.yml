@@ -1,0 +1,131 @@
+# A firm's own data service on a single machine (docs/data-service.md): Postgres 16,
+# S3-compatible storage (RustFS), the data service, its updater, and Caddy for
+# HTTPS with automatic certificates. The settings are in .env (copy .env.example).
+#
+#   ./generate-keys.sh >> .env     # once; keep the keys with your backups
+#   docker compose up -d
+#   docker compose logs -f data    # shows the connect code for the Data service page
+# Before the first start, a firm admin creates a connect token on the Data
+# service page: DATA_SERVICE_CONNECT_TOKEN in .env.
+#
+# Two DNS names must point at this machine, ports 80 and 443 open:
+#   DATA_HOST (LegalWork and the platform's pages reach the data service there)
+#   S3_HOST   (LegalWork uploads and downloads files there, with signed links)
+
+name: legalwork-data
+
+services:
+  # The superuser (postgres, POSTGRES_PASSWORD) is yours, for maintenance. On an
+  # empty volume, postgres-init.sh makes the data service's own login: it owns the
+  # database legalwork and creates its roles, but is no superuser.
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      DATA_SERVICE_DB_PASSWORD: ${DATA_SERVICE_DB_PASSWORD:?set DATA_SERVICE_DB_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/data-service.sh:ro
+    healthcheck:
+      # Over TCP: during the first start's setup Postgres answers only on its socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "legalwork", "-d", "legalwork"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  s3:
+    image: rustfs/rustfs:1.0.0
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+    volumes:
+      - s3:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Creates the bucket once; does nothing when it exists.
+  bucket:
+    image: amazon/aws-cli:2.27.0
+    depends_on:
+      s3:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      BUCKET: ${BUCKET}
+    entrypoint: ["sh", "-c", "aws --endpoint-url http://s3:9000 s3api head-bucket --bucket \"$$BUCKET\" 2>/dev/null || aws --endpoint-url http://s3:9000 s3 mb \"s3://$$BUCKET\""]
+    restart: "no"
+
+  data:
+    # By digest; the updater sets the version it installed (DATA_SERVICE_IMAGE in .env).
+    image: ${DATA_SERVICE_IMAGE:?set DATA_SERVICE_IMAGE in .env, by digest from the release notes}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bucket:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://legalwork:${DATA_SERVICE_DB_PASSWORD}@postgres:5432/legalwork
+      DATA_SERVICE_PUBLIC_URL: https://${DATA_HOST:?set DATA_HOST in .env}
+      DATA_SERVICE_PLATFORM_URL: ${DATA_SERVICE_PLATFORM_URL:?set DATA_SERVICE_PLATFORM_URL in .env}
+      # From a firm admin (Data service page); needed until an admin approved this data service.
+      DATA_SERVICE_CONNECT_TOKEN: ${DATA_SERVICE_CONNECT_TOKEN:-}
+      HUB_SECRET_ENC_KEY: ${HUB_SECRET_ENC_KEY:?run ./generate-keys.sh >> .env}
+      HUB_SECRET_ENC_KEY_VERSION: "1"
+      BACK_OFFICE_AUDIT_PRIVATE_KEY: ${BACK_OFFICE_AUDIT_PRIVATE_KEY:?run ./generate-keys.sh >> .env}
+      BACK_OFFICE_AUDIT_ENCRYPTION_KEY: ${BACK_OFFICE_AUDIT_ENCRYPTION_KEY:?run ./generate-keys.sh >> .env}
+      DATA_SERVICE_UPDATER_TOKEN: ${DATA_SERVICE_UPDATER_TOKEN:?run ./generate-keys.sh >> .env}
+      # The storage's public name: LegalWork gets links signed for it. The data
+      # service reaches the same name through Caddy on this machine.
+      STORAGE_S3_ENDPOINT: https://${S3_HOST:?set S3_HOST in .env}
+      STORAGE_S3_REGION: ${S3_REGION:-us-east-1}
+      STORAGE_S3_BUCKET: ${BUCKET:?set BUCKET in .env}
+      STORAGE_S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      STORAGE_S3_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+    extra_hosts:
+      - "${S3_HOST}:host-gateway"
+
+  # Updates the data service when the Data service page allows it, to releases
+  # Eigenwelt's release key signed; if the new version does not serve, the previous
+  # one runs again (docs/data-service.md, Updates). It needs the Docker socket, and this
+  # folder to keep DATA_SERVICE_IMAGE and DATA_SERVICE_VERSION in .env current.
+  # Without it, update by hand: set DATA_SERVICE_IMAGE and DATA_SERVICE_VERSION from
+  # the release notes and run docker compose up -d.
+  updater:
+    image: ${UPDATER_IMAGE:?set UPDATER_IMAGE in .env, by digest from the release notes}
+    restart: unless-stopped
+    depends_on: [data]
+    environment:
+      DATA_SERVICE_URL: http://data:8080
+      DATA_SERVICE_UPDATER_TOKEN: ${DATA_SERVICE_UPDATER_TOKEN}
+      UPDATER_TARGET: docker
+      DATA_SERVICE_CONTAINER: legalwork-data-data-1
+      UPDATER_ENV_FILE: /compose/.env
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/compose
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DATA_HOST: ${DATA_HOST}
+      S3_HOST: ${S3_HOST}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+volumes:
+  postgres:
+  s3:
+  caddy:
