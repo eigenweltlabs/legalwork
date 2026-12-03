@@ -46,7 +46,9 @@ export const REAL_DRIVE: Omit<DrivePlatform, "storage"> = {
 
 type LocalFolder = { id: string; path: string; name: string; parentId: string | null; depth: number };
 /** A folder from the firm: one this user sees, or one above it by name only. */
-type Incoming = Pick<RemoteFolder, "id" | "name" | "parentId" | "ownerUserId"> & { permission: DriveFolderState["permission"] };
+type Incoming = Pick<RemoteFolder, "id" | "name" | "parentId" | "ownerUserId"> & { permission: DriveFolderState["permission"]; access?: RemoteFolder["access"]; members?: RemoteFolder["members"] };
+/** Shared with anyone besides its owner: the whole firm, or someone named. */
+const sharedOf = (folder: Incoming) => folder.access === "org" || (folder.members?.length ?? 0) > 0;
 export type DriveSyncResult = { created: number; arrived: number; removed: number; files: number };
 
 const exists = (path: string) => stat(path).then(() => true, () => false);
@@ -143,7 +145,7 @@ export async function runDriveSync(input: {
     const parent = [...local.values()].find((other) => other.path === dirname(path));
     const parentId = parent?.id ?? null;
     local.set(folder.id, { id: folder.id, path, name: basename(path), parentId, depth: (parent?.depth ?? 0) + 1 });
-    await writeFolderId(path, folder.id, folder.permission === "limited");
+    await writeFolderId(path, folder.id, { limited: folder.permission === "limited", shared: sharedOf(folder) });
     save({ ...folder, parentId }, path);
   };
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -186,8 +188,9 @@ export async function runDriveSync(input: {
         // A limited folder's name and place are the firm's: changed here, they go back.
         const changedHere = folder.permission !== "limited" && stored !== null && stored.permission !== "limited" && (here.name !== stored.name || here.parentId !== stored.parentId);
         if (changedHere) {
-          // Renamed or moved here meanwhile: that goes to the firm below; only the role and owner come back.
+          // Renamed or moved here meanwhile: that goes to the firm below; only the role, owner and sharing come back.
           store.saveDriveFolder({ ...stored, permission: folder.permission, ownerUserId: folder.ownerUserId });
+          await writeFolderId(here.path, folder.id, { shared: sharedOf(folder) });
           continue;
         }
         // Renamed or moved at the firm: here too, unless a folder of that name is in the way.

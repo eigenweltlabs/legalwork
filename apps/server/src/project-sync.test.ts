@@ -1932,6 +1932,12 @@ test("Legal storage is the same tree for everyone: the folders above what is sha
   expect(await isLimitedFolder(join(bens, "Clients"))).toBe(true);
   expect(await isLimitedFolder(join(bens, "Clients", "Acme"))).toBe(true);
   expect(await isLimitedFolder(join(bens, "Clients", "Acme", "Claims"))).toBe(false);
+  // Shared folders say so on both computers, for the Files page; a folder above by name only does not.
+  const sharedMark = async (folder: string) => JSON.parse(await readFile(join(folder, ".legalwork-folder.json"), "utf8")).shared === true;
+  await runProjectSync(owner.config, { platform });
+  expect(await sharedMark(join(bens, "Clients", "Acme", "Claims"))).toBe(true);
+  expect(await sharedMark(join(annas, "Clients", "Acme", "Claims"))).toBe(true);
+  expect(await sharedMark(join(bens, "Clients", "Acme"))).toBe(false);
   const [copy] = projectsOf(member.config);
   expect(workspaceContentPath(copy)).toBe(join(await realpath(bens), "Clients", "Beta", "Dispute"));
 

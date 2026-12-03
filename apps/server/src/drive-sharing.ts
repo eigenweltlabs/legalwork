@@ -3,7 +3,7 @@ import { patchRemoteFolder, readRemoteFolder, type FolderRole, type RemoteFolder
 import { requireIntakeClient } from "./eigenwelt-intake.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { ApiError } from "./errors.js";
-import { readFolderId } from "./file-storage/disk-drive.js";
+import { readFolderId, writeFolderId } from "./file-storage/disk-drive.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { scheduleProjectSync } from "./project-sync.js";
 import type { ServerConfig } from "./types.js";
@@ -48,7 +48,9 @@ export async function folderSharing(config: ServerConfig, folder: string): Promi
 export async function shareFolder(config: ServerConfig, folder: string, input: FolderSharingInput): Promise<FolderSharing> {
   const id = await syncedId(config, folder);
   if (!id) throw new ApiError(409, "folder_not_synced", "This folder is not at your firm yet. Sign in to your firm and wait for Legal storage to sync.");
-  await patchRemoteFolder(await firm(config), id, input);
+  const folderAfter = await patchRemoteFolder(await firm(config), id, input);
+  // Shown as shared right away; the next round tells the rest of the folder too.
+  if (folderAfter) await writeFolderId(folder, id, { shared: folderAfter.access === "org" || folderAfter.members.length > 0 });
   scheduleProjectSync(config, 0);
   return folderSharing(config, folder);
 }

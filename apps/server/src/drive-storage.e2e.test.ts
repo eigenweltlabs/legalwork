@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { projectReferenceDirectory } from "./back-office/project-references.js";
+import { legalworkDriveRoot } from "./file-storage/disk-drive.js";
 import { readProjectDetails } from "./project-store.js";
 import { startServer } from "./server.js";
 import type { ServerConfig } from "./types.js";
@@ -41,8 +42,8 @@ afterAll(async () => {
 });
 
 const headers = { authorization: "Bearer drive-client", "x-legalwork-host-token": "drive-host", "content-type": "application/json" };
-type Entry = { path: string; name: string; kind: "file" | "folder"; details?: { matter?: string; client?: string }; localPath?: string; projectId?: string; link?: { recordId: string } };
-type Page = { entries: Entry[]; folder?: { projectId?: string; inProject?: boolean; link?: { recordId: string; name: string } } };
+type Entry = { path: string; name: string; kind: "file" | "folder"; details?: { matter?: string; client?: string }; localPath?: string; projectId?: string; link?: { recordId: string }; limited?: boolean; shared?: boolean };
+type Page = { entries: Entry[]; folder?: { projectId?: string; inProject?: boolean; link?: { recordId: string; name: string }; limited?: boolean; shared?: boolean } };
 const drive = (id: string) => `${server}/workspace/ws_home/storage/${id}`;
 const page = async (path: string, id = "firm"): Promise<Page> => {
   const response = await fetch(`${drive(id)}/children?${new URLSearchParams({ path })}`, { headers });
@@ -135,3 +136,26 @@ test("Legal storage is a plain drive: folders and files anywhere, and projects i
   // Projects in no drive are listed apart, only on this computer.
   expect(await names("", "projects")).toEqual(["Home"]);
 }, 60_000);
+
+
+test("Legal storage lists what is shared, and the folders seen by name only, which take nothing", async () => {
+  const top = legalworkDriveRoot(config);
+  const mark = (folder: string, flags: object) => writeFile(join(folder, ".legalwork-folder.json"), JSON.stringify({ version: 1, id: crypto.randomUUID(), ...flags }));
+  await mkdir(join(top, "Above", "Shared", "Inside"), { recursive: true });
+  await mark(join(top, "Above"), { limited: true });
+  await mark(join(top, "Above", "Shared"), { shared: true });
+  await writeFile(join(top, "Above", "Shared", "letter.txt"), "Letter");
+
+  const above = await page("Above");
+  expect(above.folder).toMatchObject({ limited: true });
+  expect(above.folder?.shared).toBeUndefined();
+  expect(above.entries).toEqual([expect.objectContaining({ name: "Shared", shared: true })]);
+  expect((await page("")).entries.find((entry) => entry.name === "Above")).toMatchObject({ limited: true });
+  // What is in a shared folder is shared too.
+  const shared = await page("Above/Shared");
+  expect(shared.folder?.shared).toBe(true);
+  expect(shared.entries.map((entry) => [entry.name, entry.shared])).toEqual([["Inside", true], ["letter.txt", true]]);
+  // Nothing goes into a folder seen by name only, nor out of it.
+  expect((await send("POST", `${drive("firm")}/folders`, { path: "Above/Mine" })).status).toBe(403);
+  expect((await send("PUT", `${drive("firm")}/folder-link`, { path: "Above", record: null })).status).toBe(403);
+});

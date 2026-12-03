@@ -155,9 +155,10 @@ async function projectDetails(records: Directory, project: Project): Promise<Sto
 
 /**
  * What LegalWork keeps in a folder: its id at the firm (Legal storage), the
- * client or matter it names, and whether this user sees only its name there.
+ * client or matter it names, whether this user sees only its name there, and
+ * whether it is shared with anyone besides its owner.
  */
-const markerSchema = z.object({ version: z.literal(1), id: z.string().uuid().optional(), record: folderLinkSchema.optional(), limited: z.literal(true).optional() });
+const markerSchema = z.object({ version: z.literal(1), id: z.string().uuid().optional(), record: folderLinkSchema.optional(), limited: z.literal(true).optional(), shared: z.literal(true).optional() });
 type FolderMarker = z.infer<typeof markerSchema>;
 
 async function readMarker(folder: string): Promise<FolderMarker> {
@@ -184,11 +185,22 @@ export async function readFolderId(folder: string): Promise<string | null> {
   return (await readMarker(folder)).id ?? null;
 }
 
-/** A folder's id at the firm, and whether this user sees only its name there (limited access). */
-export async function writeFolderId(folder: string, id: string, limited = false): Promise<void> {
-  const { limited: was, ...marker } = await readMarker(folder);
-  if (marker.id === id && Boolean(was) === limited) return;
-  await writeMarker(folder, { ...marker, id, ...(limited ? { limited: true } : {}) });
+/**
+ * A folder's id at the firm, whether this user sees only its name there
+ * (limited access), and whether it is shared with anyone besides its owner.
+ */
+export async function writeFolderId(folder: string, id: string, flags: { limited?: boolean; shared?: boolean } = {}): Promise<void> {
+  const { limited, shared, ...marker } = await readMarker(folder);
+  if (marker.id === id && Boolean(limited) === Boolean(flags.limited) && Boolean(shared) === Boolean(flags.shared)) return;
+  await writeMarker(folder, { ...marker, id, ...(flags.limited ? { limited: true } : {}), ...(flags.shared ? { shared: true } : {}) });
+}
+
+/** Whether a folder of Legal storage, or one above it up to `root`, is shared with anyone besides its owner. */
+async function sharedHere(folder: string, root: string): Promise<boolean> {
+  for (let current = folder, depth = 0; within(root, current) && current !== root && depth < 64; current = dirname(current), depth++) {
+    if ((await readMarker(current)).shared) return true;
+  }
+  return false;
 }
 
 /** A folder of Legal storage whose name and place only are this user's: nothing goes in or changes there. */
@@ -314,6 +326,8 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
     const directoryPath = await onDisk(path);
     const names = await readdir(directoryPath, { withFileTypes: true }).catch(() => { throw missing(); });
     const inherited = await folderRecords(directoryPath);
+    // Shared with someone, here or by a folder above: what is in it is shared too.
+    const shared = await sharedHere(await real(directoryPath), await real(target.root));
     const entries = await Promise.all(names
       // What sync apps and Office leave beside documents, and LegalWork's own notes, are not documents.
       .filter((item) => !item.name.startsWith(".") && !item.name.startsWith("~$") && (item.isFile() || item.isDirectory()))
@@ -321,14 +335,14 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
         const local = join(directoryPath, item.name);
         const info = await stat(local);
         const entryPath = [...target.base, ...target.rel, item.name].join("/");
-        if (!item.isDirectory()) return { path: entryPath, name: item.name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath: local };
+        if (!item.isDirectory()) return { path: entryPath, name: item.name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath: local, ...(shared ? { shared: true } : {}) };
         const project = byRoot.get(await real(local));
         // The folder's own link, or for a project's folder the record in its details unless the folders above name it already: shown as a badge.
         const link = await readFolderLink(local) ?? (project ? await projectBadge(project.workspace, inherited) : null);
         const linkName = link ? recordName(records, link.recordId) : "";
         const details = project ? await projectDetails(records, project)
           : link ? recordDetails(records, link.objectId === "matters" ? [link.recordId] : [], link.objectId === "clients" ? [link.recordId] : []) : undefined;
-        return folder(entryPath, item.name, { modifiedAt: info.mtime.toISOString(), localPath: local, ...(project ? { projectId: project.workspace.id } : {}), ...(link && linkName ? { link: { ...link, name: linkName } } : {}), ...(details ? { details } : {}), ...(await isLimitedFolder(local) ? { limited: true } : {}) });
+        return folder(entryPath, item.name, { modifiedAt: info.mtime.toISOString(), localPath: local, ...(project ? { projectId: project.workspace.id } : {}), ...(link && linkName ? { link: { ...link, name: linkName } } : {}), ...(details ? { details } : {}), ...(await isLimitedFolder(local) ? { limited: true } : {}), ...(!project && (shared || (await readMarker(local)).shared) ? { shared: true } : {}) });
       }));
     const here = await real(directoryPath);
     const hereProject = byRoot.get(here);
@@ -340,6 +354,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
       ...(containing ? { projectId: containing.workspace.id, inProject: true } : {}),
       ...(link ? { link: { ...link, name: recordName(records, link.recordId) } } : {}),
       ...(await isLimitedFolder(here) ? { limited: true } : {}),
+      ...(shared ? { shared: true } : {}),
       records: {
         ...(inherited.matter ? { matter: { ...inherited.matter, name: recordName(records, inherited.matter.recordId) } } : {}),
         ...(inherited.client ? { client: { ...inherited.client, name: recordName(records, inherited.client.recordId) } } : {}),
