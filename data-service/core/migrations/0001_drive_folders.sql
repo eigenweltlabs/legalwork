@@ -1,4 +1,4 @@
--- Legal storage's folders, shared like projects: a folder is a row of its
+-- LegalWork storage's folders, shared like projects: a folder is a row of its
 -- own kind in `projects`, with its loose files in `project_files`. Folders and
 -- projects sit in a folder (`parent_id`), and whoever may see a folder sees
 -- what is in it. A grant has a role: viewers read, editors also write,
