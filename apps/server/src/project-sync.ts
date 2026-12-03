@@ -1353,8 +1353,9 @@ function stateOf(
   return "synced";
 }
 
-/** A project in Local projects: its files in the folder LegalWork made for it, beside its own data. */
-const inLocalProjects = (workspace: WorkspaceInfo) => workspace.workspaceType === "local" && workspace.contentPath !== undefined && resolve(dirname(workspace.contentPath)) === resolve(workspace.path);
+/** A project in Local projects: its files in the folder LegalWork made for it, beside its own data. Wikis are shared their own way. */
+const inLocalProjects = (workspace: WorkspaceInfo) => workspace.workspaceType === "local" && workspace.preset !== "wiki" && workspace.preset !== "main-assistant"
+  && workspace.contentPath !== undefined && resolve(dirname(workspace.contentPath)) === resolve(workspace.path);
 
 /**
  * A project of Local projects goes into Legal storage, in a new folder named

@@ -54,7 +54,7 @@ export function StorageFolderPicker(props: {
             {entry.limited && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label={t("files.limited")} />}
             <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
           </button>)}
-          {!folders.length && !here?.limited && <p className="p-3 text-sm text-muted-foreground">{t("files.empty_folder")}</p>}
+          {!folders.length && !here?.limited && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_empty")}</p>}
         </>}
     </div>
   </div>;
