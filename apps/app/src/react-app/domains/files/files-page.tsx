@@ -197,9 +197,6 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
         {index > 0 && <ChevronRight className="size-3.5 shrink-0" />}
         <button type="button" onClick={crumb.onClick} className={cn("truncate rounded px-1 hover:text-foreground", index === crumbs.length - 1 && "font-medium text-foreground")}>{crumb.label}</button>
       </span>)}
-      {here?.link && <Badge variant="secondary" className="ml-2 shrink-0 cursor-pointer gap-1 font-normal" onClick={() => setLinking({ path, name: path.split("/").at(-1) ?? "" })}>
-        {here.link.objectId === "matters" ? <Building2 className="size-3" /> : <UserRound className="size-3" />}{here.link.name || t("projects.reference.unavailable")}
-      </Badge>}
     </nav> : <div className="pb-3" />}
     <div className="mx-8 mb-6 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70"
       onDragOver={(event) => { if (filesHere && event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDropTarget(""); } }}
@@ -274,7 +271,7 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
       </DialogContent>
     </Dialog>
     {linking && root && client && workspaceId && <FolderLinkDialog client={client} workspaceId={workspaceId} root={root} path={linking.path} name={linking.name}
-      current={linking.path === path ? here?.link : entries.find((entry) => entry.path === linking.path)?.link}
+      current={entries.find((entry) => entry.path === linking.path)?.link}
       onClose={() => setLinking(null)} onSaved={() => { setLinking(null); refresh(); }} />}
     {sharing && root && client && workspaceId && <FolderShareDialog client={client} workspaceId={workspaceId} storageId={root.id} path={sharing.path} name={sharing.name} onClose={() => setSharing(null)} />}
   </div>;

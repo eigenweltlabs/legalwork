@@ -45,7 +45,7 @@ Any folder can be linked, whether it is a project or not. Right-click a folder o
 - In **LegalWork storage**, the Back Office decides who gets the folder's projects: they are shared as the client or matter is. The window says with whom before you link. Projects already in the folder that you own are shared that way too.
 - On a network drive or in a sync folder, whoever can open the folder gets its projects (see [Projects and sharing](projects-sharing.md)).
 
-To change or remove a link, open the folder and select its client or matter beside the path, or use **Link to client or matter…** again.
+To change or remove a link, use **Link to client or matter…** again.
 
 ### Work with documents
 
