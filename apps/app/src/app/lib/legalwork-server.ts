@@ -22,7 +22,7 @@ import type { UsageControlAction, UsageControlView } from "@legalwork/types/usag
 import type { OrgPolicyKey } from "@legalwork/types/org-policy";
 import type { OrgPolicyView } from "@legalwork/types/org-policy-view";
 import type { FirmHubSkillFile, FirmHubView } from "@legalwork/types/firm-hub";
-import type { RemoteFolderSelection, ProjectRemoteFolder, ProjectRemoteFolderStatus, ProjectFolders, ProjectFolderLocation } from "@legalwork/types/workspace";
+import type { RemoteFolderSelection, ProjectRemoteFolder, ProjectRemoteFolderStatus, ProjectFolders, ProjectFolderLocation, ProjectFolderAccessGap, ProjectFolderInput, ProjectFolderStatus } from "@legalwork/types/workspace";
 import type { SearchSourceReference, SearchSourcePage } from "@legalwork/types/search";
 import type { ContentSearchResponse } from "@legalwork/types/search";
 import type { JevSearchProgress, JevSearchResults } from "@legalwork/types/corpus";
@@ -2051,7 +2051,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     getProjectDetails: (workspaceId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken }),
     updateProjectDetails: (workspaceId: string, payload: { revision: number; fields: ProjectField[] }) =>
       requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken, method: "PATCH", body: payload }),
-    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; parentFolder?: string }) =>
+    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; folders?: ProjectFolderInput[] }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/local", {
         token,
         hostToken,
@@ -2720,6 +2720,17 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     connectSharedProjectFolder: (workspaceId: string, folderId: string, path?: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/shared/${encodeURIComponent(folderId)}`, { token, hostToken, method: "POST", body: path ? { path } : {}, timeoutMs: 30_000 }),
     disconnectProjectFolder: (workspaceId: string, folderId: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/${encodeURIComponent(folderId)}`, { token, hostToken, method: "DELETE", timeoutMs: 30_000 }),
     folderLocation: (path: string) => requestJson<ProjectFolderLocation>(baseUrl, "/folders/location", { token, hostToken, method: "POST", body: { path }, timeoutMs: 30_000 }),
+    /** A project's folder connections (layout 2); `layout: "legacy"` for projects made before them. */
+    projectFolderConnections: (workspaceId: string) => requestJson<{ layout: 2 | "legacy"; folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2`, { token, hostToken, timeoutMs: 30_000 }),
+    addProjectFolderConnection: (workspaceId: string, folder: ProjectFolderInput) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2`, { token, hostToken, method: "POST", body: { folder }, timeoutMs: 120_000 }),
+    removeProjectFolderConnection: (workspaceId: string, connectionId: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}`, { token, hostToken, method: "DELETE", timeoutMs: 30_000 }),
+    shareProjectFolderConnection: (workspaceId: string, connectionId: string, shared: boolean) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}`, { token, hostToken, method: "PATCH", body: { shared }, timeoutMs: 30_000 }),
+    makeMainProjectFolderConnection: (workspaceId: string, connectionId: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/main`, { token, hostToken, method: "POST", timeoutMs: 30_000 }),
+    /** Uploads the folder into a new Legal storage folder; the connection shows `copying` until done. */
+    copyProjectFolderToLegalStorage: (workspaceId: string, connectionId: string, input: { parentId: string | null; name: string }) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/copy-to-legal-storage`, { token, hostToken, method: "POST", body: input, timeoutMs: 3_600_000 }),
+    syncProjectFolderConnections: (workspaceId: string) => requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/sync`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
+    /** Who of the project's people cannot open its shared Legal storage folders. */
+    projectFolderAccess: (workspaceId: string) => requestJson<{ gaps: ProjectFolderAccessGap[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/access`, { token, hostToken, timeoutMs: 60_000 }),
     storageRoots: (workspaceId: string) =>
       requestJson<{ roots: StorageRoot[]; unavailableRoots?: StorageRoot[]; teamError?: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/roots`, { token, hostToken, timeoutMs: 30_000 }),
     storageChildren: (workspaceId: string, id: string, path: string, cursor?: string) =>
@@ -3015,15 +3026,6 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       requestJson<ProjectSyncStatus>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/sync`, {
         token,
         hostToken,
-        timeoutMs: timeouts.config,
-      }),
-    /** A project of Local projects goes into the folder `path` of Legal storage, to be shared there. */
-    moveProjectToStorage: (workspaceId: string, path: string) =>
-      requestJson<ProjectSyncStatus>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/move-to-storage`, {
-        token,
-        hostToken,
-        method: "POST",
-        body: { path },
         timeoutMs: timeouts.config,
       }),
     /** Turn sync on, or change who sees the project and what it syncs (its owner). */

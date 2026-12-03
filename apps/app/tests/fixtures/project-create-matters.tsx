@@ -45,10 +45,13 @@ catalog.templates[0].fields.push(
   { id: "venue", label: "Offices", type: "backoffice", objectId: "offices", multiple: true, value: null },
 );
 let recordWrites = 0;
+const clientsFolderId = crypto.randomUUID();
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   getProjectTemplates: async () => catalog,
   projectFolderSources: async () => ({ sources: [] }),
+  storageRoots: async () => ({ roots: [{ id: "firm", name: "Legal storage", kind: "firm" as const, writable: true }] }),
+  storageChildren: async (_workspaceId: string, _id: string, path: string) => ({ entries: path ? [] : [{ path: "Clients", name: "Clients", kind: "folder" as const, size: null, modifiedAt: null, id: clientsFolderId }], folder: {} }),
   backOffice: async (path: string, options?: { body?: unknown }) => {
     if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"),
       records: store.records("local", actor), views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
@@ -63,10 +66,10 @@ const host = document.createElement("div"); document.body.append(host);
 const root = createRoot(host);
 const submissions: CreateProjectInput[] = [];
 let closeRequests = 0;
-async function render(open = true, error: string | null = null) {
+async function render(open = true, error: string | null = null, workspaceId?: string) {
   await act(async () => {
-    root.render(<QueryClientProvider client={cache}><MemoryRouter><CreateProjectModal open={open} client={client} submitting={false} error={error}
-      onClose={() => { closeRequests++; }} onPickFolder={async () => null} onConfirm={async input => { submissions.push(input); }} /></MemoryRouter></QueryClientProvider>);
+    root.render(<QueryClientProvider client={cache}><MemoryRouter><CreateProjectModal open={open} client={client} workspaceId={workspaceId} submitting={false} error={error}
+      onClose={() => { closeRequests++; }} onConfirm={async input => { submissions.push(input); }} /></MemoryRouter></QueryClientProvider>);
   });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 }
@@ -97,10 +100,10 @@ try {
   assert.ok(button(t("projects.customize_connections")));
   assert.ok(document.body.textContent?.includes("Template: Legal Matter"), "The active template is visible without expanding Advanced");
   await type(t("projects.name"), "My project draft");
-  for (const name of ["Matter", "Client", "Lead", "Supplier"]) assert.ok(button(`Add ${name}`));
+  for (const name of ["Link Matter", "Link Client", "Add Lead", "Add Supplier"]) assert.ok(button(name));
   assert.equal(document.querySelector('input[aria-label="Search Clients…"]'), null, "Optional pickers start closed");
-  assert.equal(button(t("projects.connections.add_record", { name: t("back_office.matters.singular") })).disabled, false);
-  await act(async () => button(t("projects.connections.add_record", { name: t("back_office.matters.singular") })).click());
+  assert.equal(button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).disabled, false);
+  await act(async () => button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).click());
   assert.ok(!document.body.textContent?.includes("Archived case"));
   await type(t("projects.matters.search"), "ABC");
   assert.ok(document.body.textContent?.includes("ABC GmbH · Ref. 2026/042"));
@@ -115,7 +118,7 @@ try {
   await act(async () => input(t("projects.matters.search")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
   assert.equal(closeRequests, 0, "Escape closes the picker, not the project dialog");
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Remove: Alpha"]')?.click());
-  await act(async () => button(t("projects.connections.add_record", { name: t("back_office.matters.singular") })).click());
+  await act(async () => button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).click());
   assert.ok(document.querySelector('[role="option"]')?.textContent?.includes("Beta"), "Recently selected matter precedes alphabetical matches on reopening");
   await type(t("projects.matters.search"), "New case");
   await enter(t("projects.matters.search"));
@@ -165,7 +168,7 @@ try {
   assert.equal(created.values.fileNumber, "2026/043");
   assert.equal(created.values.subject, "Keep this optional description");
   assert.ok(document.querySelector('button[aria-label="Remove: New case"]'));
-  await act(async () => button("Add Client").click());
+  await act(async () => button("Link Client").click());
   await type("Search Clients…", "ABC"); await enter("Search Clients…");
   await act(async () => input("Search Clients…").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
   await act(async () => button("Add Lead").click());
@@ -205,7 +208,7 @@ try {
     assert.ok(document.body.textContent?.includes(`Template: ${name}`));
     assert.ok(document.body.textContent?.includes("Waiting for signatures"));
     assert.ok(document.body.textContent?.includes("New case"));
-    assert.equal([...document.querySelectorAll("button")].some(item => item.textContent?.trim() === "Add Matter"), name === "Legal Matter");
+    assert.equal([...document.querySelectorAll("button")].some(item => item.textContent?.trim() === "Link Matter"), name === "Legal Matter");
   }
   await act(async () => button(t("projects.customize_connections")).click());
   await act(async () => button(t("projects.save")).click());
@@ -232,8 +235,8 @@ try {
   await render();
   assert.equal(input(t("projects.name")).value, "");
   assert.equal(document.querySelector('button[aria-label="Remove: New case"]'), null);
-  assert.ok(button(t("projects.connections.add_record", { name: t("back_office.matters.singular") })));
-  await act(async () => button(t("projects.connections.add_record", { name: t("back_office.matters.singular") })).click());
+  assert.ok(button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })));
+  await act(async () => button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).click());
   assert.ok(document.querySelector('[role="option"]')?.textContent?.includes("New case"), "Recents survive reopening the project dialog");
   await type(t("projects.matters.search"), "ABC 2026/043");
   assert.ok(document.body.textContent?.includes("New client, ABC GmbH · AZ 2026/043"));
@@ -253,7 +256,26 @@ try {
   await render();
   assert.ok(document.body.textContent?.includes("Approved matter"), "A named matter role remains visible rather than becoming the generic Add Matter field");
   assert.ok(document.querySelector('button[aria-label="Edit Approved matter"]'));
-  assert.ok(![...document.querySelectorAll("button")].some(item => ["Add Matter", "Add Client"].includes(item.textContent?.trim() ?? "")));
+  assert.ok(![...document.querySelectorAll("button")].some(item => ["Link Matter", "Link Client"].includes(item.textContent?.trim() ?? "")));
+  // Folders: by default a new folder in Legal storage named after the project; another chosen there joins it.
+  await render(false);
+  await render(true, null, "workspace-1");
+  await type(t("projects.name"), "Acme: claim");
+  assert.ok(document.body.textContent?.includes(t("project_folders.default_legal_storage", { name: "Acme- claim" })), "The default folder is named after the project");
+  await act(async () => button(t("project_folders.add_another")).click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  const legalStorage = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === `${t("files.legalwork_storage")}${t("project_folders.legal_storage_hint")}`);
+  assert.ok(legalStorage, "The folder dialog offers Legal storage");
+  await act(async () => legalStorage.click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.equal(button(t("folders.use_folder")).disabled, true, "The top of Legal storage is no folder");
+  await act(async () => button("Clients").click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => button(t("folders.use_folder")).click());
+  assert.ok(document.body.textContent?.includes(t("project_folders.main")), "The first of several folders is the main folder");
+  await act(async () => button(t("projects.create")).click());
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage-new", parentId: null, name: "Acme- claim" }, { kind: "legal-storage", folderId: clientsFolderId }]);
+  assert.equal(submissions.at(-1)?.name, "Acme: claim");
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

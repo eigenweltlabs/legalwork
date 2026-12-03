@@ -183,7 +183,6 @@ import { useModelPicker } from "@/react-app/domains/session/modals/use-model-pic
 import { appMentionInstruction } from "@/react-app/domains/session/surface/composer/app-mentions";
 import { useProjectTemplateCatalog } from "@/react-app/domains/workspace/project-template-catalog";
 import { CreateProjectModal, type CreateProjectInput } from "@/react-app/domains/workspace/create-project-modal";
-import type { ProjectFolderStart } from "@/react-app/domains/workspace/project-folder-browser";
 import { NewChatDialog } from "@/react-app/domains/session/sidebar/new-chat-dialog";
 import { useSessionProviderAuth } from "@/react-app/domains/connections/provider-auth/use-session-provider-auth";
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
@@ -748,8 +747,6 @@ export function SessionRoute() {
   // overlapping route refreshes from queueing up when the user clicks fast.
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
   const [requestChat, setRequestChat] = useState<{server:string;id:string} | null>(null);
-  // Where choosing the new project's folder starts, when it is created from a folder on the Files page.
-  const [createProjectStart, setCreateProjectStart] = useState<ProjectFolderStart | null>(null);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [viewDeleteRequest, setViewDeleteRequest] = useState<SessionViewDeleteRequest | null>(null);
   const [selectCreatedProjectForHome, setSelectCreatedProjectForHome] = useState(false);
@@ -2422,7 +2419,6 @@ export function SessionRoute() {
       local.setPrefs((prev) => ({ ...prev, hasCompletedOnboarding: true }));
       showCreatedWorkspace(created);
       setCreateWorkspaceOpen(false);
-      setCreateProjectStart(null);
       if (selectCreatedProjectForHome && !input.initializeFromFolders) {
         setHomeProjectId(id);
         pendingHomeMessage.current = null;
@@ -3185,12 +3181,10 @@ export function SessionRoute() {
     <CreateProjectModal
       client={client}
       workspaceId={filesWorkspaceId}
-      start={createProjectStart}
       open={createWorkspaceOpen}
       onClose={() => {
         setCreateWorkspaceOpen(false);
         setCreateWorkspaceError(null);
-        setCreateProjectStart(null);
       }}
       onConfirm={handleCreateProject}
       submitting={createWorkspaceBusy}

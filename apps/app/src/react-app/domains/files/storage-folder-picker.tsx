@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import type { ReactNode } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { ArrowLeft, ChevronRight, Loader2, Lock } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -6,55 +6,69 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
 
-/** Legal storage's id among the drives on this computer. */
-const LEGAL_STORAGE = "firm";
+/** A folder opened on the way down: its path in the storage, its name, and its id (Legal storage: the folder's id at the firm). */
+export type FolderCrumb = { path: string; name: string; id?: string };
+
+/** One page after another of a storage folder's listing; the browser and whoever reads the open folder share it. */
+export function useStorageFolder(client: LegalworkServerClient, workspaceId: string, storageId: string, path: string) {
+  return useInfiniteQuery({
+    queryKey: ["storage-children", workspaceId, storageId, path],
+    queryFn: ({ pageParam }) => client.storageChildren(workspaceId, storageId, path, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+  });
+}
 
 /**
- * Chooses a folder of Legal storage to put a project in: the folder open in
- * it is the one chosen. Projects' folders are not listed; a folder seen by
- * name only opens, to reach what is shared inside, but takes nothing.
+ * Browses the folders of a storage, Legal storage or a connected cloud
+ * storage: the folder open in it is the one chosen. A folder seen by name
+ * only opens, to reach what is shared inside, but takes nothing.
  */
 export function StorageFolderPicker(props: {
   client: LegalworkServerClient;
   workspaceId: string;
-  path: string;
+  storageId: string;
+  /** The storage's name, the first part of the path shown. */
+  name: string;
+  /** The folders opened, from the top. */
+  trail: FolderCrumb[];
   disabled?: boolean;
-  onChange: (path: string) => void;
-  /** Whether the open folder takes a project. */
-  onUsable: (usable: boolean) => void;
+  onChange: (trail: FolderCrumb[]) => void;
+  /** Back from the storage's top, when there is somewhere to go back to. */
+  onLeave?: () => void;
+  /** Beside the path, such as New folder here. */
+  action?: ReactNode;
+  /** Above the folders, such as the new folder's name. */
+  children?: ReactNode;
 }) {
-  const { client, workspaceId, path, onUsable } = props;
-  const children = useInfiniteQuery({
-    queryKey: ["storage-children", workspaceId, LEGAL_STORAGE, path],
-    queryFn: ({ pageParam }) => client.storageChildren(workspaceId, LEGAL_STORAGE, path, pageParam),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (page) => page.nextCursor,
-  });
+  const { trail } = props;
+  const children = useStorageFolder(props.client, props.workspaceId, props.storageId, trail.at(-1)?.path ?? "");
   const here = children.data?.pages[0]?.folder;
-  const folders = (children.data?.pages ?? []).flatMap((page) => page.entries).filter((entry) => entry.kind === "folder" && !entry.projectId);
-  const usable = Boolean(children.data && !here?.limited && !here?.inProject);
-  useEffect(() => onUsable(usable), [usable, onUsable]);
-  const parts = path.split("/").filter(Boolean);
+  const folders = (children.data?.pages ?? []).flatMap((page) => page.entries).filter((entry) => entry.kind === "folder");
+  const label = [props.name, ...trail.map((crumb) => crumb.name)].join(" › ");
+  const back = trail.length ? () => props.onChange(trail.slice(0, -1)) : props.onLeave;
 
   return <div className="overflow-hidden rounded-xl border border-border">
     <div className="flex h-11 items-center gap-2 border-b border-border px-2 text-sm">
-      {parts.length > 0 && <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remote.back")} disabled={props.disabled}
-        onClick={() => props.onChange(parts.slice(0, -1).join("/"))}><ArrowLeft /></Button>}
-      <span className="min-w-0 truncate px-1 font-medium" title={[t("files.legalwork_storage"), ...parts].join(" › ")}>{[t("files.legalwork_storage"), ...parts].join(" › ")}</span>
+      {back && <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remote.back")} disabled={props.disabled} onClick={back}><ArrowLeft /></Button>}
+      <span className="min-w-0 flex-1 truncate px-1 font-medium" title={label}>{label}</span>
+      {props.action}
     </div>
-    <div className="h-44 overflow-y-auto p-1.5">
+    <div className="h-60 overflow-y-auto p-1.5">
+      {props.children}
       {children.isPending ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
-        : children.error ? <p className="p-3 text-sm text-destructive">{children.error instanceof Error ? children.error.message : t("storage.failed")}</p>
+        : children.error ? <p role="alert" className="p-3 text-sm text-destructive">{children.error instanceof Error ? children.error.message : t("storage.failed")}</p>
         : <>
           {here?.limited && <p className="flex items-center gap-2 p-2 text-xs text-muted-foreground"><Lock className="size-3.5 shrink-0" />{t("files.limited_here")}</p>}
-          {folders.map((entry) => <button key={entry.path} type="button" disabled={props.disabled} onClick={() => props.onChange(entry.path)}
-            className="flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-muted/60 disabled:opacity-50">
-            <FolderIcon className="size-5 shrink-0" />
+          {folders.map((entry) => <button key={entry.path} type="button" disabled={props.disabled} onClick={() => props.onChange([...trail, { path: entry.path, name: entry.name, id: entry.id }])}
+            className="flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50">
+            <FolderIcon className="size-5 shrink-0" shared={entry.shared} />
             <span className="min-w-0 flex-1 truncate">{entry.name}</span>
             {entry.limited && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label={t("files.limited")} />}
             <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
           </button>)}
           {!folders.length && !here?.limited && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_empty")}</p>}
+          {children.hasNextPage && <div className="p-2 text-center"><Button type="button" variant="ghost" size="sm" disabled={children.isFetchingNextPage} onClick={() => void children.fetchNextPage()}>{t("files.load_more")}</Button></div>}
         </>}
     </div>
   </div>;

@@ -1,20 +1,18 @@
 import { applyProjectTemplate, localizedTemplateFields, useProjectDefaultsStore } from "./project-defaults-store";
 import { useProjectTemplateCatalog } from "./project-template-catalog";
 import { ProjectTemplateSelect } from "./project-template-select";
-import { projectFieldsSchema, type ProjectField, type ProjectRecordReference } from "@legalwork/types/workspace";
+import { projectFieldsSchema, type ProjectField, type ProjectFolderInput, type ProjectRecordReference } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
-import { legalworkStorageTop, projectFolderLabel, ProjectFolderBrowser, validFolderName, type FolderRecords, type ProjectFolderChoice, type ProjectFolderStart } from "./project-folder-browser";
+import { FolderKindIcon, folderNameFor, useFolderPicker, validFolderName, type PickedFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, FolderSearch, Settings2 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
-import { pickDirectory } from "@/app/lib/desktop";
-import { isDesktopRuntime } from "@/app/lib/runtime-env";
-import { driveName } from "../files/drive-mark";
+import { Briefcase, ChevronRight, Plus, Settings2, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
@@ -34,25 +32,22 @@ export type CreateProjectInput = {
   templateLanguage: "en" | "de";
   matters?: ProjectRecordReference;
   initializeFromFolders?: boolean;
-  folderMode: "default" | "selected";
+  /** The project's folders, main first. */
+  folders?: ProjectFolderInput[];
+  /** `default` without `folders`: a new folder named after the project, in Legal storage when signed in to a firm, else on this computer. Onboarding's `selected` names a folder on this computer (`folderPath`). */
+  folderMode?: "default" | "selected";
   folderPath?: string;
-  /** `folderPath` is a folder on a drive that becomes the project as it is. */
-  driveFolder?: boolean;
-  /** A new folder, named as the project, in this folder on a drive (Legal storage, a network drive or a sync folder). */
-  parentFolder?: string;
 };
 
 /**
- * Creates a project, which is a folder: one chosen on a drive, or a new one
- * named there. The folder's name is the project's name.
+ * Creates a project: a name, details, and the folders it works with. The
+ * first folder is its main folder; the names are independent.
  */
 export function CreateProjectModal(props: {
   open: boolean;
   client: LegalworkServerClient | null;
-  /** A project of this server, to browse its drives. */
-  workspaceId: string | null;
-  /** Where choosing the folder starts, when the project is created from a folder on the Files page. */
-  start?: ProjectFolderStart | null;
+  /** A project of this server, to browse Legal storage through. */
+  workspaceId?: string | null;
   submitting: boolean;
   error: string | null;
   onClose: () => void;
@@ -65,6 +60,7 @@ export function CreateProjectModal(props: {
   const templateId = selection === undefined ? defaultTemplateId : selection;
   const templates = useProjectDefaultsStore((state) => state.templates);
   const selectedTemplate = templates.find((template) => template.id === templateId);
+  const [name, setName] = useState("");
   const [initializeFromFolders, setInitializeFromFolders] = useState(false);
   const [editedFields, setEditedFields] = useState<ProjectField[] | null>(null);
   const [customizing, setCustomizing] = useState(false);
@@ -77,17 +73,37 @@ export function CreateProjectModal(props: {
   const fields = editedFields ?? templateFields;
   const quickFields = fields.filter(isProjectQuickAction);
   const detailFields = fields.filter(field => !isProjectQuickAction(field));
-  // Choosing starts in Legal storage, unless the project is created from a folder on the Files page.
-  const roots = useQuery({ queryKey: ["files-roots", props.client?.baseUrl, props.workspaceId], queryFn: () => props.client!.storageRoots(props.workspaceId!), enabled: Boolean(props.open && props.client && props.workspaceId) });
-  const start: ProjectFolderStart | null = props.start ?? (roots.data ? { place: legalworkStorageTop(roots.data.roots) } : null);
-  const [choice, setChoice] = useState<ProjectFolderChoice | null>(null);
-  const name = choice?.name.trim() ?? "";
-  const nameValid = choice?.kind !== "new" || validFolderName(choice.name);
-  // The folder chosen brings its matter and client: filled in live where the user picked none, and replaced when another folder is chosen.
+  // The folders: a new one named after the project until the user chooses (`withDefault`), then theirs, main first.
+  const [chosen, setChosen] = useState<PickedFolder[]>([]);
+  const [withDefault, setWithDefault] = useState(true);
+  const [replacingMain, setReplacingMain] = useState(false);
+  const picker = useFolderPicker({
+    client: props.client, workspaceId: props.workspaceId ?? null, enabled: props.open, newFolderName: name,
+    onPick: (folder) => {
+      const others = chosen.filter((item) => JSON.stringify(item.input) !== JSON.stringify(folder.input));
+      setChosen(replacingMain ? [folder, ...(withDefault ? others : others.filter((item) => item !== chosen[0]))] : [...others, folder]);
+      if (replacingMain) setWithDefault(false);
+    },
+  });
+  const legalStorage = picker.places.legalStorage;
+  const remove = (folder: PickedFolder | null) => {
+    if (!folder) { setWithDefault(false); return; }
+    const next = chosen.filter((item) => item !== folder);
+    setChosen(next);
+    // Never no folder: the new one named after the project comes back.
+    if (!next.length) setWithDefault(true);
+  };
+  const defaultFolder = folderNameFor(name);
+  // A new folder on this computer is the server's own default only: it takes no further folders.
+  const canAdd = picker.available && chosen.length < 30 && (!withDefault || legalStorage);
+  const folders: ProjectFolderInput[] | undefined = withDefault && !chosen.length ? undefined
+    : [...(withDefault ? [{ kind: "legal-storage-new" as const, parentId: null, name: defaultFolder }] : []), ...chosen.map((folder) => folder.input)];
+  const foldersValid = !withDefault || !chosen.length || validFolderName(defaultFolder);
+  // The main folder brings its matter and client: filled in live where the user picked none, and replaced when another folder becomes main.
   const filled = useRef<Record<string, string[]>>({});
-  const [folderRecords, setFolderRecords] = useState<FolderRecords>({});
+  const records = withDefault ? undefined : chosen[0]?.records;
+  const recordsKey = JSON.stringify(records ?? {});
   useEffect(() => {
-    const records = folderRecords;
     const directoryId = (records?.matter ?? records?.client)?.directoryId;
     const matter = records?.matter ? directory.data?.records.find((record) => record.id === records.matter?.recordId) : undefined;
     const matterClients = matter?.values.clients;
@@ -117,7 +133,7 @@ export function CreateProjectModal(props: {
       return { ...field, value: { directoryId, recordIds } };
     });
     if (changed) setEditedFields(projectFieldsSchema.parse(next));
-  }, [folderRecords, directory.data, selectedTemplate]);
+  }, [recordsKey, directory.data, selectedTemplate]);
   const setValue = (id: string, value: ProjectField["value"]) => {
     delete filled.current[id];
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
@@ -131,29 +147,23 @@ export function CreateProjectModal(props: {
   };
   useEffect(() => {
     if (props.open) {
+      setName("");
       setEditedFields(null);
       setCustomizing(false);
       setCreatingRecord(null);
       setTemplateId(undefined);
       setInitializeFromFolders(false);
       setTemplateError(null);
-      // The folder browser mounts with the dialog and reports its folder's matter and client itself.
+      setChosen([]);
+      setWithDefault(true);
       filled.current = {};
-      setChoice(props.start?.choice ?? null);
     }
-  }, [props.open, props.start]);
-  // Any folder on this computer, chosen in its own window. One on a drive here is that drive's folder, as if chosen in it.
-  const chooseOnComputer = async () => {
-    const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
-    if (typeof picked !== "string" || !picked) return;
-    const name = picked.split(/[\\/]/).filter(Boolean).at(-1) ?? picked;
-    const drive = roots.data?.roots.find((root) => root.localPath && root.kind !== "projects" && (picked === root.localPath || picked.startsWith(`${root.localPath}/`) || picked.startsWith(`${root.localPath}\\`)));
-    const path = drive?.localPath ? picked.slice(drive.localPath.length + 1).split(/[\\/]/).join("/") : "";
-    setChoice(drive ? { kind: "existing", folder: { kind: "drive", rootId: drive.id, rootName: driveName(drive), path, localPath: picked }, name, records: {} } : { kind: "computer", localPath: picked, name, records: {} });
-  };
+  }, [props.open]);
   // Setting up from existing files needs a folder that has them.
-  const existing = choice?.kind === "existing" || choice?.kind === "computer";
-  const setup = initializeFromFolders && existing;
+  const existing = chosen.find((folder) => folder.input.kind !== "legal-storage-new");
+  const setup = initializeFromFolders && Boolean(existing);
+  const projectName = (name.trim() || (setup ? existing?.name : "") || "").slice(0, 120);
+  const choose = (main: boolean) => { setReplacingMain(main); void picker.choose(); };
   return (
     <>
     <Dialog
@@ -168,40 +178,27 @@ export function CreateProjectModal(props: {
       >
         <DialogHeader>
           <DialogTitle className="text-2xl font-semibold tracking-tight">{t("projects.create")}</DialogTitle>
-          <DialogDescription>{t("projects.folder_hint")}</DialogDescription>
+          <DialogDescription>{t("project_folders.create_description")}</DialogDescription>
         </DialogHeader>
         <form
           className="min-w-0 space-y-5"
           onSubmit={(event) => {
             if (event.target !== event.currentTarget) return;
             event.preventDefault();
-            if (!catalog.ready || props.submitting || creatingRecord || !choice || !name || !nameValid) return;
+            if (!catalog.ready || props.submitting || creatingRecord || !projectName || !foldersValid) return;
             void props.onConfirm({
-              name: name.slice(0, 120),
+              name: projectName,
               ...(editedFields !== null ? { projectFields: editedFields } : { templateId }),
               templateLanguage: currentLocale(),
               initializeFromFolders: setup,
-              ...(choice.kind === "existing" ? { folderMode: "selected", folderPath: choice.folder.localPath, driveFolder: true }
-                : choice.kind === "computer" ? { folderMode: "selected", folderPath: choice.localPath }
-                : choice.place.kind === "drive" ? { folderMode: "selected", parentFolder: choice.place.localPath } : { folderMode: "default" }),
+              ...(folders ? { folders } : { folderMode: "default" }),
             });
           }}
         >
-          <fieldset disabled={props.submitting} className="min-w-0 space-y-2">
-            <legend className="mb-2 text-sm font-medium">{t("projects.folder_title")}</legend>
-            {props.open && props.client && props.workspaceId && start
-              ? <ProjectFolderBrowser client={props.client} workspaceId={props.workspaceId} start={start} value={choice} disabled={props.submitting} onChange={setChoice} onRecords={setFolderRecords} />
-              : <div className="h-72 rounded-xl border border-border" />}
-            <div className="flex min-w-0 items-center gap-3">
-              <p className="min-h-4 min-w-0 flex-1 truncate text-xs text-muted-foreground" title={choice ? projectFolderLabel(choice) : undefined}>
-                {!choice ? null : !nameValid ? t("storage.invalid_name")
-                  : t(choice.kind === "new" ? "folders.choice_new" : "folders.choice_existing", { place: projectFolderLabel(choice) })}
-              </p>
-              {isDesktopRuntime() && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => void chooseOnComputer()}>
-                <FolderSearch className="size-3.5" />{t("folders.choose_on_computer")}
-              </Button>}
-            </div>
-          </fieldset>
+          <InputGroup className="h-12 rounded-xl bg-background">
+            <InputGroupAddon className="h-full border-r border-border px-4 text-foreground"><Briefcase className="size-5" /></InputGroupAddon>
+            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} placeholder={t("projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => setName(event.target.value)} />
+          </InputGroup>
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-x-3">
               <ProjectTemplateSelect compact value={templateId} onChange={changeTemplate} disabled={props.submitting || !catalog.ready} />
@@ -220,6 +217,21 @@ export function CreateProjectModal(props: {
             </details>}
             {directory.error && fields.some(field => field.type === "backoffice") && <p role="alert" className="text-xs text-destructive">{t("projects.connections.unavailable")}</p>}
           </div>
+          <fieldset disabled={props.submitting} className="min-w-0 space-y-2">
+            <legend className="mb-2 text-sm font-medium">{t("project_folders.title")}</legend>
+            <ul className="divide-y divide-border rounded-xl border border-border">
+              {withDefault && <FolderRow kind={legalStorage ? "legal-storage" : "local"} main={chosen.length > 0}
+                name={!legalStorage ? t("project_folders.default_computer") : defaultFolder ? t("project_folders.default_legal_storage", { name: defaultFolder }) : t("project_folders.default_legal_storage_unnamed")}
+                onChange={picker.available ? () => choose(true) : undefined} onRemove={chosen.length ? () => remove(null) : undefined} />}
+              {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={!withDefault && index === 0 && chosen.length > 1}
+                name={folder.name} detail={folder.input.kind === "legal-storage-new" ? t("project_folders.new_folder_in", { place: folder.location }) : folder.location}
+                onChange={!withDefault && index === 0 ? () => choose(true) : undefined} onRemove={withDefault || chosen.length > 1 ? () => remove(folder) : undefined} />)}
+            </ul>
+            <div className="flex min-w-0 items-center justify-between gap-3">
+              <p className="min-w-0 text-xs text-muted-foreground">{name.trim() && !foldersValid ? t("storage.invalid_name") : t("project_folders.main_hint")}</p>
+              {canAdd && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => choose(false)}><Plus className="size-3.5" />{t("project_folders.add_another")}</Button>}
+            </div>
+          </fieldset>
           <div className="flex items-start justify-between gap-5 border-t border-border/60 pt-5">
             <div className="space-y-1.5"><label htmlFor="project-folder-setup" className="cursor-pointer text-sm font-medium">{t("projects.setup.label")}</label><p id="project-folder-setup-hint" className="text-xs leading-relaxed text-muted-foreground">{t(existing ? "projects.setup.hint" : "projects.setup.choose_existing")}</p></div>
             <Switch id="project-folder-setup" className="mt-0.5" checked={setup} onCheckedChange={setInitializeFromFolders} disabled={!existing || props.submitting} aria-describedby="project-folder-setup-hint" />
@@ -241,7 +253,7 @@ export function CreateProjectModal(props: {
             </Button>
             <Button
               type="submit"
-              disabled={props.submitting || Boolean(creatingRecord) || !catalog.ready || !choice || !name || !nameValid || !props.client}
+              disabled={props.submitting || Boolean(creatingRecord) || !catalog.ready || !projectName || !foldersValid || !props.client}
             >
               {props.submitting ? t("projects.creating") : t(setup ? "projects.setup.create" : "projects.create")}
             </Button>
@@ -249,6 +261,7 @@ export function CreateProjectModal(props: {
         </form>
       </DialogContent>
     </Dialog>
+    {props.open && picker.dialog}
     {props.open && customizing && <Dialog open onOpenChange={setCustomizing}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t("projects.customize_connections")}</DialogTitle><DialogDescription>{t("projects.customize_connections_hint")}</DialogDescription></DialogHeader>
         <ProjectMetadata client={props.client} details={{ fields }} showTemplates={false} onCancel={() => setCustomizing(false)} onSave={async next => { setEditedFields(next); setCustomizing(false); }} />
@@ -256,4 +269,20 @@ export function CreateProjectModal(props: {
     </Dialog>}
     </>
   );
+}
+
+/** One of the new project's folders: what and where it is, Main on the first of several, Change… on the first. */
+function FolderRow(props: { kind: PickedFolder["kind"]; name: string; detail?: string; main: boolean; onChange?: () => void; onRemove?: () => void }) {
+  return <li className="flex min-h-14 min-w-0 items-center gap-3 py-2 pl-4 pr-2">
+    <FolderKindIcon kind={props.kind} className="size-6" />
+    <span className="min-w-0 flex-1">
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="truncate text-sm" title={props.name}>{props.name}</span>
+        {props.main && <Badge variant="secondary" className="h-5 shrink-0 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground">{t("project_folders.main")}</Badge>}
+      </span>
+      {props.detail && <span className="block truncate text-xs text-muted-foreground" title={props.detail}>{props.detail}</span>}
+    </span>
+    {props.onChange && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs" onClick={props.onChange}>{t("project_folders.change")}</Button>}
+    {props.onRemove && <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={t("project_folders.remove_named", { name: props.name })} onClick={props.onRemove}><X /></Button>}
+  </li>;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactElement, type ReactNode } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -21,6 +21,8 @@ import {
   X,
 } from "lucide-react";
 import type {
+  ProjectFolderAccessGap,
+  ProjectFolderStatus,
   ProjectSyncOverview,
   ProjectSyncScope,
   ProjectSyncSettings,
@@ -39,15 +41,16 @@ import { cn } from "@/lib/utils";
 import { projectFileDisplayName } from "./project-note-title";
 import { WorkspaceIcon } from "@/react-app/design-system/workspace-icon";
 import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 import { formatTaskDateTime } from "../tasks/task-format";
 import { initialsOf, OptionText } from "../tasks/task-glyphs";
 import { useTaskMembers } from "../tasks/tasks-queries";
 import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store";
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
-import { StorageFolderPicker } from "../files/storage-folder-picker";
 import { FolderShareDialog } from "../files/folder-share-dialog";
+import { connectionsKey, CopyToLegalStorageDialog, FolderStateChip, legalStoragePath, useProjectFolderConnections } from "./project-folder-connections";
+import { FolderKindIcon, useFolderPlaces } from "./project-folder-picker";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -206,7 +209,7 @@ export function ProjectShareButton(props: { client: LegalworkServerClient; works
         )}
         {attention ? STATE_LABELS[attention]() : shared ? t("project_sync.shared_button") : t("project_sync.share")}
       </Button>
-      {open ? <ShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => setOpen(false)} /> : null}
+      {open ? <ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => setOpen(false)} /> : null}
     </>
   );
 }
@@ -216,26 +219,7 @@ export function ProjectShareHost(props: { client: LegalworkServerClient }) {
   const sharing = useProjectSyncStore((store) => store.sharing);
   const share = useProjectSyncStore((store) => store.share);
   if (!sharing) return null;
-  return <ShareDialog key={sharing.workspaceId} client={props.client} workspaceId={sharing.workspaceId} projectName={sharing.name} onClose={() => share(null)} />;
-}
-
-/**
- * A project in Legal storage is a folder there, shared like any other: who
- * has access with which role, and what the folders above pass down. Elsewhere
- * the project's own sharing.
- */
-function ShareDialog(props: { client: LegalworkServerClient; workspaceId: string; projectName: string; onClose: () => void }) {
-  const queryClient = useQueryClient();
-  const status = useProjectSyncStatus(props.client, props.workspaceId);
-  if (!status.data) return null;
-  const storagePath = status.data.storagePath;
-  if (storagePath === undefined) return <ProjectShareDialog {...props} />;
-  return <FolderShareDialog client={props.client} workspaceId={props.workspaceId} storageId="firm" path={storagePath} name={props.projectName}
-    onClose={() => {
-      void queryClient.invalidateQueries({ queryKey: ["project-sync", props.workspaceId] });
-      useProjectSyncStore.getState().refresh();
-      props.onClose();
-    }} />;
+  return <ProjectShareDialog key={sharing.workspaceId} client={props.client} workspaceId={sharing.workspaceId} projectName={sharing.name} onClose={() => share(null)} />;
 }
 
 /**
@@ -531,22 +515,22 @@ function ProjectShareDialog(props: {
   const [leaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Where in Legal storage a project of Local projects goes when it is shared.
-  const [destination, setDestination] = useState("");
-  const [usable, setUsable] = useState(false);
-  const onUsable = useCallback((next: boolean) => setUsable(next), []);
+  // A project with folder connections shares folders, each with its switch, instead of choosing what is shared.
+  const connections = useProjectFolderConnections(props.client, props.workspaceId);
+  const folders = connections.data?.layout === 2 ? connections.data.folders : null;
+  const [folderDraft, setFolderDraft] = useState<Record<string, boolean>>({});
+  const changedFolders = (folders ?? []).filter((folder) => folderDraft[folder.id] !== undefined && folderDraft[folder.id] !== folder.shared);
 
   const data = status.data;
   const shared = data?.mode === "synced";
   const isOwner = !shared || data.role === "owner";
-  // Everything shared is in Legal storage: a project of Local projects goes there first.
-  const moving = Boolean(data?.localProject && isOwner);
   const fileBlock = data?.fileSharingDisabledReason;
   const documentsDisabled = fileBlock !== undefined;
   // Files on a network drive or in a cloud folder stay there for everyone, notes and recordings too.
   const blocked = (key: keyof ProjectSyncScope) => documentsDisabled && (key === "documents" || key === "notes" || key === "recordings");
   const settings = draft ?? data?.settings ?? null;
-  const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(data?.settings);
+  const peopleChanged = draft !== null && JSON.stringify(draft) !== JSON.stringify(data?.settings);
+  const dirty = peopleChanged || changedFolders.length > 0;
   const everyone = members.data ?? [];
   const owner = everyone.find((member) => member.userId === data?.ownerUserId);
   const colleagues = everyone.filter((member) => member.userId !== data?.ownerUserId);
@@ -580,14 +564,14 @@ function ProjectShareDialog(props: {
     }
   };
 
-  // With no one else left, saving ends the sharing: the project stays here.
+  // With no one else left, saving ends the sharing: the project stays here. Folders switched go first, so the people get them.
   const save = (next: ProjectSyncSettings) =>
     run(async () => {
-      // Moved first: should sharing fail, the dialog knows the project is in Legal storage now.
-      if (moving && !shared) {
-        queryClient.setQueryData(["project-sync", props.workspaceId], await props.client.moveProjectToStorage(props.workspaceId, destination));
-        void queryClient.invalidateQueries({ queryKey: ["storage-children"] });
+      for (const folder of changedFolders) {
+        queryClient.setQueryData(connectionsKey(props.client, props.workspaceId), { layout: 2, folders: (await props.client.shareProjectFolderConnection(props.workspaceId, folder.id, !folder.shared)).folders });
       }
+      void queryClient.invalidateQueries({ queryKey: ["project-folder-access", props.workspaceId] });
+      if (shared && !peopleChanged && data) return data;
       return shared && alone ? props.client.stopProjectSync(props.workspaceId) : props.client.saveProjectSync(props.workspaceId,
         documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next);
     });
@@ -716,24 +700,10 @@ function ProjectShareDialog(props: {
               </ul>
             </section>
 
-            {moving && !sharingOff && data.connected ? (
-              <section className="space-y-3">
-                <SectionTitle>{t("project_sync.move_title")}</SectionTitle>
-                <p className="text-sm text-muted-foreground">{t(shared ? "project_sync.move_shared_note" : "project_sync.move_note")}</p>
-                <StorageFolderPicker client={props.client} workspaceId={props.workspaceId} path={destination} disabled={busy} onChange={setDestination} onUsable={onUsable} />
-                {shared ? (
-                  <Button variant="outline" disabled={busy || !usable} onClick={() => void run(async () => {
-                    const next = await props.client.moveProjectToStorage(props.workspaceId, destination);
-                    void queryClient.invalidateQueries({ queryKey: ["storage-children"] });
-                    return next;
-                  })}>
-                    {t("project_sync.move_action")}
-                  </Button>
-                ) : null}
-              </section>
-            ) : null}
-
-            <section>
+            {folders ? (
+              <ProjectFoldersSharing client={props.client} workspaceId={props.workspaceId} folders={folders} draft={folderDraft} isOwner={isOwner}
+                disabled={busy || !data.connected} shared={shared} members={everyone} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} />
+            ) : connections.isLoading ? null : <section>
               <SectionTitle>{t("project_sync.scope_title")}</SectionTitle>
               {documentsDisabled ? (
                 <p className="mb-3 flex items-start gap-2 rounded-xl bg-muted px-4 py-3 text-sm text-muted-foreground">
@@ -770,7 +740,7 @@ function ProjectShareDialog(props: {
                   </ul>
                 </CollapsibleContent>
               </Collapsible>
-            </section>
+            </section>}
 
             {shared && isOwner && alone && dirty ? (
               <p className="rounded-xl bg-muted px-4 py-3 text-sm leading-relaxed">{t("project_sync.unshare_notice")}</p>
@@ -798,7 +768,7 @@ function ProjectShareDialog(props: {
               <div className="flex gap-3">
                 {!shared || dirty ? <Button variant="ghost" disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button> : null}
                 {!shared || dirty ? (
-                  <Button disabled={busy || !data.connected || (!shared && alone) || (moving && !shared && !usable)} onClick={() => void save(settings)}>
+                  <Button disabled={busy || !data.connected || (!shared && alone)} onClick={() => void save(settings)}>
                     {t(shared ? "common.save" : "project_sync.share")}
                   </Button>
                 ) : (
@@ -810,5 +780,80 @@ function ProjectShareDialog(props: {
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * What a project with folder connections shares besides its notes, reviews,
+ * tasks and calendar: each folder, with its switch. A folder on this computer
+ * stays there; copied into Legal storage, it can be shared. For a shared
+ * folder of Legal storage, who of the project's people cannot open it, with
+ * the folder's own Share… to change that.
+ */
+function ProjectFoldersSharing(props: {
+  client: LegalworkServerClient;
+  workspaceId: string;
+  folders: ProjectFolderStatus[];
+  draft: Record<string, boolean>;
+  isOwner: boolean;
+  disabled: boolean;
+  /** Shared already: the firm can tell who can open its folders. */
+  shared: boolean;
+  members: LegalworkTaskMember[];
+  onChange: (id: string, shared: boolean) => void;
+}) {
+  const queryClient = useQueryClient();
+  const places = useFolderPlaces(props.client, props.workspaceId);
+  const access = useQuery({ queryKey: ["project-folder-access", props.workspaceId], queryFn: () => props.client.projectFolderAccess(props.workspaceId), enabled: props.shared, retry: false });
+  const [copying, setCopying] = useState<ProjectFolderStatus | null>(null);
+  const [sharing, setSharing] = useState<ProjectFolderAccessGap | null>(null);
+  const names = (ids: string[]) => new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(ids.map((id) => {
+    const member = props.members.find((entry) => entry.userId === id);
+    return member ? memberName(member) : t("project_sync.owner_unknown");
+  }));
+  const sharingFolder = sharing ? props.folders.find((folder) => folder.id === sharing.folderConnectionId) : undefined;
+  return (
+    <section>
+      <SectionTitle>{t("project_folders.title")}</SectionTitle>
+      <ul className="divide-y divide-border rounded-xl border border-border">
+        {props.folders.map((folder) => {
+          const on = props.draft[folder.id] ?? folder.shared;
+          return (
+            <li key={folder.id} className="flex min-h-14 items-center gap-3 px-4 py-2.5">
+              <FolderKindIcon kind={folder.kind} className="size-6" />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{folder.name}</span><FolderStateChip folder={folder} /></span>
+                <span className="truncate text-xs text-muted-foreground" title={folder.location}>{folder.kind === "local" ? t("project_folders.only_here") : folder.location}</span>
+              </span>
+              {folder.kind === "local" ? (
+                props.isOwner && places.legalStorage && folder.state !== "copying" ? (
+                  <Button size="sm" variant="outline" className="shrink-0 text-xs" disabled={props.disabled} onClick={() => setCopying(folder)}>{t("project_folders.copy_action")}</Button>
+                ) : null
+              ) : props.isOwner ? (
+                <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                  {t("project_sync.included")}
+                  <Switch checked={on} disabled={props.disabled} aria-label={t("project_folders.share_named", { name: folder.name })} onCheckedChange={(checked) => props.onChange(folder.id, checked)} />
+                </span>
+              ) : (
+                <span className="shrink-0 text-xs text-muted-foreground">{t(on ? "project_sync.included" : "project_sync.not_included")}</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="mt-2 text-xs text-muted-foreground">{t("project_folders.share_hint")}</p>
+      {(access.data?.gaps ?? []).filter((gap) => gap.userIds.length > 0).map((gap) => (
+        <div key={gap.folderConnectionId} className="mt-3 flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
+          <AlertTriangle aria-hidden className="size-4 shrink-0 text-warning" />
+          <p className="min-w-40 flex-1">{t("project_folders.access_gap", { count: gap.userIds.length, names: names(gap.userIds), name: gap.name })}</p>
+          <Button size="sm" variant="outline" className="text-xs" onClick={() => setSharing(gap)}>{t("project_folders.share_folder")}</Button>
+        </div>
+      ))}
+      {copying ? <CopyToLegalStorageDialog client={props.client} workspaceId={props.workspaceId} folder={copying} onClose={() => setCopying(null)} /> : null}
+      {sharing ? (
+        <FolderShareDialog client={props.client} workspaceId={props.workspaceId} storageId="firm" path={legalStoragePath(sharingFolder?.location ?? "")} name={sharing.name}
+          onClose={() => { setSharing(null); void queryClient.invalidateQueries({ queryKey: ["project-folder-access", props.workspaceId] }); }} />
+      ) : null}
+    </section>
   );
 }
