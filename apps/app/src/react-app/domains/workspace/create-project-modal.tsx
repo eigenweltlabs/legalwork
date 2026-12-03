@@ -1,27 +1,18 @@
-import { RemoteFolderPicker, useRemoteFolderSources, type SelectedRemoteFolder } from "./remote-folder-picker";
 import { applyProjectTemplate, localizedTemplateFields, useProjectDefaultsStore } from "./project-defaults-store";
 import { useProjectTemplateCatalog } from "./project-template-catalog";
 import { ProjectTemplateSelect } from "./project-template-select";
-import { projectFieldsSchema, type ProjectField, type ProjectRecordReference, type RemoteFolderSelection } from "@legalwork/types/workspace";
+import { projectFieldsSchema, type ProjectField, type ProjectRecordReference } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
-import { DrivePlacePicker, drivePlaceLabel, drivePlaceOf, type DrivePlace } from "./drive-place-picker";
+import { drivePlaceOf, projectFolderLabel, ProjectFolderBrowser, validFolderName, type ProjectFolderChoice, type ProjectFolderStart } from "./project-folder-browser";
 import { useProjectBackOffice } from "./project-record-field";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
-import { projectErrorMessage } from "./project-errors";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { isDesktopRuntime } from "@/app/lib/runtime-env";
-import { folderNameFromPath } from "@/react-app/shell/route-workspaces";
-import { ChevronRight, Folder, FolderPlus, Plus, Settings2, X } from "lucide-react";
-import { useQueries, useQuery } from "@tanstack/react-query";
-import type { ProjectFolderLocation } from "@legalwork/types/workspace";
-import { ConnectFolderMenu, FolderLocationIcon, folderLocationLabel } from "./connect-folder-menu";
+import { useCallback, useEffect, useState } from "react";
+import { ChevronRight, Settings2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { FolderIcon } from "@/react-app/design-system/folder-icon";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import {
   Dialog,
   DialogContent,
@@ -39,27 +30,29 @@ export type CreateProjectInput = {
   projectFields?: ProjectField[];
   templateLanguage: "en" | "de";
   matters?: ProjectRecordReference;
-  remoteFolders?: RemoteFolderSelection[];
-  /** Further folders on this computer, beside the project folder. */
-  localFolders?: string[];
   initializeFromFolders?: boolean;
   folderMode: "default" | "selected";
   folderPath?: string;
-  /** A new project folder in this folder on a drive (LegalWork storage, a network drive or a sync folder). */
+  /** `folderPath` is a folder on a drive that becomes the project as it is. */
+  driveFolder?: boolean;
+  /** A new folder, named as the project, in this folder on a drive (LegalWork storage, a network drive or a sync folder). */
   parentFolder?: string;
 };
 
+/**
+ * Creates a project, which is a folder: one chosen on a drive, or a new one
+ * named there. The folder's name is the project's name.
+ */
 export function CreateProjectModal(props: {
   open: boolean;
   client: LegalworkServerClient | null;
   /** A project of this server, to browse its drives. */
   workspaceId: string | null;
-  /** Where its new folder goes when created from a folder on the Files page. */
-  initialPlace?: DrivePlace | null;
+  /** Where choosing the folder starts, when the project is created from a folder on the Files page. */
+  start?: ProjectFolderStart | null;
   submitting: boolean;
   error: string | null;
   onClose: () => void;
-  onPickFolder: () => Promise<string | null>;
   onConfirm: (input: CreateProjectInput) => Promise<void>;
 }) {
   const catalog = useProjectTemplateCatalog(props.client, props.open);
@@ -69,14 +62,11 @@ export function CreateProjectModal(props: {
   const templateId = selection === undefined ? defaultTemplateId : selection;
   const templates = useProjectDefaultsStore((state) => state.templates);
   const selectedTemplate = templates.find((template) => template.id === templateId);
-  const sources = useRemoteFolderSources(props.client, props.open);
-  const [remoteFolders, setRemoteFolders] = useState<SelectedRemoteFolder[]>([]);
   const [initializeFromFolders, setInitializeFromFolders] = useState(false);
-  const [remotePicker, setRemotePicker] = useState(false);
-  const [name, setName] = useState("");
   const [editedFields, setEditedFields] = useState<ProjectField[] | null>(null);
   const [customizing, setCustomizing] = useState(false);
   const [creatingRecord, setCreatingRecord] = useState<string | null>(null);
+  const [templateError, setTemplateError] = useState<string | null>(null);
   const onCreatingChange = useCallback((fieldId: string, creating: boolean) => {
     setCreatingRecord(current => creating ? fieldId : current === fieldId ? null : current);
   }, []);
@@ -84,68 +74,36 @@ export function CreateProjectModal(props: {
   const fields = editedFields ?? templateFields;
   const quickFields = fields.filter(isProjectQuickAction);
   const detailFields = fields.filter(field => !isProjectQuickAction(field));
-  // A folder LegalWork makes goes where the firm's matters live, or where the user picks: in any folder on a drive here, or only on this computer.
-  const [placePicker, setPlacePicker] = useState(false);
-  const [chosenPlace, setChosenPlace] = useState<DrivePlace | null>(null);
+  // Choosing starts where the firm's matters live, unless the project is created from a folder on the Files page.
   const roots = useQuery({ queryKey: ["files-roots", props.client?.baseUrl, props.workspaceId], queryFn: () => props.client!.storageRoots(props.workspaceId!), enabled: Boolean(props.open && props.client && props.workspaceId) });
   const mattersPlace = useQuery({ queryKey: ["matters-place", props.client?.baseUrl], queryFn: () => props.client!.mattersPlace(), enabled: Boolean(props.open && props.client) });
-  const place: DrivePlace = chosenPlace ?? props.initialPlace ?? (roots.data && mattersPlace.data ? drivePlaceOf(mattersPlace.data.place, roots.data.roots) : null) ?? { kind: "local" };
-  const placeLabel = drivePlaceLabel(place);
+  const start: ProjectFolderStart | null = props.start
+    ?? (roots.data && mattersPlace.data ? { place: drivePlaceOf(mattersPlace.data.place, roots.data.roots) ?? { kind: "local" } } : null);
+  const [choice, setChoice] = useState<ProjectFolderChoice | null>(null);
+  const name = choice?.name.trim() ?? "";
+  const nameValid = choice?.kind !== "new" || validFolderName(choice.name);
   const setValue = (id: string, value: ProjectField["value"]) =>
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
   const changeTemplate = (id: string | null) => {
     const template = templates.find(item => item.id === id) ?? { id: "none", name: "", fields: [] };
     const next = applyProjectTemplate(fields, template);
-    if (next.length > 50) { setPickError(t("projects.templates.too_many_fields")); return; }
+    if (next.length > 50) { setTemplateError(t("projects.templates.too_many_fields")); return; }
     setTemplateId(id);
     if (editedFields !== null) setEditedFields(next);
   };
-  const [showFolderInput, setShowFolderInput] = useState(false);
-  const [folder, setFolder] = useState("");
-  const [extraFolders, setExtraFolders] = useState<string[]>([]);
-  const locations = useFolderLocations(props.client, [folder, ...extraFolders]);
-  const [picking, setPicking] = useState(false);
-  const [pickError, setPickError] = useState<string | null>(null);
   useEffect(() => {
     if (props.open) {
-      setName("");
       setEditedFields(null);
       setCustomizing(false);
       setCreatingRecord(null);
       setTemplateId(undefined);
-      setRemoteFolders([]); setInitializeFromFolders(false); setRemotePicker(false);
-      setShowFolderInput(false);
-      setFolder("");
-      setExtraFolders([]);
-      setPickError(null);
-      setPlacePicker(false); setChosenPlace(null);
+      setInitializeFromFolders(false);
+      setTemplateError(null);
+      setChoice(props.start?.choice ?? null);
     }
-  }, [props.open]);
-  const hasFolders = Boolean(folder.trim() || remoteFolders.length);
-  const setup = initializeFromFolders && hasFolders;
-  useEffect(() => {
-    if (!hasFolders) setInitializeFromFolders(false);
-  }, [hasFolders]);
-  const pick = async () => {
-    setPicking(true);
-    setPickError(null);
-    try {
-      const path = await props.onPickFolder();
-      if (!path) return;
-      // The first folder becomes the project folder; further ones are connected beside it.
-      if (!folder.trim()) setFolder(path);
-      else if (path !== folder) setExtraFolders((items) => items.includes(path) ? items : [...items, path]);
-    } catch (error) {
-      setPickError(
-        projectErrorMessage(error),
-      );
-    } finally {
-      setPicking(false);
-    }
-  };
-  // A browser has no folder dialog: it names the project folder by its path.
-  const connectComputerFolder = () => { if (isDesktopRuntime()) void pick(); else if (!folder) setShowFolderInput(true); };
-  const onStorage = sources.data?.sources.length && remoteFolders.length < 30 ? () => setRemotePicker(true) : undefined;
+  }, [props.open, props.start]);
+  // Setting up from existing files needs a folder that has them.
+  const setup = initializeFromFolders && choice?.kind === "existing";
   return (
     <>
     <Dialog
@@ -160,32 +118,34 @@ export function CreateProjectModal(props: {
       >
         <DialogHeader>
           <DialogTitle className="text-2xl font-semibold tracking-tight">{t("projects.create")}</DialogTitle>
-          <DialogDescription className="sr-only">
-            {t("projects.create_description")}
-          </DialogDescription>
+          <DialogDescription>{t("projects.folder_hint")}</DialogDescription>
         </DialogHeader>
         <form
           className="min-w-0 space-y-5"
           onSubmit={(event) => {
             if (event.target !== event.currentTarget) return;
             event.preventDefault();
-            if (!catalog.ready || props.submitting || creatingRecord) return;
+            if (!catalog.ready || props.submitting || creatingRecord || !choice || !name || !nameValid) return;
             void props.onConfirm({
-              name: (name.trim() || (folder.trim() ? folderNameFromPath(folder.trim()) : remoteFolders[0]?.name) || "Project").slice(0, 120),
+              name: name.slice(0, 120),
               ...(editedFields !== null ? { projectFields: editedFields } : { templateId }),
               templateLanguage: currentLocale(),
               initializeFromFolders: setup,
-              remoteFolders: remoteFolders.map(({ sourceWorkspaceId, connectionId, path }) => ({ sourceWorkspaceId, connectionId, path })),
-              ...(folder.trim() && extraFolders.length ? { localFolders: extraFolders } : {}),
-              folderMode: folder.trim() || place.kind === "drive" ? "selected" : "default",
-              ...(folder.trim() ? { folderPath: folder.trim() } : place.kind === "drive" ? { parentFolder: place.localPath } : {}),
+              ...(choice.kind === "existing" ? { folderMode: "selected", folderPath: choice.folder.localPath, driveFolder: true }
+                : choice.place.kind === "drive" ? { folderMode: "selected", parentFolder: choice.place.localPath } : { folderMode: "default" }),
             });
           }}
         >
-          <InputGroup className="h-12 rounded-xl bg-background">
-            <InputGroupAddon className="h-full border-r border-border px-4 text-foreground"><Folder className="size-5" /></InputGroupAddon>
-            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} placeholder={t(setup ? "projects.setup.name_placeholder" : "projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => setName(event.target.value)} />
-          </InputGroup>
+          <fieldset disabled={props.submitting} className="min-w-0 space-y-2">
+            <legend className="mb-2 text-sm font-medium">{t("projects.folder_title")}</legend>
+            {props.open && props.client && props.workspaceId && start
+              ? <ProjectFolderBrowser client={props.client} workspaceId={props.workspaceId} start={start} value={choice} disabled={props.submitting} onChange={setChoice} />
+              : <div className="h-72 rounded-xl border border-border" />}
+            <p className="min-h-4 truncate text-xs text-muted-foreground" title={choice ? projectFolderLabel(choice) : undefined}>
+              {!choice ? t("folders.choose_project_folder") : !nameValid ? t("storage.invalid_name")
+                : t(choice.kind === "existing" ? "folders.choice_existing" : "folders.choice_new", { place: projectFolderLabel(choice) })}
+            </p>
+          </fieldset>
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-x-3">
               <ProjectTemplateSelect compact value={templateId} onChange={changeTemplate} disabled={props.submitting || !catalog.ready} />
@@ -204,38 +164,14 @@ export function CreateProjectModal(props: {
             </details>}
             {directory.error && fields.some(field => field.type === "backoffice") && <p role="alert" className="text-xs text-destructive">{t("projects.connections.unavailable")}</p>}
           </div>
-          <fieldset disabled={props.submitting || picking} className="min-w-0 space-y-3">
-            <legend className="mb-3 text-sm font-medium">{t("folders.title")}</legend>
-            <div className="overflow-hidden rounded-xl border border-border">
-              {folder && isDesktopRuntime() && <FolderRow name={folderNameFromPath(folder)} title={folder} location={locations.get(folder)}
-                detail={`${folderLocationLabel(locations.get(folder))} · ${t("folders.project_folder")}`} removeLabel={t("projects.remove_source")}
-                onRemove={() => { setFolder(extraFolders[0] ?? ""); setExtraFolders((items) => items.slice(1)); }} />}
-              {showFolderInput && !isDesktopRuntime() && <div className="flex items-center gap-2 px-4 py-3">
-                <Input aria-label={t("projects.location")} placeholder={t("projects.location")} value={folder} onChange={(event) => setFolder(event.target.value)} />
-                <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.remove_source")} onClick={() => { setFolder(""); setShowFolderInput(false); }}><X /></Button>
-              </div>}
-              {!folder.trim() && !showFolderInput && <FolderRow name={t("folders.new_folder")} detail={t(place.kind === "local" ? "folders.new_folder_local" : "folders.new_folder_place", { place: placeLabel })} title={placeLabel} wrapDetail icon={<FolderPlus className="size-5 shrink-0 text-muted-foreground" />}
-                action={props.workspaceId && <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setPlacePicker(true)}>{t("folders.place_change")}</Button>}
-                removeLabel={t("projects.remove_source")} />}
-              {extraFolders.map((path) => <FolderRow key={path} name={folderNameFromPath(path)} title={path} location={locations.get(path)} detail={folderLocationLabel(locations.get(path))}
-                removeLabel={t("projects.remove_source")} onRemove={() => setExtraFolders((items) => items.filter((item) => item !== path))} />)}
-              {remoteFolders.map((item, index) => <FolderRow key={`${item.sourceWorkspaceId}:${item.connectionId}:${item.path}`} name={item.name} title={`${item.connectionName} / ${item.displayPath}`} location="storage"
-                detail={`${item.connectionName}${item.displayPath ? ` / ${item.displayPath}` : ""}`} removeLabel={t("folders.remove")}
-                onRemove={() => setRemoteFolders((items) => items.filter((_, i) => i !== index))} />)}
-              <div className="px-2 py-1.5">
-                <ConnectFolderMenu align="start" trigger={<Button type="button" variant="ghost" size="sm" className="text-muted-foreground"><Plus />{t(hasFolders ? "folders.connect_another" : "folders.connect_instead")}</Button>} onComputer={connectComputerFolder} onStorage={onStorage} />
-              </div>
-            </div>
-            <p className="text-xs text-muted-foreground">{t(hasFolders ? "projects.setup.source_hint" : "projects.source_default_hint")}</p>
-          </fieldset>
           <div className="flex items-start justify-between gap-5 border-t border-border/60 pt-5">
-            <div className="space-y-1.5"><label htmlFor="project-folder-setup" className="cursor-pointer text-sm font-medium">{t("projects.setup.label")}</label><p id="project-folder-setup-hint" className="text-xs leading-relaxed text-muted-foreground">{t(hasFolders ? "projects.setup.hint" : "projects.setup.choose_first")}</p></div>
-            <Switch id="project-folder-setup" className="mt-0.5" checked={setup} onCheckedChange={setInitializeFromFolders} disabled={!hasFolders || props.submitting || picking} aria-describedby="project-folder-setup-hint" />
+            <div className="space-y-1.5"><label htmlFor="project-folder-setup" className="cursor-pointer text-sm font-medium">{t("projects.setup.label")}</label><p id="project-folder-setup-hint" className="text-xs leading-relaxed text-muted-foreground">{t(choice?.kind === "existing" ? "projects.setup.hint" : "projects.setup.choose_existing")}</p></div>
+            <Switch id="project-folder-setup" className="mt-0.5" checked={setup} onCheckedChange={setInitializeFromFolders} disabled={choice?.kind !== "existing" || props.submitting} aria-describedby="project-folder-setup-hint" />
           </div>
           {catalog.isError ? <p role="alert" className="text-sm text-destructive">{t("projects.templates.load_failed")} <Button type="button" variant="link" onClick={() => void catalog.refetch()}>{t("projects.templates.reload")}</Button></p> : null}
-          {props.error || pickError ? (
+          {props.error || templateError ? (
             <p role="alert" className="text-sm text-destructive">
-              {props.error || pickError || t("projects.failed")}
+              {props.error || templateError}
             </p>
           ) : null}
           <DialogFooter className="mx-0 mb-0 mt-7 gap-3 border-0 bg-transparent p-0">
@@ -249,11 +185,7 @@ export function CreateProjectModal(props: {
             </Button>
             <Button
               type="submit"
-              disabled={
-                props.submitting || picking || Boolean(creatingRecord) || !catalog.ready ||
-                (!setup && !name.trim()) ||
-                !props.client
-              }
+              disabled={props.submitting || Boolean(creatingRecord) || !catalog.ready || !choice || !name || !nameValid || !props.client}
             >
               {props.submitting ? t("projects.creating") : t(setup ? "projects.setup.create" : "projects.create")}
             </Button>
@@ -266,31 +198,6 @@ export function CreateProjectModal(props: {
         <ProjectMetadata client={props.client} details={{ fields }} showTemplates={false} onCancel={() => setCustomizing(false)} onSave={async next => { setEditedFields(next); setCustomizing(false); }} />
       </DialogContent>
     </Dialog>}
-    {placePicker && props.client && props.workspaceId && <DrivePlacePicker client={props.client} workspaceId={props.workspaceId} value={place} onClose={() => setPlacePicker(false)} onChoose={(next) => { setChosenPlace(next); setPlacePicker(false); }} />}
-    {remotePicker && props.client && <RemoteFolderPicker client={props.client} sources={sources.data?.sources ?? []} onClose={() => setRemotePicker(false)} onSelect={(item) => { setRemoteFolders((items) => items.some((value) => value.sourceWorkspaceId === item.sourceWorkspaceId && value.connectionId === item.connectionId && value.path === item.path) ? items : [...items, item]); setRemotePicker(false); }} />}
     </>
   );
-}
-
-function useFolderLocations(client: LegalworkServerClient | null, paths: string[]) {
-  const wanted = paths.filter(Boolean);
-  const results = useQueries({ queries: wanted.map((path) => ({
-    queryKey: ["folder-location", client?.baseUrl, path],
-    queryFn: () => client!.folderLocation(path),
-    enabled: Boolean(client) && isDesktopRuntime(),
-    staleTime: 60_000, retry: false,
-  })) });
-  return new Map(wanted.flatMap((path, index): [string, ProjectFolderLocation][] => { const data = results[index]?.data; return data ? [[path, data]] : []; }));
-}
-
-function FolderRow(props: { name: string; detail: string; title?: string; location?: ProjectFolderLocation | "storage"; icon?: ReactNode; action?: ReactNode; wrapDetail?: boolean; removeLabel: string; onRemove?: () => void }) {
-  return <div className="flex items-center gap-3 border-b border-border/60 px-4 py-3">
-    {props.icon ?? <FolderIcon className="size-5 shrink-0" />}
-    <div className="min-w-0 flex-1" title={props.title}>
-      <p className="truncate text-sm">{props.name}</p>
-      <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">{props.location && <FolderLocationIcon kind={props.location === "storage" ? "storage" : props.location.kind} brand={props.location !== "storage" && props.location.kind === "cloud" ? { service: props.location.service } : undefined} className="size-3.5 shrink-0" />}<span className={props.wrapDetail ? "line-clamp-2 break-words" : "truncate"}>{props.detail}</span></p>
-    </div>
-    {props.action}
-    {props.onRemove && <Button type="button" variant="ghost" size="icon-sm" aria-label={props.removeLabel} onClick={props.onRemove}><X /></Button>}
-  </div>;
 }

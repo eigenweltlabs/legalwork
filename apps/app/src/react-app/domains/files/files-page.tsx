@@ -17,7 +17,7 @@ import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { StorageEntryMenu } from "../session/panel/storage-entry-menu";
-import { drivePlaceLabel, drivePlaceOf, ProjectFolderMark, type DrivePlace } from "../workspace/drive-place-picker";
+import { drivePlaceLabel, drivePlaceOf, ProjectFolderMark, type ProjectFolderStart } from "../workspace/project-folder-browser";
 import { DriveMark, driveHint, driveName, isDrive } from "./drive-mark";
 import { FolderLinkDialog } from "./folder-link-dialog";
 import { MattersPlaceDialog } from "./matters-place-dialog";
@@ -43,7 +43,7 @@ const areaTone = (area: string) => AREA_TONES[[...area].reduce((sum, char) => su
  */
 export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject }: {
   client: LegalworkServerClient | null; workspaceId: string | null;
-  onCreateProject: (place: DrivePlace) => void; onOpenProject: (projectId: string) => void;
+  onCreateProject: (start: ProjectFolderStart) => void; onOpenProject: (projectId: string) => void;
 }) {
   const queries = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -124,9 +124,16 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
       toast.error(cause instanceof Error ? cause.message : t("storage.failed"));
     }
   };
+  // New project names a new folder where you are; Make this a project uses a folder as it is.
+  const currentPlace = () => root?.kind === "projects" ? { kind: "local" as const } : root ? { kind: "drive" as const, rootId: root.id, rootName: driveName(root), path, localPath: here?.localPath ?? "" } : null;
   const newProject = () => {
-    if (!root || !here) return;
-    onCreateProject(root.kind === "projects" ? { kind: "local" } : { kind: "drive", rootId: root.id, rootName: driveName(root), path, localPath: here.localPath ?? "" });
+    const place = currentPlace();
+    if (place && here) onCreateProject({ place, naming: true });
+  };
+  const makeProject = (entry: StorageEntry) => {
+    const place = currentPlace();
+    if (!root || !place || !entry.localPath) return;
+    onCreateProject({ place, choice: { kind: "existing", folder: { kind: "drive", rootId: root.id, rootName: driveName(root), path: entry.path, localPath: entry.localPath }, name: entry.name } });
   };
   const upload = async (batch: StorageUploadBatch, destination = path) => {
     if (!root || !client || !workspaceId || !batch.entries.length) return;
@@ -250,7 +257,10 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
               : entries.map((entry) => <StorageEntryMenu key={entry.path} client={client!} workspaceId={workspaceId!} root={root} file={entry}
                 onOpen={() => void open(entry)} onDeleted={refresh} actions={[
                   ...(entry.projectId ? [{ label: t("files.open_project"), icon: <Briefcase />, onClick: () => onOpenProject(entry.projectId!) }] : []),
-                  ...(linkable(entry) ? [{ label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) }] : []),
+                  ...(linkable(entry) ? [
+                    { label: t("files.make_project"), icon: <Briefcase />, onClick: () => makeProject(entry) },
+                    { label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) },
+                  ] : []),
                 ]}>
                 <div role="button" tabIndex={0} draggable={root.writable} title={entry.localPath ?? entry.path}
                   onClick={() => void open(entry)} onKeyDown={(event) => { if (event.key === "Enter") void open(entry); }}

@@ -17,9 +17,14 @@ At the top of the Files page, choose where new projects get their folder: **Lega
 
 ### Projects in folders
 
-A project is a folder. To create one, open the folder it belongs in and select **New project**. This works in any folder of LegalWork storage, a network drive or a sync folder, except inside another project. A project's folder shows a project mark; select **Open project** to go to it.
+A project is a folder, and the folder's name is the project's name. When you create a project, **Project folder** shows the drives: open a drive and its folders, then either:
 
-When you create a project from **Projects** instead, **Project folders** shows **New project folder** with its place. Select **Change** to choose another folder on a drive, or **Only on this computer**. Select **Use an existing folder instead** to connect a folder that already holds the project's documents.
+- select a folder to make that folder the project, for example a matter's folder that already holds its documents, or
+- select **New folder** and type a name: the project gets a new folder with that name where you are.
+
+A project can't go inside another project, and a folder that holds a project can't become one. In **Only on this computer** you can only make a new folder. The dialog starts where your matters live.
+
+On the Files page, **New project** opens the dialog with a new folder in the folder you are in. A folder's **…** menu has **Make this a project**. A project's folder shows a project mark; select **Open project** to go to it.
 
 ### Link a folder to a client or matter
 
