@@ -3024,7 +3024,8 @@ export function SessionRoute() {
         // Tasks live on this machine, so the surface exists for everyone — a
         // connected firm additionally syncs them with its Eigenwelt account.
         onShowTasks: showTasksPane,
-        activeNav: timeSection ? "time" : backOfficePage ? "back-office" : mainPage === "projects" || mainPage === "files" ? null : mainPage,
+        // The firm's Files page is a page of its own, like Tasks: no project's sidebar beside it.
+        activeNav: timeSection ? "time" : backOfficePage ? "back-office" : mainPage === "projects" ? null : mainPage,
         workspaceSessionGroups,
         selectedWorkspaceId,
         selectedSessionId,
