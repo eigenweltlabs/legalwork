@@ -6,7 +6,6 @@
 import { rowSecurityPolicies } from "./row-security.ts";
 import { sql } from "drizzle-orm";
 import {
-  type AnyPgColumn,
   bigint,
   bigserial,
   boolean,
@@ -368,6 +367,8 @@ export const projects = pgTable(
     listingResetSeq: bigint("listing_reset_seq", { mode: "number" }).notNull().default(0),
     // The project's note and review changes, counted as `file_seq` counts its files (project_items.seq).
     itemSeq: bigint("item_seq", { mode: "number" }).notNull().default(0),
+    // 2: a record with folder connections, its notes and reviews as items. Set when made, never changed.
+    layout: integer("layout"),
   },
   (t) => [
     index("projects_org_updated").on(t.orgId, t.updatedAt),
@@ -489,42 +490,6 @@ export const projectBlobChunks = pgTable(
   (t) => [primaryKey({ columns: [t.projectId, t.sha256, t.chunkIndex] }), index("project_blob_chunks_object_key").on(t.objectKey), ...rowSecurityPolicies("project_blob_chunks")],
 ).enableRLS();
 
-// The folders a project's owner shares with it: references to a folder in
-// Legal storage or of a cloud storage. Folders on someone's computer never
-// come here.
-export const projectFolders = pgTable("project_folders", {
-  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
-  id: uuid("id").notNull(),
-  orgId: text("org_id").notNull(),
-  position: integer("position").notNull(),
-  kind: text("kind").$type<"legal-storage" | "cloud">().notNull(),
-  name: text("name").notNull(),
-  folderId: uuid("folder_id"),
-  remote: jsonb("remote").$type<unknown>(),
-  addedBy: text("added_by").notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  deletedAt: timestamp("deleted_at", { withTimezone: true }),
-}, (t) => [primaryKey({ columns: [t.projectId, t.id] }),
-  check("project_folders_kind_check", sql`${t.kind} in ('legal-storage', 'cloud')`), ...rowSecurityPolicies("project_folders")]).enableRLS();
-
-// A project's notes (Markdown, by file name) and Tabular Reviews (by their
-// path under reviews/), each at the change that wrote it (projects.item_seq).
-// A deleted one stays as a tombstone, so every machine learns it is gone.
-export const projectItems = pgTable("project_items", {
-  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
-  orgId: text("org_id").notNull(),
-  kind: text("kind").$type<"note" | "review">().notNull(),
-  key: text("key").notNull(),
-  body: text("body"),
-  // Of the body: the version a write names as the one it replaces.
-  sha256: text("sha256"),
-  seq: bigint("seq", { mode: "number" }).notNull(),
-  updatedBy: text("updated_by").notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  deletedAt: timestamp("deleted_at", { withTimezone: true }),
-}, (t) => [primaryKey({ columns: [t.projectId, t.kind, t.key] }), index("project_items_seq").on(t.projectId, t.seq),
-  check("project_items_kind_check", sql`${t.kind} in ('note', 'review')`), ...rowSecurityPolicies("project_items")]).enableRLS();
-
 // --- Legal storage: the firm's document management system (dms/) -----------
 // Folders, files, revisions, trash and audit. A folder is its owner's, shared
 // with the whole firm (`access` org, with `org_role`) or with members, each
@@ -534,7 +499,7 @@ export const projectItems = pgTable("project_items", {
 export const dmsFolders = pgTable("dms_folders", {
   id: uuid("id").primaryKey(),
   orgId: text("org_id").notNull(),
-  parentId: uuid("parent_id").references((): AnyPgColumn => dmsFolders.id, { onDelete: "cascade" }),
+  parentId: uuid("parent_id"),
   name: text("name").notNull(),
   ownerUserId: text("owner_user_id").notNull(),
   access: text("access").$type<"org" | "members">().notNull().default("members"),
@@ -548,6 +513,8 @@ export const dmsFolders = pgTable("dms_folders", {
   deletedBy: text("deleted_by"),
   deletionId: uuid("deletion_id"),
 }, (t) => [
+  unique("dms_folders_org_id_id_key").on(t.orgId, t.id),
+  foreignKey({ name: "dms_folders_parent_fkey", columns: [t.orgId, t.parentId], foreignColumns: [t.orgId, t.id] }).onDelete("cascade"),
   index("dms_folders_parent").on(t.parentId),
   index("dms_folders_org_owner").on(t.orgId, t.ownerUserId),
   uniqueIndex("dms_folders_live_name").on(t.parentId, sql`lower(${t.name})`).where(sql`${t.deletedAt} is null and ${t.parentId} is not null`),
@@ -559,18 +526,19 @@ export const dmsFolders = pgTable("dms_folders", {
 ]).enableRLS();
 
 export const dmsFolderMembers = pgTable("dms_folder_members", {
-  folderId: uuid("folder_id").notNull().references(() => dmsFolders.id, { onDelete: "cascade" }),
+  folderId: uuid("folder_id").notNull(),
   orgId: text("org_id").notNull(),
   userId: text("user_id").notNull(),
   role: text("role").$type<ProjectRole>().notNull(),
   addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [primaryKey({ columns: [t.folderId, t.userId] }), index("dms_folder_members_user").on(t.orgId, t.userId),
+}, (t) => [primaryKey({ columns: [t.folderId, t.userId] }),
+  foreignKey({ columns: [t.orgId, t.folderId], foreignColumns: [dmsFolders.orgId, dmsFolders.id] }).onDelete("cascade"), index("dms_folder_members_user").on(t.orgId, t.userId),
   check("dms_folder_members_role_check", sql`${t.role} in ('viewer', 'editor', 'manager')`), ...rowSecurityPolicies("dms_folder_members")]).enableRLS();
 
 export const dmsFiles = pgTable("dms_files", {
   id: uuid("id").primaryKey(),
   orgId: text("org_id").notNull(),
-  folderId: uuid("folder_id").notNull().references(() => dmsFolders.id, { onDelete: "cascade" }),
+  folderId: uuid("folder_id").notNull(),
   name: text("name").notNull(),
   currentRevision: integer("current_revision").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -578,14 +546,15 @@ export const dmsFiles = pgTable("dms_files", {
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
   deletedBy: text("deleted_by"),
   deletionId: uuid("deletion_id"),
-}, (t) => [index("dms_files_folder").on(t.folderId),
+}, (t) => [index("dms_files_folder").on(t.folderId), unique("dms_files_org_id_id_key").on(t.orgId, t.id),
+  foreignKey({ columns: [t.orgId, t.folderId], foreignColumns: [dmsFolders.orgId, dmsFolders.id] }).onDelete("cascade"),
   uniqueIndex("dms_files_live_name").on(t.folderId, sql`lower(${t.name})`).where(sql`${t.deletedAt} is null`),
   ...rowSecurityPolicies("dms_files")]).enableRLS();
 
 // Every version a file ever had; append only (a trigger refuses the rest).
 export const dmsRevisions = pgTable("dms_revisions", {
   orgId: text("org_id").notNull(),
-  fileId: uuid("file_id").notNull().references(() => dmsFiles.id, { onDelete: "cascade" }),
+  fileId: uuid("file_id").notNull(),
   number: integer("number").notNull(),
   sha256: text("sha256").notNull(),
   size: bigint("size", { mode: "number" }).notNull(),
@@ -594,7 +563,8 @@ export const dmsRevisions = pgTable("dms_revisions", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   // Made by restoring this earlier revision.
   restoredFrom: integer("restored_from"),
-}, (t) => [primaryKey({ columns: [t.fileId, t.number] }), index("dms_revisions_sha").on(t.orgId, t.sha256), ...rowSecurityPolicies("dms_revisions")]).enableRLS();
+}, (t) => [primaryKey({ columns: [t.fileId, t.number] }),
+  foreignKey({ columns: [t.orgId, t.fileId], foreignColumns: [dmsFiles.orgId, dmsFiles.id] }).onDelete("cascade"), index("dms_revisions_sha").on(t.orgId, t.sha256), ...rowSecurityPolicies("dms_revisions")]).enableRLS();
 
 // File contents, content addressed per firm: one object per 8 MiB chunk
 // (dms/storage.ts). `uploaded_by`: who uploaded these very bytes; for
@@ -618,7 +588,7 @@ export const dmsBlobs = pgTable("dms_blobs", {
   verifiedAt: timestamp("verified_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.sha256] }), ...rowSecurityPolicies("dms_blobs")]).enableRLS();
 
-// Who did what in Legal storage. Append only; no foreign keys, so it outlives what it names.
+// Who did what in Legal storage. Append only; no foreign keys but its firm's (in the migration), so it outlives what it names.
 export const dmsAudit = pgTable("dms_audit", {
   id: bigserial("id", { mode: "number" }).primaryKey(),
   orgId: text("org_id").notNull(),
@@ -629,7 +599,46 @@ export const dmsAudit = pgTable("dms_audit", {
   fileId: uuid("file_id"),
   revision: integer("revision"),
   details: jsonb("details").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
-}, (t) => [index("dms_audit_folder").on(t.orgId, t.folderId, t.id), index("dms_audit_file").on(t.orgId, t.fileId, t.id), ...rowSecurityPolicies("dms_audit")]).enableRLS();
+  // The folder and the folders above it when it happened.
+  ancestorIds: uuid("ancestor_ids").array().notNull().default(sql`'{}'::uuid[]`),
+}, (t) => [index("dms_audit_ancestors").using("gin", t.ancestorIds), ...rowSecurityPolicies("dms_audit")]).enableRLS();
+
+// The folders a project's owner shares with it: references to a folder in
+// Legal storage or of a cloud storage. Folders on someone's computer never
+// come here.
+export const projectFolders = pgTable("project_folders", {
+  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  id: uuid("id").notNull(),
+  orgId: text("org_id").notNull(),
+  position: integer("position").notNull(),
+  kind: text("kind").$type<"legal-storage" | "cloud">().notNull(),
+  name: text("name").notNull(),
+  folderId: uuid("folder_id"),
+  remote: jsonb("remote").$type<unknown>(),
+  addedBy: text("added_by").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+}, (t) => [primaryKey({ columns: [t.projectId, t.id] }),
+  foreignKey({ columns: [t.orgId, t.folderId], foreignColumns: [dmsFolders.orgId, dmsFolders.id] }).onDelete("cascade"),
+  check("project_folders_kind_check", sql`${t.kind} in ('legal-storage', 'cloud')`), ...rowSecurityPolicies("project_folders")]).enableRLS();
+
+// A project's notes (Markdown, by file name) and Tabular Reviews (by their
+// path under reviews/), each at the change that wrote it (projects.item_seq).
+// A deleted one stays as a tombstone, so every machine learns it is gone.
+export const projectItems = pgTable("project_items", {
+  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  orgId: text("org_id").notNull(),
+  kind: text("kind").$type<"note" | "review">().notNull(),
+  key: text("key").notNull(),
+  body: text("body"),
+  // Of the body: the version a write names as the one it replaces.
+  sha256: text("sha256"),
+  seq: bigint("seq", { mode: "number" }).notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+}, (t) => [primaryKey({ columns: [t.projectId, t.kind, t.key] }), index("project_items_seq").on(t.projectId, t.seq),
+  check("project_items_kind_check", sql`${t.kind} in ('note', 'review')`), ...rowSecurityPolicies("project_items")]).enableRLS();
 
 // Personal application defaults, scoped to membership. Chat overrides stay local.
 export const desktopSettings = pgTable("desktop_settings", {

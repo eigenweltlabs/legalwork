@@ -25,6 +25,7 @@ import { resetTokens } from "../auth/data-tokens";
 import { resetUpdatesForTest } from "../updates/updater-api";
 import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
 import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http/errors";
+import { removeMemberFromFirmData } from "@teameigenweltlabs/data-service-core/api";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
 const storage = vi.hoisted(() => ({ on: false, objects: new Map<string, Buffer>() }));
@@ -791,10 +792,16 @@ describe("Legal storage and projects at the firm", () => {
     expect((await call("GET", `/api/dms/folders/${acme}`, colleague)).status).toBe(404);
     expect((await call("GET", `/api/dms/folders?parent=${other}`, colleague)).status).toBe(404);
     expect((await call("POST", "/api/dms/folders", colleague, { name: "Mine", parentId: acme })).status).toBe(404);
-    // Inside, the colleague edits; what they make is theirs.
+    // Inside, the colleague edits, and what they make there grants them no more: only a folder at the top is its owner's to manage.
     const drafts = await folder(colleague, "Drafts", claims);
     expect(await ok(await call("GET", `/api/dms/folders/${drafts}`, owner)))
-      .toMatchObject({ folder: { ownerUserId: member, permission: "manager", shared: true }, inherited: [{ id: claims }, { id: acme }, { id: clients }] });
+      .toMatchObject({ folder: { ownerUserId: member, permission: "manager", shared: true }, inherited: [{ id: claims, members: [{ userId: member }] }, { id: acme, ownerUserId: admin }, { id: clients }] });
+    expect(await ok(await call("GET", `/api/dms/folders/${drafts}`, colleague))).toMatchObject({ folder: { permission: "editor" } });
+    expect((await call("PUT", `/api/dms/folders/${drafts}/sharing`, colleague, { access: "org", orgRole: "manager", members: [] })).status).toBe(403);
+    expect((await call("GET", `/api/dms/folders/${drafts}/audit`, colleague)).status).toBe(403);
+    // Of the folders above that the colleague may not open, their names only.
+    expect((await ok<{ inherited: unknown[] }>(await call("GET", `/api/dms/folders/${claims}`, colleague))).inherited)
+      .toEqual([{ id: acme, name: "Acme" }, { id: clients, name: "Clients" }]);
     expect(await ok(await call("POST", `/api/dms/folders/${claims}/access`, colleague, { userIds: [admin, member, "user_stranger"] })))
       .toEqual({ access: [{ userId: admin, role: "manager" }, { userId: member, role: "editor" }, { userId: "user_stranger", role: null }] });
 
@@ -812,11 +819,21 @@ describe("Legal storage and projects at the firm", () => {
     // Only its owner moves a folder to the top, theirs.
     expect((await call("PATCH", `/api/dms/folders/${claims}`, colleague, { parentId: null })).status).toBe(403);
 
+    // A manager by membership still does not rename a folder at the top: its name sits among its owner's own.
+    await ok(await call("PUT", `/api/dms/folders/${clients}/sharing`, owner, { access: "members", orgRole: "editor", members: [{ userId: member, role: "manager" }] }));
+    await folder(owner, "Private");
+    expect((await call("PATCH", `/api/dms/folders/${clients}`, colleague, { name: "Private" })).status).toBe(403);
+    expect((await call("PATCH", `/api/dms/folders/${clients}`, colleague, { name: "Clients 2" })).status).toBe(403);
+
     // Open to the whole firm, and taken away again: back to name only.
     await ok(await call("PUT", `/api/dms/folders/${clients}/sharing`, owner, { access: "members", orgRole: "editor", members: [] }));
     await ok(await call("PUT", `/api/dms/folders/${other}/sharing`, owner, { access: "org", orgRole: "viewer", members: [] }));
     expect(await listing(colleague, clients)).toMatchObject({ folder: { permission: "limited" }, folders: [{ id: acme, permission: "limited" }, { id: other, permission: "viewer", shared: true }] });
     expect(await ok(await call("PATCH", `/api/dms/folders/${clients}`, owner, { record: { kind: "client", id: "c-1" } }))).toMatchObject({ folder: { record: { kind: "client", id: "c-1" } } });
+
+    // Someone who leaves the firm is taken off its folders.
+    await withServiceDatabase("test", () => removeMemberFromFirmData(orgId, member));
+    expect(await ok(await call("GET", `/api/dms/folders/${claims}`, owner))).toMatchObject({ folder: { members: [] } });
   });
 
   it("keeps every revision of a file, restores one as a new revision, and writes only over what the writer saw", async () => {
@@ -903,6 +920,16 @@ describe("Legal storage and projects at the firm", () => {
     await upload(colleague, secret);
     expect((await putFile(colleague, mine, "figure.txt", secret)).status).toBe(201);
 
+    // A size that is not the content's proves nothing and takes nothing away from who uploaded it.
+    const draft = Buffer.from("an unfiled draft");
+    await upload(owner, draft);
+    expect((await call("POST", "/api/dms/files", colleague, { folderId: mine, name: "draft.txt", sha256: sha(draft), size: 0 })).status).toBe(422);
+    expect((await putFile(owner, mine, "draft.txt", draft)).status).toBe(404);
+    expect(await ok(await putFile(owner, (await listing(owner)).folders[0].id, "draft.txt", draft), 201)).toMatchObject({ file: { sha256: sha(draft) } });
+    // A content the firm verified keeps its chunks.
+    await expect(ownerTransaction((client) => client.query("UPDATE dms_chunks SET object_key = 'elsewhere' WHERE sha256 = $1", [sha(secret)]))).rejects.toThrow(/keeps its chunks/);
+    await expect(ownerTransaction((client) => client.query("DELETE FROM dms_chunks WHERE sha256 = $1", [sha(secret)]))).rejects.toThrow(/keeps its chunks/);
+
     // Whoever may read a revision with the content need not upload it.
     const memo = Buffer.from("shared memo");
     const team = await folder(owner, "Team");
@@ -935,6 +962,11 @@ describe("Legal storage and projects at the firm", () => {
     await expect(ownerTransaction((client) => client.query("UPDATE dms_audit SET action = 'nothing'"))).rejects.toThrow(/append-only/);
     await expect(ownerTransaction((client) => client.query("DELETE FROM dms_revisions"))).rejects.toThrow(/append-only/);
     await expect(ownerTransaction((client) => client.query("UPDATE dms_revisions SET size = 0"))).rejects.toThrow(/append-only/);
+    // Nothing points into another firm's Legal storage.
+    await expect(ownerTransaction((client) => client.query(`INSERT INTO dms_files (id, org_id, folder_id, name, current_revision)
+      VALUES ($1, $2, $3, 'x.txt', 1)`, [randomUUID(), otherOrg, matter]))).rejects.toThrow(/foreign key/);
+    await expect(ownerTransaction((client) => client.query(`INSERT INTO dms_folder_members (folder_id, org_id, user_id, role)
+      VALUES ($1, $2, 'user_other', 'manager')`, [matter, otherOrg]))).rejects.toThrow(/foreign key/);
   });
 
   it("keeps a project's notes and reviews by change number, writing only over what the writer saw", async () => {
@@ -953,6 +985,7 @@ describe("Legal storage and projects at the firm", () => {
     await ok(await call("PUT", items, owner, { ...review, body: JSON.stringify({ rows: "x".repeat(200_000) }) }), 201);
     expect((await call("PUT", items, owner, { kind: "review", key: "notes.md", body: "" })).status).toBe(400);
     expect((await call("PUT", items, owner, { kind: "note", key: ".hidden.md", body: "" })).status).toBe(400);
+    expect((await call("PUT", items, owner, { kind: "note", key: "Notes/call.md", body: "" })).status).toBe(400);
     // Viewers read.
     expect((await call("PUT", items, colleague, { ...note, body: "mine", ifSha256: sha("hello again") })).status).toBe(403);
     expect(await ok(await call("GET", items, colleague))).toMatchObject({ items: [{ key: note.key, seq: 2 }, { key: review.key, seq: 3 }], seq: 3, more: false });
@@ -969,21 +1002,28 @@ describe("Legal storage and projects at the firm", () => {
   it("keeps the folders a project shares, in order; projects sit in no folder", async () => {
     const owner = await token(admin), colleague = await token(member);
     const project = randomUUID();
-    await ok(await call("POST", "/api/projects", owner, { id: project, name: "Claim", scope, access: "members", members: [{ userId: member, role: "viewer" }] }), 201);
-    const main = randomUUID(), cloud = randomUUID(), storageFolder = randomUUID();
+    expect(await ok(await call("POST", "/api/projects", owner, { id: project, name: "Claim", scope, access: "members", layout: 2, members: [{ userId: member, role: "viewer" }] }), 201))
+      .toMatchObject({ project: { layout: 2 } });
+    const main = randomUUID(), cloud = randomUUID(), storageFolder = await folder(owner, "Claim folder");
     const remote = { id: randomUUID(), connectionId: "conn-1", connectionName: "SharePoint", connectionFingerprint: "f".repeat(64), folder: { path: "/Clients/Acme", name: "Acme" } };
     expect(await ok(await call("PUT", `/api/projects/${project}/folders/${cloud}`, owner, { position: 1, kind: "cloud", name: "Acme", remote })))
       .toMatchObject({ folder: { id: cloud, kind: "cloud", remote, folderId: null } });
     expect((await call("PUT", `/api/projects/${project}/folders/${main}`, owner, { position: 0, kind: "legal-storage", name: "Claim" })).status).toBe(400);
-    await ok(await call("PUT", `/api/projects/${project}/folders/${main}`, owner, { position: 0, kind: "legal-storage", name: "Claim", folderId: storageFolder }));
+    // A Legal storage folder the caller may open, under its own name.
+    const theirs = await folder(colleague, "Theirs");
+    expect((await call("PUT", `/api/projects/${project}/folders/${main}`, owner, { position: 0, kind: "legal-storage", folderId: theirs })).status).toBe(404);
+    expect(await ok(await call("PUT", `/api/projects/${project}/folders/${main}`, owner, { position: 0, kind: "legal-storage", name: "Claim", folderId: storageFolder })))
+      .toMatchObject({ folder: { name: "Claim folder", folderId: storageFolder } });
     expect((await call("PUT", `/api/projects/${project}/folders/${main}`, colleague, { position: 0, kind: "legal-storage", name: "Mine", folderId: storageFolder })).status).toBe(403);
     expect((await ok<{ folders: { id: string }[] }>(await call("GET", `/api/projects/${project}/folders`, colleague))).folders.map((entry) => entry.id)).toEqual([main, cloud]);
     await ok(await call("DELETE", `/api/projects/${project}/folders/${cloud}`, owner));
     expect(await ok(await call("GET", `/api/projects/${project}/folders`, owner))).toEqual({
-      folders: [{ id: main, position: 0, kind: "legal-storage", name: "Claim", folderId: storageFolder, remote: null, addedByUserId: admin, updatedAt: expect.any(String) }],
+      folders: [{ id: main, position: 0, kind: "legal-storage", name: "Claim folder", folderId: storageFolder, remote: null, addedByUserId: admin, updatedAt: expect.any(String) }],
     });
+    // Its layout is what it was made with.
+    await ok(await call("PATCH", `/api/projects/${project}`, owner, { name: "Claim 2", layout: null }));
     expect(await ok(await call("GET", `/api/projects/${project}`, colleague)))
-      .toMatchObject({ project: { id: project, permission: "viewer", members: [{ userId: member, role: "viewer" }] } });
+      .toMatchObject({ project: { id: project, layout: 2, permission: "viewer", members: [{ userId: member, role: "viewer" }] } });
     // A folder to put it in is no longer something a project has.
     const placed = await ok<{ project: Record<string, unknown> }>(await call("POST", "/api/projects", owner, { id: randomUUID(), name: "Elsewhere", scope, access: "members", parentId: storageFolder }), 201);
     expect(placed.project).not.toHaveProperty("parentId");

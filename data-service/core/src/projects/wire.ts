@@ -66,6 +66,8 @@ export type ProjectWire = {
   orgRole: ProjectRole;
   memberIds: string[];
   members: ProjectMember[];
+  /** 2: a record with folder connections, its notes and reviews as items; null before. */
+  layout: number | null;
   scope: ProjectScope;
   fields: ProjectField[];
   personalizationPrompt: string | null;
@@ -129,6 +131,7 @@ export async function serializeProjects(rows: ProjectRow[], caller: ProjectCalle
       ownerUserId: row.ownerUserId,
       role: row.ownerUserId === caller.userId ? "owner" : "member",
       ...sharing(row),
+      layout: row.layout,
       scope,
       // Details off: they stay on each machine and the platform holds none.
       fields: scope.metadata ? toFields(row.fields) : [],

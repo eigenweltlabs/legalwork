@@ -4,7 +4,7 @@
 // its sha256 (`ifSha256`); without one it only creates.
 
 import { createHash } from "node:crypto";
-import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { db, type Tx } from "../../../../db/client.ts";
@@ -12,16 +12,21 @@ import { projectItems, projects } from "../../../../db/schema.ts";
 import { IntakeError, intakeJson } from "../../../../http/errors.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../../http/request.ts";
 import { memberRoute } from "../../../../http/route.ts";
-import { normalizeProjectPath, projectFor, Sha256Schema } from "../../../../projects/wire.ts";
+import { projectFor, Sha256Schema } from "../../../../projects/wire.ts";
 
 export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 500;
+/** A page stops before its bodies pass this, after its first item. */
+const PAGE_BYTES = 8 * 1024 * 1024;
 /** Reviews run well past the usual 64 KiB. */
 const ITEMS_MAX_JSON_BYTES = 16 * 1024 * 1024;
 const KindSchema = z.enum(["note", "review"]);
+/** A note: one Markdown file name. */
+const NOTE_KEY = /^(?!\.)[^/\\\x00-\x1f\x7f]{1,252}\.md$/;
 /** A review (`<uuid>.json`) or the snapshot of one of its earlier runs (`history/<uuid>-<uuid>.json`). */
-const REVIEW_KEY = /^(?:[0-9a-f-]{36}|history\/[0-9a-f-]{36}-[0-9a-f-]{36})\.json$/;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const REVIEW_KEY = new RegExp(`^(?:${UUID}|history/${UUID}-${UUID})\\.json$`);
 
 type ItemRow = typeof projectItems.$inferSelect;
 
@@ -30,10 +35,10 @@ const toItem = (row: ItemRow) => ({
   updatedByUserId: row.updatedBy, updatedAt: row.updatedAt.toISOString(), deletedAt: row.deletedAt?.toISOString() ?? null,
 });
 
-/** A note by its file name (a relative path, no hidden part), a review by its path under reviews/. */
+/** A note by its file name, a review by its path under reviews/. */
 function itemKey(kind: "note" | "review", raw: string): string {
   const key = raw.normalize("NFC");
-  if (kind === "review" ? REVIEW_KEY.test(key) : normalizeProjectPath(key) === key) return key;
+  if ((kind === "review" ? REVIEW_KEY : NOTE_KEY).test(key)) return key;
   throw new IntakeError(400, "invalid_request", "invalid key");
 }
 
@@ -61,13 +66,18 @@ export const GET = memberRoute<{ id: string }>("transfer", async (caller, req, {
   const asked = parseOrThrow(z.coerce.number().int().min(0), new URL(req.url).searchParams.get("since") ?? "0", "since");
   const reset = asked > project.itemSeq;
   const since = reset ? 0 : asked;
-  const rows = await db.select().from(projectItems)
-    .where(and(eq(projectItems.projectId, project.id), gt(projectItems.seq, since), since === 0 ? isNull(projectItems.deletedAt) : undefined))
-    .orderBy(asc(projectItems.seq)).limit(PAGE_SIZE + 1);
-  const page = rows.slice(0, PAGE_SIZE);
-  const more = rows.length > PAGE_SIZE;
+  const changed = and(eq(projectItems.projectId, project.id), gt(projectItems.seq, since), since === 0 ? isNull(projectItems.deletedAt) : undefined);
+  const sizes = await db.select({ seq: projectItems.seq, bytes: sql<number>`coalesce(octet_length(${projectItems.body}), 0)` })
+    .from(projectItems).where(changed).orderBy(asc(projectItems.seq)).limit(PAGE_SIZE + 1);
+  let count = 0;
+  for (let bytes = 0; count < Math.min(sizes.length, PAGE_SIZE); count++) {
+    bytes += Number(sizes[count].bytes);
+    if (count > 0 && bytes > PAGE_BYTES) break;
+  }
+  const more = sizes.length > count;
   // Read with the project, before the items: a write in between shows up again next time, never not at all.
-  const last = page.length > 0 ? page[page.length - 1].seq : since;
+  const last = count > 0 ? sizes[count - 1].seq : since;
+  const page = count === 0 ? [] : await db.select().from(projectItems).where(and(changed, lte(projectItems.seq, last))).orderBy(asc(projectItems.seq));
   return { items: page.map(toItem), seq: more ? last : Math.max(project.itemSeq, last), more, ...(reset ? { reset } : {}) };
 });
 

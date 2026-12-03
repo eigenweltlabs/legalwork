@@ -6,7 +6,8 @@
 // there for whoever uploaded those bytes, and for whoever may read a
 // revision with that content. Each uploader stages under their own name, and
 // a chunk the firm has already takes a new uploader only with the same bytes.
-// The first revision naming a content makes the firm hash its chunks.
+// The first revision naming a content makes the firm hash its chunks; after
+// that they never change (a trigger keeps them).
 // Only an ObjectStore carries bytes; every `dms_chunks` and `dms_blobs` query
 // stays in here.
 
@@ -61,11 +62,17 @@ async function verified(orgId: string, sha256: string): Promise<{ size: number }
   return blob;
 }
 
+/** In a transaction: what changes a content's chunks or verifies it, one at a time per content. */
+async function contentLock(orgId: string, sha256: string): Promise<void> {
+  await db.execute(sql`select pg_advisory_xact_lock(hashtext('legalwork.dms.content'), hashtext(${`${orgId}/${sha256}`}))`);
+}
+
+const changedMeanwhile = () => new IntakeError(409, "conflict", "the content changed meanwhile: try again", { reason: "retry" });
+
 /**
  * The caller uploaded chunk `index` to their staging object. A chunk the firm
- * has already counts as theirs too when the bytes are the same. One the firm
- * has not checked yet against its hash is replaced by theirs, as either may
- * be the wrong one; once checked, other bytes are refused.
+ * has already counts as theirs too only with the same bytes; nobody's chunk
+ * is ever replaced.
  */
 export async function confirmChunk(caller: DmsCaller, sha256: string, index: number, size: number): Promise<void> {
   const store = objectStore();
@@ -76,60 +83,60 @@ export async function confirmChunk(caller: DmsCaller, sha256: string, index: num
     await store.remove([staged]);
     throw new IntakeError(400, "invalid_request", "the chunk has the wrong size");
   }
-  const [row] = await db.select().from(dmsChunks).where(ofChunk(caller.orgId, sha256, index));
-  if (row) {
-    const [mine, stored] = row.uploadedBy.includes(caller.userId) ? [null, null] : await Promise.all([store.get(staged), store.get(row.objectKey)]);
-    if (row.uploadedBy.includes(caller.userId) || (mine && stored && mine.equals(stored))) {
-      await db.update(dmsChunks).set({ uploadedBy: sql`array_append(${dmsChunks.uploadedBy}, ${caller.userId}::text)` })
-        .where(and(ofChunk(caller.orgId, sha256, index), sql`not (${caller.userId}::text = any(${dmsChunks.uploadedBy}))`));
+  const [observed] = await db.select().from(dmsChunks).where(ofChunk(caller.orgId, sha256, index));
+  if (observed?.uploadedBy.includes(caller.userId)) {
+    await store.remove([staged]);
+    return;
+  }
+  if (observed) {
+    const [mine, stored] = await Promise.all([store.get(staged), store.get(observed.objectKey)]);
+    if (!mine || !stored || !mine.equals(stored)) {
       await store.remove([staged]);
-      return;
+      throw new IntakeError(422, "invalid_request", "the chunk does not match the one the firm has");
     }
   }
-  const refused = () => new IntakeError(422, "invalid_request", "the chunk does not match the content the firm has");
-  if (row && await verified(caller.orgId, sha256)) {
-    await store.remove([staged]);
-    throw refused();
-  }
-  const objectKey = newObjectKey(`dms/${caller.orgId}/${sha256}/${index}`);
-  await store.copy(staged, objectKey);
-  let placed: boolean;
+  const objectKey = observed ? null : newObjectKey(`dms/${caller.orgId}/${sha256}/${index}`);
+  if (objectKey !== null) await store.copy(staged, objectKey);
+  let placed = false;
   try {
-    const chunk = { objectKey, size: stagedSize, uploadedBy: [caller.userId], uploadedAt: new Date() };
-    placed = (await db.insert(dmsChunks).values({ orgId: caller.orgId, sha256, chunkIndex: index, ...chunk })
-      .onConflictDoUpdate({
-        target: [dmsChunks.orgId, dmsChunks.sha256, dmsChunks.chunkIndex],
-        set: chunk,
-        setWhere: sql`not exists (select 1 from dms_blobs b where b.org_id = ${caller.orgId} and b.sha256 = ${sha256})`,
-      }).returning({ index: dmsChunks.chunkIndex })).length > 0;
-  } catch (error) {
-    await discardUntrackedObject(objectKey);
-    throw error;
+    placed = await db.transaction(async () => {
+      await contentLock(caller.orgId, sha256);
+      const [current] = await db.select({ objectKey: dmsChunks.objectKey }).from(dmsChunks).where(ofChunk(caller.orgId, sha256, index));
+      if (current?.objectKey !== observed?.objectKey) return false;
+      if (objectKey === null) {
+        await db.update(dmsChunks).set({ uploadedBy: sql`array_append(${dmsChunks.uploadedBy}, ${caller.userId}::text)` })
+          .where(and(ofChunk(caller.orgId, sha256, index), sql`not (${caller.userId}::text = any(${dmsChunks.uploadedBy}))`));
+      } else {
+        await db.insert(dmsChunks).values({ orgId: caller.orgId, sha256, chunkIndex: index, objectKey, size: stagedSize, uploadedBy: [caller.userId] });
+      }
+      return true;
+    });
+  } finally {
+    if (!placed && objectKey !== null) await discardUntrackedObject(objectKey);
   }
+  if (!placed) throw changedMeanwhile();
   await store.remove([staged]);
-  if (!placed) {
-    await discardUntrackedObject(objectKey);
-    throw refused();
-  }
 }
 
 /**
  * The caller may name this content in a revision: every chunk is there for
- * them. The first revision naming it makes the firm hash its chunks; a
- * content that is not what its hash says is refused, and its chunks go, so
- * they can be uploaded again.
+ * them. The first revision naming it makes the firm hash its chunks, which
+ * must be exactly this size's. A content that is not what its hash says is
+ * refused, and the caller's own uploads of it are taken back (nobody
+ * else's), so they upload it again.
  */
 export async function ensureContent(caller: DmsCaller, sha256: string, size: number): Promise<void> {
   const missing = await missingChunks(caller, sha256, size);
   if (missing.length > 0) throw new IntakeError(409, "conflict", "upload the content first", { reason: "missing", missing });
   const blob = await verified(caller.orgId, sha256);
-  const mismatch = () => new IntakeError(422, "invalid_request", "the content does not match its hash");
+  const mismatch = () => new IntakeError(422, "invalid_request", "the content does not match its hash or size");
   if (blob) {
     if (blob.size !== size) throw mismatch();
     return;
   }
-  const rows = await db.select({ objectKey: dmsChunks.objectKey }).from(dmsChunks).where(ofContent(caller.orgId, sha256))
-    .orderBy(asc(dmsChunks.chunkIndex)).limit(chunkCount(size));
+  const rows = await db.select({ index: dmsChunks.chunkIndex, objectKey: dmsChunks.objectKey, size: dmsChunks.size })
+    .from(dmsChunks).where(ofContent(caller.orgId, sha256)).orderBy(asc(dmsChunks.chunkIndex));
+  if (rows.length !== chunkCount(size) || rows.some((row, index) => row.index !== index || row.size !== chunkSize(size, index))) throw mismatch();
   const hash = createHash("sha256");
   let read = 0;
   for (const row of rows) {
@@ -138,11 +145,28 @@ export async function ensureContent(caller: DmsCaller, sha256: string, size: num
     hash.update(bytes);
     read += bytes.byteLength;
   }
-  if (read !== size || hash.digest("hex") !== sha256) {
-    await dropObjects(await db.delete(dmsChunks).where(ofContent(caller.orgId, sha256)).returning({ objectKey: dmsChunks.objectKey }));
+  const matches = read === size && hash.digest("hex") === sha256;
+  const hashed = rows.map((row) => row.objectKey);
+  const outcome = await db.transaction(async () => {
+    await contentLock(caller.orgId, sha256);
+    const now = await db.select({ objectKey: dmsChunks.objectKey }).from(dmsChunks).where(ofContent(caller.orgId, sha256)).orderBy(asc(dmsChunks.chunkIndex));
+    if (now.length !== hashed.length || now.some((row, index) => row.objectKey !== hashed[index])) return null;
+    if (matches) {
+      await db.insert(dmsBlobs).values({ orgId: caller.orgId, sha256, size }).onConflictDoNothing();
+      return { dropped: [] };
+    }
+    await db.update(dmsChunks).set({ uploadedBy: sql`array_remove(${dmsChunks.uploadedBy}, ${caller.userId}::text)` })
+      .where(and(ofContent(caller.orgId, sha256), sql`${caller.userId}::text = any(${dmsChunks.uploadedBy})`, sql`cardinality(${dmsChunks.uploadedBy}) > 1`));
+    return {
+      dropped: await db.delete(dmsChunks).where(and(ofContent(caller.orgId, sha256), sql`${dmsChunks.uploadedBy} = array[${caller.userId}::text]`))
+        .returning({ objectKey: dmsChunks.objectKey }),
+    };
+  });
+  if (outcome === null) throw changedMeanwhile();
+  if (!matches) {
+    await dropObjects(outcome.dropped);
     throw mismatch();
   }
-  await db.insert(dmsBlobs).values({ orgId: caller.orgId, sha256, size }).onConflictDoNothing();
 }
 
 /** Download links for a content's chunks, in order. */

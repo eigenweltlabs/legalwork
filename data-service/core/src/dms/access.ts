@@ -1,6 +1,7 @@
-// Who may do what in Legal storage. A folder grants by itself: its owner
-// manages it, the firm has `org_role` when its access is `org`, a member has
-// their role. Whoever may open a folder may open everything in it, so the
+// Who may do what in Legal storage. A folder grants by itself: the owner of
+// a folder at the top manages it, the firm has `org_role` when its access is
+// `org`, a member has their role. Below the top, who made a folder gets
+// nothing for it: their rank there is what they have from above. Whoever may open a folder may open everything in it, so the
 // caller's rank on a folder is the best grant along its chain up to the top,
 // deleted folders included (trash keeps its rank). Files take their folder's.
 // Admins are not implied.
@@ -8,7 +9,7 @@
 // Folders above something the caller may open, that they may not open
 // themselves, come as name and place only (`limited`), as in SharePoint.
 
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 
 import { db } from "../db/client.ts";
 import { dmsFiles, dmsFolderMembers, dmsFolders, dmsRevisions } from "../db/schema.ts";
@@ -27,12 +28,26 @@ export const roleOf = (rank: number): DmsRole | null => ROLES[rank - 1] ?? null;
 
 /** What one folder grants `userId` by itself, 0 to 3. */
 export function grant(folder: SharedFolder, userId: string): number {
-  if (folder.ownerUserId === userId) return MANAGER;
+  if (folder.ownerUserId === userId && folder.parentId === null) return MANAGER;
   const member = folder.members.find((entry) => entry.userId === userId);
   return Math.max(folder.access === "org" ? roleRank(folder.orgRole) : 0, member ? roleRank(member.role) : 0);
 }
 
 export const rankIn = (chain: Chain, userId: string) => Math.max(0, ...chain.map((folder) => grant(folder, userId)));
+
+const roleRankSql = (column: SQL) => sql`case ${column} when 'manager' then 3 when 'editor' then 2 when 'viewer' then 1 else 0 end`;
+
+/** `rankIn` in SQL, on the folder whose id `folder` is: over its chain, deleted folders included. */
+export function rankSql(caller: DmsCaller, folder: SQL): SQL {
+  return sql`(with recursive chain(id, parent_id, depth) as (
+      select f.id, f.parent_id, 0 from dms_folders f where f.id = ${folder}
+      union all
+      select p.id, p.parent_id, c.depth + 1 from dms_folders p join chain c on p.id = c.parent_id where c.depth < 1000
+    ) select coalesce(max(case when a.owner_user_id = ${caller.userId} and a.parent_id is null then 3 else greatest(
+        case when a.access = 'org' then ${roleRankSql(sql`a.org_role`)} else 0 end,
+        coalesce((select ${roleRankSql(sql`m.role`)} from dms_folder_members m where m.folder_id = a.id and m.user_id = ${caller.userId}), 0)) end), 0)
+      from chain join dms_folders a on a.id = chain.id)`;
+}
 
 export async function withMembers(rows: FolderRow[]): Promise<SharedFolder[]> {
   if (rows.length === 0) return [];
@@ -77,10 +92,10 @@ export async function folderFor(caller: DmsCaller, id: string, need: number, del
   return { chain, rank };
 }
 
-/** Someone besides the folder's owner has access to it, here or from a folder above. */
+/** Someone besides the owner of the folder at the top has access to it, here or from a folder above. */
 function shared(chain: Chain): boolean {
-  const owner = chain[0].ownerUserId;
-  return chain.some((folder) => folder.access === "org" || folder.ownerUserId !== owner || folder.members.some((member) => member.userId !== owner));
+  const owner = chain[chain.length - 1].ownerUserId;
+  return chain.some((folder) => folder.access === "org" || folder.members.some((member) => member.userId !== owner));
 }
 
 export function toFolder(chain: Chain, rank: number): DmsFolder {
@@ -113,11 +128,13 @@ export function crumbs(chain: Chain, userId: string): DmsCrumb[] {
   });
 }
 
-/** Who has access from the folders above, nearest first. */
-export function inherited(chain: Chain): DmsInherited[] {
-  return chain.slice(1).map((folder) => ({
-    id: folder.id, name: folder.name, ownerUserId: folder.ownerUserId, access: folder.access, orgRole: folder.orgRole, members: folder.members,
-  }));
+/** Who has access from the folders above, nearest first; of a folder the caller may not open, only its name. */
+export function inherited(chain: Chain, userId: string): (DmsInherited | Pick<DmsInherited, "id" | "name">)[] {
+  const above = chain.slice(1);
+  const open = new Set(crumbs(above, userId).flatMap((crumb) => (crumb.limited ? [] : [crumb.id])));
+  return above.map((folder) => open.has(folder.id)
+    ? { id: folder.id, name: folder.name, ownerUserId: folder.ownerUserId, access: folder.access, orgRole: folder.orgRole, members: folder.members }
+    : { id: folder.id, name: folder.name });
 }
 
 type PathNode = { id: string; parentId: string | null; name: string; granted: boolean };
@@ -129,7 +146,7 @@ type PathNode = { id: string; parentId: string | null; name: string; granted: bo
 async function pathsToGranted(caller: DmsCaller): Promise<Map<string, PathNode>> {
   const result = await db.execute<{ id: string; parent_id: string | null; name: string; granted: boolean }>(sql`with recursive granted as (
       select f.id, f.parent_id from dms_folders f
-      where f.org_id = ${caller.orgId} and f.deleted_at is null and (f.owner_user_id = ${caller.userId} or f.access = 'org'
+      where f.org_id = ${caller.orgId} and f.deleted_at is null and ((f.owner_user_id = ${caller.userId} and f.parent_id is null) or f.access = 'org'
         or exists (select 1 from dms_folder_members m where m.folder_id = f.id and m.user_id = ${caller.userId}))
     ), up(id) as (
       select g.id from granted g where g.parent_id is null or g.parent_id not in (select id from granted)

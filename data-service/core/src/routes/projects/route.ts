@@ -108,6 +108,8 @@ const CreateSchema = z.object({
   orgRole: ProjectRoleSchema.default("editor"),
   memberIds: MemberIdsSchema.default([]),
   members: ProjectMembersSchema.optional(),
+  /** 2: a record with folder connections; set here, never changed. */
+  layout: z.literal(2).nullable().optional(),
 });
 
 /**
@@ -146,6 +148,7 @@ async function POSTWithDatabase(req: Request) {
       scope: body.scope,
       access: body.access,
       orgRole: body.orgRole,
+      layout: body.layout ?? null,
       fieldTimes: Object.fromEntries([
         ["name", stamp],
         ["remote", stamp],
