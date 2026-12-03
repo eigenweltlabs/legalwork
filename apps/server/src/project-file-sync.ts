@@ -324,7 +324,7 @@ async function pruneTrash(root: string, at: Date): Promise<void> {
 /** Only failures of this one file are skipped; anything else stops the round. */
 function fileLevel(error: unknown): boolean {
   if (!(error instanceof ApiError)) return true;
-  return error.status === 404 || error.status === 409 || error.status === 413 || error.status === 400;
+  return error.status === 404 || error.status === 409 || error.status === 413 || error.status === 400 || error.status === 403;
 }
 
 function isStale(error: unknown): boolean {
