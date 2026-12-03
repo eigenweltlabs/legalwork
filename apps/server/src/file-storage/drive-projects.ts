@@ -12,7 +12,7 @@ import { DEFAULT_PROJECT_SCOPE, noteProjectDetailsSaved, noteProjectRenamed, pro
 import { renameRegisteredWorkspace } from "../routes/workspaces.js";
 import { certainPlace } from "../shared-folders.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
-import { cleanFolderName, inProjectFolder, isDriveRoot, nearestFolderLink, projectsInFolder, type DriveHooks } from "./disk-drive.js";
+import { cleanFolderName, folderRecords, inProjectFolder, isDriveRoot, nearestFolderLink, projectsInFolder, type DriveHooks } from "./disk-drive.js";
 
 /**
  * Projects in folders on drives. A new project is a new folder in the folder
@@ -62,17 +62,31 @@ export function driveProjects(config: ServerConfig, onWorkspacesChanged: () => v
     return { access: found.record.access, memberIds: found.record.members, scope: DEFAULT_PROJECT_SCOPE };
   }
 
-  /** The project's fields with the client or matter its folder (or one above it) names, unless the project names its own. */
+  /**
+   * The project's fields with the nearest matter and the nearest client its
+   * folder and the folders above it name (a matter's own clients where no
+   * client folder is above), unless the project names its own.
+   */
   async function withFolderRecord(folder: string, fields: ProjectField[]): Promise<ProjectField[]> {
-    const found = await record(await nearestFolderLink(folder));
-    if (!found) return fields;
-    const { directoryId } = found.directory;
+    const links = await folderRecords(folder);
+    const matter = await record(links.matter ?? null), client = await record(links.client ?? null);
+    const directoryId = (matter ?? client)?.directory.directoryId;
+    if (!directoryId) return fields;
     const chosen = (objectId: string) => fields.some((field) => field.type === "backoffice" && field.objectId === objectId && field.value?.recordIds.length);
-    let next = found.record.objectId === "matters" && !chosen("matters") ? withProjectMatters(fields, { directoryId, recordIds: [found.record.id] }) : fields;
-    const clientIds = found.record.objectId === "clients" ? [found.record.id] : ids(found.record.values.clients);
+    let next = matter && !chosen("matters") ? withProjectMatters(fields, { directoryId, recordIds: [matter.record.id] }) : fields;
+    const clientIds = client ? [client.record.id] : matter ? ids(matter.record.values.clients) : [];
     if (clientIds.length && !chosen("clients")) next = next.map((field) => field.type === "backoffice" && field.objectId === "clients"
       ? { ...field, value: { directoryId, recordIds: field.multiple ? clientIds : clientIds.slice(0, 1) } } : field);
     return next;
+  }
+
+  /** A project's details take the matter and client of the folders above it, where it names none. */
+  async function fillFromFolders(workspace: WorkspaceInfo): Promise<void> {
+    const before = await readProjectDetails(workspace.path);
+    const after = parseProjectFields(await withFolderRecord(workspaceContentPath(workspace), before.fields));
+    if (JSON.stringify(after) === JSON.stringify(before.fields)) return;
+    const updated = await updateProjectDetails(workspace.path, { revision: before.revision, fields: after }, (current, next) => validateProjectReferences(config, current, next));
+    await noteProjectDetailsSaved(config, workspace.id, before.fields, updated.fields);
   }
 
   const available = async (folder: string) => {
@@ -107,6 +121,8 @@ export function driveProjects(config: ServerConfig, onWorkspacesChanged: () => v
     async shareLinked(folder) {
       let shared = 0;
       for (const workspace of await projectsInFolder(config, folder)) {
+        // Projects inside get the folder's record where they name none; a project's own folder took it already.
+        await fillFromFolders(workspace).catch((error: unknown) => console.warn("[drive] The project's client or matter could not be filled in from its folder.", error instanceof Error ? error.message : error));
         if (await projectSyncRole(config, workspace.id) === "member") continue;
         const settings = await placeSharing(workspaceContentPath(workspace));
         if (settings && await saveProjectSyncSettings(config, workspace, settings).then(() => true, (error: unknown) => { warn(error); return false; })) shared += 1;

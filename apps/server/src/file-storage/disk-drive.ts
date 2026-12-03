@@ -194,6 +194,24 @@ export async function nearestFolderLink(folder: string): Promise<FolderLink | nu
   return null;
 }
 
+/** The nearest matter and the nearest client the folder or the folders above it name: a project there gets both. */
+export async function folderRecords(folder: string): Promise<{ matter?: FolderLink; client?: FolderLink }> {
+  const found: { matter?: FolderLink; client?: FolderLink } = {};
+  for (let current = resolve(folder), depth = 0; depth < 64 && !(found.matter && found.client); current = dirname(current), depth++) {
+    const link = await readFolderLink(current);
+    if (link?.objectId === "matters") found.matter ??= link;
+    if (link?.objectId === "clients") found.client ??= link;
+    if (dirname(current) === current) break;
+  }
+  return found;
+}
+
+/** A project's record, unless it only repeats what the folders above it name: that needs no badge of its own. */
+async function projectBadge(workspace: WorkspaceInfo, parent: { matter?: FolderLink; client?: FolderLink }): Promise<FolderLink | null> {
+  const link = await projectRecordLink(workspace);
+  return link && link.recordId !== parent.matter?.recordId && link.recordId !== parent.client?.recordId ? link : null;
+}
+
 /** The record a project names in its details: its first matter, or else its first client. */
 export async function projectRecordLink(workspace: WorkspaceInfo): Promise<FolderLink | null> {
   const fields = (await readProjectDetails(workspace.path).catch(() => null))?.fields ?? [];
@@ -283,6 +301,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
     }
     const directoryPath = await onDisk(path);
     const names = await readdir(directoryPath, { withFileTypes: true }).catch(() => { throw missing(); });
+    const inherited = await folderRecords(directoryPath);
     const entries = await Promise.all(names
       // What sync apps and Office leave beside documents, and LegalWork's own notes, are not documents.
       .filter((item) => !item.name.startsWith(".") && !item.name.startsWith("~$") && (item.isFile() || item.isDirectory()))
@@ -292,8 +311,8 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
         const entryPath = [...target.base, ...target.rel, item.name].join("/");
         if (!item.isDirectory()) return { path: entryPath, name: item.name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath: local };
         const project = byRoot.get(await real(local));
-        // The folder's own link, or for a project's folder the record in its details: shown as a badge.
-        const link = await readFolderLink(local) ?? (project ? await projectRecordLink(project.workspace) : null);
+        // The folder's own link, or for a project's folder the record in its details unless the folders above name it already: shown as a badge.
+        const link = await readFolderLink(local) ?? (project ? await projectBadge(project.workspace, inherited) : null);
         const linkName = link ? recordName(records, link.recordId) : "";
         const details = project ? await projectDetails(records, project)
           : link ? recordDetails(records, link.objectId === "matters" ? [link.recordId] : [], link.objectId === "clients" ? [link.recordId] : []) : undefined;
@@ -301,7 +320,7 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
       }));
     const here = await real(directoryPath);
     const hereProject = byRoot.get(here);
-    const link = await readFolderLink(here) ?? (hereProject ? await projectRecordLink(hereProject.workspace) : null);
+    const link = await readFolderLink(here) ?? (hereProject ? await projectBadge(hereProject.workspace, await folderRecords(dirname(here))) : null);
     const info: StorageFolder = {
       localPath: here,
       ...(byRoot.get(here) ? { projectId: byRoot.get(here)?.workspace.id } : {}),
