@@ -127,10 +127,10 @@ test("Legal storage is a plain drive: folders and files anywhere, and projects i
   expect(removed.status).toBe(409);
   expect((await send("POST", `${drive("firm")}/rename`, { path: "Clients/Northstar GmbH/Engagement.txt", name: "Engagement letter.txt", kind: "file" })).status).toBe(200);
 
-  // Sharing: a folder not at the firm yet says so; a project's folder is shared as the project.
+  // Sharing: a folder not at the firm yet says so, a project's like any other.
   const sharing = (path: string) => fetch(`${drive("firm")}/folder-sharing?${new URLSearchParams({ path })}`, { headers });
   expect(await (await sharing("Clients")).json()).toEqual({ state: "not_synced" });
-  expect((await sharing("Clients/Northstar GmbH/Commercial dispute/Claim")).status).toBe(409);
+  expect(await (await sharing("Clients/Northstar GmbH/Commercial dispute/Claim")).json()).toEqual({ state: "not_synced" });
   expect((await send("PUT", `${drive("firm")}/folder-sharing`, { path: "Clients", access: "org", orgRole: "viewer", members: [] })).status).toBe(409);
 
   // Projects in no drive are listed apart, only on this computer.

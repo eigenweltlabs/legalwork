@@ -110,6 +110,8 @@ Use **Linked folders** on Home to add or remove references to connected storage.
 3. Expand **What is shared** and review the switches for documents/folders, reviews, notes, tasks, calendars, recordings and project details.
 4. Save and check the displayed sharing/sync status. Colleagues with access receive a local project copy through the firm's service when supported.
 
+A project in Legal storage is a folder there and is shared like one: **Share** opens the same window as **Share…** on a folder, with **Everyone in your firm**, colleagues with a role (**Can view**, **Can edit**, **Can manage**) and **Access from folders above**. A project in a shared folder is shared with everyone who has that folder. A project in Legal storage is synced with your firm as soon as it is there, but it is yours alone until someone else has access; only then does it show the shared mark.
+
 Everything shared is in Legal storage. For a project in **Local projects**, **Where it goes** shows Legal storage: open the folder the project should go into, then select **Share**. LegalWork first moves the project's files into a new folder with the project's name there; its chats, notes and settings stay with it. A project already shared from Local projects shows the same box with **Move to Legal storage**.
 
 Only the owner changes the audience and sharing scope. Members can edit shared project content and can **Leave project**. Sharing Tabular Reviews includes their referenced documents even if general document sharing is off; calendar attachments have a similar exception. Chats are shared separately and do not sync merely because their project is shared.

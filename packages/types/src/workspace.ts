@@ -220,6 +220,8 @@ export type ProjectSyncStatus = {
   offer: { projectId: string; name: string; ownerUserId: string } | null;
   /** In Local projects: sharing it moves it into Legal storage first, where everything shared is. Absent on older servers. */
   localProject?: boolean;
+  /** In Legal storage: its folder's path there. It is shared as a folder there is, from the same dialog. */
+  storagePath?: string;
 };
 
 /** Every project's state at once, for the sidebar; `revision` moves when projects arrive, leave or are renamed. */
@@ -229,6 +231,8 @@ export type ProjectSyncOverview = {
   states: Record<string, ProjectSyncState>;
   /** Owner or recipient for each linked project. Absent on older servers. */
   roles?: Record<string, "owner" | "member">;
+  /** Per linked project: whether anyone besides its owner has it, itself or through a folder of Legal storage it is in. Absent on older servers. */
+  shared?: Record<string, boolean>;
   /** Per project: moves whenever sync changed its files on this computer, so what shows them reloads. */
   contents: Record<string, number>;
   /** Projects sync took off this computer while the server ran: the app's own list forgets them too. */

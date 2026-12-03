@@ -195,6 +195,20 @@ export async function writeFolderId(folder: string, id: string, flags: { limited
   await writeMarker(folder, { ...marker, id, ...(flags.limited ? { limited: true } : {}), ...(flags.shared ? { shared: true } : {}) });
 }
 
+/** Whether something on this computer is in a folder of Legal storage shared with anyone besides its owner. */
+export async function sharedInLegalStorage(config: ServerConfig, path: string): Promise<boolean> {
+  const root = await real(legalworkDriveRoot(config));
+  const here = await real(path);
+  return within(root, here) && sharedHere(dirname(here), root);
+}
+
+/** Legal storage's path of something there, from its top; null elsewhere. */
+export async function legalStoragePath(config: ServerConfig, path: string): Promise<string | null> {
+  const root = await real(legalworkDriveRoot(config));
+  const here = await real(path);
+  return here !== root && within(root, here) ? relative(root, here).split(sep).join("/") : null;
+}
+
 /** Whether a folder of Legal storage, or one above it up to `root`, is shared with anyone besides its owner. */
 async function sharedHere(folder: string, root: string): Promise<boolean> {
   for (let current = folder, depth = 0; within(root, current) && current !== root && depth < 64; current = dirname(current), depth++) {

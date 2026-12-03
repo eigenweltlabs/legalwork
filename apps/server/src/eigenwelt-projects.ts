@@ -50,9 +50,11 @@ export const remoteProjectSchema = z.object({
   // Absent on older services; null on projects that have not shared instructions yet.
   personalizationPrompt: z.string().max(MAX_CUSTOM_INSTRUCTIONS_LENGTH).nullable().optional(),
   remote: projectRemoteSchema.nullable().optional(),
-  // Absent on older services: the folder of Legal storage it is in, and the caller's role on it.
+  // Absent on older services: the folder of Legal storage it is in, the caller's role on it, and everyone's.
   parentId: z.string().uuid().nullable().optional(),
   permission: z.enum(["viewer", "editor", "manager"]).optional(),
+  orgRole: z.enum(["viewer", "editor", "manager"]).optional(),
+  members: z.array(z.object({ userId: z.string(), role: z.enum(["viewer", "editor", "manager"]) })).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -130,9 +132,17 @@ export type RemoteProjectPatch = {
   changedAt?: string;
   access?: "org" | "members";
   memberIds?: string[];
+  /** Who has access with which role, and the firm's role: a manager's, as for a folder. */
+  members?: { userId: string; role: "viewer" | "editor" | "manager" }[];
+  orgRole?: "viewer" | "editor" | "manager";
   scope?: z.infer<typeof scopeSchema>;
   parentId?: string | null;
 };
+
+/** One project this user sees, with who has access and their roles. */
+export async function readRemoteProject(client: IntakeClient, projectId: string): Promise<RemoteProject> {
+  return parsed(z.object({ project: remoteProjectSchema }), await intakeRequest(client, "GET", base(projectId))).project;
+}
 
 export async function patchRemoteProject(
   client: IntakeClient,

@@ -444,17 +444,18 @@ export function registerStorageRoutes({
     // The Back Office decides: the projects in the folder, and the folder's own, are shared as its record is.
     return jsonResponse({ shared: body.data.record ? await drives.shareLinked(folder) : 0 });
   });
-  // Who has access to a folder of Legal storage, with which role, and what the folders above pass down.
+  // Who has access to a folder of Legal storage, a project's too, with which role, and what the folders above pass down.
   const sharedFolder = async (ctx: RequestContext, path: string) => {
     if (ctx.params.storageId !== LEGALWORK_DRIVE_ID) throw new ApiError(400, "folder_sharing_unsupported", "Only folders in Legal storage are shared from here.");
     await workspace(ctx);
-    const { folder, project } = await driveFolder(config, ctx.params.storageId, storagePath(path));
-    if (project) throw new ApiError(409, "folder_is_project", "This folder is a project. Share it from the project's Home.");
-    if (await isLimitedFolder(folder)) throw new ApiError(403, "drive_folder_limited", "You only see this folder's name: who has access to it is its owner's to say.");
-    return folder;
+    const place = await driveFolder(config, ctx.params.storageId, storagePath(path));
+    if (await isLimitedFolder(place.folder)) throw new ApiError(403, "drive_folder_limited", "You only see this folder's name: who has access to it is its owner's to say.");
+    return place;
   };
-  addRoute(routes, "GET", `${base}/:storageId/folder-sharing`, "client", async (ctx) =>
-    jsonResponse(await folderSharing(config, await sharedFolder(ctx, ctx.url.searchParams.get("path") ?? ""))));
+  addRoute(routes, "GET", `${base}/:storageId/folder-sharing`, "client", async (ctx) => {
+    const { folder, project } = await sharedFolder(ctx, ctx.url.searchParams.get("path") ?? "");
+    return jsonResponse(await folderSharing(config, folder, project));
+  });
   addRoute(routes, "PUT", `${base}/:storageId/folder-sharing`, "client", async (ctx) => {
     requireClientScope(ctx, "collaborator");
     ensureWritable(config);
@@ -465,7 +466,8 @@ export function registerStorageRoutes({
     }).safeParse(await readJsonBodyLimited(ctx.request, 64 * 1024));
     if (!body.success) throw new ApiError(400, "invalid_folder_sharing", "Choose who has access to the folder.");
     const { path, ...input } = body.data;
-    return jsonResponse(await shareFolder(config, await sharedFolder(ctx, path), input));
+    const { folder, project } = await sharedFolder(ctx, path);
+    return jsonResponse(await shareFolder(config, folder, input, project));
   });
   addRoute(routes, "GET", `${base}/:storageId/children`, "client", async (ctx) => {
     const connection = await selected(ctx);

@@ -23,7 +23,7 @@ import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
 import { driveParentOf, REAL_DRIVE, runDriveSync } from "./drive-sync.js";
-import { cleanFolderName, inProjectFolder, isLimitedFolder, legalworkDriveRoot, within } from "./file-storage/disk-drive.js";
+import { cleanFolderName, inProjectFolder, isLimitedFolder, legalStoragePath, legalworkDriveRoot, sharedInLegalStorage, within } from "./file-storage/disk-drive.js";
 import { findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
@@ -1390,6 +1390,8 @@ export async function moveProjectToStorage(config: ServerConfig, workspace: Work
 export async function projectSyncStatus(config: ServerConfig, workspace: WorkspaceInfo): Promise<ProjectSyncStatus> {
   const fileSharingDisabledReason = await fileSharingBlock(workspace);
   const localProject = inLocalProjects(workspace);
+  const storagePath = workspace.workspaceType === "local" ? await legalStoragePath(config, workspaceContentPath(workspace)) : null;
+  const inStorage = storagePath === null ? {} : { storagePath };
   const store = await projectSyncStore(config);
   const { orgId, userId } = await connectedOrg(config);
   const link = store.linkByWorkspace(workspace.id);
@@ -1415,6 +1417,7 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
       ownFolder: false,
       offer: offer ? { projectId: offer.projectId, name: offer.name, ownerUserId: offer.ownerUserId } : null,
       localProject,
+      ...inStorage,
     };
   }
   const round = roundStates.get(keyOf(config));
@@ -1444,6 +1447,7 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
     ownFolder: link.origin === "local" && link.role === "member",
     offer: null,
     localProject,
+    ...inStorage,
   };
 }
 
@@ -1453,10 +1457,14 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
   const round = roundStates.get(keyOf(config));
   const states: Record<string, ProjectSyncState> = {};
   const roles: Record<string, "owner" | "member"> = {};
+  const shared: Record<string, boolean> = {};
   for (const link of store.links(orgId ?? undefined)) {
     const workspace = workspaceOf(config, link.workspaceId);
     if (!workspace) continue;
     roles[link.workspaceId] = link.role;
+    // Synced is not shared: a project in Legal storage is at the firm, and its owner's alone until someone else has it.
+    shared[link.workspaceId] = link.role === "member" || link.settings.access === "org" || link.settings.memberIds.length > 0
+      || await sharedInLegalStorage(config, workspaceContentPath(workspace));
     const pendingChanges = store.pendingOps(link.projectId).length + (link.report?.pending ?? 0);
     states[link.workspaceId] = stateOf(
       link,
@@ -1476,6 +1484,7 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
     revision: revisions.get(keyOf(config)) ?? 0,
     states,
     roles,
+    shared,
     contents: Object.fromEntries(contentRevisions.get(keyOf(config)) ?? []),
     removed: [...(removedWorkspaces.get(keyOf(config)) ?? [])],
   };

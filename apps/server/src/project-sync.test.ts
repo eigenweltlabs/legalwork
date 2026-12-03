@@ -1989,8 +1989,15 @@ test("Sharing a project of Local projects moves it into Legal storage: its files
   expect(workspaceContentPath(moved)).toBe(join(await realpath(drive), "Clients", "Akte"));
   expect(await read(moved, "contract.txt")).toBe("Retained contract");
 
+  // In Legal storage it is at the firm at once, yet its owner's alone: synced, not shared.
+  await runProjectSync(owner.config, { platform });
+  await runProjectSync(owner.config, { platform });
+  expect((await projectSyncStatus(owner.config, moved)).storagePath).toBe("Clients/Akte");
+  expect((await projectSyncOverview(owner.config)).shared).toEqual({ [akte.id]: false });
+
   // Shared there, it is at the firm in its folder.
   await saveProjectSyncSettings(owner.config, moved, settings({ access: "org" }));
+  expect((await projectSyncOverview(owner.config)).shared).toEqual({ [akte.id]: true });
   await runProjectSync(owner.config, { platform });
   await runProjectSync(owner.config, { platform });
   const clients = [...folders.values()].find((folder) => folder.name === "Clients");

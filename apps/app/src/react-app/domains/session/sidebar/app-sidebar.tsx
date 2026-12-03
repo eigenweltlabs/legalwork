@@ -418,7 +418,7 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
   const pinned = useProjectFavoritesStore(state => state.favoriteIds.includes(workspace.id));
   const toggleFavorite = useProjectFavoritesStore(state => state.toggleFavorite);
   const openPersonalisation = useProjectPersonalisation();
-  const shared = useProjectSyncStore((store) => store.states[workspace.id] !== undefined);
+  const shared = useProjectSyncStore((store) => store.shared[workspace.id] === true);
   const share = useProjectSyncStore((store) => store.share);
 
   return (

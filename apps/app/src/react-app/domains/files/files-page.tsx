@@ -226,8 +226,8 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
                   ...(entry.projectId ? [{ label: t("files.open_project"), icon: <Briefcase />, onClick: () => onOpenProject(entry.projectId!) }] : []),
                   ...(linkable(entry) && !entry.projectId ? [{ label: t("files.make_project"), icon: <Briefcase />, onClick: () => makeProject(entry) }] : []),
                   ...(linkable(entry) ? [{ label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) }] : []),
-                  // Legal storage's folders are shared at the firm; a project's folder is shared as the project.
-                  ...(root.kind === "firm" && entry.kind === "folder" && !entry.projectId && !here?.inProject && !entry.limited ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
+                  // Legal storage's folders are shared at the firm, a project's like any other.
+                  ...(root.kind === "firm" && entry.kind === "folder" && !here?.inProject && !entry.limited ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
                 ]}>
                 <div role="button" tabIndex={0} draggable={root.writable && !entry.limited} title={entry.limited ? t("files.limited_hint") : entry.localPath ?? entry.path}
                   onClick={() => void open(entry)} onKeyDown={(event) => { if (event.key === "Enter") void open(entry); }}
@@ -286,7 +286,7 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
  * file a small people mark, as shared projects have in the sidebar.
  */
 function EntryIcon({ entry }: { entry: StorageEntry }) {
-  const projectShared = useProjectSyncStore((store) => entry.projectId !== undefined && store.states[entry.projectId] !== undefined);
+  const projectShared = useProjectSyncStore((store) => entry.projectId !== undefined && store.shared[entry.projectId] === true);
   const shared = projectShared || entry.shared === true;
   const title = shared ? t("files.shared") : undefined;
   if (entry.projectId) return <span className="relative shrink-0" title={title}>

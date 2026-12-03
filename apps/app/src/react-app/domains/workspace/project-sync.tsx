@@ -47,6 +47,7 @@ import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store"
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { StorageFolderPicker } from "../files/storage-folder-picker";
+import { FolderShareDialog } from "../files/folder-share-dialog";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -86,11 +87,12 @@ function AttentionIcon(props: { state: ProjectSyncState; className?: string }) {
  */
 export function ProjectFolderIcon(props: { workspaceId: string; open: boolean }) {
   const state = useProjectSyncStore((store) => store.states[props.workspaceId]);
+  const shared = useProjectSyncStore((store) => store.shared[props.workspaceId] === true);
   const attention = state !== undefined && needsAttention(state);
-  const label = state === undefined ? undefined : attention ? STATE_LABELS[state]() : t("project_sync.shared");
+  const label = attention ? STATE_LABELS[state]() : shared ? t("project_sync.shared") : undefined;
   return (
     <span className="relative flex shrink-0" title={label}>
-      <WorkspaceIcon workspaceId={props.workspaceId} sizeClass="size-5" open={props.open} shared={state !== undefined} />
+      <WorkspaceIcon workspaceId={props.workspaceId} sizeClass="size-5" open={props.open} shared={shared} />
       {attention ? (
         <span className={cn("absolute -right-0.5 top-0 size-2 rounded-full", state === "offline" ? "bg-muted-foreground" : "bg-warning")} />
       ) : null}
@@ -165,7 +167,8 @@ export function ProjectShareButton(props: { client: LegalworkServerClient; works
   const [open, setOpen] = useState(false);
   const status = useProjectSyncStatus(props.client, props.workspaceId);
   const data = status.data;
-  const shared = data?.mode === "synced";
+  // Synced is not shared: a project in Legal storage is at the firm, and its owner's alone until someone else has it.
+  const shared = useProjectSyncStore((store) => store.shared[props.workspaceId] === true) && data?.mode === "synced";
   const members = useTaskMembers({ client: shared ? props.client : null, workspaceId: props.workspaceId });
   const others = shared && data.settings.access === "members"
     ? [data.ownerUserId, ...data.settings.memberIds].flatMap((id) => {
@@ -203,14 +206,7 @@ export function ProjectShareButton(props: { client: LegalworkServerClient; works
         )}
         {attention ? STATE_LABELS[attention]() : shared ? t("project_sync.shared_button") : t("project_sync.share")}
       </Button>
-      {open ? (
-        <ProjectShareDialog
-          client={props.client}
-          workspaceId={props.workspaceId}
-          projectName={props.projectName}
-          onClose={() => setOpen(false)}
-        />
-      ) : null}
+      {open ? <ShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => setOpen(false)} /> : null}
     </>
   );
 }
@@ -220,15 +216,26 @@ export function ProjectShareHost(props: { client: LegalworkServerClient }) {
   const sharing = useProjectSyncStore((store) => store.sharing);
   const share = useProjectSyncStore((store) => store.share);
   if (!sharing) return null;
-  return (
-    <ProjectShareDialog
-      key={sharing.workspaceId}
-      client={props.client}
-      workspaceId={sharing.workspaceId}
-      projectName={sharing.name}
-      onClose={() => share(null)}
-    />
-  );
+  return <ShareDialog key={sharing.workspaceId} client={props.client} workspaceId={sharing.workspaceId} projectName={sharing.name} onClose={() => share(null)} />;
+}
+
+/**
+ * A project in Legal storage is a folder there, shared like any other: who
+ * has access with which role, and what the folders above pass down. Elsewhere
+ * the project's own sharing.
+ */
+function ShareDialog(props: { client: LegalworkServerClient; workspaceId: string; projectName: string; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const status = useProjectSyncStatus(props.client, props.workspaceId);
+  if (!status.data) return null;
+  const storagePath = status.data.storagePath;
+  if (storagePath === undefined) return <ProjectShareDialog {...props} />;
+  return <FolderShareDialog client={props.client} workspaceId={props.workspaceId} storageId="firm" path={storagePath} name={props.projectName}
+    onClose={() => {
+      void queryClient.invalidateQueries({ queryKey: ["project-sync", props.workspaceId] });
+      useProjectSyncStore.getState().refresh();
+      props.onClose();
+    }} />;
 }
 
 /**

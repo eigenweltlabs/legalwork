@@ -35,7 +35,7 @@ Right-click a folder in **Legal storage** or open its **…** menu and choose **
 - **Can edit**: also adds, changes and removes files and folders, and creates projects in it.
 - **Can manage**: also changes who has access, and moves it.
 
-Access to a folder includes everything in it: its folders, files and projects. **Access from folders above** lists what folders above pass down to this one. Only managers change who has access; others see it read-only. A project's own folder is shared from the project's **Home**.
+Access to a folder includes everything in it: its folders, files and projects. **Access from folders above** lists what folders above pass down to this one. Only managers change who has access; others see it read-only. A project's folder is shared the same way, here or with **Share** on the project's **Home**.
 
 When a colleague's access ends, the folder leaves their computer. Nothing is deleted: LegalWork keeps that copy in its own data folder. Files of the folder that were not synced yet stay in that copy too.
 
