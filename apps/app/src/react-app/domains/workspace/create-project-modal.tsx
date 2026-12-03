@@ -9,8 +9,11 @@ import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, Settings2 } from "lucide-react";
+import { ChevronRight, FolderSearch, Settings2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
+import { pickDirectory } from "@/app/lib/desktop";
+import { isDesktopRuntime } from "@/app/lib/runtime-env";
+import { driveName } from "../files/drive-mark";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -139,8 +142,18 @@ export function CreateProjectModal(props: {
       setChoice(props.start?.choice ?? null);
     }
   }, [props.open, props.start]);
+  // Any folder on this computer, chosen in its own window. One on a drive here is that drive's folder, as if chosen in it.
+  const chooseOnComputer = async () => {
+    const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
+    if (typeof picked !== "string" || !picked) return;
+    const name = picked.split(/[\\/]/).filter(Boolean).at(-1) ?? picked;
+    const drive = roots.data?.roots.find((root) => root.localPath && root.kind !== "projects" && (picked === root.localPath || picked.startsWith(`${root.localPath}/`) || picked.startsWith(`${root.localPath}\\`)));
+    const path = drive?.localPath ? picked.slice(drive.localPath.length + 1).split(/[\\/]/).join("/") : "";
+    setChoice(drive ? { kind: "existing", folder: { kind: "drive", rootId: drive.id, rootName: driveName(drive), path, localPath: picked }, name, records: {} } : { kind: "computer", localPath: picked, name, records: {} });
+  };
   // Setting up from existing files needs a folder that has them.
-  const setup = initializeFromFolders && choice?.kind === "existing";
+  const existing = choice?.kind === "existing" || choice?.kind === "computer";
+  const setup = initializeFromFolders && existing;
   return (
     <>
     <Dialog
@@ -169,6 +182,7 @@ export function CreateProjectModal(props: {
               templateLanguage: currentLocale(),
               initializeFromFolders: setup,
               ...(choice.kind === "existing" ? { folderMode: "selected", folderPath: choice.folder.localPath, driveFolder: true }
+                : choice.kind === "computer" ? { folderMode: "selected", folderPath: choice.localPath }
                 : choice.place.kind === "drive" ? { folderMode: "selected", parentFolder: choice.place.localPath } : { folderMode: "default" }),
             });
           }}
@@ -178,10 +192,15 @@ export function CreateProjectModal(props: {
             {props.open && props.client && props.workspaceId && start
               ? <ProjectFolderBrowser client={props.client} workspaceId={props.workspaceId} start={start} value={choice} disabled={props.submitting} onChange={setChoice} onRecords={setFolderRecords} />
               : <div className="h-72 rounded-xl border border-border" />}
-            <p className="min-h-4 truncate text-xs text-muted-foreground" title={choice ? projectFolderLabel(choice) : undefined}>
-              {!choice ? t("folders.choose_project_folder") : !nameValid ? t("storage.invalid_name")
-                : t(choice.kind === "existing" ? "folders.choice_existing" : "folders.choice_new", { place: projectFolderLabel(choice) })}
-            </p>
+            <div className="flex min-w-0 items-center gap-3">
+              <p className="min-h-4 min-w-0 flex-1 truncate text-xs text-muted-foreground" title={choice ? projectFolderLabel(choice) : undefined}>
+                {!choice ? t("folders.choose_project_folder") : !nameValid ? t("storage.invalid_name")
+                  : t(choice.kind === "new" ? "folders.choice_new" : "folders.choice_existing", { place: projectFolderLabel(choice) })}
+              </p>
+              {isDesktopRuntime() && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => void chooseOnComputer()}>
+                <FolderSearch className="size-3.5" />{t("folders.choose_on_computer")}
+              </Button>}
+            </div>
           </fieldset>
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -202,8 +221,8 @@ export function CreateProjectModal(props: {
             {directory.error && fields.some(field => field.type === "backoffice") && <p role="alert" className="text-xs text-destructive">{t("projects.connections.unavailable")}</p>}
           </div>
           <div className="flex items-start justify-between gap-5 border-t border-border/60 pt-5">
-            <div className="space-y-1.5"><label htmlFor="project-folder-setup" className="cursor-pointer text-sm font-medium">{t("projects.setup.label")}</label><p id="project-folder-setup-hint" className="text-xs leading-relaxed text-muted-foreground">{t(choice?.kind === "existing" ? "projects.setup.hint" : "projects.setup.choose_existing")}</p></div>
-            <Switch id="project-folder-setup" className="mt-0.5" checked={setup} onCheckedChange={setInitializeFromFolders} disabled={choice?.kind !== "existing" || props.submitting} aria-describedby="project-folder-setup-hint" />
+            <div className="space-y-1.5"><label htmlFor="project-folder-setup" className="cursor-pointer text-sm font-medium">{t("projects.setup.label")}</label><p id="project-folder-setup-hint" className="text-xs leading-relaxed text-muted-foreground">{t(existing ? "projects.setup.hint" : "projects.setup.choose_existing")}</p></div>
+            <Switch id="project-folder-setup" className="mt-0.5" checked={setup} onCheckedChange={setInitializeFromFolders} disabled={!existing || props.submitting} aria-describedby="project-folder-setup-hint" />
           </div>
           {catalog.isError ? <p role="alert" className="text-sm text-destructive">{t("projects.templates.load_failed")} <Button type="button" variant="link" onClick={() => void catalog.refetch()}>{t("projects.templates.reload")}</Button></p> : null}
           {props.error || templateError ? (

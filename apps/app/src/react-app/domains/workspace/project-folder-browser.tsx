@@ -15,9 +15,10 @@ export type DrivePlace = { kind: "drive"; rootId: string; rootName: string; path
 type DriveFolder = Extract<DrivePlace, { kind: "drive" }>;
 /**
  * A project's folder, which names the project: a folder on a drive as it is
- * (`existing`), or a new folder in a place (`new`).
+ * (`existing`), a new folder in a place (`new`), or any folder on this
+ * computer chosen in its own window (`computer`).
  */
-export type ProjectFolderChoice = ({ kind: "existing"; folder: DriveFolder; name: string } | { kind: "new"; place: DrivePlace; name: string }) & {
+export type ProjectFolderChoice = ({ kind: "existing"; folder: DriveFolder; name: string } | { kind: "new"; place: DrivePlace; name: string } | { kind: "computer"; localPath: string; name: string }) & {
   /** The matter and client the folder, or the folders above it, name: what the project gets. */
   records?: FolderRecords;
 };
@@ -36,7 +37,7 @@ export function drivePlaceLabel(place: DrivePlace): string {
 }
 
 export function projectFolderLabel(choice: ProjectFolderChoice): string {
-  return choice.kind === "existing" ? drivePlaceLabel(choice.folder) : `${drivePlaceLabel(choice.place)} › ${choice.name}`;
+  return choice.kind === "existing" ? drivePlaceLabel(choice.folder) : choice.kind === "computer" ? choice.localPath : `${drivePlaceLabel(choice.place)} › ${choice.name}`;
 }
 
 /** A folder name every file system takes. */
@@ -102,6 +103,7 @@ export function ProjectFolderBrowser(props: {
   useEffect(() => {
     if (!value || value.records || !children.data) return;
     if (value.kind === "new") { props.onChange({ ...value, records: hereRecords }); return; }
+    if (value.kind !== "existing") return;
     const entry = folders.find((item) => value.folder.rootId === root?.id && item.path === value.folder.path);
     if (entry) props.onChange({ ...value, records: withOwnLink(hereRecords, entry.link) });
   }, [value, children.data]);

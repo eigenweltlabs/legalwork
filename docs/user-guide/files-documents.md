@@ -16,7 +16,8 @@ The locations are:
 A project is a folder, and the folder's name is the project's name. When you create a project, **Project folder** shows the drives: open a drive and its folders, then either:
 
 - select a folder to make that folder the project, for example a matter's folder that already holds its documents, or
-- select **New folder** and type a name: the project gets a new folder with that name where you are.
+- select **New folder** and type a name: the project gets a new folder with that name where you are, or
+- select **Choose a folder on this computer…** to pick any folder on your computer in its own window, for example one in Documents. The project stays in that folder and is listed under **Local projects**. A folder you pick inside one of the drives counts as chosen there.
 
 When the folder you choose, or a folder above it, is linked to a matter or client, the dialog fills in **Link Matter** and **Link Client** with it right away. Choosing another folder updates them; a matter or client you picked yourself stays.
 

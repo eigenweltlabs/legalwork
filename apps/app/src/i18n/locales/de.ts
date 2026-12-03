@@ -2554,6 +2554,7 @@ const de = {
   "folders.place_no_matches": "Nichts passt zu Ihrer Suche.",
   "folders.place_no_back_office": "Öffnen Sie das Back Office, um Mandate und Mandanten zu sehen.",
   "folders.choose_project_folder": "Wählen Sie einen Ordner oder legen Sie mit Neuer Ordner einen neuen an.",
+  "folders.choose_on_computer": "Ordner auf diesem Computer wählen …",
   "folders.choice_existing": "Das Projekt ist der Ordner {place}",
   "folders.choice_new": "Das Projekt ist ein neuer Ordner: {place}",
   "folders.new_folder_name": "Name des neuen Ordners",
