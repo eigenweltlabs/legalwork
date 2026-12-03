@@ -11,3 +11,8 @@ export function memberName(members: LegalworkTaskMember[] | undefined, userId: s
   const member = members?.find((entry) => entry.userId === userId);
   return member?.name?.trim() || member?.email || "";
 }
+
+/** Legal storage: what this user may do with an entry or folder; other storages don't say, and leave it to the storage. */
+type Permission = { permission?: string };
+export const canEdit = (item: Permission) => item.permission !== "viewer" && item.permission !== "limited";
+export const canManage = (item: Permission) => item.permission === undefined || item.permission === "manager";

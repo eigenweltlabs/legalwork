@@ -45,11 +45,12 @@ const order = () => [...document.querySelectorAll("li")].map((row) => row.queryS
 
 try {
   setLocale("en");
-  await act(async () => {
+  const render = (editable: boolean) => act(async () => {
     root.render(<QueryClientProvider client={cache}>
-      <FileVersionsDialog client={client} workspaceId="ws" path="Acme/Brief.pdf" name="Brief.pdf" onClose={() => {}} onRestored={() => { refreshed++; }} />
+      <FileVersionsDialog client={client} workspaceId="ws" path="Acme/Brief.pdf" name="Brief.pdf" editable={editable} onClose={() => {}} onRestored={() => { refreshed++; }} />
     </QueryClientProvider>);
   });
+  await render(true);
   await settle();
   assert.deepEqual(order(), ["Version 3Current", "Version 2", "Version 1"], "Newest first, the newest marked current");
   assert.ok(document.body.textContent?.includes("Restored from version 1"));
@@ -67,6 +68,10 @@ try {
   assert.deepEqual(restored, [1]);
   assert.equal(refreshed, 1);
   assert.equal(order()[0], "Version 4Current", "The restored copy is the new current version");
+  await render(false);
+  await settle();
+  assert.equal(buttons("Restore").length, 0, "Viewers only open versions");
+  assert.equal(buttons("Open").length, 4);
   console.log("Legal storage versions flow passed");
 } finally {
   await act(async () => root.unmount());

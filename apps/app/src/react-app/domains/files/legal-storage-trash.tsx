@@ -39,7 +39,7 @@ export function LegalStorageTrash({ client, workspaceId, onRestored }: { client:
   };
 
   if (trash.isPending) return <div className="flex justify-center p-8 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>;
-  if (trash.error) return <p role="alert" className="px-4 py-10 text-center text-sm text-muted-foreground">{trash.error instanceof Error ? trash.error.message : t("storage.failed")}</p>;
+  if (trash.error) return <p role="alert" className="px-4 py-10 text-center text-sm text-destructive">{trash.error instanceof Error ? trash.error.message : t("storage.failed")}</p>;
   if (!trash.data.items.length) return <PanelEmptyState icon={<Trash2 />} title={t("files.trash.empty_title")} description={t("files.trash.empty_description")} />;
   return <ul aria-label={t("files.trash.title")}>
     {trash.data.items.map((item) => {
@@ -53,7 +53,7 @@ export function LegalStorageTrash({ client, workspaceId, onRestored }: { client:
             {t("files.trash.from", { place: [t("files.legalwork_storage"), ...item.path].join(" › ") })} · {who ? t("files.trash.deleted_by", { when, name: who }) : t("files.trash.deleted", { when })}
           </span>
         </span>
-        <Button variant="outline" size="sm" disabled={restoring !== null} onClick={() => void restore(item)}>
+        <Button variant="outline" size="sm" disabled={restoring !== null} aria-busy={restoring === item.id || undefined} onClick={() => void restore(item)}>
           {restoring === item.id ? <Loader2 className="animate-spin" /> : <RotateCcw />}{t("files.trash.restore")}
         </Button>
       </li>;

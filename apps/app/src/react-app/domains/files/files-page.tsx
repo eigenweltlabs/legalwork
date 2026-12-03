@@ -21,6 +21,7 @@ import { DriveMark, driveHint, driveName, isDrive } from "./drive-mark";
 import { FileVersionsDialog } from "./file-versions-dialog";
 import { FolderLinkDialog } from "./folder-link-dialog";
 import { FolderShareDialog } from "./folder-share-dialog";
+import { canEdit, canManage } from "./legal-storage-labels";
 import { LegalStorageTrash } from "./legal-storage-trash";
 
 /**
@@ -44,7 +45,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [linking, setLinking] = useState<{ path: string; name: string } | null>(null);
   const [sharing, setSharing] = useState<{ path: string; name: string } | null>(null);
-  const [versions, setVersions] = useState<{ path: string; name: string } | null>(null);
+  const [versions, setVersions] = useState<{ path: string; name: string; editable: boolean } | null>(null);
   const dragged = useRef<StorageEntry | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
   const live = useRef(true);
@@ -164,7 +165,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   }
   const loading = roots.isPending || (root && (search ? results.isFetching && !results.data : children.isPending));
   const failed = roots.error ?? (search ? results.error : children.error);
-  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk") && entry.kind === "folder" && !entry.limited);
+  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk") && entry.kind === "folder" && !entry.limited && canManage(entry));
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
     <header className="flex flex-wrap items-center gap-3 px-8 pb-2 pt-7">
@@ -213,7 +214,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
               // A folder seen by name only is not this user's to rename, move or delete.
               : entries.map((entry) => <StorageEntryMenu key={entry.path} client={client!} workspaceId={workspaceId!} root={entry.limited ? { ...root, writable: false } : root} file={entry}
                 onOpen={() => void open(entry)} onDeleted={refresh} actions={[
-                  ...(root.kind === "firm" && entry.kind === "file" ? [{ label: t("files.versions.action"), icon: <History />, onClick: () => setVersions({ path: entry.path, name: entry.name }) }] : []),
+                  ...(root.kind === "firm" && entry.kind === "file" ? [{ label: t("files.versions.action"), icon: <History />, onClick: () => setVersions({ path: entry.path, name: entry.name, editable: canEdit(entry) }) }] : []),
                   ...(linkable(entry) ? [{ label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) }] : []),
                   // Legal storage's folders are shared at the firm.
                   ...(root.kind === "firm" && entry.kind === "folder" && !entry.limited ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
@@ -266,7 +267,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       current={entries.find((entry) => entry.path === linking.path)?.link}
       onClose={() => setLinking(null)} onSaved={() => { setLinking(null); refresh(); }} />}
     {sharing && root && client && workspaceId && <FolderShareDialog client={client} workspaceId={workspaceId} storageId={root.id} path={sharing.path} name={sharing.name} onClose={() => setSharing(null)} />}
-    {versions && client && workspaceId && <FileVersionsDialog client={client} workspaceId={workspaceId} path={versions.path} name={versions.name} onClose={() => setVersions(null)} onRestored={refresh} />}
+    {versions && client && workspaceId && <FileVersionsDialog client={client} workspaceId={workspaceId} path={versions.path} name={versions.name} editable={versions.editable} onClose={() => setVersions(null)} onRestored={refresh} />}
   </div>;
 }
 

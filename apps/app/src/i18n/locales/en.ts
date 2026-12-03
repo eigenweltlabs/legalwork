@@ -2493,7 +2493,6 @@ export default {
   "files.opened_copy": "Opened a copy of this file. Save it back to its storage from LegalWork.",
   "files.legalwork_storage": "Legal storage",
   "files.legalwork_storage_hint": "Your firm's folders and files",
-  "files.local_projects": "Local projects",
   "files.network_drive_hint": "Network drive on this computer",
   "files.sync_folder_hint": "{service} folder on this computer",
   "files.shared": "Shared",

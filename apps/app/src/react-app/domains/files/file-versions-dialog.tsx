@@ -19,7 +19,11 @@ import { formatWhen, memberName } from "./legal-storage-labels";
  * opens as a read-only copy; restoring an older one saves it again as the
  * newest version, so nothing in between is lost.
  */
-export function FileVersionsDialog(props: { client: LegalworkServerClient; workspaceId: string; path: string; name: string; onClose: () => void; onRestored: () => void }) {
+export function FileVersionsDialog(props: {
+  client: LegalworkServerClient; workspaceId: string; path: string; name: string;
+  /** Whether this user may restore: editors and managers. */
+  editable: boolean; onClose: () => void; onRestored: () => void;
+}) {
   const { client, workspaceId, path } = props;
   const queries = useQueryClient();
   const key = ["legal-storage-versions", workspaceId, path];
@@ -76,10 +80,10 @@ export function FileVersionsDialog(props: { client: LegalworkServerClient; works
               </p>
               {revision.restoredFrom !== null && <p className="truncate text-xs text-muted-foreground">{t("files.versions.restored_from", { number: revision.restoredFrom })}</p>}
             </div>
-            <Button variant="ghost" size="sm" disabled={opening !== null || restoring} onClick={() => void open(revision)}>
+            <Button variant="ghost" size="sm" disabled={opening !== null || restoring} aria-busy={opening === revision.number || undefined} onClick={() => void open(revision)}>
               {opening === revision.number && <Loader2 className="animate-spin" />}{t("files.versions.open")}
             </Button>
-            {index > 0 && <Button variant="outline" size="sm" disabled={opening !== null || restoring} onClick={() => setConfirming(revision)}>{t("files.versions.restore")}</Button>}
+            {index > 0 && props.editable && <Button variant="outline" size="sm" disabled={opening !== null || restoring} aria-busy={confirming?.number === revision.number && restoring || undefined} onClick={() => setConfirming(revision)}>{t("files.versions.restore")}</Button>}
           </li>)}
         </ul>}
       <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
