@@ -23,6 +23,7 @@ import { workspaceIdForPath } from "../workspaces.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
 import { initializeProjectFields, parseProjectFields, createDefaultProjectFolder, defaultProjectRoot, readProjectDetails, updateProjectDetails, updateProjectFieldValues } from "../project-store.js";
 import { WikiStore } from "../wiki/store.js";
+import type { DriveProjects } from "../file-storage/drive-projects.js";
 import { revokeWikiProjectEverywhere } from "../wiki/project-access.js";
 import { assertProjectFolderIndependent } from "../wiki/workspace-safety.js";
 
@@ -32,6 +33,8 @@ type ParseOptionalBoolean = (value: string | null, name: string) => boolean | un
 
 interface RegisterWorkspaceRoutesOptions {
   projectFolders?: ReturnType<typeof registerProjectFolderRoutes>;
+  /** New projects in a folder on a drive (`parentFolder`). */
+  drives?: DriveProjects;
   /** Further folders on this computer, connected with the agent's access to them. */
   connectProjectFolders?: (ctx: RequestContext, workspace: WorkspaceInfo, paths: string[]) => Promise<unknown>;
   routes: Route[];
@@ -368,6 +371,14 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : basename(folderPath || "Workspace");
     const preset = typeof body.preset === "string" && body.preset.trim() ? body.preset.trim() : "starter";
 
+    // A new project in a folder on a drive: its own new folder there, with the client or matter the folder names.
+    const parentFolder = typeof body.parentFolder === "string" ? body.parentFolder.trim() : "";
+    if (parentFolder) {
+      if (newProjectOnly || folderPath || body.folderMode === "default" || !options.drives) throw new ApiError(400, "invalid_payload", "A project in a drive folder needs that folder only.");
+      ({ folderPath, fields: projectFields } = await options.drives.prepare(parentFolder, name, projectFields));
+      projectFields = parseProjectFields(projectFields);
+      await validateProjectReferences(config, [], projectFields).catch(async (error: unknown) => { await options.drives?.discard(folderPath); throw error; });
+    }
     const hasRecordLinks = projectFields.some(field => field.type === "backoffice" && field.value?.recordIds.length);
     if ((body.matters !== undefined || hasRecordLinks) && folderPath && (await readProjectDetails(folderPath)).revision > 0)
       throw new ApiError(409, "project_already_initialized", "This folder already has project details. Open its Project Home to change its linked records, or choose a new folder.");
@@ -388,7 +399,9 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       throw new ApiError(400, "invalid_payload", "folderPath is required");
     }
 
-    const { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields });
+    const { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields })
+      .catch(async (error: unknown) => { if (parentFolder) await options.drives?.discard(folderPath); throw error; });
+    if (parentFolder) await options.drives?.share(workspace);
     if (preparedFolders?.length || initializeFromFolders)
       await options.projectFolders?.attach(workspace, preparedFolders ?? [], initializeFromFolders);
     if (localFolders.length) await options.connectProjectFolders?.(ctx, workspace, localFolders);

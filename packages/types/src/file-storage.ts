@@ -187,9 +187,16 @@ export type StorageTeamStatus = { connected: boolean; canManage: boolean; error?
 export type StorageRoot = {
   id: string;
   name: string;
-  /** `firm`: the firm's documents, matters and projects as one folder tree (Files page). */
-  kind: StorageKind | "linked" | "firm";
+  /**
+   * Drives on this computer (Files page): `firm`, LegalWork storage; `disk`, a
+   * network drive or a sync app's folder; `projects`, the projects in neither.
+   */
+  kind: StorageKind | "linked" | "firm" | "disk" | "projects";
   writable: boolean;
+  /** A drive on this computer: its folder here. */
+  localPath?: string;
+  /** A `disk` drive's service: "Network drive", "Google Drive", "SharePoint"… */
+  service?: string;
   revision?: string;
   /** A linked folder already contained in this available connection. Browsers show the source once; tools keep the scoped root. */
   sourceConnectionId?: string;
@@ -207,18 +214,36 @@ export type StorageEntry = {
   webUrl?: string;
   /** Native Google documents open as editable exports with a separate save destination. */
   exported?: boolean;
-  /** Firm storage: the matter folder's Back Office details, for the Files page's columns. */
+  /** A drive on this computer: the Back Office details of the folder's client or matter, or of the project's, for the Files page's columns. */
   details?: { matter?: string; client?: string; practiceArea?: string };
-  /** Firm storage: where the file or folder is on this computer, to open it in its own app. */
+  /** A drive on this computer: where the file or folder is here, to open it in its own app. */
   localPath?: string;
+  /** A drive on this computer: the project this folder is. */
+  projectId?: string;
 };
+/** The Back Office client or matter a folder on a drive names: projects made in it get that record. */
+export const folderLinkSchema = z.object({
+  directoryId: z.string().min(1).max(200),
+  objectId: z.enum(["clients", "matters"]),
+  recordId: z.string().min(1).max(200),
+}).strict();
+export type FolderLink = z.infer<typeof folderLinkSchema>;
+/** The folder a drive's listing is of: the project it is or is in, and the record it names. */
+export type StorageFolder = { projectId?: string; inProject?: boolean; link?: FolderLink & { name: string } };
+/** Where the firm's matters live, so where new projects go: LegalWork storage, a folder on this computer (a drive), or only on this computer. */
+export const mattersPlaceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("legalwork") }).strict(),
+  z.object({ kind: z.literal("folder"), path: z.string().min(1).max(4096) }).strict(),
+  z.object({ kind: z.literal("local") }).strict(),
+]);
+export type MattersPlace = z.infer<typeof mattersPlaceSchema>;
 // Window navigation transfers retain the source connection, never just its
 // temporary local working path (which would lose read-only/publish semantics).
 export const storageFileSourceSchema = z.object({
   workspaceId: z.string(),
   root: z.object({
     id: z.string(), name: z.string(), writable: z.boolean(),
-    kind: z.enum(["oauth", "smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp", "linked", "firm"]),
+    kind: z.enum(["oauth", "smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp", "linked", "firm", "disk", "projects"]),
     revision: z.string().optional(), sourceConnectionId: z.string().optional(), provider: z.string().optional(),
   }),
   file: z.object({
@@ -228,7 +253,7 @@ export const storageFileSourceSchema = z.object({
   }),
 });
 
-export type StoragePage = { entries: StorageEntry[]; nextCursor?: string; truncated?: boolean };
+export type StoragePage = { entries: StorageEntry[]; nextCursor?: string; truncated?: boolean; folder?: StorageFolder };
 export const storageTransferSchema = z.object({
   path: z.string().min(1).max(4096),
   kind: z.enum(["file", "folder"]),

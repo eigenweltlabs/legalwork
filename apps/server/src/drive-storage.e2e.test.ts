@@ -1,0 +1,108 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { projectReferenceDirectory } from "./back-office/project-references.js";
+import { readProjectDetails } from "./project-store.js";
+import { startServer } from "./server.js";
+import type { ServerConfig } from "./types.js";
+
+const variables = ["LEGALWORK_DATA_DIR", "LEGALWORK_TOKEN_STORE", "LEGALWORK_STORAGE_STORE", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] as const;
+const prior = Object.fromEntries(variables.map((name) => [name, process.env[name]]));
+let root = "";
+let server = "";
+let config: ServerConfig;
+let stop: () => unknown = () => undefined;
+
+beforeAll(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-drive-")));
+  for (const name of variables) process.env[name] = join(root, name);
+  const home = join(root, "home");
+  await mkdir(home, { recursive: true });
+  config = {
+    host: "127.0.0.1", port: 0, configPath: join(root, "server.json"), token: "drive-client", hostToken: "drive-host",
+    approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: ["*"], projectsDirectory: join(root, "data", "Projects"),
+    workspaces: [{ id: "ws_home", name: "Home", path: home, preset: "starter", workspaceType: "local" }],
+    authorizedRoots: [home], readOnly: false, startedAt: Date.now(), tokenSource: "cli", hostTokenSource: "cli", logFormat: "pretty", logRequests: false,
+  };
+  const started = await startServer(config) as { port: number; stop: (close?: boolean) => unknown };
+  stop = () => started.stop(true);
+  server = `http://127.0.0.1:${started.port}`;
+});
+
+afterAll(async () => {
+  await stop();
+  await rm(root, { recursive: true, force: true });
+  for (const name of variables) {
+    if (prior[name] === undefined) delete process.env[name];
+    else process.env[name] = prior[name];
+  }
+});
+
+const headers = { authorization: "Bearer drive-client", "x-legalwork-host-token": "drive-host", "content-type": "application/json" };
+type Entry = { path: string; name: string; kind: "file" | "folder"; details?: { matter?: string; client?: string }; localPath?: string; projectId?: string };
+type Page = { entries: Entry[]; folder?: { projectId?: string; inProject?: boolean; link?: { recordId: string; name: string } } };
+const drive = (id: string) => `${server}/workspace/ws_home/storage/${id}`;
+const page = async (path: string, id = "firm"): Promise<Page> => {
+  const response = await fetch(`${drive(id)}/children?${new URLSearchParams({ path })}`, { headers });
+  expect(response.status).toBe(200);
+  return await response.json() as Page;
+};
+const names = async (path: string, id = "firm") => (await page(path, id)).entries.map((entry) => entry.name);
+const send = (method: string, url: string, body: unknown) => fetch(url, { method, headers, body: JSON.stringify(body) });
+
+test("LegalWork storage is a plain drive: folders and files anywhere, and projects in any folder", async () => {
+  // Nothing is made for you: the drive starts empty.
+  expect(await names("")).toEqual([]);
+  expect((await send("POST", `${drive("firm")}/folders`, { path: "Clients" })).status).toBe(201);
+  expect((await send("POST", `${drive("firm")}/folders`, { path: "Clients/Northstar GmbH" })).status).toBe(201);
+  expect((await send("POST", `${drive("firm")}/folders`, { path: "Clients/Northstar GmbH/Commercial dispute" })).status).toBe(201);
+  const upload = await fetch(`${drive("firm")}/content?${new URLSearchParams({ path: "Clients/Northstar GmbH/Engagement.txt" })}`, { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "Engagement letter" });
+  expect(upload.status).toBeLessThan(300);
+  expect(await names("Clients/Northstar GmbH")).toEqual(["Commercial dispute", "Engagement.txt"]);
+
+  // A folder names its matter: it shows the matter's client, and projects made in it get the matter.
+  const { store, scope, actor, directoryId } = await projectReferenceDirectory(config);
+  const client = store.saveRecord(scope, actor, { objectId: "clients", revision: 0, values: { name: "Northstar GmbH" } });
+  const matter = store.saveRecord(scope, actor, { objectId: "matters", revision: 0, values: { name: "Commercial dispute", clients: [client.id] } });
+  const linked = await send("PUT", `${drive("firm")}/folder-link`, { path: "Clients/Northstar GmbH/Commercial dispute", record: { directoryId, objectId: "matters", recordId: matter.id } });
+  expect(linked.status).toBe(200);
+  expect((await page("Clients/Northstar GmbH")).entries[0]).toMatchObject({ name: "Commercial dispute", details: { matter: "Commercial dispute", client: "Northstar GmbH" } });
+  const matterFolder = await page("Clients/Northstar GmbH/Commercial dispute");
+  expect(matterFolder.folder?.link).toMatchObject({ recordId: matter.id, name: "Commercial dispute" });
+  const parentFolder = (await page("Clients/Northstar GmbH")).entries[0]?.localPath;
+
+  const created = await send("POST", `${server}/workspaces/local`, { name: "Claim", folderMode: "selected", parentFolder, preset: "starter" });
+  expect(created.status).toBe(201);
+  const project = config.workspaces.find((workspace) => workspace.name === "Claim");
+  expect(project).toBeDefined();
+  const fields = (await readProjectDetails(project!.path)).fields;
+  expect(fields.some((field) => field.type === "backoffice" && field.objectId === "matters" && field.value?.recordIds[0] === matter.id)).toBe(true);
+  expect((await page("Clients/Northstar GmbH/Commercial dispute")).entries).toEqual([expect.objectContaining({ name: "Claim", projectId: project!.id })]);
+  expect((await page("Clients/Northstar GmbH/Commercial dispute/Claim")).folder).toMatchObject({ projectId: project!.id, inProject: true });
+
+  // Files go into the project's folder like any other; no project goes inside a project.
+  const claim = await fetch(`${drive("firm")}/content?${new URLSearchParams({ path: "Clients/Northstar GmbH/Commercial dispute/Claim/Statement.txt" })}`, { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "Statement of claim" });
+  expect(claim.status).toBeLessThan(300);
+  const [statement] = (await page("Clients/Northstar GmbH/Commercial dispute/Claim")).entries;
+  expect(await readFile(statement!.localPath!, "utf8")).toBe("Statement of claim");
+  const nested = await send("POST", `${server}/workspaces/local`, { name: "Inner", folderMode: "selected", parentFolder: join(parentFolder!, "Claim"), preset: "starter" });
+  expect(nested.status).toBe(409);
+
+  // A folder that is or holds a project stays where its project is.
+  expect((await send("POST", `${drive("firm")}/rename`, { path: "Clients/Northstar GmbH", name: "Northstar", kind: "folder" })).status).toBe(409);
+  const removed = await fetch(`${drive("firm")}/folders?${new URLSearchParams({ path: "Clients/Northstar GmbH/Commercial dispute", recursive: "true" })}`, { method: "DELETE", headers });
+  expect(removed.status).toBe(409);
+  expect((await send("POST", `${drive("firm")}/rename`, { path: "Clients/Northstar GmbH/Engagement.txt", name: "Engagement letter.txt", kind: "file" })).status).toBe(200);
+
+  // Projects in no drive are listed apart, only on this computer.
+  expect(await names("", "projects")).toEqual(["Home"]);
+}, 60_000);
+
+test("where the matters live is asked once and kept", async () => {
+  expect(await (await fetch(`${server}/files/matters-place`, { headers })).json()).toEqual({ place: null });
+  expect((await send("PUT", `${server}/files/matters-place`, { kind: "legalwork" })).status).toBe(200);
+  expect(await (await fetch(`${server}/files/matters-place`, { headers })).json()).toEqual({ place: { kind: "legalwork" } });
+  expect((await send("PUT", `${server}/files/matters-place`, { kind: "folder", path: join(root, "missing") })).status).toBe(400);
+});

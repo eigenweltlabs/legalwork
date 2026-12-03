@@ -86,9 +86,9 @@ export function sharedAddress(folder: ProjectSharedFolder, platform: NodeJS.Plat
  * drive) look the same for everyone; a personal area (My Drive, a personal
  * OneDrive, iCloud) can hold someone else's folder of the same name.
  */
-export function certainPlace(folder: ProjectSharedFolder): boolean {
+export function certainPlace(folder: ProjectSharedFolder | ProjectFolderLocation): boolean {
   if (folder.kind === "network") return true;
-  return folder.service === "SharePoint" || /^(shared drives|geteilte ablagen|drive partagés|unidades compartidas|drive condivisi|gedeelde drives)\//i.test(folder.path);
+  return folder.kind === "cloud" && (folder.service === "SharePoint" || /^(shared drives|geteilte ablagen|drive partagés|unidades compartidas|drive condivisi|gedeelde drives)\//i.test(folder.path ?? ""));
 }
 
 export function toRemoteFolder(folder: ProjectSharedFolder): ProjectRemoteFolder {

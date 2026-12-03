@@ -8,7 +8,8 @@ import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
-import { FIRM_STORAGE_ID, firmStorageAdapter, type FirmStorageHooks } from "../file-storage/firm-storage.js";
+import { LEGALWORK_DRIVE_ID, LOCAL_PROJECTS_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, legalworkDriveRoot, readMattersPlace, saveMattersPlace, writeFolderLink } from "../file-storage/disk-drive.js";
+import type { DriveProjects } from "../file-storage/drive-projects.js";
 import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
 import { connectionFingerprint, projectFolderScopes } from "../file-storage/project-folders.js";
@@ -26,6 +27,8 @@ import {
   storageFilenameSearchSchema,
   storageTransferSchema,
   STORAGE_MAX_FILE_BYTES,
+  folderLinkSchema,
+  mattersPlaceSchema,
 } from "../file-storage/schema.js";
 import { searchFilenames } from "../file-storage/filename-search.js";
 import { transferDestination, transferEntry } from "../file-storage/transfer.js";
@@ -57,8 +60,8 @@ import { storageDocumentText } from "../file-storage/document-text.js";
 type Options = {
   preparation: DocumentPreparation;
   onProjectFoldersChanged?: (workspaceId: string) => Promise<void>;
-  /** The firm's matters and projects as one folder tree (Files page). */
-  firmStorage?: FirmStorageHooks;
+  /** The drives on this computer as folder trees with projects in them (Files page). */
+  drives?: DriveProjects;
   projectRole?: (workspaceId: string) => Promise<"owner" | "member" | null>;
   onProjectRenamed?: (workspaceId: string, name: string) => Promise<void>;
   routes: Route[];
@@ -84,7 +87,7 @@ const writeSchema = z.object({
 
 export function registerStorageRoutes({
   preparation,
-  onProjectFoldersChanged, onProjectRenamed, projectRole, firmStorage,
+  onProjectFoldersChanged, onProjectRenamed, projectRole, drives,
   routes,
   config,
   jsonResponse,
@@ -133,21 +136,24 @@ export function registerStorageRoutes({
     if (isCloudStorage(item.config) && !personalOwner(ctx)) throw new ApiError(403, "storage_personal_account", "Only the server owner or their managed agent can use personal cloud accounts.");
   };
   const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed, projectRole });
-  // Firm storage is no connection of its own: the projects' folders, ordered by the Back Office.
-  const firm = (workspaceId: string, hooks: FirmStorageHooks): StoredStorage => {
-    const connection: StoredStorage = { id: FIRM_STORAGE_ID, workspaceId, name: "Firm storage", updatedAt: 0, readOnly: false, enabled: true, secrets: {},
-      config: { kind: "webdav", endpoint: "https://firm-storage.invalid", username: "" } };
-    adapterBindings.set(connection, async () => firmStorageAdapter(config, hooks));
+  // A drive on this computer is no connection of its own: its folder here, or the projects in no drive.
+  const drive = async (workspaceId: string, id: string, hooks: DriveProjects): Promise<StoredStorage> => {
+    const root = id === LOCAL_PROJECTS_ID ? null : await driveRootFolder(config, id);
+    if (id !== LOCAL_PROJECTS_ID && !root) throw new ApiError(404, "storage_not_found", "This drive is not available on this computer. Connect it and try again.");
+    const connection: StoredStorage = { id, workspaceId, name: id, updatedAt: 0, readOnly: false, enabled: true, secrets: {},
+      config: { kind: "webdav", endpoint: "https://drive.invalid", username: "" } };
+    adapterBindings.set(connection, async () => diskDriveAdapter(config, root ? { kind: "folder", root } : { kind: "projects" }, hooks));
     return connection;
   };
+  const isDrive = (id: string) => id === LEGALWORK_DRIVE_ID || id === LOCAL_PROJECTS_ID || id.startsWith("disk:");
   const selected = async (ctx: RequestContext, writing = false, storageId = ctx.params.storageId) => {
-    if (storageId === FIRM_STORAGE_ID) {
-      if (!firmStorage) throw new ApiError(404, "storage_not_found", "Firm storage is not available here.");
+    if (isDrive(storageId)) {
+      if (!drives) throw new ApiError(404, "storage_not_found", "Drives on this computer are not available here.");
       if (writing) {
         requireClientScope(ctx, "collaborator");
         ensureWritable(config);
       }
-      return firm(await workspace(ctx), firmStorage);
+      return drive(await workspace(ctx), storageId, drives);
     }
     if (storageId.startsWith("project:")) {
       if (writing) throw new ApiError(403, "storage_read_only", "Linked project folders are read-only references.");
@@ -273,7 +279,11 @@ export function registerStorageRoutes({
     return jsonResponse({
       ...(shared.status.error ? { teamError: shared.status.error } : {}),
       ...(shared.unavailable ? { unavailableRoots: shared.unavailable.filter(item => owner || !item.ownerOnly).map(item => item.root) } : {}),
-      roots: [...(firmStorage ? [{ id: FIRM_STORAGE_ID, name: "Firm storage", kind: "firm" as const, writable: canWrite(ctx) }] : []), ...linkedRoots, ...connections
+      roots: [...(drives ? [
+        { id: LEGALWORK_DRIVE_ID, name: "LegalWork storage", kind: "firm" as const, writable: canWrite(ctx), localPath: legalworkDriveRoot(config) },
+        ...(await diskLocations(config)).map((item) => ({ id: item.id, name: item.name, kind: "disk" as const, service: item.service, writable: canWrite(ctx), localPath: item.root })),
+        { id: LOCAL_PROJECTS_ID, name: "Only on this computer", kind: "projects" as const, writable: canWrite(ctx) },
+      ] : []), ...linkedRoots, ...connections
         .map((item) => ({
           id: item.id,
           name: item.name,
@@ -417,6 +427,28 @@ export function registerStorageRoutes({
     return jsonResponse(
       await withStorage(connection, (adapter) => (adapter.search ? adapter.search(parsed.data) : unsupportedSearch())),
     );
+  });
+  // A folder on a drive names a Back Office client or matter: projects made in it get that record.
+  addRoute(routes, "PUT", `${base}/:storageId/folder-link`, "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    ensureWritable(config);
+    if (!drives || !isDrive(ctx.params.storageId) || ctx.params.storageId === LOCAL_PROJECTS_ID) throw new ApiError(400, "folder_link_unsupported", "Only folders on a drive on this computer can name a client or matter.");
+    const body = z.object({ path: z.string().max(4096), record: folderLinkSchema.nullable() }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
+    if (!body.success) throw new ApiError(400, "invalid_folder_link", "Choose a client or matter for the folder.");
+    await workspace(ctx);
+    const folder = await driveFolder(config, ctx.params.storageId, storagePath(body.data.path));
+    await writeFolderLink(folder, body.data.record);
+    // The Back Office decides: projects in the folder are shared as its record is.
+    return jsonResponse({ shared: body.data.record ? await drives.shareLinked(folder) : 0 });
+  });
+  // "Where do your matters live?": where new projects go.
+  addRoute(routes, "GET", "/files/matters-place", "client", async () => jsonResponse({ place: await readMattersPlace(config) }));
+  addRoute(routes, "PUT", "/files/matters-place", "host", async (ctx) => {
+    ensureWritable(config);
+    const place = mattersPlaceSchema.safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
+    if (!place.success) throw new ApiError(400, "invalid_matters_place", "Choose where your matters live.");
+    await saveMattersPlace(config, place.data);
+    return jsonResponse({ place: place.data });
   });
   addRoute(routes, "GET", `${base}/:storageId/children`, "client", async (ctx) => {
     const connection = await selected(ctx);

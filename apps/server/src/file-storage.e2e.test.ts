@@ -53,7 +53,9 @@ const viewerToken = "owt_retired_viewer";
 const priorEnv = { ...process.env };
 const idSchema = z.object({ connection: z.object({ id: z.string() }) });
 const fileSchema = z.object({ dataBase64: z.string(), version: z.string(), writable: z.boolean() });
-const rootSchema = z.object({ roots: z.array(z.object({ id: z.string(), name: z.string(), writable: z.boolean() })) });
+// The drives on this computer (LegalWork storage, network drives, sync folders) differ per machine: these tests are about connections.
+const rootSchema = z.object({ roots: z.array(z.object({ id: z.string(), name: z.string(), writable: z.boolean(), kind: z.string().optional() })) })
+  .transform(({ roots }) => ({ roots: roots.filter((root) => !["firm", "disk", "projects"].includes(root.kind ?? "")) }));
 const offlineInput = () =>
   storageInputSchema.parse({ name: "Firm WebDAV", config: { kind: "webdav", endpoint: "http://127.0.0.1:1" } });
 

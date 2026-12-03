@@ -207,7 +207,7 @@ import { readCurrentHistory } from "./current-history-state.js";
 import { assertManagedCommandIntegration, interruptEngineSession } from "./native-command-control.js";
 import { isInternalSession } from "./native-shared-values.js";
 import { moveLocalProjectFolder, registerWorkspaceRoutes } from "./routes/workspaces.js";
-import { firmStorageProjects } from "./file-storage/firm-projects.js";
+import { driveProjects } from "./file-storage/drive-projects.js";
 import { prepareConnectorStorage } from "./connectors/store.js";
 import {
   applyGlobalToolPermissions,
@@ -2182,7 +2182,8 @@ function createRoutes(
   });
   registerDocumentPreparationRoutes({ routes, config, preparation, ocr, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace });
   registerOcrRoutes({ routes, config, ocr, jsonResponse, readJsonBodyLimited, ensureWritable });
-  const projectFolders = registerStorageRoutes({ routes, config, preparation, jsonResponse, readJsonBodyLimited, ensureWritable, requireApproval, requireClientScope, resolveWorkspace, onProjectFoldersChanged: (id) => noteProjectFoldersChanged(config, id), onProjectRenamed: (id, name) => noteProjectRenamed(config, id, name), projectRole: (id) => projectSyncRole(config, id), firmStorage: firmStorageProjects(config, onWorkspacesChanged) });
+  const drives = driveProjects(config, onWorkspacesChanged);
+  const projectFolders = registerStorageRoutes({ routes, config, preparation, jsonResponse, readJsonBodyLimited, ensureWritable, requireApproval, requireClientScope, resolveWorkspace, onProjectFoldersChanged: (id) => noteProjectFoldersChanged(config, id), onProjectRenamed: (id, name) => noteProjectRenamed(config, id, name), projectRole: (id) => projectSyncRole(config, id), drives });
   const readCustomProviders = async (workspace: WorkspaceInfo): Promise<Record<string, unknown>> => {
     const persisted = mergeOpencodeConfigs(await readOpencodeConfig(config, workspace), await readRuntimeOpencodeConfig(config, workspace.id));
     // Authored definitions determine editability and secret endpoint binding.
@@ -2260,6 +2261,7 @@ function createRoutes(
 
   registerWorkspaceRoutes({
     projectFolders,
+    drives,
     connectProjectFolders: (ctx, workspace, paths) => connectProjectFolders(ctx, workspace, paths),
     routes,
     config,
