@@ -2501,6 +2501,7 @@ export default {
   "files.open_project": "Open project",
   "files.no_project_in_project": "A project can't be inside another project.",
   "files.project": "Project",
+  "files.shared": "Shared",
   "files.limited": "Name only",
   "files.limited_hint": "You only see this folder's name: it leads to what is shared with you.",
   "files.limited_here": "You only see this folder's name and what is shared with you in it. Nothing can be added here.",

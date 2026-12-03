@@ -2505,6 +2505,7 @@ const de = {
   "files.open_project": "Projekt öffnen",
   "files.no_project_in_project": "Ein Projekt kann nicht in einem anderen Projekt liegen.",
   "files.project": "Projekt",
+  "files.shared": "Geteilt",
   "files.limited": "Nur Name",
   "files.limited_hint": "Sie sehen nur den Namen dieses Ordners: Er führt zu dem, was mit Ihnen geteilt ist.",
   "files.limited_here": "Sie sehen nur den Namen dieses Ordners und was darin mit Ihnen geteilt ist. Hier lässt sich nichts hinzufügen.",

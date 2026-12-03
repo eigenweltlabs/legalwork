@@ -17,7 +17,8 @@ import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { StorageEntryMenu } from "../session/panel/storage-entry-menu";
-import { ProjectFolderMark, type ProjectFolderStart } from "../workspace/project-folder-browser";
+import type { ProjectFolderStart } from "../workspace/project-folder-browser";
+import { useProjectSyncStore } from "../workspace/project-sync-store";
 import { DriveMark, driveHint, driveName, isDrive } from "./drive-mark";
 import { FolderLinkDialog } from "./folder-link-dialog";
 import { FolderShareDialog } from "./folder-share-dialog";
@@ -240,7 +241,7 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
                     else void dropFiles(event, entry.path);
                   }}
                   className={cn("flex cursor-default items-center gap-3 rounded-lg px-3 py-2 text-sm", dropTarget === entry.path && "bg-primary/10 ring-1 ring-primary/40")}>
-                  {entry.projectId ? <ProjectFolderMark /> : entry.kind === "folder" ? <FolderIcon className="size-6 shrink-0" /> : <ArtifactIcon type={classifyOpenTarget(entry.name, "file")} className="size-6 shrink-0" />}
+                  <EntryIcon entry={entry} />
                   <span className="min-w-0">
                     <span className="block truncate">{entry.name}</span>
                     {search ? <span className="block truncate text-[11px] text-muted-foreground">{entry.path.split("/").slice(0, -1).join(" › ")}</span>
@@ -278,6 +279,24 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
       onClose={() => setLinking(null)} onSaved={() => { setLinking(null); refresh(); }} />}
     {sharing && root && client && workspaceId && <FolderShareDialog client={client} workspaceId={workspaceId} storageId={root.id} path={sharing.path} name={sharing.name} onClose={() => setSharing(null)} />}
   </div>;
+}
+
+/**
+ * A row's icon. Shared with others, a folder has people on its front and a
+ * file a small people mark, as shared projects have in the sidebar.
+ */
+function EntryIcon({ entry }: { entry: StorageEntry }) {
+  const shared = useProjectSyncStore((store) => entry.projectId !== undefined && store.states[entry.projectId] !== undefined);
+  const title = shared ? t("files.shared") : undefined;
+  if (entry.projectId) return <span className="relative shrink-0" title={title}>
+    <FolderIcon className="size-6" shared={shared} />
+    <Briefcase aria-hidden className="absolute -bottom-0.5 -right-1 size-3 rounded-sm bg-background text-primary" />
+  </span>;
+  if (entry.kind === "folder") return <FolderIcon className="size-6 shrink-0" shared={shared} />;
+  return <span className="relative shrink-0" title={title}>
+    <ArtifactIcon type={classifyOpenTarget(entry.name, "file")} className="size-6" />
+    {shared && <Users aria-hidden className="absolute -bottom-1 -right-1 size-3.5 rounded-full bg-background p-0.5 text-primary" />}
+  </span>;
 }
 
 function Loading() {
