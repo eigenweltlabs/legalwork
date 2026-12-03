@@ -228,8 +228,8 @@ export async function resolveMirror(config: ServerConfig, folderId: string): Pro
     const storage = await legalStorage(config);
     known = storage ? await learn(config, storage, folderId) : store.folder(folderId);
   } catch (error) {
-    if (status(error) === 403) return { state: "no-access" };
-    if (status(error) === 404) return { state: "missing" };
+    // The firm answers 404 for a folder this user may not see, so it is not told apart from one that is gone.
+    if (status(error) === 403 || status(error) === 404) return { state: "no-access" };
     known = store.folder(folderId);
   }
   if (!known) return { state: "offline" };
@@ -255,19 +255,16 @@ export function onMirrorReady(listener: (config: ServerConfig) => void): void {
   readyListeners.add(listener);
 }
 
-export function setMirrorDemand(config: ServerConfig, folderIds: string[]): void {
+export function setMirrorDemand(config: ServerConfig, folderIds: string[]): boolean {
   const state = mirrorsOf(config);
   const demand = [...new Set(folderIds)].sort();
-  if (JSON.stringify(demand) === JSON.stringify(state.demand)) return;
+  // Unchanged, and every folder in reach: nothing to arrange. One out of reach (no access yet) is tried again.
+  if (JSON.stringify(demand) === JSON.stringify(state.demand) && demand.every((id) => state.known.has(id))) return false;
   state.demand = demand;
   state.arranging = state.arranging.then(() => arrange(config, state)).catch((error: unknown) => {
     console.warn("[legal-storage] Mirrors could not be arranged.", messageOf(error));
   });
-}
-
-/** What was last asked of `setMirrorDemand` (sorted); null before, and after the mirrors stopped. */
-export function mirrorDemand(config: ServerConfig): string[] | null {
-  return all.get(runtimeDbPath(config))?.demand ?? null;
+  return true;
 }
 
 async function arrange(config: ServerConfig, state: Mirrors): Promise<void> {

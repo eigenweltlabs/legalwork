@@ -8,7 +8,7 @@ import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ApiError } from "./errors.js";
 import { canonicalFilePath } from "./file-write-lock.js";
 import { legalStorage } from "./legal-storage/client.js";
-import { allowMirrorDeletions, mirrorDemand, mirrorPending, onMirrorReady, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
+import { allowMirrorDeletions, mirrorPending, onMirrorReady, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
 import { commitRegisteredEngineProjects } from "./project-engine-registration.js";
 import { hashFile, syncExcluded } from "./project-file-sync.js";
 import { workspaceContentPath } from "./project-storage.js";
@@ -117,11 +117,8 @@ export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
   for (const workspace of config.workspaces) {
     for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && folder.folderId) ids.add(folder.folderId);
   }
-  // Unchanged, nothing is arranged again; after the mirrors stopped (no demand), they start again.
-  const demand = [...ids].sort();
-  if (JSON.stringify(demand) === JSON.stringify(mirrorDemand(config))) return;
-  setMirrorDemand(config, demand);
-  mirrors.delete(config);
+  // Arranged again when it changed, after the mirrors stopped, or while a folder is out of reach.
+  if (setMirrorDemand(config, [...ids])) mirrors.delete(config);
 }
 
 /** After any change of a project's connections: mirrors, content path, engine rules. */

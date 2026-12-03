@@ -1874,7 +1874,7 @@ function fakeLegalStorage() {
       await mkdir(mirrorPath(config, id), { recursive: true });
       return { state: "ready", localPath: mirrorPath(config, id), readOnly: role === "viewer" };
     }),
-    spyOn(legalStorageMirrors, "setMirrorDemand").mockImplementation(() => {}),
+    spyOn(legalStorageMirrors, "setMirrorDemand").mockImplementation(() => true),
     spyOn(legalStorageMirrors, "mirrorPending").mockImplementation(() => 0),
     spyOn(legalStorageMirrors, "syncMirrors").mockImplementation(async (config, ids) => {
       for (const id of ids ?? [...folders.keys()]) {

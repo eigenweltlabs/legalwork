@@ -251,3 +251,15 @@ test("a folder too large to mirror says so; stopped mirrors start again", async 
   await mirrored([acme]);
   expect(await readFile(join(await localPath(acme), "Letter.txt"), "utf8")).toBe("Dear Sir");
 });
+
+test("a folder shared with this user later is mirrored once it can be opened, without the demand changing", async () => {
+  const brief = dms.addFolder({ parentId: null, name: "Brief", ownerUserId: "user-other", permission: "none" });
+  dms.put(brief, "Klage.txt", "Klage");
+  await mirrored([brief]);
+  expect(await resolveMirror(config, brief)).toEqual({ state: "no-access" });
+  const folder = dms.folders.get(brief);
+  if (!folder) throw new Error("No folder");
+  folder.permission = "editor";
+  await mirrored([brief]);
+  expect(await readFile(join(await localPath(brief), "Klage.txt"), "utf8")).toBe("Klage");
+});
