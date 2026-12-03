@@ -599,9 +599,13 @@ function AppSidebarContent(props: AppSidebarProps) {
     });
   }, []);
 
+  // The project menu the app opened for the project you are in; a page of no project (Files, Projects…) folds it again.
+  const openedForRoute = React.useRef<string | null>(null);
   const toggleWorkspaceExpanded = React.useCallback((workspaceId: string) => {
     const id = workspaceId.trim();
     if (!id) return;
+    // Opened or closed by hand, it stays as the user left it.
+    if (openedForRoute.current === id) openedForRoute.current = null;
     setExpandedWorkspaceIds((previous) => {
       const next = new Set(previous);
       if (next.has(id)) {
@@ -628,10 +632,26 @@ function AppSidebarContent(props: AppSidebarProps) {
   }, []);
 
   React.useEffect(() => {
-    const id = props.selectedWorkspaceId.trim();
+    const id = openProjectId?.trim() ?? "";
+    const previous = openedForRoute.current;
+    if (previous && previous !== id) {
+      openedForRoute.current = null;
+      setExpandedWorkspaceIds((current) => {
+        if (!current.has(previous)) return current;
+        const next = new Set(current);
+        next.delete(previous);
+        return next;
+      });
+    }
     if (!id) return;
-    expandWorkspace(id);
-  }, [props.selectedWorkspaceId, props.selectedSessionId, expandWorkspace]);
+    setExpandedWorkspaceIds((current) => {
+      if (current.has(id)) return current;
+      openedForRoute.current = id;
+      const next = new Set(current);
+      next.add(id);
+      return next;
+    });
+  }, [openProjectId]);
   // An expanded project shows its chats: ask for its list now.
   const showSessionList = useSessionListDemand(state => state.show);
   React.useEffect(() => { for (const id of expandedWorkspaceIds) showSessionList(id); }, [expandedWorkspaceIds, showSessionList]);
