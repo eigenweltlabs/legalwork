@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { FileBase, FileBaseStore } from "./project-file-sync.js";
 import type { ReviewBase, ReviewBaseStore } from "./project-review-sync.js";
 import type { RemoteFileIndex } from "./eigenwelt-project-storage.js";
-import type { RemoteProjectFile } from "./eigenwelt-projects.js";
+import { remoteProjectSchema, type RemoteProject, type RemoteProjectFile } from "./eigenwelt-projects.js";
 import { openSqlite, runtimeDbPath, type Row, type SqliteHandle } from "./runtime-db.js";
 import type { ServerConfig } from "./types.js";
 import { ensureDir } from "./utils.js";
@@ -134,6 +134,14 @@ export const PROJECT_SYNC_SCHEMA = [
     owner_user_id TEXT NOT NULL,
     decision TEXT,
     created_at INTEGER NOT NULL
+  )`,
+  // A firm project shared with everyone from a folder on a drive, whose folder
+  // this computer cannot open yet: whoever opens the folder gets the project,
+  // so it arrives once the folder is found here. `remote` is its last listing.
+  `CREATE TABLE IF NOT EXISTS project_waiting (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    org_id TEXT NOT NULL,
+    remote TEXT NOT NULL
   )`,
   // Recordings already copied into a project's folder: each is copied once,
   // and a copy the member deletes there stays deleted.
@@ -679,8 +687,30 @@ export class ProjectSyncStore {
     this.db.run("DELETE FROM project_offers WHERE project_id = ?", [projectId]);
   }
 
+  // --- Projects waiting for their folder on this computer ----------------------
+
+  saveWaiting(orgId: string, remote: RemoteProject): void {
+    this.db.run(
+      `INSERT INTO project_waiting (project_id, org_id, remote) VALUES (?, ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET org_id = excluded.org_id, remote = excluded.remote`,
+      [remote.id, orgId, JSON.stringify(remote)],
+    );
+  }
+
+  waiting(orgId: string): RemoteProject[] {
+    return this.db.all("SELECT remote FROM project_waiting WHERE org_id = ?", [orgId]).flatMap((row) => {
+      const parsed = remoteProjectSchema.safeParse(jsonOf(text(row.remote)));
+      return parsed.success ? [parsed.data] : [];
+    });
+  }
+
+  dropWaiting(projectId: string): void {
+    this.db.run("DELETE FROM project_waiting WHERE project_id = ?", [projectId]);
+  }
+
   /** Sign-out: nothing of the firm's project list stays behind. */
   forgetOrg(orgId: string): void {
+    this.db.run("DELETE FROM project_waiting WHERE org_id = ?", [orgId]);
     this.db.run("DELETE FROM project_sync_state WHERE org_id = ?", [orgId]);
     this.db.run("DELETE FROM project_removed WHERE org_id = ?", [orgId]);
     this.db.run("DELETE FROM project_offers WHERE org_id = ?", [orgId]);

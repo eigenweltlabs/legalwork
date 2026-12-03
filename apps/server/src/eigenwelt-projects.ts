@@ -38,7 +38,7 @@ const scopeSchema = z.object({
 
 const fieldSchema = projectFieldSchema;
 
-const projectSchema = z.object({
+export const remoteProjectSchema = z.object({
   id: z.string().uuid(),
   name: z.string(),
   ownerUserId: z.string(),
@@ -53,10 +53,10 @@ const projectSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
 });
-export type RemoteProject = z.infer<typeof projectSchema>;
+export type RemoteProject = z.infer<typeof remoteProjectSchema>;
 
 const projectPageSchema = z.object({
-  projects: z.array(projectSchema),
+  projects: z.array(remoteProjectSchema),
   nextCursor: z.string().nullable(),
   hidden: z.array(z.string()).optional(),
 });
@@ -110,7 +110,7 @@ export type RemoteProjectCreate = {
 export async function createRemoteProject(client: IntakeClient, input: RemoteProjectCreate): Promise<RemoteProject> {
   // Older platform versions require this retired field. Never transmit a summary.
   const json = await intakeRequest(client, "POST", "/api/projects", { ...input, ...(input.remote ? { remote: { ...input.remote, context: "" } } : {}) });
-  return parsed(z.object({ project: projectSchema }), json).project;
+  return parsed(z.object({ project: remoteProjectSchema }), json).project;
 }
 
 export type RemoteProjectPatch = {
@@ -131,7 +131,7 @@ export async function patchRemoteProject(
   patch: RemoteProjectPatch,
 ): Promise<{ project: RemoteProject | null; applied: string[] }> {
   const json = await intakeRequest(client, "PATCH", base(projectId), { ...patch, ...(patch.remote ? { remote: { ...patch.remote, context: "" } } : {}) });
-  return parsed(z.object({ project: projectSchema.nullable(), applied: z.array(z.string()) }), json);
+  return parsed(z.object({ project: remoteProjectSchema.nullable(), applied: z.array(z.string()) }), json);
 }
 
 /** The owner stops syncing the project; already stopped is fine. */

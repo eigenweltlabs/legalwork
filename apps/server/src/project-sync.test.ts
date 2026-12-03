@@ -1409,6 +1409,39 @@ test("a copy of a project in a firm-wide cloud folder is made on the colleague's
   expect(await projectSyncStatus(member.config, copy)).toMatchObject({ fileSharingDisabledReason: "cloud_folder" });
 });
 
+test("shared with the whole firm from a firm-wide cloud folder, a project arrives only where the folder opens", async () => {
+  const { platform, projects } = fakeFirm();
+  const owner = await machine("user_anna", "Anna");
+  const member = await machine("user_ben", "Ben");
+  const drives = await realpath(await mkdtemp(join(tmpdir(), "legalwork-drive-")));
+  cleanups.push(() => rm(drives, { recursive: true, force: true }));
+  const roots = [{ service: "Google Drive", root: join(drives, "GoogleDrive-anna") }, { service: "Google Drive", root: join(drives, "GoogleDrive-ben") }];
+  const annas = join(roots[0].root, "Shared drives", "Mandate", "Acme");
+  const bens = join(roots[1].root, "Shared drives", "Mandate", "Acme");
+  await mkdir(annas, { recursive: true });
+  const cloud = spyOn(cloudFolders, "isCloudFolder").mockImplementation(async (path) => resolve(path).startsWith(drives));
+  const listed = spyOn(cloudFolders, "cloudRoots").mockResolvedValue([roots[0]]);
+  cleanups.push(async () => { cloud.mockRestore(); listed.mockRestore(); });
+  const akte = (await registerLocalProject(owner.config, { folderPath: annas, name: "Acme", preset: "starter" })).workspace;
+  await saveProjectSyncSettings(owner.config, akte, settings({ access: "org", scope: { ...ALL, documents: false } }));
+  await runProjectSync(owner.config, { platform });
+  expect([...projects.values()]).toHaveLength(1);
+
+  // Ben cannot open the shared drive's folder: the project does not come to him.
+  listed.mockResolvedValue([roots[1]]);
+  await runProjectSync(member.config, { platform });
+  expect(projectsOf(member.config)).toHaveLength(0);
+  await runProjectSync(member.config, { platform });
+  expect(projectsOf(member.config)).toHaveLength(0);
+
+  // Given access, his Google Drive brings the folder: the next round brings the project, on that folder.
+  await mkdir(bens, { recursive: true });
+  await runProjectSync(member.config, { platform });
+  const [copy] = projectsOf(member.config);
+  expect(workspaceContentPath(copy)).toBe(bens);
+  expect((await projectSyncStore(member.config)).waiting(ORG)).toEqual([]);
+});
+
 test("sign-out uploads local edits without pulling projects or downloading remote changes", async () => {
   const { platform } = fakeFirm(), owner = await machine("user_anna", "Anna"), member = await machine("user_ben", "Ben");
   const original = await localProject(owner.config, "Shared matter");

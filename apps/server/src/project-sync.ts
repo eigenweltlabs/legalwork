@@ -496,6 +496,12 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
     }
   }
   if (!registered && store.isRemoved(remote.id)) return false;
+  // Shared with everyone from a folder on a drive: whoever can open the folder gets the project, so it waits until this computer can.
+  if (!registered && !shared && byFolderAccess(remote)) {
+    store.saveWaiting(orgId, remote);
+    return false;
+  }
+  store.dropWaiting(remote.id);
   let workspace = registered;
   // A folder the user brought stays theirs whoever owns the project, and so
   // does the owner's own; a copy sync made (now, or in a round that was
@@ -548,6 +554,11 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
   tasks.linkRemoteProjectTasks(remote.id, workspace.id);
   if (remote.scope.tasks) tasks.publishProjectTasks(workspace.id);
   return true;
+}
+
+/** A colleague's project shared with the whole firm whose own folder is on a network drive or in a cloud service. */
+function byFolderAccess(remote: RemoteProject): boolean {
+  return remote.role !== "owner" && remote.access === "org" && Boolean(remote.remote && splitProjectRemote(remote.remote).shared.some((folder) => folder.main));
 }
 
 /** The firm's folder references: storage links become the project's remote folders, network and cloud folders its shared folders. */
@@ -736,9 +747,11 @@ async function pullChanges(
   let arrived = 0;
   let removed = 0;
   const hidden = new Set<string>();
+  const listed = new Set<string>();
   do {
     const page = await platform.listProjects(client, { updatedSince: since, cursor: pageCursor });
     for (const remote of page.projects) {
+      listed.add(remote.id);
       const link = store.linkByProject(remote.id);
       if (link) await applyRemote(config, store, link, remote);
       else if (await arrive(config, store, orgId, remote)) arrived += 1;
@@ -748,6 +761,11 @@ async function pullChanges(
     for (const id of page.hidden) hidden.add(id);
     pageCursor = page.nextCursor;
   } while (pageCursor !== null);
+  // Projects waiting for their folder: each round looks again whether this computer opens it now.
+  for (const remote of store.waiting(orgId)) {
+    if (hidden.has(remote.id)) store.dropWaiting(remote.id);
+    else if (!listed.has(remote.id) && await arrive(config, store, orgId, remote)) arrived += 1;
+  }
   for (const id of hidden) {
     const link = store.linkByProject(id);
     if (link && (await onHidden(config, store, link))) removed += 1;
