@@ -23,7 +23,7 @@ import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
 import { driveParentOf, REAL_DRIVE, runDriveSync } from "./drive-sync.js";
-import { cleanFolderName, within } from "./file-storage/disk-drive.js";
+import { cleanFolderName, legalworkDriveRoot, within } from "./file-storage/disk-drive.js";
 import { findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
@@ -1048,6 +1048,28 @@ async function projectsMoved(config: ServerConfig, store: ProjectSyncStore, from
   if (any) workspacesChanged(config);
 }
 
+/** LegalWork storage watched here: a folder or file changed in it starts a round soon. */
+const driveWatchers = new Map<string, FSWatcher>();
+
+function watchDrive(config: ServerConfig): void {
+  const key = keyOf(config);
+  if (driveWatchers.has(key)) return;
+  try {
+    const watcher = watch(legalworkDriveRoot(config), { recursive: true }, (_event, name) => {
+      const last = String(name ?? "").split(/[\\/]/).at(-1);
+      // LegalWork's own notes in a folder (its id, its client or matter) are no change to carry.
+      if (last && !syncExcluded(last)) scheduleProjectSync(config);
+    });
+    watcher.on("error", () => {
+      watcher.close();
+      driveWatchers.delete(key);
+    });
+    driveWatchers.set(key, watcher);
+  } catch {
+    // Not watchable here: rounds still come with the timer.
+  }
+}
+
 /** Servers without LegalWork storage's folders yet (an older data service): asked again after a while. */
 const driveMissing = new Map<string, number>();
 
@@ -1062,9 +1084,12 @@ async function syncDrive(config: ServerConfig, platform: ProjectSyncPlatform, cl
   if (!platform.drive || (driveMissing.get(key) ?? 0) > Date.now()) return;
   try {
     await runDriveSync({ config, platform: { ...platform.drive, storage: platform.storage }, client, store, orgId, label, moved: (from, to) => projectsMoved(config, store, from, to) });
+    watchDrive(config);
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) driveMissing.set(key, Date.now() + 10 * 60_000);
-    else console.warn("[drive-sync] LegalWork storage could not sync this round.", messageOf(error));
+    if (error instanceof ApiError && error.status === 404) {
+      driveMissing.set(key, Date.now() + 10 * 60_000);
+      console.info("[drive-sync] The firm's service has no LegalWork storage folders yet; asking again in 10 minutes.", messageOf(error));
+    } else console.warn("[drive-sync] LegalWork storage could not sync this round.", messageOf(error));
     return;
   }
   for (const workspace of config.workspaces) {
@@ -1297,6 +1322,8 @@ export function startProjectSyncTimer(
     for (const watcher of watchers.get(key)?.values() ?? []) watcher.close();
     watchers.delete(key);
     trees.delete(key);
+    driveWatchers.get(key)?.close();
+    driveWatchers.delete(key);
   };
 }
 
