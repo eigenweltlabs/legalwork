@@ -1,7 +1,7 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as os from "node:os";
 import { join, resolve } from "node:path";
@@ -17,6 +17,8 @@ import * as folderLocations from "./folder-location.js";
 import * as fileSync from "./project-file-sync.js";
 import type { IntakeClient } from "./eigenwelt-intake.js";
 import type { RemoteProject } from "./eigenwelt-projects.js";
+import type { FolderRole, RemoteFolder } from "./eigenwelt-drive.js";
+import { legalworkDriveRoot } from "./file-storage/disk-drive.js";
 import { ApiError } from "./errors.js";
 import { syncEventStream } from "./app-sync-events.js";
 import { checkCondition, conflict, entry, type StorageAdapter } from "./file-storage/common.js";
@@ -90,10 +92,20 @@ function fakeFirm() {
     files: Map<string, { path: string; bytes: Buffer }>;
   };
   const projects = new Map<string, Stored>();
+  // LegalWork storage's folders: a grant on a folder reaches what is in it.
+  type Folder = { id: string; name: string; ownerUserId: string; parentId: string | null; access: "org" | "members"; members: { userId: string; role: FolderRole }[]; deleted: boolean; updatedAt: string; files: Map<string, { path: string; bytes: Buffer }> };
+  const folders = new Map<string, Folder>();
   const userOf = (client: IntakeClient) => client.platformToken.replace(/^tok_/, "");
+  const ranks: Record<FolderRole, number> = { viewer: 1, editor: 2, manager: 3 };
+  const folderRank = (id: string | null | undefined, userId: string): number => {
+    const folder = id ? folders.get(id) : undefined;
+    if (!folder || folder.deleted) return 0;
+    const own = folder.ownerUserId === userId ? 3 : Math.max(folder.access === "org" ? 2 : 0, ...folder.members.filter((member) => member.userId === userId).map((member) => ranks[member.role]));
+    return Math.max(own, folderRank(folder.parentId, userId));
+  };
   const visible = (stored: Stored, userId: string) =>
     !stored.deleted &&
-    (stored.record.access === "org" || stored.record.ownerUserId === userId || stored.record.memberIds.includes(userId));
+    (stored.record.access === "org" || stored.record.ownerUserId === userId || stored.record.memberIds.includes(userId) || folderRank(stored.record.parentId, userId) > 0);
   const wire = (stored: Stored, userId: string): RemoteProject => ({
     ...stored.record,
     fields: stored.record.scope.metadata ? stored.record.fields : [],
@@ -157,6 +169,7 @@ function fakeFirm() {
         personalizationPrompt,
         access: patch.access ?? stored.record.access,
         memberIds: patch.memberIds ?? stored.record.memberIds,
+        parentId: patch.parentId === undefined ? stored.record.parentId : patch.parentId,
         scope,
         updatedAt: now,
       };
@@ -168,9 +181,53 @@ function fakeFirm() {
       stored.files.clear();
       stored.record = { ...stored.record, updatedAt: tick() };
     },
+    drive: {
+      listFolders: async (client, params) => {
+        const userId = userOf(client);
+        const since = params.updatedSince ?? "";
+        const changed = [...folders.values()].filter((folder) => folder.updatedAt > since);
+        const seen = (folder: Folder) => !folder.deleted && folderRank(folder.id, userId) > 0;
+        return {
+          folders: changed.filter(seen).map((folder) => folderWire(folder, userId)),
+          nextCursor: null,
+          hidden: params.updatedSince ? changed.filter((folder) => !seen(folder)).map((folder) => folder.id) : [],
+        };
+      },
+      createFolder: async (client, input) => {
+        const userId = userOf(client);
+        if (input.parentId && folderRank(input.parentId, userId) < 2) throw new ApiError(403, "forbidden", "may not add to that folder");
+        const folder: Folder = { ...input, ownerUserId: userId, access: "members", members: [], deleted: false, updatedAt: tick(), files: new Map() };
+        folders.set(input.id, folder);
+        return folderWire(folder, userId);
+      },
+      patchFolder: async (client, id, patch) => {
+        const userId = userOf(client);
+        const folder = folders.get(id);
+        if (!folder || folderRank(id, userId) === 0) throw new ApiError(404, "intake_not_found", "no such folder");
+        if (folderRank(id, userId) < 2) throw new ApiError(403, "forbidden", "read only");
+        Object.assign(folder, { ...(patch.name ? { name: patch.name } : {}), ...(patch.parentId !== undefined ? { parentId: patch.parentId } : {}), updatedAt: tick() });
+        return folderWire(folder, userId);
+      },
+      deleteFolder: async (client, id) => {
+        const folder = folders.get(id);
+        if (!folder || folderRank(id, userOf(client)) < 2) throw new ApiError(404, "intake_not_found", "no such folder");
+        Object.assign(folder, { deleted: true, updatedAt: tick() });
+      },
+    },
     storage: (client, projectId): StorageAdapter => {
-      const files = () => lookup(client, projectId).files;
+      const folderId = projectId.startsWith("folder:") ? projectId.slice("folder:".length) : null;
+      const files = () => {
+        if (folderId === null) return lookup(client, projectId).files;
+        const folder = folders.get(folderId);
+        if (!folder || folderRank(folderId, userOf(client)) === 0) throw new ApiError(404, "intake_not_found", "no such folder");
+        return folder.files;
+      };
       const touch = () => {
+        if (folderId !== null) {
+          const folder = folders.get(folderId);
+          if (folder) folder.updatedAt = tick();
+          return;
+        }
         const stored = lookup(client, projectId);
         stored.record = { ...stored.record, updatedAt: tick() };
       };
@@ -215,7 +272,27 @@ function fakeFirm() {
       };
     },
   };
-  return { platform, projects };
+  /** Shares a folder as its owner would: everything in it counts as changed, as the data service does. */
+  const shareFolder = (id: string, members: { userId: string; role: FolderRole }[]) => {
+    const folder = folders.get(id);
+    if (!folder) throw new Error("no such folder");
+    folder.members = members;
+    const touchInside = (parentId: string) => {
+      for (const inside of folders.values()) if (inside.parentId === parentId) { inside.updatedAt = tick(); touchInside(inside.id); }
+      for (const stored of projects.values()) if (stored.record.parentId === parentId) stored.record = { ...stored.record, updatedAt: tick() };
+    };
+    folder.updatedAt = tick();
+    touchInside(id);
+  };
+  function folderWire(folder: Folder, userId: string): RemoteFolder {
+    const rank = folderRank(folder.id, userId);
+    return {
+      id: folder.id, name: folder.name, ownerUserId: folder.ownerUserId, access: folder.access, orgRole: "editor", members: folder.members,
+      permission: rank >= 3 ? "manager" : rank === 2 ? "editor" : "viewer",
+      parentId: folder.parentId && folderRank(folder.parentId, userId) > 0 ? folder.parentId : null, updatedAt: folder.updatedAt,
+    };
+  }
+  return { platform, projects, folders, shareFolder };
 }
 
 /** One member's computer: its own server config, runtime DB and projects folder. */
@@ -1764,4 +1841,52 @@ describe("what the app hears", () => {
       expect(announced).toBe(1);
     } finally { stop(); }
   });
+
+test("LegalWork storage syncs with the firm: a shared folder brings what is in it, and its projects go where it is", async () => {
+  const { platform, folders, shareFolder } = fakeFirm();
+  const owner = await machine("user_anna", "Anna");
+  const member = await machine("user_ben", "Ben");
+  const annas = legalworkDriveRoot(owner.config), bens = legalworkDriveRoot(member.config);
+  await mkdir(join(annas, "Clients", "Acme"), { recursive: true });
+  await writeFile(join(annas, "Clients", "Acme", "engagement.txt"), "Engagement letter");
+  const past = new Date(Date.now() - 60_000);
+  await utimes(join(annas, "Clients", "Acme", "engagement.txt"), past, past);
+  await runProjectSync(owner.config, { platform });
+  const byName = (name: string) => [...folders.values()].find((folder) => folder.name === name);
+  expect(byName("Acme")?.parentId).toBe(byName("Clients")?.id);
+  expect(byName("Acme")?.files.get("engagement.txt")?.bytes.toString()).toBe("Engagement letter");
+
+  // A new folder is its maker's alone.
+  await runProjectSync(member.config, { platform });
+  expect(await readdir(bens).catch(() => [])).toEqual([]);
+
+  // Shared, it comes to Ben with what is in it, at the same place.
+  shareFolder(byName("Clients")!.id, [{ userId: member.userId, role: "editor" }]);
+  await runProjectSync(member.config, { platform });
+  expect(await readFile(join(bens, "Clients", "Acme", "engagement.txt"), "utf8")).toBe("Engagement letter");
+
+  // A project made in the folder is synced in it, and goes there on Ben's computer.
+  const claim = (await registerLocalProject(owner.config, { folderPath: join(annas, "Clients", "Acme", "Claim"), name: "Claim", preset: "starter" })).workspace;
+  await write(claim, "statement.txt", "Statement of claim");
+  await runProjectSync(owner.config, { platform });
+  await runProjectSync(owner.config, { platform });
+  await runProjectSync(member.config, { platform });
+  const [copy] = projectsOf(member.config);
+  expect(workspaceContentPath(copy)).toBe(join(await realpath(bens), "Clients", "Acme", "Claim"));
+  expect(await read(copy, "statement.txt")).toBe("Statement of claim");
+
+  // Renamed on one computer, renamed on the other.
+  await rename(join(bens, "Clients", "Acme"), join(bens, "Clients", "Acme GmbH"));
+  await runProjectSync(member.config, { platform });
+  await runProjectSync(owner.config, { platform });
+  expect((await readdir(join(annas, "Clients"))).filter((name) => !name.startsWith("."))).toEqual(["Acme GmbH"]);
+  // The projects in a folder move with it, on both computers.
+  const registered = (config: ServerConfig, id: string) => workspaceContentPath(config.workspaces.find((workspace) => workspace.id === id)!);
+  expect(registered(owner.config, claim.id)).toBe(join(await realpath(annas), "Clients", "Acme GmbH", "Claim"));
+  expect(registered(member.config, copy.id)).toBe(join(await realpath(bens), "Clients", "Acme GmbH", "Claim"));
+
+  // Access ended: Ben's copy of the folder goes to drive sync's trash, nothing is deleted.
+  shareFolder(byName("Clients")!.id, []);
+  await runProjectSync(member.config, { platform });
+  expect(await readdir(bens)).toEqual([]);
 });

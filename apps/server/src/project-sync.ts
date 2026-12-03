@@ -7,8 +7,8 @@ import { calendarStore } from "./calendar/store.js";
 import { updateProjectRemote } from "./project-store.js";
 import { randomUUID } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { copyFile, readdir, realpath, rm, stat } from "node:fs/promises";
-import { basename, join, resolve, sep } from "node:path";
+import { copyFile, mkdir, readdir, realpath, rm, stat } from "node:fs/promises";
+import { basename, join, relative, resolve, sep } from "node:path";
 import type {
   ProjectField,
   ProjectSyncOverview,
@@ -22,6 +22,8 @@ import { z } from "zod";
 import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
+import { driveParentOf, REAL_DRIVE, runDriveSync } from "./drive-sync.js";
+import { cleanFolderName, within } from "./file-storage/disk-drive.js";
 import { findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
@@ -59,7 +61,7 @@ import {
   type ProjectSyncStore,
 } from "./project-sync-store.js";
 import { reviewRunActive } from "./reviews/service.js";
-import { createLocalProjectFolder, registerLocalProject, renameRegisteredWorkspace, unregisterWorkspace } from "./routes/workspaces.js";
+import { createLocalProjectFolder, registerLocalProject, relocateLocalProject, renameRegisteredWorkspace, unregisterWorkspace } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import { scheduleTaskSync } from "./task-sync.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
@@ -99,6 +101,8 @@ export type ProjectSyncPlatform = {
   storage: (client: IntakeClient, projectId: string, index: RemoteFileIndex) => StorageAdapter;
   /** The firm's batch protocol for a project's uploads and deletions, when its server offers one (null: one file at a time). */
   batch?: (client: IntakeClient, projectId: string) => Promise<BatchRemote | null>;
+  /** LegalWork storage's folders at the firm (drive-sync.ts); none where a test leaves them out. */
+  drive?: typeof REAL_DRIVE;
 };
 
 const REAL_PLATFORM: ProjectSyncPlatform = {
@@ -111,6 +115,7 @@ const REAL_PLATFORM: ProjectSyncPlatform = {
     const limits = await projectSyncV2Limits(client, projectId);
     return limits && projectSyncV2(client, projectId, limits);
   },
+  drive: REAL_DRIVE,
 };
 
 export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
@@ -349,7 +354,10 @@ async function pushOne(
       await shareProjectFolders(workspace).catch(() => false);
       const details = await readProjectDetails(workspace.path);
       const folders = joinProjectRemote(details.remote, details.sharedFolders);
+      // A project in LegalWork storage goes in its folder there.
+      const parentId = platform.drive ? await driveParentOf(config, workspace) : undefined;
       const remote = await platform.createProject(client, {
+        ...(parentId === undefined ? {} : { parentId }),
         id: link.projectId,
         name: nameOf(workspace),
         fields: link.settings.scope.metadata ? details.fields : [],
@@ -374,6 +382,7 @@ async function pushOne(
         remoteUpdatedAt: remote.updatedAt,
         lastError: null,
       });
+      if (parentId !== undefined) store.setProjectParent(link.projectId, parentId);
       return;
     }
     case "remote": {
@@ -515,6 +524,18 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
     if (workspace) {
       await setProjectSyncId(workspace.path, remote.id);
       origin = "local";
+    }
+  }
+  // In a folder of LegalWork storage this computer has: the copy goes there.
+  const driveFolder = !workspace && remote.parentId ? store.driveFolder(remote.parentId) : null;
+  if (!workspace && driveFolder && await folderAvailable(driveFolder.localPath)) {
+    const folderPath = join(driveFolder.localPath, cleanFolderName(remote.name) || "Project");
+    if (!await folderAvailable(folderPath) || !(await readdir(folderPath)).some((name) => !name.startsWith("."))) {
+      await mkdir(folderPath, { recursive: true });
+      workspace = (await registerLocalProject(config, { folderPath, name: remote.name, preset: "starter", position: "last" })).workspace;
+      await setProjectSyncId(workspace.path, remote.id);
+      origin = "remote";
+      store.setProjectParent(remote.id, remote.parentId ?? null);
     }
   }
   if (!workspace) {
@@ -1010,6 +1031,61 @@ async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, o
   console.warn("[project-sync] The firm's server has another copy of the firm's data; projects are compared with it afresh and their owners share them again.");
 }
 
+/** A folder of LegalWork storage moved: the projects in it are registered where they are now. */
+async function projectsMoved(config: ServerConfig, store: ProjectSyncStore, from: string, to: string): Promise<void> {
+  let any = false;
+  for (const workspace of config.workspaces) {
+    const content = resolve(workspaceContentPath(workspace));
+    if (workspace.workspaceType !== "local" || !within(from, content)) continue;
+    const moved = await relocateLocalProject(config, workspace, join(to, relative(from, content)));
+    if (!moved) continue;
+    any = true;
+    if (store.ownedCopy(workspace.id)) store.moveCopy(workspace.id, workspaceContentPath(moved));
+    const current = watchers.get(keyOf(config));
+    current?.get(workspace.id)?.close();
+    current?.delete(workspace.id);
+  }
+  if (any) workspacesChanged(config);
+}
+
+/** Servers without LegalWork storage's folders yet (an older data service): asked again after a while. */
+const driveMissing = new Map<string, number>();
+
+/**
+ * LegalWork storage at the firm (drive-sync.ts), and its projects: every
+ * project there is synced, placed in its folder; a new one is its owner's
+ * alone until it, or a folder it is in, is shared. Moved to another folder
+ * here, it moves at the firm. A problem here leaves the projects' own sync be.
+ */
+async function syncDrive(config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, store: ProjectSyncStore, orgId: string, label: string): Promise<void> {
+  const key = keyOf(config);
+  if (!platform.drive || (driveMissing.get(key) ?? 0) > Date.now()) return;
+  try {
+    await runDriveSync({ config, platform: { ...platform.drive, storage: platform.storage }, client, store, orgId, label, moved: (from, to) => projectsMoved(config, store, from, to) });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) driveMissing.set(key, Date.now() + 10 * 60_000);
+    else console.warn("[drive-sync] LegalWork storage could not sync this round.", messageOf(error));
+    return;
+  }
+  for (const workspace of config.workspaces) {
+    if (workspace.workspaceType !== "local" || workspace.preset === "wiki" || workspace.preset === "main-assistant") continue;
+    const parentId = await driveParentOf(config, workspace);
+    if (parentId === undefined) continue;
+    const link = store.linkByWorkspace(workspace.id);
+    if (!link) {
+      await saveProjectSyncSettings(config, workspace, { access: "members", memberIds: [], scope: DEFAULT_PROJECT_SCOPE })
+        .catch((error: unknown) => console.warn("[drive-sync] A project in LegalWork storage could not be synced yet.", messageOf(error)));
+      continue;
+    }
+    if (!link.confirmed || link.state !== "active" || store.projectParent(link.projectId) === parentId) continue;
+    await platform.patchProject(client, link.projectId, { parentId }).catch((error: unknown) => {
+      // Not this user's to move: it stays where the firm has it.
+      if (!(error instanceof ApiError && (error.status === 403 || error.status === 404))) throw error;
+    });
+    store.setProjectParent(link.projectId, parentId);
+  }
+}
+
 /**
  * One round. `push`: only local changes go up (a folder change asked for
  * it): nothing is pulled, and documents are not compared with a listing.
@@ -1037,6 +1113,8 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
     };
     signal.throwIfAborted();
     if (!local) await refillNewDataset(config, store, orgId);
+    // LegalWork storage's folders first, so its projects find their folders, here and at the firm.
+    if (!local) await syncDrive(config, platform, client, store, orgId, connection.account?.userName?.trim() || connection.account?.userEmail?.trim() || "LegalWork");
     result.pushed = await pushOutbox(config, platform, client, store);
     if (!local) {
       const pull = await pullChanges(config, platform, client, store, orgId);

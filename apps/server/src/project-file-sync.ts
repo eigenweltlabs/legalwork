@@ -87,6 +87,8 @@ export type FileSyncOptions = {
   hash?: (file: LocalEntry) => Promise<string>;
   /** Told of every file this round writes, moves or removes here, as it is afterwards (null: gone). */
   onWrite?: (path: string, after: { size: number; mtimeMs: number } | null) => void;
+  /** Only the folder's own files, not its subfolders' (a folder of LegalWork storage: each subfolder syncs on its own). */
+  shallow?: boolean;
 };
 
 /** A file of the project folder: project-relative path (`/`, NFC), where it is, size and modification time. */
@@ -207,7 +209,7 @@ export async function eachLimited<T>(items: T[], limit: number, work: (item: T) 
  * never synced (`syncExcluded`) and without following links: a link out of
  * the folder must not sync what it points at.
  */
-export async function walkLocal(root: string, folder = root, accept: (path: string) => boolean = () => true): Promise<LocalEntry[]> {
+export async function walkLocal(root: string, folder = root, accept: (path: string) => boolean = () => true, shallow = false): Promise<LocalEntry[]> {
   const entries: LocalEntry[] = [];
   const folders = [folder];
   while (folders.length > 0) {
@@ -215,7 +217,7 @@ export async function walkLocal(root: string, folder = root, accept: (path: stri
     for (const item of await readdir(current, { withFileTypes: true })) {
       if (syncExcluded(item.name)) continue;
       const abs = join(current, item.name);
-      if (item.isDirectory()) folders.push(abs);
+      if (item.isDirectory() && !shallow) folders.push(abs);
       if (!item.isFile()) continue;
       const path = relative(root, abs).split(sep).join("/").normalize("NFC");
       if (!accept(path)) continue;
@@ -359,7 +361,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
   // One folder per round, so nothing moved to the trash replaces an earlier copy.
   const trashDir = join(stateRoot, ".legalwork", "sync-trash", now().toISOString().replace(/[:.]/g, "-"));
 
-  const { files: local, clashes, unsyncable } = scanLocal(options.localFiles ? await options.localFiles() : await walkLocal(root, root, includes), includes);
+  const { files: local, clashes, unsyncable } = scanLocal(options.localFiles ? await options.localFiles() : await walkLocal(root, root, includes, options.shallow), includes);
   for (const path of clashes) result.skipped.push({ path, reason: "name_clash" });
   for (const path of unsyncable) result.skipped.push({ path, reason: "failed", detail: "unsupported file name" });
 

@@ -152,14 +152,36 @@ async function projectDetails(records: Directory, project: Project): Promise<Sto
 
 // --- Folder links -------------------------------------------------------------------
 
+/** What LegalWork keeps in a folder: its id at the firm (LegalWork storage), and the client or matter it names. */
+const markerSchema = z.object({ version: z.literal(1), id: z.string().uuid().optional(), record: folderLinkSchema.optional() });
+type FolderMarker = z.infer<typeof markerSchema>;
+
+async function readMarker(folder: string): Promise<FolderMarker> {
+  const parsed = markerSchema.safeParse(await readFile(join(folder, LINK_FILE), "utf8").then(JSON.parse, () => null));
+  return parsed.success ? parsed.data : { version: 1 };
+}
+
+async function writeMarker(folder: string, marker: FolderMarker): Promise<void> {
+  if (marker.id || marker.record) await writeFile(join(folder, LINK_FILE), `${JSON.stringify(marker, null, 2)}\n`);
+  else await rm(join(folder, LINK_FILE), { force: true });
+}
+
 export async function readFolderLink(folder: string): Promise<FolderLink | null> {
-  const parsed = z.object({ version: z.literal(1), record: folderLinkSchema }).safeParse(await readFile(join(folder, LINK_FILE), "utf8").then(JSON.parse, () => null));
-  return parsed.success ? parsed.data.record : null;
+  return (await readMarker(folder)).record ?? null;
 }
 
 export async function writeFolderLink(folder: string, link: FolderLink | null): Promise<void> {
-  if (link) await writeFile(join(folder, LINK_FILE), `${JSON.stringify({ version: 1, record: link }, null, 2)}\n`);
-  else await rm(join(folder, LINK_FILE), { force: true });
+  const { record: _old, ...marker } = await readMarker(folder);
+  await writeMarker(folder, link ? { ...marker, record: link } : marker);
+}
+
+/** A folder's id at the firm, or none before it was first synced. */
+export async function readFolderId(folder: string): Promise<string | null> {
+  return (await readMarker(folder)).id ?? null;
+}
+
+export async function writeFolderId(folder: string, id: string): Promise<void> {
+  await writeMarker(folder, { ...await readMarker(folder), id });
 }
 
 /** The record the folder or the nearest folder above it names. */

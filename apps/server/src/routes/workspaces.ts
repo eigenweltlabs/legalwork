@@ -212,6 +212,20 @@ export async function moveLocalProjectFolder(config: ServerConfig, workspace: Wo
   return moved;
 }
 
+/**
+ * A project whose folder moved along with the folder it is in (LegalWork
+ * storage, renamed or moved here or at the firm): registered at the new
+ * place. Its own data stays where it is. Undefined for a project without a
+ * home of its own, whose folder is its engine folder.
+ */
+export async function relocateLocalProject(config: ServerConfig, workspace: WorkspaceInfo, folderPath: string): Promise<WorkspaceInfo | undefined> {
+  if (!workspace.contentPath) return undefined;
+  const moved: WorkspaceInfo = { ...workspace, contentPath: await canonicalFilePath(resolve(folderPath)) };
+  config.workspaces = config.workspaces.map((entry) => entry.id === workspace.id ? moved : entry);
+  await commitRegisteredEngineProjects(config, () => persistServerWorkspaceState(config, [moved]), moved);
+  return moved;
+}
+
 /** Change a workspace's display name and persist the registry; false when there is no such workspace. */
 export async function renameRegisteredWorkspace(config: ServerConfig, id: string, displayName: string | undefined): Promise<boolean> {
   if (!config.workspaces.some((entry) => entry.id === id)) return false;

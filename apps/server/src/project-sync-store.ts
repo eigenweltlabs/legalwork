@@ -135,6 +135,27 @@ export const PROJECT_SYNC_SCHEMA = [
     decision TEXT,
     created_at INTEGER NOT NULL
   )`,
+  // The folders of LegalWork storage as this computer last agreed them with
+  // the firm (name, the folder they are in), where each is here, and this
+  // user's role on it; and how far the folder listing was read.
+  `CREATE TABLE IF NOT EXISTS drive_folders (
+    folder_id TEXT PRIMARY KEY NOT NULL,
+    org_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    parent_id TEXT,
+    local_path TEXT NOT NULL,
+    permission TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS drive_sync_state (
+    org_id TEXT PRIMARY KEY NOT NULL,
+    cursor TEXT
+  )`,
+  // The folder of LegalWork storage each synced project was last placed in at the firm.
+  `CREATE TABLE IF NOT EXISTS drive_project_parents (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    parent_id TEXT
+  )`,
   // A firm project shared with everyone from a folder on a drive, whose folder
   // this computer cannot open yet: whoever opens the folder gets the project,
   // so it arrives once the folder is found here. `remote` is its last listing.
@@ -276,6 +297,24 @@ export type ProjectOffer = {
   decision: "use" | "separate" | null;
 };
 
+export type DriveFolderState = {
+  folderId: string;
+  orgId: string;
+  name: string;
+  parentId: string | null;
+  localPath: string;
+  permission: "viewer" | "editor" | "manager";
+  ownerUserId: string;
+};
+
+function toDriveFolder(row: Row): DriveFolderState {
+  const permission = text(row.permission);
+  return {
+    folderId: text(row.folder_id), orgId: text(row.org_id), name: text(row.name), parentId: nullableText(row.parent_id),
+    localPath: text(row.local_path), permission: permission === "viewer" || permission === "manager" ? permission : "editor", ownerUserId: text(row.owner_user_id),
+  };
+}
+
 function toOffer(row: Row): ProjectOffer {
   const decision = nullableText(row.decision);
   return {
@@ -320,6 +359,8 @@ export class ProjectSyncStore {
     if (prior && (prior.projectId !== projectId || prior.contentPath !== contentPath)) throw new Error("The downloaded project's saved content ownership does not match this folder.");
     this.db.run("INSERT INTO project_copy_ownership (workspace_id,project_id,content_path) VALUES (?,?,?) ON CONFLICT(workspace_id) DO NOTHING", [workspaceId, projectId, contentPath]);
   }
+  /** A copy's folder moved with the folder of LegalWork storage it is in: still the copy sync made. */
+  moveCopy(workspaceId: string, contentPath: string) { this.db.run("UPDATE project_copy_ownership SET content_path=? WHERE workspace_id=?", [contentPath, workspaceId]); }
   markCopyContentRemoved(workspaceId: string) { this.db.run("UPDATE project_copy_ownership SET content_removed=1 WHERE workspace_id=?", [workspaceId]); }
   releaseCopy(workspaceId: string) { this.db.run("DELETE FROM project_copy_ownership WHERE workspace_id=?", [workspaceId]); }
 
@@ -687,6 +728,50 @@ export class ProjectSyncStore {
     this.db.run("DELETE FROM project_offers WHERE project_id = ?", [projectId]);
   }
 
+  // --- LegalWork storage's folders ------------------------------------------------
+
+  driveFolders(orgId: string): DriveFolderState[] {
+    return this.db.all("SELECT * FROM drive_folders WHERE org_id = ?", [orgId]).map(toDriveFolder);
+  }
+
+  driveFolder(folderId: string): DriveFolderState | null {
+    const row = this.db.get("SELECT * FROM drive_folders WHERE folder_id = ?", [folderId]);
+    return row ? toDriveFolder(row) : null;
+  }
+
+  saveDriveFolder(state: DriveFolderState): void {
+    this.db.run(
+      `INSERT INTO drive_folders (folder_id, org_id, name, parent_id, local_path, permission, owner_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(folder_id) DO UPDATE SET org_id = excluded.org_id, name = excluded.name, parent_id = excluded.parent_id,
+         local_path = excluded.local_path, permission = excluded.permission, owner_user_id = excluded.owner_user_id`,
+      [state.folderId, state.orgId, state.name, state.parentId, state.localPath, state.permission, state.ownerUserId],
+    );
+  }
+
+  dropDriveFolder(folderId: string): void {
+    this.db.run("DELETE FROM drive_folders WHERE folder_id = ?", [folderId]);
+    this.clearFileBase(folderId);
+  }
+
+  driveCursor(orgId: string): string | null {
+    const row = this.db.get("SELECT cursor FROM drive_sync_state WHERE org_id = ?", [orgId]);
+    return row ? nullableText(row.cursor) : null;
+  }
+
+  setDriveCursor(orgId: string, cursor: string | null): void {
+    this.db.run("INSERT INTO drive_sync_state (org_id, cursor) VALUES (?, ?) ON CONFLICT(org_id) DO UPDATE SET cursor = excluded.cursor", [orgId, cursor]);
+  }
+
+  /** The folder a synced project was last placed in at the firm; undefined before it was placed. */
+  projectParent(projectId: string): string | null | undefined {
+    const row = this.db.get("SELECT parent_id FROM drive_project_parents WHERE project_id = ?", [projectId]);
+    return row ? nullableText(row.parent_id) : undefined;
+  }
+
+  setProjectParent(projectId: string, parentId: string | null): void {
+    this.db.run("INSERT INTO drive_project_parents (project_id, parent_id) VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET parent_id = excluded.parent_id", [projectId, parentId]);
+  }
+
   // --- Projects waiting for their folder on this computer ----------------------
 
   saveWaiting(orgId: string, remote: RemoteProject): void {
@@ -711,6 +796,8 @@ export class ProjectSyncStore {
   /** Sign-out: nothing of the firm's project list stays behind. */
   forgetOrg(orgId: string): void {
     this.db.run("DELETE FROM project_waiting WHERE org_id = ?", [orgId]);
+    this.db.run("DELETE FROM drive_folders WHERE org_id = ?", [orgId]);
+    this.db.run("DELETE FROM drive_sync_state WHERE org_id = ?", [orgId]);
     this.db.run("DELETE FROM project_sync_state WHERE org_id = ?", [orgId]);
     this.db.run("DELETE FROM project_removed WHERE org_id = ?", [orgId]);
     this.db.run("DELETE FROM project_offers WHERE org_id = ?", [orgId]);
