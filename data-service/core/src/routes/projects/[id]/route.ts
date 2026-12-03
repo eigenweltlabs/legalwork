@@ -237,5 +237,19 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
   }
 }
 
+/** One project the caller sees, as the listing has it: who has access with which role, the caller's own, and its folder. */
+async function GETWithDatabase(req: Request, { params }: RouteParams) {
+  try {
+    const caller = await resolveIntakeCaller(req);
+    enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    const project = await loadVisibleProject(caller, parseOrThrow(UuidSchema, (await params).id, "project id"));
+    if (project === null) throw new IntakeError(404, "not_found", "no such project");
+    return intakeJson({ project: (await serializeProjects([project], caller))[0] });
+  } catch (err) {
+    return intakeErrorResponse(err);
+  }
+}
+
+export const GET = withTenantRequest(GETWithDatabase, "member");
 export const PATCH = withTenantRequest(PATCHWithDatabase, "member");
 export const DELETE = withTenantRequest(DELETEWithDatabase, "member");
