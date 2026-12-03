@@ -10,6 +10,7 @@ import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
 import { LEGALWORK_DRIVE_ID, LOCAL_PROJECTS_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, legalworkDriveRoot, projectRecordLink, readFolderLink, writeFolderLink } from "../file-storage/disk-drive.js";
 import type { DriveProjects } from "../file-storage/drive-projects.js";
+import { folderSharing, shareFolder } from "../drive-sharing.js";
 import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
 import { connectionFingerprint, projectFolderScopes } from "../file-storage/project-folders.js";
@@ -441,6 +442,28 @@ export function registerStorageRoutes({
     await writeFolderLink(folder, body.data.record);
     // The Back Office decides: the projects in the folder, and the folder's own, are shared as its record is.
     return jsonResponse({ shared: body.data.record ? await drives.shareLinked(folder) : 0 });
+  });
+  // Who has access to a folder of LegalWork storage, with which role, and what the folders above pass down.
+  const sharedFolder = async (ctx: RequestContext, path: string) => {
+    if (ctx.params.storageId !== LEGALWORK_DRIVE_ID) throw new ApiError(400, "folder_sharing_unsupported", "Only folders in LegalWork storage are shared from here.");
+    await workspace(ctx);
+    const { folder, project } = await driveFolder(config, ctx.params.storageId, storagePath(path));
+    if (project) throw new ApiError(409, "folder_is_project", "This folder is a project. Share it from the project's Home.");
+    return folder;
+  };
+  addRoute(routes, "GET", `${base}/:storageId/folder-sharing`, "client", async (ctx) =>
+    jsonResponse(await folderSharing(config, await sharedFolder(ctx, ctx.url.searchParams.get("path") ?? ""))));
+  addRoute(routes, "PUT", `${base}/:storageId/folder-sharing`, "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    ensureWritable(config);
+    const role = z.enum(["viewer", "editor", "manager"]);
+    const body = z.object({
+      path: z.string().max(4096), access: z.enum(["org", "members"]), orgRole: role,
+      members: z.array(z.object({ userId: z.string().min(1).max(255), role })).max(500),
+    }).safeParse(await readJsonBodyLimited(ctx.request, 64 * 1024));
+    if (!body.success) throw new ApiError(400, "invalid_folder_sharing", "Choose who has access to the folder.");
+    const { path, ...input } = body.data;
+    return jsonResponse(await shareFolder(config, await sharedFolder(ctx, path), input));
   });
   addRoute(routes, "GET", `${base}/:storageId/children`, "client", async (ctx) => {
     const connection = await selected(ctx);

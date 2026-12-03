@@ -80,6 +80,8 @@ test("LegalWork storage is a plain drive: folders and files anywhere, and projec
   const fields = (await readProjectDetails(project!.path)).fields;
   expect(fields.some((field) => field.type === "backoffice" && field.objectId === "matters" && field.value?.recordIds[0] === matter.id)).toBe(true);
   expect((await page("Clients/Northstar GmbH/Commercial dispute")).entries).toEqual([expect.objectContaining({ name: "Claim", projectId: project!.id })]);
+  // The matter it takes from its folder needs no badge of its own there.
+  expect((await page("Clients/Northstar GmbH/Commercial dispute")).entries[0]?.link).toBeUndefined();
   expect((await page("Clients/Northstar GmbH/Commercial dispute/Claim")).folder).toMatchObject({ projectId: project!.id, inProject: true });
 
   // Files go into the project's folder like any other; no project goes inside a project.
@@ -121,6 +123,12 @@ test("LegalWork storage is a plain drive: folders and files anywhere, and projec
   const removed = await fetch(`${drive("firm")}/folders?${new URLSearchParams({ path: "Clients/Northstar GmbH/Commercial dispute", recursive: "true" })}`, { method: "DELETE", headers });
   expect(removed.status).toBe(409);
   expect((await send("POST", `${drive("firm")}/rename`, { path: "Clients/Northstar GmbH/Engagement.txt", name: "Engagement letter.txt", kind: "file" })).status).toBe(200);
+
+  // Sharing: a folder not at the firm yet says so; a project's folder is shared as the project.
+  const sharing = (path: string) => fetch(`${drive("firm")}/folder-sharing?${new URLSearchParams({ path })}`, { headers });
+  expect(await (await sharing("Clients")).json()).toEqual({ state: "not_synced" });
+  expect((await sharing("Clients/Northstar GmbH/Commercial dispute/Claim")).status).toBe(409);
+  expect((await send("PUT", `${drive("firm")}/folder-sharing`, { path: "Clients", access: "org", orgRole: "viewer", members: [] })).status).toBe(409);
 
   // Projects in no drive are listed apart, only on this computer.
   expect(await names("", "projects")).toEqual(["Home"]);
