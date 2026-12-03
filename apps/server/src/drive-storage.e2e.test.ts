@@ -117,6 +117,8 @@ test("LegalWork storage is a plain drive: folders and files anywhere, and projec
   // Inside a project, folders are the project's: they name no record of their own.
   expect((await send("POST", `${drive("firm")}/folders`, { path: `${claimPath}/Exhibits` })).status).toBe(201);
   expect((await send("PUT", `${drive("firm")}/folder-link`, { path: `${claimPath}/Exhibits`, record: { directoryId, objectId: "matters", recordId: other.id } })).status).toBe(409);
+  // Open project works from any of the project's folders.
+  expect((await page(`${claimPath}/Exhibits`)).folder).toMatchObject({ projectId: project!.id, inProject: true });
 
   // A folder that is or holds a project stays where its project is.
   expect((await send("POST", `${drive("firm")}/rename`, { path: "Clients/Northstar GmbH", name: "Northstar", kind: "folder" })).status).toBe(409);

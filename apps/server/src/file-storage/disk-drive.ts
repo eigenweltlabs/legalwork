@@ -320,11 +320,12 @@ export function diskDriveAdapter(config: ServerConfig, base: Base, hooks: DriveH
       }));
     const here = await real(directoryPath);
     const hereProject = byRoot.get(here);
+    const containing = projects.find((project) => within(project.root, here));
     const link = await readFolderLink(here) ?? (hereProject ? await projectBadge(hereProject.workspace, await folderRecords(dirname(here))) : null);
     const info: StorageFolder = {
       localPath: here,
-      ...(byRoot.get(here) ? { projectId: byRoot.get(here)?.workspace.id } : {}),
-      ...(projects.some((project) => within(project.root, here)) ? { inProject: true } : {}),
+      // The project the folder is, or is inside: Open project works from any of its folders.
+      ...(containing ? { projectId: containing.workspace.id, inProject: true } : {}),
       ...(link ? { link: { ...link, name: recordName(records, link.recordId) } } : {}),
     };
     return { ...pageEntries(entries, cursor), folder: info };
