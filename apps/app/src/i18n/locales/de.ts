@@ -2506,7 +2506,7 @@ const de = {
   "files.empty_drive": "Hier ist noch nichts. Legen Sie Ordner an oder fügen Sie Dateien hinzu.",
   "files.link_action": "Mit Mandant oder Mandat verknüpfen …",
   "files.share_action": "Teilen …",
-  "files.share_title": "„{name}“ teilen",
+  "files.share_title": "Ordner „{name}“ teilen",
   "files.share_description": "Wer Zugriff hat, sieht den Ordner mit allem darin.",
   "files.share_firm": "Alle in Ihrer Kanzlei",
   "files.share_owner": "Inhaber",

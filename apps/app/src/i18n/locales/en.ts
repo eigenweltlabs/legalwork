@@ -2502,7 +2502,7 @@ export default {
   "files.empty_drive": "Nothing here yet. Make folders or add files.",
   "files.link_action": "Link to client or matter…",
   "files.share_action": "Share…",
-  "files.share_title": "Share “{name}”",
+  "files.share_title": "Share folder “{name}”",
   "files.share_description": "Everyone with access sees the folder with everything in it.",
   "files.share_firm": "Everyone in your firm",
   "files.share_owner": "Owner",
