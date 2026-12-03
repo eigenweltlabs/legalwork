@@ -14,7 +14,7 @@ export function driveName(root: StorageRoot): string {
 export function driveHint(root: StorageRoot): string {
   if (root.kind === "firm") return t("files.legalwork_storage_hint");
   if (root.kind === "projects") return t("files.local_projects_hint");
-  if (root.kind === "disk") return root.service === "Network drive" ? t("files.network_drive_hint") : root.service === "This computer" ? t("files.folder_hint") : t("files.sync_folder_hint", { service: root.service ?? "" });
+  if (root.kind === "disk") return root.service === "Network drive" ? t("files.network_drive_hint") : t("files.sync_folder_hint", { service: root.service ?? "" });
   return t("files.connected_storage");
 }
 
@@ -23,7 +23,7 @@ export function DriveMark({ root, className }: { root: StorageRoot; className?: 
   if (root.kind === "firm") return <span className={cn(box, "rounded-md bg-primary/10 text-primary")}><Building2 className="size-4" /></span>;
   if (root.kind === "projects") return <span className={cn(box, "text-muted-foreground")}><Laptop className="size-4" /></span>;
   if (root.kind === "disk") return <span className={cn(box, "text-muted-foreground")}>
-    <FolderLocationIcon kind={root.service === "Network drive" ? "network" : root.service === "This computer" ? "local" : "cloud"} brand={root.service ? { service: root.service } : undefined} className="size-4" />
+    <FolderLocationIcon kind={root.service === "Network drive" ? "network" : "cloud"} brand={root.service ? { service: root.service } : undefined} className="size-4" />
   </span>;
   const logo = folderLogo({ provider: root.provider });
   if (logo) return <span className={box}><img src={logo} alt="" aria-hidden className="size-5 object-contain" /></span>;

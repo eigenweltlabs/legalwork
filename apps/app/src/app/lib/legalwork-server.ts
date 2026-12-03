@@ -42,7 +42,7 @@ import type { SystemOneConfiguration, SystemOneOptions, SystemOneProviderInput, 
 import type { DesktopActivitySample, CaptureAction, CaptureState, CaptureProposal, GuidelineRuleSuggestions, WorkdayModel, StopwatchAction, StopwatchState } from "@legalwork/types/time-capture";
 import type { OcrServerInput, OcrSettingsView } from "@legalwork/types/ocr";
 import { serverSentEvents, syncPokeOf, type LiveSubscriptionRequest, type SyncPoke } from "@legalwork/types/sync-events";
-import type { FolderLink, MattersPlace, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
+import type { FolderLink, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
 import type { ConnectorStatus, ConnectorConnect, ConnectorFlow, ConnectorOAuthClient, ConnectorOAuthClientInput } from "@legalwork/types/connectors";
 import { storageTransferEventSchema, type StorageInput, type StorageTeamStatus, type StorageWorkingCopy, type StorageConnection, type StorageRoot, type StoragePage, type StorageFilenameSearch, type StorageFilenameSearchPage, type StorageFile, type StorageTransfer, type StorageTransferProgress } from "@legalwork/types/file-storage";
 import type { DeletedWiki, WikiGraphResponse, WikiCreateInput, WikiDocument, WikiEntry, WikiEntryOperation, WikiPage, WikiRegistration, WikiRevision, WikiSnapshot, WikiSyncStatus, WikiTrashEntry, WikiUpdateInput, WikiVault, WikiTeamOverview, WikiSharingInput } from "@legalwork/types/wiki";
@@ -2737,8 +2737,6 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       requestStorageUpload(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/content?${new URLSearchParams({ path, ...(version ? { version } : {}) })}`, data, contentType, token, hostToken, version ? "PUT" : "POST"),
     setStorageFolderLink: (workspaceId: string, id: string, path: string, record: FolderLink | null) =>
       requestJson<{ shared: number }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-link`, { token, hostToken, method: "PUT", body: { path, record }, timeoutMs: 90_000 }),
-    mattersPlace: () => requestJson<{ place: MattersPlace | null }>(baseUrl, "/files/matters-place", { token, hostToken, timeoutMs: 30_000 }),
-    saveMattersPlace: (place: MattersPlace) => requestJson<{ place: MattersPlace }>(baseUrl, "/files/matters-place", { token, hostToken, method: "PUT", body: place, timeoutMs: 30_000 }),
     createStorageFolder: (workspaceId: string, id: string, path: string) =>
       requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folders`, { token, hostToken, method: "POST", body: { path }, timeoutMs: 90_000 }),
     deleteStorageFile: (workspaceId: string, id: string, path: string) =>

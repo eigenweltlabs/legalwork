@@ -3,8 +3,8 @@ import { copyFile, cp, mkdir, readdir, readFile, realpath, rename, rm, rmdir, st
 import { basename, dirname, extname, join, relative, resolve, sep, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { FolderLink, MattersPlace, StorageEntry, StorageFolder, StoragePage } from "@legalwork/types/file-storage";
-import { folderLinkSchema, mattersPlaceSchema } from "./schema.js";
+import type { FolderLink, StorageEntry, StorageFolder, StoragePage } from "@legalwork/types/file-storage";
+import { folderLinkSchema } from "./schema.js";
 import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import { ApiError } from "../errors.js";
 import { projectReferenceDirectory } from "../back-office/project-references.js";
@@ -66,34 +66,17 @@ export function legalworkDriveRoot(config: ServerConfig): string {
   return join(dirname(runtimeDbPath(config)), "Drive");
 }
 
-// --- Where the matters live ------------------------------------------------------
-
-const placeFile = (config: ServerConfig) => join(dirname(runtimeDbPath(config)), "matters-place.json");
-
-/** The answer to "Where do your matters live?", or null before it is given. */
-export async function readMattersPlace(config: ServerConfig): Promise<MattersPlace | null> {
-  const parsed = mattersPlaceSchema.safeParse(await readFile(placeFile(config), "utf8").then(JSON.parse, () => null));
-  return parsed.success ? parsed.data : null;
-}
-
-export async function saveMattersPlace(config: ServerConfig, place: MattersPlace): Promise<void> {
-  if (place.kind === "folder" && !(await isFolder(place.path))) throw new ApiError(400, "matters_place_unavailable", "This folder is not available on this computer.");
-  await mkdir(dirname(placeFile(config)), { recursive: true });
-  await writeFile(placeFile(config), `${JSON.stringify(place)}\n`);
-  locations = null;
-}
-
 // --- Drives on this computer ----------------------------------------------------
 
 let locations: { at: number; value: Promise<DiskLocation[]> } | null = null;
 
-/** Network drives and sync apps' folders here, and the folder the matters live in when it is in none of them. */
-export function diskLocations(config: ServerConfig): Promise<DiskLocation[]> {
-  if (!locations || Date.now() - locations.at > 30_000) locations = { at: Date.now(), value: findDiskLocations(config) };
+/** Network drives and sync apps' folders here. */
+export function diskLocations(): Promise<DiskLocation[]> {
+  if (!locations || Date.now() - locations.at > 30_000) locations = { at: Date.now(), value: findDiskLocations() };
   return locations.value;
 }
 
-async function findDiskLocations(config: ServerConfig): Promise<DiskLocation[]> {
+async function findDiskLocations(): Promise<DiskLocation[]> {
   const found: DiskLocation[] = [];
   const add = async (root: string, name: string, service: string) => {
     if (!(await isFolder(root))) return;
@@ -103,8 +86,6 @@ async function findDiskLocations(config: ServerConfig): Promise<DiskLocation[]> 
   for (const mount of await networkMounts()) await add(mount.root, mount.volume, "Network drive");
   const clouds = await cloudRoots();
   for (const cloud of clouds) await add(cloud.root, clouds.filter((item) => item.service === cloud.service).length > 1 ? `${cloud.service} (${basename(cloud.root)})` : cloud.service, cloud.service);
-  const place = await readMattersPlace(config);
-  if (place?.kind === "folder" && !found.some((item) => within(item.root, place.path))) await add(place.path, basename(place.path), "This computer");
   return found;
 }
 
@@ -115,7 +96,7 @@ export async function driveRootFolder(config: ServerConfig, id: string): Promise
     await mkdir(root, { recursive: true });
     return real(root);
   }
-  return id.startsWith(DISK_PREFIX) ? (await diskLocations(config)).find((item) => item.id === id)?.root ?? null : null;
+  return id.startsWith(DISK_PREFIX) ? (await diskLocations()).find((item) => item.id === id)?.root ?? null : null;
 }
 
 // --- Projects and records ---------------------------------------------------------
@@ -128,7 +109,7 @@ async function localProjects(config: ServerConfig): Promise<Project[]> {
 
 /** The projects in no drive: only on this computer. */
 async function projectsHereOnly(config: ServerConfig, projects: Project[]): Promise<Project[]> {
-  const roots = [await real(legalworkDriveRoot(config)), ...(await diskLocations(config)).map((item) => item.root)];
+  const roots = [await real(legalworkDriveRoot(config)), ...(await diskLocations()).map((item) => item.root)];
   return projects.filter((project) => !roots.some((root) => within(root, project.root)));
 }
 
@@ -205,7 +186,7 @@ export async function driveFolder(config: ServerConfig, storageId: string, path:
 /** Whether a folder is the top of a drive here: a drive is no project. */
 export async function isDriveRoot(config: ServerConfig, folder: string): Promise<boolean> {
   const path = await real(folder);
-  const roots = [await real(legalworkDriveRoot(config)), ...(await diskLocations(config)).map((item) => item.root)];
+  const roots = [await real(legalworkDriveRoot(config)), ...(await diskLocations()).map((item) => item.root)];
   return roots.includes(path);
 }
 

@@ -8,7 +8,7 @@ import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
-import { LEGALWORK_DRIVE_ID, LOCAL_PROJECTS_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, legalworkDriveRoot, readMattersPlace, saveMattersPlace, writeFolderLink } from "../file-storage/disk-drive.js";
+import { LEGALWORK_DRIVE_ID, LOCAL_PROJECTS_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, legalworkDriveRoot, writeFolderLink } from "../file-storage/disk-drive.js";
 import type { DriveProjects } from "../file-storage/drive-projects.js";
 import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
@@ -28,7 +28,6 @@ import {
   storageTransferSchema,
   STORAGE_MAX_FILE_BYTES,
   folderLinkSchema,
-  mattersPlaceSchema,
 } from "../file-storage/schema.js";
 import { searchFilenames } from "../file-storage/filename-search.js";
 import { transferDestination, transferEntry } from "../file-storage/transfer.js";
@@ -281,7 +280,7 @@ export function registerStorageRoutes({
       ...(shared.unavailable ? { unavailableRoots: shared.unavailable.filter(item => owner || !item.ownerOnly).map(item => item.root) } : {}),
       roots: [...(drives ? [
         { id: LEGALWORK_DRIVE_ID, name: "LegalWork storage", kind: "firm" as const, writable: canWrite(ctx), localPath: legalworkDriveRoot(config) },
-        ...(await diskLocations(config)).map((item) => ({ id: item.id, name: item.name, kind: "disk" as const, service: item.service, writable: canWrite(ctx), localPath: item.root })),
+        ...(await diskLocations()).map((item) => ({ id: item.id, name: item.name, kind: "disk" as const, service: item.service, writable: canWrite(ctx), localPath: item.root })),
         { id: LOCAL_PROJECTS_ID, name: "Only on this computer", kind: "projects" as const, writable: canWrite(ctx) },
       ] : []), ...linkedRoots, ...connections
         .map((item) => ({
@@ -440,15 +439,6 @@ export function registerStorageRoutes({
     await writeFolderLink(folder, body.data.record);
     // The Back Office decides: projects in the folder are shared as its record is.
     return jsonResponse({ shared: body.data.record ? await drives.shareLinked(folder) : 0 });
-  });
-  // "Where do your matters live?": where new projects go.
-  addRoute(routes, "GET", "/files/matters-place", "client", async () => jsonResponse({ place: await readMattersPlace(config) }));
-  addRoute(routes, "PUT", "/files/matters-place", "host", async (ctx) => {
-    ensureWritable(config);
-    const place = mattersPlaceSchema.safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
-    if (!place.success) throw new ApiError(400, "invalid_matters_place", "Choose where your matters live.");
-    await saveMattersPlace(config, place.data);
-    return jsonResponse({ place: place.data });
   });
   addRoute(routes, "GET", `${base}/:storageId/children`, "client", async (ctx) => {
     const connection = await selected(ctx);

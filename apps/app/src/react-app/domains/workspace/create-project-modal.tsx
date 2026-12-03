@@ -3,7 +3,7 @@ import { useProjectTemplateCatalog } from "./project-template-catalog";
 import { ProjectTemplateSelect } from "./project-template-select";
 import { projectFieldsSchema, type ProjectField, type ProjectRecordReference } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
-import { drivePlaceOf, projectFolderLabel, ProjectFolderBrowser, validFolderName, type ProjectFolderChoice, type ProjectFolderStart } from "./project-folder-browser";
+import { legalworkStorageTop, projectFolderLabel, ProjectFolderBrowser, validFolderName, type ProjectFolderChoice, type ProjectFolderStart } from "./project-folder-browser";
 import { useProjectBackOffice } from "./project-record-field";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
@@ -74,11 +74,9 @@ export function CreateProjectModal(props: {
   const fields = editedFields ?? templateFields;
   const quickFields = fields.filter(isProjectQuickAction);
   const detailFields = fields.filter(field => !isProjectQuickAction(field));
-  // Choosing starts where the firm's matters live, unless the project is created from a folder on the Files page.
+  // Choosing starts in LegalWork storage, unless the project is created from a folder on the Files page.
   const roots = useQuery({ queryKey: ["files-roots", props.client?.baseUrl, props.workspaceId], queryFn: () => props.client!.storageRoots(props.workspaceId!), enabled: Boolean(props.open && props.client && props.workspaceId) });
-  const mattersPlace = useQuery({ queryKey: ["matters-place", props.client?.baseUrl], queryFn: () => props.client!.mattersPlace(), enabled: Boolean(props.open && props.client) });
-  const start: ProjectFolderStart | null = props.start
-    ?? (roots.data && mattersPlace.data ? { place: drivePlaceOf(mattersPlace.data.place, roots.data.roots) ?? { kind: "local" } } : null);
+  const start: ProjectFolderStart | null = props.start ?? (roots.data ? { place: legalworkStorageTop(roots.data.roots) } : null);
   const [choice, setChoice] = useState<ProjectFolderChoice | null>(null);
   const name = choice?.name.trim() ?? "";
   const nameValid = choice?.kind !== "new" || validFolderName(choice.name);

@@ -13,12 +13,6 @@ A firm that uses only LegalWork has a real document management system: a drive l
 - Chats stay separate, as today: a chat is shared on its own.
 - No projects inside projects.
 
-## First question: "Where do your matters live?"
-
-- Asked once by the firm admin, or by a solo user at first start.
-- Choices: **LegalWork storage**, **SharePoint / OneDrive**, **Google Drive**, **Network drive**, **Only on this computer**.
-- The answer is the default place for new projects. Every connected drive stays browsable, and a project can be created in any of them.
-
 ## Per storage type
 
 | Where | Files kept by | Who decides access | Project data shared with |
@@ -90,6 +84,6 @@ A firm that uses only LegalWork has a real document management system: a drive l
 
 ## Slices
 
-- **Slice 1 (built):** LegalWork storage as a plain drive on this computer, drives found here, New project in any folder, folder links, "Where do your matters live?", whoever opens a drive folder gets its project.
+- **Slice 1 (built):** LegalWork storage as a plain drive on this computer, drives found here, New project in any folder, folder links, whoever opens a drive folder gets its project.
 - **Slice 2:** LegalWork storage folders and loose files shared with the firm, access levels, inheritance. Needs platform changes and a deploy.
 - **Slice 3:** SharePoint and Google Drive through their APIs, without a sync app.

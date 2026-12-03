@@ -112,10 +112,3 @@ test("LegalWork storage is a plain drive: folders and files anywhere, and projec
   // Projects in no drive are listed apart, only on this computer.
   expect(await names("", "projects")).toEqual(["Home"]);
 }, 60_000);
-
-test("where the matters live is asked once and kept", async () => {
-  expect(await (await fetch(`${server}/files/matters-place`, { headers })).json()).toEqual({ place: null });
-  expect((await send("PUT", `${server}/files/matters-place`, { kind: "legalwork" })).status).toBe(200);
-  expect(await (await fetch(`${server}/files/matters-place`, { headers })).json()).toEqual({ place: { kind: "legalwork" } });
-  expect((await send("PUT", `${server}/files/matters-place`, { kind: "folder", path: join(root, "missing") })).status).toBe(400);
-});

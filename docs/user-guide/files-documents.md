@@ -11,10 +11,6 @@ The locations are:
 - **Only on this computer**: projects that are in none of these drives.
 - Every storage you connected under **Settings > Integrations**.
 
-### Where do your matters live?
-
-At the top of the Files page, choose where new projects get their folder: **LegalWork storage**, one of your drives, **Another folder…** on this computer, or **Only on this computer**. Select **Change** to choose again. This only sets the default: you can put any project somewhere else.
-
 ### Projects in folders
 
 A project is a folder, and the folder's name is the project's name. When you create a project, **Project folder** shows the drives: open a drive and its folders, then either:
@@ -22,13 +18,13 @@ A project is a folder, and the folder's name is the project's name. When you cre
 - select a folder to make that folder the project, for example a matter's folder that already holds its documents, or
 - select **New folder** and type a name: the project gets a new folder with that name where you are.
 
-A project can't go inside another project, and a folder that holds a project can't become one. In **Only on this computer** you can only make a new folder. The dialog starts where your matters live.
+A project can't go inside another project, and a folder that holds a project can't become one. In **Only on this computer** you can only make a new folder. The dialog starts in LegalWork storage.
 
 On the Files page, **New project** opens the dialog with a new folder in the folder you are in. A folder's **…** menu has **Make this a project**. A project's folder shows a project mark; select **Open project** to go to it.
 
 ### Link a folder to a client or matter
 
-Right-click a folder or open its **…** menu and choose **Link to client or matter…**, then choose the client or matter. The columns then show its matter, client and practice area. Projects you create in the folder, or in a folder inside it, get that client or matter.
+Right-click a folder or open its **…** menu and choose **Link to client or matter…**, then choose the client or matter. Projects you create in the folder, or in a folder inside it, get that client or matter.
 
 - In **LegalWork storage**, the Back Office decides who gets the folder's projects: they are shared as the client or matter is. The window says with whom before you link. Projects already in the folder that you own are shared that way too.
 - On a network drive or in a sync folder, whoever can open the folder gets its projects (see [Projects and sharing](projects-sharing.md)).

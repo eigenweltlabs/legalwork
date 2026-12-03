@@ -232,13 +232,6 @@ export const folderLinkSchema = z.object({
 export type FolderLink = z.infer<typeof folderLinkSchema>;
 /** The folder a drive's listing is of: the project it is or is in, and the record it names. */
 export type StorageFolder = { localPath?: string; projectId?: string; inProject?: boolean; link?: FolderLink & { name: string } };
-/** Where the firm's matters live, so where new projects go: LegalWork storage, a folder on this computer (a drive), or only on this computer. */
-export const mattersPlaceSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("legalwork") }).strict(),
-  z.object({ kind: z.literal("folder"), path: z.string().min(1).max(4096) }).strict(),
-  z.object({ kind: z.literal("local") }).strict(),
-]);
-export type MattersPlace = z.infer<typeof mattersPlaceSchema>;
 // Window navigation transfers retain the source connection, never just its
 // temporary local working path (which would lose read-only/publish semantics).
 export const storageFileSourceSchema = z.object({

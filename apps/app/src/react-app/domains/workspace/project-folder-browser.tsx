@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Briefcase, Check, ChevronRight, FolderPlus, Loader2 } from "lucide-react";
-import type { MattersPlace, StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
+import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,19 +32,10 @@ export function projectFolderLabel(choice: ProjectFolderChoice): string {
 /** A folder name every file system takes. */
 export const validFolderName = (name: string) => Boolean(name.trim()) && !/[/\\:*?"<>|\x00-\x1f\x7f]/.test(name) && !/^\.+$/.test(name.trim()) && !/[. ]$/.test(name);
 
-const separator = (path: string) => path.includes("\\") ? "\\" : "/";
-const isWithin = (root: string, path: string) => path === root || path.startsWith(/[\\/]$/.test(root) ? root : `${root}${separator(root)}`);
-
-/** The folder where the firm's matters live, on one of the drives here; null while the drives are unknown. */
-export function drivePlaceOf(place: MattersPlace | null | undefined, roots: StorageRoot[]): DrivePlace | null {
-  if (place?.kind === "local") return { kind: "local" };
-  const folder = place?.kind === "folder" ? place.path : undefined;
-  const root = folder
-    ? roots.filter((item) => item.kind === "disk" && item.localPath && isWithin(item.localPath, folder)).sort((a, b) => (b.localPath?.length ?? 0) - (a.localPath?.length ?? 0))[0]
-    : roots.find((item) => item.kind === "firm");
-  if (!root?.localPath) return null;
-  const path = folder ? folder.slice(root.localPath.length).split(/[\\/]+/).filter(Boolean).join("/") : "";
-  return { kind: "drive", rootId: root.id, rootName: driveName(root), path, localPath: folder ?? root.localPath };
+/** The top of LegalWork storage, or Only on this computer without it. */
+export function legalworkStorageTop(roots: StorageRoot[]): DrivePlace {
+  const root = roots.find((item) => item.kind === "firm");
+  return root?.localPath ? { kind: "drive", rootId: root.id, rootName: driveName(root), path: "", localPath: root.localPath } : { kind: "local" };
 }
 
 /**
