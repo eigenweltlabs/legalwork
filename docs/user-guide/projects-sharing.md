@@ -2,7 +2,9 @@
 
 Open in LegalWork: [Projects](legalwork://app/projects).
 
-A project is the working context for a matter or other body of work: its files, details, notes, tasks, reviews, calendar and chats. Use the visible project navigation to choose the available surface.
+A project is the working context for a matter or other body of work: its details, notes, tasks, reviews, calendar and chats, and the folders it works with. Use the visible project navigation to choose the available surface.
+
+A project is not a folder. It is connected to one or more folders: in **Legal storage** (your firm's folders), in connected storage such as SharePoint or Google Drive, or on this computer. The first folder is the project's **main folder**: the assistant saves new files there. The project's name and the folders' names are independent, so renaming one does not rename the other.
 
 ## Create and set up a project
 
@@ -14,15 +16,26 @@ For a direct client link, choose **Link Client**, search by name and select a re
 
 All links are optional. Existing records can be selected with read access; creating a new one requires Back Office editing permission. The template's selection rules remain in effect. Unavailable or archived records cannot be newly assigned. If project creation fails, its selections stay in the dialog. A matter explicitly created with **Create and select** remains in Back Office if you later cancel the project. For an already initialized project folder, change its linked records from **Project Home** instead.
 
-Under **Project folder**, choose the project's folder: select a folder on one of your drives, or select **New folder** and name it. The folder's name is the project's name. See [Projects in folders](files-documents.md) for the drives and the rules. After creating the project, connect further folders, including folders in connected storage such as SharePoint or Google Drive, on its **Files** page. The project's own folder is its **Main project folder**: the assistant works there and saves new files there.
+To create a project, choose **New project**, enter the **Project name** and, if you like, a template and linked records. Under **Folders**, the dialog shows the folder the project gets:
 
-LegalWork keeps its engine files and project state in its own local application-data folder. When you choose an existing document folder, your documents stay there. For a project without a chosen folder, LegalWork creates a local **files** folder for its documents. Downloads, saved recordings and exported images go to the project's document folder; temporary processing files stay in local project storage.
+- **New folder in Legal storage: “…”** when this computer is signed in to your firm. LegalWork makes a new folder named after the project at the top of Legal storage. Only you have access to it until you share it.
+- **New folder on this computer** when it is not. LegalWork makes a folder for the project's documents on this computer.
+
+To use another folder, choose **Change…**. To work with more than one folder, choose **Add another folder…**. Both open **Choose a folder**:
+
+1. Select **Legal storage** and open folders until the folder you want is open, then choose **Use this folder**. To make a new folder there, choose **New folder here**, enter its name and choose **Use new folder**.
+2. Or select a connected storage, such as SharePoint or Google Drive, open the folder you want and choose **Use this folder**.
+3. Or select **Choose a folder on this computer…** and pick any folder, including folders on network drives and in cloud sync folders.
+
+Each folder shows where it is. With several folders, the first is marked **Main**. Remove a folder with its ×. Finish with **Create project**. If the main folder in Legal storage is linked to a client or matter, the project's **Matter** and **Client** are filled in from it unless you chose them yourself.
+
+LegalWork keeps its engine files and project state in its own local application-data folder. Your documents stay in the folders you chose. Downloads, saved recordings and exported images go to the main folder; temporary processing files stay in local project storage.
 
 Upgrading moves the existing `.opencode` and `.legalwork` folders, including saved project data, attachments and wiki references. Saved chats keep their identities. Wait for migration to finish before running a chat or scheduled task. If you remove a local project from the project list and later add the same document folder, LegalWork reconnects its retained local project data. A disconnected document drive still needs to be reconnected to open or save the documents on it.
 
 During migration, the startup screen shows the current stage and project, with actual file, byte or chat counts. The progress bar measures the current stage; it is not an estimate of time remaining. While LegalWork is still finding the total, the bar shows activity and the amount already processed. Keep LegalWork open until migration finishes. If migration reports an error, restart LegalWork to resume; do not delete its data or recovery copies. An unavailable document folder remains pending until it is reconnected.
 
-**Set up from existing files**, when selected, starts an assistant chat to inspect the chosen material and establish the project. It can fill supported project details, identify concrete tasks and add useful source notes. It needs an existing folder chosen as the project. Leave it off to create the project without starting that work. Review any extracted details and dates against their sources.
+**Set up from existing files**, when selected, starts an assistant chat to inspect the chosen material and establish the project. It can fill supported project details, identify concrete tasks and add useful source notes. It needs an existing folder among the project's folders. Leave it off to create the project without starting that work. Review any extracted details and dates against their sources.
 
 On **Project Home**, open **Project details**. Click **Not set** beside a record field or click a linked record’s name to open its dropdown. Search for a record or choose **Create** to add one. A single selection saves immediately. For a field that allows several records, each click saves the link and leaves the picker open. Clients from linked matters appear with **via [matter name]** unless already linked directly.
 
@@ -68,24 +81,57 @@ Open **Project Home > Notes** to see saved project notes, including ones created
 
 ## Project folders
 
-Open the project's **Files** page to see **Project folders**: every folder connected to the project in one list. The folder the assistant works in is marked **Main project folder**. Each row shows where the folder is: **This computer**, **Network drive** with the drive's name, the cloud service (such as **Google Drive**), or the connected storage and path. Select a folder to open it and browse its files. Use the folder names at the top to go back. A project that has only its project folder opens straight into it; choose **Project folders** at the top to see the list. The **Project Files** panel beside a chat shows the same list.
+Open the project's **Files** page to see **Project folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **Legal storage** with the folders above it, the connected storage, or **Only on this computer** for a folder on this computer. The main folder is marked **Main** when the project has more than one folder. A project with only one folder opens straight into it; choose **Project folders** at the top to see the list.
 
-To add a folder, choose **Connect a folder** on the Files page, then **On this computer** or **From connected storage**. The assistant can read and edit files in the folders on this computer that you connect. They also appear under **Settings > Permissions > Authorized folders**. A folder you allow only when the assistant asks during a chat stays a permission: it is not added to the project's folders.
+Select a folder to browse its files. A row can also show what is happening with the folder:
 
-To remove a folder, right-click it or open its **…** menu and choose **Remove from project**. The folder and its files stay where they are, and the assistant loses its project access to them. In a shared project, the owner removes a shared folder or a storage link for everyone: LegalWork asks **Remove for everyone?** first. A colleague removes it only on their computer: there it shows as **Removed on this computer** with **Connect**, which brings it back. A folder that shows **Not available** is missing or on a drive that is not connected. Reconnect the drive or check the folder.
+| Mark | Meaning |
+| --- | --- |
+| **Syncing…** | LegalWork is bringing the folder's Legal storage files to this computer or sending your changes. |
+| **Copying into Legal storage…** | The folder is being copied into Legal storage. |
+| **No access** | You cannot open this Legal storage folder. Ask whoever manages it to share it with you. |
+| **Folder missing** | The folder was moved or deleted, or its drive is not connected. |
+| **Not connected** | Legal storage can't be reached right now. Your changes are sent when you are back online. |
+| **View only** | You can read this Legal storage folder but not change it, so the assistant only reads it too. |
 
-Further folders on this computer stay with your copy of the project. Sharing the project does not send them or their files to colleagues. Folders on a network drive or in a cloud folder are the exception: see the next section.
+The assistant works with the files of every connected folder. A Legal storage folder is kept on this computer while a project connects it, so the assistant can read it and your changes go back to Legal storage as new versions. For a project whose main folder is in connected storage, **New files are saved on this computer** shows that new files the assistant makes stay on this computer.
+
+To add a folder, choose **Add folder** in **Project folders** and pick one in **Choose a folder**, as when creating a project.
+
+Open a folder's **…** menu (or right-click it) for more:
+
+- **Open in Finder** (on Windows **Open in Explorer**) opens the folder on this computer.
+- **Make main folder** makes it the project's main folder. New files go there from now on.
+- **Copy into Legal storage…**, for a folder on this computer. See below.
+- **Remove from project** asks **Remove “…” from the project?** first. The folder and its files stay where they are; the assistant stops working with them in this project. A project keeps at least one folder.
+
+To open the main folder from the sidebar, open the project's **…** menu and choose **Reveal in Finder** (on Windows **Reveal in Explorer**). The item is missing when the main folder is only online.
+
+### Copy a folder into Legal storage
+
+A folder on this computer stays on this computer: it is never shared with the project. To share its files, copy it into Legal storage:
+
+1. In **Project folders**, open the folder's **…** menu and choose **Copy into Legal storage…**. The Share dialog offers the same button beside the folder.
+2. Under **Where in Legal storage**, open the folder the copy should go into. At the top, it goes to the top of Legal storage.
+3. Check **Name of the new folder**. It starts with the folder's own name.
+4. Choose **Copy**.
+
+The folder shows **Copying into Legal storage…** until all its files are uploaded; hidden and temporary files are left out. Then the project works with the new Legal storage folder in its place, and **“…” is now in Legal storage** confirms it. The folder on this computer stays as it is. If copying stops, choose **Copy into Legal storage…** again: files already copied are skipped.
+
+### Projects made before folders
+
+Projects created with an earlier version of LegalWork keep their project folder and work as before. Their **Project folders** list shows the project folder as **Main project folder**, followed by further folders you connected.
 
 ## Projects on a network drive or in a cloud folder
 
-A network drive (for example **T:** on Windows or a server volume in Finder) and a cloud service's sync app (Google Drive, OneDrive, SharePoint, Dropbox, Tresorit including Tresorit Drive, and similar) already give every colleague who has them the same files. So when the project folder, or a further connected folder, is in one of them, sharing the project sends no files from it. LegalWork shares only where the folder is:
+This section applies to projects made before folders. A network drive (for example **T:** on Windows or a server volume in Finder) and a cloud service's sync app (Google Drive, OneDrive, SharePoint, Dropbox, Tresorit including Tresorit Drive, and similar) already give every colleague who has them the same files. So when the project folder, or a further connected folder, is in one of them, sharing the project sends no files from it. LegalWork shares only where the folder is:
 
 - on a network drive: the server, the shared drive and the path inside it. The drive letter or volume name does not matter.
 - in a cloud folder: the service and the path inside it, such as **Google Drive › Shared drives/Mandate/Acme**. The name of your own sync folder, which usually contains your account, is not shared.
 
 **What is shared** shows that these files are not uploaded. Documents, notes and recordings stay in the folder, and the drive or the cloud service brings them to your colleagues. Tabular Reviews, tasks, calendars and project details are still shared.
 
-**Whoever can open the folder gets the project.** When such a project is shared with **Everyone in your firm**, it comes to a colleague only once their computer can open its folder: on the network drive, in a SharePoint library or in a Google shared drive. Until then the project doesn't show for them. LegalWork looks again at every sync, so when someone is given access on the drive, the project arrives. A project made with **New project** in such a folder on the **Files** page is shared this way by itself. Its tasks, reviews and details are kept on the firm's service for the whole firm; LegalWork shows them only to colleagues whose computer opens the folder.
+**Whoever can open the folder gets the project.** When such a project is shared with **Everyone in your firm**, it comes to a colleague only once their computer can open its folder: on the network drive, in a SharePoint library or in a Google shared drive. Until then the project doesn't show for them. LegalWork looks again at every sync, so when someone is given access on the drive, the project arrives.
 
 When the project arrives on a colleague's computer:
 
@@ -101,18 +147,20 @@ A shared folder belongs to the drive or the cloud service: when a colleague leav
 
 ## Linked folders
 
-Use **Linked folders** on Home to add or remove references to connected storage. Linking grants access only through the existing connector and its permissions. It does not copy the whole source, create a connection for another person or grant them provider access. Removing the link leaves the source folder intact. In a shared project, the owner removes a link for everyone. A colleague removes it only on their computer, where **Files** keeps it with **Connect**. A disconnected service or moved folder can make a saved link unavailable.
+In projects made before folders, use **Linked folders** on Home to add or remove references to connected storage. Linking grants access only through the existing connector and its permissions. It does not copy the whole source, create a connection for another person or grant them provider access. Removing the link leaves the source folder intact. In a shared project, the owner removes a link for everyone. A colleague removes it only on their computer, where **Files** keeps it with **Connect**. A disconnected service or moved folder can make a saved link unavailable.
 
 ## Share with colleagues
 
-1. Select **Share** beside the project name on Home.
-2. Add named colleagues or **Everyone in your firm**. The latter also covers people who join the firm later.
-3. Expand **What is shared** and review the switches for documents/folders, reviews, notes, tasks, calendars, recordings and project details.
-4. Save and check the displayed sharing/sync status. Colleagues with access receive a local project copy through the firm's service when supported.
+1. Select **Share** beside the project name on Home, or choose **Share project** in the project's **…** menu in the sidebar.
+2. Choose **Add people** and add named colleagues or **Everyone in your firm**. The latter also covers people who join the firm later.
+3. Under **Folders**, turn **Shared** on for each folder that should go with the project. Notes, Tabular Reviews, tasks and the calendar always go with the project.
+4. Select **Share** (or **Save**) and check the displayed sharing/sync status. Colleagues with access receive the project on their computers through the firm's service.
 
-A project in Legal storage is a folder there and is shared like one: **Share** opens the same window as **Share…** on a folder, with **Everyone in your firm**, colleagues with a role (**Can view**, **Can edit**, **Can manage**) and **Access from folders above**. A project in a shared folder is shared with everyone who has that folder. A project in Legal storage is synced with your firm as soon as it is there, but it is yours alone until someone else has access; only then does it show the shared mark.
+A folder marked **Only on this computer** is never shared. To share its files, choose **Copy into Legal storage…** beside it (see [Copy a folder into Legal storage](#copy-a-folder-into-legal-storage)), then turn **Shared** on for the new folder.
 
-Everything shared is in Legal storage. For a project in **Local projects**, **Where it goes** shows Legal storage: open the folder the project should go into, then select **Share**. LegalWork first moves the project's files into a new folder with the project's name there; its chats, notes and settings stay with it. A project already shared from Local projects shows the same box with **Move to Legal storage**.
+Sharing a project does not change who can open its Legal storage folders: Legal storage keeps each folder's own sharing. When someone the project is shared with can't open a shared Legal storage folder, the Share dialog says so, for example **Ben can't open “Acme”. Share the folder in Legal storage too.** Choose **Share folder…** to open that folder's own sharing, with **Everyone in your firm**, colleagues with a role (**Can view**, **Can edit**, **Can manage**) and the access passed down from folders above. Until then, the folder shows **No access** on their computer. Only someone who can manage the folder can change its sharing.
+
+For projects made before folders, step 3 is **What is shared** instead: expand it and review the switches for documents and folders, reviews, notes, tasks, calendars, recordings and project details.
 
 Only the owner changes the audience and sharing scope. Members can edit shared project content and can **Leave project**. Sharing Tabular Reviews includes their referenced documents even if general document sharing is off; calendar attachments have a similar exception. Chats are shared separately and do not sync merely because their project is shared.
 

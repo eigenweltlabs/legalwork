@@ -19,6 +19,16 @@
       "source": "apps/app/src/react-app/domains/workspace/create-project-modal.tsx"
     },
     {
+      "id": "project-folder-picker",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-folder-picker.tsx"
+    },
+    {
+      "id": "copy-to-legal-storage",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-folder-connections.tsx"
+    },
+    {
       "id": "ris-integration",
       "guide": "integrations.md",
       "source": "apps/app/src/react-app/domains/settings/ris-config.tsx"
