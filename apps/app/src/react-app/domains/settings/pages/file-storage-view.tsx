@@ -364,7 +364,7 @@ export function StorageConnectionDialog({
   account?: StorageConnection;
   onClose: () => void;
   onBack?: () => void;
-  onSaved: () => void;
+  onSaved: (connection: StorageConnection) => void;
   customSetup?: { name: string; onSelect: () => void };
 }) {
   const platform = usePlatform();
@@ -421,8 +421,7 @@ export function StorageConnectionDialog({
       } else {
         const controller = new AbortController();
         activeSave.current = controller;
-        await saveStorageAndSignIn(client, workspaceId, input.data, { id: connection?.id, signal: controller.signal, openLink: url => platform.openLink(url), onWaiting: () => setBusy("signin") });
-        onSaved();
+        onSaved(await saveStorageAndSignIn(client, workspaceId, input.data, { id: connection?.id, signal: controller.signal, openLink: url => platform.openLink(url), onWaiting: () => setBusy("signin") }));
         onClose();
       }
     } catch (cause) {
