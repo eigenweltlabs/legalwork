@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { projectFolderInputSchema, type ProjectRemoteFolder } from "@legalwork/types/workspace";
+import type { ProjectRemoteFolder } from "@legalwork/types/workspace";
+import { projectFolderInputSchema } from "../project-schema.js";
 
 import { ApiError } from "../errors.js";
 import {

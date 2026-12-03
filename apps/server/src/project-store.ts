@@ -11,7 +11,8 @@ import {
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { projectFolderSchema, type ProjectDetails, type ProjectField, type ProjectFolder, type ProjectLocalFolder, type ProjectSharedFolder, type ProjectRemote, type ProjectRemoteFolder } from "@legalwork/types/workspace";
+import type { ProjectDetails, ProjectField, ProjectFolder, ProjectLocalFolder, ProjectSharedFolder, ProjectRemote, ProjectRemoteFolder } from "@legalwork/types/workspace";
+import { projectFolderSchema } from "./project-schema.js";
 import { projectLocalFolderSchema, projectSharedFolderSchema, projectRemoteSchema, projectFieldsSchema, projectFieldValueSchema } from "./project-schema.js";
 import { ApiError } from "./errors.js";
 import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "./runtime-opencode-config-store.js";

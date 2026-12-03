@@ -13,7 +13,8 @@ import { readProjectTemplates, saveProjectTemplates, localizeProjectTemplates, p
 import { projectRecordReferenceSchema, withProjectMatters } from "../project-schema.js";
 import { ApiError } from "../errors.js";
 import { inheritWorkspaceOpencodeConnection } from "../opencode-connection.js";
-import { projectFolderInputSchema, type ProjectField } from "@legalwork/types/workspace";
+import type { ProjectField } from "@legalwork/types/workspace";
+import { projectFolderInputSchema } from "../project-schema.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { commitRegisteredEngineProjects } from "../project-engine-registration.js";
 import { forgetCloudFolderAnswers } from "../cloud-folder.js";
