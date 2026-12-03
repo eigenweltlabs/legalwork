@@ -6,64 +6,61 @@ Select **Files** in the left navigation to see all your documents in one place, 
 
 The locations are:
 
-- **Legal storage**: LegalWork's own drive. It starts empty: make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere.
+- **Legal storage**: your firm's document storage. See [Legal storage](#legal-storage).
 - Your network drives and the folders of sync apps on this computer, such as SharePoint, OneDrive, Google Drive or Tresorit.
-- **Local projects**: projects that are in none of these drives, only on this computer. They are never shared: sharing one moves it into Legal storage first.
 - Every storage you connected under **Settings > Integrations**.
 
-### Projects in folders
-
-A project is a folder, and the folder's name is the project's name. When you create a project, **Project folder** shows the drives: open a drive and its folders, then either:
-
-- select a folder to make that folder the project, for example a matter's folder that already holds its documents, or
-- select **New folder** and type a name: the project gets a new folder with that name where you are, or
-- select **Choose a folder on this computer…** to pick any folder on your computer in its own window, for example one in Documents. The project stays in that folder and is listed under **Local projects**. A folder you pick inside one of the drives counts as chosen there.
-
-When the folder you choose, or a folder above it, is linked to a matter or client, the dialog fills in **Link Matter** and **Link Client** with it right away. Choosing another folder updates them; a matter or client you picked yourself stays.
-
-A project can't go inside another project, and a folder that holds a project can't become one. In **Local projects** you can only make a new folder. The dialog starts in Legal storage.
-
-On the Files page, **New project** opens the dialog with a new folder in the folder you are in. A folder's **…** menu has **Make this a project**. A project's folder shows a project mark; select **Open project** to go to it.
-
-### Share a folder
-
-Legal storage is your firm's: while you are signed in to your firm, its folders and files sync with your firm's service. Everyone has the same folders in the same places, but sees only what is shared with them. A new folder is yours alone until you share it, or a folder it is in.
-
-Right-click a folder in **Legal storage** or open its **…** menu and choose **Share…**. Turn on **Everyone in your firm**, or add colleagues one by one with **Add a colleague…**, and give each a role:
-
-- **Can view**: sees the folder with everything in it, and reads its files.
-- **Can edit**: also adds, changes and removes files and folders, and creates projects in it.
-- **Can manage**: also changes who has access, and moves it.
-
-Access to a folder includes everything in it: its folders, files and projects. **Access from folders above** lists what folders above pass down to this one. Only managers change who has access; others see it read-only. A project's folder is shared the same way, here or with **Share** on the project's **Home**.
-
-When a colleague's access ends, the folder leaves their computer. Nothing is deleted: LegalWork keeps that copy in its own data folder. Files of the folder that were not synced yet stay in that copy too.
-
-### Folders marked Name only
-
-When a colleague shares a folder or project that sits deeper in their folders, it appears at the same place for you. The folders above it show **Name only** with a lock: you see their names, so you find what is shared with you where it is, but nothing else in them. You can't add files, folders or projects to them, or rename, move, delete, link or share them. Changes you make to them in Finder or File Explorer are undone. Inside the folder shared with you, work as usual. When the owner shares the folder above with you too, it becomes a normal folder.
-
-If **Share…** says the folder is not at your firm yet, sign in to your firm. Your firm's service must also support Legal storage; until it does, Legal storage stays on this computer and its projects are shared as usual.
-
-### Link a folder to a client or matter
-
-Any folder can be linked, whether it is a project or not. Right-click a folder or open its **…** menu and choose **Link to client or matter…**, then choose the client or matter. A linked folder shows the client or matter as a badge beside its name. When the folder is a project, the client or matter becomes the project's own, as in its project details. Projects you create in the folder, or in a folder inside it, get it too. Folders inside a project can't be linked on their own.
-
-- In **Legal storage**, the Back Office decides who gets the folder's projects: they are shared as the client or matter is. The window says with whom before you link. Projects already in the folder that you own are shared that way too.
-- On a network drive or in a sync folder, whoever can open the folder gets its projects (see [Projects and sharing](projects-sharing.md)).
-
-To change or remove a link, use **Link to client or matter…** again.
+Projects are not folders here. A project connects to the folders it works with, for example a folder in Legal storage. See [Projects and sharing](projects-sharing.md).
 
 ### Work with documents
 
 - **Upload**: select **Upload**, or drag files and folders from your computer onto the list or onto a folder.
 - **New folder**: adds a folder where you are.
-- **Move**: drag a file or folder onto another folder. A folder that is or holds a project can't be moved, renamed or deleted here yet; rename a project in the app.
+- **Move**: drag a file or folder onto another folder.
 - **Rename** and **Delete**: right-click a row or open its **…** menu.
 - **Search**: type in **Search files** to find files by name in the current folder and its subfolders.
-- **Open**: select a file. Files on your drives open in their own app, such as Word, and changes save in place. Files in connected storage open at their web address when the service has one, otherwise as a copy.
+- **Open**: select a file. Files on your drives open in their own app, such as Word, and changes save in place. Files in Legal storage and in connected storage open at their web address when the service has one, otherwise as a copy that you save back from LegalWork. In Legal storage, each save becomes a new version.
 
-A project in Legal storage is synced with your firm as soon as it is there: it is yours alone until it, or a folder it is in, is shared. When a colleague renames or moves a folder, or you do it in Finder or File Explorer, the projects in it move along. A project a colleague shares with you appears where it is in their Legal storage, or at the top of yours when it is in no folder there.
+### Link a folder to a client or matter
+
+Right-click a folder or open its **…** menu and choose **Link to client or matter…**. Search, select the client or matter, then select **Link**. The folder shows the client or matter as a badge beside its name. To change it, use **Link to client or matter…** again; **Remove link** removes it. Linking doesn't change who can open the folder. This works in Legal storage, on network drives and in sync folders.
+
+## Legal storage
+
+Legal storage is your firm's document storage. Its folders and files are kept by your firm's service, so you need to be signed in to your firm to use it. Everyone has the same folders in the same places, but sees only what is shared with them. Make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere. A new folder is yours alone until you share it, or a folder it is in.
+
+### Share a folder
+
+Right-click a folder in **Legal storage** or open its **…** menu and choose **Share…**. Turn on **Everyone in your firm**, or add colleagues one by one with **Add a colleague…**, give each a role, then select **Save**:
+
+- **Can view**: sees the folder with everything in it, and opens its files and their versions.
+- **Can edit**: also adds, changes, moves and deletes files and folders, and restores them from the Trash or an older version.
+- **Can manage**: also changes who has access, and links the folder to a client or matter.
+
+Access to a folder includes everything in it. **Access from folders above** lists what folders above pass down to this one. Only managers change who has access; others see it read-only. Shared folders show people on the folder, and shared files a small people mark.
+
+If **Share…** says the folder can't be shared right now, check that you are signed in to your firm, then try again.
+
+### Folders marked Name only
+
+When a colleague shares a folder that sits deeper in their folders, it appears at the same place for you. The folders above it show **Name only** with a lock: you see their names, so you find what is shared with you where it is, but nothing else in them. You can't add files or folders to them, or rename, move, delete, link or share them. Inside the folder shared with you, work as usual. When the owner shares the folder above with you too, it becomes a normal folder.
+
+### Versions
+
+Legal storage keeps every saved version of a file. Right-click a file or open its **…** menu and choose **Versions…**. The newest version is at the top and marked **Current**. Each version shows when it was saved, who saved it and its size.
+
+- **Open** opens that version as a read-only copy, for example to read or compare it.
+- **Restore** makes an older version current again. LegalWork asks first. The restored version is saved as the newest version and shows **Restored from version …**, so no version is lost.
+
+Restoring needs **Can edit** on the folder.
+
+### Trash
+
+Deleting a folder or file in Legal storage moves it to the Trash; a folder goes there with everything in it. To get it back, open **Legal storage** and select **Trash** at the top. Each item shows where it was, when it was deleted and by whom. Select **Restore** to put it back where it was.
+
+- If something else now has the same name there, the restored item gets a number, such as **Contracts (2)**.
+- If the folder it was in is also in the Trash, restore that folder first.
+- The Trash shows only what you can edit. Nothing is removed from it automatically.
 
 ## Find and open a file
 

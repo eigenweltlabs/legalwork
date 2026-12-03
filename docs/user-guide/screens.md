@@ -26,6 +26,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Create project > Template | Choose which quick actions and project details are available | [Projects](projects-sharing.md) |
 | Project Home / Create project > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |
+| Files | Browse Legal storage, network drives, sync folders and connected storage; share Legal storage folders, see a file's versions and restore from Trash | [Files page](files-documents.md#the-files-page), [Legal storage](files-documents.md#legal-storage) |
 | Project Chats | Conversations belonging to one project | [Chats](workspaces-chats.md) |
 | Tasks / Inbox and Project Tasks | Work with an owner, status, due date and attachments | [Tasks](tasks-intake.md) |
 | Calendar and Project Calendar | See tasks, deadlines and connected events; scroll through weeks and read event details | [Calendar](calendar.md) |
