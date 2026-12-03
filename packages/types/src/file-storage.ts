@@ -248,6 +248,13 @@ export const storageFileSourceSchema = z.object({
   }),
 });
 
+/** Who may do what with a folder of LegalWork storage: viewers read, editors also write, managers also share. */
+export type FolderRole = "viewer" | "editor" | "manager";
+export type FolderGrant = { userId: string; role: FolderRole };
+export type FolderSharingInput = { access: "org" | "members"; orgRole: FolderRole; members: FolderGrant[] };
+type FolderAccess = FolderSharingInput & { id: string; name: string; ownerUserId: string };
+/** A folder's sharing at the firm, and what the folders above it pass down (nearest first); `not_synced` before it is there. */
+export type FolderSharing = { state: "ready"; folder: FolderAccess & { permission: FolderRole }; inherited: FolderAccess[] } | { state: "not_synced" };
 export type StoragePage = { entries: StorageEntry[]; nextCursor?: string; truncated?: boolean; folder?: StorageFolder };
 export const storageTransferSchema = z.object({
   path: z.string().min(1).max(4096),
