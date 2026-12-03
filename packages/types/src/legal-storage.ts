@@ -11,13 +11,16 @@ export type DmsRecord = { kind: "client" | "matter"; id: string };
 
 export type DmsMember = { userId: string; role: DmsRole };
 
+/** A folder above something shared with the caller that the caller cannot open: name and place only. */
+export type DmsLimitedFolder = { id: string; parentId: string | null; name: string; permission: "limited" };
+
 export type DmsFolder = {
   id: string;
   parentId: string | null;
   name: string;
   ownerUserId: string;
-  /** What the caller may do here, from this folder and the folders above. `limited`: name and place only. */
-  permission: DmsRole | "limited";
+  /** What the caller may do here, from this folder and the folders above. */
+  permission: DmsRole;
   access: "org" | "members";
   orgRole: DmsRole;
   members: DmsMember[];
@@ -77,7 +80,7 @@ export type DmsAuditEntry = {
   details: Record<string, unknown>;
 };
 
-export type DmsListing = { folder?: DmsFolder; path: DmsCrumb[]; folders: DmsFolder[]; files: DmsFile[] };
+export type DmsListing = { folder?: DmsFolder | DmsLimitedFolder; path: DmsCrumb[]; folders: (DmsFolder | DmsLimitedFolder)[]; files: DmsFile[] };
 export type DmsFolderInfo = { folder: DmsFolder; path: DmsCrumb[]; inherited: DmsInherited[] };
 export type DmsFileInfo = { file: DmsFile; revisions: DmsRevision[]; path: DmsCrumb[] };
 export type DmsTree = {

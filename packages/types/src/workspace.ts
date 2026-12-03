@@ -137,14 +137,17 @@ export type ProjectFolderInput =
   | { kind: "legal-storage"; folderId: string }
   | { kind: "legal-storage-new"; parentId: string | null; name: string }
   | { kind: "local"; path: string }
-  | { kind: "cloud"; remote: ProjectRemoteFolder };
+  /** A folder of a connected cloud storage; the server builds the reference. */
+  | { kind: "cloud"; connectionId: string; path: string };
 
 export type ProjectFolderStatus = ProjectFolder & {
   /** Where the agent reads it on this computer (local path or mirror). */
   localPath?: string;
   /** Where it is, for people: "Legal storage › Clients › Acme", "On this computer › Documents". */
   location: string;
-  state: "ready" | "syncing" | "no-access" | "missing" | "offline";
+  state: "ready" | "syncing" | "copying" | "no-access" | "missing" | "offline";
+  /** legal-storage: the caller may only read it, so the agent may only read it too. */
+  readOnly?: boolean;
 };
 
 /** For the Share dialog: who of the project's people cannot open a shared Legal storage folder. */

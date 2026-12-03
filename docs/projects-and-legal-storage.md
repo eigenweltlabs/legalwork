@@ -210,11 +210,95 @@ The `firm` root is served by `legalStorageAdapter` (a `StorageAdapter` over
 **Share…** and **Link to client or matter** backed by the DMS. Opening a file
 uses the existing working copy flow (check out, save back as a new revision).
 
-## 5. Decisions taken without the user (review in the morning)
+## 5. Local server routes the app calls
+
+Existing Files routes keep their shape for the `firm` storage id
+(`/workspace/:id/storage/firm/children|file|content|folders|rename|transfer|...`,
+`folder-sharing`, `folder-link`); entries carry the DMS id in `StorageEntry.id`.
+New:
+
+| Route | Does |
+| --- | --- |
+| `GET /workspace/:id/storage/firm/versions?path=` | `{ fileId, revisions: DmsRevision[] }` |
+| `POST /workspace/:id/storage/firm/versions/restore` `{ path, revision }` | `{ revision: DmsRevision }` |
+| `POST /workspace/:id/storage/firm/versions/open` `{ path, revision }` | saves that revision to a temp copy and returns `{ localPath }` for the app to open read-only |
+| `GET /workspace/:id/storage/firm/trash` | `{ items: DmsTrashItem[] }` |
+| `POST /workspace/:id/storage/firm/trash/restore` `{ kind, id }` | `{ ok: true }` |
+| `GET /workspace/:id/project/folders/v2` (all `:folderId` below are `:connectionId`) | `{ layout: 2 \| "legacy", folders: ProjectFolderStatus[] }` |
+| `POST /workspace/:id/project/folders/v2` `{ folder: ProjectFolderInput }` | `{ folders }` |
+| `DELETE /workspace/:id/project/folders/v2/:folderId` | `{ folders }` |
+| `POST /workspace/:id/project/folders/v2/:folderId/main` | `{ folders }` |
+| `PATCH /workspace/:id/project/folders/v2/:folderId` `{ shared }` | `{ folders }` |
+| `POST /workspace/:id/project/folders/v2/:folderId/copy-to-legal-storage` `{ parentId, name }` | `{ folders }` |
+| `POST /workspace/:id/project/folders/v2/sync` | `{ ok: true }` |
+| `GET /workspace/:id/project/folders/v2/access` | `{ gaps: ProjectFolderAccessGap[] }` for the project's people |
+
+`POST /workspaces/local` takes `folders?: ProjectFolderInput[]` (see §3).
+
+## 6. Review outcome (binding; overrides the sections above where they differ)
+
+Firm:
+- Keep `0001_drive_folders.sql` as applied. New `0002_legal_storage.sql`
+  creates the DMS tables plus `project_folders` and `project_items`, deletes
+  `kind='folder'` project rows (dev data only) and drops `projects.parent_id`.
+  Project roles (`org_role`, member `role`) stay: projects are shared with
+  roles, project scoped. Drive routes (`/api/drive/**`) go away.
+- Every new table: `org_id`, FORCE RLS with the `tenant_isolation` and
+  `service_access` policies and grants, like the existing tables.
+  `dms_revisions` gets `org_id`. Append-only triggers follow
+  `back_office_revision_immutable`. `dms_audit` has no foreign keys.
+- Names: NFC-normalized; one live name per parent across folders and files
+  (lock the parent row `FOR UPDATE`, check both tables). Top-level folder
+  names are unique per owner only, never across the firm (no leak of private
+  names). Moves take a per-firm advisory lock and refuse cycles.
+- Trash: the rank walk includes deleted rows; restoring an item whose parent
+  is still in trash → 409 naming that folder. Ids are kept on restore.
+- Chunks: `POST /blobs/:sha` takes `{ size }` (size 0 allowed) and answers in
+  the project route's shape `{ uploads: { index, url }[] }`; a chunk counts as
+  present only when the caller uploaded it or can read a revision with that
+  sha. The first revision naming a sha makes the server hash the chunks
+  (`dms_blobs(org_id, sha256, size, verified_at)`); a mismatch → 422.
+- `POST /files` and `DELETE /files/:id` take `ifSha256` (current revision's
+  sha). `POST /files` without it means create only (409 if a live file has
+  that name). 409s use the `{ code, message, file }` envelope.
+- Sharing is `PUT /folders/:id/sharing` (`DmsSharingInput`); `PATCH` only
+  renames, moves and sets `record`. No `POST /files/:id/copy`.
+- Limited (name-only) folders stay (the user chose the SharePoint way); they
+  are `DmsLimitedFolder`, no owner or members.
+- `project_items`: per-project counter under the project row lock (as
+  `nextFileSeq`); the conditional token is the body's sha256 (`ifSha256`);
+  raise the body limit for these routes (reviews exceed 64 KiB).
+- `project_folders`: per connection, `PUT /api/projects/:id/folders/:connectionId`
+  and `DELETE`, `GET /api/projects/:id/folders`.
+
+Local server:
+- Layout 2 keeps `contentPath` = the main connection's local path (mirror or
+  local folder), updated when the main folder changes, so the ~80 callers and
+  the engine permission rules keep working. A cloud main folder (no mirror
+  yet) gets `<home>/files` as content path; say so in the UI.
+- No new sync engine: Legal storage mirrors run `syncProjectFiles` over a DMS
+  `StorageAdapter` (version = sha256, recursive paths from `/tree`), one
+  serialized queue per mirror root that merges timer, watcher, before-chat and
+  copy triggers. 403 counts as a file-level failure; a viewer's mirror is
+  read-only for the agent (read/list allowed, edit denied).
+- Mirror folders are named by id: `<runtime dir>/Legal storage/<folderId>/`.
+  Linking an ancestor of a mirrored folder: push the child, then retire it.
+  Remove a mirror only with nothing pending, held or conflicting.
+- Notes and reviews sync with the existing notes and review sync code over an
+  items `StorageAdapter` (version = body sha256).
+- Routes take `:connectionId`. Cloud input is `{ kind: "cloud", connectionId, path }`.
+- Copy into Legal storage: local folders only tonight; idempotent (re-run
+  skips what is already there by name and sha); the connection shows
+  `copying` while it runs.
+
+## 7. Decisions taken without the user (review in the morning)
 
 1. Notes and reviews: local files in the engine folder, rows at the firm.
 2. Existing projects are not migrated (legacy layout keeps syncing as before).
 3. Default folder: new Legal storage folder at the top when signed in to a
    firm, else `<home>/files`.
 4. Cloud connections: agent uses the existing online tools; mirror later.
+   Copy into Legal storage is for local folders only tonight.
 5. No purge/retention yet: trash and revisions are kept forever.
+6. No admin takeover of an owner's folders yet (an owner who leaves keeps them).
+7. The audit log is written and readable by managers via the API; no screen yet.
