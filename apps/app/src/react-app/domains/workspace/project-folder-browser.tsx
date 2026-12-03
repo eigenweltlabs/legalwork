@@ -60,6 +60,8 @@ export function ProjectFolderBrowser(props: {
   value: ProjectFolderChoice | null;
   disabled?: boolean;
   onChange: (choice: ProjectFolderChoice | null) => void;
+  /** The matter and client a project gets here: the chosen folder's, or the open folder's while none is chosen. */
+  onRecords?: (records: FolderRecords) => void;
 }) {
   const { client, workspaceId, value } = props;
   const roots = useQuery({ queryKey: ["files-roots", client.baseUrl, workspaceId], queryFn: () => client.storageRoots(workspaceId) });
@@ -77,6 +79,8 @@ export function ProjectFolderBrowser(props: {
   });
   const folders = (children.data?.pages ?? []).flatMap((page) => page.entries).filter((entry) => entry.kind === "folder");
   const here = children.data?.pages[0]?.folder;
+  // An older server names only the open folder's own link.
+  const hereRecords = here?.records ?? withOwnLink(undefined, here?.link);
   const place: DrivePlace | null = !root ? null : root.kind === "projects" ? { kind: "local" } : { kind: "drive", rootId: root.id, rootName: driveName(root), path, localPath: here?.localPath ?? "" };
   const open = (next: StorageRoot | null, nextPath = "") => {
     setRootId(next?.id ?? null); setPath(nextPath); setNaming(null);
@@ -87,20 +91,24 @@ export function ProjectFolderBrowser(props: {
   const crumbs = root ? [driveName(root), ...path.split("/").filter(Boolean)] : [t("files.title")];
   const name = (next: string) => {
     setNaming(next);
-    props.onChange(place && (place.kind === "local" || place.localPath) && next.trim() ? { kind: "new", place, name: next.trim(), records: here?.records ?? {} } : null);
+    props.onChange(place && (place.kind === "local" || place.localPath) && next.trim() ? { kind: "new", place, name: next.trim(), records: hereRecords } : null);
   };
   const choose = (entry: StorageEntry) => {
     if (!root || root.kind === "projects" || !entry.localPath) return;
     setNaming(null);
-    props.onChange({ kind: "existing", folder: { kind: "drive", rootId: root.id, rootName: driveName(root), path: entry.path, localPath: entry.localPath }, name: entry.name, records: withOwnLink(here?.records, entry.link) });
+    props.onChange({ kind: "existing", folder: { kind: "drive", rootId: root.id, rootName: driveName(root), path: entry.path, localPath: entry.localPath }, name: entry.name, records: withOwnLink(hereRecords, entry.link) });
   };
   // A folder chosen before its folder was listed (Make this a project) learns its matter and client once it is.
   useEffect(() => {
     if (!value || value.records || !children.data) return;
-    if (value.kind === "new") { props.onChange({ ...value, records: here?.records ?? {} }); return; }
+    if (value.kind === "new") { props.onChange({ ...value, records: hereRecords }); return; }
     const entry = folders.find((item) => value.folder.rootId === root?.id && item.path === value.folder.path);
-    if (entry) props.onChange({ ...value, records: withOwnLink(here?.records, entry.link) });
+    if (entry) props.onChange({ ...value, records: withOwnLink(hereRecords, entry.link) });
   }, [value, children.data]);
+  // While browsing, the folder open now already decides; Local projects and the list of drives name none.
+  const records = value?.records ?? (root && root.kind !== "projects" && children.data ? hereRecords : {});
+  const recordsKey = JSON.stringify(records);
+  useEffect(() => { props.onRecords?.(records); }, [recordsKey]);
   const chosen = (entry: StorageEntry) => value?.kind === "existing" && value.folder.rootId === root?.id && value.folder.path === entry.path;
   const canName = Boolean(root?.writable && !here?.inProject && children.data && !props.disabled);
 

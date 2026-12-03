@@ -3,7 +3,7 @@ import { useProjectTemplateCatalog } from "./project-template-catalog";
 import { ProjectTemplateSelect } from "./project-template-select";
 import { projectFieldsSchema, type ProjectField, type ProjectRecordReference } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
-import { legalworkStorageTop, projectFolderLabel, ProjectFolderBrowser, validFolderName, type ProjectFolderChoice, type ProjectFolderStart } from "./project-folder-browser";
+import { legalworkStorageTop, projectFolderLabel, ProjectFolderBrowser, validFolderName, type FolderRecords, type ProjectFolderChoice, type ProjectFolderStart } from "./project-folder-browser";
 import { useProjectBackOffice } from "./project-record-field";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
@@ -82,8 +82,9 @@ export function CreateProjectModal(props: {
   const nameValid = choice?.kind !== "new" || validFolderName(choice.name);
   // The folder chosen brings its matter and client: filled in live where the user picked none, and replaced when another folder is chosen.
   const filled = useRef<Record<string, string[]>>({});
+  const [folderRecords, setFolderRecords] = useState<FolderRecords>({});
   useEffect(() => {
-    const records = choice?.records;
+    const records = folderRecords;
     const directoryId = (records?.matter ?? records?.client)?.directoryId;
     const matter = records?.matter ? directory.data?.records.find((record) => record.id === records.matter?.recordId) : undefined;
     const matterClients = matter?.values.clients;
@@ -92,28 +93,28 @@ export function CreateProjectModal(props: {
       clients: records?.client ? [records.client.recordId] : Array.isArray(matterClients) ? matterClients.filter((id): id is string => typeof id === "string") : [],
     };
     const same = (left: string[], right: string[]) => left.join() === right.join();
-    setEditedFields((current) => {
-      let changed = false;
-      const next = (current ?? templateFields).map((field) => {
-        if (field.type !== "backoffice" || (field.objectId !== "matters" && field.objectId !== "clients")) return field;
-        const ours = filled.current[field.id];
-        // A record the user picked stays.
-        if (field.value?.recordIds.length && !(ours && same(field.value.recordIds, ours))) return field;
-        const recordIds = field.multiple ? wanted[field.objectId] : wanted[field.objectId].slice(0, 1);
-        if (!directoryId || !recordIds.length) {
-          if (!ours) return field;
-          delete filled.current[field.id];
-          changed = true;
-          return { ...field, value: null };
-        }
-        if (ours && same(ours, recordIds)) return field;
-        filled.current[field.id] = recordIds;
+    // Worked out here, not in a state update: React may run an update twice, and this keeps track of what it filled.
+    let changed = false;
+    const next = (editedFields ?? templateFields).map((field) => {
+      if (field.type !== "backoffice" || (field.objectId !== "matters" && field.objectId !== "clients")) return field;
+      const ours = filled.current[field.id];
+      const current = field.value?.recordIds ?? [];
+      // A record the user picked stays.
+      if (current.length && !(ours && same(current, ours))) return field;
+      const recordIds = field.multiple ? wanted[field.objectId] : wanted[field.objectId].slice(0, 1);
+      if (!directoryId || !recordIds.length) {
+        if (!ours) return field;
+        delete filled.current[field.id];
         changed = true;
-        return { ...field, value: { directoryId, recordIds } };
-      });
-      return changed ? projectFieldsSchema.parse(next) : current;
+        return { ...field, value: null };
+      }
+      if (same(current, recordIds)) return field;
+      filled.current[field.id] = recordIds;
+      changed = true;
+      return { ...field, value: { directoryId, recordIds } };
     });
-  }, [choice?.records, directory.data]);
+    if (changed) setEditedFields(projectFieldsSchema.parse(next));
+  }, [folderRecords, directory.data, selectedTemplate]);
   const setValue = (id: string, value: ProjectField["value"]) => {
     delete filled.current[id];
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
@@ -133,6 +134,7 @@ export function CreateProjectModal(props: {
       setTemplateId(undefined);
       setInitializeFromFolders(false);
       setTemplateError(null);
+      // The folder browser mounts with the dialog and reports its folder's matter and client itself.
       filled.current = {};
       setChoice(props.start?.choice ?? null);
     }
@@ -174,7 +176,7 @@ export function CreateProjectModal(props: {
           <fieldset disabled={props.submitting} className="min-w-0 space-y-2">
             <legend className="mb-2 text-sm font-medium">{t("projects.folder_title")}</legend>
             {props.open && props.client && props.workspaceId && start
-              ? <ProjectFolderBrowser client={props.client} workspaceId={props.workspaceId} start={start} value={choice} disabled={props.submitting} onChange={setChoice} />
+              ? <ProjectFolderBrowser client={props.client} workspaceId={props.workspaceId} start={start} value={choice} disabled={props.submitting} onChange={setChoice} onRecords={setFolderRecords} />
               : <div className="h-72 rounded-xl border border-border" />}
             <p className="min-h-4 truncate text-xs text-muted-foreground" title={choice ? projectFolderLabel(choice) : undefined}>
               {!choice ? t("folders.choose_project_folder") : !nameValid ? t("storage.invalid_name")
