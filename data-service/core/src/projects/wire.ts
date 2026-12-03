@@ -13,7 +13,9 @@ import { z } from "zod";
 import { db } from "../db/client.ts";
 import { intakeTaskNotes, intakeTasks, projectCalendars, projectFiles, projectMembers, projects } from "../db/schema.ts";
 import { CalendarItemSchema } from "../calendar/schema.ts";
-import { type ProjectCaller, projectVisible, type SyncResourceKind } from "./access.ts";
+import { type ProjectCaller, projectRoles, projectVisible, type SyncResourceKind } from "./access.ts";
+import { loadMembers, type ProjectMember } from "./sharing.ts";
+import type { ProjectRole } from "../db/schema.ts";
 import { deleteAttachmentsOfTasks } from "../tasks/attachment-storage.ts";
 import { dropProjectFiles } from "./storage.ts";
 import { enforcedOrgPolicy } from "../org-policy/service.ts";
@@ -55,10 +57,17 @@ export type ProjectWire = {
   id: string;
   name: string;
   ownerUserId: string;
-  /** The caller's relation to it: only an owner changes access and scope. */
+  /** The caller's relation to it: only an owner changes what it syncs. */
   role: "owner" | "member";
+  /** The caller's role, the best of its own grants and those of the folders it is in: viewers read, editors write, managers share. */
+  permission: ProjectRole;
   access: "org" | "members";
+  /** The firm's role when `access` is `org`. */
+  orgRole: ProjectRole;
   memberIds: string[];
+  members: ProjectMember[];
+  /** The folder of LegalWork storage it is in, when the caller sees that folder. */
+  parentId: string | null;
   scope: ProjectScope;
   fields: ProjectField[];
   personalizationPrompt: string | null;
@@ -99,8 +108,23 @@ export async function loadMemberIds(projectIds: string[]): Promise<Map<string, s
   return byProject;
 }
 
+/** Each row's members with roles, the caller's role on it, and its folder when the caller sees that. */
+export async function sharingOf(rows: ProjectRow[], caller: ProjectCaller) {
+  const members = await loadMembers(rows.map((row) => row.id));
+  const parents = rows.flatMap((row) => row.parentId ? [row.parentId] : []);
+  const roles = await projectRoles(caller, [...new Set([...rows.map((row) => row.id), ...parents])]);
+  return (row: ProjectRow) => ({
+    permission: roles.get(row.id) ?? "viewer",
+    access: row.access,
+    orgRole: row.orgRole,
+    memberIds: (members.get(row.id) ?? []).map((member) => member.userId),
+    members: members.get(row.id) ?? [],
+    parentId: row.parentId && roles.has(row.parentId) ? row.parentId : null,
+  });
+}
+
 export async function serializeProjects(rows: ProjectRow[], caller: ProjectCaller): Promise<ProjectWire[]> {
-  const members = await loadMemberIds(rows.map((row) => row.id));
+  const sharing = await sharingOf(rows, caller);
   return rows.map((row) => {
     const scope = toScope(row.scope);
     return {
@@ -108,8 +132,7 @@ export async function serializeProjects(rows: ProjectRow[], caller: ProjectCalle
       name: row.name,
       ownerUserId: row.ownerUserId,
       role: row.ownerUserId === caller.userId ? "owner" : "member",
-      access: row.access,
-      memberIds: members.get(row.id) ?? [],
+      ...sharing(row),
       scope,
       // Details off: they stay on each machine and the platform holds none.
       fields: scope.metadata ? toFields(row.fields) : [],

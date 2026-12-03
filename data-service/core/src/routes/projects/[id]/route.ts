@@ -6,9 +6,10 @@ import { z } from "zod";
 import { db } from "../../../db/client.ts";
 import { calendarReminders, projectCalendarHistory, projectCalendars, projectMembers, projects } from "../../../db/schema.ts";
 import { dropProjectFiles, nextFileSeq } from "../../../projects/storage.ts";
+import { requireRole } from "../../../projects/access.ts";
+import { checkedParent, ProjectMembersSchema, ProjectRoleSchema, replaceMembers, requestedMembers } from "../../../projects/sharing.ts";
 import {
   assertProjectSharing,
-  checkedMemberIds,
   dropUnreviewedDocuments,
   fileCategory,
   loadVisibleProject,
@@ -52,9 +53,13 @@ const PatchSchema = z
      * changed it meanwhile was later, and wins.
      */
     changedAt: z.iso.datetime().optional(),
-    // The owner's alone.
+    // A manager's: who has access, with which role, and which folder it is in.
     access: ProjectAccessSchema.optional(),
+    orgRole: ProjectRoleSchema.optional(),
     memberIds: MemberIdsSchema.optional(),
+    members: ProjectMembersSchema.optional(),
+    parentId: UuidSchema.nullable().optional(),
+    // The owner's alone.
     scope: ProjectScopeSchema.optional(),
   })
   .refine(
@@ -63,8 +68,9 @@ const PatchSchema = z
   );
 
 /**
- * Change a project. Any member who can see it may rename it and edit its
- * details; who sees it and what it syncs is its owner's to change. The answer
+ * Change a project. Its editors may rename it and edit its details; who has
+ * access, and which folder it is in, is its managers' to change (its own or a
+ * folder's it is in); what it syncs is its owner's. The answer
  * names what was `applied`, so a machine whose offline edit lost reads the
  * project it gets back rather than assuming its value stuck.
  */
@@ -78,18 +84,20 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
 
     const project = await loadVisibleProject(caller, id);
     if (project === null) throw new IntakeError(404, "not_found", "no such project");
-    const settings = body.access !== undefined || body.memberIds !== undefined || body.scope !== undefined;
-    if (settings && project.ownerUserId !== caller.userId) {
-      throw new IntakeError(403, "forbidden", "only the project's owner changes who sees it and what it syncs");
+    const sharing = body.access !== undefined || body.orgRole !== undefined || body.memberIds !== undefined || body.members !== undefined || body.parentId !== undefined;
+    const settings = sharing || body.scope !== undefined;
+    if (body.scope !== undefined && project.ownerUserId !== caller.userId) {
+      throw new IntakeError(403, "forbidden", "only the project's owner changes what it syncs");
     }
-    const memberIds =
-      body.memberIds === undefined ? undefined : await checkedMemberIds(caller.orgId, project.ownerUserId, body.memberIds);
-    const current = memberIds?.length
+    await requireRole(caller, project.id, sharing ? "manager" : "editor", "this project");
+    const parentId = body.parentId === undefined ? undefined : await checkedParent(caller, body.parentId);
+    const members = await requestedMembers(caller.orgId, project.ownerUserId, body);
+    const current = members?.length
       ? new Set((await db.select().from(projectMembers).where(eq(projectMembers.projectId, project.id))).map((row) => row.userId))
       : new Set<string>();
     await assertProjectSharing(
       caller.orgId,
-      (memberIds?.some((userId) => !current.has(userId)) ?? false) || (body.access === "org" && project.access !== "org"),
+      (members?.some((member) => !current.has(member.userId)) ?? false) || (body.access === "org" && project.access !== "org"),
     );
 
     const before = toScope(project.scope);
@@ -152,6 +160,8 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
           fieldTimes: scope.metadata ? fieldTimes : Object.fromEntries(Object.entries(fieldTimes).filter(([key]) => key === "name" || key === "remote")),
           scope,
           ...(body.access === undefined ? {} : { access: body.access }),
+          ...(body.orgRole === undefined ? {} : { orgRole: body.orgRole }),
+          ...(parentId === undefined ? {} : { parentId }),
           updatedAt: now,
         })
         .where(eq(projects.id, project.id));
@@ -160,12 +170,7 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
         await tx.delete(projectCalendarHistory).where(eq(projectCalendarHistory.projectId, project.id));
         await tx.delete(calendarReminders).where(eq(calendarReminders.projectId, project.id));
       }
-      if (memberIds !== undefined) {
-        await tx.delete(projectMembers).where(eq(projectMembers.projectId, project.id));
-        if (memberIds.length > 0) {
-          await tx.insert(projectMembers).values(memberIds.map((userId) => ({ projectId: project.id, userId })));
-        }
-      }
+      if (members !== undefined) await replaceMembers(tx, project.id, members);
     });
 
     // What left the scope leaves the platform: the member machines keep their

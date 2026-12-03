@@ -698,3 +698,58 @@ describe("a firm's own data service", () => {
       VALUES (${orgId}, ${admin}, ${randomUUID()}, '{}'::jsonb)`))).rejects.toThrow();
   });
 });
+
+describe("LegalWork storage's folders", () => {
+  const scope = { documents: true, notes: true, tasks: false, recordings: false, metadata: true };
+  const sha = "a".repeat(64);
+  const json = async (response: Response) => await response.json() as Record<string, unknown>;
+  const ids = (list: unknown) => (Array.isArray(list) ? list : []).map((item: { id: string }) => item.id).sort();
+  const folders = async (bearer: string, since?: string) => await json(await call("GET", `/api/drive/folders${since ? `?updatedSince=${encodeURIComponent(since)}` : ""}`, bearer));
+  const projectsOf = async (bearer: string, since?: string) => await json(await call("GET", `/api/projects${since ? `?updatedSince=${encodeURIComponent(since)}` : ""}`, bearer));
+
+  it("share a folder with what is in it, with a role, and take it away again", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const owner = await token(admin), colleague = await token(member);
+    const clients = randomUUID(), acme = randomUUID(), claim = randomUUID();
+    expect((await call("POST", "/api/drive/folders", owner, { id: clients, name: "Clients" })).status).toBe(201);
+    expect((await call("POST", "/api/drive/folders", owner, { id: acme, name: "Acme", parentId: clients })).status).toBe(201);
+    expect((await call("POST", "/api/projects", owner, { id: claim, name: "Claim", scope, access: "members", parentId: acme })).status).toBe(201);
+    // A new folder is its maker's alone.
+    expect((await folders(colleague)).folders).toEqual([]);
+    expect((await projectsOf(colleague)).projects).toEqual([]);
+
+    // Shared as a viewer: the folder, the folder in it and the project in that, to read only.
+    const before = new Date(Date.now() - 1000).toISOString();
+    expect((await call("PATCH", `/api/drive/folders/${clients}`, owner, { members: [{ userId: member, role: "viewer" }] })).status).toBe(200);
+    const seen = await folders(colleague, before);
+    expect(ids(seen.folders)).toEqual([clients, acme].sort());
+    expect(seen.folders).toEqual(expect.arrayContaining([expect.objectContaining({ id: acme, parentId: clients, permission: "viewer" })]));
+    expect((await projectsOf(colleague, before)).projects).toEqual([expect.objectContaining({ id: claim, parentId: acme, permission: "viewer" })]);
+    expect((await call("POST", `/api/drive/folders/${acme}/blobs/${sha}`, colleague, { size: 1 })).status).toBe(403);
+    expect((await call("POST", `/api/projects/${claim}/blobs/${sha}`, colleague, { size: 1 })).status).toBe(403);
+    expect((await call("PATCH", `/api/drive/folders/${acme}`, colleague, { access: "org" })).status).toBe(403);
+    expect((await call("PATCH", `/api/drive/folders/${acme}`, colleague, { name: "ACME" })).status).toBe(403);
+
+    // An editor writes; a manager also shares, what is in the folder too.
+    expect((await call("PATCH", `/api/drive/folders/${clients}`, owner, { members: [{ userId: member, role: "editor" }] })).status).toBe(200);
+    expect((await call("POST", `/api/drive/folders/${acme}/blobs/${sha}`, colleague, { size: 1 })).status).toBe(200);
+    expect((await call("PATCH", `/api/drive/folders/${acme}`, colleague, { access: "org" })).status).toBe(403);
+    expect((await call("PATCH", `/api/drive/folders/${clients}`, owner, { members: [{ userId: member, role: "manager" }] })).status).toBe(200);
+    expect((await call("PATCH", `/api/projects/${claim}`, colleague, { access: "members", members: [{ userId: member, role: "manager" }] })).status).toBe(200);
+
+    // A folder never goes into itself or one inside it.
+    expect((await call("PATCH", `/api/drive/folders/${clients}`, owner, { parentId: acme })).status).toBe(400);
+    // Only an empty folder is removed.
+    expect((await call("DELETE", `/api/drive/folders/${clients}`, owner)).status).toBe(409);
+
+    // Taken away from the folder, what was shared only through it goes out of view, and listings say so.
+    expect((await call("PATCH", `/api/projects/${claim}`, owner, { members: [] })).status).toBe(200);
+    const later = new Date(Date.now() - 1000).toISOString();
+    expect((await call("PATCH", `/api/drive/folders/${clients}`, owner, { members: [] })).status).toBe(200);
+    const gone = await folders(colleague, later);
+    expect(gone.folders).toEqual([]);
+    expect(Array.isArray(gone.hidden) ? [...gone.hidden].sort() : gone.hidden).toEqual([clients, acme].sort());
+    expect((await projectsOf(colleague, later)).hidden).toEqual([claim]);
+  });
+});

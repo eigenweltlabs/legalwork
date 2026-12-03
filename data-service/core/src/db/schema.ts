@@ -6,6 +6,7 @@
 import { rowSecurityPolicies } from "./row-security.ts";
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   bigserial,
   boolean,
@@ -319,6 +320,7 @@ export const intakeTaskNotes = pgTable(
 // members. Admins are not implied — an Akte walled off from a colleague stays
 // walled off from an admin too.
 export const projectAccess = pgEnum("project_access", ["org", "members"]);
+export type ProjectRole = "viewer" | "editor" | "manager";
 
 export const projects = pgTable(
   "projects",
@@ -326,7 +328,11 @@ export const projects = pgTable(
     // Minted by the desktop, so a retried create is the same project.
     id: uuid("id").primaryKey(),
     // Shared storage infrastructure; a wiki has its own identity and no parent project.
-    kind: text("kind").$type<"project" | "wiki">().notNull().default("project"),
+    // A folder is one of LegalWork storage's folders: its loose files are its documents.
+    kind: text("kind").$type<"project" | "wiki" | "folder">().notNull().default("project"),
+    // The folder a folder or project is in, in LegalWork storage. Whoever may see
+    // a folder sees what is in it (projects/access.ts).
+    parentId: uuid("parent_id").references((): AnyPgColumn => projects.id, { onDelete: "set null" }),
     orgId: text("org_id")
       .notNull()
       ,
@@ -341,6 +347,8 @@ export const projects = pgTable(
     // What syncs: documents, notes, tasks, recordings, metadata (booleans).
     scope: jsonb("scope").$type<Record<string, boolean>>().notNull(),
     access: projectAccess("access").notNull().default("members"),
+    // The firm's role when `access` is `org`: viewer, editor or manager.
+    orgRole: text("org_role").$type<ProjectRole>().notNull().default("editor"),
     // Per-key last-writer-wins, as intake_tasks.field_times: `name`,
     // `personalization`, `fieldOrder` and `field:<id>`.
     fieldTimes: jsonb("field_times")
@@ -366,7 +374,9 @@ export const projects = pgTable(
   (t) => [
     index("projects_org_updated").on(t.orgId, t.updatedAt),
     index("projects_org_kind_updated").on(t.orgId, t.kind, t.updatedAt),
-    check("projects_kind_check", sql`${t.kind} in ('project', 'wiki')`),
+    check("projects_kind_check", sql`${t.kind} in ('project', 'wiki', 'folder')`),
+    check("projects_org_role_check", sql`${t.orgRole} in ('viewer', 'editor', 'manager')`),
+    index("projects_parent").on(t.parentId),
     ...rowSecurityPolicies("projects"),
   ],
 ).enableRLS();
@@ -410,9 +420,12 @@ export const projectMembers = pgTable(
       .notNull()
       .references(() => projects.id, { onDelete: "cascade" }),
     userId: text("user_id").notNull(),
+    // Viewers read, editors also write, managers also change who has access.
+    role: text("role").$type<ProjectRole>().notNull().default("editor"),
     addedAt: timestamp("added_at").notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.projectId, t.userId] }), index("project_members_user").on(t.userId), ...rowSecurityPolicies("project_members")],
+  (t) => [primaryKey({ columns: [t.projectId, t.userId] }), index("project_members_user").on(t.userId),
+    check("project_members_role_check", sql`${t.role} in ('viewer', 'editor', 'manager')`), ...rowSecurityPolicies("project_members")],
 ).enableRLS();
 
 // The project's documents as they stand now. A path is unique regardless of
