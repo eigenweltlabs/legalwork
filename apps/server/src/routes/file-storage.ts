@@ -61,8 +61,6 @@ import { storageDocumentText } from "../file-storage/document-text.js";
 type Options = {
   preparation: DocumentPreparation;
   onProjectFoldersChanged?: (workspaceId: string) => Promise<void>;
-  /** The drives on this computer (Files page). */
-  drives?: boolean;
   projectRole?: (workspaceId: string) => Promise<"owner" | "member" | null>;
   onProjectRenamed?: (workspaceId: string, name: string) => Promise<void>;
   routes: Route[];
@@ -95,7 +93,7 @@ async function legalStorageFolder(adapter: LegalStorageAdapter, path: string): P
 
 export function registerStorageRoutes({
   preparation,
-  onProjectFoldersChanged, onProjectRenamed, projectRole, drives,
+  onProjectFoldersChanged, onProjectRenamed, projectRole,
   routes,
   config,
   jsonResponse,
@@ -165,7 +163,7 @@ export function registerStorageRoutes({
       }
       const workspaceId = await workspace(ctx);
       if (storageId === LEGALWORK_DRIVE_ID) return bound(workspaceId, storageId, (await legalStorageHere()).adapter);
-      const root = drives ? await driveRootFolder(storageId) : null;
+      const root = await driveRootFolder(storageId);
       if (!root) throw new ApiError(404, "storage_not_found", "This drive is not available on this computer. Connect it and try again.");
       return bound(workspaceId, storageId, diskDriveAdapter(config, root));
     }
@@ -297,7 +295,7 @@ export function registerStorageRoutes({
       ...(shared.unavailable ? { unavailableRoots: shared.unavailable.filter(item => owner || !item.ownerOnly).map(item => item.root) } : {}),
       roots: [
         ...(firm === null ? [] : [{ id: LEGALWORK_DRIVE_ID, name: "Legal storage", kind: "firm", writable: canWrite(ctx) }]),
-        ...(drives ? (await diskLocations()).map((item) => ({ id: item.id, name: item.name, kind: "disk", service: item.service, writable: canWrite(ctx), localPath: item.root })) : []),
+        ...(await diskLocations()).map((item) => ({ id: item.id, name: item.name, kind: "disk", service: item.service, writable: canWrite(ctx), localPath: item.root })),
         ...linkedRoots, ...connections
         .map((item) => ({
           id: item.id,
@@ -448,7 +446,7 @@ export function registerStorageRoutes({
     requireClientScope(ctx, "collaborator");
     ensureWritable(config);
     const firm = ctx.params.storageId === LEGALWORK_DRIVE_ID;
-    if (!firm && !(drives && isDrive(ctx.params.storageId))) throw new ApiError(400, "folder_link_unsupported", "Only folders in Legal storage or on a drive on this computer can name a client or matter.");
+    if (!firm && !isDrive(ctx.params.storageId)) throw new ApiError(400, "folder_link_unsupported", "Only folders in Legal storage or on a drive on this computer can name a client or matter.");
     const body = z.object({ path: z.string().max(4096), record: folderLinkSchema.nullable() }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
     if (!body.success) throw new ApiError(400, "invalid_folder_link", "Choose a client or matter for the folder.");
     await workspace(ctx);

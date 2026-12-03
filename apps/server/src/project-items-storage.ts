@@ -25,11 +25,16 @@ export function projectItemsStorage(client: IntakeClient, projectId: string): St
   const pathOf = (kind: ProjectItemKind, key: string) => kind === "review" ? `${REVIEW_SYNC_PREFIX}/${key}` : key;
   // One listing per round, kept up to date with this round's own writes.
   let listing: Promise<Map<string, Item>> | null = null;
-  const items = () => listing ??= listRemoteProjectItems(client, projectId).then((items) => new Map(items.flatMap((item): [string, Item][] => {
-    if (item.deletedAt || typeof item.body !== "string") return [];
-    const path = pathOf(item.kind, item.key);
-    return [[path.toLowerCase(), { path, kind: item.kind, key: item.key, body: item.body, sha256: sha256(item.body) }]];
-  })));
+  // Pages come in change order: an item changed while they were read comes again later, and the later one holds.
+  const items = () => listing ??= listRemoteProjectItems(client, projectId).then((list) => {
+    const live = new Map<string, Item>();
+    for (const item of list) {
+      const path = pathOf(item.kind, item.key);
+      if (item.deletedAt || item.body === null) live.delete(path.toLowerCase());
+      else live.set(path.toLowerCase(), { path, kind: item.kind, key: item.key, body: item.body, sha256: sha256(item.body) });
+    }
+    return live;
+  });
   const find = async (path: string) => (await items()).get(path.toLowerCase()) ?? null;
   const missing = () => new ApiError(404, "storage_not_found", "The item was not found.");
   const toEntry = (item: Item): StorageEntry => ({ ...entry(item.path, "file", Buffer.byteLength(item.body), null), version: item.sha256 });

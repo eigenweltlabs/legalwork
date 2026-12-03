@@ -346,7 +346,8 @@ export function workspaceContentPath(workspace: { path: string; contentPath?: st
 }
 
 /** Existing attachment links retain their suffix while their base moves locally. */
-export function workspaceFileRoot(workspace: { path: string; contentPath?: string | null }, file: string): string {
+export function workspaceFileRoot(workspace: { path: string; contentPath?: string | null; notesInHome?: boolean }, file: string): string {
   const normalized = file.replaceAll("\\", "/").replace(/^\.\//, "");
-  return /^(?:\.opencode|\.legalwork)(?:\/|$)/.test(normalized) ? workspace.path : workspaceContentPath(workspace);
+  // A layout 2 project's notes are in its own folder, beside its data, not in a connected one.
+  return /^(?:\.opencode|\.legalwork)(?:\/|$)/.test(normalized) || (workspace.notesInHome && /^Notes(?:\/|$)/.test(normalized)) ? workspace.path : workspaceContentPath(workspace);
 }

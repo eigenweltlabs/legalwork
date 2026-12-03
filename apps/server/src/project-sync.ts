@@ -42,6 +42,7 @@ import {
   patchRemoteProject,
   PROJECT_MAX_FILE_BYTES,
   type RemoteProject,
+  type RemoteProjectCreate,
 } from "./eigenwelt-projects.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { syncCalendarSubscriptions } from "./calendar/subscriptions.js";
@@ -370,8 +371,9 @@ async function pushOne(
       if (!await layoutTwo(workspace)) await shareProjectFolders(workspace).catch(() => false);
       const details = await readProjectDetails(workspace.path);
       const folders = details.layout === 2 ? null : joinProjectRemote(details.remote, details.sharedFolders);
+      const layout: RemoteProjectCreate["layout"] = details.layout;
       const remote = await platform.createProject(client, {
-        ...(details.layout === 2 ? { layout: 2 as const } : {}),
+        ...(layout ? { layout } : {}),
         id: link.projectId,
         name: nameOf(workspace),
         fields: link.settings.scope.metadata ? details.fields : [],
@@ -396,14 +398,15 @@ async function pushOne(
         remoteUpdatedAt: remote.updatedAt,
         lastError: null,
       });
-      if (details.layout === 2) await pushConnections(platform, client, link.projectId, details);
+      for (const folder of details.folders ?? []) if (folder.shared) await pushConnection(config, platform, client, link, folder.id);
       return;
     }
-    case "connections": {
-      const workspace = workspaceOf(config, link.workspaceId);
-      if (workspace) await pushConnections(platform, client, projectId, await readProjectDetails(workspace.path));
+    case "connection":
+      await pushConnection(config, platform, client, link, op.id);
       return;
-    }
+    case "connection-removed":
+      await platform.connections.delete(client, projectId, op.id);
+      return;
     case "remote": {
       const result = await platform.patchProject(client, projectId, { remote: op.remote, changedAt: op.changedAt });
       if (result.project && result.project.remote == null) throw new ApiError(503, "project_remote_upgrade_required", "The team service needs an update before folder mappings can sync.");
@@ -432,16 +435,22 @@ async function pushOne(
   }
 }
 
-/** The connections the project shares go to the firm, each by its id; those it shares no more leave. */
-async function pushConnections(platform: ProjectSyncPlatform, client: IntakeClient, projectId: string, details: ProjectDetails): Promise<void> {
-  const shared = (details.folders ?? []).flatMap((folder, position) => folder.shared && folder.kind !== "local" ? [{ folder, position }] : []);
-  // Taken off this computer only: not this computer's to take off the project.
-  const kept = new Set([...shared.map(({ folder }) => folder.id), ...details.removedSharedFolders ?? []]);
-  for (const { folder, position } of shared) {
-    await platform.connections.put(client, projectId, { id: folder.id, position, kind: folder.kind === "cloud" ? "cloud" : "legal-storage", name: folder.name, folderId: folder.folderId ?? null, remote: folder.remote ?? null });
-  }
-  for (const connection of await platform.connections.list(client, projectId)) {
-    if (!kept.has(connection.id)) await platform.connections.delete(client, projectId, connection.id);
+/**
+ * A shared connection goes to the firm as it is now, at its place in the
+ * list. Gone or shared no more meanwhile, nothing goes: its own change
+ * follows. Refused (not this member's to share), it stays on this computer.
+ */
+async function pushConnection(config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, link: ProjectLink, id: string): Promise<void> {
+  const workspace = workspaceOf(config, link.workspaceId);
+  const folders = workspace ? (await readProjectDetails(workspace.path)).folders ?? [] : [];
+  const position = folders.findIndex((folder) => folder.id === id);
+  const folder = folders[position];
+  if (!workspace || !folder?.shared || folder.kind === "local") return;
+  try {
+    await platform.connections.put(client, link.projectId, { id, position, kind: folder.kind, name: folder.name, folderId: folder.folderId ?? null, remote: folder.remote ?? null });
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 403)) throw error;
+    await updateProjectFolders(workspace.path, (current) => current.map((entry) => entry.id === id ? { ...entry, shared: false } : entry));
   }
 }
 
@@ -451,7 +460,7 @@ async function pushConnections(platform: ProjectSyncPlatform, client: IntakeClie
  * A connection shared no more leaves; its own folders stay where they are.
  */
 async function pullConnections(config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, store: ProjectSyncStore, link: ProjectLink, workspace: WorkspaceInfo): Promise<void> {
-  if (store.pendingOps(link.projectId).some((op) => op.kind === "connections" || op.kind === "create")) return;
+  if (store.pendingOps(link.projectId).some((op) => op.kind === "connection" || op.kind === "connection-removed" || op.kind === "create")) return;
   const details = await readProjectDetails(workspace.path);
   const removed = new Set(details.removedSharedFolders ?? []);
   const firm = (await platform.connections.list(client, link.projectId)).sort((a, b) => a.position - b.position).flatMap((connection): ProjectFolder[] =>
@@ -616,7 +625,8 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
   };
   store.saveLink(link);
   if (remote.layout === 2) await updateProjectFolders(workspace.path, (folders) => folders);
-  else if (origin === "remote") store.ownCopy(workspace.id, remote.id, await canonicalFilePath(workspaceContentPath(workspace)));
+  // A layout 2 copy is its own folder only: that is what sync made, and may take away again.
+  if (origin === "remote") store.ownCopy(workspace.id, remote.id, await canonicalFilePath(remote.layout === 2 ? workspace.path : workspaceContentPath(workspace)));
   if (remote.scope.metadata) await applyRemoteDetails(config, store, link, workspace, remote);
   if (remote.remote && remote.layout !== 2) await applyRemoteFolders(workspace, remote.remote);
   const tasks = await taskStore(config);
@@ -725,6 +735,8 @@ async function localChanges(config: ServerConfig, store: ProjectSyncStore, link:
     }
   }
   for (const key of base.keys()) if (!seen.has(key)) changed += 1;
+  // A layout 2 copy's own folder never syncs: what is in it is only here.
+  if (items && workspace) changed += (await readdir(join(workspace.path, "files"), { recursive: true, withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile() && !syncExcluded(entry.name)).length;
   return { pending: changed + pending, available: true };
 }
 
@@ -754,8 +766,13 @@ async function removeCopy(config: ServerConfig, store: ProjectSyncStore, link: P
   const workspace = workspaceOf(config, link.workspaceId);
   (await calendarStore(config)).withdraw(link.workspaceId, false);
   if (workspace && await layoutTwo(workspace)) {
-    // A layout 2 copy is its own folder only: its connections' folders are never its to delete.
-    if (resolve(workspace.path).startsWith(resolve(config.projectsDirectory || defaultProjectRoot()) + sep)) await rm(workspace.path, { recursive: true, force: true });
+    // A layout 2 copy is its own folder only; its connections' folders are never its to delete. It goes only when
+    // sync made it and nothing in it is only here (files in its own folder, notes not synced yet); else it stays, as unowned folders do.
+    const home = await canonicalFilePath(workspace.path);
+    const owned = store.ownedCopy(workspace.id);
+    const ours = owned?.projectId === link.projectId && owned.contentPath === home && home.startsWith(await canonicalFilePath(config.projectsDirectory || defaultProjectRoot()) + sep);
+    const changes = await localChanges(config, store, link, workspace.path);
+    if (ours && changes.available && changes.pending === 0) await rm(home, { recursive: true, force: true });
     await unregisterWorkspace(config, workspace);
     removedWorkspaces.set(keyOf(config), (removedWorkspaces.get(keyOf(config)) ?? new Set<string>()).add(workspace.id));
     await refreshMirrorDemand(config).catch(() => undefined);
@@ -815,22 +832,6 @@ async function onHidden(config: ServerConfig, store: ProjectSyncStore, link: Pro
   return true;
 }
 
-/**
- * Whether a project is a record with folder connections: as the firm says,
- * or, from a firm that does not keep it, as its notes, reviews or shared
- * folders show.
- */
-async function layoutOf(platform: ProjectSyncPlatform, client: IntakeClient, remote: RemoteProject): Promise<2 | null> {
-  if (remote.layout !== undefined) return remote.layout;
-  try {
-    const items = await platform.items(client, remote.id).listFiles?.("");
-    return (items?.entries.length ?? 0) > 0 || (await platform.connections.list(client, remote.id)).length > 0 ? 2 : null;
-  } catch (error) {
-    if (roundStopper(error)) throw error;
-    return null;
-  }
-}
-
 async function pullChanges(
   config: ServerConfig,
   platform: ProjectSyncPlatform,
@@ -852,7 +853,7 @@ async function pullChanges(
       listed.add(remote.id);
       const link = store.linkByProject(remote.id);
       if (link) await applyRemote(config, store, link, remote);
-      else if (await arrive(config, store, orgId, { ...remote, layout: await layoutOf(platform, client, remote) })) arrived += 1;
+      else if (await arrive(config, store, orgId, remote)) arrived += 1;
       if (newest === null || remote.updatedAt > newest) newest = remote.updatedAt;
       pulled += 1;
     }
@@ -1189,8 +1190,6 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
       }
     }
     signal.throwIfAborted();
-    // Last, so the folders of projects that arrived this round are there already.
-    if (!uploadOnly) await syncLegalStorage(config);
     roundStates.set(key, { offline: false, error: null, at: Date.now() });
     // Tasks published this round go up with the task sync (which waits for a
     // project's first upload before sending its tasks); a project that
@@ -1202,6 +1201,8 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
     // Offline or busy: try again soon (backing off), so changes made meanwhile go as soon as the firm answers again.
     if (unreachable(error)) followUp.stale = true;
   }
+  // Last, so the folders of projects that arrived this round are there already; also when the round failed.
+  if (!local && !signal.aborted) await syncLegalStorage(config);
   if (platform === REAL_PLATFORM && !local && !signal.aborted) {
     try { await syncCalendarSubscriptions(config); }
     catch (error) { result.error ??= messageOf(error); }
@@ -1342,6 +1343,8 @@ export function startProjectSyncTimer(
   }, intervalMs);
   timer.unref?.();
   scheduleProjectSync(config, firstRoundDelayMs);
+  // The mirrors projects here connect start with the server, whether or not a round gets through.
+  void syncLegalStorage(config);
   return () => {
     clearInterval(timer);
     const pending = pendingRounds.get(key);
@@ -1772,12 +1775,13 @@ export async function noteProjectFoldersChanged(config: ServerConfig, workspaceI
   scheduleProjectSync(config);
 }
 
-/** A layout 2 project's connections changed: the firm hears of those it shares. */
-export async function noteProjectConnectionsChanged(config: ServerConfig, workspaceId: string): Promise<void> {
+/** A layout 2 project's shared connections changed (`put`) or were taken off the project (`removed`): the firm hears of each. */
+export async function noteConnectionChanges(config: ServerConfig, workspaceId: string, put: string[], removed: string[]): Promise<void> {
   const store = await projectSyncStore(config);
   const link = store.linkByWorkspace(workspaceId);
-  if (!link || link.state !== "active") return;
-  store.enqueue(link.projectId, { kind: "connections" });
+  if (!link || link.state !== "active" || put.length + removed.length === 0) return;
+  for (const id of put) store.enqueue(link.projectId, { kind: "connection", id });
+  for (const id of removed) store.enqueue(link.projectId, { kind: "connection-removed", id });
   scheduleProjectSync(config);
 }
 

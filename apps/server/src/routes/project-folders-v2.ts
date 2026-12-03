@@ -5,6 +5,7 @@ import { projectFolderInputSchema } from "../project-schema.js";
 import { ApiError } from "../errors.js";
 import {
   addConnection,
+  allowConnectionDeletions,
   copyToLegalStorage,
   makeMain,
   projectAccessGaps,
@@ -57,6 +58,7 @@ export function registerProjectFolderV2Routes(options: {
     setConnectionShared(config, workspace, ctx.params.connectionId, (await body(ctx, z.object({ shared: z.boolean() }).strict())).shared));
   changing("POST", `${base}/:connectionId/copy-to-legal-storage`, async (ctx, workspace) =>
     copyToLegalStorage(config, workspace, ctx.params.connectionId, await body(ctx, z.object({ parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict())));
+  changing("POST", `${base}/:connectionId/allow-deletions`, (ctx, workspace) => allowConnectionDeletions(config, workspace, ctx.params.connectionId));
   addRoute(routes, "POST", `${base}/sync`, "client", async (ctx) => {
     await syncProjectMirrors(config, await resolveWorkspace(config, ctx.params.id));
     return jsonResponse({ ok: true });

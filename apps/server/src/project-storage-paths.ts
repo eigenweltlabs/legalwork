@@ -3,8 +3,8 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { ApiError } from "./errors.js";
 
 export { workspaceContentPath };
-/** `folders`: further folders the user connected to the project, addressed by absolute path. */
-export type WorkspaceRoots = { path: string; contentPath?: string | null; previousPath?: string | null; previousPaths?: readonly string[]; folders?: readonly string[] };
+/** `folders`: further folders the user connected to the project, addressed by absolute path. `notesInHome`: a layout 2 project, whose `Notes/` is in its own folder. */
+export type WorkspaceRoots = { path: string; contentPath?: string | null; previousPath?: string | null; previousPaths?: readonly string[]; folders?: readonly string[]; notesInHome?: boolean };
 const support = (path: string) => /^(?:\.opencode|\.legalwork)(?:[\\/]|$)/.test(path);
 const inside = (root: string, path: string) => {
   const suffix = relative(root, path);

@@ -217,6 +217,7 @@ export async function moveLocalProjectFolder(config: ServerConfig, workspace: Wo
  */
 export async function relocateLocalProject(config: ServerConfig, workspace: WorkspaceInfo, folderPath: string): Promise<WorkspaceInfo> {
   const moved: WorkspaceInfo = { ...workspace, contentPath: await canonicalFilePath(resolve(folderPath)) };
+  await assertProjectFolderIndependent(moved.contentPath ?? folderPath, await new WikiStore(config).list({ registrationsOnly: true }));
   config.workspaces = config.workspaces.map((entry) => entry.id === workspace.id ? moved : entry);
   await commitRegisteredEngineProjects(config, () => persistServerWorkspaceState(config, [moved]), moved);
   return moved;

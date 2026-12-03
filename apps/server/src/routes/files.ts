@@ -577,7 +577,6 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     jsonResponse,
     readJsonBody,
     ensureWritable,
-    requireApproval,
     requireClientScope,
     resolveWorkspace,
     resolveInboxEnabled,
@@ -586,11 +585,21 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     scopeRank,
   } = options;
   const fileSessions = new FileSessionStore();
-  // Folders the user connected to the project are opened and saved by their absolute paths; a layout 2 project's are its connections' folders here.
+  // Folders the user connected to the project are opened and saved by their absolute paths; a layout 2 project's are its connections' folders here, and its notes are in its own folder.
   const withConnectedFolders = async (workspace: WorkspaceInfo) => {
-    const folders = [...(await readProjectDetails(workspace.path).catch(() => null))?.localFolders?.map(folder => folder.path) ?? [],
+    const details = await readProjectDetails(workspace.path).catch(() => null);
+    const folders = [...details?.localFolders?.map(folder => folder.path) ?? [],
       ...(await projectConnectionFolders(config, workspace)).flatMap(folder => folder.localPath ? [folder.localPath] : [])];
-    return folders.length ? { ...workspace, folders } : workspace;
+    return { ...workspace, ...(folders.length ? { folders } : {}), ...(details?.layout === 2 ? { notesInHome: true } : {}) };
+  };
+  // Nothing is written into a Legal storage folder the user may only read.
+  const requireApproval: typeof options.requireApproval = async (ctx, input) => {
+    const workspace = config.workspaces.find(entry => entry.id === input.workspaceId);
+    const readOnly = workspace ? await Promise.all((await projectConnectionFolders(config, workspace)).flatMap(folder => folder.readOnly && folder.localPath ? [canonicalFilePath(folder.localPath)] : [])) : [];
+    const paths = readOnly.length ? await Promise.all((input.paths ?? []).map(path => canonicalFilePath(path))) : [];
+    if (paths.some(path => readOnly.some(root => path === root || path.startsWith(root + sep))))
+      throw new ApiError(403, "folder_read_only", "You may only read this folder in Legal storage. Ask its owner for access to change it.");
+    return options.requireApproval(ctx, input);
   };
 
   const serializeFileSession = (session: {
@@ -1257,7 +1266,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     const requested = (ctx.url.searchParams.get("path") ?? "").trim();
     // An empty path lists the workspace root; normalizeWorkspaceRelativePath rejects it.
     // A connected folder is listed from its own top, addressed by its absolute path.
-    const connectedRoot = "folders" in workspace && isAbsolute(requested) && workspace.folders.some(folder => resolve(folder) === resolve(requested));
+    const connectedRoot = isAbsolute(requested) && (workspace.folders ?? []).some(folder => resolve(folder) === resolve(requested));
     const relativePath = !requested ? "" : connectedRoot ? resolve(requested) : normalizeProjectFileReference(workspace, requested, { allowSubdirs: true });
     const absPath = connectedRoot ? relativePath : relativePath ? resolveProjectFile(workspace, relativePath) : resolve(workspaceContentPath(workspace));
     if (!(await exists(absPath))) {

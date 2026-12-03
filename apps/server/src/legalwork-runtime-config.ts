@@ -1,6 +1,6 @@
 import { firmMcpDefinition, firmMcpName } from "./firm-client-mcp.js";
 import { primaryContentFolderRules, projectFilePermissionRules, localProjectReferenceRoots } from "./project-storage.js";
-import { projectConnectionFolders } from "./project-connections.js";
+import { layoutTwo, projectConnectionFolders } from "./project-connections.js";
 import { legalworkAssistantToolsPluginPath } from "./legalwork-extensions-plugin-path.js";
 import { ASSISTANT_BROWSER_AGENT, ASSISTANT_BROWSER_WORKER_INSTRUCTIONS } from "./assistant-browser.js";
 import { PROJECT_TASK_AGENT, ALL_PROJECTS_TASK_AGENT, projectTaskPermissions, allProjectTaskPermissions } from "./scheduled-tasks/access.js";
@@ -332,6 +332,7 @@ export async function buildLegalworkRuntimeSettings(
   const registered = config?.workspaces.find((item) => item.id === workspaceId);
   const workspace = registered ? await localProjectReferenceRoots(registered) : undefined;
   // A layout 2 project's folders: open to the agent like connected folders; a folder the user may only read, read only.
+  const layout2 = registered ? await layoutTwo(registered) !== null : false;
   const connected = config && registered ? (await projectConnectionFolders(config, registered)).flatMap((folder) =>
     folder.localPath ? [{ resource: `${folder.localPath.replaceAll("\\", "/").replace(/\/$/, "")}/*`, readOnly: folder.readOnly === true }] : []) : [];
   const permission = [
@@ -372,7 +373,7 @@ export async function buildLegalworkRuntimeSettings(
     ...runtimeEngineConfiguration(runtimeConfig),
     instructions: [...(runtimeConfig.instructions ?? []).map(path => workspace ? connectedConfigurationPath(workspace, path) : path),
       // A layout 2 project's folders are documents, never instructions.
-      ...(workspace?.contentPath && !connected.length ? [join(workspace.contentPath, "AGENTS.md")] : [])],
+      ...(workspace?.contentPath && !layout2 ? [join(workspace.contentPath, "AGENTS.md")] : [])],
     permissions: permission,
     experimental: { ...runtimeConfig.experimental, todo: true },
     skills: library.skills.map(skill => dirname(skill.path)),

@@ -12,7 +12,7 @@ import { cloudRoots } from "../cloud-folder.js";
 import { networkMounts } from "../folder-location.js";
 import { workspaceContentPath } from "../project-storage.js";
 import { isTimekeepingProject } from "../time-capture/profile.js";
-import type { ServerConfig, WorkspaceInfo } from "../types.js";
+import type { ServerConfig } from "../types.js";
 import { conflict, ensureFileSize, pageEntries, receiveFile, type DownloadedFile, type FileData, type FileInfo, type StorageAdapter, type WriteCondition } from "./common.js";
 
 /**
@@ -27,8 +27,6 @@ const DISK_PREFIX = "disk:";
 const LINK_FILE = ".legalwork-folder.json";
 
 export type DiskLocation = { id: string; name: string; service: string; root: string };
-/** drive-projects.ts's hooks. */
-export type DriveHooks = { renameProject(workspace: WorkspaceInfo, name: string): Promise<void> };
 export type RecordDirectory = { directoryId: string; records: Map<string, BackOfficeRecord> } | null;
 
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
@@ -129,16 +127,6 @@ export async function writeFolderLink(folder: string, link: FolderLink | null): 
   else await rm(join(folder, LINK_FILE), { force: true });
 }
 
-/** The record the folder or the nearest folder above it names. */
-export async function nearestFolderLink(folder: string): Promise<FolderLink | null> {
-  for (let current = resolve(folder), depth = 0; depth < 64; current = dirname(current), depth++) {
-    const link = await readFolderLink(current);
-    if (link) return link;
-    if (dirname(current) === current) break;
-  }
-  return null;
-}
-
 /** The nearest matter and the nearest client the folder or the folders above it name: a project there gets both. */
 export async function folderRecords(folder: string): Promise<{ matter?: FolderLink; client?: FolderLink }> {
   const found: { matter?: FolderLink; client?: FolderLink } = {};
@@ -158,13 +146,6 @@ export async function driveFolder(storageId: string, path: string): Promise<stri
   const folder = await real(join(root, ...path.split("/").filter(Boolean)));
   if (!within(root, folder) || !(await isFolder(folder))) throw missing();
   return folder;
-}
-
-/** The local projects whose folders are in a folder. */
-export async function projectsInFolder(config: ServerConfig, folder: string): Promise<WorkspaceInfo[]> {
-  const path = await real(folder);
-  const roots = await projectRoots(config);
-  return localProjects(config).filter((_workspace, index) => within(path, roots[index]));
 }
 
 // --- The drive --------------------------------------------------------------------

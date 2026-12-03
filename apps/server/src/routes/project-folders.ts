@@ -78,7 +78,13 @@ export function registerProjectFolderRoutes(options: {
   };
   /** A cloud folder connected to a layout 2 project: its reference, bound to this project like a linked folder. */
   const reference = async (workspace: WorkspaceInfo, connectionId: string, path: string, ctx?: RequestContext): Promise<ProjectRemoteFolder> => {
-    const [prepared] = await prepare([{ sourceWorkspaceId: workspace.id, connectionId, path }], ctx);
+    // Wherever this computer has the connection: the project's own workspace first, else any other.
+    const candidates = [workspace.id, ...config.workspaces.filter((entry) => entry.workspaceType === "local" && entry.id !== workspace.id).map((entry) => entry.id)];
+    let sourceWorkspaceId = workspace.id;
+    for (const candidate of candidates) {
+      if (await lookup(candidate, connectionId).then(() => true, () => false)) { sourceWorkspaceId = candidate; break; }
+    }
+    const [prepared] = await prepare([{ sourceWorkspaceId, connectionId, path }], ctx);
     if (!prepared) throw new ApiError(400, "invalid_project_folders", "Choose a cloud folder.");
     await bindings.save(workspace.id, prepared.location, prepared.sourceWorkspaceId);
     return prepared.location;
