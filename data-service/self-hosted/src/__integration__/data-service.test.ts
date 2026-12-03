@@ -752,4 +752,40 @@ describe("Legal storage's folders", () => {
     expect(Array.isArray(gone.hidden) ? [...gone.hidden].sort() : gone.hidden).toEqual([clients, acme].sort());
     expect((await projectsOf(colleague, later)).hidden).toEqual([claim]);
   });
+
+  it("what is shared deeper in sits where it is: the folders above by name only", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const owner = await token(admin), colleague = await token(member);
+    const clients = randomUUID(), acme = randomUUID(), claims = randomUUID(), other = randomUUID(), claim = randomUUID();
+    expect((await call("POST", "/api/drive/folders", owner, { id: clients, name: "Clients" })).status).toBe(201);
+    expect((await call("POST", "/api/drive/folders", owner, { id: acme, name: "Acme", parentId: clients })).status).toBe(201);
+    expect((await call("POST", "/api/drive/folders", owner, { id: claims, name: "Claims", parentId: acme })).status).toBe(201);
+    expect((await call("POST", "/api/drive/folders", owner, { id: other, name: "Other client", parentId: clients })).status).toBe(201);
+    expect((await call("POST", "/api/projects", owner, { id: claim, name: "Claim", scope, access: "members", parentId: other })).status).toBe(201);
+    expect((await folders(colleague)).limited).toEqual([]);
+
+    // A folder and a project shared deep in: the folders above them come by name and place only.
+    expect((await call("PATCH", `/api/drive/folders/${claims}`, owner, { members: [{ userId: member, role: "editor" }] })).status).toBe(200);
+    expect((await call("PATCH", `/api/projects/${claim}`, owner, { members: [{ userId: member, role: "viewer" }] })).status).toBe(200);
+    const seen = await folders(colleague);
+    expect(ids(seen.folders)).toEqual([claims]);
+    const limited = Array.isArray(seen.limited) ? seen.limited : [];
+    expect([...limited].sort((left, right) => String(left.id).localeCompare(String(right.id))))
+      .toEqual([{ id: clients, name: "Clients", parentId: null }, { id: acme, name: "Acme", parentId: clients }, { id: other, name: "Other client", parentId: clients }]
+        .sort((left, right) => left.id.localeCompare(right.id)));
+    // Nothing else in them: not their files, not their sharing, not a folder in them.
+    expect((await call("GET", `/api/drive/folders/${acme}`, colleague)).status).toBe(404);
+    expect((await call("GET", `/api/drive/folders/${acme}/files`, colleague)).status).toBe(404);
+    expect((await call("POST", "/api/drive/folders", colleague, { id: randomUUID(), name: "Mine", parentId: acme })).status).toBe(403);
+    // Inside what is shared, the colleague adds as usual.
+    expect((await call("POST", "/api/drive/folders", colleague, { id: randomUUID(), name: "Drafts", parentId: claims })).status).toBe(201);
+
+    // Shared from the top, the folders are the colleague's to see, no longer limited.
+    expect((await call("PATCH", `/api/drive/folders/${clients}`, owner, { members: [{ userId: member, role: "viewer" }] })).status).toBe(200);
+    expect((await folders(colleague)).limited).toEqual([]);
+    // And taken away again: only what was shared deeper in stays, with its path.
+    expect((await call("PATCH", `/api/drive/folders/${clients}`, owner, { members: [] })).status).toBe(200);
+    expect(ids((await folders(colleague)).limited)).toEqual([clients, acme, other].sort());
+  });
 });

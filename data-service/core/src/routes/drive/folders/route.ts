@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { db } from "../../../db/client.ts";
 import { projectMembers, projects } from "../../../db/schema.ts";
-import { serializeFolders } from "../../../drive/wire.ts";
+import { limitedFolders, serializeFolders } from "../../../drive/wire.ts";
 import { projectVisible } from "../../../projects/access.ts";
 import { checkedParent, ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../../projects/sharing.ts";
 import { assertProjectSharing, loadVisibleProject, MemberIdsSchema, ProjectAccessSchema, ProjectNameSchema } from "../../../projects/wire.ts";
@@ -18,7 +18,8 @@ const QuerySchema = z.object({ updatedSince: z.iso.datetime().nullable(), cursor
 /**
  * The folders of Legal storage the caller sees, changed since a time, in
  * pages; with `hidden`, those changed since that are no longer in view (their
- * access, or a folder's they are in, changed, or they were removed).
+ * access, or a folder's they are in, changed, or they were removed). The
+ * first page also names every folder above those, by name only (`limited`).
  */
 async function GETWithDatabase(req: Request) {
   try {
@@ -45,6 +46,7 @@ async function GETWithDatabase(req: Request) {
       folders: await serializeFolders(page, caller),
       nextCursor: rows.length > PAGE_SIZE ? (page[page.length - 1]?.id ?? null) : null,
       ...(hidden === undefined ? {} : { hidden }),
+      ...(query.cursor === null ? { limited: await limitedFolders(caller) } : {}),
     });
   } catch (err) { return intakeErrorResponse(err); }
 }
