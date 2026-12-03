@@ -226,6 +226,8 @@ export type StorageEntry = {
   limited?: boolean;
   /** Legal storage: shared with anyone besides its owner, the folder itself or a folder it is in (not set on projects' folders). */
   shared?: boolean;
+  /** Legal storage: what this user may do here (a file: its folder's role). */
+  permission?: "viewer" | "editor" | "manager" | "limited";
 };
 /** The Back Office client or matter a folder on a drive names: projects made in it get that record. */
 export const folderLinkSchema = z.object({
@@ -243,6 +245,8 @@ export type StorageFolder = {
   limited?: boolean;
   /** Legal storage: the folder, or one it is in, is shared with anyone besides its owner. */
   shared?: boolean;
+  /** Legal storage: what this user may do in the folder. */
+  permission?: "viewer" | "editor" | "manager" | "limited";
 };
 // Window navigation transfers retain the source connection, never just its
 // temporary local working path (which would lose read-only/publish semantics).
