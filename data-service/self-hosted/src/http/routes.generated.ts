@@ -10,47 +10,59 @@ import * as r7 from "@teameigenweltlabs/data-service-core/routes/calendar/remind
 import * as r8 from "@teameigenweltlabs/data-service-core/routes/desktop/policy/route";
 import * as r9 from "@teameigenweltlabs/data-service-core/routes/desktop/policy/secrets/route";
 import * as r10 from "@teameigenweltlabs/data-service-core/routes/desktop/settings/route";
-import * as r11 from "@teameigenweltlabs/data-service-core/routes/drive/folders/route";
-import * as r12 from "@teameigenweltlabs/data-service-core/routes/drive/folders/[id]/route";
-import * as r13 from "@teameigenweltlabs/data-service-core/routes/drive/folders/[id]/blobs/[sha]/route";
-import * as r14 from "@teameigenweltlabs/data-service-core/routes/drive/folders/[id]/blobs/[sha]/[index]/route";
-import * as r15 from "@teameigenweltlabs/data-service-core/routes/drive/folders/[id]/files/route";
-import * as r16 from "@teameigenweltlabs/data-service-core/routes/drive/folders/[id]/files/content/route";
-import * as r17 from "@teameigenweltlabs/data-service-core/routes/hub/route";
-import * as r18 from "@teameigenweltlabs/data-service-core/routes/hub/[id]/route";
-import * as r19 from "@teameigenweltlabs/data-service-core/routes/hub/[id]/secret/route";
-import * as r20 from "@teameigenweltlabs/data-service-core/routes/hub/listing/route";
-import * as r21 from "@teameigenweltlabs/data-service-core/routes/intake/members/route";
-import * as r22 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/route";
-import * as r23 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/route";
-import * as r24 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/attachments/route";
-import * as r25 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/attachments/[attId]/route";
-import * as r26 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/restore/route";
-import * as r27 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/withdraw/route";
-import * as r28 from "@teameigenweltlabs/data-service-core/routes/org-policy/route";
-import * as r29 from "@teameigenweltlabs/data-service-core/routes/org-providers/models/route";
-import * as r30 from "@teameigenweltlabs/data-service-core/routes/projects/route";
-import * as r31 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/route";
-import * as r32 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/blobs/[sha]/route";
-import * as r33 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/blobs/[sha]/[index]/route";
-import * as r34 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/calendar/route";
-import * as r35 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/files/route";
-import * as r36 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/files/content/route";
-import * as r37 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/sync/commit/route";
-import * as r38 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/sync/plan/route";
-import * as r39 from "@teameigenweltlabs/data-service-core/routes/storage-connections/route";
-import * as r40 from "@teameigenweltlabs/data-service-core/routes/storage-connections/[id]/route";
-import * as r41 from "@teameigenweltlabs/data-service-core/routes/storage-connections/sync/route";
-import * as r42 from "@teameigenweltlabs/data-service-core/routes/sync/dataset/route";
-import * as r43 from "@teameigenweltlabs/data-service-core/routes/sync/events/route";
-import * as r44 from "@teameigenweltlabs/data-service-core/routes/wikis/route";
-import * as r45 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/route";
-import * as r46 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/blobs/[sha]/route";
-import * as r47 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/blobs/[sha]/[index]/route";
-import * as r48 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/files/route";
-import * as r49 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/files/content/route";
-import * as r50 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/sync/commit/route";
-import * as r51 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/sync/plan/route";
+import * as r11 from "@teameigenweltlabs/data-service-core/routes/dms/blobs/[sha]/route";
+import * as r12 from "@teameigenweltlabs/data-service-core/routes/dms/blobs/[sha]/[index]/route";
+import * as r13 from "@teameigenweltlabs/data-service-core/routes/dms/files/route";
+import * as r14 from "@teameigenweltlabs/data-service-core/routes/dms/files/[id]/route";
+import * as r15 from "@teameigenweltlabs/data-service-core/routes/dms/files/[id]/content/route";
+import * as r16 from "@teameigenweltlabs/data-service-core/routes/dms/files/[id]/restore/route";
+import * as r17 from "@teameigenweltlabs/data-service-core/routes/dms/files/[id]/revisions/[n]/restore/route";
+import * as r18 from "@teameigenweltlabs/data-service-core/routes/dms/folders/route";
+import * as r19 from "@teameigenweltlabs/data-service-core/routes/dms/folders/[id]/route";
+import * as r20 from "@teameigenweltlabs/data-service-core/routes/dms/folders/[id]/access/route";
+import * as r21 from "@teameigenweltlabs/data-service-core/routes/dms/folders/[id]/audit/route";
+import * as r22 from "@teameigenweltlabs/data-service-core/routes/dms/folders/[id]/restore/route";
+import * as r23 from "@teameigenweltlabs/data-service-core/routes/dms/folders/[id]/sharing/route";
+import * as r24 from "@teameigenweltlabs/data-service-core/routes/dms/folders/[id]/tree/route";
+import * as r25 from "@teameigenweltlabs/data-service-core/routes/dms/trash/route";
+import * as r26 from "@teameigenweltlabs/data-service-core/routes/hub/route";
+import * as r27 from "@teameigenweltlabs/data-service-core/routes/hub/[id]/route";
+import * as r28 from "@teameigenweltlabs/data-service-core/routes/hub/[id]/secret/route";
+import * as r29 from "@teameigenweltlabs/data-service-core/routes/hub/listing/route";
+import * as r30 from "@teameigenweltlabs/data-service-core/routes/intake/members/route";
+import * as r31 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/route";
+import * as r32 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/route";
+import * as r33 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/attachments/route";
+import * as r34 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/attachments/[attId]/route";
+import * as r35 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/restore/route";
+import * as r36 from "@teameigenweltlabs/data-service-core/routes/intake/tasks/[id]/withdraw/route";
+import * as r37 from "@teameigenweltlabs/data-service-core/routes/org-policy/route";
+import * as r38 from "@teameigenweltlabs/data-service-core/routes/org-providers/models/route";
+import * as r39 from "@teameigenweltlabs/data-service-core/routes/projects/route";
+import * as r40 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/route";
+import * as r41 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/blobs/[sha]/route";
+import * as r42 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/blobs/[sha]/[index]/route";
+import * as r43 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/calendar/route";
+import * as r44 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/files/route";
+import * as r45 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/files/content/route";
+import * as r46 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/folders/route";
+import * as r47 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/folders/[connectionId]/route";
+import * as r48 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/items/route";
+import * as r49 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/sync/commit/route";
+import * as r50 from "@teameigenweltlabs/data-service-core/routes/projects/[id]/sync/plan/route";
+import * as r51 from "@teameigenweltlabs/data-service-core/routes/storage-connections/route";
+import * as r52 from "@teameigenweltlabs/data-service-core/routes/storage-connections/[id]/route";
+import * as r53 from "@teameigenweltlabs/data-service-core/routes/storage-connections/sync/route";
+import * as r54 from "@teameigenweltlabs/data-service-core/routes/sync/dataset/route";
+import * as r55 from "@teameigenweltlabs/data-service-core/routes/sync/events/route";
+import * as r56 from "@teameigenweltlabs/data-service-core/routes/wikis/route";
+import * as r57 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/route";
+import * as r58 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/blobs/[sha]/route";
+import * as r59 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/blobs/[sha]/[index]/route";
+import * as r60 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/files/route";
+import * as r61 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/files/content/route";
+import * as r62 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/sync/commit/route";
+import * as r63 from "@teameigenweltlabs/data-service-core/routes/wikis/[id]/sync/plan/route";
 
 /** A route file's exports; the server calls the one named after the request's method. */
 export type RouteModule = Record<string, unknown>;
@@ -58,55 +70,67 @@ export type RouteEntry = { path: string; pattern: RegExp; params: string[]; modu
 
 export const routes: RouteEntry[] = [
   { path: "/api/back-office/native-links", pattern: new RegExp("^/api/back-office/native-links$"), params: [], module: r3 },
-  { path: "/api/storage-connections/sync", pattern: new RegExp("^/api/storage-connections/sync$"), params: [], module: r41 },
+  { path: "/api/storage-connections/sync", pattern: new RegExp("^/api/storage-connections/sync$"), params: [], module: r53 },
   { path: "/api/desktop/policy/secrets", pattern: new RegExp("^/api/desktop/policy/secrets$"), params: [], module: r9 },
   { path: "/api/back-office/timesheet", pattern: new RegExp("^/api/back-office/timesheet$"), params: [], module: r4 },
-  { path: "/api/org-providers/models", pattern: new RegExp("^/api/org-providers/models$"), params: [], module: r29 },
+  { path: "/api/org-providers/models", pattern: new RegExp("^/api/org-providers/models$"), params: [], module: r38 },
   { path: "/api/back-office/history", pattern: new RegExp("^/api/back-office/history$"), params: [], module: r2 },
-  { path: "/api/storage-connections", pattern: new RegExp("^/api/storage-connections$"), params: [], module: r39 },
+  { path: "/api/storage-connections", pattern: new RegExp("^/api/storage-connections$"), params: [], module: r51 },
   { path: "/api/calendar/reminders", pattern: new RegExp("^/api/calendar/reminders$"), params: [], module: r7 },
   { path: "/api/back-office/files", pattern: new RegExp("^/api/back-office/files$"), params: [], module: r1 },
   { path: "/api/desktop/settings", pattern: new RegExp("^/api/desktop/settings$"), params: [], module: r10 },
   { path: "/api/calendar/feeds", pattern: new RegExp("^/api/calendar/feeds$"), params: [], module: r6 },
   { path: "/api/desktop/policy", pattern: new RegExp("^/api/desktop/policy$"), params: [], module: r8 },
-  { path: "/api/intake/members", pattern: new RegExp("^/api/intake/members$"), params: [], module: r21 },
-  { path: "/api/drive/folders", pattern: new RegExp("^/api/drive/folders$"), params: [], module: r11 },
-  { path: "/api/intake/tasks", pattern: new RegExp("^/api/intake/tasks$"), params: [], module: r22 },
-  { path: "/api/sync/dataset", pattern: new RegExp("^/api/sync/dataset$"), params: [], module: r42 },
+  { path: "/api/intake/members", pattern: new RegExp("^/api/intake/members$"), params: [], module: r30 },
+  { path: "/api/intake/tasks", pattern: new RegExp("^/api/intake/tasks$"), params: [], module: r31 },
+  { path: "/api/sync/dataset", pattern: new RegExp("^/api/sync/dataset$"), params: [], module: r54 },
   { path: "/api/back-office", pattern: new RegExp("^/api/back-office$"), params: [], module: r0 },
-  { path: "/api/hub/listing", pattern: new RegExp("^/api/hub/listing$"), params: [], module: r20 },
-  { path: "/api/sync/events", pattern: new RegExp("^/api/sync/events$"), params: [], module: r43 },
-  { path: "/api/org-policy", pattern: new RegExp("^/api/org-policy$"), params: [], module: r28 },
-  { path: "/api/projects", pattern: new RegExp("^/api/projects$"), params: [], module: r30 },
-  { path: "/api/wikis", pattern: new RegExp("^/api/wikis$"), params: [], module: r44 },
-  { path: "/api/hub", pattern: new RegExp("^/api/hub$"), params: [], module: r17 },
-  { path: "/api/drive/folders/[id]/files/content", pattern: new RegExp("^/api/drive/folders/([^/]+)/files/content$"), params: ["id"], module: r16 },
-  { path: "/api/intake/tasks/[id]/attachments", pattern: new RegExp("^/api/intake/tasks/([^/]+)/attachments$"), params: ["id"], module: r24 },
-  { path: "/api/projects/[id]/files/content", pattern: new RegExp("^/api/projects/([^/]+)/files/content$"), params: ["id"], module: r36 },
-  { path: "/api/intake/tasks/[id]/withdraw", pattern: new RegExp("^/api/intake/tasks/([^/]+)/withdraw$"), params: ["id"], module: r27 },
-  { path: "/api/intake/tasks/[id]/restore", pattern: new RegExp("^/api/intake/tasks/([^/]+)/restore$"), params: ["id"], module: r26 },
-  { path: "/api/projects/[id]/sync/commit", pattern: new RegExp("^/api/projects/([^/]+)/sync/commit$"), params: ["id"], module: r37 },
-  { path: "/api/drive/folders/[id]/files", pattern: new RegExp("^/api/drive/folders/([^/]+)/files$"), params: ["id"], module: r15 },
-  { path: "/api/storage-connections/[id]", pattern: new RegExp("^/api/storage-connections/([^/]+)$"), params: ["id"], module: r40 },
-  { path: "/api/wikis/[id]/files/content", pattern: new RegExp("^/api/wikis/([^/]+)/files/content$"), params: ["id"], module: r49 },
-  { path: "/api/projects/[id]/sync/plan", pattern: new RegExp("^/api/projects/([^/]+)/sync/plan$"), params: ["id"], module: r38 },
-  { path: "/api/projects/[id]/calendar", pattern: new RegExp("^/api/projects/([^/]+)/calendar$"), params: ["id"], module: r34 },
-  { path: "/api/wikis/[id]/sync/commit", pattern: new RegExp("^/api/wikis/([^/]+)/sync/commit$"), params: ["id"], module: r50 },
+  { path: "/api/dms/folders", pattern: new RegExp("^/api/dms/folders$"), params: [], module: r18 },
+  { path: "/api/hub/listing", pattern: new RegExp("^/api/hub/listing$"), params: [], module: r29 },
+  { path: "/api/sync/events", pattern: new RegExp("^/api/sync/events$"), params: [], module: r55 },
+  { path: "/api/org-policy", pattern: new RegExp("^/api/org-policy$"), params: [], module: r37 },
+  { path: "/api/dms/files", pattern: new RegExp("^/api/dms/files$"), params: [], module: r13 },
+  { path: "/api/dms/trash", pattern: new RegExp("^/api/dms/trash$"), params: [], module: r25 },
+  { path: "/api/projects", pattern: new RegExp("^/api/projects$"), params: [], module: r39 },
+  { path: "/api/wikis", pattern: new RegExp("^/api/wikis$"), params: [], module: r56 },
+  { path: "/api/hub", pattern: new RegExp("^/api/hub$"), params: [], module: r26 },
+  { path: "/api/intake/tasks/[id]/attachments", pattern: new RegExp("^/api/intake/tasks/([^/]+)/attachments$"), params: ["id"], module: r33 },
+  { path: "/api/projects/[id]/files/content", pattern: new RegExp("^/api/projects/([^/]+)/files/content$"), params: ["id"], module: r45 },
+  { path: "/api/intake/tasks/[id]/withdraw", pattern: new RegExp("^/api/intake/tasks/([^/]+)/withdraw$"), params: ["id"], module: r36 },
+  { path: "/api/intake/tasks/[id]/restore", pattern: new RegExp("^/api/intake/tasks/([^/]+)/restore$"), params: ["id"], module: r35 },
+  { path: "/api/projects/[id]/sync/commit", pattern: new RegExp("^/api/projects/([^/]+)/sync/commit$"), params: ["id"], module: r49 },
+  { path: "/api/dms/folders/[id]/restore", pattern: new RegExp("^/api/dms/folders/([^/]+)/restore$"), params: ["id"], module: r22 },
+  { path: "/api/dms/folders/[id]/sharing", pattern: new RegExp("^/api/dms/folders/([^/]+)/sharing$"), params: ["id"], module: r23 },
+  { path: "/api/storage-connections/[id]", pattern: new RegExp("^/api/storage-connections/([^/]+)$"), params: ["id"], module: r52 },
+  { path: "/api/wikis/[id]/files/content", pattern: new RegExp("^/api/wikis/([^/]+)/files/content$"), params: ["id"], module: r61 },
+  { path: "/api/dms/folders/[id]/access", pattern: new RegExp("^/api/dms/folders/([^/]+)/access$"), params: ["id"], module: r20 },
+  { path: "/api/projects/[id]/sync/plan", pattern: new RegExp("^/api/projects/([^/]+)/sync/plan$"), params: ["id"], module: r50 },
+  { path: "/api/dms/files/[id]/content", pattern: new RegExp("^/api/dms/files/([^/]+)/content$"), params: ["id"], module: r15 },
+  { path: "/api/dms/files/[id]/restore", pattern: new RegExp("^/api/dms/files/([^/]+)/restore$"), params: ["id"], module: r16 },
+  { path: "/api/dms/folders/[id]/audit", pattern: new RegExp("^/api/dms/folders/([^/]+)/audit$"), params: ["id"], module: r21 },
+  { path: "/api/projects/[id]/calendar", pattern: new RegExp("^/api/projects/([^/]+)/calendar$"), params: ["id"], module: r43 },
+  { path: "/api/wikis/[id]/sync/commit", pattern: new RegExp("^/api/wikis/([^/]+)/sync/commit$"), params: ["id"], module: r62 },
   { path: "/api/calendar/feed/[token]", pattern: new RegExp("^/api/calendar/feed/([^/]+)$"), params: ["token"], module: r5 },
-  { path: "/api/wikis/[id]/sync/plan", pattern: new RegExp("^/api/wikis/([^/]+)/sync/plan$"), params: ["id"], module: r51 },
-  { path: "/api/projects/[id]/files", pattern: new RegExp("^/api/projects/([^/]+)/files$"), params: ["id"], module: r35 },
-  { path: "/api/drive/folders/[id]", pattern: new RegExp("^/api/drive/folders/([^/]+)$"), params: ["id"], module: r12 },
-  { path: "/api/intake/tasks/[id]", pattern: new RegExp("^/api/intake/tasks/([^/]+)$"), params: ["id"], module: r23 },
-  { path: "/api/wikis/[id]/files", pattern: new RegExp("^/api/wikis/([^/]+)/files$"), params: ["id"], module: r48 },
-  { path: "/api/hub/[id]/secret", pattern: new RegExp("^/api/hub/([^/]+)/secret$"), params: ["id"], module: r19 },
-  { path: "/api/projects/[id]", pattern: new RegExp("^/api/projects/([^/]+)$"), params: ["id"], module: r31 },
-  { path: "/api/wikis/[id]", pattern: new RegExp("^/api/wikis/([^/]+)$"), params: ["id"], module: r45 },
-  { path: "/api/hub/[id]", pattern: new RegExp("^/api/hub/([^/]+)$"), params: ["id"], module: r18 },
-  { path: "/api/intake/tasks/[id]/attachments/[attId]", pattern: new RegExp("^/api/intake/tasks/([^/]+)/attachments/([^/]+)$"), params: ["id","attId"], module: r25 },
-  { path: "/api/drive/folders/[id]/blobs/[sha]", pattern: new RegExp("^/api/drive/folders/([^/]+)/blobs/([^/]+)$"), params: ["id","sha"], module: r13 },
-  { path: "/api/projects/[id]/blobs/[sha]", pattern: new RegExp("^/api/projects/([^/]+)/blobs/([^/]+)$"), params: ["id","sha"], module: r32 },
-  { path: "/api/wikis/[id]/blobs/[sha]", pattern: new RegExp("^/api/wikis/([^/]+)/blobs/([^/]+)$"), params: ["id","sha"], module: r46 },
-  { path: "/api/drive/folders/[id]/blobs/[sha]/[index]", pattern: new RegExp("^/api/drive/folders/([^/]+)/blobs/([^/]+)/([^/]+)$"), params: ["id","sha","index"], module: r14 },
-  { path: "/api/projects/[id]/blobs/[sha]/[index]", pattern: new RegExp("^/api/projects/([^/]+)/blobs/([^/]+)/([^/]+)$"), params: ["id","sha","index"], module: r33 },
-  { path: "/api/wikis/[id]/blobs/[sha]/[index]", pattern: new RegExp("^/api/wikis/([^/]+)/blobs/([^/]+)/([^/]+)$"), params: ["id","sha","index"], module: r47 },
+  { path: "/api/dms/folders/[id]/tree", pattern: new RegExp("^/api/dms/folders/([^/]+)/tree$"), params: ["id"], module: r24 },
+  { path: "/api/projects/[id]/folders", pattern: new RegExp("^/api/projects/([^/]+)/folders$"), params: ["id"], module: r46 },
+  { path: "/api/wikis/[id]/sync/plan", pattern: new RegExp("^/api/wikis/([^/]+)/sync/plan$"), params: ["id"], module: r63 },
+  { path: "/api/projects/[id]/files", pattern: new RegExp("^/api/projects/([^/]+)/files$"), params: ["id"], module: r44 },
+  { path: "/api/projects/[id]/items", pattern: new RegExp("^/api/projects/([^/]+)/items$"), params: ["id"], module: r48 },
+  { path: "/api/intake/tasks/[id]", pattern: new RegExp("^/api/intake/tasks/([^/]+)$"), params: ["id"], module: r32 },
+  { path: "/api/dms/folders/[id]", pattern: new RegExp("^/api/dms/folders/([^/]+)$"), params: ["id"], module: r19 },
+  { path: "/api/wikis/[id]/files", pattern: new RegExp("^/api/wikis/([^/]+)/files$"), params: ["id"], module: r60 },
+  { path: "/api/dms/blobs/[sha]", pattern: new RegExp("^/api/dms/blobs/([^/]+)$"), params: ["sha"], module: r11 },
+  { path: "/api/hub/[id]/secret", pattern: new RegExp("^/api/hub/([^/]+)/secret$"), params: ["id"], module: r28 },
+  { path: "/api/dms/files/[id]", pattern: new RegExp("^/api/dms/files/([^/]+)$"), params: ["id"], module: r14 },
+  { path: "/api/projects/[id]", pattern: new RegExp("^/api/projects/([^/]+)$"), params: ["id"], module: r40 },
+  { path: "/api/wikis/[id]", pattern: new RegExp("^/api/wikis/([^/]+)$"), params: ["id"], module: r57 },
+  { path: "/api/hub/[id]", pattern: new RegExp("^/api/hub/([^/]+)$"), params: ["id"], module: r27 },
+  { path: "/api/intake/tasks/[id]/attachments/[attId]", pattern: new RegExp("^/api/intake/tasks/([^/]+)/attachments/([^/]+)$"), params: ["id","attId"], module: r34 },
+  { path: "/api/dms/files/[id]/revisions/[n]/restore", pattern: new RegExp("^/api/dms/files/([^/]+)/revisions/([^/]+)/restore$"), params: ["id","n"], module: r17 },
+  { path: "/api/projects/[id]/folders/[connectionId]", pattern: new RegExp("^/api/projects/([^/]+)/folders/([^/]+)$"), params: ["id","connectionId"], module: r47 },
+  { path: "/api/projects/[id]/blobs/[sha]", pattern: new RegExp("^/api/projects/([^/]+)/blobs/([^/]+)$"), params: ["id","sha"], module: r41 },
+  { path: "/api/dms/blobs/[sha]/[index]", pattern: new RegExp("^/api/dms/blobs/([^/]+)/([^/]+)$"), params: ["sha","index"], module: r12 },
+  { path: "/api/wikis/[id]/blobs/[sha]", pattern: new RegExp("^/api/wikis/([^/]+)/blobs/([^/]+)$"), params: ["id","sha"], module: r58 },
+  { path: "/api/projects/[id]/blobs/[sha]/[index]", pattern: new RegExp("^/api/projects/([^/]+)/blobs/([^/]+)/([^/]+)$"), params: ["id","sha","index"], module: r42 },
+  { path: "/api/wikis/[id]/blobs/[sha]/[index]", pattern: new RegExp("^/api/wikis/([^/]+)/blobs/([^/]+)/([^/]+)$"), params: ["id","sha","index"], module: r59 },
 ];

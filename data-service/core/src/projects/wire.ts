@@ -11,9 +11,9 @@ import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "../db/client.ts";
-import { intakeTaskNotes, intakeTasks, projectCalendars, projectFiles, projectMembers, projects } from "../db/schema.ts";
+import { intakeTaskNotes, intakeTasks, projectCalendars, projectFiles, projectFolders, projectMembers, projects } from "../db/schema.ts";
 import { CalendarItemSchema } from "../calendar/schema.ts";
-import { type ProjectCaller, projectRoles, projectVisible, type SyncResourceKind } from "./access.ts";
+import { type ProjectCaller, projectRoles, projectVisible, requireRole, type SyncResourceKind } from "./access.ts";
 import { loadMembers, type ProjectMember } from "./sharing.ts";
 import type { ProjectRole } from "../db/schema.ts";
 import { deleteAttachmentsOfTasks } from "../tasks/attachment-storage.ts";
@@ -59,15 +59,13 @@ export type ProjectWire = {
   ownerUserId: string;
   /** The caller's relation to it: only an owner changes what it syncs. */
   role: "owner" | "member";
-  /** The caller's role, the best of its own grants and those of the folders it is in: viewers read, editors write, managers share. */
+  /** The caller's role: viewers read, editors write, managers share. */
   permission: ProjectRole;
   access: "org" | "members";
   /** The firm's role when `access` is `org`. */
   orgRole: ProjectRole;
   memberIds: string[];
   members: ProjectMember[];
-  /** The folder of Legal storage it is in: one the caller sees, or sees by name only (drive/wire.ts). */
-  parentId: string | null;
   scope: ProjectScope;
   fields: ProjectField[];
   personalizationPrompt: string | null;
@@ -108,7 +106,7 @@ export async function loadMemberIds(projectIds: string[]): Promise<Map<string, s
   return byProject;
 }
 
-/** Each row's members with roles, the caller's role on it, and its folder. */
+/** Each row's members with roles, and the caller's role on it. */
 export async function sharingOf(rows: ProjectRow[], caller: ProjectCaller) {
   const members = await loadMembers(rows.map((row) => row.id));
   const roles = await projectRoles(caller, rows.map((row) => row.id));
@@ -118,7 +116,6 @@ export async function sharingOf(rows: ProjectRow[], caller: ProjectCaller) {
     orgRole: row.orgRole,
     memberIds: (members.get(row.id) ?? []).map((member) => member.userId),
     members: members.get(row.id) ?? [],
-    parentId: row.parentId,
   });
 }
 
@@ -154,6 +151,20 @@ export async function loadVisibleProject(caller: ProjectCaller, id: string, kind
     .limit(1);
   return row ?? null;
 }
+
+/** A project the caller sees, with at least `role` on it. */
+export async function projectFor(caller: ProjectCaller, id: string, role: ProjectRole): Promise<ProjectRow> {
+  const project = await loadVisibleProject(caller, id);
+  if (project === null) throw new IntakeError(404, "not_found", "no such project");
+  if (role !== "viewer") await requireRole(caller, project.id, role, "this project");
+  return project;
+}
+
+/** A folder the project shares with its people (project_folders), as LegalWork reads it. */
+export const toConnection = (row: typeof projectFolders.$inferSelect) => ({
+  id: row.id, position: row.position, kind: row.kind, name: row.name, folderId: row.folderId, remote: row.remote,
+  addedByUserId: row.addedBy, updatedAt: row.updatedAt.toISOString(),
+});
 
 // --- Change propagation --------------------------------------------------------
 

@@ -7,7 +7,7 @@ import { db } from "../../../db/client.ts";
 import { calendarReminders, projectCalendarHistory, projectCalendars, projectMembers, projects } from "../../../db/schema.ts";
 import { dropProjectFiles, nextFileSeq } from "../../../projects/storage.ts";
 import { requireRole } from "../../../projects/access.ts";
-import { checkedParent, ProjectMembersSchema, ProjectRoleSchema, replaceMembers, requestedMembers } from "../../../projects/sharing.ts";
+import { ProjectMembersSchema, ProjectRoleSchema, replaceMembers, requestedMembers } from "../../../projects/sharing.ts";
 import {
   assertProjectSharing,
   dropUnreviewedDocuments,
@@ -53,12 +53,11 @@ const PatchSchema = z
      * changed it meanwhile was later, and wins.
      */
     changedAt: z.iso.datetime().optional(),
-    // A manager's: who has access, with which role, and which folder it is in.
+    // A manager's: who has access, with which role.
     access: ProjectAccessSchema.optional(),
     orgRole: ProjectRoleSchema.optional(),
     memberIds: MemberIdsSchema.optional(),
     members: ProjectMembersSchema.optional(),
-    parentId: UuidSchema.nullable().optional(),
     // The owner's alone.
     scope: ProjectScopeSchema.optional(),
   })
@@ -69,8 +68,7 @@ const PatchSchema = z
 
 /**
  * Change a project. Its editors may rename it and edit its details; who has
- * access, and which folder it is in, is its managers' to change (its own or a
- * folder's it is in); what it syncs is its owner's. The answer
+ * access is its managers' to change; what it syncs is its owner's. The answer
  * names what was `applied`, so a machine whose offline edit lost reads the
  * project it gets back rather than assuming its value stuck.
  */
@@ -84,13 +82,12 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
 
     const project = await loadVisibleProject(caller, id);
     if (project === null) throw new IntakeError(404, "not_found", "no such project");
-    const sharing = body.access !== undefined || body.orgRole !== undefined || body.memberIds !== undefined || body.members !== undefined || body.parentId !== undefined;
+    const sharing = body.access !== undefined || body.orgRole !== undefined || body.memberIds !== undefined || body.members !== undefined;
     const settings = sharing || body.scope !== undefined;
     if (body.scope !== undefined && project.ownerUserId !== caller.userId) {
       throw new IntakeError(403, "forbidden", "only the project's owner changes what it syncs");
     }
     await requireRole(caller, project.id, sharing ? "manager" : "editor", "this project");
-    const parentId = body.parentId === undefined ? undefined : await checkedParent(caller, body.parentId);
     const members = await requestedMembers(caller.orgId, project.ownerUserId, body);
     const current = members?.length
       ? new Set((await db.select().from(projectMembers).where(eq(projectMembers.projectId, project.id))).map((row) => row.userId))
@@ -161,7 +158,6 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
           scope,
           ...(body.access === undefined ? {} : { access: body.access }),
           ...(body.orgRole === undefined ? {} : { orgRole: body.orgRole }),
-          ...(parentId === undefined ? {} : { parentId }),
           updatedAt: now,
         })
         .where(eq(projects.id, project.id));
@@ -237,7 +233,7 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
   }
 }
 
-/** One project the caller sees, as the listing has it: who has access with which role, the caller's own, and its folder. */
+/** One project the caller sees, as the listing has it: who has access with which role, and the caller's own. */
 async function GETWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);

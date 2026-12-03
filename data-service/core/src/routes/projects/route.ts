@@ -5,7 +5,7 @@ import { z } from "zod";
 import { db } from "../../db/client.ts";
 import { projectMembers, projects } from "../../db/schema.ts";
 import { projectVisible } from "../../projects/access.ts";
-import { checkedParent, ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../projects/sharing.ts";
+import { ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../projects/sharing.ts";
 import {
   assertProjectSharing,
   checkedMemberIds,
@@ -108,8 +108,6 @@ const CreateSchema = z.object({
   orgRole: ProjectRoleSchema.default("editor"),
   memberIds: MemberIdsSchema.default([]),
   members: ProjectMembersSchema.optional(),
-  /** The folder of Legal storage it is in. */
-  parentId: UuidSchema.nullable().default(null),
 });
 
 /**
@@ -123,7 +121,6 @@ async function POSTWithDatabase(req: Request) {
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
     const body = parseOrThrow(CreateSchema, await readIntakeJson(req), "project");
     const members = await requestedMembers(caller.orgId, caller.userId, body) ?? [];
-    const parentId = await checkedParent(caller, body.parentId);
 
     const [existing] = await db.select().from(projects).where(eq(projects.id, body.id)).limit(1);
     if (existing && existing.kind !== "project") throw new IntakeError(409, "duplicate", "that project id is taken");
@@ -149,7 +146,6 @@ async function POSTWithDatabase(req: Request) {
       scope: body.scope,
       access: body.access,
       orgRole: body.orgRole,
-      parentId,
       fieldTimes: Object.fromEntries([
         ["name", stamp],
         ["remote", stamp],

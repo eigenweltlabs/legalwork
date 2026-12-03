@@ -40,6 +40,15 @@ export const dataTenantPolicies: Readonly<Record<string, string>> = {
   "project_files": "EXISTS (SELECT 1 FROM projects AS parent WHERE parent.id = project_files.project_id AND parent.org_id = nullif(current_setting('app.org_id', true), ''))",
   "project_file_removals": "EXISTS (SELECT 1 FROM projects AS parent WHERE parent.id = project_file_removals.project_id AND parent.org_id = nullif(current_setting('app.org_id', true), ''))",
   "project_blob_chunks": "EXISTS (SELECT 1 FROM projects AS parent WHERE parent.id = project_blob_chunks.project_id AND parent.org_id = nullif(current_setting('app.org_id', true), ''))",
+  "dms_folders": "org_id = nullif(current_setting('app.org_id', true), '')",
+  "dms_folder_members": "org_id = nullif(current_setting('app.org_id', true), '')",
+  "dms_files": "org_id = nullif(current_setting('app.org_id', true), '')",
+  "dms_revisions": "org_id = nullif(current_setting('app.org_id', true), '')",
+  "dms_chunks": "org_id = nullif(current_setting('app.org_id', true), '')",
+  "dms_blobs": "org_id = nullif(current_setting('app.org_id', true), '')",
+  "dms_audit": "org_id = nullif(current_setting('app.org_id', true), '')",
+  "project_folders": "org_id = nullif(current_setting('app.org_id', true), '') AND EXISTS (SELECT 1 FROM projects AS parent WHERE parent.id = project_folders.project_id AND parent.org_id = nullif(current_setting('app.org_id', true), ''))",
+  "project_items": "org_id = nullif(current_setting('app.org_id', true), '') AND EXISTS (SELECT 1 FROM projects AS parent WHERE parent.id = project_items.project_id AND parent.org_id = nullif(current_setting('app.org_id', true), ''))",
   "desktop_settings": "org_id = nullif(current_setting('app.org_id', true), '') AND user_id = nullif(current_setting('app.user_id', true), '')"
 };
 
