@@ -118,27 +118,30 @@ export type ProjectFolders = {
  * Legal storage, a cloud drive (connector), or on this computer. The first
  * is the project's main folder. See docs/projects-and-legal-storage.md.
  */
-export type ProjectFolder = {
-  id: string;
-  kind: "legal-storage" | "cloud" | "local";
+export const projectFolderSchema = z.object({
+  id: z.string().uuid(),
+  kind: z.enum(["legal-storage", "cloud", "local"]),
   /** The folder's name when it was linked. */
-  name: string;
+  name: z.string().min(1).max(255),
   /** legal-storage: the DMS folder. */
-  folderId?: string;
+  folderId: z.string().uuid().optional(),
   /** cloud: the connector reference. */
-  remote?: ProjectRemoteFolder;
+  remote: remoteFolderSchema.optional(),
   /** local: where it is on this computer. */
-  path?: string;
+  path: z.string().min(1).max(4096).optional(),
   /** Goes with the project to its people (never for local folders). */
-  shared: boolean;
-};
+  shared: z.boolean(),
+}).strict();
+export type ProjectFolder = z.infer<typeof projectFolderSchema>;
 
-export type ProjectFolderInput =
-  | { kind: "legal-storage"; folderId: string }
-  | { kind: "legal-storage-new"; parentId: string | null; name: string }
-  | { kind: "local"; path: string }
+export const projectFolderInputSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("legal-storage"), folderId: z.string().uuid() }).strict(),
+  z.object({ kind: z.literal("legal-storage-new"), parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict(),
+  z.object({ kind: z.literal("local"), path: z.string().min(1).max(4096) }).strict(),
   /** A folder of a connected cloud storage; the server builds the reference. */
-  | { kind: "cloud"; connectionId: string; path: string };
+  z.object({ kind: z.literal("cloud"), connectionId: z.string().min(1).max(200), path: z.string().max(4096) }).strict(),
+]);
+export type ProjectFolderInput = z.infer<typeof projectFolderInputSchema>;
 
 export type ProjectFolderStatus = ProjectFolder & {
   /** Where the agent reads it on this computer (local path or mirror). */
@@ -262,10 +265,6 @@ export type ProjectSyncStatus = {
   ownFolder: boolean;
   /** A project shared with this member whose folder this local project already is, waiting for their decision. */
   offer: { projectId: string; name: string; ownerUserId: string } | null;
-  /** In Local projects: sharing it moves it into Legal storage first, where everything shared is. Absent on older servers. */
-  localProject?: boolean;
-  /** In Legal storage: its folder's path there. It is shared as a folder there is, from the same dialog. */
-  storagePath?: string;
 };
 
 /** Every project's state at once, for the sidebar; `revision` moves when projects arrive, leave or are renamed. */
@@ -275,7 +274,7 @@ export type ProjectSyncOverview = {
   states: Record<string, ProjectSyncState>;
   /** Owner or recipient for each linked project. Absent on older servers. */
   roles?: Record<string, "owner" | "member">;
-  /** Per linked project: whether anyone besides its owner has it, itself or through a folder of Legal storage it is in. Absent on older servers. */
+  /** Per linked project: whether anyone besides its owner has it. Absent on older servers. */
   shared?: Record<string, boolean>;
   /** Per project: moves whenever sync changed its files on this computer, so what shows them reloads. */
   contents: Record<string, number>;

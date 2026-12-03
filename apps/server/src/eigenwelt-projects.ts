@@ -1,6 +1,6 @@
 import type { ProjectRemote } from "@legalwork/types/workspace";
 import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
-import { projectFieldSchema, projectRemoteSchema } from "./project-schema.js";
+import { projectFieldSchema, projectRemoteSchema, remoteFolderSchema } from "./project-schema.js";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open } from "node:fs/promises";
@@ -50,6 +50,8 @@ export const remoteProjectSchema = z.object({
   // Absent on older services; null on projects that have not shared instructions yet.
   personalizationPrompt: z.string().max(MAX_CUSTOM_INSTRUCTIONS_LENGTH).nullable().optional(),
   remote: projectRemoteSchema.nullable().optional(),
+  /** 2: a record with folder connections, its notes and reviews as items (docs/projects-and-legal-storage.md). */
+  layout: z.literal(2).nullable().optional(),
   // Absent on older services: the folder of Legal storage it is in, the caller's role on it, and everyone's.
   parentId: z.string().uuid().nullable().optional(),
   permission: z.enum(["viewer", "editor", "manager"]).optional(),
@@ -115,6 +117,7 @@ export type RemoteProjectCreate = {
   memberIds: string[];
   /** The folder of Legal storage it is in. */
   parentId?: string | null;
+  layout?: 2;
 };
 
 export async function createRemoteProject(client: IntakeClient, input: RemoteProjectCreate): Promise<RemoteProject> {
@@ -412,4 +415,58 @@ export async function deleteRemoteProjectFile(
     if (conflictReason(error) === null) throw error;
     throw new ApiError(409, "storage_conflict", "The file changed on the firm's side since it was last synced.");
   }
+}
+
+// --- Layout 2: folder connections and items ----------------------------------------
+
+const remoteConnectionSchema = z.object({
+  id: z.string().uuid(),
+  position: z.number().int(),
+  kind: z.enum(["legal-storage", "cloud"]),
+  name: z.string(),
+  folderId: z.string().uuid().nullable().optional(),
+  remote: remoteFolderSchema.nullable().optional(),
+});
+/** A folder connection the project shares with its people. */
+export type RemoteProjectConnection = z.infer<typeof remoteConnectionSchema>;
+
+export async function listRemoteProjectConnections(client: IntakeClient, projectId: string): Promise<RemoteProjectConnection[]> {
+  return parsed(z.object({ folders: z.array(remoteConnectionSchema) }), await intakeRequest(client, "GET", `${base(projectId)}/folders`)).folders;
+}
+
+export async function putRemoteProjectConnection(client: IntakeClient, projectId: string, connection: RemoteProjectConnection): Promise<void> {
+  const { id, ...body } = connection;
+  await intakeRequest(client, "PUT", `${base(projectId)}/folders/${encodeURIComponent(id)}`, body);
+}
+
+export async function deleteRemoteProjectConnection(client: IntakeClient, projectId: string, id: string): Promise<void> {
+  await intakeRequest(client, "DELETE", `${base(projectId)}/folders/${encodeURIComponent(id)}`);
+}
+
+const itemSchema = z.object({
+  kind: z.enum(["note", "review"]),
+  key: z.string(),
+  body: z.string().nullable().optional(),
+  sha256: z.string().optional(),
+  seq: z.number().int().optional(),
+  updatedAt: z.string().optional(),
+  deletedAt: z.string().nullable().optional(),
+});
+/** A note (Markdown, keyed by its file name) or Tabular Review file (keyed by its path under `reviews/`). */
+export type RemoteProjectItem = z.infer<typeof itemSchema>;
+export type ProjectItemKind = RemoteProjectItem["kind"];
+
+/** The project's notes and reviews, deleted ones as tombstones. */
+export async function listRemoteProjectItems(client: IntakeClient, projectId: string, since = 0): Promise<{ items: RemoteProjectItem[]; seq: number }> {
+  return parsed(z.object({ items: z.array(itemSchema), seq: z.number().int() }), await intakeRequest(client, "GET", `${base(projectId)}/items?since=${since}`));
+}
+
+/** Writes an item; `ifSha256` names the body it replaces (null: only when there is none). A stale one is a 409. */
+export async function putRemoteProjectItem(client: IntakeClient, projectId: string, item: { kind: ProjectItemKind; key: string; body: string; ifSha256: string | null }): Promise<void> {
+  await intakeRequest(client, "PUT", `${base(projectId)}/items`, item);
+}
+
+export async function deleteRemoteProjectItem(client: IntakeClient, projectId: string, kind: ProjectItemKind, key: string, ifSha256: string): Promise<void> {
+  const query = new URLSearchParams({ kind, key, ifSha256 });
+  await intakeRequest(client, "DELETE", `${base(projectId)}/items?${query}`);
 }

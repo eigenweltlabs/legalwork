@@ -1,5 +1,6 @@
 import { firmMcpDefinition, firmMcpName } from "./firm-client-mcp.js";
 import { primaryContentFolderRules, projectFilePermissionRules, localProjectReferenceRoots } from "./project-storage.js";
+import { projectConnectionFolders } from "./project-connections.js";
 import { legalworkAssistantToolsPluginPath } from "./legalwork-extensions-plugin-path.js";
 import { ASSISTANT_BROWSER_AGENT, ASSISTANT_BROWSER_WORKER_INSTRUCTIONS } from "./assistant-browser.js";
 import { PROJECT_TASK_AGENT, ALL_PROJECTS_TASK_AGENT, projectTaskPermissions, allProjectTaskPermissions } from "./scheduled-tasks/access.js";
@@ -330,11 +331,16 @@ export async function buildLegalworkRuntimeSettings(
     : [...runtimeConfig.permissions ?? []];
   const registered = config?.workspaces.find((item) => item.id === workspaceId);
   const workspace = registered ? await localProjectReferenceRoots(registered) : undefined;
+  // A layout 2 project's folders: open to the agent like connected folders; a folder the user may only read, read only.
+  const connected = config && registered ? (await projectConnectionFolders(config, registered)).flatMap((folder) =>
+    folder.localPath ? [{ resource: `${folder.localPath.replaceAll("\\", "/").replace(/\/$/, "")}/*`, readOnly: folder.readOnly === true }] : []) : [];
   const permission = [
     { action: "external_directory", resource: "*", effect: "ask" },
     { action: "legalwork_jev_corpus_question", resource: "*", effect: jevSearchEnabled ? "allow" : "deny" },
     ...(workspace ? primaryContentFolderRules(workspace) : []),
+    ...connected.map(({ resource }) => ({ action: "external_directory", resource, effect: "allow" })),
     ...(workspace ? projectFilePermissionRules(workspace, configuredPermission) : configuredPermission),
+    ...connected.filter((folder) => folder.readOnly).map(({ resource }) => ({ action: "edit", resource, effect: "deny" })),
     { action: "legalwork_project_set_instructions", resource: "*", effect:
       permissionAction(configuredPermission, "legalwork_project_set_instructions", "*") === "deny" ? "deny" : "allow" },
   ];
@@ -365,7 +371,8 @@ export async function buildLegalworkRuntimeSettings(
   const result = {
     ...runtimeEngineConfiguration(runtimeConfig),
     instructions: [...(runtimeConfig.instructions ?? []).map(path => workspace ? connectedConfigurationPath(workspace, path) : path),
-      ...(workspace?.contentPath ? [join(workspace.contentPath, "AGENTS.md")] : [])],
+      // A layout 2 project's folders are documents, never instructions.
+      ...(workspace?.contentPath && !connected.length ? [join(workspace.contentPath, "AGENTS.md")] : [])],
     permissions: permission,
     experimental: { ...runtimeConfig.experimental, todo: true },
     skills: library.skills.map(skill => dirname(skill.path)),

@@ -1,5 +1,6 @@
 import { workspaceContentPath } from "../project-storage.js";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { z } from "zod";
 import type { ProjectRemoteFolder, ProjectRemoteFolderStatus } from "@legalwork/types/workspace";
 import { ApiError } from "../errors.js";
@@ -10,6 +11,7 @@ import type { StorageOAuth } from "../file-storage/oauth/session.js";
 import type { StoredStorage } from "../file-storage/store.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectRemote, updateProjectRemovedSharedFolders } from "../project-store.js";
 import { sharedDocumentsFolder } from "../shared-folders.js";
+import { projectConnectionFolders } from "../project-connections.js";
 import { renameRegisteredWorkspace } from "./workspaces.js";
 import type { ServerConfig, WorkspaceInfo, TokenScope } from "../types.js";
 import { addRoute, type Route, type RequestContext } from "./registry.js";
@@ -73,6 +75,13 @@ export function registerProjectFolderRoutes(options: {
     const saved = await updateProjectRemote(workspace.path, { ...remote, folders, initialization: initialize ? "pending" : remote.initialization }, revision ?? details.revision);
     await options.onChanged?.(workspace.id);
     return saved;
+  };
+  /** A cloud folder connected to a layout 2 project: its reference, bound to this project like a linked folder. */
+  const reference = async (workspace: WorkspaceInfo, connectionId: string, path: string, ctx?: RequestContext): Promise<ProjectRemoteFolder> => {
+    const [prepared] = await prepare([{ sourceWorkspaceId: workspace.id, connectionId, path }], ctx);
+    if (!prepared) throw new ApiError(400, "invalid_project_folders", "Choose a cloud folder.");
+    await bindings.save(workspace.id, prepared.location, prepared.sourceWorkspaceId);
+    return prepared.location;
   };
   const selected = async (workspaceId: string, id: string) => {
     const workspace = await resolveWorkspace(config, workspaceId);
@@ -172,11 +181,18 @@ export function registerProjectFolderRoutes(options: {
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const details = await readProjectDetails(workspace.path);
     const documentsFolder = await sharedDocumentsFolder(workspace, details);
+    // Layout 2: every connection with where the agent reads it on this computer; the main one is localFolder.
+    const folders = (await projectConnectionFolders(config, workspace)).map((folder, index) => ({
+      name: folder.name, kind: folder.kind, ...(index === 0 ? { main: true } : {}), ...(folder.localPath ? { path: folder.localPath } : {}),
+      ...(folder.readOnly ? { readOnly: true } : {}), ...(folder.remote ? { remoteFolderId: folder.remote.id } : {}), ...(folder.state === "ready" ? {} : { state: folder.state }),
+    }));
+    const connected = [...(details.localFolders ?? []).map((folder) => folder.path), ...folders.slice(1).flatMap((folder) => folder.path ? [folder.path] : [])];
     return jsonResponse({
       projectId: workspace.id, name: workspace.displayName?.trim() || workspace.name,
       revision: details.revision, fields: details.fields,
       localFolder: workspaceContentPath(workspace),
-      ...(details.localFolders?.length ? { connectedFolders: details.localFolders.map((folder) => folder.path) } : {}),
+      ...(folders.length ? { folders, notesFolder: join(workspace.path, "Notes") } : {}),
+      ...(connected.length ? { connectedFolders: connected } : {}),
       ...(documentsFolder ? { documentsFolder } : {}),
       engineFolder: workspace.path,
       initialization: details.remote?.initialization ?? "none",
@@ -197,5 +213,5 @@ export function registerProjectFolderRoutes(options: {
     await options.onChanged?.(workspace.id);
     return jsonResponse(saved);
   });
-  return { prepare, attach, selected };
+  return { prepare, attach, selected, reference };
 }

@@ -149,11 +149,14 @@ execute: (args: unknown, context: OpenCodeContext) => {
 } }),
 nativeTool(ctx, { name: "legalwork_project_create_note", description: "Add one source-backed Markdown note to this project's Notes, using the existing file API. During folder setup, use sparingly for useful notes found in the sources. First check existing project notes to avoid duplicates. Does not modify the source note or open an editor.",
 schema: noteArgs,
-execute: (args: unknown, context: OpenCodeContext) => {
+execute: async (args: unknown, context: OpenCodeContext) => {
       const note = noteArgs.parse(args);
       const name = note.title.replace(/[<>:\"/\\|?*\x00-\x1f]/g, "-").slice(0, 80).replace(/[. ]+$/g, "") || "Note";
+      // A layout 2 project keeps its notes in its own folder, never in a connected one.
+      const setup: unknown = JSON.parse(await request(context, "project/setup", {}));
+      const folder = setup && typeof setup === "object" && "notesFolder" in setup && typeof setup.notesFolder === "string" ? setup.notesFolder : "Notes";
       return request(context, "files/content", {}, {
-        path: `Notes/${name}-${randomUUID().slice(0, 8)}.md`,
+        path: `${folder}/${name}-${randomUUID().slice(0, 8)}.md`,
         content: `# ${note.title}\n\n${note.content}\n\nSource: ${note.source}\n`,
       }, "POST");
     } }),

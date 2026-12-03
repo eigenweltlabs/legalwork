@@ -11,7 +11,7 @@ import {
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import type { ProjectDetails, ProjectField, ProjectLocalFolder, ProjectSharedFolder, ProjectRemote, ProjectRemoteFolder } from "@legalwork/types/workspace";
+import { projectFolderSchema, type ProjectDetails, type ProjectField, type ProjectFolder, type ProjectLocalFolder, type ProjectSharedFolder, type ProjectRemote, type ProjectRemoteFolder } from "@legalwork/types/workspace";
 import { projectLocalFolderSchema, projectSharedFolderSchema, projectRemoteSchema, projectFieldsSchema, projectFieldValueSchema } from "./project-schema.js";
 import { ApiError } from "./errors.js";
 import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "./runtime-opencode-config-store.js";
@@ -43,6 +43,8 @@ const detailsSchema = z.object({
   localFolders: z.array(projectLocalFolderSchema).max(30).optional(),
   sharedFolders: z.array(projectSharedFolderSchema).max(30).optional(),
   removedSharedFolders: z.array(z.string().uuid()).max(30).optional(),
+  layout: z.literal(2).optional(),
+  folders: z.array(projectFolderSchema).max(30).optional(),
 });
 const patchSchema = z.object({
   revision: z.number().int().nonnegative(),
@@ -291,4 +293,17 @@ export async function updateProjectRemovedSharedFolders(root: string, change: (i
 export function projectLinkedFolders(details: Pick<ProjectDetails, "remote" | "removedSharedFolders">): ProjectRemoteFolder[] {
   const removed = new Set(details.removedSharedFolders ?? []);
   return (details.remote?.folders ?? []).filter((folder) => !removed.has(folder.id));
+}
+
+/**
+ * A layout 2 project's folder connections, main first. Its cloud connections
+ * are its storage links too (`remote.folders`, same ids), so the agent's
+ * online storage tools reach them as they reach any linked folder.
+ */
+export async function updateProjectFolders(root: string, change: (folders: ProjectFolder[]) => ProjectFolder[]) {
+  return writeProjectDetails(root, (current) => {
+    const folders = z.array(projectFolderSchema).max(30, "Connect up to 30 folders.").parse(change(current.folders ?? []));
+    const links = folders.flatMap((folder) => folder.remote ? [{ ...folder.remote, id: folder.id }] : []);
+    return { ...current, layout: 2, folders, remote: { version: 1, folders: links, initialization: current.remote?.initialization ?? "none" } };
+  });
 }

@@ -1,5 +1,3 @@
-import { mkdir, rmdir, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import type { FolderLink } from "@legalwork/types/file-storage";
 import type { ProjectField, ProjectSyncSettings } from "@legalwork/types/workspace";
 import { projectReferenceDirectory, validateProjectReferences } from "../back-office/project-references.js";
@@ -12,12 +10,11 @@ import { DEFAULT_PROJECT_SCOPE, noteProjectDetailsSaved, noteProjectRenamed, pro
 import { renameRegisteredWorkspace } from "../routes/workspaces.js";
 import { certainPlace } from "../shared-folders.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
-import { cleanFolderName, folderRecords, inProjectFolder, isDriveRoot, isLimitedFolder, nearestFolderLink, projectsInFolder, type DriveHooks } from "./disk-drive.js";
+import { folderRecords, nearestFolderLink, projectsInFolder, type DriveHooks } from "./disk-drive.js";
 
 /**
- * Projects in folders on drives. A new project is a new folder in the folder
- * chosen, with the client or matter that folder (or one above it) names.
- * Who gets it: in a folder on a network drive or in a firm-wide cloud area (a
+ * Projects in folders on drives (legacy layout), named for a client or
+ * matter where their folder (or one above it) is. Who gets one: in a folder on a network drive or in a firm-wide cloud area (a
  * SharePoint library, a Google shared drive), whoever can open the folder. It
  * is shared with the whole firm, and a colleague's LegalWork takes it only
  * once their computer opens the folder (project-sync.ts). Elsewhere, in a
@@ -25,14 +22,6 @@ import { cleanFolderName, folderRecords, inProjectFolder, isDriveRoot, isLimited
  * project is shared as that record is.
  */
 export type DriveProjects = DriveHooks & {
-  /** The new project's own folder in `parent`, named as the project, and its fields with the folder's record. */
-  prepare(parent: string, name: string, fields: ProjectField[]): Promise<{ folderPath: string; fields: ProjectField[] }>;
-  /** A folder on a drive that becomes a project itself, and the project's fields with the folder's record. */
-  prepareExisting(folder: string, fields: ProjectField[]): Promise<{ folderPath: string; fields: ProjectField[] }>;
-  /** Removes a prepared folder a project did not take, while it is still empty. */
-  discard(folderPath: string): Promise<void>;
-  /** A new project in a drive: shared as its place says. */
-  share(workspace: WorkspaceInfo): Promise<void>;
   /** A folder just named for a record: the projects in it that this user may share are shared as the record is. */
   shareLinked(folder: string): Promise<number>;
   /** A project's own folder named for a record (or no longer, `previous`): the project's client or matter in its details follows. */
@@ -89,42 +78,7 @@ export function driveProjects(config: ServerConfig, onWorkspacesChanged: () => v
     await noteProjectDetailsSaved(config, workspace.id, before.fields, updated.fields);
   }
 
-  const available = async (folder: string) => {
-    if (!(await stat(folder).then((info) => info.isDirectory(), () => false))) throw new ApiError(404, "storage_not_found", "This folder is not available on this computer.");
-    if (await inProjectFolder(config, folder)) throw new ApiError(409, "drive_folder_in_project", "This folder is a project, or inside one. A project can't be inside another project.");
-  };
-  /** A folder of Legal storage whose name only is this user's takes no project. */
-  const notLimited = async (folder: string) => {
-    if (await isLimitedFolder(folder)) throw new ApiError(403, "drive_folder_limited", "You only see this folder's name: it leads to what is shared with you. Choose one of those folders, or a folder of your own.");
-  };
-
   return {
-    async prepare(parent, name, fields) {
-      await available(parent);
-      await notLimited(parent);
-      const folderPath = join(parent, cleanFolderName(name) || "Project");
-      // The folder is named as the project: an existing one is used as it is, not made again.
-      await mkdir(folderPath).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "EEXIST") throw new ApiError(409, "drive_folder_exists", "A folder with this name is already here. Use that folder as the project, or choose another name.");
-        throw error;
-      });
-      return { folderPath, fields: await withFolderRecord(folderPath, fields) };
-    },
-    async prepareExisting(folder, fields) {
-      await available(folder);
-      if (await isDriveRoot(config, folder)) throw new ApiError(400, "drive_folder_is_drive", "Choose a folder inside the drive, or make a new one.");
-      if ((await projectsInFolder(config, folder)).length) throw new ApiError(409, "drive_folder_has_project", "This folder holds a project. A project can't be inside another project.");
-      await notLimited(folder);
-      await notLimited(dirname(folder));
-      return { folderPath: folder, fields: await withFolderRecord(folder, fields) };
-    },
-    async discard(folderPath) {
-      await rmdir(folderPath).catch(() => undefined);
-    },
-    async share(workspace) {
-      const settings = await placeSharing(workspaceContentPath(workspace));
-      if (settings) await saveProjectSyncSettings(config, workspace, settings).catch(warn);
-    },
     async shareLinked(folder) {
       let shared = 0;
       for (const workspace of await projectsInFolder(config, folder)) {
