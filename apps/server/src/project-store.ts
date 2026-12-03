@@ -304,6 +304,6 @@ export async function updateProjectFolders(root: string, change: (folders: Proje
   return writeProjectDetails(root, (current) => {
     const folders = z.array(projectFolderSchema).max(30, "Connect up to 30 folders.").parse(change(current.folders ?? []));
     const links = folders.flatMap((folder) => folder.remote ? [{ ...folder.remote, id: folder.id }] : []);
-    return { ...current, layout: 2, folders, remote: { version: 1, folders: links, initialization: current.remote?.initialization ?? "none" } };
+    return { ...current, layout: 2, folders, ...(links.length || current.remote ? { remote: { version: 1, folders: links, initialization: current.remote?.initialization ?? "none" } } : {}) };
   });
 }

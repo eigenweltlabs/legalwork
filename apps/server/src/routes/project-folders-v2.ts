@@ -27,10 +27,8 @@ export function registerProjectFolderV2Routes(options: {
   resolveWorkspace: (config: ServerConfig, id: string) => Promise<WorkspaceInfo>;
   /** A cloud folder's reference (routes/project-folders.ts). */
   cloudReference?: (workspace: WorkspaceInfo, connectionId: string, path: string, ctx: RequestContext) => Promise<ProjectRemoteFolder>;
-  /** The firm hears of a synced project's changed connections. */
-  onChanged: (config: ServerConfig, workspaceId: string) => Promise<void>;
 }) {
-  const { routes, config, jsonResponse, resolveWorkspace, onChanged } = options;
+  const { routes, config, jsonResponse, resolveWorkspace } = options;
   const base = "/workspace/:id/project/folders/v2";
   const body = async <T>(ctx: RequestContext, schema: z.ZodType<T>): Promise<T> => {
     const parsed = schema.safeParse(await options.readJsonBodyLimited(ctx.request, 64 * 1024));
@@ -50,14 +48,14 @@ export function registerProjectFolderV2Routes(options: {
     const { folder } = await body(ctx, z.object({ folder: projectFolderInputSchema }).strict());
     const reference = options.cloudReference;
     const cloud: CloudReference | undefined = reference && ((target, connectionId, path) => reference(target, connectionId, path, ctx));
-    return addConnection(config, workspace, folder, cloud, onChanged);
+    return addConnection(config, workspace, folder, cloud);
   });
-  changing("DELETE", `${base}/:connectionId`, (ctx, workspace) => removeConnection(config, workspace, ctx.params.connectionId, onChanged));
-  changing("POST", `${base}/:connectionId/main`, (ctx, workspace) => makeMain(config, workspace, ctx.params.connectionId, onChanged));
+  changing("DELETE", `${base}/:connectionId`, (ctx, workspace) => removeConnection(config, workspace, ctx.params.connectionId));
+  changing("POST", `${base}/:connectionId/main`, (ctx, workspace) => makeMain(config, workspace, ctx.params.connectionId));
   changing("PATCH", `${base}/:connectionId`, async (ctx, workspace) =>
-    setConnectionShared(config, workspace, ctx.params.connectionId, (await body(ctx, z.object({ shared: z.boolean() }).strict())).shared, onChanged));
+    setConnectionShared(config, workspace, ctx.params.connectionId, (await body(ctx, z.object({ shared: z.boolean() }).strict())).shared));
   changing("POST", `${base}/:connectionId/copy-to-legal-storage`, async (ctx, workspace) =>
-    copyToLegalStorage(config, workspace, ctx.params.connectionId, await body(ctx, z.object({ parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict()), onChanged));
+    copyToLegalStorage(config, workspace, ctx.params.connectionId, await body(ctx, z.object({ parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict())));
   addRoute(routes, "POST", `${base}/sync`, "client", async (ctx) => {
     await syncProjectMirrors(config, await resolveWorkspace(config, ctx.params.id));
     return jsonResponse({ ok: true });

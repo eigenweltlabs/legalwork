@@ -9,7 +9,6 @@ import { isCloudStorage } from "../file-storage/cloud-drives.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
 import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, writeFolderLink } from "../file-storage/disk-drive.js";
-import type { DriveProjects } from "../file-storage/drive-projects.js";
 import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
 import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
 import { adapterBindings } from "../file-storage/service.js";
@@ -63,7 +62,7 @@ type Options = {
   preparation: DocumentPreparation;
   onProjectFoldersChanged?: (workspaceId: string) => Promise<void>;
   /** The drives on this computer (Files page). */
-  drives?: DriveProjects;
+  drives?: boolean;
   projectRole?: (workspaceId: string) => Promise<"owner" | "member" | null>;
   onProjectRenamed?: (workspaceId: string, name: string) => Promise<void>;
   routes: Route[];

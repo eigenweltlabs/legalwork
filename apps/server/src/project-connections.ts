@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ProjectDetails, ProjectFolder, ProjectFolderAccessGap, ProjectFolderInput, ProjectFolderStatus, ProjectRemoteFolder } from "@legalwork/types/workspace";
 
@@ -13,6 +14,7 @@ import { syncExcluded } from "./project-file-sync.js";
 import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
+import { noteProjectConnectionsChanged } from "./project-sync.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
@@ -45,13 +47,15 @@ export async function layoutTwo(workspace: WorkspaceInfo): Promise<ProjectDetail
 /** Copies into Legal storage still running, by connection. */
 const copies = new Map<string, Promise<void>>();
 /** Mirrors as last resolved: the agent's reminder asks on every tool call, the firm need not hear each time. */
-const mirrors = new Map<string, { at: number; mirror: Awaited<ReturnType<typeof resolveMirror>> }>();
+const mirrors = new WeakMap<ServerConfig, Map<string, { at: number; mirror: Awaited<ReturnType<typeof resolveMirror>> }>>();
 
 async function mirrorOf(config: ServerConfig, folderId: string) {
-  const known = mirrors.get(folderId);
+  const resolved = mirrors.get(config) ?? new Map<string, { at: number; mirror: Awaited<ReturnType<typeof resolveMirror>> }>();
+  mirrors.set(config, resolved);
+  const known = resolved.get(folderId);
   if (known && Date.now() - known.at < 30_000) return known.mirror;
   const mirror = await resolveMirror(config, folderId);
-  mirrors.set(folderId, { at: Date.now(), mirror });
+  resolved.set(folderId, { at: Date.now(), mirror });
   return mirror;
 }
 
@@ -86,7 +90,7 @@ const published = new Map<string, string>();
 
 /** Mirrors come and go (synced first, access given or ended): each project's content path and engine rules follow. */
 export async function settleProjects(config: ServerConfig): Promise<void> {
-  mirrors.clear();
+  mirrors.delete(config);
   for (const workspace of config.workspaces) {
     const folders = await projectConnectionFolders(config, workspace);
     if (!folders.length) continue;
@@ -110,7 +114,7 @@ export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
   if (demand === (demands.get(config) ?? "[]")) return;
   demands.set(config, demand);
   setMirrorDemand(config, [...ids]);
-  mirrors.clear();
+  mirrors.delete(config);
 }
 
 /** After any change of a project's connections: mirrors, content path, engine rules. */
@@ -186,42 +190,40 @@ export async function createProjectConnections(config: ServerConfig, workspace: 
   return connectionsChanged(config, workspace);
 }
 
-/** The firm hears of a synced project's changed connections (project-sync.ts). */
-type Changed = (config: ServerConfig, workspaceId: string) => Promise<void>;
-
-async function change(config: ServerConfig, workspace: WorkspaceInfo, update: (folders: ProjectFolder[]) => ProjectFolder[], changed?: Changed): Promise<WorkspaceInfo> {
+/** A change of the project's connections; the firm hears of it unless it stays on this computer (`here`). */
+async function change(config: ServerConfig, workspace: WorkspaceInfo, update: (folders: ProjectFolder[]) => ProjectFolder[], here = false): Promise<WorkspaceInfo> {
   if (!await layoutTwo(workspace)) throw new ApiError(409, "project_layout_legacy", "This project's folder is the project itself. Its folders can't be changed here.");
   await updateProjectFolders(workspace.path, update);
   const settled = await connectionsChanged(config, workspace);
-  await changed?.(config, workspace.id);
+  if (!here) await noteProjectConnectionsChanged(config, workspace.id);
   return settled;
 }
 
-export async function addConnection(config: ServerConfig, workspace: WorkspaceInfo, input: ProjectFolderInput, cloud?: CloudReference, changed?: Changed) {
+export async function addConnection(config: ServerConfig, workspace: WorkspaceInfo, input: ProjectFolderInput, cloud?: CloudReference) {
   const folder = await resolveFolderInput(config, workspace, input, cloud);
-  return change(config, workspace, (folders) => folders.some((other) => sameFolder(other, folder)) ? folders : [...folders, folder], changed);
+  return change(config, workspace, (folders) => folders.some((other) => sameFolder(other, folder)) ? folders : [...folders, folder]);
 }
 
-export async function removeConnection(config: ServerConfig, workspace: WorkspaceInfo, id: string, changed?: Changed) {
+export async function removeConnection(config: ServerConfig, workspace: WorkspaceInfo, id: string) {
   const details = await layoutTwo(workspace);
   if (!details?.folders?.some((folder) => folder.id === id)) throw notFound();
   // A colleague takes a shared folder off only on this computer; the project keeps it.
   const member = (await projectSyncStore(config)).linkByWorkspace(workspace.id)?.role === "member";
   if (member && details.folders.find((folder) => folder.id === id)?.shared) await updateProjectRemovedSharedFolders(workspace.path, (ids) => [...ids, id]);
-  return change(config, workspace, (folders) => folders.filter((folder) => folder.id !== id), member ? undefined : changed);
+  return change(config, workspace, (folders) => folders.filter((folder) => folder.id !== id), member);
 }
 
-export async function makeMain(config: ServerConfig, workspace: WorkspaceInfo, id: string, changed?: Changed) {
+export async function makeMain(config: ServerConfig, workspace: WorkspaceInfo, id: string) {
   const main = (await layoutTwo(workspace))?.folders?.find((folder) => folder.id === id);
   if (!main) throw notFound();
-  return change(config, workspace, (folders) => [main, ...folders.filter((folder) => folder.id !== id)], changed);
+  return change(config, workspace, (folders) => [main, ...folders.filter((folder) => folder.id !== id)]);
 }
 
-export async function setConnectionShared(config: ServerConfig, workspace: WorkspaceInfo, id: string, shared: boolean, changed?: Changed) {
+export async function setConnectionShared(config: ServerConfig, workspace: WorkspaceInfo, id: string, shared: boolean) {
   const folder = (await layoutTwo(workspace))?.folders?.find((entry) => entry.id === id);
   if (!folder) throw notFound();
   if (folder.kind === "local" && shared) throw new ApiError(400, "project_folder_local", "A folder on this computer can't be shared. Copy it into Legal storage first.");
-  return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, shared } : entry), changed);
+  return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, shared } : entry));
 }
 
 /** Brings this computer's mirrors of the project's Legal storage folders up to date, now (before a chat turn). */
@@ -278,7 +280,7 @@ function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: Project
 }
 
 /** Copies a local connection's folder into a new Legal storage folder, which takes its place (same id and position). The original stays as it is. */
-export async function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInfo, id: string, input: { parentId: string | null; name: string }, changed?: Changed) {
+export async function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInfo, id: string, input: { parentId: string | null; name: string }) {
   const current = (await layoutTwo(workspace))?.folders?.find((folder) => folder.id === id);
   if (!current) throw notFound();
   // Copying already: once more, it copies only what is still missing.
@@ -289,7 +291,7 @@ export async function copyToLegalStorage(config: ServerConfig, workspace: Worksp
   if (current.kind !== "local" || !current.path) throw new ApiError(400, "project_folder_not_local", "Only folders on this computer can be copied into Legal storage.");
   const created = await (await requireLegalStorage(config)).createFolder({ parentId: input.parentId, name: input.name, unique: true });
   const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, path: current.path, shared: current.shared };
-  const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder), changed);
+  const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder));
   void runCopy(config, settled, replaced);
   return settled;
 }
@@ -303,30 +305,43 @@ export async function resumeCopies(config: ServerConfig): Promise<void> {
 
 // --- What the app sees ----------------------------------------------------------------
 
-const labels = new Map<string, { label: string; at: number }>();
+type Place = { location: string[]; storagePath?: string };
+const places = new Map<string, { place: Place; at: number }>();
 
-async function legalStorageLabel(config: ServerConfig, folder: ProjectFolder): Promise<string> {
+/**
+ * A Legal storage folder's names from the top, and its path on the Files
+ * page: names from the top, a top folder whose name another top folder the
+ * user sees shares (not their own) with its id's first 8 characters, as
+ * legal-storage/adapter.ts names it.
+ */
+async function legalStoragePlace(config: ServerConfig, folder: ProjectFolder): Promise<Place> {
   const id = folder.folderId ?? "";
-  const known = labels.get(id);
-  if (known && Date.now() - known.at < 60_000) return known.label;
+  const known = places.get(id);
+  if (known && Date.now() - known.at < 60_000) return known.place;
   try {
     const storage = await legalStorage(config);
-    if (!storage) return `Legal storage › ${folder.name}`;
-    const info = await storage.folder(id);
-    const names = info.path.map((crumb) => crumb.name);
-    if (info.path.at(-1)?.id !== info.folder.id) names.push(info.folder.name);
-    const label = ["Legal storage", ...names].join(" › ");
-    labels.set(id, { label, at: Date.now() });
-    return label;
+    if (!storage) return { location: [folder.name] };
+    const [info, top, userId] = await Promise.all([storage.folder(id), storage.list(null), readEigenweltConnection(config).then((connection) => connection.account?.userId ?? null)]);
+    const chain = info.path.at(-1)?.id === id ? info.path : [...info.path, { id, name: info.folder.name, limited: false }];
+    const first = top.folders.find((entry) => entry.id === chain[0]?.id);
+    const same = top.folders.filter((entry) => entry.name.normalize("NFC").toLowerCase() === first?.name.normalize("NFC").toLowerCase());
+    const own = first && first.permission !== "limited" && first.ownerUserId === userId;
+    const segment = first && same.length > 1 && !own ? `${first.name} (${first.id.slice(0, 8)})` : chain[0]?.name ?? "";
+    const place = { location: chain.map((crumb) => crumb.name), storagePath: [segment, ...chain.slice(1).map((crumb) => crumb.name)].join("/") };
+    places.set(id, { place, at: Date.now() });
+    return place;
   } catch {
-    return `Legal storage › ${folder.name}`;
+    return { location: [folder.name] };
   }
 }
 
-async function location(config: ServerConfig, folder: ProjectFolder): Promise<string> {
-  if (folder.kind === "legal-storage") return legalStorageLabel(config, folder);
-  if (folder.kind === "cloud") return [folder.remote?.connectionName, folder.remote?.folder.path || folder.name].filter(Boolean).join(" › ");
-  return `On this computer › ${basename(dirname(folder.path ?? ""))}`;
+async function placeOf(config: ServerConfig, folder: ProjectFolder): Promise<Place> {
+  if (folder.kind === "legal-storage") return legalStoragePlace(config, folder);
+  if (folder.kind === "cloud") return { location: (folder.remote?.folder.path ?? "").split("/").filter(Boolean) };
+  // Below the user's own folder, as people know it; elsewhere from the top of the drive.
+  const path = resolve(folder.path ?? "");
+  const below = within(homedir(), path) ? relative(homedir(), path) : path;
+  return { location: below.split(/[\\/]/).filter(Boolean) };
 }
 
 /** The project's folders as the app shows them; a legacy project's are derived from its folder, read-only. */
@@ -334,19 +349,19 @@ export async function projectFolderStatuses(config: ServerConfig, workspace: Wor
   const details = await readProjectDetails(workspace.path).catch((): ProjectDetails => ({ version: 1, revision: 0, fields: [] }));
   if (details.layout === 2) {
     const folders = await projectConnectionFolders(config, workspace);
-    return { layout: 2, folders: await Promise.all(folders.map(async (folder) => ({ ...folder, location: await location(config, folder) }))) };
+    return { layout: 2, folders: await Promise.all(folders.map(async (folder) => ({ ...folder, ...await placeOf(config, folder) }))) };
   }
   const main = workspaceContentPath(workspace);
   const local = async (id: string, path: string, name: string): Promise<ProjectFolderStatus> => {
     const folder: ProjectFolder = { id, kind: "local", name, path, shared: false };
-    return { ...folder, ...(await isDirectory(path) ? { state: "ready", localPath: path } : { state: "missing" }), location: await location(config, folder) };
+    return { ...folder, ...(await isDirectory(path) ? { state: "ready", localPath: path } : { state: "missing" }), ...await placeOf(config, folder) };
   };
   return { layout: "legacy", folders: [
     await local(workspace.id, main, within(workspace.path, main) ? workspace.displayName?.trim() || workspace.name : basename(main)),
     ...await Promise.all((details.localFolders ?? []).map((folder) => local(folder.id, folder.path, basename(folder.path)))),
     ...await Promise.all(projectLinkedFolders(details).map(async (remote): Promise<ProjectFolderStatus> => {
       const folder: ProjectFolder = { id: remote.id, kind: "cloud", name: remote.folder.name, remote, shared: true };
-      return { ...folder, state: "ready", location: await location(config, folder) };
+      return { ...folder, state: "ready", ...await placeOf(config, folder) };
     })),
   ] };
 }

@@ -380,7 +380,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     await validateProjectReferences(config, [], projectFields);
     let folderPath = typeof body.folderPath === "string" ? body.folderPath.trim() : "";
     const initializeFromFolders = body.initializeFromFolders === true || body.fromRemoteFolder === true;
-    if (initializeFromFolders && !folderPath && !preparedFolders?.length)
+    if (initializeFromFolders && !folderPath && !preparedFolders?.length && !layoutTwo)
       throw new ApiError(400, "project_folder_required", "Choose a local or remote folder with existing project files first.");
     const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : basename(folderPath || "Workspace");
     const preset = typeof body.preset === "string" && body.preset.trim() ? body.preset.trim() : "starter";

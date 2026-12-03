@@ -815,6 +815,22 @@ async function onHidden(config: ServerConfig, store: ProjectSyncStore, link: Pro
   return true;
 }
 
+/**
+ * Whether a project is a record with folder connections: as the firm says,
+ * or, from a firm that does not keep it, as its notes, reviews or shared
+ * folders show.
+ */
+async function layoutOf(platform: ProjectSyncPlatform, client: IntakeClient, remote: RemoteProject): Promise<2 | null> {
+  if (remote.layout !== undefined) return remote.layout;
+  try {
+    const items = await platform.items(client, remote.id).listFiles?.("");
+    return (items?.entries.length ?? 0) > 0 || (await platform.connections.list(client, remote.id)).length > 0 ? 2 : null;
+  } catch (error) {
+    if (roundStopper(error)) throw error;
+    return null;
+  }
+}
+
 async function pullChanges(
   config: ServerConfig,
   platform: ProjectSyncPlatform,
@@ -836,7 +852,7 @@ async function pullChanges(
       listed.add(remote.id);
       const link = store.linkByProject(remote.id);
       if (link) await applyRemote(config, store, link, remote);
-      else if (await arrive(config, store, orgId, remote)) arrived += 1;
+      else if (await arrive(config, store, orgId, { ...remote, layout: await layoutOf(platform, client, remote) })) arrived += 1;
       if (newest === null || remote.updatedAt > newest) newest = remote.updatedAt;
       pulled += 1;
     }

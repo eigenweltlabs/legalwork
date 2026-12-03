@@ -52,8 +52,7 @@ export const remoteProjectSchema = z.object({
   remote: projectRemoteSchema.nullable().optional(),
   /** 2: a record with folder connections, its notes and reviews as items (docs/projects-and-legal-storage.md). */
   layout: z.literal(2).nullable().optional(),
-  // Absent on older services: the folder of Legal storage it is in, the caller's role on it, and everyone's.
-  parentId: z.string().uuid().nullable().optional(),
+  // Absent on older services: the caller's role on it, and everyone's.
   permission: z.enum(["viewer", "editor", "manager"]).optional(),
   orgRole: z.enum(["viewer", "editor", "manager"]).optional(),
   members: z.array(z.object({ userId: z.string(), role: z.enum(["viewer", "editor", "manager"]) })).optional(),
@@ -87,10 +86,7 @@ export function parsed<T>(schema: z.ZodType<T>, json: unknown): T {
   return result.data;
 }
 
-/** A project's routes, or a folder of Legal storage's (`folder:<id>`), which carry their files alike. */
-const base = (projectId: string) => projectId.startsWith("folder:")
-  ? `/api/drive/folders/${encodeURIComponent(projectId.slice("folder:".length))}`
-  : `/api/projects/${encodeURIComponent(projectId)}`;
+const base = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}`;
 
 // --- Projects -------------------------------------------------------------------
 
@@ -115,8 +111,6 @@ export type RemoteProjectCreate = {
   scope: z.infer<typeof scopeSchema>;
   access: "org" | "members";
   memberIds: string[];
-  /** The folder of Legal storage it is in. */
-  parentId?: string | null;
   layout?: 2;
 };
 
@@ -139,13 +133,7 @@ export type RemoteProjectPatch = {
   members?: { userId: string; role: "viewer" | "editor" | "manager" }[];
   orgRole?: "viewer" | "editor" | "manager";
   scope?: z.infer<typeof scopeSchema>;
-  parentId?: string | null;
 };
-
-/** One project this user sees, with who has access and their roles. */
-export async function readRemoteProject(client: IntakeClient, projectId: string): Promise<RemoteProject> {
-  return parsed(z.object({ project: remoteProjectSchema }), await intakeRequest(client, "GET", base(projectId))).project;
-}
 
 export async function patchRemoteProject(
   client: IntakeClient,
@@ -435,8 +423,8 @@ export async function listRemoteProjectConnections(client: IntakeClient, project
 }
 
 export async function putRemoteProjectConnection(client: IntakeClient, projectId: string, connection: RemoteProjectConnection): Promise<void> {
-  const { id, ...body } = connection;
-  await intakeRequest(client, "PUT", `${base(projectId)}/folders/${encodeURIComponent(id)}`, body);
+  const { id, position, kind, name, folderId, remote } = connection;
+  await intakeRequest(client, "PUT", `${base(projectId)}/folders/${encodeURIComponent(id)}`, kind === "cloud" ? { kind, position, name, remote } : { kind, position, name, folderId });
 }
 
 export async function deleteRemoteProjectConnection(client: IntakeClient, projectId: string, id: string): Promise<void> {
@@ -446,24 +434,35 @@ export async function deleteRemoteProjectConnection(client: IntakeClient, projec
 const itemSchema = z.object({
   kind: z.enum(["note", "review"]),
   key: z.string(),
-  body: z.string().nullable().optional(),
-  sha256: z.string().optional(),
-  seq: z.number().int().optional(),
-  updatedAt: z.string().optional(),
-  deletedAt: z.string().nullable().optional(),
+  /** Null once deleted. */
+  body: z.string().nullable(),
+  sha256: z.string().nullable(),
+  seq: z.number().int(),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable(),
 });
 /** A note (Markdown, keyed by its file name) or Tabular Review file (keyed by its path under `reviews/`). */
 export type RemoteProjectItem = z.infer<typeof itemSchema>;
 export type ProjectItemKind = RemoteProjectItem["kind"];
 
-/** The project's notes and reviews, deleted ones as tombstones. */
-export async function listRemoteProjectItems(client: IntakeClient, projectId: string, since = 0): Promise<{ items: RemoteProjectItem[]; seq: number }> {
-  return parsed(z.object({ items: z.array(itemSchema), seq: z.number().int() }), await intakeRequest(client, "GET", `${base(projectId)}/items?since=${since}`));
+/** The project's live notes and reviews, all pages. */
+export async function listRemoteProjectItems(client: IntakeClient, projectId: string): Promise<RemoteProjectItem[]> {
+  const pageSchema = z.object({ items: z.array(itemSchema), seq: z.number().int(), more: z.boolean().optional() });
+  const items: RemoteProjectItem[] = [];
+  let since = 0;
+  for (let more = true; more;) {
+    const page = parsed(pageSchema, await intakeRequest(client, "GET", `${base(projectId)}/items?since=${since}`));
+    items.push(...page.items);
+    more = page.more === true && page.seq > since;
+    since = page.seq;
+  }
+  return items;
 }
 
 /** Writes an item; `ifSha256` names the body it replaces (null: only when there is none). A stale one is a 409. */
 export async function putRemoteProjectItem(client: IntakeClient, projectId: string, item: { kind: ProjectItemKind; key: string; body: string; ifSha256: string | null }): Promise<void> {
-  await intakeRequest(client, "PUT", `${base(projectId)}/items`, item);
+  const { ifSha256, ...body } = item;
+  await intakeRequest(client, "PUT", `${base(projectId)}/items`, ifSha256 === null ? body : { ...body, ifSha256 });
 }
 
 export async function deleteRemoteProjectItem(client: IntakeClient, projectId: string, kind: ProjectItemKind, key: string, ifSha256: string): Promise<void> {

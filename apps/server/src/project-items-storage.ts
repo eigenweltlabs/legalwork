@@ -25,7 +25,7 @@ export function projectItemsStorage(client: IntakeClient, projectId: string): St
   const pathOf = (kind: ProjectItemKind, key: string) => kind === "review" ? `${REVIEW_SYNC_PREFIX}/${key}` : key;
   // One listing per round, kept up to date with this round's own writes.
   let listing: Promise<Map<string, Item>> | null = null;
-  const items = () => listing ??= listRemoteProjectItems(client, projectId).then(({ items }) => new Map(items.flatMap((item): [string, Item][] => {
+  const items = () => listing ??= listRemoteProjectItems(client, projectId).then((items) => new Map(items.flatMap((item): [string, Item][] => {
     if (item.deletedAt || typeof item.body !== "string") return [];
     const path = pathOf(item.kind, item.key);
     return [[path.toLowerCase(), { path, kind: item.kind, key: item.key, body: item.body, sha256: sha256(item.body) }]];

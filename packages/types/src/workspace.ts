@@ -146,8 +146,14 @@ export type ProjectFolderInput = z.infer<typeof projectFolderInputSchema>;
 export type ProjectFolderStatus = ProjectFolder & {
   /** Where the agent reads it on this computer (local path or mirror). */
   localPath?: string;
-  /** Where it is, for people: "Legal storage › Clients › Acme", "On this computer › Documents". */
-  location: string;
+  /**
+   * Where it is, for people: its folder names below the root the app names by
+   * `kind` ("Legal storage", "On this computer" (below the home folder), or the
+   * cloud connection's name), e.g. ["Clients", "Acme"].
+   */
+  location: string[];
+  /** legal-storage: its path in the Files page's `firm` storage. */
+  storagePath?: string;
   state: "ready" | "syncing" | "copying" | "no-access" | "missing" | "offline";
   /** legal-storage: the caller may only read it, so the agent may only read it too. */
   readOnly?: boolean;

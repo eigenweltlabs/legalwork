@@ -27,6 +27,7 @@ import type { ApprovalRequest, ServerConfig, TokenScope, WorkspaceInfo } from ".
 import { mergeableText, mergeText } from "../text-merge.js";
 import { ensureDir, exists, shortId } from "../utils.js";
 import { readProjectDetails } from "../project-store.js";
+import { projectConnectionFolders } from "../project-connections.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
 
 const FILE_SESSION_DEFAULT_TTL_MS = 15 * 60 * 1000;
@@ -585,10 +586,11 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     scopeRank,
   } = options;
   const fileSessions = new FileSessionStore();
-  // Folders the user connected to the project are opened and saved by their absolute paths.
+  // Folders the user connected to the project are opened and saved by their absolute paths; a layout 2 project's are its connections' folders here.
   const withConnectedFolders = async (workspace: WorkspaceInfo) => {
-    const folders = (await readProjectDetails(workspace.path).catch(() => null))?.localFolders ?? [];
-    return folders.length ? { ...workspace, folders: folders.map(folder => folder.path) } : workspace;
+    const folders = [...(await readProjectDetails(workspace.path).catch(() => null))?.localFolders?.map(folder => folder.path) ?? [],
+      ...(await projectConnectionFolders(config, workspace)).flatMap(folder => folder.localPath ? [folder.localPath] : [])];
+    return folders.length ? { ...workspace, folders } : workspace;
   };
 
   const serializeFileSession = (session: {
