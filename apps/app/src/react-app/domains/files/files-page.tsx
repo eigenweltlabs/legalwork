@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Briefcase, Building2, ChevronRight, FolderPlus, Link2, Loader2, Lock, Search, Upload, UserRound, Users } from "lucide-react";
+import { Building2, ChevronRight, FolderPlus, History, Link2, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { openDesktopPath, openDesktopUrl } from "@/app/lib/desktop";
@@ -17,22 +17,19 @@ import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { StorageEntryMenu } from "../session/panel/storage-entry-menu";
-import type { ProjectFolderStart } from "../workspace/project-folder-browser";
-import { useProjectSyncStore } from "../workspace/project-sync-store";
 import { DriveMark, driveHint, driveName, isDrive } from "./drive-mark";
+import { FileVersionsDialog } from "./file-versions-dialog";
 import { FolderLinkDialog } from "./folder-link-dialog";
 import { FolderShareDialog } from "./folder-share-dialog";
+import { LegalStorageTrash } from "./legal-storage-trash";
 
 /**
  * The firm's documents like a DMS: Legal storage, the network drives and
- * sync folders on this computer, the projects only on this computer, and
- * every connected storage, browsed, searched and arranged in one table.
- * Folders and files go anywhere; New project makes a project in any folder.
+ * sync folders on this computer, and every connected storage, browsed,
+ * searched and arranged in one table. Legal storage also keeps each file's
+ * versions and a Trash.
  */
-export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject }: {
-  client: LegalworkServerClient | null; workspaceId: string | null;
-  onCreateProject: (start: ProjectFolderStart) => void; onOpenProject: (projectId: string) => void;
-}) {
+export function FilesPage({ client, workspaceId }: { client: LegalworkServerClient | null; workspaceId: string | null }) {
   const queries = useQueryClient();
   const [params, setParams] = useSearchParams();
   const rootId = params.get("root");
@@ -47,6 +44,7 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [linking, setLinking] = useState<{ path: string; name: string } | null>(null);
   const [sharing, setSharing] = useState<{ path: string; name: string } | null>(null);
+  const [versions, setVersions] = useState<{ path: string; name: string } | null>(null);
   const dragged = useRef<StorageEntry | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
   const live = useRef(true);
@@ -55,7 +53,6 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
     const timer = setTimeout(() => setSearch(query.trim()), 250);
     return () => clearTimeout(timer);
   }, [query]);
-  useEffect(() => { setQuery(""); setSearch(""); }, [rootId, path]);
 
   const roots = useQuery({
     queryKey: ["files-roots", client?.baseUrl, workspaceId],
@@ -65,12 +62,14 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
   // Linked project folders belong to their project; their connection shows them here already.
   const locations = useMemo(() => (roots.data?.roots ?? []).filter((root) => root.kind !== "linked"), [roots.data]);
   const root = locations.find((item) => item.id === rootId);
+  const trash = root?.kind === "firm" && params.get("view") === "trash";
+  useEffect(() => { setQuery(""); setSearch(""); }, [rootId, path, trash]);
   const children = useInfiniteQuery({
     queryKey: ["storage-children", workspaceId, root?.id, path],
     queryFn: ({ pageParam }) => client!.storageChildren(workspaceId!, root!.id, path, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor,
-    enabled: Boolean(client && workspaceId && root),
+    enabled: Boolean(client && workspaceId && root && !trash),
   });
   const results = useQuery({
     queryKey: ["storage-filename-search", workspaceId, root?.id, path, search],
@@ -80,14 +79,14 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
   const entries = search ? results.data?.entries ?? [] : (children.data?.pages ?? []).flatMap((page) => page.entries);
   const here = children.data?.pages[0]?.folder;
   const drive = Boolean(root && isDrive(root));
-  // The list of projects only on this computer holds projects only; files go into one. Nothing goes into a folder seen by name only.
-  const filesHere = Boolean(root?.writable && (root.kind !== "projects" || path) && !here?.limited);
-  const projectsHere = Boolean(drive && root?.writable && children.data && !here?.inProject && !here?.limited);
+  // Nothing goes into a folder seen by name only.
+  const filesHere = Boolean(root?.writable && !trash && !here?.limited);
 
-  const go = (next: StorageRoot | null, nextPath = "") => {
+  const go = (next: StorageRoot | null, nextPath = "", view?: "trash") => {
     const search = new URLSearchParams();
     if (next) search.set("root", next.id);
     if (nextPath) search.set("path", nextPath);
+    if (view) search.set("view", view);
     setParams(search);
   };
   const refresh = () => {
@@ -109,17 +108,6 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : t("storage.failed"));
     }
-  };
-  // New project names a new folder where you are; Make this a project uses a folder as it is.
-  const currentPlace = () => root?.kind === "projects" ? { kind: "local" as const } : root ? { kind: "drive" as const, rootId: root.id, rootName: driveName(root), path, localPath: here?.localPath ?? "" } : null;
-  const newProject = () => {
-    const place = currentPlace();
-    if (place && here) onCreateProject({ place, naming: true });
-  };
-  const makeProject = (entry: StorageEntry) => {
-    const place = currentPlace();
-    if (!root || !place || !entry.localPath) return;
-    onCreateProject({ place, choice: { kind: "existing", folder: { kind: "drive", rootId: root.id, rootName: driveName(root), path: entry.path, localPath: entry.localPath }, name: entry.name } });
   };
   const upload = async (batch: StorageUploadBatch, destination = path) => {
     if (!root || !client || !workspaceId || !batch.entries.length) return;
@@ -168,28 +156,28 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
   const crumbs: { label: string; onClick: () => void }[] = [{ label: t("files.title"), onClick: () => go(null) }];
   if (root) {
     crumbs.push({ label: driveName(root), onClick: () => go(root) });
-    path.split("/").filter(Boolean).forEach((part, index, parts) => {
+    if (trash) crumbs.push({ label: t("files.trash.title"), onClick: () => go(root, "", "trash") });
+    else path.split("/").filter(Boolean).forEach((part, index, parts) => {
       const partPath = parts.slice(0, index + 1).join("/");
       crumbs.push({ label: part, onClick: () => go(root, partPath) });
     });
   }
   const loading = roots.isPending || (root && (search ? results.isFetching && !results.data : children.isPending));
   const failed = roots.error ?? (search ? results.error : children.error);
-  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk") && entry.kind === "folder" && !here?.inProject && !entry.limited);
+  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk") && entry.kind === "folder" && !entry.limited);
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
     <header className="flex flex-wrap items-center gap-3 px-8 pb-2 pt-7">
       <div className="mr-auto min-w-0">
         <h1 className="text-2xl font-semibold tracking-tight">{t("files.title")}</h1>
       </div>
-      {root && <label className="relative flex w-72 items-center">
+      {root && !trash && <label className="relative flex w-72 items-center">
         <Search className="pointer-events-none absolute left-3 size-4 text-muted-foreground" />
         <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("files.search")} aria-label={t("files.search")} className="pl-9" />
       </label>}
-      {here?.projectId && <Button variant="outline" onClick={() => onOpenProject(here.projectId!)}><Briefcase />{t("files.open_project")}</Button>}
-      {root && <Button variant="outline" disabled={!filesHere || Boolean(uploading)} onClick={() => uploadInput.current?.click()}><Upload />{t("files.upload")}</Button>}
-      {root && <Button variant={drive ? "outline" : "default"} disabled={!filesHere} onClick={() => { setFolderName(""); setError(""); setCreating(true); }}><FolderPlus />{t("files.new_folder")}</Button>}
-      {drive && <Button disabled={!projectsHere} title={here?.inProject ? t("files.no_project_in_project") : undefined} onClick={newProject}><Briefcase />{t("files.new_project")}</Button>}
+      {root?.kind === "firm" && !trash && <Button variant="ghost" onClick={() => go(root, "", "trash")}><Trash2 />{t("files.trash.title")}</Button>}
+      {root && !trash && <Button variant="outline" disabled={!filesHere || Boolean(uploading)} onClick={() => uploadInput.current?.click()}><Upload />{t("files.upload")}</Button>}
+      {root && !trash && <Button disabled={!filesHere} onClick={() => { setFolderName(""); setError(""); setCreating(true); }}><FolderPlus />{t("files.new_folder")}</Button>}
       <input ref={uploadInput} type="file" multiple hidden onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void upload(storageUploadFiles(files)); }} />
     </header>
     {/* On the list of locations the path is only "Files", which the heading already says. */}
@@ -214,20 +202,21 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
             </span>
             <ChevronRight className="size-4 text-muted-foreground/60" />
           </button>) : <Message>{t("files.no_locations")}</Message>}
+      </div> : trash && client && workspaceId ? <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-1">
+        <LegalStorageTrash client={client} workspaceId={workspaceId} onRestored={refresh} />
       </div> : <>
         <div className="border-b border-border/70 px-4 py-2 text-xs font-medium text-muted-foreground">{t("files.column_name")}</div>
         {here?.limited && !search && <p className="flex items-center gap-2 border-b border-border/70 bg-muted/40 px-4 py-2 text-xs text-muted-foreground"><Lock className="size-3.5 shrink-0" />{t("files.limited_here")}</p>}
         <div className={cn("min-h-0 flex-1 overflow-y-auto p-1", dropTarget === "" && "bg-primary/5")}>
           {loading ? <Loading /> : failed ? <Message>{failed instanceof Error ? failed.message : t("storage.failed")}</Message>
-            : !entries.length ? <Message>{search ? t("files.no_results", { query: search }) : root.kind === "projects" && !path ? t("files.no_local_projects") : t(drive && !path ? "files.empty_drive" : "files.empty_folder")}</Message>
+            : !entries.length ? <Message>{search ? t("files.no_results", { query: search }) : t(drive && !path ? "files.empty_drive" : "files.empty_folder")}</Message>
               // A folder seen by name only is not this user's to rename, move or delete.
               : entries.map((entry) => <StorageEntryMenu key={entry.path} client={client!} workspaceId={workspaceId!} root={entry.limited ? { ...root, writable: false } : root} file={entry}
                 onOpen={() => void open(entry)} onDeleted={refresh} actions={[
-                  ...(entry.projectId ? [{ label: t("files.open_project"), icon: <Briefcase />, onClick: () => onOpenProject(entry.projectId!) }] : []),
-                  ...(linkable(entry) && !entry.projectId ? [{ label: t("files.make_project"), icon: <Briefcase />, onClick: () => makeProject(entry) }] : []),
+                  ...(root.kind === "firm" && entry.kind === "file" ? [{ label: t("files.versions.action"), icon: <History />, onClick: () => setVersions({ path: entry.path, name: entry.name }) }] : []),
                   ...(linkable(entry) ? [{ label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) }] : []),
-                  // Legal storage's folders are shared at the firm, a project's like any other.
-                  ...(root.kind === "firm" && entry.kind === "folder" && !here?.inProject && !entry.limited ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
+                  // Legal storage's folders are shared at the firm.
+                  ...(root.kind === "firm" && entry.kind === "folder" && !entry.limited ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
                 ]}>
                 <div role="button" tabIndex={0} draggable={root.writable && !entry.limited} title={entry.limited ? t("files.limited_hint") : entry.localPath ?? entry.path}
                   onClick={() => void open(entry)} onKeyDown={(event) => { if (event.key === "Enter") void open(entry); }}
@@ -245,10 +234,9 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
                   <span className="min-w-0">
                     <span className="block truncate">{entry.name}</span>
                     {search ? <span className="block truncate text-[11px] text-muted-foreground">{entry.path.split("/").slice(0, -1).join(" › ")}</span>
-                      : entry.projectId ? <span className="block truncate text-[11px] text-muted-foreground">{t("files.project")}</span>
                       : entry.limited && <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground"><Lock className="size-3 shrink-0" />{t("files.limited")}</span>}
                   </span>
-                  {/* Linked to a Back Office client or matter, project or not. */}
+                  {/* Linked to a Back Office client or matter. */}
                   {entry.link && <Badge variant="secondary" className="min-w-0 max-w-56 shrink gap-1 font-normal" title={entry.link.name}>
                     {entry.link.objectId === "matters" ? <Building2 className="size-3 shrink-0" /> : <UserRound className="size-3 shrink-0" />}<span className="truncate">{entry.link.name}</span>
                   </Badge>}
@@ -260,16 +248,16 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
       </>}
     </div>
     <Dialog open={creating} onOpenChange={(next) => { if (!busy) setCreating(next); }}>
-      <DialogContent>
+      <DialogContent className="gap-6 rounded-3xl p-7 sm:max-w-lg sm:p-8">
         <DialogHeader>
-          <DialogTitle>{t("files.new_folder")}</DialogTitle>
+          <DialogTitle className="text-2xl font-semibold tracking-tight">{t("files.new_folder")}</DialogTitle>
         </DialogHeader>
         <form id="files-new-folder" onSubmit={(event) => { event.preventDefault(); void createFolder(); }}>
           <Input autoFocus value={folderName} maxLength={120} aria-label={t("files.column_name")} disabled={busy} onChange={(event) => setFolderName(event.target.value)} />
           {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
         </form>
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={() => setCreating(false)}>{t("common.cancel")}</Button>
+        <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
+          <Button variant="ghost" disabled={busy} onClick={() => setCreating(false)}>{t("common.cancel")}</Button>
           <Button type="submit" form="files-new-folder" disabled={busy || !folderName.trim()}>{busy && <Loader2 className="animate-spin" />}{t("files.create")}</Button>
         </DialogFooter>
       </DialogContent>
@@ -278,21 +266,17 @@ export function FilesPage({ client, workspaceId, onCreateProject, onOpenProject 
       current={entries.find((entry) => entry.path === linking.path)?.link}
       onClose={() => setLinking(null)} onSaved={() => { setLinking(null); refresh(); }} />}
     {sharing && root && client && workspaceId && <FolderShareDialog client={client} workspaceId={workspaceId} storageId={root.id} path={sharing.path} name={sharing.name} onClose={() => setSharing(null)} />}
+    {versions && client && workspaceId && <FileVersionsDialog client={client} workspaceId={workspaceId} path={versions.path} name={versions.name} onClose={() => setVersions(null)} onRestored={refresh} />}
   </div>;
 }
 
 /**
  * A row's icon. Shared with others, a folder has people on its front and a
- * file a small people mark, as shared projects have in the sidebar.
+ * file a small people mark.
  */
 function EntryIcon({ entry }: { entry: StorageEntry }) {
-  const projectShared = useProjectSyncStore((store) => entry.projectId !== undefined && store.shared[entry.projectId] === true);
-  const shared = projectShared || entry.shared === true;
+  const shared = entry.shared === true;
   const title = shared ? t("files.shared") : undefined;
-  if (entry.projectId) return <span className="relative shrink-0" title={title}>
-    <FolderIcon className="size-6" shared={shared} />
-    <Briefcase aria-hidden className="absolute -bottom-0.5 -right-1 size-3 rounded-sm bg-background text-primary" />
-  </span>;
   if (entry.kind === "folder") return <span className="flex shrink-0" title={title}><FolderIcon className="size-6" shared={shared} /></span>;
   return <span className="relative shrink-0" title={title}>
     <ArtifactIcon type={classifyOpenTarget(entry.name, "file")} className="size-6" />

@@ -12,11 +12,7 @@ import { cn } from "@/lib/utils";
 import { matterPickerOptions } from "../workspace/matter-picker-options";
 import { useProjectBackOffice } from "../workspace/project-record-field";
 
-/**
- * Names a folder's Back Office client or matter. Projects made in the folder
- * get that record. In Legal storage the Back Office decides who gets them:
- * they are shared as the record is, which the dialog says before saving.
- */
+/** Names the Back Office client or matter a folder belongs to. */
 export function FolderLinkDialog(props: {
   client: LegalworkServerClient; workspaceId: string; root: StorageRoot; path: string; name: string;
   current?: FolderLink; onClose: () => void; onSaved: () => void;
@@ -38,8 +34,8 @@ export function FolderLinkDialog(props: {
     setBusy(true); setError("");
     try {
       const link: FolderLink | null = next && directoryId ? { directoryId, objectId: next.objectId === "clients" ? "clients" : "matters", recordId: next.id } : null;
-      const { shared } = await props.client.setStorageFolderLink(props.workspaceId, props.root.id, props.path, link);
-      toast.success(next ? t("files.link_saved", { name: props.name }) : t("files.link_removed", { name: props.name }), shared ? { description: t("files.link_shared_projects", { count: shared }) } : undefined);
+      await props.client.setStorageFolderLink(props.workspaceId, props.root.id, props.path, link);
+      toast.success(next ? t("files.link_saved", { name: props.name }) : t("files.link_removed", { name: props.name }));
       props.onSaved();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("storage.failed"));
@@ -49,9 +45,9 @@ export function FolderLinkDialog(props: {
   };
 
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) props.onClose(); }}>
-    <DialogContent className="gap-5 rounded-3xl p-7 sm:max-w-lg sm:p-8">
+    <DialogContent className="gap-6 rounded-3xl p-7 sm:max-w-lg sm:p-8">
       <DialogHeader>
-        <DialogTitle className="text-xl font-semibold tracking-tight">{t("files.link_title", { name: props.name })}</DialogTitle>
+        <DialogTitle className="text-2xl font-semibold tracking-tight">{t("files.link_title", { name: props.name })}</DialogTitle>
         <DialogDescription>{t("files.link_description")}</DialogDescription>
       </DialogHeader>
       <InputGroup className="h-10 rounded-lg">
@@ -69,7 +65,6 @@ export function FolderLinkDialog(props: {
             {!clients.length && !matters.length && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_no_matches")}</p>}
           </>}
       </div>
-      {record && <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm text-muted-foreground">{linkNotice(props.root, record, directory.data?.scope ?? "local")}</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
         {props.current && <Button variant="ghost" className="mr-auto text-muted-foreground" disabled={busy} onClick={() => void save(null)}>{t("files.link_remove")}</Button>}
@@ -78,13 +73,6 @@ export function FolderLinkDialog(props: {
       </DialogFooter>
     </DialogContent>
   </Dialog>;
-}
-
-/** What linking means for who gets the folder's projects. */
-function linkNotice(root: StorageRoot, record: BackOfficeRecord, scope: string): string {
-  if (root.kind === "disk") return t("files.link_notice_drive");
-  if (scope === "local") return t("files.link_notice_local");
-  return record.access === "org" ? t("files.link_notice_firm") : t("files.link_notice_people", { count: record.members.length });
 }
 
 function Row(props: { icon: ReactNode; name: string; detail?: string; selected: boolean; onSelect: () => void }) {

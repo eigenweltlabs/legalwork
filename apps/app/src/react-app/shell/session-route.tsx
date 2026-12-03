@@ -2910,9 +2910,7 @@ export function SessionRoute() {
             openTaskId={new URLSearchParams(location.search).get("task")}
             onOpenSession={(workspaceId, sessionId) => navigateToWorkspaceSession(workspaceId, sessionId)} />
         ) : mainPage === "files" ? (
-          <FilesPage client={client} workspaceId={filesWorkspaceId}
-            onCreateProject={(start) => { setCreateProjectStart(start); setSelectCreatedProjectForHome(false); setCreateWorkspaceError(null); setCreateWorkspaceOpen(true); }}
-            onOpenProject={(id) => navigate(workspaceProjectRoute(id))} />
+          <FilesPage client={client} workspaceId={filesWorkspaceId} />
         ) : calendarPage ? (
           <CalendarView client={client}
             projects={projectPickerWorkspaces.flatMap(workspace => { const endpoint = resolveWorkspaceEndpoint(workspace, { baseUrl, token, hostToken }); return endpoint ? [{ id: workspace.id, name: workspace.displayNameResolved || workspace.name || workspace.id, workspaceId: endpoint.workspaceId, client: endpoint.client }] : []; })}

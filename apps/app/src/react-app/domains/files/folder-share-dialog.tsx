@@ -57,9 +57,9 @@ export function FolderShareDialog(props: { client: LegalworkServerClient; worksp
   };
 
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) props.onClose(); }}>
-    <DialogContent className="gap-5 rounded-3xl p-7 sm:max-w-lg sm:p-8">
+    <DialogContent className="gap-6 rounded-3xl p-7 sm:max-w-lg sm:p-8">
       <DialogHeader>
-        <DialogTitle className="text-xl font-semibold tracking-tight">{t("files.share_title", { name: props.name })}</DialogTitle>
+        <DialogTitle className="text-2xl font-semibold tracking-tight">{t("files.share_title", { name: props.name })}</DialogTitle>
         <DialogDescription>{t("files.share_description")}</DialogDescription>
       </DialogHeader>
       {sharing.isPending ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
