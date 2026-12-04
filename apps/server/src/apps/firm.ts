@@ -1,0 +1,331 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+
+import { announceSyncChange } from "../app-sync-events.js";
+import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
+import { hubCreate, hubDelete, hubGet, hubList, installFolderFiles, requireHubClient } from "../eigenwelt-hub.js";
+import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
+import { ApiError } from "../errors.js";
+import { runtimeStorageDir } from "../runtime-opencode-config-store.js";
+import type { ServerConfig } from "../types.js";
+import { issue } from "./issues.js";
+import { appRegistry } from "./registry.js";
+import {
+  APP_MANIFEST_FILE, APP_MAX_BYTES, AppIssueSchema, AppPackageSchema,
+  type AppIssue, type AppSummary, type FirmApp, type FirmAppListSchema,
+} from "./schema.js";
+
+/**
+ * The firm's apps on this computer. An app is a Firm Hub item of kind `app`
+ * whose payload is its source files; the item's name is the app's ID. This
+ * computer lists them (`GET /api/hub?kind=app`, never part of `?all=1`),
+ * installs the ones the member added or everyone gets, by registering them
+ * like a local folder (checked and compiled again here), and takes them away
+ * when the item goes, the member removes it, or they sign out.
+ *
+ * The same ID can be shared by several members. One item stands for it here:
+ * the member's own share, where their local registration is the app, and
+ * otherwise the first the hub lists (pinned, then newest). The others are
+ * listed with the reason.
+ */
+
+const ItemSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string(),
+  version: z.number().int().nonnegative(),
+  installation: z.enum(["automatic", "optional"]),
+  createdByUserId: z.string(),
+  sharedBy: z.string().nullable(),
+});
+type Item = z.infer<typeof ItemSchema>;
+
+const StateSchema = z.object({
+  /** The firm the list is of; null while signed out. */
+  orgId: z.string().nullable(),
+  /** The firm's server knows apps. */
+  available: z.boolean(),
+  /** As the hub lists them: pinned first, then newest. */
+  items: z.array(ItemSchema),
+  /** Why an app this computer should have is not installed, by hub item. */
+  failed: z.record(z.string(), z.array(AppIssueSchema)),
+  /** What the member added of what the firm offers: theirs again at the next sign-in. */
+  added: z.object({ orgId: z.string(), ids: z.array(z.string()) }).nullable(),
+});
+type State = z.infer<typeof StateSchema>;
+type FirmAppList = z.infer<typeof FirmAppListSchema>;
+type Followed = "listed" | "unavailable" | "unreachable" | "signed-out";
+
+const hubDir = (config: ServerConfig) => join(runtimeStorageDir(config), "firm-hub");
+const statePath = (config: ServerConfig) => join(hubDir(config), "apps.json");
+const EMPTY: State = { orgId: null, available: false, items: [], failed: {}, added: null };
+
+async function readState(config: ServerConfig): Promise<State> {
+  try {
+    return StateSchema.parse(JSON.parse(await readFile(statePath(config), "utf8")));
+  } catch {
+    return EMPTY;
+  }
+}
+
+async function writeState(config: ServerConfig, state: State): Promise<void> {
+  await mkdir(hubDir(config), { recursive: true, mode: 0o700 });
+  const temporary = `${statePath(config)}.${randomUUID()}.tmp`;
+  await writeFile(temporary, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
+  await rename(temporary, statePath(config));
+}
+
+const queues = new Map<string, Promise<unknown>>();
+/** One round at a time per computer profile. */
+function exclusive<T>(config: ServerConfig, run: () => Promise<T>): Promise<T> {
+  const key = hubDir(config);
+  const result = (queues.get(key) ?? Promise.resolve()).then(run, run);
+  queues.set(key, result.catch(() => undefined));
+  return result;
+}
+
+async function signedIn(config: ServerConfig): Promise<{ orgId: string; userId: string } | null> {
+  const connection = await readEigenweltConnection(config);
+  return connection.platformToken && connection.account?.orgId ? { orgId: connection.account.orgId, userId: connection.account.userId } : null;
+}
+
+async function hubClient(config: ServerConfig) {
+  await ensureFreshPlatformToken(config);
+  return requireHubClient(await readEigenweltConnection(config));
+}
+
+const upstreamOf = (error: ApiError) => z.object({ status: z.number(), code: z.string().nullable() }).safeParse(error.details).data;
+const addedIds = (state: State, orgId: string) => new Set(state.added?.orgId === orgId ? state.added.ids : []);
+
+type Registered = Pick<AppSummary, "id" | "origin" | "hub">;
+
+/** The local registration an item is the share of: it was shared from here, or by this member under this ID. */
+const sourceOf = (item: Item, apps: readonly Registered[], userId: string) =>
+  apps.find((app) => app.origin === "local" && app.id === item.name && (app.hub?.id === item.id || item.createdByUserId === userId));
+
+/** The item that stands for each app ID on this computer. */
+export function standing(items: readonly Item[], apps: readonly Registered[], userId: string): Map<string, Item> {
+  const chosen = new Map<string, Item>();
+  for (const item of items) {
+    const current = chosen.get(item.name);
+    if (!current || (!sourceOf(current, apps, userId) && sourceOf(item, apps, userId))) chosen.set(item.name, item);
+  }
+  return chosen;
+}
+
+/** The firm's apps, or null where its server offers none; "unreachable" keeps what is known. */
+async function listItems(config: ServerConfig): Promise<Item[] | null | "unreachable"> {
+  try {
+    const listed: unknown[] = await hubList(await hubClient(config), "app");
+    return listed.flatMap((entry) => {
+      const item = z.object({
+        id: z.string().min(1), name: z.string().min(1), description: z.string().nullish(), version: z.number().int().nonnegative(),
+        installation: z.enum(["automatic", "optional"]).optional(), createdByUserId: z.string(),
+        createdByName: z.string().nullish(), createdByEmail: z.string().nullish(),
+      }).safeParse(entry);
+      return item.success ? [{
+        id: item.data.id, name: item.data.name, description: item.data.description ?? "", version: item.data.version,
+        // An older server says nothing: members add what it offers themselves.
+        installation: item.data.installation ?? "optional", createdByUserId: item.data.createdByUserId,
+        sharedBy: item.data.createdByName || item.data.createdByEmail || null,
+      }] : [];
+    });
+  } catch (error) {
+    if (!(error instanceof ApiError)) return "unreachable";
+    // A server from before apps answers 400 ("invalid kind"); a plan without the hub, 403.
+    return error.status === 403 || upstreamOf(error)?.status === 400 ? null : "unreachable";
+  }
+}
+
+/** Fetches a firm app and registers it. The issues say why it is not installed; none when it is. */
+async function install(config: ServerConfig, item: Item): Promise<AppIssue[] | "unreachable"> {
+  let detail: Awaited<ReturnType<typeof hubGet>>;
+  try {
+    detail = await hubGet(await hubClient(config), item.id);
+  } catch {
+    return "unreachable";
+  }
+  const reshare = "Whoever shared it registers the app again in their LegalWork and shares it once more.";
+  const parsed = AppPackageSchema.safeParse(detail.payload);
+  if (!parsed.success) return [issue("package_invalid", `The firm's item "${item.name}" is not an app's files.`, { hint: reshare })];
+  if (parsed.data.files.reduce((bytes, file) => bytes + Math.floor((file.contentBase64.length * 3) / 4), 0) > APP_MAX_BYTES)
+    return [issue("package_too_large", `The firm's app "${item.name}" is larger than an app may be (${APP_MAX_BYTES / 1024 / 1024} MB).`, { hint: reshare })];
+  const manifest = parsed.data.files.find((file) => file.path === APP_MANIFEST_FILE);
+  let id: string | null = null;
+  try {
+    id = z.object({ id: z.string() }).parse(JSON.parse(Buffer.from(manifest?.contentBase64 ?? "", "base64").toString("utf8"))).id;
+  } catch {
+    // Reported below: an app is shared under the ID its manifest carries.
+  }
+  if (id !== item.name)
+    return [issue("package_invalid", `The firm shares this app as "${item.name}", but its ${APP_MANIFEST_FILE} ${id === null ? "has no ID" : `says "${id}"`}.`, { hint: reshare })];
+  const staging = join(hubDir(config), "apps", randomUUID());
+  try {
+    await installFolderFiles(staging, parsed.data.files);
+    const result = await appRegistry(config).registerApp(staging, { origin: "firm", hub: { id: item.id, version: detail.version } });
+    return result.ok ? [] : result.issues;
+  } catch (error) {
+    return [issue("package_invalid", `The firm's app "${item.name}" could not be unpacked: ${error instanceof Error ? error.message : String(error)}`, { hint: reshare })];
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+async function follow(config: ServerConfig): Promise<Followed> {
+  const registry = appRegistry(config);
+  const before = await readState(config);
+  const account = await signedIn(config);
+  const listed = account ? await listItems(config) : null;
+  if (listed === "unreachable") return "unreachable";
+  // A sign-out or account switch may have won the race.
+  if ((await signedIn(config))?.orgId !== account?.orgId) return "unreachable";
+  const state: State = { ...before, orgId: account?.orgId ?? null, available: listed !== null, items: listed ?? [], failed: {} };
+
+  const apps = await registry.listApps();
+  const userId = account?.userId ?? "";
+  const added = addedIds(state, state.orgId ?? "");
+  const stands = standing(state.items, apps, userId);
+  // What this computer installs: everything installed for everyone and what the member added, unless their own registration is the app.
+  const wanted = [...stands.values()].filter((item) => !sourceOf(item, apps, userId) && (item.installation === "automatic" || added.has(item.id)));
+
+  for (const app of apps) {
+    if (app.origin === "firm" && !wanted.some((item) => item.id === app.hub?.id)) await registry.removeApp(app.id);
+    if (app.origin !== "local") continue;
+    // A local app is the source of the firm's item for as long as that item is there.
+    const shared = state.items.find((item) => item.name === app.id && sourceOf(item, [app], userId));
+    await registry.setAppHub(app.id, shared ? { id: shared.id, version: shared.version } : null);
+  }
+  for (const item of wanted) {
+    const installed = apps.find((app) => app.origin === "firm" && app.hub?.id === item.id);
+    if (installed?.hub?.version === item.version) continue;
+    const issues = await install(config, item);
+    // Not reached: tried again on the next round, and what is installed stays meanwhile.
+    const failed = issues === "unreachable" ? before.failed[item.id] : issues;
+    if (failed?.length) state.failed[item.id] = failed;
+  }
+  if (JSON.stringify(state) !== JSON.stringify(before)) {
+    await writeState(config, state);
+    announceSyncChange(config, "apps");
+  }
+  return !account ? "signed-out" : listed === null ? "unavailable" : "listed";
+}
+
+/** Bring this computer's firm apps up to the hub (firm-hub.ts calls it on every round, sign-in and sign-out included). */
+export function followFirmApps(config: ServerConfig): Promise<Followed> {
+  return exclusive(config, () => follow(config));
+}
+
+export async function readFirmApps(config: ServerConfig): Promise<FirmAppList> {
+  const state = await readState(config);
+  const account = await signedIn(config);
+  if (!account || state.orgId !== account.orgId || !state.available) return { available: false, apps: [] };
+  const apps = await appRegistry(config).listApps();
+  const added = addedIds(state, account.orgId);
+  const stands = standing(state.items, apps, account.userId);
+  return {
+    available: true,
+    apps: state.items.map((item): FirmApp => {
+      const own = Boolean(sourceOf(item, apps, account.userId));
+      const used = stands.get(item.name);
+      const taken = used && used.id !== item.id
+        ? [issue("id_taken", sourceOf(used, apps, account.userId)
+            ? `Your own app with the ID "${item.name}" is the one used on this computer.`
+            : `${used.sharedBy ?? "Another member"} shared an app with the same ID ("${item.name}"), and that one is used on this computer.`)]
+        : null;
+      return {
+        hubId: item.id, id: item.name, description: item.description, version: item.version, installation: item.installation,
+        added: added.has(item.id), installed: own || apps.some((app) => app.origin === "firm" && app.hub?.id === item.id),
+        sharedBy: item.sharedBy, own, issues: taken ?? state.failed[item.id] ?? [],
+      };
+    }),
+  };
+}
+
+/** The member adds an app the firm offers, or removes it again. */
+export async function setFirmAppAdded(config: ServerConfig, hubId: string, add: boolean): Promise<FirmAppList> {
+  await exclusive(config, async () => {
+    const state = await readState(config);
+    const account = await signedIn(config);
+    const item = account && state.orgId === account.orgId ? state.items.find((each) => each.id === hubId) : undefined;
+    if (!account || !item) throw new ApiError(404, "firm_app_not_found", "Your firm no longer offers this app.");
+    if (item.installation === "automatic") throw new ApiError(409, "firm_app_installed_for_everyone", "Your admin installed this app for everyone.");
+    const ids = addedIds(state, account.orgId);
+    if (add) ids.add(hubId);
+    else ids.delete(hubId);
+    await writeState(config, { ...state, added: { orgId: account.orgId, ids: [...ids] } });
+  });
+  await followFirmApps(config);
+  return readFirmApps(config);
+}
+
+/** What the firm's server refused, as something the member can act on. */
+export function refusal(error: unknown): unknown {
+  if (!(error instanceof ApiError)) return error;
+  const upstream = upstreamOf(error);
+  const said = error.message.replace(/\.$/, "");
+  if (upstream?.code === "org_policy_hub_admins_only")
+    return new ApiError(403, "org_policy_hub_admins_only", "Your firm lets only its admins share to the Firm Hub. Ask an admin to share this app.");
+  if (upstream?.code === "invalid_payload" || upstream?.code === "invalid_app_manifest" || upstream?.code === "app_id_mismatch")
+    return new ApiError(400, upstream.code, `Your firm's server did not accept the app (${said}). Register it again, then share it once more.`);
+  // 413 in plain text: the item ("payload too large", "request body too large"), or the firm's room ("… limit reached").
+  if (error.status === 413) {
+    return /limit reached/i.test(said)
+      ? new ApiError(413, "app_share_hub_full", `Your firm's Firm Hub is full (${said}). An admin can remove items the firm no longer needs.`)
+      : new ApiError(413, "app_share_too_large", `This app is too large to share (${said}).`);
+  }
+  if (upstream?.status === 400 && /secret/i.test(said))
+    return new ApiError(400, "secret_in_payload", `The Firm Hub did not take the app because something in it looks like a password or key (${said}). Remove it from the app, register it again, then share it once more.`);
+  if (upstream?.status === 400) return new ApiError(400, "app_share_refused", `Your firm's server did not accept the app (${said}).`);
+  return error;
+}
+
+async function shareable(config: ServerConfig, id: string): Promise<AppSummary> {
+  const app = await appRegistry(config).getApp(id);
+  if (!app) throw new ApiError(404, "app_not_found", "This app is not registered on this computer.");
+  if (app.origin !== "local") throw new ApiError(409, "app_not_yours", "This app comes from your firm. Only whoever shared it can change that.");
+  return app;
+}
+
+/** Publish the registered snapshot's source files as the firm's app with this ID. */
+export async function shareApp(config: ServerConfig, id: string): Promise<AppSummary> {
+  const registry = appRegistry(config);
+  const app = await shareable(config, id);
+  const client = await hubClient(config);
+  // Known from listing, never guessed from the share's own answer: an older server refuses a share like a bad name.
+  if ((await followFirmApps(config)) === "unavailable")
+    throw new ApiError(409, "apps_not_available", "Your firm's server does not offer apps yet. Ask your admin to update it.");
+  const files = await registry.appFiles(id);
+  if (!files?.length) throw new ApiError(409, "app_snapshot_missing", "Register this app again before sharing it.");
+  let shared: { id: string; version: number };
+  try {
+    shared = await hubCreate(client, {
+      kind: "app", name: app.id, description: app.description || undefined,
+      payload: { files: files.map((file) => ({ path: file.path, contentBase64: file.content.toString("base64") })) },
+    });
+  } catch (error) {
+    throw refusal(error);
+  }
+  const linked = await registry.setAppHub(id, shared);
+  await followFirmApps(config);
+  return (await registry.getApp(id)) ?? linked ?? app;
+}
+
+/** Take the app back from the firm. The local registration stays. */
+export async function unshareApp(config: ServerConfig, id: string): Promise<AppSummary> {
+  const registry = appRegistry(config);
+  const app = await shareable(config, id);
+  if (!app.hub) throw new ApiError(409, "app_not_shared", "This app is not shared with your firm.");
+  try {
+    await hubDelete(await hubClient(config), app.hub.id);
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "hub_forbidden")
+      throw new ApiError(403, "app_unshare_forbidden", "Only whoever shared this app, or an admin of your firm, can stop sharing it.");
+    // Already gone from the hub: what was asked for.
+    if (!(error instanceof ApiError && error.status === 404)) throw refusal(error);
+  }
+  const unlinked = await registry.setAppHub(id, null);
+  await followFirmApps(config);
+  return (await registry.getApp(id)) ?? unlinked ?? app;
+}

@@ -1,0 +1,191 @@
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { z } from "zod";
+
+import { backOfficeTestConfig } from "../back-office/config.test-support.js";
+import { nativePluginTools } from "../opencode-plugins/native-plugin-test-support.js";
+import ProjectPlugin from "../opencode-plugins/legalwork-project-tools.js";
+import { startServer } from "../server.js";
+import { AppBundleSchema, AppListSchema, AppRegisterResultSchema, AppSummarySchema, FirmAppListSchema } from "./schema.js";
+
+const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16"/></svg>';
+const intake = (id: string) => ({
+  "app.json": JSON.stringify({ id, name: "Intake", version: "1.0.0", runtime: 1, permissions: { backOffice: { read: [], write: ["matters"] } } }),
+  "icon.svg": ICON,
+  "src/App.tsx": `import { Button, Page, db } from "@legalwork/app-kit";
+
+export default function App() {
+  return <Page title="Intake"><Button onClick={() => db.table("matters").create({ name: "New matter" })}>Open</Button></Page>;
+}
+`,
+});
+
+async function write(root: string, files: Record<string, string>) {
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+}
+
+test("the apps HTTP API: register by project path, refuse folders outside it, bundle, report, remove; Back Office writes through an app", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-apps-http-")));
+  const workspace = join(root, "project");
+  await write(join(workspace, "Apps/intake"), intake("intake-app"));
+  await write(join(root, "outside/app"), intake("outside-app"));
+  await symlink(join(root, "outside/app"), join(workspace, "Apps/escape"));
+  const config = backOfficeTestConfig(root, {
+    token: "token", hostToken: "host",
+    workspaces: [{ id: "ws_1", name: "Test", path: workspace, preset: "starter", workspaceType: "local" }],
+    authorizedRoots: [workspace],
+  });
+  const server = await startServer(config);
+  const base = `http://127.0.0.1:${server.port}`;
+  const call = (path: string, init: { method?: string; body?: unknown; host?: boolean } = {}) => fetch(base + path, {
+    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+    headers: { ...(init.host ? { "x-legalwork-host-token": "host" } : { authorization: "Bearer token" }), "content-type": "application/json" },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  });
+  const register = async (body: unknown, host = false) => {
+    const response = await call("/apps/register", { body, host });
+    return { status: response.status, json: await response.json() };
+  };
+  try {
+    expect((await fetch(`${base}/apps`)).status).toBe(401);
+    expect(AppListSchema.parse(await (await call("/apps")).json())).toEqual({ apps: [] });
+
+    // An agent names the folder relative to its project.
+    const registered = await register({ path: "Apps/intake", workspaceId: "ws_1" });
+    expect(registered.status).toBe(200);
+    const result = AppRegisterResultSchema.parse(registered.json);
+    expect(result.ok).toBe(true);
+    expect(result.app).toMatchObject({ id: "intake-app", origin: "local", sourcePath: join(workspace, "Apps/intake"), health: "unchecked" });
+
+    // A folder that is not there is an issue to fix, answered with HTTP 200.
+    const missing = AppRegisterResultSchema.parse((await register({ path: "Apps/nothing", workspaceId: "ws_1" })).json);
+    expect([missing.ok, missing.app, missing.issues.map((each) => each.code)]).toEqual([false, null, ["folder_missing"]]);
+    // Nothing outside the project: neither by path nor through a link.
+    for (const path of ["../outside/app", join(root, "outside/app"), "Apps/escape"]) {
+      const refused = await register({ path, workspaceId: "ws_1" });
+      expect([path, refused.status, refused.json.code]).toEqual([path, 403, "app_path_outside"]);
+    }
+    expect((await register({ path: "Apps/intake", workspaceId: "ws_unknown" })).status).toBe(404);
+    // Any folder only from the app window itself (the host), and only by its full path.
+    expect((await register({ path: join(root, "outside/app") })).json.code).toBe("app_path_project");
+    expect((await register({ path: "outside/app" }, true)).status).toBe(400);
+    expect((await register({ path: "" })).status).toBe(400);
+    expect((await register({ path: "Apps/intake", workspaceId: "ws_1", extra: true })).status).toBe(400);
+    const fromHost = AppRegisterResultSchema.parse((await register({ path: join(root, "outside/app") }, true)).json);
+    expect(fromHost.app).toMatchObject({ id: "outside-app", sourcePath: join(root, "outside/app") });
+
+    const listed = AppListSchema.parse(await (await call("/apps")).json()).apps;
+    expect(listed.map((each) => each.id).sort()).toEqual(["intake-app", "outside-app"]);
+    const bundle = AppBundleSchema.parse(await (await call("/apps/intake-app/bundle")).json());
+    expect(bundle.app.id).toBe("intake-app");
+    expect(bundle.code).toContain('__legalworkApp.define("src/App.tsx", function (require, module, exports) {');
+    expect((await call("/apps/no-such-app/bundle")).status).toBe(404);
+
+    // A mount report about the current snapshot changes its health; one about another digest is ignored.
+    const digest = bundle.app.digest;
+    const report = (body: unknown) => call("/apps/intake-app/report", { body, host: true });
+    const stale = z.object({ app: AppSummarySchema }).parse(await (await report({ digest: "0".repeat(64), mode: "check", ok: false, issues: [] })).json());
+    expect(stale.app.health).toBe("unchecked");
+    const failing = z.object({ app: AppSummarySchema }).parse(await (await report({
+      digest, mode: "check", ok: false, issues: [{ severity: "error", code: "render", message: "Cannot read properties of undefined", file: "src/App.tsx", line: 4 }],
+    })).json());
+    expect(failing.app.health).toBe("failing");
+    expect(failing.app.issues.map((each) => each.code)).toEqual(["render"]);
+    expect((await report({ digest, mode: "check", ok: "yes", issues: [] })).status).toBe(400);
+    expect(z.object({ app: AppSummarySchema }).parse(await (await report({ digest, mode: "check", ok: true, issues: [] })).json()).app.health).toBe("ok");
+
+    // Back Office through an app: an unknown app is refused, a registered one is named in the journal.
+    const save = (app: string) => call(`/back-office/records?scope=local&app=${app}`, { body: { objectId: "matters", revision: 0, values: { name: "Synthetic matter" } }, host: true });
+    const unknown = await save("no-such-app");
+    expect([unknown.status, z.object({ code: z.string() }).parse(await unknown.json()).code]).toEqual([400, "app_unknown"]);
+    const saved = await save("intake-app");
+    expect(saved.status).toBe(200);
+    const record = z.object({ record: z.object({ id: z.string() }) }).parse(await saved.json()).record;
+    const history = await (await call(`/back-office/history/record/${record.id}?scope=local`, { host: true })).text();
+    expect(history).toContain('"agentId":"app:intake-app"');
+
+    // Not signed in to a firm: nothing to list or share to.
+    expect(FirmAppListSchema.parse(await (await call("/apps/firm")).json())).toEqual({ available: false, apps: [] });
+
+    expect(await (await call("/apps/outside-app", { method: "DELETE", host: true })).json()).toEqual({ ok: true });
+    expect((await call("/apps/outside-app", { method: "DELETE", host: true })).status).toBe(404);
+    expect(AppListSchema.parse(await (await call("/apps")).json()).apps.map((each) => each.id)).toEqual(["intake-app"]);
+  } finally {
+    await server.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+const ToolResultSchema = z.object({
+  ok: z.boolean(), app: z.object({ id: z.string(), name: z.string(), version: z.string(), health: z.string(), url: z.string() }).nullable(),
+  issues: z.array(z.object({ code: z.string() })), note: z.string(),
+});
+
+test("the agent's tools register an app from the session's project and report what a window's check mount found", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-app-tools-")));
+  const workspace = join(root, "project");
+  await write(join(workspace, "Apps/intake"), intake("intake-app"));
+  await write(join(workspace, "Apps/broken"), { ...intake("broken-app"), "src/App.tsx": "export default function App() {\n  return <div>;\n}\n" });
+  const config = backOfficeTestConfig(root, {
+    token: "token", hostToken: "host",
+    workspaces: [{ id: "ws_1", name: "Test", path: workspace, preset: "starter", workspaceType: "local" }],
+    authorizedRoots: [workspace],
+  });
+  const previous = { url: process.env.LEGALWORK_SERVER_URL, token: process.env.LEGALWORK_SERVER_TOKEN };
+  const server = await startServer(config);
+  const base = `http://127.0.0.1:${server.port}`;
+  process.env.LEGALWORK_SERVER_URL = base;
+  process.env.LEGALWORK_SERVER_TOKEN = "token";
+  const host = { "x-legalwork-host-token": "host", "content-type": "application/json" };
+  /** What an open window does with a new registration: mount it hidden and report. */
+  const window = async (report: { ok: boolean; issues: unknown[] }) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const app = AppListSchema.parse(await (await fetch(`${base}/apps`, { headers: host })).json()).apps.find((each) => each.id === "intake-app");
+      if (app?.health === "unchecked") {
+        await fetch(`${base}/apps/intake-app/report`, { method: "POST", headers: host, body: JSON.stringify({ digest: app.digest, mode: "check", ...report }) });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("The app was never registered.");
+  };
+  const { tool, close } = await nativePluginTools(ProjectPlugin, { directory: workspace });
+  try {
+    for (const name of ["legalwork_app_register", "legalwork_app_list", "legalwork_app_issues"]) expect(tool).toHaveProperty(name);
+    const register = async (path: string) => ToolResultSchema.parse(JSON.parse(await tool.legalwork_app_register.execute({ path })));
+
+    // What fails comes back as an ordinary result the agent can act on.
+    const broken = await register("Apps/broken");
+    expect([broken.ok, broken.app, broken.issues.map((each) => each.code)]).toEqual([false, null, ["compile_error"]]);
+    expect(broken.note).toContain("Fix every issue");
+
+    // The window found errors: registered, but not ok.
+    const [failing] = await Promise.all([register("Apps/intake"), window({ ok: false, issues: [{ severity: "error", code: "render", message: "Boom" }] })]);
+    expect([failing.ok, failing.app?.health, failing.issues.map((each) => each.code)]).toEqual([false, "failing", ["render"]]);
+    expect(failing.note).toContain("reported errors");
+    // Registered again and started without errors: ok.
+    const [ok] = await Promise.all([register("Apps/intake"), window({ ok: true, issues: [] })]);
+    // With the link the agent gives the user.
+    expect([ok.ok, ok.app, ok.issues]).toEqual([true, { id: "intake-app", name: "Intake", version: "1.0.0", health: "ok", url: "legalwork://app/apps/intake-app" }, []]);
+    expect(ok.note).toContain("Add apps…");
+
+    const listed = z.object({ apps: z.array(z.object({ id: z.string(), health: z.string(), origin: z.string(), errors: z.number() })) })
+      .parse(JSON.parse(await tool.legalwork_app_list.execute({})));
+    expect(listed.apps).toEqual([expect.objectContaining({ id: "intake-app", health: "ok", origin: "local", errors: 0 })]);
+    expect(JSON.parse(await tool.legalwork_app_issues.execute({ id: "intake-app" }))).toMatchObject({ ok: true, app: { health: "ok" }, issues: [] });
+    expect(JSON.parse(await tool.legalwork_app_issues.execute({ id: "no-such-app" }))).toMatchObject({ ok: false });
+  } finally {
+    await close();
+    await server.stop();
+    process.env.LEGALWORK_SERVER_URL = previous.url;
+    process.env.LEGALWORK_SERVER_TOKEN = previous.token;
+    if (previous.url === undefined) delete process.env.LEGALWORK_SERVER_URL;
+    if (previous.token === undefined) delete process.env.LEGALWORK_SERVER_TOKEN;
+    await rm(root, { recursive: true, force: true });
+  }
+});

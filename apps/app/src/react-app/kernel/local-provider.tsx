@@ -80,11 +80,11 @@ export type LocalPreferences = {
   hasCompletedOnboarding: boolean;
   /**
    * Persisted so a reload or crash resumes the current step. Desktop order:
-   * office -> audio (meetings) -> dictation -> ai -> permissions -> research -> done.
+   * office -> audio (meetings) -> dictation -> ai -> permissions -> research -> sidebar -> done.
    * "setup" is a legacy value treated as "office". The welcome route starts
    * at "office" on desktop and "ai" on the web.
    */
-  onboardingStage: "ai" | "office" | "audio" | "dictation" | "permissions" | "research" | "setup" | "done";
+  onboardingStage: "ai" | "office" | "audio" | "dictation" | "permissions" | "research" | "sidebar" | "setup" | "done";
   researchCountry: string;
   /**
    * User preference committed from the welcome-screen toggle (nothing is

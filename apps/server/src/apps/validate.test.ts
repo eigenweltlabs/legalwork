@@ -1,0 +1,229 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { defaultBackOfficeModel, type BackOfficeModel } from "../back-office/schema.js";
+import { APP_ISSUE_CODES, validateAppFolder, type AppValidation } from "./validate.js";
+
+const roots: string[] = [];
+afterAll(async () => {
+  for (const root of roots) await rm(root, { recursive: true, force: true });
+});
+
+type Files = Record<string, string | null>;
+const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16"/></svg>';
+const manifest = (extra: Record<string, unknown> = {}) => JSON.stringify({
+  id: "demo-app", name: "Demo", version: "1.0.0", runtime: 1, permissions: { backOffice: { read: ["matters"], write: [] } }, ...extra,
+}, null, 2);
+const APP = `import { Page, RecordTable } from "@legalwork/app-kit";
+
+export default function App() {
+  return <Page title="Matters"><RecordTable object="matters" columns={["name", "status"]} /></Page>;
+}
+`;
+const BASE: Files = { "app.json": manifest(), "icon.svg": ICON, "src/App.tsx": APP };
+
+async function folder(files: Files): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-app-validate-"));
+  roots.push(root);
+  for (const [path, content] of Object.entries(files)) {
+    if (content === null) continue;
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  return root;
+}
+
+const check = async (files: Files, model: BackOfficeModel | null = defaultBackOfficeModel()) =>
+  validateAppFolder(await folder({ ...BASE, ...files }), { model });
+const codes = (result: AppValidation) => result.issues.map((each) => each.code);
+const covered = new Set<string>();
+/** The issues of `code` that a fixture produced; the fixture must produce at least one. */
+function found(result: AppValidation, code: string) {
+  const matching = result.issues.filter((each) => each.code === code);
+  expect(matching.length, `${code} in ${JSON.stringify(result.issues, null, 2)}`).toBeGreaterThan(0);
+  covered.add(code);
+  for (const each of matching) {
+    expect(each.severity).toBe(APP_ISSUE_CODES[code as keyof typeof APP_ISSUE_CODES].severity);
+    expect(each.message.length).toBeGreaterThan(0);
+  }
+  return matching;
+}
+
+describe("checking an app folder", () => {
+  test("a valid app passes with its bundle, icon and a digest of exactly its files", async () => {
+    const root = await folder(BASE);
+    const result = await validateAppFolder(root, { model: defaultBackOfficeModel() });
+    expect(result.issues).toEqual([]);
+    if (!result.ok) throw new Error("not ok");
+    expect(result.manifest).toMatchObject({ id: "demo-app", entry: "src/App.tsx", icon: "icon.svg", surfaces: ["page"] });
+    expect(result.files.map((file) => file.path)).toEqual(["app.json", "icon.svg", "src/App.tsx"]);
+    expect(result.icon).toBe(ICON);
+    expect(result.bundle).toContain('__legalworkApp.define("src/App.tsx", function (require, module, exports) {');
+    expect(result.bundle).toContain('__legalworkApp.json("app.json", ');
+    expect(result.digest).toMatch(/^[a-f0-9]{64}$/);
+
+    // The same files are the same digest; a hidden or left-out file changes nothing; a changed file changes it.
+    await writeFile(join(root, ".DS_Store"), "x");
+    expect((await validateAppFolder(root, { model: null })).digest).toBe(result.digest);
+    await writeFile(join(root, "src/App.tsx"), APP.replace("Matters", "All matters"));
+    expect((await validateAppFolder(root, { model: null })).digest).not.toBe(result.digest);
+  });
+
+  test("folder_missing, manifest_missing, manifest_invalid", async () => {
+    found(await validateAppFolder(join(tmpdir(), "legalwork-no-such-app-folder"), { model: null }), "folder_missing");
+    found(await check({ "app.json": null }), "manifest_missing");
+    expect(found(await check({ "app.json": "{ id: 1 }" }), "manifest_invalid")).toHaveLength(1);
+    const invalid = found(await check({ "app.json": manifest({ id: "Demo App", colour: "red" }) }), "manifest_invalid");
+    expect(invalid.map((each) => each.message).join("\n")).toContain("app.json: id:");
+    // One issue per problem, at its line, with the field's description as the hint.
+    expect(invalid.find((each) => each.message.includes("id:"))).toMatchObject({ file: "app.json", line: 2, hint: expect.stringContaining("Stable ID") });
+    expect(invalid.some((each) => each.message.includes("colour"))).toBe(true);
+  });
+
+  test("entry_missing, entry_default_export", async () => {
+    found(await check({ "app.json": manifest({ entry: "src/Main.tsx" }) }), "entry_missing");
+    found(await check({ "src/App.tsx": "export function App() { return null; }\n" }), "entry_default_export");
+    // Re-exported as default from another module: fine.
+    const reexported = await check({ "src/App.tsx": 'export { default } from "./Main";\n', "src/Main.tsx": APP });
+    expect(codes(reexported)).toEqual([]);
+  });
+
+  test("icon_missing, icon_invalid, icon_not_square", async () => {
+    found(await check({ "icon.svg": null }), "icon_missing");
+    for (const icon of [
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0\"/></svg>",
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><script>alert(1)</script></svg>",
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" onload=\"alert(1)\"/>",
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><foreignObject/></svg>",
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 24 24\"><use xlink:href=\"https://example.com/a.svg#x\"/></svg>",
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><style>@import url(https://example.com/a.css);</style></svg>",
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect fill=\"url(https://example.com/p)\"/></svg>",
+      "<!DOCTYPE svg [<!ENTITY x \"y\">]><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"/>",
+      "<svg viewBox=\"0 0 24 24\"><path></svg>",
+      "<html/>",
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><!--${"x".repeat(40 * 1024)}--></svg>`,
+    ]) {
+      const result = await check({ "icon.svg": icon });
+      expect(result.ok, icon.slice(0, 120)).toBe(false);
+      found(result, "icon_invalid");
+    }
+    // A reference inside the file is fine.
+    expect(codes(await check({ "icon.svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><path id="p" d="M0 0"/></defs><use href="#p"/></svg>' }))).toEqual([]);
+    const wide = await check({ "icon.svg": ICON.replace("0 0 24 24", "0 0 24 12") });
+    expect(wide.ok).toBe(true);
+    found(wide, "icon_not_square");
+  });
+
+  test("path_invalid, package_too_large, file_ignored", async () => {
+    found(await check({ "src/my file.ts": "export const x = 1;\n" }), "path_invalid");
+    const many: Files = {};
+    for (let index = 0; index < 201; index++) many[`notes/${String(index).padStart(3, "0")}.md`] = "note";
+    found(await check(many), "package_too_large");
+
+    const root = await folder({ ...BASE, "logo.png": "png", "node_modules/left-pad/index.js": "module.exports = 1;", "src/broken.json": "{ nope" });
+    await symlink(join(root, "src/App.tsx"), join(root, "src/Link.tsx"));
+    const result = await validateAppFolder(root, { model: defaultBackOfficeModel() });
+    expect(result.ok).toBe(true);
+    expect(found(result, "file_ignored").map((each) => each.file).sort()).toEqual(["logo.png", "node_modules", "src/Link.tsx", "src/broken.json"]);
+    expect(result.files.map((file) => file.path)).toEqual(["app.json", "icon.svg", "src/App.tsx"]);
+  });
+
+  test("compile_error, import_forbidden, import_unresolved, import_dynamic, kit_export_unknown", async () => {
+    expect(found(await check({ "src/App.tsx": "export default function App() {\n  return <div>;\n}\n" }), "compile_error")[0]).toMatchObject({ file: "src/App.tsx", line: 2 });
+    // An imported .json that is no JSON is the app's error, not a left-out file.
+    // TypeScript drops an import nothing uses: each fixture uses what it imports.
+    found(await check({ "src/App.tsx": `import rows from "./rows.json";\n${APP}export const used = rows;\n`, "src/rows.json": "{ nope" }), "compile_error");
+    expect(found(await check({ "src/App.tsx": `import pad from "left-pad";\n${APP}export const used = pad;\n` }), "import_forbidden")[0]).toMatchObject({ file: "src/App.tsx", line: 1 });
+    found(await check({ "src/App.tsx": `import { x } from "./missing";\n${APP}export const used = x;\n` }), "import_unresolved");
+    // An SVG travels with the app but is no module.
+    expect(found(await check({ "src/App.tsx": `import logo from "../icon.svg";\n${APP}export const used = logo;\n` }), "import_unresolved")[0]?.hint).toContain("cannot be imported");
+    found(await check({ "src/App.tsx": `${APP}\nexport const later = () => import("./other");\n` }), "import_dynamic");
+    const misspelt = found(await check({ "src/App.tsx": APP.replace("RecordTable }", "RecordTable, Buton }") + "export const b = Buton;\n" }), "kit_export_unknown");
+    expect(misspelt[0]?.hint).toContain("Button");
+  });
+
+  test("storage_unavailable is an error, network_blocked a warning", async () => {
+    const storage = found(await check({ "src/App.tsx": `${APP}\nexport const saved = () => window.localStorage.getItem("x") ?? document.cookie;\n` }), "storage_unavailable");
+    expect(storage.map((each) => each.line)).toEqual([7, 7]);
+    // In a string or comment it is no access.
+    expect(codes(await check({ "src/App.tsx": `${APP}\n// localStorage is not available\nexport const note = "localStorage";\n` }))).toEqual([]);
+    const network = await check({
+      "src/App.tsx": `import "./app.css";\n${APP.replace("<Page title=\"Matters\">", "<Page title=\"Matters\"><img src=\"https://example.com/logo.png\" />")}\nexport const load = () => fetch("/api");\n`,
+      "src/app.css": "@import url(\"https://fonts.example.com/a.css\");\n.x { background: url(data:image/png;base64,AA==); }\n",
+    });
+    expect(network.ok).toBe(true);
+    expect(found(network, "network_blocked").map((each) => `${each.file}:${each.line}`).sort()).toEqual(["src/App.tsx:5", "src/App.tsx:8", "src/app.css:1"]);
+  });
+
+  test("scope_undeclared: reading an object it does not list, writing one it may only read", async () => {
+    const read = found(await check({ "src/App.tsx": `import { useRecords } from "@legalwork/app-kit";\n${APP}\nexport function Clients() { return useRecords("clients").records.length; }\n` }), "scope_undeclared");
+    expect(read[0]).toMatchObject({ file: "src/App.tsx", line: 8, hint: expect.stringContaining("permissions.backOffice.read") });
+    const written = found(await check({ "src/App.tsx": `import { db } from "@legalwork/app-kit";\n${APP}\nexport const add = () => db.table("matters").create({ name: "New" });\n` }), "scope_undeclared");
+    expect(written[0]?.hint).toContain("permissions.backOffice.write");
+    const form = found(await check({ "src/App.tsx": APP.replace("RecordTable object=\"matters\" columns={[\"name\", \"status\"]}", "RecordForm object=\"matters\"").replace("RecordTable }", "RecordForm }") }), "scope_undeclared");
+    expect(form[0]?.message).toContain("saves records of");
+  });
+
+  test("object_unknown, field_unknown, relation_unreadable against the firm's model", async () => {
+    found(await check({ "app.json": manifest({ permissions: { backOffice: { read: ["matters", "widgets"], write: [] } } }) }), "object_unknown");
+    expect(found(await check({ "src/App.tsx": APP.replace("\"status\"", "\"stage\"") }), "field_unknown")[0]?.hint).toContain("\"status\"");
+    // A table of parties shows each one's matter: the app must read matters too.
+    const parties = await check({
+      "app.json": manifest({ permissions: { backOffice: { read: ["parties"], write: [] } } }),
+      "src/App.tsx": APP.replaceAll("\"matters\"", "\"parties\"").replace("\"status\"", "\"matter\""),
+    });
+    expect(parties.ok).toBe(true);
+    expect(found(parties, "relation_unreadable")[0]?.message).toContain("\"parties.matter\"");
+  });
+
+  test("the data an app declares: data_setup_needed, and each conflict with the firm's model", async () => {
+    const object = (fields: unknown[], id = "deadlines") => ({ id, label: "Deadline", plural: "Deadlines", fields });
+    const declared = (...objects: unknown[]) => ({ "app.json": manifest({ data: { objects } }) });
+    const setup = await check(declared(object([{ id: "dueOn", label: "Due on", type: "date" }]), object([{ id: "deadline", label: "Deadline", type: "date" }], "matters")));
+    expect(setup.ok).toBe(true);
+    expect(found(setup, "data_setup_needed")[0]?.message).toBe("The firm's Back Office does not have the object \"deadlines\" and the field \"matters.deadline\" yet.");
+    found(await check(declared(object([{ id: "matter", label: "Matter", type: "relation", target: "ghosts" }]))), "data_relation_target");
+    found(await check(declared(object([{ id: "name", label: "Name", type: "number" }]))), "data_name_field");
+    found(await check(declared(object([{ id: "status", label: "Status", type: "number" }], "matters"))), "data_field_mismatch");
+    found(await check(declared(object([{ id: "dueOn", label: "Due on", type: "date" }, { id: "dueOn", label: "Due", type: "date" }]))), "data_model");
+    const model = defaultBackOfficeModel();
+    const archived = { ...model, objects: model.objects.map((each) => (each.id === "parties" ? { ...each, archived: true } : each)) };
+    found(await check(declared(object([{ id: "role", label: "Role", type: "text" }], "parties")), archived), "data_object_archived");
+  });
+
+  test("model_unavailable: without the firm's model only the app itself is checked", async () => {
+    const result = await check({}, null);
+    expect(result.ok).toBe(true);
+    found(result, "model_unavailable");
+  });
+
+  test("every issue code of the registry's table comes from a fixture here or in the registry and Firm Hub tests", () => {
+    const elsewhere = ["id_taken", "package_invalid"];
+    expect(Object.keys(APP_ISSUE_CODES).filter((code) => !covered.has(code) && !elsewhere.includes(code))).toEqual([]);
+  });
+});
+
+/** The skill's examples, exactly as SKILL.md shows them: every "#### `Apps/…`" heading and the fence under it. */
+async function skillExamples(): Promise<Record<string, string>> {
+  const skill = await readFile(new URL("../../resources/core-opencode/skills/legalwork-apps/SKILL.md", import.meta.url), "utf8");
+  return Object.fromEntries([...skill.matchAll(/^#### `(Apps\/[^`]+)`\n\n```\w+\n([\s\S]*?)^```$/gm)].map((match) => [match[1] ?? "", match[2] ?? ""]));
+}
+
+describe("the legalwork-apps skill's examples", () => {
+  test("register cleanly against the default Back Office model", async () => {
+    const examples = await skillExamples();
+    expect(Object.keys(examples).sort()).toEqual([
+      "Apps/deadline-tracker/app.json", "Apps/deadline-tracker/icon.svg", "Apps/deadline-tracker/src/App.tsx",
+      "Apps/matter-intake/app.json", "Apps/matter-intake/icon.svg", "Apps/matter-intake/src/App.tsx",
+    ]);
+    const project = await folder(examples);
+    const tracker = await validateAppFolder(join(project, "Apps/deadline-tracker"), { model: defaultBackOfficeModel() });
+    expect(tracker.issues.map((each) => each.code)).toEqual(["data_setup_needed"]);
+    expect(tracker.ok).toBe(true);
+    const intake = await validateAppFolder(join(project, "Apps/matter-intake"), { model: defaultBackOfficeModel() });
+    expect(intake.issues).toEqual([]);
+    expect(intake.ok).toBe(true);
+  });
+});

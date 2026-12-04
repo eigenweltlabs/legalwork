@@ -72,9 +72,15 @@ export type HubSecretScanOptions = {
   allowTopLevelStructuralKey?: boolean;
   /** Review prompt sets name each column by a `key` (`$.set.columns[n].key`), an identifier, not a credential. */
   allowColumnKeys?: boolean;
+  /**
+   * An app names each file by a `path` (`$.files[n].path`) whose shape is checked (hub/items.ts): a file
+   * name, not a credential, though one such as `src/skeleton-loader.tsx` reads like a token to trigger 1b.
+   */
+  allowFilePaths?: boolean;
 };
 
 const REVIEW_COLUMN_PATH = /^\$\.set\.columns\[\d+\]$/;
+const FILE_PATH = /^\$\.files\[\d+\]$/;
 
 function scan(value: unknown, path: string, options: HubSecretScanOptions): string | null {
   if (Array.isArray(value)) {
@@ -105,6 +111,7 @@ function scan(value: unknown, path: string, options: HubSecretScanOptions): stri
       // token formats under otherwise innocuous property names.
       if (
         k !== "contentBase64" &&
+        !(k === "path" && options.allowFilePaths === true && FILE_PATH.test(path)) &&
         typeof v === "string" &&
         (urlContainsCredential(v) || EMBEDDED_SECRET_VALUE_RE.test(v))
       ) {

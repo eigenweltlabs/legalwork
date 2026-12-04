@@ -8,7 +8,7 @@ test("onboarding suggests databases by country and offers custom and deferred se
   const client = createLegalworkServerClient({ baseUrl: "http://fixture.invalid", token: "fixture", hostToken: "fixture-host" });
   const cache = new QueryClient();
   cache.setQueryData(["browser-passwords", client.baseUrl], { items: [] });
-  const render = (initialCountry: string, totalSteps = 7) => renderToStaticMarkup(<QueryClientProvider client={cache}>
+  const render = (initialCountry: string, totalSteps = 8) => renderToStaticMarkup(<QueryClientProvider client={cache}>
     <ResearchDatabasesStep client={client} workspaceId="project" initialCountry={initialCountry} totalSteps={totalSteps} onCountryChange={() => {}} onDone={() => {}} />
   </QueryClientProvider>);
   try {
@@ -16,8 +16,8 @@ test("onboarding suggests databases by country and offers custom and deferred se
     expect(german).toContain("beck-online"); expect(german).toContain("juris"); expect(german).not.toContain("Bloomberg Law");
     expect(german).toContain("Libra (Wolters Kluwer)"); expect(german).toContain("app.libratech.ai");
     expect(german).toContain("Add another website"); expect(german).toContain("Save logins later");
-    expect(german).toContain('aria-valuenow="7"'); expect(german).toContain('aria-valuemax="7"');
-    const american = render("US", 4);
+    expect(german).toContain('aria-valuenow="7"'); expect(german).toContain('aria-valuemax="8"');
+    const american = render("US", 5);
     expect(american).toContain("CourtListener"); expect(american).toContain("Free account"); expect(american).toContain("Westlaw");
     expect(american).not.toContain("beck-online"); expect(american).toContain('aria-valuenow="4"');
     expect(render("")).not.toContain('role="checkbox"');

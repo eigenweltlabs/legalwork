@@ -36,6 +36,7 @@ For an ordinary how-to question, read the matching page with `legalwork_skill_re
 | GitHub connector, OAuth app setup, GitHub repositories, issues or pull requests in LegalWork | [integrations.md](references/integrations.md#github) |
 | Wiki, Legal Research / Rechtliche Recherche, research starter selection, jurisdiction/area browsing, proposed folders, consent to file findings or staged research contributions | [wiki.md](references/wiki.md) |
 | Save, copy, rename, export or reopen dashboards and reports | [dashboards.md](references/dashboards.md) |
+| Apps: what they are, the Apps page, adding an app to the sidebar, opening one in a project, sharing with the firm, an app that does not start | [apps.md](references/apps.md) |
 | Evaluations | [evaluations.md](references/evaluations.md) |
 | Word, Excel or PowerPoint add-ins | [office-addins.md](references/office-addins.md) |
 | Browser passwords, inline sign-in card, automatic password filling, account, billing, invoices, PDF downloads, usage credits, top-ups, tax, language, appearance, permissions, secrets or privacy | [settings-privacy.md](references/settings-privacy.md) |

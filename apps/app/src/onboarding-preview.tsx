@@ -16,6 +16,8 @@ import { WelcomePage, type ProjectCreatePhase } from "@/react-app/domains/onboar
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
 import { AudioStep } from "@/react-app/domains/onboarding/audio-step";
 import { PermissionsStep } from "@/react-app/domains/onboarding/permissions-step";
+import { SidebarStep } from "@/react-app/domains/onboarding/sidebar-step";
+import { ShellConfigProvider } from "@/react-app/shell/shell-config";
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
 import { SyncProviderSetup } from "@/react-app/domains/connections/provider-auth/sync-provider-setup";
 import ProviderAuthModal from "@/react-app/domains/connections/provider-auth/provider-auth-modal";
@@ -85,12 +87,13 @@ function OnboardingPreview() {
     <>
       <div className="fixed right-6 top-5 z-50 rounded-full border border-border bg-background/90 px-3 py-1 text-[10px] text-muted-foreground">Preview · Simulated setup</div>
       {step === "ai" && params.has("sync-flow") ? <SyncFlowPreview />
-      : step === "research" ? <ResearchDatabasesStep client={permissionsClient} workspaceId="preview" totalSteps={params.has("web") ? 4 : 7} initialCountry={researchCountry} onCountryChange={setResearchCountry} onBack={() => setStep("permissions")} onDone={previewAction} />
+      : step === "research" ? <ResearchDatabasesStep client={permissionsClient} workspaceId="preview" totalSteps={params.has("web") ? 5 : 8} initialCountry={researchCountry} onCountryChange={setResearchCountry} onBack={() => setStep("permissions")} onDone={() => setStep("sidebar")} />
+      : step === "sidebar" ? <SidebarStep client={permissionsClient} totalSteps={params.has("web") ? 5 : 8} onBack={() => setStep("research")} onDone={previewAction} />
       : step === "office" ? <OfficeStep onBack={() => setStep("welcome")} onDone={() => setStep("audio")} />
       : step === "audio" || step === "dictation" ? <AudioStep feature={step === "audio" ? "meetings" : "dictation"} legalworkClient={null} workspaceId={null} onBack={() => setStep(step === "dictation" ? "audio" : "office")} onDone={() => setStep(step === "audio" ? "dictation" : "ai")} />
-      : step === "permissions" ? <PermissionsStep totalSteps={params.has("web") ? 4 : 7} legalworkClient={permissionsClient} runtimeWorkspaceId="preview" onConfigUpdated={() => {}} onBack={params.has("web") ? undefined : () => setStep("dictation")} onDone={() => setStep("research")} />
+      : step === "permissions" ? <PermissionsStep totalSteps={params.has("web") ? 5 : 8} legalworkClient={permissionsClient} runtimeWorkspaceId="preview" onConfigUpdated={() => {}} onBack={params.has("web") ? undefined : () => setStep("dictation")} onDone={() => setStep("research")} />
       : step === "ai" ? <AiPlansOverlay
-        totalSteps={params.has("web") ? 4 : 7}
+        totalSteps={params.has("web") ? 5 : 8}
         mode="onboarding"
         variant="new"
         account={null}
@@ -113,7 +116,7 @@ function OnboardingPreview() {
       />
       : <WelcomePage
         client={permissionsClient}
-        totalSteps={params.has("web") ? 4 : 7}
+        totalSteps={params.has("web") ? 5 : 8}
         analyticsEnabled={analytics}
         onAnalyticsChange={setAnalytics}
         busy={phase !== null}
@@ -221,4 +224,4 @@ function SyncFlowPreview() {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Preview root element not found");
-createRoot(root).render(<StrictMode><QueryClientProvider client={queryClient}><TooltipProvider><OnboardingPreview /></TooltipProvider></QueryClientProvider></StrictMode>);
+createRoot(root).render(<StrictMode><QueryClientProvider client={queryClient}><ShellConfigProvider><TooltipProvider><OnboardingPreview /></TooltipProvider></ShellConfigProvider></QueryClientProvider></StrictMode>);

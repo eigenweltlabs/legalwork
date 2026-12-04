@@ -1,4 +1,5 @@
 import { backOfficeTools, BACK_OFFICE_GUIDANCE } from "./back-office-tools.js";
+import { appTools } from "./legalwork-app-tools.js";
 import { registerPrimaryContext } from "./native-review-worker.js";
 import { projectContentsSchema } from "@legalwork/types/workspace";
 import { Plugin } from "@opencode/plugin";
@@ -100,6 +101,7 @@ const noteArgs = z.object({
 });
 function tools(ctx: Plugin.Context) { return [
 ...backOfficeTools(ctx),
+...appTools(ctx),
 ...recordingTools(ctx),
 nativeTool(ctx, { name: "legalwork_history_provenance", permission: "domain", outputSchema: z.json(), description: "Read preserved migration provenance for this chat or one of its actual parent chats: scheduled-task identity and attachment references. Returns all available records without reading attachment bytes. Reference-only attachments may require their original source. Other chats are inaccessible.",
 schema: z.object({ sessionID: z.string().min(1).optional().describe("Omit for this chat; otherwise an actual parent chat ID.") }),

@@ -114,7 +114,7 @@ export function WelcomeRoute() {
       busy={createPhase !== null}
       busyPhase={createPhase}
       error={error}
-      totalSteps={isDesktopRuntime() ? 7 : 4}
+      totalSteps={isDesktopRuntime() ? 8 : 5}
       analyticsEnabled={analyticsEnabled}
       onAnalyticsChange={setAnalyticsEnabled}
     />

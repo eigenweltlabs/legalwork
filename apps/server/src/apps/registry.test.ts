@@ -1,0 +1,167 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { defaultBackOfficeModel } from "../back-office/schema.js";
+import { AppRegistry } from "./registry.js";
+import type { AppIssue } from "./schema.js";
+
+const roots: string[] = [];
+afterAll(async () => {
+  for (const root of roots) await rm(root, { recursive: true, force: true });
+});
+
+const WIDE_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 20" fill="none" stroke="currentColor"><path d="M4 6h16"/></svg>';
+const app = (title: string) => `import { Page } from "@legalwork/app-kit";\n\nexport default function App() {\n  return <Page title="${title}" />;\n}\n`;
+
+async function setup() {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-app-registry-"));
+  roots.push(root);
+  let announced = 0;
+  const registry = new AppRegistry(join(root, "registry"), { model: async () => defaultBackOfficeModel(), changed: () => { announced++; } });
+  /** Writes (or overwrites) an app folder in the project. */
+  const write = async (name: string, files: Record<string, string>) => {
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(dirname(join(root, name, path)), { recursive: true });
+      await writeFile(join(root, name, path), content);
+    }
+    return join(root, name);
+  };
+  const folder = (name: string, id = "demo-app", title = "Demo") => write(name, {
+    "app.json": JSON.stringify({ id, name: title, version: "1.0.0", runtime: 1 }), "icon.svg": WIDE_ICON, "src/App.tsx": app(title),
+  });
+  const snapshots = (id: string) => readdir(join(root, "registry", "snapshots", id)).catch(() => []);
+  return { root, registry, write, folder, snapshots, announced: () => announced };
+}
+
+const issue = (code: string, message: string): AppIssue => ({ severity: "error", code, message, file: "src/App.tsx", line: 4 });
+
+describe("the app registry", () => {
+  test("register, list, bundle, register again, a failed registration, mount reports, removal", async () => {
+    const { registry, write, folder, snapshots, announced } = await setup();
+    const source = await folder("Apps/demo");
+
+    const first = await registry.registerApp(source, { origin: "local" });
+    expect(first.ok).toBe(true);
+    if (!first.app) throw new Error("not registered");
+    expect(first.app).toMatchObject({ id: "demo-app", name: "Demo", origin: "local", sourcePath: source, health: "unchecked", hub: null });
+    // A warning is kept with the app: the icon is not square.
+    expect(first.issues.map((each) => each.code)).toEqual(["icon_not_square"]);
+    expect(first.app.issues).toEqual(first.issues);
+    expect(announced()).toBe(1);
+    expect(await registry.listApps()).toEqual([first.app]);
+    expect(await registry.getApp("demo-app")).toEqual(first.app);
+    expect(await registry.getApp("other")).toBeNull();
+    const bundle = await registry.appBundle("demo-app");
+    expect(bundle?.app).toEqual(first.app);
+    expect(bundle?.code).toContain('__legalworkApp.define("src/App.tsx"');
+    expect(bundle?.entry).toBe("src/App.tsx");
+    expect((await registry.appFiles("demo-app"))?.map((file) => file.path).sort()).toEqual(["app.json", "icon.svg", "src/App.tsx"]);
+    expect(await snapshots("demo-app")).toEqual([first.app.digest]);
+
+    // Registering a changed folder replaces the snapshot.
+    await write("Apps/demo", { "src/App.tsx": app("Demo, changed") });
+    const second = await registry.registerApp(source, { origin: "local" });
+    if (!second.app) throw new Error("not registered");
+    expect(second.app.digest).not.toBe(first.app.digest);
+    expect(second.app.health).toBe("unchecked");
+    expect(await snapshots("demo-app")).toEqual([second.app.digest]);
+    expect((await registry.appBundle("demo-app"))?.code).toContain("Demo, changed");
+    expect(announced()).toBe(2);
+
+    // A folder that fails changes nothing: the last good snapshot stays the app.
+    await write("Apps/demo", { "src/App.tsx": "export default function App() {\n  return <div>;\n}\n" });
+    const failed = await registry.registerApp(source, { origin: "local" });
+    expect(failed.ok).toBe(false);
+    expect(failed.app).toEqual(second.app);
+    expect(failed.issues.map((each) => each.code)).toContain("compile_error");
+    // Even when app.json no longer parses, the app registered from this folder answers.
+    await write("Apps/demo", { "app.json": "{" });
+    expect((await registry.registerApp(source, { origin: "local" })).app).toEqual(second.app);
+    expect(await registry.listApps()).toEqual([second.app]);
+    expect((await registry.appBundle("demo-app"))?.code).toContain("Demo, changed");
+    expect(announced()).toBe(2);
+
+    // A report about code that is gone changes nothing.
+    const digest = second.app.digest;
+    expect(await registry.reportMount("demo-app", { digest: "0".repeat(64), mode: "check", ok: false, issues: [issue("render", "Boom")] })).toEqual(second.app);
+    expect(await registry.reportMount("other", { digest, mode: "check", ok: true, issues: [] })).toBeNull();
+    expect(announced()).toBe(2);
+
+    // A failing mount: its problems join the registration's warnings.
+    const failing = await registry.reportMount("demo-app", { digest, mode: "check", ok: false, issues: [issue("render", "Boom"), issue("render", "Boom")] });
+    expect(failing?.health).toBe("failing");
+    expect(failing?.issues.map((each) => [each.code, each.count])).toEqual([["icon_not_square", undefined], ["render", 2]]);
+    expect(announced()).toBe(3);
+    // The same problem again only counts up, without telling the windows.
+    const again = await registry.reportMount("demo-app", { digest, mode: "live", ok: false, issues: [issue("render", "Boom")] });
+    expect(again?.issues.find((each) => each.code === "render")?.count).toBe(3);
+    expect(announced()).toBe(3);
+    // A new problem is news.
+    await registry.reportMount("demo-app", { digest, mode: "live", ok: false, issues: [issue("scope", "Refused")] });
+    expect((await registry.getApp("demo-app"))?.issues.map((each) => each.code)).toEqual(["icon_not_square", "render", "scope"]);
+    expect(announced()).toBe(4);
+    // A mount that comes up settles what earlier ones reported; the registration's warnings stay.
+    const ok = await registry.reportMount("demo-app", { digest, mode: "check", ok: true, issues: [] });
+    expect(ok?.health).toBe("ok");
+    expect(ok?.issues.map((each) => each.code)).toEqual(["icon_not_square"]);
+    expect(announced()).toBe(5);
+    expect(await registry.reportMount("demo-app", { digest, mode: "live", ok: true, issues: [] })).toEqual(ok);
+    expect(announced()).toBe(5);
+
+    expect(await registry.removeApp("demo-app")).toBe(true);
+    expect(await registry.listApps()).toEqual([]);
+    expect(await snapshots("demo-app")).toEqual([]);
+    expect(announced()).toBe(6);
+    expect(await registry.removeApp("demo-app")).toBe(false);
+    expect(await registry.appBundle("demo-app")).toBeNull();
+  });
+
+  test("one ID namespace: id_taken across folders and between the member's and the firm's apps", async () => {
+    const { registry, write, folder } = await setup();
+    const first = await registry.registerApp(await folder("Apps/one"), { origin: "local" });
+    const second = await registry.registerApp(await folder("Apps/two"), { origin: "local" });
+    expect(second.ok).toBe(false);
+    expect(second.app).toEqual(first.app);
+    expect(second.issues[0]).toMatchObject({ severity: "error", code: "id_taken", file: "app.json" });
+    expect(second.issues[0]?.message).toContain(join("Apps", "one"));
+
+    // Once the first folder is another app (or gone), the ID moves with the app.
+    await write("Apps/one", { "app.json": JSON.stringify({ id: "renamed-app", name: "Renamed", version: "1.0.0", runtime: 1 }) });
+    const moved = await registry.registerApp(join(dirname(first.app?.sourcePath ?? ""), "two"), { origin: "local" });
+    expect(moved.ok).toBe(true);
+    expect(await registry.listApps()).toHaveLength(1);
+
+    // The firm's app of the same ID is not installed over the member's own, and the other way round.
+    const firm = await registry.registerApp(await folder("firm/demo"), { origin: "firm", hub: { id: "hub-1", version: 1 } });
+    expect(firm.ok).toBe(false);
+    expect(firm.issues[0]?.code).toBe("id_taken");
+    const firmOnly = await registry.registerApp(await folder("firm/other", "firm-app", "Firm app"), { origin: "firm", hub: { id: "hub-2", version: 3 } });
+    expect(firmOnly.app).toMatchObject({ id: "firm-app", origin: "firm", sourcePath: null, hub: { id: "hub-2", version: 3 } });
+    const local = await registry.registerApp(await folder("Apps/three", "firm-app"), { origin: "local" });
+    expect(local.ok).toBe(false);
+    expect(local.issues[0]?.code).toBe("id_taken");
+    expect(local.app).toEqual(firmOnly.app);
+  });
+
+  test("a shared local app keeps its Firm Hub item across registrations until it is unshared", async () => {
+    const { registry, write, folder } = await setup();
+    const source = await folder("Apps/demo");
+    await registry.registerApp(source, { origin: "local" });
+    expect((await registry.setAppHub("demo-app", { id: "hub-1", version: 2 }))?.hub).toEqual({ id: "hub-1", version: 2 });
+    await write("Apps/demo", { "src/App.tsx": app("Version two") });
+    expect((await registry.registerApp(source, { origin: "local" })).app?.hub).toEqual({ id: "hub-1", version: 2 });
+    expect((await registry.setAppHub("demo-app", null))?.hub).toBeNull();
+    expect(await registry.setAppHub("missing-app", null)).toBeNull();
+  });
+
+  test("registrations never interleave, and the index survives a new registry on the same folder", async () => {
+    const { root, registry, folder } = await setup();
+    const results = await Promise.all(["a", "b", "c"].map(async (name) => registry.registerApp(await folder(`Apps/${name}`, `app-${name}`), { origin: "local" })));
+    expect(results.every((each) => each.ok)).toBe(true);
+    const reopened = new AppRegistry(join(root, "registry"), { model: async () => null });
+    expect((await reopened.listApps()).map((each) => each.id).sort()).toEqual(["app-a", "app-b", "app-c"]);
+    expect((await stat(join(root, "registry", "index.json"))).isFile()).toBe(true);
+  });
+});

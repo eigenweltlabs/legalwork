@@ -78,7 +78,7 @@ export type AiPlansAccount = { email: string | null; firmName: string | null };
 type AiPlansChoice = "own_model" | EigenweltPlanId | "sign_in";
 
 export type AiPlansOverlayProps = {
-  /** Desktop has six onboarding steps; the web has three. */
+  /** Desktop has eight onboarding steps; the web has five. */
   totalSteps?: number;
   /** Assistant requires an AI subscription, even when an own model is connected. */
   assistantUpgrade?: boolean;
@@ -649,7 +649,7 @@ export function AiPlansOverlay(props: AiPlansOverlayProps) {
   const stepDots =
     mode === "onboarding" ? (
       <div className="flex justify-center [&>div]:mb-4">
-        <StepDots step={(props.totalSteps ?? 7) - 2} total={props.totalSteps ?? 7} />
+        <StepDots step={(props.totalSteps ?? 8) - 3} total={props.totalSteps ?? 8} />
       </div>
     ) : null;
 
