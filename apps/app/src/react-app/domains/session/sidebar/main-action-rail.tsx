@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, type ReactNode } from "react";
-import { Settings } from "lucide-react";
+import { Grid2x2Plus, Settings } from "lucide-react";
 import { toast } from "sonner";
 import { desktopBridge } from "@/app/lib/desktop";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -75,7 +75,7 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
     execute: openSettings,
   }), [openSettings]);
   useControlAction(settingsAction);
-  // An open app lights its own entry. The App library and an app that is not pinned light nothing.
+  // An open app lights its own entry; the App library lights its link. An app that is not pinned lights nothing.
   const openAppId = /^\/apps\/([^/]+)/.exec(location.pathname)?.[1];
   const navigation: Partial<Record<ShellNavKey, MainRailAction>> = {
     ...actions,
@@ -123,6 +123,14 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
           </Tooltip>
         );
       })}
+      {/* The way to every app, LegalWork's and the member's: not one of them, so it always ends the list. */}
+      <Tooltip>
+        <TooltipTrigger render={<Button variant="ghost" size="icon" className={cn(RAIL_BUTTON_CLASS, location.pathname === "/apps" && RAIL_BUTTON_ACTIVE_CLASS)}
+          aria-label={t("apps.title")} aria-pressed={location.pathname === "/apps"} onClick={() => navigate("/apps")} />}>
+          <Grid2x2Plus className="size-[18px]" strokeWidth={1.6} />
+        </TooltipTrigger>
+        <TooltipContent side="right" sideOffset={10}>{t("apps.title")}</TooltipContent>
+      </Tooltip>
       </div>
       <div className="mt-auto flex shrink-0 flex-col items-center gap-1.5 pt-4">
         <SupportMenu client={client} workspaceId={workspaceId} onAsk={() => navigate("/home", { state: { askLegalWork: true } })} />
