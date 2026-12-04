@@ -305,6 +305,8 @@ export type StorageFilenameSearchPage = StoragePage & { scanned: number; complet
 export type StorageFile = { dataBase64: string; contentType: string; version: string; writable: boolean };
 export type StorageWorkingCopy = {
   localPath: string;
+  /** The same copy's full path on this computer, for the desktop app to open it. */
+  absolutePath?: string;
   contentType: string;
   version: string;
   size: number;

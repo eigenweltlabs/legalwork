@@ -622,6 +622,7 @@ export function registerStorageRoutes({
       return jsonResponse({
         ...reading,
         localPath: copy.relativePath,
+        absolutePath: copy.path,
         version: file.version,
         size: file.size,
         contentType: file.contentType ?? "application/octet-stream",

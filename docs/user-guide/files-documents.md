@@ -19,7 +19,7 @@ Projects are not folders here. A project connects to the folders it works with, 
 - **Move**: drag a file or folder onto another folder.
 - **Rename** and **Delete**: right-click a row or open its **…** menu.
 - **Search**: type in **Search files** to find files by name in the current folder and its subfolders.
-- **Open**: select a file. Files on your drives open in their own app, such as Word, and changes save in place. Files in Legal storage and in connected storage open at their web address when the service has one, otherwise as a copy that you save back from LegalWork. In Legal storage, each save becomes a new version.
+- **Open**: select a file. Files on your drives open in their own app, such as Word, and changes save in place. Files in Legal storage and in connected storage open at their web address when the service has one, otherwise as a copy; changes to that copy are not saved back. To edit a file in Legal storage, work on it in a project that uses its folder: each save there becomes a new version.
 
 ### Link a folder to a client or matter
 

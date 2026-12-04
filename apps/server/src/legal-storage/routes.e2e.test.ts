@@ -69,6 +69,8 @@ test("the Files page's Legal storage is the firm's DMS: files, versions, trash, 
   // Opened as a working copy, saved back as a new revision.
   const copy = (await send("POST", "/checkout", { path: "Clients/Acme/Letter.txt" })).body;
   expect(copy.version).toBe(listed[0]?.version);
+  // The app opens it by its full path; the agent's tools use the one inside the project.
+  expect(copy.absolutePath).toBe(await realpath(join(config.workspaces[0]!.path, copy.localPath)));
   await writeFile(join(config.workspaces[0]!.path, copy.localPath), "Dear Madam");
   const saved = await send("POST", "/from-workspace", { path: "Clients/Acme/Letter.txt", localPath: copy.localPath, version: copy.version, mode: "replace" });
   expect(saved.status).toBe(200);

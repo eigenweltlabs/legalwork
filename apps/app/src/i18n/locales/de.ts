@@ -2494,7 +2494,7 @@ const de = {
   "files.uploading": "{current} von {total} wird hochgeladen …",
   "files.upload_failed": "{count} Elemente konnten nicht hochgeladen werden.",
   "files.moved": "Verschoben nach {name}",
-  "files.opened_copy": "Eine Kopie dieser Datei wurde geöffnet. Speichern Sie sie aus LegalWork zurück in ihren Speicher.",
+  "files.opened_copy": "Eine Kopie dieser Datei wurde geöffnet. Änderungen an der Kopie werden nicht zurückgespeichert.",
   "files.legalwork_storage": "Legal-Speicher",
   "files.legalwork_storage_hint": "Ordner und Dateien Ihrer Kanzlei",
   "files.network_drive_hint": "Netzlaufwerk auf diesem Computer",

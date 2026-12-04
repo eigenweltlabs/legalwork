@@ -2490,7 +2490,7 @@ export default {
   "files.uploading": "Uploading {current} of {total}…",
   "files.upload_failed": "{count} items could not be uploaded.",
   "files.moved": "Moved to {name}",
-  "files.opened_copy": "Opened a copy of this file. Save it back to its storage from LegalWork.",
+  "files.opened_copy": "Opened a copy of this file. Changes to the copy are not saved back.",
   "files.legalwork_storage": "Legal storage",
   "files.legalwork_storage_hint": "Your firm's folders and files",
   "files.network_drive_hint": "Network drive on this computer",

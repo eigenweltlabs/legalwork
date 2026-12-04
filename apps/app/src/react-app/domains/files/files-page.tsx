@@ -105,7 +105,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       else if (entry.webUrl) await openDesktopUrl(entry.webUrl);
       else {
         const copy = await client.checkoutStorageFile(workspaceId, root.id, entry.path);
-        await openDesktopPath(copy.localPath);
+        await openDesktopPath(copy.absolutePath ?? copy.localPath);
         toast.info(t("files.opened_copy"));
       }
     } catch (cause) {
