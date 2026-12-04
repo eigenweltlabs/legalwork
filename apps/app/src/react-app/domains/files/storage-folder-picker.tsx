@@ -35,7 +35,7 @@ export function StorageFolderPicker(props: {
   onChange: (trail: FolderCrumb[]) => void;
   /** Back from the storage's top, when there is somewhere to go back to. */
   onLeave?: () => void;
-  /** Beside the path, such as New folder here. */
+  /** Beside the path, such as New folder. */
   action?: ReactNode;
   /** Above the folders, such as the new folder's name. */
   children?: ReactNode;

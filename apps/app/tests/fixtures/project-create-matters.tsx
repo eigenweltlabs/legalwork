@@ -46,13 +46,20 @@ catalog.templates[0].fields.push(
 );
 let recordWrites = 0;
 const clientsFolderId = crypto.randomUUID();
+/** Folders made in the picker, by the path of the folder they are in. */
+const madeFolders = new Map<string, { path: string; name: string; kind: "folder"; size: null; modifiedAt: null; id: string }[]>();
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   getProjectTemplates: async () => catalog,
   projectFolderSources: async () => ({ sources: [] }),
   listWorkspaces: async () => ({ items: [] }),
   storageRoots: async () => ({ roots: [{ id: "firm", name: "Legal storage", kind: "firm" as const, writable: true }] }),
-  storageChildren: async (_workspaceId: string, _id: string, path: string) => ({ entries: path ? [] : [{ path: "Clients", name: "Clients", kind: "folder" as const, size: null, modifiedAt: null, id: clientsFolderId }], folder: {} }),
+  storageChildren: async (_workspaceId: string, _id: string, path: string) => ({ entries: [...(path ? [] : [{ path: "Clients", name: "Clients", kind: "folder" as const, size: null, modifiedAt: null, id: clientsFolderId }]), ...madeFolders.get(path) ?? []], folder: { permission: "manager" as const } }),
+  createStorageFolder: async (_workspaceId: string, _id: string, path: string) => {
+    const parent = path.split("/").slice(0, -1).join("/");
+    madeFolders.set(parent, [...madeFolders.get(parent) ?? [], { path, name: path.split("/").at(-1) ?? path, kind: "folder", size: null, modifiedAt: null, id: `made:${path}` }]);
+    return { ok: true as const };
+  },
   backOffice: async (path: string, options?: { body?: unknown }) => {
     if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"),
       records: store.records("local", actor), views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
@@ -303,6 +310,25 @@ try {
   assert.ok(document.body.textContent?.includes(t("project_folders.none_chosen")));
   await act(async () => button(t("projects.create")).click());
   assert.equal(submissions.at(-1)?.folders, undefined);
+  // New folder makes the folder and opens it: one inside another, then the inner one is used.
+  await render(false);
+  await render(true, null, "workspace-1");
+  await type(t("projects.name"), "Gamma");
+  await openLegalStorage(t("project_folders.add_first"));
+  const makeFolder = async (name: string) => {
+    await act(async () => button(t("files.new_folder")).click());
+    await type(t("folders.new_folder_name"), name);
+    await act(async () => button(t("files.create")).click());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  };
+  await makeFolder("Acme");
+  assert.ok(document.querySelector(`[role="group"][aria-label="${t("files.legalwork_storage")} › Acme"]`), "The new folder is open");
+  await makeFolder("Klage");
+  assert.ok(document.querySelector(`[role="group"][aria-label="${t("files.legalwork_storage")} › Acme › Klage"]`), "The folder made inside it is open");
+  await act(async () => button(t("folders.use_folder")).click());
+  assert.ok(document.body.textContent?.includes(`${t("files.legalwork_storage")} › Acme`), "The folder shows where it is");
+  await act(async () => button(t("projects.create")).click());
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Acme/Klage" }]);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

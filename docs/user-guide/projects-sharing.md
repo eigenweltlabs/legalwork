@@ -22,8 +22,8 @@ Under **Folders**, choose the folders the project works with. If you choose none
 
 To add a folder, choose **Add folder…**, and for each further one **Add another folder…**. With Legal storage or a connected storage, both open **Choose a folder**:
 
-1. Select **Legal storage** and open folders until the folder you want is open, then choose **Use this folder**. A folder you can only view can be used too: it shows **View only**, and the assistant only reads it. To make a new folder, choose **New folder here** (at the top of Legal storage or in a folder you can add to), enter its name and choose **Use new folder**.
-2. Or select a connected storage, such as SharePoint or Google Drive, open the folder you want and choose **Use this folder**.
+1. Select **Legal storage** and open folders until the folder you want is open, then choose **Use this folder**. A folder you can only view can be used too: it shows **View only**, and the assistant only reads it. To make a new folder, choose **New folder** (at the top of Legal storage or in a folder you can add to), enter its name and choose **Create**. The new folder opens, so you can make another folder inside it or choose **Use this folder**.
+2. Or select a connected storage, such as SharePoint or Google Drive, open the folder you want and choose **Use this folder**. **New folder** works there too.
 3. Or select **Choose a folder on this computer…** and pick any folder, including folders on network drives and in cloud sync folders.
 
 On a computer without Legal storage or connected storage, **Add folder…** opens your computer's own folder window straight away. To replace the first folder, choose **Change…** next to it.

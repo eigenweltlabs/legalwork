@@ -75,7 +75,7 @@ export function CreateProjectModal(props: {
   // The folders the user chose, main first. None: the project gets its own folder on this computer.
   const [chosen, setChosen] = useState<PickedFolder[]>([]);
   const picker = useFolderPicker({
-    client: props.client, workspaceId: props.workspaceId ?? null, enabled: props.open, newFolderName: name,
+    client: props.client, workspaceId: props.workspaceId ?? null, enabled: props.open,
     // `main`: Change… replaces the main folder.
     onPick: (folder, main) => {
       const others = chosen.filter((item) => JSON.stringify(item.input) !== JSON.stringify(folder.input));
@@ -145,7 +145,7 @@ export function CreateProjectModal(props: {
     }
   }, [props.open]);
   // Setting up from existing files needs a folder that has them.
-  const existing = chosen.find((folder) => folder.input.kind !== "legal-storage-new");
+  const existing = chosen[0];
   const setup = initializeFromFolders && Boolean(existing);
   const projectName = (name.trim() || (setup ? existing?.name : "") || "").slice(0, 120);
   const choose = (main: boolean) => { void picker.choose(main); };
@@ -214,7 +214,7 @@ export function CreateProjectModal(props: {
             </div> : <>
               <ul className="divide-y divide-border rounded-xl border border-border">
                 {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={index === 0 && chosen.length > 1} readOnly={folder.readOnly}
-                  name={folder.name} detail={folder.input.kind === "legal-storage-new" ? t("project_folders.new_folder_in", { place: folder.location }) : folder.location}
+                  name={folder.name} detail={folder.location}
                   onChange={index === 0 ? () => choose(true) : undefined} onRemove={() => remove(folder)} />)}
               </ul>
               <div className="flex min-w-0 items-center justify-between gap-3">

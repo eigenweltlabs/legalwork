@@ -34,9 +34,6 @@ export type PickedFolder = {
 /** A folder name every file system takes. */
 export const validFolderName = (name: string) => Boolean(name.trim()) && !/[/\\:*?"<>|\x00-\x1f\x7f]/.test(name) && !/^\.+$/.test(name.trim()) && !/[. ]$/.test(name);
 
-/** A folder name made from a project's name: characters no folder takes become dashes. */
-export const folderNameFor = (name: string) => name.trim().replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, "-").replace(/[. ]+$/, "");
-
 /** Whether something goes into a Legal storage folder of this permission. */
 export const canAddTo = (permission: StorageFolder["permission"]) => permission === "editor" || permission === "manager";
 
@@ -93,7 +90,7 @@ export function useFolderPlaces(client: LegalworkServerClient | null, workspaceI
  * own window when there is nothing else. `main` says what the folder is for
  * (replacing the main folder), and comes back with it.
  */
-export function useFolderPicker(props: { client: LegalworkServerClient | null; workspaceId: string | null; enabled?: boolean; newFolderName?: string; onPick: (folder: PickedFolder, main: boolean) => void }) {
+export function useFolderPicker(props: { client: LegalworkServerClient | null; workspaceId: string | null; enabled?: boolean; onPick: (folder: PickedFolder, main: boolean) => void }) {
   const places = useFolderPlaces(props.client, props.workspaceId, props.enabled);
   const [open, setOpen] = useState(false);
   const main = useRef(false);
@@ -103,7 +100,7 @@ export function useFolderPicker(props: { client: LegalworkServerClient | null; w
     const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
     if (typeof picked === "string" && picked) props.onPick(computerFolder(picked), forMain);
   };
-  const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places} newFolderName={props.newFolderName}
+  const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places}
     onClose={() => setOpen(false)} onPick={(folder) => { setOpen(false); props.onPick(folder, main.current); }} /> : null;
   return { choose, dialog, places, available: places.legalStorage || places.sources.length > 0 || places.computer };
 }
@@ -113,7 +110,6 @@ type Place = { kind: "legal-storage" } | { kind: "cloud"; source: FolderSource }
 function FolderPickerDialog(props: {
   client: LegalworkServerClient;
   places: ReturnType<typeof useFolderPlaces>;
-  newFolderName?: string;
   onClose: () => void;
   onPick: (folder: PickedFolder) => void;
 }) {
@@ -137,7 +133,7 @@ function FolderPickerDialog(props: {
         <DialogDescription>{t("project_folders.choose_description")}</DialogDescription>
       </DialogHeader>
       <div ref={body} className="contents">
-        {place ? <PlaceBrowser client={props.client} workspaceId={places.workspaceId} place={place} newFolderName={props.newFolderName}
+        {place ? <PlaceBrowser client={props.client} workspaceId={places.workspaceId} place={place}
           onBack={() => setPlace(null)} onCancel={props.onClose} onPick={props.onPick} />
           : <>
             {places.loading ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
@@ -168,15 +164,15 @@ function PlaceRow(props: { icon: ReactNode; name: string; detail: string; onClic
 }
 
 /**
- * One place, browsed down to the folder to use (never a storage's top). In
- * Legal storage a new folder can be made where the user may add folders; a
- * folder they may only view can be used, read only.
+ * One place, browsed down to the folder to use (never a storage's top). New
+ * folder makes a folder where the user may add folders and opens it, to make
+ * the next one in it or to use it. In Legal storage a folder they may only
+ * view can be used, read only.
  */
 function PlaceBrowser(props: {
   client: LegalworkServerClient;
   workspaceId: string | null;
   place: Place;
-  newFolderName?: string;
   onBack: () => void;
   onCancel: () => void;
   onPick: (folder: PickedFolder) => void;
@@ -188,22 +184,42 @@ function PlaceBrowser(props: {
   const rootName = place.kind === "cloud" ? place.source.name : t("files.legalwork_storage");
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
   const [naming, setNaming] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const hint = useId();
   const listing = useStorageFolder(props.client, storageWorkspace, storageId, trail.at(-1)?.path ?? "");
   const here = listing.data?.pages[0]?.folder;
   const open = trail.at(-1);
   // A folder seen by name only takes nothing; at Legal storage's top, anyone makes folders.
   const listed = Boolean(listing.data && !here?.limited);
-  const canName = legal && listed && (!open || (Boolean(open.id) && canAddTo(here?.permission)));
-  const usable = naming !== null ? validFolderName(naming) : listed && Boolean(open) && (!legal || Boolean(open?.id));
+  const canName = listed && (!legal || !open || (Boolean(open.id) && canAddTo(here?.permission)));
+  const usable = naming === null && listed && Boolean(open) && (!legal || Boolean(open?.id));
   const readOnly = legal && Boolean(open) && here?.permission === "viewer";
   const parents = [rootName, ...trail.slice(0, -1).map((crumb) => crumb.name)].join(" › ");
   const invalid = Boolean(naming) && naming !== null && !validFolderName(naming);
+  const go = (next: FolderCrumb[]) => { setTrail(next); setNaming(null); setFailed(null); };
+  const create = async () => {
+    const name = naming?.trim().normalize("NFC") ?? "";
+    if (creating || !validFolderName(name)) return;
+    const parent = open?.path ?? "";
+    setCreating(true);
+    setFailed(null);
+    try {
+      await props.client.createStorageFolder(storageWorkspace, storageId, parent ? `${parent}/${name}` : name);
+      const entries = ((await listing.refetch()).data?.pages ?? []).flatMap((page) => page.entries);
+      const made = entries.find((entry) => entry.kind === "folder" && entry.name.normalize("NFC") === name);
+      // The new folder opens; one not listed yet stays in the list above.
+      if (made) go([...trail, { path: made.path, name: made.name, id: made.id }]);
+      else setNaming(null);
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : t("storage.failed"));
+    } finally {
+      setCreating(false);
+    }
+  };
   const use = () => {
     if (!usable) return;
-    if (naming !== null) {
-      props.onPick({ input: { kind: "legal-storage-new", parentId: open?.id ?? null, name: naming.trim() }, kind: "legal-storage", name: naming.trim(), location: [rootName, ...trail.map((crumb) => crumb.name)].join(" › "), records: here?.records });
-    } else if (place.kind === "cloud" && open) {
+    if (place.kind === "cloud" && open) {
       props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: open.path }, kind: "cloud", name: open.name, location: parents });
     } else if (open?.id) {
       props.onPick({ input: { kind: "legal-storage", folderId: open.id }, kind: "legal-storage", name: open.name, location: parents, records: here?.records, ...(readOnly ? { readOnly } : {}) });
@@ -211,23 +227,24 @@ function PlaceBrowser(props: {
   };
   return <>
     <StorageFolderPicker client={props.client} workspaceId={storageWorkspace} storageId={storageId} name={rootName} trail={trail}
-      onChange={(next) => { setTrail(next); setNaming(null); }} onLeave={props.onBack}
-      action={canName && naming === null ? <Button type="button" variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => setNaming(props.newFolderName ? folderNameFor(props.newFolderName) : "")}>
-        <FolderPlus />{t("project_folders.new_folder_here")}
+      onChange={go} onLeave={props.onBack}
+      action={canName && naming === null ? <Button type="button" variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => { setNaming(""); setFailed(null); }}>
+        <FolderPlus />{t("files.new_folder")}
       </Button> : null}>
-      {naming !== null && <div className="mb-1 flex items-center gap-3 rounded-lg bg-muted px-3 py-1.5">
+      {naming !== null && <form className="mb-1 flex items-center gap-2 rounded-lg bg-muted px-3 py-1.5" onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); void create(); }}>
         <FolderPlus className="size-5 shrink-0 text-muted-foreground" />
-        <Input autoFocus value={naming} maxLength={120} aria-label={t("folders.new_folder_name")} placeholder={t("folders.new_folder_name")}
-          aria-invalid={invalid} aria-describedby={invalid ? hint : undefined} className="h-8 bg-background" onChange={(event) => setNaming(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); use(); } }} />
-        <Button type="button" variant="ghost" size="icon-sm" aria-label={t("common.cancel")} onClick={() => setNaming(null)}><X /></Button>
-      </div>}
+        <Input autoFocus value={naming} maxLength={120} disabled={creating} aria-label={t("folders.new_folder_name")} placeholder={t("folders.new_folder_name")}
+          aria-invalid={invalid} aria-describedby={invalid ? hint : undefined} className="h-8 bg-background" onChange={(event) => { setNaming(event.target.value); setFailed(null); }} />
+        <Button type="submit" size="sm" disabled={creating || !validFolderName(naming)} aria-busy={creating}>{creating ? <Loader2 className="animate-spin" /> : null}{t("files.create")}</Button>
+        <Button type="button" variant="ghost" size="icon-sm" aria-label={t("common.cancel")} disabled={creating} onClick={() => { setNaming(null); setFailed(null); }}><X /></Button>
+      </form>}
     </StorageFolderPicker>
     {invalid ? <p id={hint} role="alert" className="text-sm text-destructive">{t("storage.invalid_name")}</p>
+      : failed ? <p role="alert" className="text-sm text-destructive">{failed}</p>
       : readOnly && naming === null ? <p className="flex items-center gap-2 rounded-xl bg-muted px-4 py-3 text-sm"><Eye aria-hidden className="size-4 shrink-0 text-muted-foreground" />{t("project_folders.view_only_hint")}</p> : null}
     <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
       <Button type="button" variant="ghost" onClick={props.onCancel}>{t("common.cancel")}</Button>
-      <Button type="button" disabled={!usable} onClick={use}>{t(naming !== null ? "project_folders.use_new_folder" : "folders.use_folder")}</Button>
+      <Button type="button" disabled={!usable} onClick={use}>{t("folders.use_folder")}</Button>
     </DialogFooter>
   </>;
 }
