@@ -187,11 +187,13 @@ Hidden files, `~$*` and `.DS_Store` are skipped.
 ### Sharing (project scoped)
 
 The project's Share dialog: people (Everyone in your firm / members) as on
-`origin/dev`, a **Folders** list (each connection with a switch "Included": colleagues get the connection, never a copy or new access),
-and "What is shared" for reviews, notes, calendar, tasks and details as on
-`origin/dev` (no documents row: the folders replace it; no recordings).
-A folder only on this computer cannot be shared; it shows "Only on this
-computer" and **Copy into Legal storage…**. A local folder in a sync app's
+`origin/dev`, and "What is shared" as there: first **Folder connections**
+(each with its switch, on by default: colleagues get the connection, never a
+copy or new access), then reviews, notes, calendar, tasks and details (no
+documents row: the connections replace it; no recordings). Always in sight
+below it: each folder only on this computer, which cannot be shared, with
+**Copy into Legal storage…**, and who can't open an included Legal storage
+folder. A local folder in a sync app's
 folder or on a network drive can be shared: it goes to the firm as a `cloud`
 connection whose remote is a shared-folder reference
 (`legalwork:shared-folder`, service or server/share plus path, never files),

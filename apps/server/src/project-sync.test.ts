@@ -2357,7 +2357,7 @@ describe("projects with folder connections (layout 2)", () => {
     expect(await reviews.read(review.id)).toMatchObject({ name: "Prüfung (Ben)", documents: [{ path: "Vertrag.pdf" }, { path: join(legal.mirrorPath(owner.config, acme), "Brief.pdf") }, { path: "/elsewhere/Notiz.pdf" }] });
   });
 
-  test("a folder in a sync app goes to colleagues as where it is, by its switch, and each opens it in their own; the owner chooses what else goes", async () => {
+  test("a folder in a sync app goes to colleagues as where it is, unless switched off, and each opens it in their own; the owner chooses what else goes", async () => {
     const { platform, projects } = fakeFirm();
     const owner = await machine("user_anna", "Anna");
     const member = await machine("user_ben", "Ben");
@@ -2376,10 +2376,9 @@ describe("projects with folder connections (layout 2)", () => {
     await mkdir(papers);
     const akte = await layoutTwoProject(owner.config, "Akte", [{ kind: "local", path: annas }, { kind: "local", path: papers }]);
     const [acme, unterlagen] = (await readProjectDetails(akte.path)).folders ?? [];
-    expect([acme.shared, unterlagen.shared]).toEqual([false, false]);
-    // A folder only on this computer can't be shared; one in Nextcloud can, as where it is.
+    // One in Nextcloud goes with the project from the start, as where it is; one only on this computer can't.
+    expect([acme.shared, unterlagen.shared]).toEqual([true, false]);
     await expect(setConnectionShared(owner.config, registered(owner.config, akte.id), unterlagen.id, true)).rejects.toMatchObject({ code: "project_folder_local" });
-    await setConnectionShared(owner.config, registered(owner.config, akte.id), acme.id, true);
     await writeNote(join(akte.path, "Notes", "Idee-ee006b31.md"), "# Idee\n");
     await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId], scope: { ...ALL, notes: false, tasks: false } }));
     await runProjectSync(owner.config, { platform });

@@ -266,7 +266,9 @@ export async function resolveFolderInput(config: ServerConfig, workspace: Worksp
     case "local": {
       const path = await localFolder(workspace, input.path);
       const name = resolve(path) === resolve(workspace.path, "files") ? workspace.displayName?.trim() || workspace.name : basename(path);
-      return { id: randomUUID(), kind: "local", name, path, shared: false };
+      // One on a network drive or in a sync app goes with the project, as where it is, like the other connections.
+      const id = randomUUID();
+      return { id, kind: "local", name, path, shared: Boolean(await driveReference(path, id, false)) };
     }
     case "legal-storage": {
       const { folder } = await (await requireLegalStorage(config)).folder(input.folderId);
