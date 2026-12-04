@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { access, constants, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, constants, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,6 +7,7 @@ import { projectReferenceDirectory } from "../back-office/project-references.js"
 import { startServer } from "../server.js";
 import type { ServerConfig } from "../types.js";
 import * as client from "./client.js";
+import { syncMirrors } from "./mirrors.js";
 import { fakeLegalStorage } from "./testing.js";
 
 const variables = ["LEGALWORK_DATA_DIR", "LEGALWORK_TOKEN_STORE", "LEGALWORK_STORAGE_STORE", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] as const;
@@ -131,4 +132,25 @@ test("a folder's activity: its managers see who did what, each item by its path 
   const refused = await send("GET", `/activity?${new URLSearchParams({ path: "Shared with me" })}`);
   expect(refused.status).toBe(403);
   expect(refused.body).toMatchObject({ code: "legal_storage_activity_managers" });
+});
+
+test("a file opened in its own app is its folder's synced file here: saving it there makes a new version", async () => {
+  expect((await send("POST", "/folders", { path: "Opened" })).status).toBe(201);
+  expect((await send("POST", "/folders", { path: "Opened/Beta" })).status).toBe(201);
+  await fetch(url(`/content?${new URLSearchParams({ path: "Opened/Beta/Brief.txt" })}`), { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "Draft one" });
+  const betaId = [...dms.folders.values()].find((folder) => folder.name === "Beta")?.id ?? "";
+  const opened = await send("POST", "/open-local", { path: "Opened/Beta/Brief.txt" });
+  expect(opened).toMatchObject({ status: 200, body: { readOnly: false } });
+  expect(await readFile(opened.body.localPath, "utf8")).toBe("Draft one");
+
+  await writeFile(opened.body.localPath, "Draft two");
+  // Saved and settled (the sync leaves a file being written alone for a moment).
+  await utimes(opened.body.localPath, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  await syncMirrors(config, [betaId]);
+  expect(dms.content(betaId, "Brief.txt")).toBe("Draft two");
+  const versions = await send("GET", `/versions?${new URLSearchParams({ path: "Opened/Beta/Brief.txt" })}`);
+  expect(versions.body.revisions.map((revision: { number: number }) => revision.number)).toEqual([1, 2]);
+  // Opened again: the same file, with what was saved.
+  expect((await send("POST", "/open-local", { path: "Opened/Beta/Brief.txt" })).body.localPath).toBe(opened.body.localPath);
+  expect((await send("POST", "/open-local", { path: "Opened/Beta/Missing.txt" })).status).toBe(404);
 });

@@ -12,6 +12,7 @@ import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, drive
 import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
 import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
 import { registerCloudConnections } from "../legal-storage/cloud-mirrors.js";
+import { openLegalStorageFile } from "../project-connections.js";
 import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
 import { connectionFingerprint, projectFolderScopes } from "../file-storage/project-folders.js";
@@ -518,6 +519,15 @@ export function registerStorageRoutes({
     await workspace(ctx);
     const { storage, file, revision } = await versionInput(ctx);
     return jsonResponse({ revision: await storage.restoreRevision(file.id, revision) });
+  });
+  // A file to open in its own app: from its folder synced here, so saving it there makes a new version.
+  addRoute(routes, "POST", `${legalStorageBase}/open-local`, "client", async (ctx) => {
+    await workspace(ctx);
+    const body = z.object({ path: z.string().max(4096) }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
+    if (!body.success) throw new ApiError(400, "invalid_storage_path", "Choose a file to open.");
+    const { adapter } = await legalStorageHere();
+    const { file } = await adapter.fileAt(storagePath(body.data.path, false));
+    return jsonResponse(await openLegalStorageFile(config, file));
   });
   // An earlier version, as a read-only copy for the app to open.
   addRoute(routes, "POST", `${legalStorageBase}/versions/open`, "client", async (ctx) => {

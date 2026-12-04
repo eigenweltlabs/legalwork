@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { DmsFile } from "@legalwork/types/legal-storage";
 import type { ProjectDetails, ProjectFolder, ProjectFolderAccessGap, ProjectFolderInput, ProjectFolderStatus, ProjectRemoteFolder } from "@legalwork/types/workspace";
 
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ApiError } from "./errors.js";
 import { canonicalFilePath } from "./file-write-lock.js";
 import { legalStorage } from "./legal-storage/client.js";
-import { allowMirrorDeletions, mirrorHeldDeletions, mirrorPending, onMirrorReady, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
+import { allowMirrorDeletions, mirrorHeldDeletions, mirrorPending, noteOpenedFolder, onMirrorReady, openedFolders, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
 import { commitRegisteredEngineProjects } from "./project-engine-registration.js";
 import { hashFile, syncExcluded } from "./project-file-sync.js";
 import { moveFileAcrossVolumes } from "./project-storage-file-move.js";
@@ -182,7 +183,7 @@ onMirrorReady((config) => void settleProjects(config).catch((error: unknown) => 
 
 /** The Legal storage folders layout 2 projects on this computer connect: their mirrors are kept. */
 export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
-  const ids = new Set<string>();
+  const ids = new Set<string>(await openedFolders(config));
   for (const workspace of config.workspaces) {
     for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && folder.folderId) ids.add(folder.folderId);
   }
@@ -194,6 +195,24 @@ export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
     for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.remote) refs.set(JSON.stringify(cloudRef(folder.remote)), cloudRef(folder.remote));
   }
   if (setCloudMirrorDemand(config, [...refs.values()])) cloudMirrors.delete(config);
+}
+
+/**
+ * A Legal storage file to open in its own app, as from a shared drive: its
+ * folder is synced here like a project's (until two weeks after it was last
+ * opened; one a project syncs already is used), so saving the file there
+ * makes a new version. Resolves with the file there once the folder synced.
+ */
+export async function openLegalStorageFile(config: ServerConfig, file: DmsFile): Promise<{ localPath: string; readOnly: boolean }> {
+  await noteOpenedFolder(config, file.folderId);
+  await refreshMirrorDemand(config);
+  await syncMirrors(config, [file.folderId]);
+  const mirror = await resolveMirror(config, file.folderId);
+  if (mirror.state !== "ready") throw new ApiError(503, "legal_storage_not_synced", "This folder is still syncing to this computer. Try again in a moment.");
+  const localPath = join(mirror.localPath, file.name);
+  if (!(await stat(localPath).then((info) => info.isFile(), () => false)))
+    throw new ApiError(409, "legal_storage_file_not_here", "This file can't be synced to this computer. Open it in LegalWork instead.");
+  return { localPath, readOnly: mirror.readOnly };
 }
 
 /** After any change of a project's connections: mirrors, content path, engine rules. */

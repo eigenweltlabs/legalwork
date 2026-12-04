@@ -158,6 +158,22 @@ export function setMirrorDemand(config: ServerConfig, folderIds: string[]): bool
   return true;
 }
 
+/** How long a folder a file was opened from stays synced here after the last time. */
+const OPENED_FOR = 14 * 24 * 60 * 60_000;
+
+/** Folders files were opened from in their own app lately (Files): synced here like projects' folders. */
+export async function openedFolders(config: ServerConfig): Promise<string[]> {
+  const store = await mirrorStore(config);
+  store.db.run("DELETE FROM legal_storage_opened WHERE opened_at < ?", [Date.now() - OPENED_FOR]);
+  return store.db.all("SELECT folder_id FROM legal_storage_opened").map((row) => String(row.folder_id));
+}
+
+/** A file of this folder was opened in its own app now. */
+export async function noteOpenedFolder(config: ServerConfig, folderId: string): Promise<void> {
+  (await mirrorStore(config)).db.run(`INSERT INTO legal_storage_opened (folder_id, opened_at) VALUES (?, ?)
+    ON CONFLICT(folder_id) DO UPDATE SET opened_at = excluded.opened_at`, [folderId, Date.now()]);
+}
+
 /** The mirror wanted for a folder, by what is known of it. */
 async function wantedMirror(config: ServerConfig, folderId: string) {
   const set = mirrorSet(legalStorageKind, config);

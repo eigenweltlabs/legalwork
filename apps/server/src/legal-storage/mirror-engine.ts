@@ -49,6 +49,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS legal_storage_mirror_folders (
     mirror_id TEXT NOT NULL, path_key TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (mirror_id, path_key)
   )`,
+  // Folders a file was opened from in its own app (Files): synced here like projects' folders while lately opened.
+  `CREATE TABLE IF NOT EXISTS legal_storage_opened (folder_id TEXT PRIMARY KEY NOT NULL, opened_at INTEGER NOT NULL)`,
   // A cloud mirror's connection and folder.
   `CREATE TABLE IF NOT EXISTS cloud_mirror_refs (mirror_id TEXT PRIMARY KEY NOT NULL, connection_id TEXT NOT NULL, path TEXT NOT NULL)`,
   // What a cloud file's content is (its sha256), by how the provider lists it (`listed`: its eTag, or time and size)
