@@ -478,6 +478,48 @@ export async function resumeCopies(config: ServerConfig): Promise<void> {
   }
 }
 
+// --- Review documents between computers ------------------------------------------------
+
+/** How a review names a document at the firm: the connection and the path inside its folder. */
+export const PORTABLE_DOCUMENT_PREFIX = "lw-folder:";
+
+/**
+ * A review's documents are this computer's paths (relative ones in the main
+ * folder). At the firm they are `lw-folder:<connectionId>/<path inside that
+ * folder>`, so a colleague finds them in the same connection's folder on
+ * their computer; one in no connection goes as it is, and a reference to a
+ * folder a computer lacks stays as it is there (shown unavailable).
+ */
+export async function reviewDocumentPaths(config: ServerConfig, workspace: WorkspaceInfo): Promise<{ toFirm(json: string): string; fromFirm(json: string): string }> {
+  const folders = (await projectConnectionFolders(config, workspace)).flatMap((folder) => folder.localPath ? [{ id: folder.id, root: resolve(folder.localPath) }] : []);
+  const content = resolve(workspaceContentPath(workspace));
+  const main = folders.find((folder) => folder.root === content);
+  const toFirm = (path: string) => {
+    if (path.startsWith(PORTABLE_DOCUMENT_PREFIX)) return path;
+    const absolute = isAbsolute(path) ? resolve(path) : main ? join(main.root, path) : null;
+    const folder = absolute ? folders.filter((entry) => within(entry.root, absolute)).sort((a, b) => b.root.length - a.root.length)[0] : undefined;
+    return folder && absolute ? `${PORTABLE_DOCUMENT_PREFIX}${folder.id}/${relative(folder.root, absolute).split(sep).join("/")}` : path;
+  };
+  const fromFirm = (path: string) => {
+    const match = new RegExp(`^${PORTABLE_DOCUMENT_PREFIX}([^/]+)/(.*)$`).exec(path);
+    const folder = match && folders.find((entry) => entry.id === match[1]);
+    if (!match || !folder) return path;
+    return folder.root === content ? match[2] : join(folder.root, ...match[2].split("/"));
+  };
+  const documents = (json: string, change: (path: string) => string) => {
+    try {
+      const review: unknown = JSON.parse(json);
+      if (!review || typeof review !== "object" || !("documents" in review) || !Array.isArray(review.documents)) return json;
+      const changed = review.documents.map((document: unknown) => document && typeof document === "object" && "path" in document && typeof document.path === "string"
+        ? { ...document, path: change(document.path) } : document);
+      return JSON.stringify({ ...review, documents: changed });
+    } catch {
+      return json;
+    }
+  };
+  return { toFirm: (json) => documents(json, toFirm), fromFirm: (json) => documents(json, fromFirm) };
+}
+
 // --- What the app sees ----------------------------------------------------------------
 
 type Place = { location: string[]; storagePath?: string };
@@ -513,9 +555,12 @@ async function legalStoragePlace(config: ServerConfig, folder: ProjectFolder): P
 async function placeOf(config: ServerConfig, folder: ProjectFolder): Promise<Place> {
   if (folder.kind === "legal-storage") return legalStoragePlace(config, folder);
   if (folder.kind === "cloud") return { location: (folder.remote?.folder.path ?? "").split("/").filter(Boolean) };
-  // Below the user's own folder, as people know it; elsewhere from the top of the drive.
   const path = resolve(folder.path ?? "");
-  const below = within(homedir(), path) ? relative(homedir(), path) : path;
+  // The project's own folder in the app's data: just "On this computer".
+  if (config.projectsDirectory && within(resolve(config.projectsDirectory), path)) return { location: [] };
+  // Below the user's own folder, as people know it (the dev app runs with another HOME); elsewhere from the top of the drive.
+  const userHome = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME?.trim() || homedir();
+  const below = within(userHome, path) ? relative(userHome, path) : path;
   return { location: below.split(/[\\/]/).filter(Boolean) };
 }
 
