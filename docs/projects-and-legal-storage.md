@@ -304,7 +304,7 @@ Local server:
    copied into Legal storage.
 5. No purge/retention yet: trash and revisions are kept forever.
 6. No admin takeover of an owner's folders yet (an owner who leaves keeps them).
-7. The audit log is written and readable by managers via the API; no screen yet.
+7. The audit log is written and shown to a folder's managers under **Activity…**.
 
 ## 8. State and known limits (built 2026-12-03/04, not deployed)
 
