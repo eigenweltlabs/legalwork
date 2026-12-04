@@ -85,27 +85,27 @@ Open **Project Home > Notes** to see saved project notes, including ones created
 
 Open the project's **Files** page to see **Folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **Legal storage** with the folders above it, the connected storage, or **Only on this computer** and the folders above it for a folder on this computer. The main folder is marked **Main** when the project has more than one folder. A project with only one folder opens straight into it; choose **Folders** at the top to see the list.
 
-Select a folder to browse its files. A folder in connected storage is browsed online. If the list can't be loaded, choose **Try again**. A row can also show what is happening with the folder:
+Select a folder to browse its files. If the list can't be loaded, choose **Try again**. A row can also show what is happening with the folder:
 
 | Mark | Meaning |
 | --- | --- |
-| **Syncing…** | LegalWork is bringing the folder's Legal storage files to this computer or sending your changes. |
+| **Syncing…** | LegalWork is bringing the folder's files to this computer or sending your changes. |
 | **Copying into Legal storage…** | The folder is being copied into Legal storage. |
 | **No access** | You cannot open this Legal storage folder. Ask whoever manages it to share it with you. |
 | **Folder missing** | The folder was moved or deleted, or its drive is not connected. |
-| **Not connected** | Legal storage can't be reached right now. Your changes are sent when you are back online. |
+| **Not connected** | Where the folder is can't be reached right now. Your changes are sent when you are back online. |
 | **View only** | You can read this Legal storage folder but not change it, so the assistant only reads it too. |
 
-The assistant works with the files of every connected folder. A Legal storage folder is kept on this computer while a project connects it, so the assistant can read it and your changes go back to Legal storage as new versions. For a project whose main folder is in connected storage, **New files are saved on this computer** shows that new files the assistant makes stay on this computer.
+The assistant works with the files of every connected folder. A folder in Legal storage or in connected storage, such as SharePoint or Google Drive, is kept in sync on this computer while a project connects it, so the assistant can read it and your changes go back to where the folder is.
 
 To add a folder, choose **Add folder** in **Folders** and pick one in **Choose a folder**, as when creating a project.
 
 Open a folder's **…** menu (or right-click it) for more:
 
 - **Open in Files**, for a Legal storage folder, opens it on the **Files** page, with its versions, trash and sharing.
-- **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer, opens it there.
+- **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer or in connected storage, opens it (or its synced copy) on this computer.
 - **Make main folder** makes it the project's main folder. New files go there from now on.
-- **Copy into Legal storage…**, for a folder on this computer. See below.
+- **Copy into Legal storage…**, for a folder on this computer or in connected storage. See below.
 - **Remove from project** asks **Remove “…” from the project?** first. The folder and its files stay where they are; the assistant stops working with them in this project. A project keeps at least one folder.
 
 To open the main folder from the sidebar, open the project's **…** menu and choose **Reveal in Finder** (on Windows **Reveal in Explorer**). The item is missing when the main folder is in Legal storage (use **Open in Files**) or only online.
@@ -118,14 +118,14 @@ To open the main folder from the sidebar, open the project's **…** menu and ch
 
 ### Copy a folder into Legal storage
 
-A folder on this computer stays on this computer: it is never shared with the project. To share its files, copy it into Legal storage:
+A folder on this computer stays on this computer: it is never shared with the project. To share its files, or to keep a folder from connected storage in your firm's Legal storage, copy it there:
 
 1. In **Folders**, open the folder's **…** menu and choose **Copy into Legal storage…**. The Share dialog offers the same button beside the folder.
 2. Under **Where in Legal storage**, open the folder the copy should go into: the top of Legal storage, or a folder you can add to. A folder you can only view takes no copy.
 3. Check **Name of the new folder**. It starts with the folder's own name.
 4. Choose **Copy**.
 
-The folder shows **Copying into Legal storage…** right away and until all its files are uploaded; hidden and temporary files are left out. Then the project works with the new Legal storage folder in its place, and **“…” is now in Legal storage** confirms it. The folder on this computer stays as it is. If copying stops, choose **Copy into Legal storage…** again: files already copied are skipped.
+The folder shows **Copying into Legal storage…** right away and until all its files are uploaded; hidden and temporary files are left out. Then the project works with the new Legal storage folder in its place, and **“…” is now in Legal storage** confirms it. The original folder stays as it is. If copying stops, choose **Copy into Legal storage…** again: files already copied are skipped.
 
 ### Projects made before folders
 

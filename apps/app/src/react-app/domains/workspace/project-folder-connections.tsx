@@ -97,8 +97,9 @@ export function FolderStateChip({ folder }: { folder: ProjectFolderStatus }) {
 }
 
 /**
- * Copies a folder on this computer into a new folder of Legal storage, where
- * it can be shared; the project then works with the copy. The copy runs on
+ * Copies a folder on this computer, or a cloud folder (from its synced copy
+ * here), into a new folder of Legal storage, where it can be shared; the
+ * project then works with the copy. The copy runs on
  * after the dialog closes: the folder shows Copying until it is done.
  */
 export function CopyToLegalStorageDialog(props: { client: LegalworkServerClient; workspaceId: string; folder: ProjectFolderStatus; onClose: () => void }) {
