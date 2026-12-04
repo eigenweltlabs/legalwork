@@ -26,9 +26,13 @@ export function driveHint(root: StorageRoot): string {
 export function DriveMark({ root, className }: { root: StorageRoot; className?: string }) {
   const box = cn("flex size-6 shrink-0 items-center justify-center", className);
   if (root.kind === "firm") return <LegalStorageMark className={className} />;
-  if (root.kind === "disk") return <span className={cn(box, "text-muted-foreground")}>
-    <FolderLocationIcon kind={root.service === "Network drive" ? "network" : "cloud"} brand={root.service ? { service: root.service } : undefined} className="size-4" />
-  </span>;
+  if (root.kind === "disk") {
+    // The logo the app ships for the service, else its sync app's icon as Finder shows it.
+    const logo = folderLogo(root.service ? { service: root.service } : undefined);
+    if (logo) return <span className={box}><img src={logo} alt="" aria-hidden className="size-5 object-contain" /></span>;
+    if (root.icon) return <span className={box}><img src={root.icon} alt="" aria-hidden className="size-6 object-contain" /></span>;
+    return <span className={cn(box, "text-muted-foreground")}><FolderLocationIcon kind={root.service === "Network drive" ? "network" : "cloud"} className="size-4" /></span>;
+  }
   const logo = folderLogo({ provider: root.provider });
   if (logo) return <span className={box}><img src={logo} alt="" aria-hidden className="size-5 object-contain" /></span>;
   const Icon = root.kind === "oauth" ? Cloud : Server;

@@ -197,6 +197,8 @@ export type StorageRoot = {
   localPath?: string;
   /** A `disk` drive's service: "Network drive", "Google Drive", "SharePoint"… */
   service?: string;
+  /** A `disk` sync folder's icon as Finder shows it (its sync app's), a PNG data URL, where this computer has one. */
+  icon?: string;
   revision?: string;
   /** A linked folder already contained in this available connection. Browsers show the source once; tools keep the scoped root. */
   sourceConnectionId?: string;

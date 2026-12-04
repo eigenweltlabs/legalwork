@@ -8,6 +8,7 @@ import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
+import { driveIcon } from "../file-storage/drive-icons.js";
 import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, writeFolderLink } from "../file-storage/disk-drive.js";
 import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
 import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
@@ -308,7 +309,11 @@ export function registerStorageRoutes({
       ...(shared.unavailable ? { unavailableRoots: shared.unavailable.filter(item => owner || !item.ownerOnly).map(item => item.root) } : {}),
       roots: [
         ...(firm === null ? [] : [{ id: LEGALWORK_DRIVE_ID, name: "Legal storage", kind: "firm", writable: canWrite(ctx) }]),
-        ...(await diskLocations()).map((item) => ({ id: item.id, name: item.name, kind: "disk", service: item.service, writable: canWrite(ctx), localPath: item.root })),
+        ...await Promise.all((await diskLocations()).map(async (item) => {
+          // As Finder shows it: the sync app's icon (none for a network drive).
+          const icon = item.service === "Network drive" ? null : await driveIcon(item.service);
+          return { id: item.id, name: item.name, kind: "disk", service: item.service, writable: canWrite(ctx), localPath: item.root, ...(icon ? { icon } : {}) };
+        })),
         ...linkedRoots, ...connections
         .map((item) => ({
           id: item.id,
