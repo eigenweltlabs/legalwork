@@ -522,8 +522,9 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     const temporary = join(workDir, randomUUID());
     try {
       const received = await remote.download(remoteFile.path, temporary);
-      if (received.sha256 !== remoteFile.version) {
-        // It changed between the listing and the download: next reconcile.
+      // The listed version, by its hash, or as the remote names what it listed (a provider's eTag whose hash
+      // only this download tells): else it changed between the listing and the download, next reconcile.
+      if (received.sha256 !== remoteFile.version && received.version !== remoteFile.version) {
         result.stale = true;
         return;
       }
@@ -538,8 +539,8 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
       await moveFileAcrossVolumes(temporary, target);
       const placed = await stat(target);
       written(targetPath, placed);
-      base.put(key, { path: targetPath, sha256: remoteFile.version, size: placed.size, mtimeMs: placed.mtimeMs });
-      await rememberText(key, targetPath, target, remoteFile.version);
+      base.put(key, { path: targetPath, sha256: received.sha256, size: placed.size, mtimeMs: placed.mtimeMs });
+      await rememberText(key, targetPath, target, received.sha256);
       result.downloaded += 1;
     } finally {
       await rm(temporary, { force: true });

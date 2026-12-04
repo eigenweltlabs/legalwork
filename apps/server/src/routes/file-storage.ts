@@ -11,6 +11,7 @@ import { registerProjectFolderRoutes } from "./project-folders.js";
 import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, writeFolderLink } from "../file-storage/disk-drive.js";
 import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
 import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
+import { registerCloudConnections } from "../legal-storage/cloud-mirrors.js";
 import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
 import { connectionFingerprint, projectFolderScopes } from "../file-storage/project-folders.js";
@@ -142,6 +143,17 @@ export function registerStorageRoutes({
     if (isCloudStorage(item.config) && !personalOwner(ctx)) throw new ApiError(403, "storage_personal_account", "Only the server owner or their managed agent can use personal cloud accounts.");
   };
   const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed, projectRole });
+  // Cloud mirrors reach a connection wherever this computer has it set up (legal-storage/cloud-mirrors.ts).
+  registerCloudConnections(config, async (connectionId) => {
+    for (const candidate of config.workspaces.filter((entry) => entry.workspaceType === "local")) {
+      const item = await lookup(candidate.id, connectionId).catch(() => null);
+      if (!item) continue;
+      if (!item.enabled || item.team?.installed === false) throw new ApiError(409, "storage_disconnected", "Enable or install this connection in File storage settings.");
+      if (!isCloudStorage(item.config)) oauth.bind(item.workspaceId, item.id, item);
+      return item;
+    }
+    throw new ApiError(404, "storage_not_found", "This connection is not set up on this computer. Connect it in File storage settings.");
+  });
   // Legal storage and the drives on this computer are no connections of their own: an adapter bound to a stand-in.
   const bound = (workspaceId: string, id: string, adapter: StorageAdapter): StoredStorage => {
     const connection: StoredStorage = { id, workspaceId, name: id, updatedAt: 0, readOnly: false, enabled: true, secrets: {},

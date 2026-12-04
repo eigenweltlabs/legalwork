@@ -1,9 +1,10 @@
 import type { DmsTree } from "@legalwork/types/legal-storage";
 
 import { ApiError } from "../errors.js";
-import { entry, type StorageAdapter } from "../file-storage/common.js";
+import { entry } from "../file-storage/common.js";
 import { fileKey } from "../project-file-sync.js";
 import type { LegalStorage } from "./client.js";
+import type { RoundRemote } from "./mirror-engine.js";
 
 /**
  * A Legal storage folder and everything in it, as a mirror's round
@@ -13,11 +14,6 @@ import type { LegalStorage } from "./client.js";
  * mirror (the caller views the folder) nothing goes to the firm: every push
  * is refused here, before any byte goes up.
  */
-export type MirrorAdapter = Pick<StorageAdapter, "listFiles" | "download" | "upload" | "deleteFile"> & {
-  /** The folders at the firm: the tree's, and those made this round. */
-  folders(): string[];
-  makeFolder(path: string): Promise<string>;
-};
 type TreeFile = DmsTree["files"][number];
 
 const missing = () => new ApiError(404, "storage_not_found", "The file is not in Legal storage any more.");
@@ -25,7 +21,7 @@ const readOnly = () => new ApiError(403, "legal_storage_read_only", "You can vie
 const parentOf = (path: string) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-export function mirrorAdapter(storage: LegalStorage, rootId: string, tree: DmsTree, options: { readOnly: boolean }): MirrorAdapter {
+export function mirrorAdapter(storage: LegalStorage, rootId: string, tree: DmsTree, options: { readOnly: boolean }): RoundRemote {
   const files = new Map(tree.files.map((file) => [fileKey(file.path), file]));
   const folders = new Map<string, string>([["", rootId], ...tree.folders.map((folder): [string, string] => [fileKey(folder.path), folder.id])]);
   const folderPaths = tree.folders.map((folder) => folder.path);
@@ -52,9 +48,26 @@ export function mirrorAdapter(storage: LegalStorage, rootId: string, tree: DmsTr
     return id;
   }
 
+  /** The tree as it is now, once a round, for folders deleted here. */
+  let fresh: Promise<DmsTree> | null = null;
+
   return {
     folders: () => [...folderPaths],
     makeFolder,
+    async removeFolder(path, agreed) {
+      const now = await (fresh ??= storage.tree(rootId));
+      const key = fileKey(path);
+      const inside = (item: string) => fileKey(item).startsWith(`${key}/`);
+      const folder = now.folders.find((item) => fileKey(item.path) === key);
+      if (folder && (now.files.some((file) => inside(file.path)) || now.folders.some((item) => inside(item.path) && !agreed.has(fileKey(item.path))))) return "kept";
+      try {
+        if (folder) await storage.deleteFolder(folder.id);
+        return "removed";
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 403) return "refused";
+        throw error;
+      }
+    },
     async listFiles() {
       return { entries: [...files.values()].map((file: TreeFile) => ({ ...entry(file.path, "file", file.size, file.updatedAt), version: file.sha256, id: file.id })) };
     },
