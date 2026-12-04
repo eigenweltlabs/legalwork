@@ -14,11 +14,11 @@ An app made for you runs on your computer, inside LegalWork. It has no connectio
 
 To change an app later, ask the assistant in the same project: "In the deadline app, add a column for the court." The assistant changes the app and adds the new version; the open app reloads.
 
-If you already have an app folder, for example from a colleague, choose **Add from folder…** on the page of all apps and select it. This is available in the desktop app.
+If you already have an app folder, for example from a colleague, choose **Add from folder…** in the **App library** and select it. This is available in the desktop app.
 
-## All apps
+## The App library
 
-Open **Customize navigation** using the gear at the top of the chat sidebar and choose **Add apps…** at the end of **Main actions**. The page lists every app you can use:
+Select **App library**, the grid icon with a plus at the end of the apps in the navigation rail. **Add apps…** at the end of **Main actions** in **Customize navigation** opens the same page. It lists every app you can use:
 
 - LegalWork's own apps, such as Calendar, Tasks or Recorder.
 - Apps your firm shares. You add an offered one with **Add**. They appear when you are signed in to a firm that shares apps.
@@ -28,13 +28,13 @@ Every app offers **Open** and **Add to sidebar** or **Remove from sidebar**. You
 
 ## Choose what is in your sidebar
 
-Choose **Add to sidebar** on any app. Its icon appears in the navigation rail, and its name shows when you point at it. To reorder or remove entries, open **Customize navigation**: under **Main actions** all apps in your sidebar are listed, LegalWork's own and yours. Drag an entry by its handle, or select the handle and use the arrow keys. Switching an entry off removes it from the sidebar; it stays on the page of all apps.
+Choose **Add to sidebar** on any app. Its icon appears in the navigation rail, and its name shows when you point at it. To reorder or remove entries, open **Customize navigation**: under **Main actions** all apps in your sidebar are listed, LegalWork's own and yours. Drag an entry by its handle, or select the handle and use the arrow keys. Switching an entry off removes it from the sidebar; it stays in the **App library**.
 
 When you set up LegalWork for the first time, the last step, **What do you want in your sidebar?**, lets you choose from LegalWork's apps and, once you are signed in, your firm's apps. You can change the choice at any time.
 
 ## Use an app in a project
 
-Apps made for projects can open as a tab beside the chat: in the workspace tab bar choose **+** and select the app. It then knows which project it is in. Most apps also open as a page of their own, from the sidebar or the page of all apps; an app made only for projects says so there and opens from a project's **+** menu.
+Apps made for projects can open as a tab beside the chat: in the workspace tab bar choose **+** and select the app. It then knows which project it is in. Most apps also open as a page of their own, from the sidebar or the **App library**; an app made only for projects says so there and opens from a project's **+** menu.
 
 ## Apps and your Back Office data
 
@@ -46,7 +46,7 @@ Apps cannot remove saved time entries or issue invoices. Those actions stay in *
 
 ## Share an app with your firm
 
-Choose **Share with firm** on one of your apps. Colleagues find it on their page of all apps and can add it. After you changed the app, share it again so they receive the new version. **Stop sharing** removes it from the firm's list and from colleagues' computers; their Back Office records stay.
+Choose **Share with firm** on one of your apps. Colleagues find it in their **App library** and can add it. After you changed the app, share it again so they receive the new version. **Stop sharing** removes it from the firm's list and from colleagues' computers; their Back Office records stay.
 
 Your firm decides who may share: all members, or administrators only. Each computer checks a firm app again before it can be opened there.
 

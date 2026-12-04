@@ -57,8 +57,9 @@ test("pinned apps sit on the rail at their saved place, as entries like LegalWor
   const shown = entries(html).map((entry) => entry.split(":")[0]);
   expect(shown.slice(0, 4)).toEqual(["Home", "Deadline register", "Projects", "Calendar"]);
   expect(shown.slice(shown.indexOf("Wiki"), shown.indexOf("Wiki") + 3)).toEqual(["Wiki", "Intake form", "Evaluations"]);
-  // There is no separate Apps entry; an app this computer does not have shows nothing and keeps its place.
-  expect(shown).not.toContain("Apps");
+  // The App library link ends the list, after every entry; an app this computer does not have shows nothing and keeps its place.
+  expect(shown.slice(-3)).toEqual(["Back Office", "App library", "Settings"]);
+  expect(shown.filter((label) => label === "App library")).toHaveLength(1);
   expect(shown).not.toContain("Conflict check");
   expect(html).not.toContain("away-app");
   expect(html.match(/-webkit-mask-image:url\(&quot;data:image\/svg\+xml/g)).toHaveLength(2);
@@ -67,13 +68,14 @@ test("pinned apps sit on the rail at their saved place, as entries like LegalWor
   expect(button(html, "Calendar").iconSize).toBe(true);
 });
 
-test("an open app lights its own entry; the App library and an app that is not pinned light nothing", () => {
+test("an open app lights its own entry, the App library its link, and an app that is not pinned nothing", () => {
   const pressed = (path: string) => entries(rail({ navOrder: order }, path)).filter((entry) => entry.endsWith(":true"));
   expect(pressed("/apps/deadline-register")).toEqual(["Deadline register:true"]);
   // A failing app still opens from the rail.
   expect(pressed("/apps/intake-form")).toEqual(["Intake form:true"]);
   expect(pressed("/apps/conflict-check")).toEqual([]);
-  expect(pressed("/apps")).toEqual([]);
+  expect(pressed("/apps")).toEqual(["App library:true"]);
+  expect(pressed("/home")).toEqual([]);
 });
 
 test("the firm's policy still takes LegalWork's entries off the rail, beside pinned apps", () => {
