@@ -52,6 +52,14 @@ What the registry enforces is the frame, the imports, the scopes and the data mo
 
 So an app can never do more than its manifest lists, nor more than the member may do in Back Office, and its writes are in the signed history like any other.
 
+## Icons and categories
+
+- **Icon.** `icon.svg` is one self-contained SVG (`checkIcon` in `validate.ts`): no script, `foreignObject`, event handler or reference outside the file, at most 192 KB. A picture may be embedded as `data:image/png|jpeg|webp;base64`. The registry classifies it (`iconStyle` on the summary): a drawing in the surrounding colour only (`currentColor`, plain black or no paint) is a **glyph**, anything with colours, gradients or a picture of its own is a **full** app icon. Warnings: `icon_not_square`, `icon_text`.
+- **Drawing it** (`app-icon.tsx`). The SVG text only ever travels inside a percent-encoded data URL. A glyph is drawn as a CSS mask in the text colour (rail, tabs, menus) and in white on a gradient tile picked from the app's ID (App library). A full icon is shown as an image with rounded corners; a browser runs and loads nothing from an SVG it shows as an image.
+- **Category.** `category` in `app.json` is one of `APP_CATEGORIES` (default `other`); LegalWork's own pages are mapped in `BUILTIN_CATEGORIES`. Summaries written before either field existed parse with the defaults (`glyph`, `other`).
+- **The library** (`app-library.tsx`, `app-store.ts`) lists previews, local apps, firm apps and built-in pages as one set of items: a featured item, category filter, search, shelves by origin, and a detail dialog that holds everything else that can be done with an app.
+- **For the agent:** the `legalwork-app-icon` skill (canvas, palettes, four tested templates, embedding a logo). `legalwork_app_register` answers with the category and how the icon was taken (`icon: "full" | "glyph"`).
+
 ## The assistant uses an open app
 
 An app that runs in a project tab is usable by the member's assistant, with no screenshots and no clicking through the page. The path:
@@ -115,7 +123,7 @@ pnpm --filter @legalwork/app typecheck
 ```
 
 ```sh
-cd apps/app && bun test tests/apps.test.ts tests/app-live.test.ts tests/app-agent-frame.test.tsx
+cd apps/app && bun test tests/apps.test.ts tests/app-store.test.ts tests/app-live.test.ts tests/app-agent-frame.test.tsx
 ```
 
 ```sh

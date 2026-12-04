@@ -27,8 +27,10 @@ Files alone never open anywhere. For a read-only chart or report, create a dashb
 2. **Reuse, then declare.** Use the firm's objects (`matters`, `clients`, `people`, …) where they fit. Declare only
    what is missing under `data.objects` in `app.json`: a new object, or new fields on an existing one. LegalWork
    offers to add them when the user opens the app; nothing existing is changed or removed.
-3. **Write the folder** `Apps/<id>/` in the current project: `app.json`, `icon.svg`, `src/App.tsx` (default export:
-   the root component), more files under `src/` as needed.
+3. **Write the folder** `Apps/<id>/` in the current project: `app.json` (with the `category` the App library sorts
+   it under), `icon.svg`, `src/App.tsx` (default export: the root component), more files under `src/` as needed.
+   The icon is a real app icon, a coloured tile with one bold symbol: load the `legalwork-app-icon` skill and design
+   it with that. It is the app's face in the App library, on its tab and in the sidebar.
 4. **Show it** with `legalwork_app_register` and `path: "Apps/<id>"`. LegalWork checks the folder and opens the
    preview in a tab beside the chat.
 5. **Fix and call it again** until `ok` is `true`. Every error names its file, line and a hint. Warnings do not
@@ -152,6 +154,7 @@ and edit records.
   "description": "Court, statutory and contract deadlines across matters, soonest first.",
   "version": "1.0.0",
   "runtime": 1,
+  "category": "deadlines",
   "surfaces": ["page"],
   "permissions": {
     "backOffice": { "read": ["matters", "people"], "write": ["deadlines"] }
@@ -182,7 +185,20 @@ and edit records.
 #### `Apps/deadline-tracker/icon.svg`
 
 ```svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M12 12v4l2 1"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4C7DFF"/><stop offset="1" stop-color="#1B3FC4"/></linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect width="512" height="512" fill="url(#shine)"/>
+  <rect x="124" y="150" width="264" height="240" rx="40" fill="#0F2A8A" opacity=".25" transform="translate(0 10)"/>
+  <rect x="124" y="150" width="264" height="240" rx="40" fill="#fff"/>
+  <path d="M124 190a40 40 0 0 1 40-40h184a40 40 0 0 1 40 40v34H124z" fill="#FF5A5F"/>
+  <rect x="176" y="118" width="28" height="64" rx="14" fill="#fff"/>
+  <rect x="308" y="118" width="28" height="64" rx="14" fill="#fff"/>
+  <circle cx="256" cy="304" r="44" fill="#1B3FC4"/>
+</svg>
 ```
 
 #### `Apps/deadline-tracker/src/App.tsx`
@@ -256,6 +272,7 @@ Opening a matter for an existing client with `Field`, `Input`, `RecordSelect` an
   "description": "Open a new matter for an existing client in one step.",
   "version": "1.0.0",
   "runtime": 1,
+  "category": "intake",
   "permissions": {
     "backOffice": { "read": ["clients"], "write": ["matters"] }
   }
@@ -265,7 +282,17 @@ Opening a matter for an existing client with `Field`, `Input`, `RecordSelect` an
 #### `Apps/matter-intake/icon.svg`
 
 ```svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 3v3h6V3M12 10v6M9 13h6"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2DD4BF"/><stop offset="1" stop-color="#0F766E"/></linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect width="512" height="512" fill="url(#shine)"/>
+  <path d="M124 176a32 32 0 0 1 32-32h66l36 36h98a32 32 0 0 1 32 32v136a32 32 0 0 1-32 32H156a32 32 0 0 1-32-32z" fill="#134E4A" opacity=".22" transform="translate(0 10)"/>
+  <path d="M124 176a32 32 0 0 1 32-32h66l36 36h98a32 32 0 0 1 32 32v136a32 32 0 0 1-32 32H156a32 32 0 0 1-32-32z" fill="#fff"/>
+  <path d="M256 236v84M214 278h84" stroke="#0F766E" stroke-width="30" stroke-linecap="round"/>
+</svg>
 ```
 
 #### `Apps/matter-intake/src/App.tsx`

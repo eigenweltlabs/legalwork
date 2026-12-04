@@ -36,7 +36,25 @@ export const APP_MODULES_GLOBAL = "__legalworkApp";
 export const APP_START_GLOBAL = "__legalworkAppStart";
 export const APP_MAX_FILES = 200;
 export const APP_MAX_BYTES = 2 * 1024 * 1024;
-export const APP_ICON_MAX_BYTES = 32 * 1024;
+/** Room for a drawn icon with gradients, and for a small picture embedded in one. */
+export const APP_ICON_MAX_BYTES = 192 * 1024;
+
+/**
+ * What an app is for, as the App library sorts it. The IDs are part of the
+ * contract; their names are the window's to translate.
+ */
+export const APP_CATEGORIES = ["intake", "matters", "deadlines", "documents", "compliance", "billing", "clients", "calculators", "knowledge", "firm", "other"] as const;
+export const AppCategorySchema = z.enum(APP_CATEGORIES);
+export type AppCategory = z.infer<typeof AppCategorySchema>;
+
+/**
+ * How LegalWork draws an app's icon. A glyph is one shape in one colour
+ * (`currentColor`): LegalWork draws it in the surrounding text colour and, in
+ * the App library, on a tile of its own. A full icon brings its own colours
+ * and background: LegalWork shows it as it is, with rounded corners.
+ */
+export const AppIconStyleSchema = z.enum(["glyph", "full"]);
+export type AppIconStyle = z.infer<typeof AppIconStyleSchema>;
 
 const identifier = z.string().min(1).max(100).regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/);
 /** A relative POSIX path inside the app folder: no leading slash, no dot segments, no backslashes. */
@@ -86,7 +104,8 @@ export const AppManifestSchema = z.strictObject({
   version: z.string().regex(/^\d+\.\d+\.\d+$/).describe("Version as major.minor.patch. Raise it when you register a changed app."),
   runtime: z.literal(APP_RUNTIME).describe("The LegalWork app runtime this app is written for. Always 1."),
   entry: AppPathSchema.default("src/App.tsx").describe("The module whose default export is the app's root React component."),
-  icon: AppPathSchema.default("icon.svg").describe("A square, single-colour SVG. LegalWork draws it in the sidebar's own colour."),
+  icon: AppPathSchema.default("icon.svg").describe("The app's icon: a square SVG. Either a full app icon with its own colours, drawn edge to edge (LegalWork rounds the corners), or a glyph in one colour (currentColor), which LegalWork draws in the sidebar's colour and puts on a tile in the App library. Design it with the legalwork-app-icon skill."),
+  category: AppCategorySchema.default("other").describe("What the app is for; the App library sorts apps by it. intake: taking on clients and matters. matters: working a matter. deadlines: deadlines, dates and tasks. documents: drafting and document handling. compliance: KYC, conflicts, risk. billing: time, fees and invoices. clients: clients and contacts. calculators: calculations. knowledge: know-how and research. firm: running the firm. other: none of these."),
   surfaces: z.array(AppSurfaceSchema).min(1).max(2).default(["page"])
     .describe("Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With \"page\" it can also open as a page of its own, from the sidebar and the App library. List only \"project\" for an app that makes no sense without a project."),
   permissions: AppPermissionsSchema.default({ backOffice: { read: [], write: [] } })
@@ -167,6 +186,9 @@ export const AppSummarySchema = z.strictObject({
   digest: z.string().regex(/^[a-f0-9]{64}$/),
   /** The checked icon as SVG text. */
   icon: z.string(),
+  /** How to draw it. Apps registered before icons could be full ones are glyphs. */
+  iconStyle: AppIconStyleSchema.default("glyph"),
+  category: AppCategorySchema.default("other"),
   surfaces: z.array(AppSurfaceSchema),
   permissions: AppPermissionsSchema,
   data: z.strictObject({ objects: z.array(AppObjectSchema) }),

@@ -155,7 +155,7 @@ function AppDataSetupState({ app, setup }: { app: AppSummary; setup: Exclude<App
     <div className="flex size-full items-center justify-center overflow-auto p-6">
       <Surface className="grid w-full max-w-md gap-4 p-6">
         <div className="flex items-center gap-3">
-          <AppIcon svg={app.icon} className="size-5 text-muted-foreground" />
+          <AppIcon app={app} className="size-5 text-muted-foreground" />
           <h2 className="min-w-0 truncate text-base font-medium tracking-[-0.02em]">{t("apps.setup.title", { name: app.name })}</h2>
         </div>
         <p className="text-sm leading-relaxed text-muted-foreground">{t("apps.setup.body")}</p>

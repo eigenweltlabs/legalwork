@@ -11,7 +11,7 @@ import { useProjectFiles } from "../../workspace/project-file-context";
 import { writeProjectFileDrag } from "@/app/lib/project-file-drag";
 import { acceptsProjectViewDrag, readProjectViewDrag, startProjectViewDrag } from "../sidebar/project-view-drag";
 import { appPanelTab, newBackOfficeTab, projectViewTab, samePanelTab, type ProjectViewTab } from "./panel-tab-store";
-import { AppIcon } from "../../apps/app-icon";
+import { AppIcon, type AppIconSource } from "../../apps/app-icon";
 import { useApps } from "../../apps/app-queries";
 import { AppProjectTab } from "../../apps/app-tab";
 import { projectViewLabel } from "./project-view";
@@ -369,7 +369,7 @@ function TabDropZone({ pane, dragging, edge = false, splitBlocked = false, inset
 type SidePanelTabProps = {
   page?: WorkspacePage;
   /** An app tab's icon, while its app is on this computer. */
-  appIcon?: string;
+  appIcon?: AppIconSource;
   onReorder: (direction: -1 | 1) => void;
   tab: PanelTabEntry;
   workspaceId: string | null;
@@ -460,7 +460,7 @@ function SidePanelTab({ tab, page, appIcon, onReorder, workspaceId, fileSource, 
             ) : (
               <Globe />
             )
-          ) : tab.type === "requests" ? <ListTodo /> : tab.type === "workspace-page" ? page?.icon : tab.type === "app" ? (appIcon ? <AppIcon svg={appIcon} className="size-4" /> : <AppWindow />) : tab.type === "project-view" ? <ProjectViewIcon view={tab.view} /> : tab.type === "chat" ? <ChatTabIcon workspaceId={workspaceId} sessionId={tab.sessionId} /> : tab.type === "review" ? <TableProperties /> : tab.type === "task" ? (
+          ) : tab.type === "requests" ? <ListTodo /> : tab.type === "workspace-page" ? page?.icon : tab.type === "app" ? (appIcon ? <AppIcon app={appIcon} className="size-4" /> : <AppWindow />) : tab.type === "project-view" ? <ProjectViewIcon view={tab.view} /> : tab.type === "chat" ? <ChatTabIcon workspaceId={workspaceId} sessionId={tab.sessionId} /> : tab.type === "review" ? <TableProperties /> : tab.type === "task" ? (
             <ListTodo />
           ) : tab.type === "workflow" ? (
             <Workflow />
@@ -1130,7 +1130,7 @@ function SidePanelContent({
           <PanelTabList values={paneTabs.map(tab => tab.id)} onReorder={reorderTabs}>
             {paneTabs.map(tab => <SidePanelTab key={tab.id} workspaceId={workspaceId} projectId={projectId} tab={tab}
               page={pageCatalog?.pages.find(page => page.id === tab.id)}
-              appIcon={tab.type === "app" ? tabApps.find(app => app.id === tab.appId)?.icon : undefined}
+              appIcon={tab.type === "app" ? tabApps.find(app => app.id === tab.appId) : undefined}
               onReorder={direction => {
                 const index = paneTabs.indexOf(tab), next = index + direction;
                 if (next < 0 || next >= paneTabs.length) return;
@@ -1188,7 +1188,7 @@ function SidePanelContent({
                   <DropdownMenuSubContent>
                     {tabApps.length === 0 && <DropdownMenuItem disabled>{t("apps.tab_menu_empty")}</DropdownMenuItem>}
                     {tabApps.map(app => <DropdownMenuItem key={app.id} onClick={() => usePanelTabStore.getState().openTab(sessionId, appPanelTab(app.id, app.name), pane.id)}>
-                      <AppIcon svg={app.icon} className="size-4" /><span className="min-w-0 truncate">{app.name}</span>
+                      <AppIcon app={app} className="size-4" /><span className="min-w-0 truncate">{app.name}</span>
                       {app.preview && <span className="ml-auto pl-3 text-xs text-muted-foreground">{t("apps.preview.badge")}</span>}
                     </DropdownMenuItem>)}
                   </DropdownMenuSubContent>

@@ -10,7 +10,7 @@ import { issue } from "./issues.js";
 import {
   APP_ALLOWED_IMPORTS, APP_ASSET_EXTENSIONS, APP_CODE_EXTENSIONS, APP_ICON_MAX_BYTES, APP_KIT_EXPORTS, APP_KIT_MODULE,
   APP_MANIFEST_FILE, APP_MAX_BYTES, APP_MAX_FILES, AppManifestSchema, AppPathSchema, appCanRead, appCanWrite,
-  appModelAdditions, appReadableObjects, nearestKitExports, resolveAppImport, type AppIssue, type AppManifest,
+  appModelAdditions, appReadableObjects, nearestKitExports, resolveAppImport, type AppIconStyle, type AppIssue, type AppManifest,
 } from "./schema.js";
 
 export { APP_ISSUE_CODES } from "./issues.js";
@@ -22,10 +22,10 @@ export { APP_ISSUE_CODES } from "./issues.js";
  */
 
 export type AppFile = { path: string; content: Buffer };
-type Checked = { manifest: AppManifest | null; files: AppFile[]; bundle: string | null; icon: string | null; digest: string | null; issues: AppIssue[] };
+type Checked = { manifest: AppManifest | null; files: AppFile[]; bundle: string | null; icon: string | null; iconStyle: AppIconStyle; digest: string | null; issues: AppIssue[] };
 export type AppValidation =
   | (Checked & { ok: false })
-  | { ok: true; manifest: AppManifest; files: AppFile[]; bundle: string; icon: string; digest: string; issues: AppIssue[] };
+  | { ok: true; manifest: AppManifest; files: AppFile[]; bundle: string; icon: string; iconStyle: AppIconStyle; digest: string; issues: AppIssue[] };
 
 const REFERENCE = "The legalwork-apps skill's references/contract.md has the full reference.";
 const EXTENSIONS: readonly string[] = [...APP_CODE_EXTENSIONS, ...APP_ASSET_EXTENSIONS];
@@ -132,13 +132,30 @@ function elements(root: Element): Element[] {
   return found;
 }
 
-/** The icon as LegalWork draws it (a mask in the sidebar's colour): a self-contained SVG that can load and run nothing. */
-function checkIcon(path: string, content: Buffer): { icon: string | null; issues: AppIssue[] } {
-  const hint = `Use one square SVG drawn with currentColor, for example <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>.`;
-  const invalid = (message: string) => ({ icon: null, issues: [issue("icon_invalid", `${path} ${message}`, { file: path, hint })] });
-  if (extensionOf(path) !== ".svg") return invalid("is not an .svg file.");
+/** Paints that say "whatever colour the surroundings have" or nothing at all. Plain black is how a one-colour drawing is often exported. */
+const NO_COLOUR = new Set(["", "none", "currentcolor", "transparent", "inherit", "context-fill", "context-stroke", "black", "#000", "#000000"]);
+const PAINT_ATTRIBUTES = new Set(["fill", "stroke", "color", "stop-color", "flood-color", "lighting-color"]);
+/** Elements that give a drawing colours of its own. */
+const COLOURED = new Set(["linearGradient", "radialGradient", "pattern", "image", "filter"]);
+/** A picture inside the icon is its own data, never an address. */
+const EMBEDDED_IMAGE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/;
+
+/** The colours a `style` text sets, as far as they decide whether the drawing has colours of its own. */
+function styleColours(css: string): string[] {
+  return [...css.matchAll(/(?:^|[;{\s])(fill|stroke|color|stop-color|flood-color|background(?:-color)?)\s*:\s*([^;}]+)/gi)].map((match) => (match[2] ?? "").trim().toLowerCase());
+}
+
+/**
+ * The app's icon: a self-contained SVG that can load and run nothing. One
+ * drawn in the surrounding colour only is a glyph; one with colours,
+ * gradients or a picture of its own is a full app icon.
+ */
+function checkIcon(path: string, content: Buffer): { icon: string | null; iconStyle: AppIconStyle; issues: AppIssue[] } {
+  const hint = `Use one square SVG that holds everything it shows, for example <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#1f4fd8"/><path d="M152 176h208M152 256h208M152 336h128" stroke="#fff" stroke-width="40" stroke-linecap="round"/></svg>. The legalwork-app-icon skill shows how to design one.`;
+  const invalid = (message: string) => ({ icon: null, iconStyle: "glyph" as const, issues: [issue("icon_invalid", `${path} ${message}`, { file: path, hint })] });
+  if (extensionOf(path) !== ".svg") return invalid("is not an .svg file. Put a picture into an SVG as <image href=\"data:image/png;base64,…\"/>.");
   if (content.length > APP_ICON_MAX_BYTES) return invalid(`is larger than ${APP_ICON_MAX_BYTES / 1024} KB.`);
-  const text = content.toString("utf8").replace(/^﻿/, "").trim();
+  const text = content.toString("utf8").replace(/^\uFEFF/, "").trim();
   if (/<!DOCTYPE|<!ENTITY/i.test(text)) return invalid("has a DOCTYPE or entity declaration.");
   let root: Element | null;
   try {
@@ -149,25 +166,36 @@ function checkIcon(path: string, content: Buffer): { icon: string | null; issues
   if (!root || root.localName !== "svg") return invalid("is not an SVG document: its root element must be <svg>.");
   const box = (root.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
   if (box.length !== 4 || box.some((value) => !Number.isFinite(value)) || !((box[2] ?? 0) > 0) || !((box[3] ?? 0) > 0))
-    return invalid("needs a viewBox on its <svg> element, for example viewBox=\"0 0 24 24\".");
+    return invalid("needs a viewBox on its <svg> element, for example viewBox=\"0 0 512 512\".");
+  let coloured = false;
+  let lettered = false;
   for (const element of elements(root)) {
     const name = element.localName ?? "";
     if (name === "script" || name === "foreignObject") return invalid(`contains <${name}>.`);
-    if (name === "style" && /@import|url\(/i.test(element.textContent ?? "")) return invalid("has a <style> that loads something (@import or url()).");
+    if (name === "style") {
+      const css = element.textContent ?? "";
+      if (/@import|url\(/i.test(css)) return invalid("has a <style> that loads something (@import or url()).");
+      if (styleColours(css).some((colour) => !NO_COLOUR.has(colour))) coloured = true;
+    }
+    if (COLOURED.has(name)) coloured = true;
+    if (name === "text") lettered = true;
     for (let index = 0; index < element.attributes.length; index++) {
       const attribute = element.attributes.item(index);
       if (!attribute) continue;
       const local = attribute.localName ?? attribute.name;
+      const value = attribute.value.trim();
       if (/^on/i.test(local)) return invalid(`has an event handler (${attribute.name}).`);
-      if ((local === "href" || local === "src") && !attribute.value.trim().startsWith("#"))
-        return invalid(`refers to something outside the file (${attribute.name}="${attribute.value}"). Only #fragment references are allowed.`);
-      if (/url\(\s*["']?(?!#)/i.test(attribute.value)) return invalid(`refers to something outside the file (${attribute.name}="${attribute.value}").`);
+      if ((local === "href" || local === "src") && !value.startsWith("#") && !(name === "image" && EMBEDDED_IMAGE.test(value)))
+        return invalid(`refers to something outside the file (${attribute.name}="${value.slice(0, 80)}"). Only #fragment references are allowed, and a picture only embedded as data:image/png, jpeg or webp;base64.`);
+      if (/url\(\s*["']?(?!#)/i.test(value)) return invalid(`refers to something outside the file (${attribute.name}="${value.slice(0, 80)}").`);
+      if (PAINT_ATTRIBUTES.has(local) && !NO_COLOUR.has(value.toLowerCase()) && !/^url\(/i.test(value)) coloured = true;
+      if (local === "style" && styleColours(value).some((colour) => !NO_COLOUR.has(colour))) coloured = true;
     }
   }
-  return {
-    icon: text,
-    issues: box[2] === box[3] ? [] : [issue("icon_not_square", `${path} has a viewBox of ${box[2]} by ${box[3]}.`, { file: path, hint: "Make the viewBox square (for example 0 0 24 24) and centre the drawing in it." })],
-  };
+  const issues: AppIssue[] = [];
+  if (box[2] !== box[3]) issues.push(issue("icon_not_square", `${path} has a viewBox of ${box[2]} by ${box[3]}.`, { file: path, hint: "Make the viewBox square (for example 0 0 512 512) and centre the drawing in it." }));
+  if (lettered) issues.push(issue("icon_text", `${path} uses <text>.`, { file: path, hint: "Text in an icon is drawn in whatever font the computer has and cannot be read at the size of a tab or the sidebar. Draw a letter as a path or from shapes, or leave it out." }));
+  return { icon: text, iconStyle: coloured ? "full" : "glyph", issues };
 }
 
 /** The top-level properties of the object literal that opens at `open`, by the span of each value. */
@@ -372,7 +400,7 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
   const read = await readFolder(folder);
   if (!read) {
     return {
-      ok: false, manifest: null, files: [], bundle: null, icon: null, digest: null,
+      ok: false, manifest: null, files: [], bundle: null, icon: null, iconStyle: "glyph", digest: null,
       issues: [issue("folder_missing", "There is no folder at this path.", {
         hint: `Pass the folder that holds ${APP_MANIFEST_FILE}, relative to the project, for example Apps/my-app.`,
       })],
@@ -443,6 +471,7 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
   }
 
   let icon: string | null = null;
+  let iconStyle: AppIconStyle = "glyph";
   if (manifest) {
     const entry = modules.find((module) => module.path === manifest.entry && module.kind === "code");
     if (!entry && !(files.some((file) => file.path === manifest.entry) && APP_CODE_EXTENSIONS.some((extension) => manifest.entry.endsWith(extension)))) {
@@ -458,10 +487,11 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
     if (iconFile) {
       const checked = checkIcon(iconFile.path, iconFile.content);
       icon = checked.icon;
+      iconStyle = checked.iconStyle;
       issues.push(...checked.issues);
     } else {
       issues.push(issue("icon_missing", `The icon ${manifest.icon} is not in the folder.`, {
-        file: APP_MANIFEST_FILE, hint: `Create ${manifest.icon}: a square SVG with a viewBox, drawn in one colour (currentColor). LegalWork shows it in the sidebar.`,
+        file: APP_MANIFEST_FILE, hint: `Create ${manifest.icon}: a square SVG with a viewBox. LegalWork shows it in the App library, on the app's tab and in the sidebar. The legalwork-app-icon skill shows how to design one.`,
       }));
     }
 
@@ -492,6 +522,6 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
   const bundle = bundleModules(modules.filter((module) => files.some((file) => file.path === module.path)));
   const digest = digestOf(files);
   if (manifest && icon !== null && !sorted.some((each) => each.severity === "error"))
-    return { ok: true, manifest, files, bundle, icon, digest, issues: sorted };
-  return { ok: false, manifest, files, bundle: null, icon, digest, issues: sorted };
+    return { ok: true, manifest, files, bundle, icon, iconStyle, digest, issues: sorted };
+  return { ok: false, manifest, files, bundle: null, icon, iconStyle, digest, issues: sorted };
 }

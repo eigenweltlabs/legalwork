@@ -44,7 +44,7 @@ export function AppPage({ client, appId }: { client: LegalworkServerClient | nul
   const sourcePath = app.origin === "local" ? app.sourcePath : null;
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <PanelHeader title={(titled?.digest === app.digest && titled.title) || app.name} icon={<AppIcon svg={app.icon} className="size-4 text-muted-foreground" />}>
+      <PanelHeader title={(titled?.digest === app.digest && titled.title) || app.name} icon={<AppIcon app={app} className="size-4 text-muted-foreground" />}>
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("apps.page.menu")} title={t("apps.page.menu")} />}><MoreHorizontal /></DropdownMenuTrigger>
           <DropdownMenuContent align="end">

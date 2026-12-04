@@ -96,7 +96,7 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
     if (isAppRailKey(key)) {
       // Pinned, but not on this computer (yet, or any more): it keeps its place for when it is back.
       const app = apps.find(item => item.id === railAppId(key));
-      return app ? { action: { onClick: () => navigate(`/apps/${app.id}`), active: openAppId === app.id }, label: app.name, icon: <AppIcon svg={app.icon} /> } : null;
+      return app ? { action: { onClick: () => navigate(`/apps/${app.id}`), active: openAppId === app.id }, label: app.name, icon: <AppIcon app={app} /> } : null;
     }
     const action = navigation[key];
     if (!action || !config[key] || action.available === false || unavailable[key]) return null;

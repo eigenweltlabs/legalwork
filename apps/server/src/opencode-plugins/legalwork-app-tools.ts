@@ -34,7 +34,7 @@ async function call(path: string, body?: unknown): Promise<unknown> {
 
 const registry = async () => AppListSchema.parse(await call(""));
 /** `url` opens the app's page in LegalWork: the link to give the user. */
-const brief = (app: AppSummary) => ({ id: app.id, name: app.name, version: app.version, health: app.health, url: appUrl(app.id) });
+const brief = (app: AppSummary) => ({ id: app.id, name: app.name, version: app.version, category: app.category, icon: app.iconStyle, health: app.health, url: appUrl(app.id) });
 const pause = (signal: AbortSignal) => new Promise<void>((resolve, reject) => {
   const timer = setTimeout(resolve, 1000);
   signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });

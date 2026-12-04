@@ -103,7 +103,11 @@ describe("checking an app folder", () => {
       "<!DOCTYPE svg [<!ENTITY x \"y\">]><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"/>",
       "<svg viewBox=\"0 0 24 24\"><path></svg>",
       "<html/>",
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><!--${"x".repeat(40 * 1024)}--></svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><!--${"x".repeat(200 * 1024)}--></svg>`,
+      // A picture is embedded, never fetched; and only a picture.
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"><image href=\"https://example.com/logo.png\" width=\"512\" height=\"512\"/></svg>",
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"><image href=\"data:image/svg+xml;base64,PHN2Zy8+\" width=\"512\" height=\"512\"/></svg>",
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"><a href=\"data:image/png;base64,iVBORw0KGgo=\"><rect width=\"512\" height=\"512\"/></a></svg>",
     ]) {
       const result = await check({ "icon.svg": icon });
       expect(result.ok, icon.slice(0, 120)).toBe(false);
@@ -114,6 +118,32 @@ describe("checking an app folder", () => {
     const wide = await check({ "icon.svg": ICON.replace("0 0 24 24", "0 0 24 12") });
     expect(wide.ok).toBe(true);
     found(wide, "icon_not_square");
+  });
+
+  test("an icon in the surrounding colour is a glyph; one with colours, gradients or a picture of its own is a full app icon", async () => {
+    const style = async (icon: string) => {
+      const result = await check({ "icon.svg": icon });
+      expect(result.ok, icon.slice(0, 120)).toBe(true);
+      return result.iconStyle;
+    };
+    const svg = (body: string, attributes = "") => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"${attributes}>${body}</svg>`;
+    expect(await style(ICON)).toBe("glyph");
+    // Exported in plain black, or with no paint at all: still one shape in one colour.
+    expect(await style(svg('<path d="M96 96h320v320H96z" fill="#000"/><path d="M0 0h10" stroke="black"/>'))).toBe("glyph");
+    expect(await style(svg('<circle cx="256" cy="256" r="120"/>'))).toBe("glyph");
+    expect(await style(svg('<path d="M0 0h512" style="stroke: currentColor; fill: none"/>'))).toBe("glyph");
+    // Its own colours.
+    expect(await style(svg('<rect width="512" height="512" fill="#1f4fd8"/><path d="M152 256h208" stroke="#fff" stroke-width="40"/>'))).toBe("full");
+    expect(await style(svg('<rect width="512" height="512" style="fill: rgb(20 80 200)"/>'))).toBe("full");
+    expect(await style(svg('<style>.tile { fill: #0a7f55; }</style><rect class="tile" width="512" height="512"/>'))).toBe("full");
+    expect(await style(svg('<defs><linearGradient id="g"><stop offset="0" stop-color="currentColor"/></linearGradient></defs><rect width="512" height="512" fill="url(#g)"/>'))).toBe("full");
+    // The member's logo, embedded as data.
+    const picture = await check({ "icon.svg": svg('<rect width="512" height="512" fill="#fff"/><image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" x="96" y="96" width="320" height="320"/>') });
+    expect([picture.ok, picture.iconStyle, codes(picture)]).toEqual([true, "full", []]);
+    // Letters are drawn in whatever font the computer has: allowed, with a word about it.
+    const lettered = await check({ "icon.svg": svg('<rect width="512" height="512" fill="#1f4fd8"/><text x="256" y="300" fill="#fff">KYC</text>') });
+    expect([lettered.ok, lettered.iconStyle]).toEqual([true, "full"]);
+    expect(found(lettered, "icon_text")[0]?.hint).toContain("path");
   });
 
   test("path_invalid, package_too_large, file_ignored", async () => {
@@ -219,6 +249,24 @@ async function skillExamples(): Promise<Record<string, string>> {
   return Object.fromEntries([...skill.matchAll(/^#### `(Apps\/[^`]+)`\n\n```\w+\n([\s\S]*?)^```$/gm)].map((match) => [match[1] ?? "", match[2] ?? ""]));
 }
 
+describe("the legalwork-app-icon skill's templates", () => {
+  test("are complete app icons the registry takes as they are", async () => {
+    const skill = await readFile(new URL("../../resources/core-opencode/skills/legalwork-app-icon/SKILL.md", import.meta.url), "utf8");
+    const icons = [...skill.matchAll(/^#### (.+)\n\n```svg\n([\s\S]*?)^```$/gm)].map((match) => ({ name: match[1] ?? "", svg: match[2] ?? "" }));
+    expect(icons.map((icon) => icon.name)).toEqual([
+      "Shield with check, emerald", "Calendar, ink blue with a red header", "Document on paper: a light tile with a coloured symbol", "Percent sign, amber: a symbol drawn with strokes",
+    ]);
+    for (const icon of icons) {
+      const result = await check({ "icon.svg": icon.svg });
+      expect([icon.name, result.ok, result.iconStyle, codes(result)]).toEqual([icon.name, true, "full", []]);
+    }
+    // The plain glyph it shows for when the user asks for one.
+    const glyph = /^```svg\n(<svg [^\n]*currentColor[^\n]*)\n```$/m.exec(skill)?.[1] ?? "";
+    const plain = await check({ "icon.svg": glyph });
+    expect([plain.ok, plain.iconStyle, codes(plain)]).toEqual([true, "glyph", []]);
+  });
+});
+
 describe("the legalwork-apps skill's examples", () => {
   test("register cleanly against the default Back Office model", async () => {
     const examples = await skillExamples();
@@ -230,8 +278,11 @@ describe("the legalwork-apps skill's examples", () => {
     const tracker = await validateAppFolder(join(project, "Apps/deadline-tracker"), { model: defaultBackOfficeModel() });
     expect(tracker.issues.map((each) => each.code)).toEqual(["data_setup_needed"]);
     expect(tracker.ok).toBe(true);
+    // With a category, and an app icon rather than a line drawing.
+    expect([tracker.manifest?.category, tracker.iconStyle]).toEqual(["deadlines", "full"]);
     const intake = await validateAppFolder(join(project, "Apps/matter-intake"), { model: defaultBackOfficeModel() });
     expect(intake.issues).toEqual([]);
     expect(intake.ok).toBe(true);
+    expect([intake.manifest?.category, intake.iconStyle]).toEqual(["intake", "full"]);
   });
 });

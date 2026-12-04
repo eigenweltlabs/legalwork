@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -211,6 +211,35 @@ describe("the app registry", () => {
     await registry.saveDraft("demo-app");
     await registry.reportMount("demo-app", { digest, mode: "live", ok: false, issues: [issue("app_error", "Later")] });
     expect(heard).toHaveLength(2);
+  });
+
+  test("an app's category and how its icon is drawn are part of what the library shows; apps registered before there were either keep working", async () => {
+    const { root, registry, write } = await setup();
+    const FULL = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#1f4fd8"/><path d="M152 256h208" stroke="#fff" stroke-width="40"/></svg>';
+    const source = await write("Apps/kyc", {
+      "app.json": JSON.stringify({ id: "kyc-check", name: "KYC", version: "1.0.0", runtime: 1, category: "compliance" }), "icon.svg": FULL, "src/App.tsx": app("KYC"),
+    });
+    const registered = await registry.registerApp(source, { origin: "local" });
+    expect([registered.app?.category, registered.app?.iconStyle]).toEqual(["compliance", "full"]);
+    await write("Apps/plain", { "app.json": JSON.stringify({ id: "plain-app", name: "Plain", version: "1.0.0", runtime: 1 }), "icon.svg": WIDE_ICON.replace("0 0 24 20", "0 0 24 24"), "src/App.tsx": app("Plain") });
+    const plain = await registry.registerApp(join(root, "Apps/plain"), { origin: "local" });
+    expect([plain.app?.category, plain.app?.iconStyle, plain.issues]).toEqual(["other", "glyph", []]);
+    // A category LegalWork does not have is the agent's to correct, with the ones there are.
+    await write("Apps/kyc", { "app.json": JSON.stringify({ id: "kyc-check", name: "KYC", version: "1.0.1", runtime: 1, category: "money-laundering" }) });
+    const refused = await registry.registerApp(source, { origin: "local" });
+    expect([refused.ok, refused.issues.map((each) => each.code)]).toEqual([false, ["manifest_invalid"]]);
+    expect(refused.issues[0]?.message).toContain("compliance");
+
+    // The index as a version before categories and full icons wrote it.
+    const indexPath = join(root, "registry", "index.json");
+    const index = JSON.parse(await readFile(indexPath, "utf8")) as { apps: { app: Record<string, unknown> }[] };
+    for (const stored of index.apps) {
+      delete stored.app.category;
+      delete stored.app.iconStyle;
+    }
+    await writeFile(indexPath, JSON.stringify(index));
+    const reopened = new AppRegistry(join(root, "registry"), { model: async () => defaultBackOfficeModel() });
+    expect((await reopened.listApps()).map((each) => [each.id, each.category, each.iconStyle])).toEqual([["kyc-check", "other", "glyph"], ["plain-app", "other", "glyph"]]);
   });
 
   test("one ID namespace: id_taken across folders and between the member's and the firm's apps", async () => {

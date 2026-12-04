@@ -14,7 +14,8 @@ At the top of the app folder. Unknown keys are refused.
 | `version` | string matching `^\d+\.\d+\.\d+$` | required | Version as major.minor.patch. Raise it when you register a changed app. |
 | `runtime` | `1` | required | The LegalWork app runtime this app is written for. Always 1. |
 | `entry` | string matching `^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`, at most 200 characters | `"src/App.tsx"` | The module whose default export is the app's root React component. |
-| `icon` | string matching `^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`, at most 200 characters | `"icon.svg"` | A square, single-colour SVG. LegalWork draws it in the sidebar's own colour. |
+| `icon` | string matching `^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`, at most 200 characters | `"icon.svg"` | The app's icon: a square SVG. Either a full app icon with its own colours, drawn edge to edge (LegalWork rounds the corners), or a glyph in one colour (currentColor), which LegalWork draws in the sidebar's colour and puts on a tile in the App library. Design it with the legalwork-app-icon skill. |
+| `category` | `"intake"` or `"matters"` or `"deadlines"` or `"documents"` or `"compliance"` or `"billing"` or `"clients"` or `"calculators"` or `"knowledge"` or `"firm"` or `"other"` | `"other"` | What the app is for; the App library sorts apps by it. intake: taking on clients and matters. matters: working a matter. deadlines: deadlines, dates and tasks. documents: drafting and document handling. compliance: KYC, conflicts, risk. billing: time, fees and invoices. clients: clients and contacts. calculators: calculations. knowledge: know-how and research. firm: running the firm. other: none of these. |
 | `surfaces` | list of `"page"` or `"project"` (at least 1, at most 2) | `["page"]` | Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With "page" it can also open as a page of its own, from the sidebar and the App library. List only "project" for an app that makes no sense without a project. |
 | `permissions` | object | `{"backOffice":{"read":[],"write":[]}}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
 | `permissions.backOffice` | object | `{"read":[],"write":[]}` | The Back Office objects the app works with. |
@@ -59,7 +60,7 @@ How a field of each type appears under a record's `values`, keyed by the field's
 ## What an app may contain
 
 - Files: code (`.tsx`, `.ts`, `.jsx`, `.js`) and `.json`, `.css`, `.svg`, `.md`. A `.json` file is imported as data, a `.css` file as a stylesheet; `.svg` and `.md` files travel with the app and cannot be imported. Everything else in the folder is left out, as are `node_modules`, `dist`, links and anything whose name starts with a dot.
-- At most 200 files and 2 MB together. The icon is at most 32 KB.
+- At most 200 files and 2 MB together. The icon is at most 192 KB.
 - Paths: letters, digits, `.`, `_` and `-`, no spaces, at most 200 characters.
 - Imports: only `react`, `react/jsx-runtime`, `@legalwork/app-kit` and the app's own files by relative path (`./`, `../`). `react/jsx-runtime` is what JSX compiles to; do not import it yourself. There are no npm packages and no `import()`.
 - Each file is compiled on its own to a CommonJS module: TypeScript and JSX are fine; there is no top-level `await` and no `import.meta`.
@@ -103,7 +104,7 @@ What `legalwork_app_register` and `legalwork_app_issues` return. Every issue has
 | `entry_missing` | error | The module app.json names as `entry` is not in the folder, or is no code file. |
 | `entry_default_export` | error | The entry module has no default export. It must export the app's root React component as default. |
 | `icon_missing` | error | The file app.json names as `icon` is not in the folder. |
-| `icon_invalid` | error | The icon is not a plain SVG: it must be well-formed, have a root <svg> with a viewBox, stay under the size limit, and contain no script, foreignObject, event handler, DOCTYPE or reference outside the file. |
+| `icon_invalid` | error | The icon is not a self-contained SVG: it must be well-formed, have a root <svg> with a viewBox, stay under the size limit, and contain no script, foreignObject, event handler, DOCTYPE or reference outside the file. A picture may be embedded as data:image/png, jpeg or webp;base64. |
 | `path_invalid` | error | A file's path has characters apps may not use, or is too long. |
 | `package_too_large` | error | The folder has more files or bytes than an app may have. |
 | `compile_error` | error | A file does not compile: a syntax error, a top-level await, import.meta, or an imported .json file that is no JSON. |
@@ -123,7 +124,8 @@ What `legalwork_app_register` and `legalwork_app_issues` return. Every issue has
 | `id_taken` | error | Another app already uses this ID: an app of the firm, or one registered from another folder. |
 | `package_invalid` | error | An app from the Firm Hub is not a package of files with the app's ID. |
 | `file_ignored` | warning | A file or folder was left out of the app: an unsupported file type, a link, node_modules, dist, or a .json file that is no JSON and that nothing imports. |
-| `icon_not_square` | warning | The icon's viewBox is not square, so it will look off-centre in the sidebar. |
+| `icon_not_square` | warning | The icon's viewBox is not square, so it will look off-centre. |
+| `icon_text` | warning | The icon uses <text>, which is drawn in whatever font the computer has and cannot be read when the icon is small. |
 | `relation_unreadable` | warning | A record component shows a relation field whose target object the app may not read: the related records' names and the picker fail. Add the target to permissions.backOffice.read. |
 | `values_packed` | warning | The code packs values into text with JSON.stringify (or unpacks a field with JSON.parse). What an app keeps belongs in Back Office fields, one per value: packed text cannot be searched, filtered, shown or edited in Back Office. |
 | `network_blocked` | warning | The code looks like it loads something over the network (fetch, XMLHttpRequest, WebSocket, EventSource, a URL as src, a CSS url() or @import). Apps have no network; that call fails. |

@@ -220,7 +220,7 @@ test("the agent's tools show an app from the session's project as a preview, rep
 
 test("what the building agent is told about a preview that fails: the errors with where and how, as reference data", () => {
   const note = previewFailureNote({
-    id: "deadline-tracker", name: "Deadline tracker", description: "", version: "1.2.0", icon: ICON, surfaces: ["page", "project"],
+    id: "deadline-tracker", name: "Deadline tracker", description: "", version: "1.2.0", icon: ICON, iconStyle: "glyph", category: "deadlines", surfaces: ["page", "project"],
     permissions: { backOffice: { read: [], write: [] } }, data: { objects: [] }, digest: "a".repeat(64), origin: "local", sourcePath: null,
     registeredAt: "2026-12-04T10:00:00.000Z", health: "failing", hub: null, workspaceId: "ws_1",
     issues: [

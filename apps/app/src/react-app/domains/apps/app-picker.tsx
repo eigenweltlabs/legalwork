@@ -8,10 +8,10 @@ import { AssistantAvatar } from "../session/sidebar/assistant-appearance";
 import { SIDEBAR_ITEMS } from "../session/sidebar/sidebar-customization";
 
 /** A built-in entry's icon as the rail draws it. The Assistant shows its avatar. */
-export function BuiltinAppIcon({ appKey, assistantIcon }: { appKey: ShellNavKey; assistantIcon?: AssistantIcon }) {
-  if (appKey === "navAssistant") return <AssistantAvatar icon={assistantIcon} className="size-[18px]" />;
+export function BuiltinAppIcon({ appKey, assistantIcon, className = "size-[18px]" }: { appKey: ShellNavKey; assistantIcon?: AssistantIcon; className?: string }) {
+  if (appKey === "navAssistant") return <AssistantAvatar icon={assistantIcon} className={className} />;
   const Icon = SIDEBAR_ITEMS[appKey].icon;
-  return <Icon className="size-[18px] shrink-0" strokeWidth={1.5} />;
+  return <Icon className={cn("shrink-0", className)} strokeWidth={1.5} />;
 }
 
 /** One app in a list to choose from. The whole tile toggles its checkbox. */

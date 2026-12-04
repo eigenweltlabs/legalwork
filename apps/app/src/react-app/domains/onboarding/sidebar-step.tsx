@@ -80,7 +80,7 @@ export function SidebarStep(props: {
               checked={changed[app.key] ?? config[app.key]} onCheckedChange={choose(app.key)} />
           ))}
           {firmApps.map((app) => (
-            <AppPickerTile key={app.id} icon={<AppIcon svg={app.icon} />} name={app.name} note={t("onboarding.sidebar_firm")} description={app.description}
+            <AppPickerTile key={app.id} icon={<AppIcon app={app} />} name={app.name} note={t("onboarding.sidebar_firm")} description={app.description}
               checked={changed[appRailKey(app.id)] ?? isAppPinned(config, app.id)} onCheckedChange={choose(appRailKey(app.id))} />
           ))}
         </div>

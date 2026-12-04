@@ -64,7 +64,7 @@ export function SidebarCustomization({ client, workspaceId, assistantIcon, onDon
     if (!isAppRailKey(key)) return <NavigationOption key={key} navKey={key} assistantIcon={assistantIcon} checked={key === "projectSessions" ? config.collapseProjectSessions : config[key]} onCheckedChange={checked => update(key === "projectSessions" ? { collapseProjectSessions: checked } : { [key]: checked })} onMove={onMove} />;
     const app = apps.find(item => item.id === railAppId(key));
     // Switching a pinned app off takes it off the rail; "Add apps…" leads to the App library, which pins it again.
-    return app ? <OptionRow key={key} value={key} label={app.name} icon={<AppIcon svg={app.icon} />} checked onCheckedChange={() => update(unpinApp(config, app.id))} onMove={onMove} /> : null;
+    return app ? <OptionRow key={key} value={key} label={app.name} icon={<AppIcon app={app} />} checked onCheckedChange={() => update(unpinApp(config, app.id))} onMove={onMove} /> : null;
   };
   const options = <K extends RailKey | ChatSectionKey | ProjectNavKey>(keys: K[], change: (keys: K[]) => void, label: string, extra?: ReactNode, more?: ReactNode) => (
     <div className="mt-3">

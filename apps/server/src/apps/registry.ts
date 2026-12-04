@@ -239,6 +239,7 @@ export class AppRegistry {
       const stored: Stored = {
         app: {
           id: manifest.id, name: manifest.name, description: manifest.description, version: manifest.version, digest, icon: checked.icon,
+          iconStyle: checked.iconStyle, category: manifest.category,
           surfaces: manifest.surfaces, permissions: manifest.permissions, data: manifest.data, origin: options.origin,
           sourcePath: options.origin === "local" ? folder : null, registeredAt: new Date().toISOString(), health: "unchecked",
           // A local app its author shared stays that Firm Hub item's source across registrations.
