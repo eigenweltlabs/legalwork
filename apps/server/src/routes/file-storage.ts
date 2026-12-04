@@ -90,7 +90,7 @@ const writeSchema = z.object({
 /** A Legal storage folder's id by its path on the Files page. */
 async function legalStorageFolder(adapter: LegalStorageAdapter, path: string): Promise<string> {
   const { id } = await adapter.folderAt(storagePath(path));
-  if (!id) throw new ApiError(400, "legal_storage_folder_required", "Choose a folder in Legal storage.");
+  if (!id) throw new ApiError(400, "legal_storage_folder_required", "Choose a folder in LegalStorage.");
   return id;
 }
 
@@ -165,7 +165,7 @@ export function registerStorageRoutes({
   };
   const legalStorageHere = async () => {
     const firm = await legalStorageFiles(config);
-    if (!firm) throw new ApiError(404, "legal_storage_unavailable", "Legal storage is not available. Sign in to your firm, then try again.");
+    if (!firm) throw new ApiError(404, "legal_storage_unavailable", "LegalStorage is not available. Sign in to your firm, then try again.");
     return firm;
   };
   const isDrive = (id: string) => id.startsWith("disk:");
@@ -308,7 +308,7 @@ export function registerStorageRoutes({
       ...(shared.status.error ? { teamError: shared.status.error } : {}),
       ...(shared.unavailable ? { unavailableRoots: shared.unavailable.filter(item => owner || !item.ownerOnly).map(item => item.root) } : {}),
       roots: [
-        ...(firm === null ? [] : [{ id: LEGALWORK_DRIVE_ID, name: "Legal storage", kind: "firm", writable: canWrite(ctx) }]),
+        ...(firm === null ? [] : [{ id: LEGALWORK_DRIVE_ID, name: "LegalStorage", kind: "firm", writable: canWrite(ctx) }]),
         ...await Promise.all((await diskLocations()).map(async (item) => {
           // As Finder shows it: the sync app's icon (none for a network drive).
           const icon = item.service === "Network drive" ? null : await driveIcon(item.service);
@@ -464,7 +464,7 @@ export function registerStorageRoutes({
     requireClientScope(ctx, "collaborator");
     ensureWritable(config);
     const firm = ctx.params.storageId === LEGALWORK_DRIVE_ID;
-    if (!firm && !isDrive(ctx.params.storageId)) throw new ApiError(400, "folder_link_unsupported", "Only folders in Legal storage or on a drive on this computer can name a client or matter.");
+    if (!firm && !isDrive(ctx.params.storageId)) throw new ApiError(400, "folder_link_unsupported", "Only folders in LegalStorage or on a drive on this computer can name a client or matter.");
     const body = z.object({ path: z.string().max(4096), record: folderLinkSchema.nullable() }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
     if (!body.success) throw new ApiError(400, "invalid_folder_link", "Choose a client or matter for the folder.");
     await workspace(ctx);
@@ -477,7 +477,7 @@ export function registerStorageRoutes({
   });
   // Who has access to a folder of Legal storage, with which role, and what the folders above pass down.
   const sharedFolder = async (ctx: RequestContext, path: string) => {
-    if (ctx.params.storageId !== LEGALWORK_DRIVE_ID) throw new ApiError(400, "folder_sharing_unsupported", "Only folders in Legal storage are shared from here.");
+    if (ctx.params.storageId !== LEGALWORK_DRIVE_ID) throw new ApiError(400, "folder_sharing_unsupported", "Only folders in LegalStorage are shared from here.");
     await workspace(ctx);
     const { storage, adapter } = await legalStorageHere();
     return { storage, id: await legalStorageFolder(adapter, path) };
@@ -557,7 +557,7 @@ export function registerStorageRoutes({
     const folder = place.listing.folder;
     const refused = () => new ApiError(403, "legal_storage_activity_managers", "Only someone who manages this folder can see its activity.");
     if (!place.id || !folder || folder.permission !== "manager") throw refused();
-    if (!storage.audit) throw new ApiError(404, "legal_storage_activity_unavailable", "This firm's Legal storage keeps no activity yet.");
+    if (!storage.audit) throw new ApiError(404, "legal_storage_activity_unavailable", "This firm's LegalStorage keeps no activity yet.");
     const cursor = ctx.url.searchParams.get("cursor") ?? undefined;
     const [page, tree] = await Promise.all([
       storage.audit(place.id, cursor).catch((error: unknown) => { throw error instanceof ApiError && error.status === 403 ? refused() : error; }),

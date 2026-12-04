@@ -16,8 +16,8 @@ import type { RoundRemote } from "./mirror-engine.js";
  */
 type TreeFile = DmsTree["files"][number];
 
-const missing = () => new ApiError(404, "storage_not_found", "The file is not in Legal storage any more.");
-const readOnly = () => new ApiError(403, "legal_storage_read_only", "You can view this folder in Legal storage, not change it.");
+const missing = () => new ApiError(404, "storage_not_found", "The file is not in LegalStorage any more.");
+const readOnly = () => new ApiError(403, "legal_storage_read_only", "You can view this folder in LegalStorage, not change it.");
 const parentOf = (path: string) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 

@@ -34,8 +34,8 @@ export type LegalStorageAdapter = StorageAdapter & {
 };
 
 const key = (name: string) => name.normalize("NFC").toLowerCase();
-const missing = () => new ApiError(404, "storage_not_found", "File or folder not found in Legal storage. Refresh and try again.");
-const topFile = () => new ApiError(400, "legal_storage_top_file", "Files go into a folder in Legal storage. Open or make a folder first.");
+const missing = () => new ApiError(404, "storage_not_found", "File or folder not found in LegalStorage. Refresh and try again.");
+const topFile = () => new ApiError(400, "legal_storage_top_file", "Files go into a folder in LegalStorage. Open or make a folder first.");
 const isMissing = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 403);
 const notFound = (error: unknown) => error instanceof ApiError && error.status === 404;
 const isConflict = (error: unknown) => error instanceof ApiError && error.status === 409;
@@ -244,8 +244,8 @@ export function legalStorageAdapter(storage: LegalStorage, options: { userId: st
       if (!to.parent && (target || name.name)) await topNameFree(to.name, source.id);
       if (kind === "folder") await storage.patchFolder(source.id, { ...name, ...(target ? { parentId: target.id } : {}) }).catch((error: unknown) => {
         if (!(error instanceof ApiError && error.status === 403)) throw error;
-        if (target && target.id === null) throw new ApiError(403, "legal_storage_top_move", "Only someone who manages this folder can move it to the top of Legal storage.");
-        if (!from.parent && name.name) throw new ApiError(403, "legal_storage_top_rename", "Only its owner can rename a folder at the top of Legal storage.");
+        if (target && target.id === null) throw new ApiError(403, "legal_storage_top_move", "Only someone who manages this folder can move it to the top of LegalStorage.");
+        if (!from.parent && name.name) throw new ApiError(403, "legal_storage_top_rename", "Only its owner can rename a folder at the top of LegalStorage.");
         throw error;
       });
       else if (target?.id === null) throw topFile();

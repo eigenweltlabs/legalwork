@@ -88,7 +88,7 @@ const legalStorageKind: MirrorKind = {
   stateDir: (config, id) => join(dirname(runtimeDbPath(config)), "legal-storage-sync", id),
   async open(config, id, wanted, run) {
     const storage = await legalStorage(config);
-    if (!storage) throw new ApiError(409, "legal_storage_unavailable", "This computer is not signed in to a firm with Legal storage.");
+    if (!storage) throw new ApiError(409, "legal_storage_unavailable", "This computer is not signed in to a firm with LegalStorage.");
     const known = await learn(config, storage, id);
     const tree = await storage.tree(id);
     const store = await mirrorStore(config);

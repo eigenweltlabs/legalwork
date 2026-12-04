@@ -1140,7 +1140,7 @@ async function syncLegalStorage(config: ServerConfig): Promise<void> {
     await settleProjects(config);
     await resumeCopies(config);
   } catch (error) {
-    console.warn("[legal-storage] Legal storage could not sync this round.", messageOf(error));
+    console.warn("[legal-storage] LegalStorage could not sync this round.", messageOf(error));
   }
 }
 

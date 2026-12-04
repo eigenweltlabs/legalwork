@@ -28,9 +28,9 @@ describe("Legal storage trash", () => {
       <LegalStorageTrash client={client} workspaceId="ws" onRestored={() => {}} />
     </QueryClientProvider>);
     expect(html).toContain("Contract.docx");
-    expect(html).toContain("From Legal storage › Acme › Contracts");
+    expect(html).toContain("From LegalStorage › Acme › Contracts");
     expect(html).toContain("by Anna Weber");
-    expect(html).toContain("From Legal storage ·");
+    expect(html).toContain("From LegalStorage ·");
     expect(html.match(/Restore/g)?.length).toBe(2);
   });
 

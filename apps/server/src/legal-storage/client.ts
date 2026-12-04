@@ -80,7 +80,7 @@ const fileBody = z.object({ file: fileSchema });
 
 const isConflict = (error: unknown): error is ApiError => error instanceof ApiError && error.status === 409;
 const conflict = (details: unknown) =>
-  new ApiError(409, "storage_conflict", "This file changed in Legal storage, or one of that name is there already. Reload and try again.", details);
+  new ApiError(409, "storage_conflict", "This file changed in LegalStorage, or one of that name is there already. Reload and try again.", details);
 const failureBody = z.object({ message: z.string().optional(), reason: z.string().optional() });
 /** The content changed underneath (here, or chunks at the firm): this file is uploaded again. */
 const RETRY = "legal_storage_retry";
@@ -135,16 +135,16 @@ export function dmsClient(client: IntakeClient): LegalStorage {
       method: "POST", redirect: "manual", signal: within(15_000), body: JSON.stringify(body),
       headers: { Authorization: `Bearer ${client.platformToken}`, Accept: "application/json", "Content-Type": "application/json" },
     }).catch(() => {
-      throw new ApiError(502, "intake_unreachable", "Could not reach Legal storage.");
+      throw new ApiError(502, "intake_unreachable", "Could not reach LegalStorage.");
     });
     const json: unknown = await response.json().catch(() => null);
     if (response.ok) return json;
     const failure = failureBody.safeParse(json);
     const reason = failure.success ? failure.data.reason : undefined;
-    const message = (failure.success ? failure.data.message : undefined) || `Legal storage did not take the file (HTTP ${response.status}).`;
+    const message = (failure.success ? failure.data.message : undefined) || `LegalStorage did not take the file (HTTP ${response.status}).`;
     if (response.status === 409 && (reason === "retry" || reason === "missing")) throw new ApiError(409, RETRY, message);
     if (response.status === 409) throw conflict(json);
-    if (response.status === 422) throw new ApiError(400, "legal_storage_content_mismatch", "Legal storage could not confirm this file's content, so it was not saved. It is sent again later.");
+    if (response.status === 422) throw new ApiError(400, "legal_storage_content_mismatch", "LegalStorage could not confirm this file's content, so it was not saved. It is sent again later.");
     if ([400, 401, 403, 404, 413].includes(response.status)) throw new ApiError(response.status, "legal_storage_refused", message);
     throw new ApiError(502, "intake_request_failed", message);
   }
@@ -157,7 +157,7 @@ export function dmsClient(client: IntakeClient): LegalStorage {
         if (sent && (await hashSource(source)).sha256 !== sha256) throw new ApiError(409, RETRY, "The file changed while it was uploaded.");
         return;
       }
-      if (round > Math.ceil(size / PROJECT_CHUNK_BYTES)) throw new ApiError(502, "intake_bad_response", "Legal storage kept asking for the same chunks.");
+      if (round > Math.ceil(size / PROJECT_CHUNK_BYTES)) throw new ApiError(502, "intake_bad_response", "LegalStorage kept asking for the same chunks.");
       for (const upload of uploads) {
         await storageFetch(upload.url, { method: "PUT", body: await readRange(source, upload.index * PROJECT_CHUNK_BYTES), signal: within(120_000) });
         await exchange(`/blobs/${sha256}/${upload.index}`, { size });
@@ -189,7 +189,7 @@ export function dmsClient(client: IntakeClient): LegalStorage {
       // Changed underneath, the file goes up again, a few times; then it waits for the next round (a 409).
       for (let attempt = 1; ; attempt++) {
         const { sha256, size } = await hashSource(source);
-        if (size > PROJECT_MAX_FILE_BYTES) throw new ApiError(413, "storage_file_too_large", "This file is larger than 256 MiB. Legal storage takes files up to 256 MiB.");
+        if (size > PROJECT_MAX_FILE_BYTES) throw new ApiError(413, "storage_file_too_large", "This file is larger than 256 MiB. LegalStorage takes files up to 256 MiB.");
         try {
           await uploadChunks(source, sha256, size);
           return parsed(fileBody, await exchange("/files", { folderId, name, sha256, size, contentType: contentTypeOf(name), ...(ifSha256 ? { ifSha256 } : {}) })).file;

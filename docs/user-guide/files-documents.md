@@ -6,11 +6,11 @@ Select **Files** in the left navigation to see all your documents in one place, 
 
 The locations are:
 
-- **Legal storage**: your firm's document storage. See [Legal storage](#legal-storage).
+- **LegalStorage**: your firm's document storage. See [LegalStorage](#legalstorage).
 - Your network drives and the folders of sync apps on this computer, such as SharePoint, OneDrive, Google Drive or Tresorit.
 - Every storage you connected under **Settings > Integrations**.
 
-Projects are not folders here. A project connects to the folders it works with, for example a folder in Legal storage. See [Projects and sharing](projects-sharing.md).
+Projects are not folders here. A project connects to the folders it works with, for example a folder in LegalStorage. See [Projects and sharing](projects-sharing.md).
 
 ### Work with documents
 
@@ -19,20 +19,20 @@ Projects are not folders here. A project connects to the folders it works with, 
 - **Move**: drag a file or folder onto another folder.
 - **Rename** and **Delete**: right-click a row or open its **…** menu.
 - **Search**: type in **Search files** to find files by name in the current folder and its subfolders.
-- **Open**: select a file to see it beside the list, in the same viewer as in chats. You can edit supported files there; in Legal storage, **Save** keeps a new version.
-- **Open in app**: to work on a file in its own app, such as Word, open its **…** menu and choose **Open in app**. A file in Legal storage opens from its folder synced to this computer, as on a shared drive: each time you save it, Legal storage keeps a new version. The folder stays synced for two weeks after you last opened a file from it. If you can only view the file, changes to it are not saved. Files on your drives open where they are, so changes save in place. A file your sync app keeps only online, such as in Nextcloud or OneDrive, opens once that app is running and can download it. Files in connected storage open at their web address when the service has one, otherwise as a copy; changes to that copy are not saved back.
+- **Open**: select a file to see it beside the list, in the same viewer as in chats. You can edit supported files there; in LegalStorage, **Save** keeps a new version.
+- **Open in app**: to work on a file in its own app, such as Word, open its **…** menu and choose **Open in app**. A file in LegalStorage opens from its folder synced to this computer, as on a shared drive: each time you save it, LegalStorage keeps a new version. The folder stays synced for two weeks after you last opened a file from it. If you can only view the file, changes to it are not saved. Files on your drives open where they are, so changes save in place. A file your sync app keeps only online, such as in Nextcloud or OneDrive, opens once that app is running and can download it. Files in connected storage open at their web address when the service has one, otherwise as a copy; changes to that copy are not saved back.
 
 ### Link a folder to a client or matter
 
-Right-click a folder or open its **…** menu and choose **Link to client or matter…**. Search, select the client or matter, then select **Link**. The folder shows the client or matter as a badge beside its name. To change it, use **Link to client or matter…** again; **Remove link** removes it. Linking doesn't change who can open the folder. This works in Legal storage, on network drives and in sync folders.
+Right-click a folder or open its **…** menu and choose **Link to client or matter…**. Search, select the client or matter, then select **Link**. The folder shows the client or matter as a badge beside its name. To change it, use **Link to client or matter…** again; **Remove link** removes it. Linking doesn't change who can open the folder. This works in LegalStorage, on network drives and in sync folders.
 
-## Legal storage
+## LegalStorage
 
-Legal storage is your firm's document storage. Its folders and files are kept by your firm's service, so you need to be signed in to your firm to use it. Everyone has the same folders in the same places, but sees only what is shared with them. Make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere. A new folder is yours alone until you share it, or a folder it is in.
+LegalStorage is your firm's document storage. Its folders and files are kept by your firm's service, so you need to be signed in to your firm to use it. Everyone has the same folders in the same places, but sees only what is shared with them. Make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere. A new folder is yours alone until you share it, or a folder it is in.
 
 ### Share a folder
 
-Right-click a folder in **Legal storage** or open its **…** menu and choose **Share…**. Turn on **Everyone in your firm**, or add colleagues one by one with **Add a colleague…**, give each a role, then select **Save**:
+Right-click a folder in **LegalStorage** or open its **…** menu and choose **Share…**. Turn on **Everyone in your firm**, or add colleagues one by one with **Add a colleague…**, give each a role, then select **Save**:
 
 - **Can view**: sees the folder with everything in it, and opens its files and their versions.
 - **Can edit**: also adds, changes, moves and deletes files and folders, and restores them from the Trash or an older version.
@@ -48,7 +48,7 @@ When a colleague shares a folder that sits deeper in their folders, it appears a
 
 ### Versions
 
-Legal storage keeps every saved version of a file. Right-click a file or open its **…** menu and choose **Versions…**. The newest version is at the top and marked **Current**. Each version shows when it was saved, who saved it and its size.
+LegalStorage keeps every saved version of a file. Right-click a file or open its **…** menu and choose **Versions…**. The newest version is at the top and marked **Current**. Each version shows when it was saved, who saved it and its size.
 
 - **Open** opens that version as a read-only copy, for example to read or compare it.
 - **Restore** makes an older version current again. LegalWork asks first. The restored version is saved as the newest version and shows **Restored from version …**, so no version is lost.
@@ -63,7 +63,7 @@ Managers of a folder can see what happened in it and in everything inside it. Ri
 
 ### Trash
 
-Deleting a folder or file in Legal storage moves it to the Trash; a folder goes there with everything in it. To get it back, open **Legal storage** and select **Trash** at the top. Each item shows where it was, when it was deleted and by whom. Select **Restore** to put it back where it was.
+Deleting a folder or file in LegalStorage moves it to the Trash; a folder goes there with everything in it. To get it back, open **LegalStorage** and select **Trash** at the top. Each item shows where it was, when it was deleted and by whom. Select **Restore** to put it back where it was.
 
 - If something else now has the same name there, the restored item gets a number, such as **Contracts (2)**.
 - If the folder it was in is also in the Trash, restore that folder first.

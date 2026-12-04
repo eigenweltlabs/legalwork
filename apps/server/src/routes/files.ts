@@ -598,7 +598,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     const readOnly = workspace ? await Promise.all((await projectConnectionFolders(config, workspace)).flatMap(folder => folder.readOnly && folder.localPath ? [canonicalFilePath(folder.localPath)] : [])) : [];
     const paths = readOnly.length ? await Promise.all((input.paths ?? []).map(path => canonicalFilePath(path))) : [];
     if (paths.some(path => readOnly.some(root => path === root || path.startsWith(root + sep))))
-      throw new ApiError(403, "folder_read_only", "You may only read this folder in Legal storage. Ask its owner for access to change it.");
+      throw new ApiError(403, "folder_read_only", "You may only read this folder in LegalStorage. Ask its owner for access to change it.");
     return options.requireApproval(ctx, input);
   };
 

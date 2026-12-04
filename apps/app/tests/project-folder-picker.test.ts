@@ -15,7 +15,7 @@ test("a new folder takes only names every file system takes", () => {
 
 test("where a connected folder is reads from its place by kind and the folders it is in", () => {
   const folder = { id: crypto.randomUUID(), name: "Acme", shared: true, state: "ready" as const };
-  expect(folderPlace({ ...folder, kind: "legal-storage", location: ["Clients", "Acme"] })).toBe("Legal storage › Clients");
+  expect(folderPlace({ ...folder, kind: "legal-storage", location: ["Clients", "Acme"] })).toBe("LegalStorage › Clients");
   expect(folderPlace({ ...folder, kind: "local", location: ["Documents", "Acme"] })).toBe("On this computer › Documents");
   expect(folderPlace({ ...folder, kind: "cloud", location: ["Acme"] })).toBe("Connected storage");
 });

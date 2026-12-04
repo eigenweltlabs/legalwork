@@ -57,7 +57,7 @@ type Entry = { path: string; name: string; kind: string; id?: string; version?: 
 test("the Files page's Legal storage is the firm's DMS: files, versions, trash, sharing and links", async () => {
   expect(firm).toContain("/storage/firm");
   const roots = await (await fetch(`${server}/workspace/ws_home/storage/roots`, { headers })).json();
-  expect(roots.roots.filter((item: { kind: string }) => ["firm", "projects"].includes(item.kind))).toEqual([{ id: "firm", name: "Legal storage", kind: "firm", writable: true }]);
+  expect(roots.roots.filter((item: { kind: string }) => ["firm", "projects"].includes(item.kind))).toEqual([{ id: "firm", name: "LegalStorage", kind: "firm", writable: true }]);
 
   expect((await send("POST", "/folders", { path: "Clients" })).status).toBe(201);
   expect((await send("POST", "/folders", { path: "Clients/Acme" })).status).toBe(201);

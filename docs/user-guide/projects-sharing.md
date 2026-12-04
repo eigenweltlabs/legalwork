@@ -4,7 +4,7 @@ Open in LegalWork: [Projects](legalwork://app/projects).
 
 A project is the working context for a matter or other body of work: its details, notes, tasks, reviews, calendar and chats, and the folders it works with. Use the visible project navigation to choose the available surface.
 
-A project is not a folder. It is connected to one or more folders: in **Legal storage** (your firm's folders), in connected storage such as SharePoint or Google Drive, or on this computer. The first folder is the project's **main folder**: the assistant saves new files there. The project's name and the folders' names are independent, so renaming one does not rename the other.
+A project is not a folder. It is connected to one or more folders: in **LegalStorage** (your firm's folders), in connected storage such as SharePoint or Google Drive, or on this computer. The first folder is the project's **main folder**: the assistant saves new files there. The project's name and the folders' names are independent, so renaming one does not rename the other.
 
 ## Create and set up a project
 
@@ -18,17 +18,17 @@ All links are optional. Existing records can be selected with read access; creat
 
 To create a project, choose **New project**, enter the **Project name** and, if you like, a template and linked records. The project's name and its folders are independent of each other.
 
-Under **Folders**, choose the folders the project works with. If you choose none, the dialog says **No folder chosen**, and LegalWork makes a plain folder for the project's documents on this computer. You can add more folders to the project later, or copy that folder into Legal storage.
+Under **Folders**, choose the folders the project works with. If you choose none, the dialog says **No folder chosen**, and LegalWork makes a plain folder for the project's documents on this computer. You can add more folders to the project later, or copy that folder into LegalStorage.
 
-To add a folder, choose **Add folder…**, and for each further one **Add another folder…**. With Legal storage or a connected storage, both open **Choose a folder**:
+To add a folder, choose **Add folder…**, and for each further one **Add another folder…**. With LegalStorage or a connected storage, both open **Choose a folder**:
 
-1. Select **Legal storage**. Click a folder to select it and choose **Use “…”**. To go into a folder, double-click it or choose the arrow at its end; **Use this folder** then takes the folder you are in. A folder you can only view can be used too: it shows **View only**, and the assistant only reads it. To make a new folder, choose **New folder** (at the top of Legal storage or in a folder you can add to), enter its name and choose **Create**. The new folder is selected: use it, or open it to make another folder inside it.
+1. Select **LegalStorage**. Click a folder to select it and choose **Use “…”**. To go into a folder, double-click it or choose the arrow at its end; **Use this folder** then takes the folder you are in. A folder you can only view can be used too: it shows **View only**, and the assistant only reads it. To make a new folder, choose **New folder** (at the top of LegalStorage or in a folder you can add to), enter its name and choose **Create**. The new folder is selected: use it, or open it to make another folder inside it.
 2. Or select a sync folder or network drive on this computer, such as Nextcloud, OneDrive or iCloud Drive, or a connected storage, such as SharePoint or Google Drive, and choose a folder the same way. **New folder** works there too.
 3. Or select **Choose a folder on this computer…** and pick any folder, including folders on network drives and in cloud sync folders.
 
-On a computer without Legal storage or connected storage, **Add folder…** opens your computer's own folder window straight away. To replace the first folder, choose **Change…** next to it.
+On a computer without LegalStorage or connected storage, **Add folder…** opens your computer's own folder window straight away. To replace the first folder, choose **Change…** next to it.
 
-Each folder shows where it is. With several folders, the first is marked **Main**: new files go there. Remove a folder with its ×. Finish with **Create project**. If the main folder in Legal storage is linked to a client or matter, the project's **Matter** and **Client** are filled in from it unless you chose them yourself.
+Each folder shows where it is. With several folders, the first is marked **Main**: new files go there. Remove a folder with its ×. Finish with **Create project**. If the main folder in LegalStorage is linked to a client or matter, the project's **Matter** and **Client** are filled in from it unless you chose them yourself.
 
 LegalWork keeps its engine files and project state in its own local application-data folder. Your documents stay in the folders you chose. Downloads, saved recordings and exported images go to the main folder; temporary processing files stay in local project storage.
 
@@ -82,49 +82,49 @@ Open **Project Home > Notes** to see saved project notes, including ones created
 
 ## Project folders
 
-Open the project's **Files** page to see **Folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **Legal storage** with the folders above it, the connected storage, or **Only on this computer** and the folders above it for a folder on this computer. The main folder is marked **Main** when the project has more than one folder. A project with only one folder opens straight into it; choose **Folders** at the top to see the list.
+Open the project's **Files** page to see **Folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage, or **Only on this computer** and the folders above it for a folder on this computer. The main folder is marked **Main** when the project has more than one folder. A project with only one folder opens straight into it; choose **Folders** at the top to see the list.
 
 Select a folder to browse its files. If the list can't be loaded, choose **Try again**. A row can also show what is happening with the folder:
 
 | Mark | Meaning |
 | --- | --- |
 | **Syncing…** | LegalWork is bringing the folder's files to this computer or sending your changes. |
-| **Copying into Legal storage…** | The folder is being copied into Legal storage. |
-| **No access** | You cannot open this Legal storage folder. Ask whoever manages it to share it with you. |
+| **Copying into LegalStorage…** | The folder is being copied into LegalStorage. |
+| **No access** | You cannot open this LegalStorage folder. Ask whoever manages it to share it with you. |
 | **Folder missing** | The folder was moved or deleted, or its drive is not connected. |
 | **Not connected** | Where the folder is can't be reached right now. Your changes are sent when you are back online. |
-| **View only** | You can read this Legal storage folder but not change it, so the assistant only reads it too. |
+| **View only** | You can read this LegalStorage folder but not change it, so the assistant only reads it too. |
 
-The assistant works with the files of every connected folder. A folder in Legal storage or in connected storage, such as SharePoint or Google Drive, is kept in sync on this computer while a project connects it, so the assistant can read it and your changes go back to where the folder is.
+The assistant works with the files of every connected folder. A folder in LegalStorage or in connected storage, such as SharePoint or Google Drive, is kept in sync on this computer while a project connects it, so the assistant can read it and your changes go back to where the folder is.
 
 To add a folder, choose **Add folder** in **Folders** and pick one in **Choose a folder**, as when creating a project.
 
 Open a folder's **…** menu (or right-click it) for more:
 
-- **Open in Files**, for a Legal storage folder, opens it on the **Files** page, with its versions, trash and sharing.
+- **Open in Files**, for a LegalStorage folder, opens it on the **Files** page, with its versions, trash and sharing.
 - **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer or in connected storage, opens it (or its synced copy) on this computer.
 - **Make main folder** makes it the project's main folder. New files go there from now on.
-- **Copy into Legal storage…**, for a folder on this computer or in connected storage. See below.
+- **Copy into LegalStorage…**, for a folder on this computer or in connected storage. See below.
 - **Remove from project** asks **Remove “…” from the project?** first. The folder and its files stay where they are; the assistant stops working with them in this project. A project keeps at least one folder.
 
-To open the main folder from the sidebar, open the project's **…** menu and choose **Reveal in Finder** (on Windows **Reveal in Explorer**). The item is missing when the main folder is in Legal storage (use **Open in Files**) or only online.
+To open the main folder from the sidebar, open the project's **…** menu and choose **Reveal in Finder** (on Windows **Reveal in Explorer**). The item is missing when the main folder is in LegalStorage (use **Open in Files**) or only online.
 
 ### A folder shows Sync problem or deletions waiting
 
-**Sync problem** means LegalWork could not bring a Legal storage folder up to date on this computer. The reason shows below the folder's name; point at the mark to see it too. LegalWork tries again by itself. If it stays, check your connection or whether you still have access to the folder.
+**Sync problem** means LegalWork could not bring a LegalStorage folder up to date on this computer. The reason shows below the folder's name; point at the mark to see it too. LegalWork tries again by itself. If it stays, check your connection or whether you still have access to the folder.
 
-**3 deletions waiting** (with the number of files) means files you deleted in the folder on this computer are still in Legal storage. LegalWork does not delete them there without asking. Choose **Allow** and confirm **Delete … from “…” in Legal storage?** to delete them there too. They go to Trash in Legal storage, where they can be restored. Until you allow it, the files stay in Legal storage for everyone.
+**3 deletions waiting** (with the number of files) means files you deleted in the folder on this computer are still in LegalStorage. LegalWork does not delete them there without asking. Choose **Allow** and confirm **Delete … from “…” in LegalStorage?** to delete them there too. They go to Trash in LegalStorage, where they can be restored. Until you allow it, the files stay in LegalStorage for everyone.
 
-### Copy a folder into Legal storage
+### Copy a folder into LegalStorage
 
-A folder on this computer stays on this computer: it is never shared with the project. To share its files, or to keep a folder from connected storage in your firm's Legal storage, copy it there:
+A folder on this computer stays on this computer: it is never shared with the project. To share its files, or to keep a folder from connected storage in your firm's LegalStorage, copy it there:
 
-1. In **Folders**, open the folder's **…** menu and choose **Copy into Legal storage…**. The Share dialog offers the same button beside the folder.
-2. Under **Where in Legal storage**, open the folder the copy should go into: the top of Legal storage, or a folder you can add to. A folder you can only view takes no copy.
+1. In **Folders**, open the folder's **…** menu and choose **Copy into LegalStorage…**. The Share dialog offers the same button beside the folder.
+2. Under **Where in LegalStorage**, open the folder the copy should go into: the top of LegalStorage, or a folder you can add to. A folder you can only view takes no copy.
 3. Check **Name of the new folder**. It starts with the folder's own name.
 4. Choose **Copy**.
 
-The folder shows **Copying into Legal storage…** right away and until all its files are uploaded; hidden and temporary files are left out. Then the project works with the new Legal storage folder in its place, and **“…” is now in Legal storage** confirms it. The original folder stays as it is. If copying stops, choose **Copy into Legal storage…** again: files already copied are skipped.
+The folder shows **Copying into LegalStorage…** right away and until all its files are uploaded; hidden and temporary files are left out. Then the project works with the new LegalStorage folder in its place, and **“…” is now in LegalStorage** confirms it. The original folder stays as it is. If copying stops, choose **Copy into LegalStorage…** again: files already copied are skipped.
 
 ### Projects made before folders
 
@@ -164,9 +164,9 @@ In projects made before folders, use **Linked folders** on Home to add or remove
 3. Under **Folders**, turn **Shared** on for each folder that should go with the project. Notes, Tabular Reviews, tasks and the calendar always go with the project.
 4. Select **Share** (or **Save**) and check the displayed sharing/sync status. Colleagues with access receive the project on their computers through the firm's service.
 
-A folder marked **Only on this computer** is never shared. To share its files, choose **Copy into Legal storage…** beside it (see [Copy a folder into Legal storage](#copy-a-folder-into-legal-storage)), then turn **Shared** on for the new folder.
+A folder marked **Only on this computer** is never shared. To share its files, choose **Copy into LegalStorage…** beside it (see [Copy a folder into LegalStorage](#copy-a-folder-into-legalstorage)), then turn **Shared** on for the new folder.
 
-Sharing a project does not change who can open its Legal storage folders: Legal storage keeps each folder's own sharing. When someone you choose can't open a shared Legal storage folder, the Share dialog says so while you choose, for example **Ben can't open “Acme”. Share the folder in Legal storage too.** If that is still so after you save, the dialog stays open with the note. Choose **Share folder…** to open that folder's own sharing, with **Everyone in your firm**, colleagues with a role (**Can view**, **Can edit**, **Can manage**) and the access passed down from folders above. Until then, the folder shows **No access** on their computer. Only someone who can manage the folder can change its sharing.
+Sharing a project does not change who can open its LegalStorage folders: LegalStorage keeps each folder's own sharing. When someone you choose can't open a shared LegalStorage folder, the Share dialog says so while you choose, for example **Ben can't open “Acme”. Share the folder in LegalStorage too.** If that is still so after you save, the dialog stays open with the note. Choose **Share folder…** to open that folder's own sharing, with **Everyone in your firm**, colleagues with a role (**Can view**, **Can edit**, **Can manage**) and the access passed down from folders above. Until then, the folder shows **No access** on their computer. Only someone who can manage the folder can change its sharing.
 
 For projects made before folders, step 3 is **What is shared** instead: expand it and review the switches for documents and folders, reviews, notes, tasks, calendars, recordings and project details.
 

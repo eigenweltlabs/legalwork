@@ -226,7 +226,7 @@ export async function connectionsChanged(config: ServerConfig, workspace: Worksp
 
 async function requireLegalStorage(config: ServerConfig) {
   const storage = await legalStorage(config);
-  if (!storage) throw new ApiError(409, "legal_storage_unavailable", "Sign in to your firm to use Legal storage.");
+  if (!storage) throw new ApiError(409, "legal_storage_unavailable", "Sign in to your firm to use LegalStorage.");
   return storage;
 }
 
@@ -332,7 +332,7 @@ export async function makeMain(config: ServerConfig, workspace: WorkspaceInfo, i
 export async function setConnectionShared(config: ServerConfig, workspace: WorkspaceInfo, id: string, shared: boolean) {
   const folder = (await layoutTwo(workspace))?.folders?.find((entry) => entry.id === id);
   if (!folder) throw notFound();
-  if (folder.kind === "local" && shared) throw new ApiError(400, "project_folder_local", "A folder on this computer can't be shared. Copy it into Legal storage first.");
+  if (folder.kind === "local" && shared) throw new ApiError(400, "project_folder_local", "A folder on this computer can't be shared. Copy it into LegalStorage first.");
   if (folder.shared === shared) return workspace;
   // A colleague who stops sharing one keeps it as their own, on this computer only.
   const member = await isMember(config, workspace);
@@ -430,7 +430,7 @@ function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: Project
           return;
         }
         if (differing > 0) {
-          copyErrors.set(folder.id, `${differing} file(s) are already in Legal storage with other content and were not copied. Compare them, then copy again.`);
+          copyErrors.set(folder.id, `${differing} file(s) are already in LegalStorage with other content and were not copied. Compare them, then copy again.`);
           return;
         }
       }
@@ -439,7 +439,7 @@ function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: Project
     // Still on its way: the next rounds go on, a few times.
     const runs = (copyRuns.get(folder.id) ?? 0) + 1;
     copyRuns.set(folder.id, runs);
-    if (runs >= COPY_RUNS) copyErrors.set(folder.id, "The copy did not finish: files kept changing, or Legal storage could not take them. Copy again to retry.");
+    if (runs >= COPY_RUNS) copyErrors.set(folder.id, "The copy did not finish: files kept changing, or LegalStorage could not take them. Copy again to retry.");
   })().catch((error: unknown) => {
     const runs = (copyRuns.get(folder.id) ?? 0) + 1;
     copyRuns.set(folder.id, runs);
@@ -466,7 +466,7 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
       return workspace;
     }
     if (current.kind === "legal-storage" || (current.kind === "local" ? !current.path : !current.remote))
-      throw new ApiError(400, "project_folder_not_copyable", "Only folders on this computer or in a cloud storage can be copied into Legal storage.");
+      throw new ApiError(400, "project_folder_not_copyable", "Only folders on this computer or in a cloud storage can be copied into LegalStorage.");
     const created = await (await requireLegalStorage(config)).createFolder({ parentId: input.parentId, name: input.name, unique: true });
     // While it copies, the connection keeps where it copies from: the folder here, or the cloud folder (whose mirror stays meanwhile).
     const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, ...(current.path ? { path: current.path } : {}), ...(current.remote ? { remote: current.remote } : {}), shared: current.shared };
