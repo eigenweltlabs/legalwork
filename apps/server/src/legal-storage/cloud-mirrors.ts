@@ -84,12 +84,15 @@ const listedAs = (file: StorageEntry) => file.version ?? `${file.modifiedAt ?? "
 const readOnly = () => new ApiError(403, "cloud_folder_read_only", "This connection is read-only. Change its access in Integrations to write files.");
 const unconditional = (error: unknown) => error instanceof ApiError && error.code === "storage_version_unavailable";
 
-/** Everything under a folder, by walking its listing: files and folders by their path in it. */
+/** Folders listed at once in a walk: a large tree waits on far fewer round trips. */
+const LIST_AT_ONCE = 6;
+
+/** Everything under a folder, by walking its listing a level at a time: files and folders by their path in it. */
 async function walk(adapter: StorageAdapter, root: string): Promise<{ files: (StorageEntry & { at: string })[]; folders: string[] }> {
   const files: (StorageEntry & { at: string })[] = [];
   const folders: string[] = [];
-  const queue = [root];
-  for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
+  const list = async (folder: string): Promise<string[]> => {
+    const inner: string[] = [];
     let cursor: string | undefined;
     do {
       const page = await adapter.list(folder, cursor);
@@ -97,12 +100,18 @@ async function walk(adapter: StorageAdapter, root: string): Promise<{ files: (St
         const at = inside(item.path, root);
         if (item.kind === "folder") {
           folders.push(at);
-          queue.push(item.path);
+          inner.push(item.path);
         } else files.push({ ...item, at });
       }
       cursor = page.nextCursor;
     } while (cursor && files.length <= MAX_LOCAL_FILES);
-    if (files.length > MAX_LOCAL_FILES) break;
+    return inner;
+  };
+  for (let level = [root]; level.length > 0 && files.length <= MAX_LOCAL_FILES;) {
+    const next: string[] = [];
+    for (let at = 0; at < level.length && files.length <= MAX_LOCAL_FILES; at += LIST_AT_ONCE)
+      next.push(...(await Promise.all(level.slice(at, at + LIST_AT_ONCE).map(list))).flat());
+    level = next;
   }
   return { files, folders };
 }
