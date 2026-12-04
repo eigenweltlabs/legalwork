@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Building2, ChevronRight, Eye, FolderPlus, Laptop, Loader2, X } from "lucide-react";
+import { ChevronRight, Eye, FolderPlus, Laptop, Loader2, X } from "lucide-react";
 import type { StorageFolder } from "@legalwork/types/file-storage";
 import type { ProjectFolder, ProjectFolderInput } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { t } from "@/i18n";
 import { StorageFolderPicker, useStorageFolder, type FolderCrumb } from "../files/storage-folder-picker";
+import { LegalStorageMark } from "../files/drive-mark";
 import { FolderLocationIcon } from "./connect-folder-menu";
 import { useRemoteFolderSources, type FolderSource } from "./remote-folder-picker";
 
@@ -44,13 +45,13 @@ export function computerFolder(path: string): PickedFolder {
   return { input: { kind: "local", path }, kind: "local", name, location: location || path };
 }
 
-/** A project folder's mark: a folder of Legal storage, a cloud folder, or a folder on this computer. */
+/** A project folder's mark: Legal storage's, a cloud folder, or a folder on this computer. */
 export function FolderKindIcon({ kind, className }: { kind: ProjectFolder["kind"]; className?: string }) {
+  if (kind === "legal-storage") return <LegalStorageMark className={className} />;
   if (kind === "cloud") return <FolderIcon className={className} cloud />;
-  const Mark = kind === "local" ? Laptop : Building2;
   return <span className="relative flex shrink-0">
     <FolderIcon className={className} />
-    <Mark aria-hidden className="absolute -bottom-0.5 -right-1 size-3 rounded-sm bg-background p-px text-muted-foreground" />
+    <Laptop aria-hidden className="absolute -bottom-0.5 -right-1 size-3 rounded-sm bg-background p-px text-muted-foreground" />
   </span>;
 }
 
@@ -138,7 +139,7 @@ function FolderPickerDialog(props: {
           : <>
             {places.loading ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
               : <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-                {places.legalStorage && <PlaceRow icon={<FolderIcon className="size-6" />} name={t("files.legalwork_storage")} detail={t("project_folders.legal_storage_hint")} onClick={() => setPlace({ kind: "legal-storage" })} />}
+                {places.legalStorage && <PlaceRow icon={<LegalStorageMark />} name={t("files.legalwork_storage")} detail={t("project_folders.legal_storage_hint")} onClick={() => setPlace({ kind: "legal-storage" })} />}
                 {places.sources.map((source) => <PlaceRow key={`${source.sourceWorkspaceId}:${source.connectionId}`} icon={<FolderLocationIcon kind="storage" className="size-5 text-muted-foreground" />}
                   name={source.name} detail={t("project_folders.cloud_hint")} onClick={() => setPlace({ kind: "cloud", source })} />)}
                 {places.computer && <PlaceRow icon={<Laptop className="size-5 text-muted-foreground" />} name={t("folders.choose_on_computer")} detail={t("folders.on_computer_hint")} onClick={() => void fromComputer()} />}

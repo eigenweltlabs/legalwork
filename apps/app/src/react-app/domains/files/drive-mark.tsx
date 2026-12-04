@@ -1,8 +1,14 @@
-import { Building2, Cloud, Server } from "lucide-react";
+import { Cloud, Server } from "lucide-react";
 import type { StorageRoot } from "@legalwork/types/file-storage";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { FolderLocationIcon, folderLogo } from "../workspace/connect-folder-menu";
+import legalStorageLogo from "@/assets/legal-storage.png";
+
+/** Legal storage's mark: the LegalWork flower on a folder. */
+export function LegalStorageMark({ className }: { className?: string }) {
+  return <img src={legalStorageLogo} alt="" aria-hidden className={cn("size-6 shrink-0 object-contain", className)} />;
+}
 
 /** The drives on this computer: Legal storage, network drives and sync folders. */
 export const isDrive = (root: StorageRoot) => root.kind === "firm" || root.kind === "disk";
@@ -19,7 +25,7 @@ export function driveHint(root: StorageRoot): string {
 
 export function DriveMark({ root, className }: { root: StorageRoot; className?: string }) {
   const box = cn("flex size-6 shrink-0 items-center justify-center", className);
-  if (root.kind === "firm") return <span className={cn(box, "rounded-md bg-primary/10 text-primary")}><Building2 className="size-4" /></span>;
+  if (root.kind === "firm") return <LegalStorageMark className={className} />;
   if (root.kind === "disk") return <span className={cn(box, "text-muted-foreground")}>
     <FolderLocationIcon kind={root.service === "Network drive" ? "network" : "cloud"} brand={root.service ? { service: root.service } : undefined} className="size-4" />
   </span>;
