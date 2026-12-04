@@ -9,7 +9,12 @@ test("a sync app's online-only file that can't be read says so; other read failu
   const online = readFailure("Akten/Klage.pdf", { size: 25_671, blocks: 0 }, failed("Unknown system error -81"));
   expect(online).toBeInstanceOf(ApiError);
   expect(online).toMatchObject({ status: 409, code: "storage_file_online_only" });
-  expect(String(online instanceof Error ? online.message : "")).toContain("“Klage.pdf” is only online");
+  expect(String(online instanceof Error ? online.message : "")).toContain("“Klage.pdf” is only online and not on this computer yet. Start the app that syncs this folder");
+  // The drive's sync app, where known, is named; a network drive is no app.
+  const named = readFailure("Akten/Klage.pdf", { size: 25_671, blocks: 0 }, failed("Unknown system error -81"), "Nextcloud");
+  expect(String(named instanceof Error ? named.message : "")).toBe("“Klage.pdf” is only online in Nextcloud and not on this computer yet. Start Nextcloud, or make the file available offline in Nextcloud, then try again.");
+  const share = readFailure("Akten/Klage.pdf", { size: 25_671, blocks: 0 }, failed("Unknown system error -81"), "Network drive");
+  expect(String(share instanceof Error ? share.message : "")).toContain("Start the app that syncs this folder");
 
   const denied = failed("EACCES");
   expect(readFailure("Klage.pdf", { size: 25_671, blocks: 0 }, denied)).toBe(denied);

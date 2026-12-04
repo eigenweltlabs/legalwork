@@ -8,7 +8,7 @@ import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
-import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveRootFolder, writeFolderLink } from "../file-storage/disk-drive.js";
+import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, writeFolderLink } from "../file-storage/disk-drive.js";
 import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
 import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
 import { registerCloudConnections } from "../legal-storage/cloud-mirrors.js";
@@ -176,9 +176,9 @@ export function registerStorageRoutes({
       }
       const workspaceId = await workspace(ctx);
       if (storageId === LEGALWORK_DRIVE_ID) return bound(workspaceId, storageId, (await legalStorageHere()).adapter);
-      const root = await driveRootFolder(storageId);
-      if (!root) throw new ApiError(404, "storage_not_found", "This drive is not available on this computer. Connect it and try again.");
-      return bound(workspaceId, storageId, diskDriveAdapter(config, root));
+      const drive = await driveLocation(storageId);
+      if (!drive) throw new ApiError(404, "storage_not_found", "This drive is not available on this computer. Connect it and try again.");
+      return bound(workspaceId, storageId, diskDriveAdapter(config, drive.root, drive.service));
     }
     if (storageId.startsWith("project:")) {
       if (writing) throw new ApiError(403, "storage_read_only", "Linked project folders are read-only references.");

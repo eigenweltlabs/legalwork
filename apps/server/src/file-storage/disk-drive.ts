@@ -54,6 +54,7 @@ export const contentTypeOf = (path: string) => CONTENT_TYPES[extname(path).toLow
 // --- Drives on this computer ----------------------------------------------------
 
 let locations: { at: number; value: Promise<DiskLocation[]> } | null = null;
+const NETWORK_DRIVE = "Network drive";
 
 /** Network drives and sync apps' folders here. */
 export function diskLocations(): Promise<DiskLocation[]> {
@@ -68,15 +69,20 @@ async function findDiskLocations(): Promise<DiskLocation[]> {
     const path = await real(root);
     if (!found.some((item) => item.root === path)) found.push({ id: `${DISK_PREFIX}${Buffer.from(path).toString("base64url")}`, name, service, root: path });
   };
-  for (const mount of await networkMounts()) await add(mount.root, mount.volume, "Network drive");
+  for (const mount of await networkMounts()) await add(mount.root, mount.volume, NETWORK_DRIVE);
   const clouds = await cloudRoots();
   for (const cloud of clouds) await add(cloud.root, clouds.filter((item) => item.service === cloud.service).length > 1 ? `${cloud.service} (${basename(cloud.root)})` : cloud.service, cloud.service);
   return found;
 }
 
+/** The drive an id names, found here now. */
+export async function driveLocation(id: string): Promise<DiskLocation | null> {
+  return id.startsWith(DISK_PREFIX) ? (await diskLocations()).find((item) => item.id === id) ?? null : null;
+}
+
 /** The folder on this computer a drive's id names, found here now. */
 export async function driveRootFolder(id: string): Promise<string | null> {
-  return id.startsWith(DISK_PREFIX) ? (await diskLocations()).find((item) => item.id === id)?.root ?? null : null;
+  return (await driveLocation(id))?.root ?? null;
 }
 
 // --- Projects and records ---------------------------------------------------------
@@ -153,15 +159,19 @@ export async function driveFolder(storageId: string, path: string): Promise<stri
 /**
  * A sync app's online-only file (macOS File Provider, Windows placeholders):
  * nothing of it is on this computer, and reading it failed because the app
- * that fetches it is not running or offline. Other failures keep their cause.
+ * that fetches it is not running or offline. Named by that app (the drive's
+ * service) where known. Other failures keep their cause.
  */
-export function readFailure(path: string, info: Pick<Stats, "size" | "blocks">, error: unknown): unknown {
+export function readFailure(path: string, info: Pick<Stats, "size" | "blocks">, error: unknown, service?: string): unknown {
   const code = error instanceof Error && "code" in error ? String(error.code) : "";
   if (error instanceof ApiError || info.size === 0 || info.blocks !== 0 || ["ENOENT", "EACCES", "EPERM"].includes(code)) return error;
-  return new ApiError(409, "storage_file_online_only", `“${basename(path)}” is only online and not on this computer yet. Start the app that syncs this folder, such as Nextcloud or OneDrive, or make the file available offline there, then try again.`);
+  const app = service && service !== NETWORK_DRIVE ? service : null;
+  return new ApiError(409, "storage_file_online_only", app
+    ? `“${basename(path)}” is only online in ${app} and not on this computer yet. Start ${app}, or make the file available offline in ${app}, then try again.`
+    : `“${basename(path)}” is only online and not on this computer yet. Start the app that syncs this folder, or make the file available offline there, then try again.`);
 }
 
-export function diskDriveAdapter(config: ServerConfig, drive: string): StorageAdapter {
+export function diskDriveAdapter(config: ServerConfig, drive: string, service?: string): StorageAdapter {
   /** The file or folder on disk, never outside its drive (links included). */
   async function onDisk(path: string): Promise<string> {
     const root = await realpath(drive).catch(() => {
@@ -239,12 +249,12 @@ export function diskDriveAdapter(config: ServerConfig, drive: string): StorageAd
     async read(path): Promise<FileData> {
       const { local, info } = await fileOnDisk(path);
       ensureFileSize(info.size);
-      const data = await readFile(local).catch((error: unknown) => { throw readFailure(path, info, error); });
+      const data = await readFile(local).catch((error: unknown) => { throw readFailure(path, info, error, service); });
       return { data, size: info.size, version: version(info), contentType: contentTypeOf(path) };
     },
     async download(path, destination): Promise<DownloadedFile> {
       const { local, info } = await fileOnDisk(path);
-      const received = await receiveFile(createReadStream(local), destination).catch((error: unknown) => { throw readFailure(path, info, error); });
+      const received = await receiveFile(createReadStream(local), destination).catch((error: unknown) => { throw readFailure(path, info, error, service); });
       return { ...received, version: version(info), contentType: contentTypeOf(path) };
     },
     async write(path, data, _contentType, condition) {
