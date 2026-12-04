@@ -1169,6 +1169,7 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
     };
     signal.throwIfAborted();
     if (!local) await refillNewDataset(config, store, orgId);
+    if (!local) for (const workspace of config.workspaces) await recordProject(config, workspace);
     result.pushed = await pushOutbox(config, platform, client, store);
     if (!local) {
       const pull = await pullChanges(config, platform, client, store, orgId);
@@ -1480,6 +1481,21 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
     contents: Object.fromEntries(contentRevisions.get(keyOf(config)) ?? []),
     removed: [...(removedWorkspaces.get(keyOf(config)) ?? [])],
   };
+}
+
+/**
+ * A layout 2 project is a record at the firm from the start, its notes and
+ * reviews items there: on this computer's firm, private to its owner until
+ * they share it. Without a firm it waits here, and goes up once signed in.
+ * One its owner stopped syncing stays here.
+ */
+export async function recordProject(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
+  const { orgId } = await connectedOrg(config);
+  if (orgId === null || workspace.preset === "wiki" || workspace.preset === "main-assistant") return;
+  const store = await projectSyncStore(config);
+  if (store.linkByWorkspace(workspace.id) || store.isStopped(workspace.id, orgId) || store.pendingOffers(orgId).some((offer) => offer.workspaceId === workspace.id) || !await layoutTwo(workspace)) return;
+  await saveProjectSyncSettings(config, workspace, { access: "members", memberIds: [], scope: LAYOUT_TWO_SCOPE })
+    .catch((error: unknown) => console.warn("[project-sync] A project could not be recorded at the firm yet.", messageOf(error)));
 }
 
 /** A synced project's settings are its owner's to change; a local one's are whoever has it. */

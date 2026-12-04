@@ -25,6 +25,7 @@ import { addRoute, type RequestContext, type Route } from "./registry.js";
 import { initializeProjectFields, parseProjectFields, createDefaultProjectFolder, defaultProjectRoot, readProjectDetails, updateProjectDetails, updateProjectFieldValues } from "../project-store.js";
 import { WikiStore } from "../wiki/store.js";
 import { createProjectConnections } from "../project-connections.js";
+import { recordProject } from "../project-sync.js";
 import { revokeWikiProjectEverywhere } from "../wiki/project-access.js";
 import { assertProjectFolderIndependent } from "../wiki/workspace-safety.js";
 
@@ -416,6 +417,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
           if (newProjectId) await rm(projectHome(config, newProjectId), { recursive: true, force: true });
           throw error;
         });
+      // At the firm from the start, private to its owner: its notes and reviews live there too.
+      await recordProject(config, workspace);
     }
     if (preparedFolders?.length || initializeFromFolders)
       await options.projectFolders?.attach(workspace, preparedFolders ?? [], initializeFromFolders);

@@ -676,6 +676,11 @@ export class ProjectSyncStore {
   }
 
   /** The firm project this one was until its owner stopped syncing it here, in this firm; forgotten once taken. */
+  /** Its owner stopped syncing the project here: it stays on this computer. */
+  isStopped(workspaceId: string, orgId: string): boolean {
+    return Boolean(this.db.get("SELECT project_id FROM project_stopped WHERE workspace_id = ? AND org_id = ?", [workspaceId, orgId]));
+  }
+
   takeStopped(workspaceId: string, orgId: string): string | null {
     const row = this.db.get("SELECT project_id FROM project_stopped WHERE workspace_id = ? AND org_id = ?", [workspaceId, orgId]);
     this.db.run("DELETE FROM project_stopped WHERE workspace_id = ?", [workspaceId]);

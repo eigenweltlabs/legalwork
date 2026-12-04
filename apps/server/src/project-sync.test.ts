@@ -2232,4 +2232,28 @@ describe("projects with folder connections (layout 2)", () => {
     expect(await readFile(join(mirror, "Entwurf (from this computer).txt"), "utf8")).toBe("Saved here");
     expect(await stat(join(akte.path, "files")).catch(() => null)).toBeNull();
   });
+
+  test("a project is at the firm from the start, private: its notes go up as items, colleagues don't see it, and it isn't called shared", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const akte = await layoutTwoProject(owner.config, "Akte");
+    await writeNote(join(akte.path, "Notes", "Idee-ee006b31.md"), "# Idee\n");
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const [stored] = projects.values();
+    expect(stored.record).toMatchObject({ name: "Akte", access: "members", memberIds: [], ownerUserId: owner.userId });
+    expect([...stored.items.keys()]).toEqual(["note:Idee-ee006b31.md"]);
+    expect(projectsOf(member.config)).toEqual([]);
+    expect((await projectSyncOverview(owner.config)).shared).toEqual({ [akte.id]: false });
+
+    // Sharing it changes only who sees it: the same record reaches Ben, with its note.
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    expect(projects.size).toBe(1);
+    expect((await projectSyncOverview(owner.config)).shared).toEqual({ [akte.id]: true });
+    const [copy] = projectsOf(member.config);
+    expect(await readFile(join(copy.path, "Notes", "Idee-ee006b31.md"), "utf8")).toBe("# Idee\n");
+  });
 });
