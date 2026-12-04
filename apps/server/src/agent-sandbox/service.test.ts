@@ -540,12 +540,21 @@ test("ten chats retain independent overrides and only affected commands are canc
 });
 
 test("unprotected commands still respect shell, read and write denials", async () => {
-  for (const tool of ["bash", "read", "edit", "webfetch"]) {
+  for (const tool of ["bash", "read", "edit"]) {
     const f = await fixture([{ action: tool === "bash" ? "shell" : tool, resource: "*", effect: "deny" }]);
     await writeSandboxDefault(f.config, { enabled: false, networkMode: "allow" });
     await expect(f.service.run(f.workspace, { command: "echo must-not-run", write: false, timeoutMs: 1000 }, { type: "host" }, new AbortController().signal)).rejects.toThrow();
     expect(f.executions).toHaveLength(0);
   }
+});
+
+test.each(["deny", "ask"] satisfies Array<"deny" | "ask">)("a %s webfetch permission neither blocks nor prompts unprotected commands", async effect => {
+  const f = await fixture([{ action: "webfetch", resource: "*", effect }]);
+  await writeSandboxDefault(f.config, { enabled: false, networkMode: "allow" });
+  const result = await f.service.run(f.workspace, { command: "echo local-read", write: false, timeoutMs: 5000 }, { type: "host" }, new AbortController().signal);
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("local-read");
+  expect(f.prompts).toHaveLength(0);
 });
 
 const webInput = (url = "https://wttr.in/Berlin?format=j1") => webInputSchema.parse({ kind: "fetch", url, format: "text", sessionID: "weather", agent: "build" });
