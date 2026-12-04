@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import * as os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { DmsFolder, DmsRole } from "@legalwork/types/legal-storage";
-import type { ProjectField, ProjectFolderInput, ProjectSyncSettings } from "@legalwork/types/workspace";
+import type { ProjectField, ProjectFolderInput, ProjectRemoteFolder, ProjectSyncSettings } from "@legalwork/types/workspace";
 
 import { onSyncChange } from "./app-sync-events.js";
 import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
@@ -23,6 +23,7 @@ import { syncEventStream } from "./app-sync-events.js";
 import { checkCondition, conflict, entry, type StorageAdapter } from "./file-storage/common.js";
 import * as legalStorageClient from "./legal-storage/client.js";
 import * as legalStorageMirrors from "./legal-storage/mirrors.js";
+import * as cloudMirrors from "./legal-storage/cloud-mirrors.js";
 import { buildLegalworkRuntimeSettings } from "./legalwork-runtime-config.js";
 import { addConnection, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, setConnectionShared, settleProjects } from "./project-connections.js";
 import { syncExcluded } from "./project-file-sync.js";
@@ -2256,4 +2257,38 @@ describe("projects with folder connections (layout 2)", () => {
     const [copy] = projectsOf(member.config);
     expect(await readFile(join(copy.path, "Notes", "Idee-ee006b31.md"), "utf8")).toBe("# Idee\n");
   });
+
+  test("a cloud folder is mirrored like a Legal storage folder: the agent reads the mirror, it can be the main folder, and it copies into Legal storage", async () => {
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    legal.signIn(owner.config, owner.userId);
+    const mirror = join(owner.dir, "Cloud mirror");
+    await mkdir(mirror, { recursive: true });
+    await writeFile(join(mirror, "Vertrag.txt"), "Vertrag");
+    const demands: { connectionId: string; path: string }[][] = [];
+    const spies = [
+      spyOn(cloudMirrors, "resolveCloudMirror").mockImplementation(async () => ({ state: "ready", localPath: mirror, readOnly: false })),
+      spyOn(cloudMirrors, "setCloudMirrorDemand").mockImplementation((_config, refs) => { demands.push(refs); return true; }),
+      spyOn(cloudMirrors, "syncCloudMirrors").mockImplementation(async () => {}),
+      spyOn(cloudMirrors, "cloudMirrorPending").mockImplementation(() => 0),
+    ];
+    cleanups.push(async () => { for (const spy of spies) spy.mockRestore(); });
+    const remote: ProjectRemoteFolder = { id: crypto.randomUUID(), connectionId: "sharepoint", connectionName: "SharePoint", connectionFingerprint: "a".repeat(64), folder: { path: "Akten", name: "Akten" } };
+    const { workspace } = await registerLocalProject(owner.config, { ...await createLocalProjectFolder(owner.config, "Akte"), name: "Akte", preset: "starter" });
+    const akte = await createProjectConnections(owner.config, workspace, [{ kind: "cloud", connectionId: "sharepoint", path: "Akten" }], async () => remote);
+    expect(demands.at(-1)).toEqual([{ connectionId: "sharepoint", path: "Akten" }]);
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(await realpath(mirror));
+    expect((await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0]).toMatchObject({ kind: "cloud", state: "ready", localPath: mirror });
+    const { configuration } = await buildLegalworkRuntimeSettings(owner.config, akte.id);
+    expect(configuration.permissions).toContainEqual({ action: "external_directory", resource: `${mirror}/*`, effect: "allow" });
+
+    await copyToLegalStorage(owner.config, registered(owner.config, akte.id), remote.id, { parentId: null, name: "Akten" });
+    for (let tries = 0; tries < 100 && (await readProjectDetails(akte.path)).folders?.[0].remote; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    const [copied] = (await readProjectDetails(akte.path)).folders ?? [];
+    expect(copied).toMatchObject({ id: remote.id, kind: "legal-storage", name: "Akten" });
+    expect(copied.remote).toBeUndefined();
+    expect(Object.fromEntries(legal.folders.get(copied.folderId ?? "")?.files ?? [])).toEqual({ "Vertrag.txt": "Vertrag" });
+    expect(await readFile(join(mirror, "Vertrag.txt"), "utf8")).toBe("Vertrag");
+  });
 });
+

@@ -166,8 +166,9 @@ Each connection resolves to a folder on this computer: `local` → its path;
 `legal-storage` → its mirror. The engine gets an `external_directory` allow
 rule for each resolved path (`buildLegalworkRuntimeSettings`), and the app
 state reminder lists the project's folders (name, kind, path) so the agent
-knows where to look. `cloud` connections keep today's online project tools
-until they get a mirror source (same mirror engine, `StorageAdapter` source).
+knows where to look. `cloud` connections get a mirror too
+(`legal-storage/cloud-mirrors.ts`, the same sync over the connector's
+`StorageAdapter`); until it is ready the agent uses the online storage tools.
 
 Legal storage mirror (`apps/server/src/legal-storage/mirror.ts`): one mirror
 per Legal storage folder per computer at `<runtime dir>/Legal storage/<name> (<id8>)/`.
@@ -274,8 +275,9 @@ Firm:
 Local server:
 - Layout 2 keeps `contentPath` = the main connection's local path (mirror or
   local folder), updated when the main folder changes, so the ~80 callers and
-  the engine permission rules keep working. A cloud main folder (no mirror
-  yet) gets `<home>/files` as content path; say so in the UI.
+  the engine permission rules keep working. A main folder whose mirror is not
+  ready yet (Legal storage or cloud) has `<home>/files` as content path; what
+  is saved there moves into the mirror once it is ready.
 - No new sync engine: Legal storage mirrors run `syncProjectFiles` over a DMS
   `StorageAdapter` (version = sha256, recursive paths from `/tree`), one
   serialized queue per mirror root that merges timer, watcher, before-chat and
@@ -287,9 +289,10 @@ Local server:
 - Notes and reviews sync with the existing notes and review sync code over an
   items `StorageAdapter` (version = body sha256).
 - Routes take `:connectionId`. Cloud input is `{ kind: "cloud", connectionId, path }`.
-- Copy into Legal storage: local folders only tonight; idempotent (re-run
-  skips what is already there by name and sha); the connection shows
-  `copying` while it runs.
+- Copy into Legal storage: local and cloud folders (a cloud folder is copied
+  from its mirror; the original stays untouched); idempotent (re-run skips
+  what is already there by name and sha); the connection shows `copying`
+  while it runs.
 
 ## 7. Decisions taken without the user (review in the morning)
 
@@ -297,8 +300,8 @@ Local server:
 2. Existing projects are not migrated (legacy layout keeps syncing as before).
 3. Default folder: new Legal storage folder at the top when signed in to a
    firm, else `<home>/files`.
-4. Cloud connections: agent uses the existing online tools; mirror later.
-   Copy into Legal storage is for local folders only tonight.
+4. Cloud connections are mirrored like Legal storage folders and can be
+   copied into Legal storage.
 5. No purge/retention yet: trash and revisions are kept forever.
 6. No admin takeover of an owner's folders yet (an owner who leaves keeps them).
 7. The audit log is written and readable by managers via the API; no screen yet.
@@ -316,14 +319,10 @@ engine access rules for every connected folder. Not run live: an agent turn
 account), a computer without a firm.
 
 Known limits:
-- Cloud connections (SharePoint, OneDrive, Google Drive via connectors) are
-  references the agent reaches through its online storage tools; they get no
-  mirror and no Copy into Legal storage yet.
 - Tabular Reviews sync as items, but the document paths inside a review are
   this computer's paths; a colleague's review of documents outside the main
   folder may not resolve them.
-- Notes and reviews reach the firm only once the project is shared (a
-  private project stays on this computer, as before).
+- Cloud mirrors are not tested live (no connector account in the test profiles).
 - Projects made before this change keep the legacy layout; they are not
   migrated.
 - Admin takeover of a departed owner's folders, an audit screen and a purge
