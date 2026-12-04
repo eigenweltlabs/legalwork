@@ -39,6 +39,18 @@ When you set up LegalWork for the first time, the last step, **What do you want 
 
 Every app of yours and of your firm can open as a tab beside the chat: in the workspace tab bar choose **+ > Your apps** and select the app. It then knows which project it is in. Most apps also open as a page of their own, from the sidebar or the **App library**; an app made only for projects says so there.
 
+## Let the assistant work in an app
+
+The assistant can use an app that is open beside the chat, the way you would: it reads what the app shows, fills in its fields and presses its buttons.
+
+1. Open the app in the project (**+ > Your apps**).
+2. Tell the assistant what to do, for example: "Fill in the KYC check from this register extract", with the document added to the chat. Or: "Enter these three deadlines in the deadline app."
+3. The app comes to the front and you see the fields being filled. The assistant tells you which fields it filled, which it left empty because the source said nothing, and anything the app refused.
+
+The assistant saves or submits only when you asked for the entry to be made. Ask it to "prepare" the form if you want to check and save yourself. When an app asks you to confirm something, for example before discarding or removing, the question waits for you: the assistant does not answer it. Files are added by you.
+
+What the assistant enters goes through the app, so the app's own checks apply and the record's **History** shows the app's name. This works for apps in a project tab, for your own apps, your firm's apps and previews.
+
 ## Apps and your Back Office data
 
 An app works with the same records as **Back Office**. A change made in an app appears in Back Office and for your colleagues once it has synced, and it is recorded in the record's **History** with the app's name. If two people change the same field at the same time, the app shows the current value and asks before overwriting it.
@@ -57,7 +69,8 @@ Sharing sends the app itself, never your records. The records an app works with 
 
 ## If an app does not work
 
-- **This app could not start**: open **Show details** and give them to the assistant in the project where the app was built. It can read the same details itself: "Check why my deadline app does not start."
+- **There is an error, but your assistant already knows**: LegalWork has passed the details to the assistant. If it built the app in this project, it starts fixing it and the preview follows; otherwise ask it: "Fix my deadline app."
+- **This app could not start** with **Ask your assistant to fix it**: the details could not be passed on. Open **Show details** and give them to the assistant in the project where the app was built.
 - **Not available** for a table: the app wants a Back Office table you may not see, or that was archived. Ask a model administrator.
 - **Changes are not saved**: you may view but not edit the directory. Editing rights are set by your firm.
 - A firm app is listed but cannot be opened: your LegalWork version may be older than the app needs. Update LegalWork.

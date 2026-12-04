@@ -81,7 +81,7 @@ export function RecordSelect({ object, value, onChange, placeholder, where, allo
   const selectedLabel = chosen.record ? recordName(chosen.record) : chosen.loading ? "…" : t.unavailable;
   return (
     <SinglePicker value={value ?? null} onChange={onChange} choices={choices} search={search} selectedLabel={selectedLabel} placeholder={placeholder}
-      clearable={clearable} disabled={disabled || busy} invalid={invalid} loading={loading} busy={busy} onCreate={allowCreate ? create : undefined} />
+      clearable={clearable} disabled={disabled || busy} invalid={invalid} loading={loading} busy={busy} onCreate={allowCreate ? create : undefined} recordsOf={object} />
   );
 }
 
@@ -102,7 +102,7 @@ export function RecordMultiSelect({ object, values, onChange, placeholder, where
   const renderChip = useCallback((id: string) => <RecordName object={object} id={id} />, [object]);
   return (
     <MultiPicker values={values} onChange={onChange} choices={choices} search={search} labelOf={labelOf} renderChip={renderChip} placeholder={placeholder}
-      disabled={disabled || busy} invalid={invalid} loading={loading} busy={busy} onCreate={allowCreate ? create : undefined} />
+      disabled={disabled || busy} invalid={invalid} loading={loading} busy={busy} onCreate={allowCreate ? create : undefined} recordsOf={object} />
   );
 }
 

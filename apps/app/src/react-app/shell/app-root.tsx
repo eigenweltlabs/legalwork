@@ -9,6 +9,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { useLocale } from "../../i18n/use-locale";
 import { captureAnalyticsEvent, initAnalytics } from "../../app/lib/analytics";
 import { captureRelayedAppError, initErrorAnalytics } from "../../app/lib/app-error";
+import { AppAgentActions } from "../domains/apps/app-agent";
 import { AppCheckRunner } from "../domains/apps/app-check-runner";
 import { AppErrorBoundary } from "./app-error-boundary";
 import { NewProvidersListener } from "./new-providers-listener";
@@ -185,6 +186,7 @@ export function AppRoot() {
               <Route path="/" element={<Navigate to="/home" replace />} />
               <Route path="*" element={<Navigate to="/home" replace />} />
           </Routes>
+          <AppAgentActions />
           </DocumentRuntimeProvider>
         </LegalworkControlProvider>
         </AppMenuProvider>

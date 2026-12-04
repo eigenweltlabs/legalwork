@@ -41,7 +41,7 @@ export function AppProjectTab({ client, scope, tab, project }: {
     <div className="flex size-full min-h-0 flex-col">
       {draft ? <AppPreviewBar client={client} draft={draft} update={saved !== undefined} /> : null}
       <div className="min-h-0 flex-1">
-        <AppFrame client={client} appId={tab.appId} surface="project" project={project} draft={draft !== undefined} onTitle={onTitle} />
+        <AppFrame client={client} appId={tab.appId} surface="project" project={project} workspaceId={workspaceOfPanel(scope)} draft={draft !== undefined} onTitle={onTitle} />
       </div>
     </div>
   );
@@ -63,6 +63,9 @@ function AppPreviewBar({ client, draft, update }: { client: LegalworkServerClien
     </div>
   );
 }
+
+/** The project whose workbench a panel belongs to; null for any other panel. */
+const workspaceOfPanel = (scope: string) => (scope.startsWith("workspace:") ? scope.slice("workspace:".length) : null);
 
 const previewState = (draft: Pick<AppDraft, "id" | "digest">) => `${draft.id}:${draft.digest}`;
 

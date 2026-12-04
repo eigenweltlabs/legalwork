@@ -22,6 +22,14 @@ describe("protocol.ts repeats the contract", () => {
     expect(title && "title" in title.shape ? title.shape.title.maxLength : null).toBe(local.TITLE_MAX);
   });
 
+  test("what the frame answers when LegalWork asks it something fits the contract", () => {
+    // bridge.ts posts exactly these two shapes for an ask.
+    expect(contract.AppBridgeAnswerSchema.safeParse({ lw: local.APP_BRIDGE, answer: 3, ok: true, result: { outline: "# App", settled: true } }).success).toBe(true);
+    expect(contract.AppBridgeAnswerSchema.safeParse({ lw: local.APP_BRIDGE, answer: 3, ok: false, error: "x".repeat(local.ISSUE_MESSAGE_MAX) }).success).toBe(true);
+    expect(contract.AppBridgeAnswerSchema.safeParse({ lw: local.APP_BRIDGE, answer: 3, ok: false, error: "x".repeat(local.ISSUE_MESSAGE_MAX + 1) }).success).toBe(false);
+    expect(contract.AppAgentMethodSchema.options).toEqual(["agent.view", "agent.use"]);
+  });
+
   test("error codes", () => {
     for (const code of contract.AppBridgeErrorCodeSchema.options) expect(appErrorCode(code)).toBe(code);
     expect(appErrorCode("something else")).toBe("unknown");

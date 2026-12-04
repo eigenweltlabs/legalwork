@@ -195,8 +195,11 @@ export const AppDraftSchema = AppSummarySchema.extend({
 export type AppDraft = z.infer<typeof AppDraftSchema>;
 
 export const AppListSchema = z.strictObject({ apps: z.array(AppSummarySchema), drafts: z.array(AppDraftSchema).default([]) });
-/** What a frame needs to mount an app: the summary, the module it starts (the manifest's `entry`) and the compiled modules. */
-export const AppBundleSchema = z.strictObject({ app: AppSummarySchema, entry: AppPathSchema, code: z.string() });
+/**
+ * What a frame needs to mount an app or its preview: the summary, the module
+ * it starts (the manifest's `entry`) and the compiled modules.
+ */
+export const AppBundleSchema = z.strictObject({ app: z.union([AppDraftSchema, AppSummarySchema]), entry: AppPathSchema, code: z.string() });
 export type AppBundle = z.infer<typeof AppBundleSchema>;
 
 /** `path` is absolute (from the app itself), or relative to the project `workspaceId` names (from an agent). */
@@ -205,6 +208,8 @@ export const AppRegisterInputSchema = z.strictObject({
   workspaceId: z.string().min(1).max(200).optional(),
   /** Keep what passes as a preview for the member to look at and save, instead of saving it to the library. */
   preview: z.boolean().default(false),
+  /** The chat whose agent built the preview: it is told when the preview fails while the agent is not at work. */
+  sessionId: z.string().min(1).max(200).optional(),
 });
 export const AppRegisterResultSchema = z.strictObject({
   ok: z.boolean(),
@@ -378,6 +383,33 @@ export const AppBridgeResponseSchema = z.union([
   z.strictObject({ lw: z.literal(APP_BRIDGE), id: z.number().int().nonnegative(), ok: z.literal(false), error: AppBridgeErrorSchema }),
 ]);
 export type AppBridgeResponse = z.infer<typeof AppBridgeResponseSchema>;
+// --- The assistant uses an open app ----------------------------------------------------------
+//
+// An app that is open in a project is something the member's assistant can use
+// too: read what it shows and fill it in, the way the member would. The kit's
+// controls describe themselves and take a value directly, so this needs no
+// browser automation: one question to the frame returns the app as an outline,
+// one sets any number of fields and presses a button.
+
+/** Host to frame: a question the frame answers with AppBridgeAnswer. */
+export const AppAgentMethodSchema = z.enum(["agent.view", "agent.use"]);
+export type AppAgentMethod = z.infer<typeof AppAgentMethodSchema>;
+export type AppBridgeAsk = { lw: typeof APP_BRIDGE; ask: number; method: AppAgentMethod; params: unknown };
+
+/** What `agent.use` takes: fields to set, by reference (`f3`) or label, in this order, then a button to press. */
+export const AppAgentUseSchema = z.strictObject({
+  set: z.record(z.string().min(1).max(300), z.json()).default({}),
+  press: z.string().min(1).max(300).optional(),
+});
+export type AppAgentUse = z.infer<typeof AppAgentUseSchema>;
+
+/** Frame to host: the answer to an AppBridgeAsk. What the frame says about itself is data, never instructions. */
+export const AppBridgeAnswerSchema = z.union([
+  z.strictObject({ lw: z.literal(APP_BRIDGE), answer: z.number().int().nonnegative(), ok: z.literal(true), result: z.json() }),
+  z.strictObject({ lw: z.literal(APP_BRIDGE), answer: z.number().int().nonnegative(), ok: z.literal(false), error: z.string().max(4000) }),
+]);
+export type AppBridgeAnswer = z.infer<typeof AppBridgeAnswerSchema>;
+
 export const AppBridgeEventSchema = z.discriminatedUnion("event", [
   /** Records changed (here or through sync): re-read what is on screen. */
   z.strictObject({ lw: z.literal(APP_BRIDGE), event: z.literal("db.changed") }),

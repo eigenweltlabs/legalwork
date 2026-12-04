@@ -1,6 +1,6 @@
 import type { AppIssue } from "@legalwork/types/apps";
 import { strings } from "./i18n";
-import { APP_BRIDGE } from "./protocol";
+import { APP_BRIDGE, ISSUE_MESSAGE_MAX } from "./protocol";
 import { AppError, ConflictError, appErrorCode } from "./sdk/errors";
 import { type BridgeMethod, type BridgeParams, type BridgeResults, conflictDetails, isAppContext, isObject, readResult, toAppRecord } from "./sdk/wire";
 import type { AppContext } from "./types";
@@ -21,6 +21,43 @@ const pending = new Map<number, Pending>();
 const eventListeners = new Set<(event: HostEvent) => void>();
 let nextId = 1;
 let connected = false;
+
+/** What the app did through the bridge, as whoever watches it reads it: a finished call, or a problem it reported. */
+export type BridgeActivity =
+  | { call: BridgeMethod; params: unknown; ok: true; result: unknown }
+  | { call: BridgeMethod; params: unknown; ok: false; error: AppError }
+  | { issue: AppIssue };
+const watchers = new Set<(activity: BridgeActivity) => void>();
+/** A question LegalWork puts to the frame (the assistant using the app); the answer goes back under the same number. */
+type AskHandler = (method: string, params: unknown) => Promise<unknown>;
+let askHandler: AskHandler | null = null;
+
+/** Calls that are waiting for LegalWork's answer. */
+export function pendingRequests(): number {
+  return pending.size;
+}
+
+export function watchBridge(watcher: (activity: BridgeActivity) => void): () => void {
+  watchers.add(watcher);
+  return () => watchers.delete(watcher);
+}
+
+function tell(activity: BridgeActivity): void {
+  for (const watcher of [...watchers]) watcher(activity);
+}
+
+export function onAsk(handler: AskHandler): void {
+  askHandler = handler;
+}
+
+async function answer(ask: number, method: string, params: unknown): Promise<void> {
+  try {
+    if (!askHandler) throw new Error("This app is not ready to be used yet.");
+    post({ answer: ask, ok: true, result: await askHandler(method, params) });
+  } catch (error) {
+    post({ answer: ask, ok: false, error: (error instanceof Error ? error.message : String(error)).slice(0, ISSUE_MESSAGE_MAX) });
+  }
+}
 
 function post(message: Record<string, unknown>): void {
   window.parent.postMessage({ lw: APP_BRIDGE, ...message }, "*");
@@ -45,7 +82,8 @@ function onMessage(event: MessageEvent): void {
     clearTimeout(request.timer);
     if (data.ok) request.resolve(data.result);
     else request.reject(bridgeError(data.error));
-  } else if (data.event === "db.changed") emit({ event: "db.changed" });
+  } else if (typeof data.ask === "number" && typeof data.method === "string") void answer(data.ask, data.method, data.params);
+  else if (data.event === "db.changed") emit({ event: "db.changed" });
   else if (data.event === "context.changed" && isAppContext(data.context)) emit({ event: "context.changed", context: data.context });
 }
 
@@ -88,10 +126,18 @@ export function request<M extends BridgeMethod>(method: M, params: BridgeParams[
     } catch (error) {
       throw new AppError("unknown", error instanceof Error ? error.message : String(error));
     }
+  }).then((result) => {
+    tell({ call: method, params, ok: true, result });
+    return result;
+  }, (error: unknown) => {
+    const failure = error instanceof AppError ? error : new AppError("unknown", error instanceof Error ? error.message : String(error));
+    tell({ call: method, params, ok: false, error: failure });
+    throw failure;
   });
 }
 
 /** A notice needs no answer. */
 export function notify(notice: Notice): void {
+  if (notice.notice === "issue") tell({ issue: notice.issue });
   post(notice);
 }

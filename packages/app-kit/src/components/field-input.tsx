@@ -1,5 +1,7 @@
 import { Paperclip, X } from "lucide-react";
 import { Fragment, useEffect, useState } from "react";
+import { AgentClaim, useAgentControl } from "../agent/registry";
+import { asLinks, asTextList } from "../agent/values";
 import { useStrings } from "../i18n";
 import { appLocale, useAppContext } from "../sdk/context";
 import { formatDateIn } from "../sdk/format";
@@ -54,8 +56,9 @@ function RowActions({ onRemove, label, disabled }: { onRemove: () => void; label
 function TextListEditor({ value, onChange, disabled }: { value: string[]; onChange: (value: Value) => void; disabled?: boolean }) {
   const t = useStrings();
   const { rows, change } = useRows<string>(value, "", (row) => Boolean(row.trim()), onChange);
+  const agent = useAgentControl({ kind: "list", value, disabled, set: (next) => change(asTextList(next)) });
   return (
-    <div className="flex min-w-0 flex-col gap-2">
+    <div {...agent} className="flex min-w-0 flex-col gap-2"><AgentClaim>
       {rows.map((row, index) => {
         const input = <Input value={row} onChange={(next) => change(rows.map((item, at) => (at === index ? next : item)))} placeholder={t.listItem} disabled={disabled} />;
         return (
@@ -66,7 +69,7 @@ function TextListEditor({ value, onChange, disabled }: { value: string[]; onChan
         );
       })}
       <Button variant="ghost" size="sm" icon="plus" disabled={disabled} onClick={() => change([...rows, ""])} className="self-start">{t.add}</Button>
-    </div>
+    </AgentClaim></div>
   );
 }
 
@@ -74,8 +77,9 @@ function LinkListEditor({ value, onChange, disabled }: { value: Link[]; onChange
   const t = useStrings();
   const { rows, change } = useRows<Link>(value, { label: "", url: "" }, (row) => Boolean(row.label.trim() || row.url.trim()), onChange);
   const set = (index: number, patch: Partial<Link>) => change(rows.map((item, at) => (at === index ? { ...item, ...patch } : item)));
+  const agent = useAgentControl({ kind: "links", value, disabled, set: (next) => change(asLinks(next)) });
   return (
-    <div className="flex min-w-0 flex-col gap-2">
+    <div {...agent} className="flex min-w-0 flex-col gap-2"><AgentClaim>
       {rows.map((row, index) => {
         const label = <Input value={row.label} onChange={(next) => set(index, { label: next })} placeholder={t.linkLabel} disabled={disabled} />;
         return (
@@ -89,7 +93,7 @@ function LinkListEditor({ value, onChange, disabled }: { value: Link[]; onChange
         );
       })}
       <Button variant="ghost" size="sm" icon="plus" disabled={disabled} onClick={() => change([...rows, { label: "", url: "" }])} className="self-start">{t.addLink}</Button>
-    </div>
+    </AgentClaim></div>
   );
 }
 

@@ -42,6 +42,9 @@ Files alone never open anywhere. For a read-only chart or report, create a dashb
    [Deadline tracker](legalwork://app/apps/deadline-tracker): in a project it opens the app in a tab. Once saved,
    they can pin it to the sidebar from the App library. If they report that it does not work, read
    `legalwork_app_issues`.
+7. **Errors come to you.** When the preview runs into an error while the user has it open, LegalWork tells them that
+   you already know, and tells you: in the reminder about open apps with your next tool result or message, or as a
+   note in this chat when you had already finished. Fix the files and register again without waiting to be asked.
 
 The full contract (every `app.json` field, issue code, kit export and its exact signature) is in
 `references/contract.md`: read it with `legalwork_skill_read`, `name="legalwork-apps"`,
@@ -101,6 +104,28 @@ Follow these unless the user asks for something else. When they do, build what t
   inline styles and your own `.css` file. With fixed colours, set background and text together so it stays readable
   in light and dark. Fonts and images cannot be loaded from the internet: use the app's own files (SVG, CSS) and
   the fonts the system has.
+
+## The assistant uses the app too
+
+An app that is open in a project can be read and filled in by the user's assistant, in this chat and in any later
+one: `legalwork_app_view` returns what the app shows as an outline (headings, text, every field with its label, kind,
+choices and value, every button, tables row by row), and `legalwork_app_use` sets fields and presses a button. Users
+ask for exactly this: "fill the form from this PDF" with the app open. Build so it works well:
+
+- **Use the kit's controls inside a `Field` with a label** (`Input`, `Select`, `DateInput`, `MoneyInput`,
+  `RecordSelect`, `FieldInput`, `RecordForm`, …). They say what they are and take a value directly: a date as a
+  date, a choice by its label, a record by its name.
+- **Plain elements work when they are the right ones:** `<input>`, `<select>` and `<textarea>` with a `<label>`, and
+  `<button>` for everything that is pressed. A `div` with `onClick` is found only when it shows a pointer
+  (`cursor-pointer`), and has no name unless you give it `aria-label`.
+- **Name things.** Every field has a label, every button a text or an `aria-label` that says what it does ("Save
+  check", not an icon alone). Fields of the same label are told apart by the heading above them: use headings.
+- **Say in the app what is wrong:** an error next to its field (`Field error=…`) or in an `Alert`. That is what the
+  assistant reads back when a value is refused or a button stays disabled.
+- **Ask with `ui.confirm` before what cannot be undone.** Only the user answers that question; the assistant sees
+  it and leaves it to them.
+- **Check your own work:** after registering, `legalwork_app_view` on the preview shows whether every field and
+  button is there under the name you meant.
 
 ## Conflicts and errors
 

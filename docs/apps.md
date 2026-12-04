@@ -52,6 +52,27 @@ What the registry enforces is the frame, the imports, the scopes and the data mo
 
 So an app can never do more than its manifest lists, nor more than the member may do in Back Office, and its writes are in the signed history like any other.
 
+## The assistant uses an open app
+
+An app that runs in a project tab is usable by the member's assistant, with no screenshots and no clicking through the page. The path:
+
+`legalwork_app_view` / `legalwork_app_use` (engine plugin, `legalwork-app-tools.ts`) → UI control bridge → the window's control actions `apps.view` / `apps.use` (`app-agent.tsx`) → the running frame, asked over the bridge (`AppBridgeAsk`, answered with `AppBridgeAnswer`; `app-live.ts` keeps the running frames per project) → the kit in the frame (`packages/app-kit/src/agent/`).
+
+- **Controls describe themselves.** Every kit control calls `useAgentControl` with its kind, value, choices and a `set` that takes a plain value and calls the control's own `onChange`. A compound control (an amount with its currency, a list editor) speaks for its parts (`AgentClaim`). Nothing is typed or clicked: a date arrives as a date, a record by its name, resolved by the picker's own search.
+- **The outline** (`outline.ts`) walks the document once: headings, text, alerts, every field as one line with label, kind, choices, value and its hint or error, every button with its state, tables row by row, an open dialog as what is in front. What an app built from plain elements is read from the document (`input`, `select`, `textarea`, `button`, links, and anything that shows a pointer); those are set with the events their handlers listen to. References (`f3`, `n2`, `b5`) stay the same while the element is on screen.
+- **Use** (`use.ts`) sets the given fields in order and waits after each until the app has reacted (the document holds still, nothing asked of LegalWork is open, the field is not loading), so a choice can bring up the fields that follow it. Then it presses one button and waits for the app to come to rest. The answer says for every field what it holds now or why it took nothing, what the app did meanwhile (records saved, toasts, problems reported; `watchBridge`), and the outline afterwards.
+- **What stays the member's.** The buttons of `ui.confirm` are marked (`data-lw-member-only`): the assistant sees the question and cannot answer it. File fields are named as something only the member fills. The app writes with the member's rights through its usual bridge, so scopes, validation and the history's "through this app" hold as for a person.
+- **What the agent knows without asking.** The reminder topic `apps` (`readOpenApps`) lists the apps open beside the chat and the errors any of them ran into, and the project's previews that do not start. It rides on messages and tool results like the other app-state reminders. Fixed guidance is in the system text (`APP_USE_GUIDANCE`).
+
+Only project tabs are reachable (the registry of running frames is per project); an app on a page of its own is not. An app that is not open is opened beside the chat; if its project is not on screen, the tool says so.
+
+## Errors reach the agent
+
+- A frame that fails to start, or an app that reports a problem while running, is reported to the registry (`createAppMount`). So is an app whose bundle cannot even be loaded into a frame (`app_load`).
+- The member's notice reads "There is an error, but your assistant already knows." once that report has arrived, and the plain "ask your assistant" text when it has not.
+- An agent at work reads the failure with its next tool result (`legalwork_app_register` waits for the first mount; the `apps` reminder carries what happens later).
+- A preview remembers the chat that built it (`sessionId` of the registration). When it fails in a new way while that chat's agent is not at work, the server hands the chat a note of its own and lets the agent answer it (`tellSession` in `server.ts`, `previewFailureNote`). Once per way of failing; a saved app's failures reach agents through the reminder only.
+
 ## The adapter
 
 `db.table(objectId)` offers `list`, `get`, `create`, `update`, `archive`, `restore`. The kit keeps the record each read returned. `update(id, patch)` sends that record's revision and, as `expectedValues`, what it last read of exactly the fields in the patch; the server then merges edits other people made to other fields and answers `back_office_field_conflict` only when the same field changed (`ConflictError` in the app, with the current record). `create` chooses the record's UUID in the frame and sends `create: true`, so a retry after a lost response writes nothing twice. Filtering, sorting and searching happen in the frame over the object's records, as the Back Office grid does.
@@ -94,12 +115,17 @@ pnpm --filter @legalwork/app typecheck
 ```
 
 ```sh
+cd apps/app && bun test tests/apps.test.ts tests/app-live.test.ts tests/app-agent-frame.test.tsx
+```
+
+```sh
 cd data-service && pnpm test
 ```
 
 ## Not built yet
 
 - Files: file fields are shown in apps and edited in Back Office.
+- The assistant using an app that is open on a page of its own, or one whose project is not on screen.
 - Downloads and printing from an app.
 - A record-panel surface (an app as a tab of a Back Office record).
 - An upload form for apps on the platform's Firm Hub page; admins choose "installed for everyone" there once it exists.

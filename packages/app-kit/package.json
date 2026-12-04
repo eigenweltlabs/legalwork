@@ -6,6 +6,7 @@
   "description": "What a LegalWork app is written against: the data adapter, the components and the runtime that mounts it in its sandboxed frame.",
   "exports": {
     ".": "./src/index.ts",
+    "./agent": "./src/agent/index.ts",
     "./catalog": "./src/catalog.ts",
     "./document": "./src/document.ts",
     "./runtime": "./src/runtime.tsx",

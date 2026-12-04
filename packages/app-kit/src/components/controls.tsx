@@ -5,6 +5,8 @@ import { RadioGroup as BaseRadioGroup } from "@base-ui/react/radio-group";
 import { Switch as BaseSwitch } from "@base-ui/react/switch";
 import { Check, LoaderCircle } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
+import { AgentClaim, AgentValueError, useAgentControl } from "../agent/registry";
+import { asBoolean, asDate, asDateTime, asMoney, asNumber, asText, pickChoice } from "../agent/values";
 import { useStrings } from "../i18n";
 import { appLocale, useAppContext } from "../sdk/context";
 import { cn, parseDateValue } from "../sdk/format";
@@ -48,8 +50,9 @@ export function Input({ value, onChange, type = "text", placeholder, disabled, i
   value: string; onChange: (value: string) => void; type?: "text" | "email" | "url" | "tel" | "search" | "password";
   placeholder?: string; disabled?: boolean; invalid?: boolean; autoFocus?: boolean;
 }) {
+  const agent = useAgentControl({ kind: "text", value: text(value), secret: type === "password", disabled, set: (next) => onChange(asText(next)) });
   return (
-    <input {...useFieldProps(invalid)} type={type} value={text(value)} onChange={(event) => onChange(event.target.value)}
+    <input {...useFieldProps(invalid)} {...agent} type={type} value={text(value)} onChange={(event) => onChange(event.target.value)}
       placeholder={placeholder} disabled={disabled} autoFocus={autoFocus} className={cn(fieldClass, "h-9 py-1")} />
   );
 }
@@ -57,9 +60,10 @@ export function Input({ value, onChange, type = "text", placeholder, disabled, i
 export function Textarea({ value, onChange, rows = 3, placeholder, disabled, invalid }: {
   value: string; onChange: (value: string) => void; rows?: number; placeholder?: string; disabled?: boolean; invalid?: boolean;
 }) {
+  const agent = useAgentControl({ kind: "text", multiline: true, value: text(value), disabled, set: (next) => onChange(asText(next)) });
   return (
     // It grows with its text; `rows` lines is its least height (field-sizing ignores the attribute).
-    <textarea {...useFieldProps(invalid)} value={text(value)} onChange={(event) => onChange(event.target.value)} rows={rows}
+    <textarea {...useFieldProps(invalid)} {...agent} value={text(value)} onChange={(event) => onChange(event.target.value)} rows={rows}
       placeholder={placeholder} disabled={disabled} style={{ minHeight: `calc(${Math.max(1, Number(rows) || 3)}lh + 1rem + 2px)` }}
       className={cn(fieldClass, "field-sizing-content block resize-none py-2 leading-relaxed")} />
   );
@@ -71,8 +75,18 @@ export function NumberInput({ value, onChange, min, max, step, placeholder, disa
 }) {
   const { id, ...field } = useFieldProps(invalid);
   useAppContext();
+  const held = typeof value === "number" && Number.isFinite(value) ? value : null;
+  const agent = useAgentControl({
+    kind: "number", value: held, disabled,
+    set: (next) => {
+      const number = asNumber(next);
+      if (number !== null && ((typeof min === "number" && number < min) || (typeof max === "number" && number > max)))
+        throw new AgentValueError(`Takes a number${typeof min === "number" ? ` from ${min}` : ""}${typeof max === "number" ? ` up to ${max}` : ""}, not ${number}.`);
+      onChange(number);
+    },
+  });
   return (
-    <NumberField.Root id={id} value={typeof value === "number" && Number.isFinite(value) ? value : null} onValueChange={(next) => onChange(next)}
+    <NumberField.Root id={id} {...agent} value={held} onValueChange={(next) => onChange(next)}
       min={min} max={max} step={step} locale={appLocale()} format={{ maximumFractionDigits: 6 }} disabled={disabled} className="w-full min-w-0">
       <NumberField.Input {...field} placeholder={placeholder} className={cn(fieldClass, "h-9 py-1 tabular-nums")} />
     </NumberField.Root>
@@ -99,15 +113,27 @@ export function MoneyInput({ value, onChange, currency = "EUR", currencies, disa
       // Not an amount this currency can hold; what was there stays.
     }
   };
+  const agent = useAgentControl({
+    kind: "money", value: value ? { amount: moneyAmount(value), currency: code } : null, shown: code, disabled,
+    options: choices.map((choice) => ({ value: choice, label: choice })),
+    set: (next) => {
+      const amount = asMoney(next, code);
+      if (amount && amount.currency !== code) {
+        if (!choices.includes(amount.currency)) throw new AgentValueError(`Takes an amount in ${choices.length > 1 ? choices.join(", ") : code}, not in ${amount.currency}.`);
+        setPicked(amount.currency);
+      }
+      onChange(amount);
+    },
+  });
   return (
-    <div className={cn(fieldGroupClass, "flex h-9 items-stretch")}>
+    <div {...agent} className={cn(fieldGroupClass, "flex h-9 items-stretch")}>
       <NumberField.Root id={id} value={value ? moneyAmount(value) : null} onValueChange={(next) => set(next, code)}
         locale={appLocale()} format={format} disabled={disabled} className="min-w-0 flex-1">
         <NumberField.Input {...field} aria-label={id ? undefined : t.amount} placeholder={(0).toLocaleString(appLocale(), format)}
           className="size-full rounded-[inherit] bg-transparent px-3 tabular-nums outline-none placeholder:text-placeholder" />
       </NumberField.Root>
       {choices.length > 1 ? (
-        <Detached>
+        <Detached><AgentClaim>
           <div className="flex w-22 shrink-0 border-s border-border">
             <Select value={code} options={choices} disabled={disabled}
               onChange={(next) => {
@@ -117,7 +143,7 @@ export function MoneyInput({ value, onChange, currency = "EUR", currencies, disa
               }}
               className="h-full rounded-s-none border-0 bg-transparent px-2.5 text-muted-foreground shadow-none focus-visible:ring-0" />
           </div>
-        </Detached>
+        </AgentClaim></Detached>
       ) : <span className="flex shrink-0 items-center border-s border-border px-3 text-muted-foreground select-none">{code}</span>}
     </div>
   );
@@ -126,8 +152,9 @@ export function MoneyInput({ value, onChange, currency = "EUR", currencies, disa
 export function DateInput({ value, onChange, min, max, disabled, invalid }: {
   value: string | null; onChange: (value: string | null) => void; min?: string; max?: string; disabled?: boolean; invalid?: boolean;
 }) {
+  const agent = useAgentControl({ kind: "date", value: text(value).slice(0, 10) || null, disabled, set: (next) => onChange(asDate(next)) });
   return (
-    <input {...useFieldProps(invalid)} type="date" value={text(value).slice(0, 10)} min={min} max={max} disabled={disabled}
+    <input {...useFieldProps(invalid)} {...agent} type="date" value={text(value).slice(0, 10)} min={min} max={max} disabled={disabled}
       onChange={(event) => onChange(event.target.value || null)} className={cn(fieldClass, "h-9 py-1 tabular-nums")} />
   );
 }
@@ -145,8 +172,9 @@ function localInput(value: string | null): string {
 export function DateTimeInput({ value, onChange, disabled, invalid }: {
   value: string | null; onChange: (value: string | null) => void; disabled?: boolean; invalid?: boolean;
 }) {
+  const agent = useAgentControl({ kind: "datetime", value: value || null, shown: localInput(value), disabled, set: (next) => onChange(asDateTime(next)) });
   return (
-    <input {...useFieldProps(invalid)} type="datetime-local" value={localInput(value)} disabled={disabled} className={cn(fieldClass, "h-9 py-1 tabular-nums")}
+    <input {...useFieldProps(invalid)} {...agent} type="datetime-local" value={localInput(value)} disabled={disabled} className={cn(fieldClass, "h-9 py-1 tabular-nums")}
       onChange={(event) => {
         const date = new Date(event.target.value);
         onChange(event.target.value && Number.isFinite(date.getTime()) ? date.toISOString() : null);
@@ -157,8 +185,9 @@ export function DateTimeInput({ value, onChange, disabled, invalid }: {
 const toggleLabelClass = "flex w-fit max-w-full items-center gap-2.5 text-sm leading-snug text-foreground select-none has-data-disabled:opacity-50";
 
 export function Checkbox({ checked, onChange, label, disabled }: { checked: boolean; onChange: (checked: boolean) => void; label?: string; disabled?: boolean }) {
+  const agent = useAgentControl({ kind: "boolean", value: checked === true, label, disabled, set: (next) => onChange(asBoolean(next)) });
   const control = (
-    <BaseCheckbox.Root {...useFieldProps()} checked={checked === true} onCheckedChange={(next) => onChange(next)} disabled={disabled}
+    <BaseCheckbox.Root {...useFieldProps()} {...agent} checked={checked === true} onCheckedChange={(next) => onChange(next)} disabled={disabled}
       className="relative flex size-4 shrink-0 items-center justify-center rounded-[5px] border border-strong bg-background outline-none transition-[background-color,border-color,box-shadow] focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 aria-invalid:border-destructive data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-disabled:cursor-not-allowed">
       <BaseCheckbox.Indicator className="flex items-center justify-center text-current"><Check aria-hidden="true" className="size-3" strokeWidth={3} /></BaseCheckbox.Indicator>
     </BaseCheckbox.Root>
@@ -167,8 +196,9 @@ export function Checkbox({ checked, onChange, label, disabled }: { checked: bool
 }
 
 export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (checked: boolean) => void; label?: string; disabled?: boolean }) {
+  const agent = useAgentControl({ kind: "boolean", value: checked === true, label, disabled, set: (next) => onChange(asBoolean(next)) });
   const control = (
-    <BaseSwitch.Root {...useFieldProps()} checked={checked === true} onCheckedChange={(next) => onChange(next)} disabled={disabled}
+    <BaseSwitch.Root {...useFieldProps()} {...agent} checked={checked === true} onCheckedChange={(next) => onChange(next)} disabled={disabled}
       className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border-2 border-transparent bg-strong outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/30 data-checked:bg-brand data-disabled:cursor-not-allowed">
       <BaseSwitch.Thumb className="pointer-events-none block size-4 rounded-full bg-background shadow-sm transition-transform data-checked:translate-x-4 data-checked:bg-brand-fg" />
     </BaseSwitch.Root>
@@ -180,10 +210,18 @@ export function RadioGroup({ value, onChange, options, orientation = "vertical",
   value: string | null; onChange: (value: string) => void; options: Option[]; orientation?: "vertical" | "horizontal"; disabled?: boolean;
 }) {
   const { id, ...field } = useFieldProps();
+  const choices = toChoices(options);
+  const agent = useAgentControl({
+    kind: "choice", value: value ?? null, options: choices, disabled,
+    set: (next) => {
+      if (next === null || next === "") throw new AgentValueError("One of the choices has to be chosen.");
+      onChange(pickChoice(next, choices).value);
+    },
+  });
   return (
-    <BaseRadioGroup id={id} {...field} value={value ?? null} onValueChange={(next) => typeof next === "string" && onChange(next)} disabled={disabled}
+    <BaseRadioGroup id={id} {...field} {...agent} value={value ?? null} onValueChange={(next) => typeof next === "string" && onChange(next)} disabled={disabled}
       className={cn("flex min-w-0", orientation === "horizontal" ? "flex-row flex-wrap gap-x-5 gap-y-2" : "flex-col gap-2.5")}>
-      {toChoices(options).map((choice) => (
+      {choices.map((choice) => (
         <label key={choice.value} className={cn(toggleLabelClass, choice.description && "items-start")}>
           <Radio.Root value={choice.value}
             className={cn("relative flex size-4 shrink-0 items-center justify-center rounded-full border border-strong bg-background outline-none transition-[background-color,border-color,box-shadow] focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 data-checked:border-primary data-checked:bg-primary data-disabled:cursor-not-allowed", choice.description && "mt-0.5")}>

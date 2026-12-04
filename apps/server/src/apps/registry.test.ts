@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 
 import { defaultBackOfficeModel } from "../back-office/schema.js";
 import { AppRegistry } from "./registry.js";
-import type { AppIssue } from "./schema.js";
+import { AppBundleSchema, type AppIssue } from "./schema.js";
 
 const roots: string[] = [];
 afterAll(async () => {
@@ -128,7 +128,9 @@ describe("the app registry", () => {
     if (!first.app) throw new Error("no preview");
     expect(await registry.listApps()).toEqual([]);
     expect(await registry.listDrafts()).toEqual([{ ...first.app, workspaceId: "ws_1" }]);
-    expect([await registry.appBundle("demo-app"), (await registry.appBundle("demo-app", true))?.entry]).toEqual([null, "src/App.tsx"]);
+    expect(await registry.appBundle("demo-app")).toBeNull();
+    // What a window mounts as the preview: it parses with the contract, as the window parses it.
+    expect(AppBundleSchema.parse(await registry.appBundle("demo-app", true))).toMatchObject({ entry: "src/App.tsx", app: { id: "demo-app", workspaceId: "ws_1" } });
     expect(await registry.knows("demo-app")).toBe(true);
     // Its mounts report to the preview.
     const digest = first.app.digest;
@@ -181,6 +183,34 @@ describe("the app registry", () => {
     await registry.registerApp(source, { origin: "local", preview: { workspaceId: null } });
     expect(await registry.removeApp("demo-app")).toBe(true);
     expect([await registry.listApps(), await registry.listDrafts(), await snapshots("demo-app"), await registry.knows("demo-app")]).toEqual([[], [], [], false]);
+  });
+
+  test("a preview that fails is announced with the chat that built it: once per way of failing, never for a saved app", async () => {
+    const { registry, folder } = await setup();
+    const heard: { id: string; workspaceId: string | null; sessionId: string | null; codes: string[] }[] = [];
+    registry.onPreviewFailed((preview, sessionId) => heard.push({ id: preview.id, workspaceId: preview.workspaceId, sessionId, codes: preview.issues.filter((each) => each.severity === "error").map((each) => each.code) }));
+    const source = await folder("Apps/demo");
+    const preview = await registry.registerApp(source, { origin: "local", preview: { workspaceId: "ws_1", sessionId: "ses_builder" } });
+    const digest = preview.app?.digest ?? "";
+
+    // It starts: nothing to tell.
+    await registry.reportMount("demo-app", { digest, mode: "check", ok: true, issues: [] });
+    expect(heard).toEqual([]);
+    // It breaks while the member uses it.
+    await registry.reportMount("demo-app", { digest, mode: "live", ok: false, issues: [issue("app_render", "Boom")] });
+    expect(heard).toEqual([{ id: "demo-app", workspaceId: "ws_1", sessionId: "ses_builder", codes: ["app_render"] }]);
+    // The same failure again only counts up.
+    await registry.reportMount("demo-app", { digest, mode: "live", ok: false, issues: [issue("app_render", "Boom")] });
+    expect(heard).toHaveLength(1);
+    // Another failure is news.
+    await registry.reportMount("demo-app", { digest, mode: "live", ok: false, issues: [issue("app_load", "LegalWork could not load the app")] });
+    expect(heard).toHaveLength(2);
+    expect(heard[1]?.codes).toEqual(["app_render", "app_load"]);
+
+    // Saved, it is the member's app: its failures reach an agent with the reminder about open apps, not as a note to one chat.
+    await registry.saveDraft("demo-app");
+    await registry.reportMount("demo-app", { digest, mode: "live", ok: false, issues: [issue("app_error", "Later")] });
+    expect(heard).toHaveLength(2);
   });
 
   test("one ID namespace: id_taken across folders and between the member's and the firm's apps", async () => {
