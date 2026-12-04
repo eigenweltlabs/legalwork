@@ -2290,5 +2290,62 @@ describe("projects with folder connections (layout 2)", () => {
     expect(Object.fromEntries(legal.folders.get(copied.folderId ?? "")?.files ?? [])).toEqual({ "Vertrag.txt": "Vertrag" });
     expect(await readFile(join(mirror, "Vertrag.txt"), "utf8")).toBe("Vertrag");
   });
+
+  test("a review's documents travel by folder connection: made on one computer, it opens them on another whose mirrors are elsewhere", async () => {
+    const { platform, projects } = fakeFirm();
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    legal.signIn(owner.config, owner.userId);
+    legal.signIn(member.config, member.userId);
+    // The firm's items API, in memory, under the real items adapter (which translates the documents).
+    const at = new Date().toISOString();
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    const itemsOf = (projectId: string) => projects.get(projectId)?.items ?? new Map();
+    const spies = [
+      spyOn(eigenweltProjects, "listRemoteProjectItems").mockImplementation(async (_client, projectId) => ({ seq: 1, reset: false,
+        items: [...itemsOf(projectId).values()].map((item) => ({ ...item, sha256: sha(item.body), seq: 1, updatedAt: at, deletedAt: null })) })),
+      spyOn(eigenweltProjects, "putRemoteProjectItem").mockImplementation(async (_client, projectId, item) => {
+        const current = itemsOf(projectId).get(`${item.kind}:${item.key}`);
+        if ((current ? sha(current.body) : null) !== item.ifSha256) throw new ApiError(409, "conflict", "the item changed meanwhile");
+        itemsOf(projectId).set(`${item.kind}:${item.key}`, { kind: item.kind, key: item.key, body: item.body });
+      }),
+    ];
+    cleanups.push(async () => { for (const spy of spies) spy.mockRestore(); });
+    const firm = { ...platform, items: projectItemsStorage };
+
+    const akte = await layoutTwoProject(owner.config, "Akte");
+    const [main] = (await readProjectDetails(akte.path)).folders ?? [];
+    legal.folders.get(main.folderId ?? "")?.members.set(member.userId, "editor");
+    const acme = legal.addFolder({ name: "Acme", ownerUserId: owner.userId, members: { [member.userId]: "editor" } });
+    await addConnection(owner.config, registered(owner.config, akte.id), { kind: "legal-storage", folderId: acme });
+    const document = (id: string, path: string) => ({ id, path, name: path.split("/").at(-1) ?? path, sourceHash: null, status: "pending" as const, completedPages: 0, pageCount: 0, error: null });
+    const reviews = new ReviewStore(akte.path);
+    const review = await reviews.create({
+      id: "5c0ffee0-1111-4222-8333-944445555888", name: "Prüfung", sessionId: "ses_anna", revision: 0, createdAt: 1, updatedAt: 1,
+      settings: { mode: "llm", jev: null, llm: { providerId: "firm", model: "chat" } }, columns: [],
+      documents: [document("doc-1", "Vertrag.pdf"), document("doc-2", join(legal.mirrorPath(owner.config, acme), "Brief.pdf")), document("doc-3", "/elsewhere/Notiz.pdf")],
+      cells: [], status: "draft", runId: null, error: null,
+    });
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform: firm });
+    await runProjectSync(member.config, { platform: firm });
+
+    // At the firm by connection; on Ben's computer where his mirrors are.
+    const [stored] = projects.values();
+    const acmeConnection = (await readProjectDetails(akte.path)).folders?.[1].id;
+    expect(JSON.parse(stored.items.get(`review:${review.id}.json`)?.body ?? "{}").documents.map((entry: { path: string }) => entry.path))
+      .toEqual([`lw-folder:${main.id}/Vertrag.pdf`, `lw-folder:${acmeConnection}/Brief.pdf`, "/elsewhere/Notiz.pdf"]);
+    const [copy] = projectsOf(member.config);
+    const arrived = await new ReviewStore(copy.path).read(review.id);
+    expect(arrived.documents.map((entry) => entry.path)).toEqual(["Vertrag.pdf", join(legal.mirrorPath(member.config, acme), "Brief.pdf"), "/elsewhere/Notiz.pdf"]);
+    expect(legal.mirrorPath(member.config, acme)).not.toBe(legal.mirrorPath(owner.config, acme));
+
+    // Ben's change comes back, and Anna's paths stay hers.
+    await new ReviewStore(copy.path).update(review.id, (current) => { current.name = "Prüfung (Ben)"; });
+    await runProjectSync(member.config, { platform: firm });
+    await runProjectSync(owner.config, { platform: firm });
+    expect(await reviews.read(review.id)).toMatchObject({ name: "Prüfung (Ben)", documents: [{ path: "Vertrag.pdf" }, { path: join(legal.mirrorPath(owner.config, acme), "Brief.pdf") }, { path: "/elsewhere/Notiz.pdf" }] });
+  });
 });
 

@@ -505,7 +505,7 @@ export class ProjectSyncStore {
 
   /** Forget what both sides last agreed on: the next round treats every file as new on both sides. */
   itemsIndex(projectId: string): ProjectItemsIndex {
-    const itemSchema = z.object({ path: z.string(), kind: z.enum(["note", "review"]), key: z.string(), sha256: z.string(), size: z.number() });
+    const itemSchema = z.object({ path: z.string(), kind: z.enum(["note", "review"]), key: z.string(), sha256: z.string(), version: z.string(), size: z.number() });
     return {
       read: () => {
         const row = this.db.get("SELECT seq, items_json FROM project_items_index WHERE project_id = ?", [projectId]);

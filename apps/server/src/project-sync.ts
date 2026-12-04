@@ -25,8 +25,8 @@ import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
 import { stopMirrors } from "./legal-storage/mirrors.js";
-import { connectionsChanged, layoutTwo, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
-import { projectItemsStorage, type ProjectItemsIndex } from "./project-items-storage.js";
+import { connectionsChanged, layoutTwo, reviewDocumentPaths, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
+import { projectItemsStorage, type ProjectItemsIndex, type ReviewPaths } from "./project-items-storage.js";
 import { findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
@@ -110,7 +110,7 @@ export type ProjectSyncPlatform = {
   /** The firm's batch protocol for a project's uploads and deletions, when its server offers one (null: one file at a time). */
   batch?: (client: IntakeClient, projectId: string) => Promise<BatchRemote | null>;
   /** A layout 2 project's notes and Tabular Reviews at the firm (project-items-storage.ts). */
-  items: (client: IntakeClient, projectId: string, index?: ProjectItemsIndex) => StorageAdapter;
+  items: (client: IntakeClient, projectId: string, index?: ProjectItemsIndex, reviews?: () => Promise<ReviewPaths>) => StorageAdapter;
   /** A layout 2 project's shared folder connections at the firm. */
   connections: { list: typeof listRemoteProjectConnections; put: typeof putRemoteProjectConnection; delete: typeof deleteRemoteProjectConnection };
 };
@@ -942,7 +942,9 @@ async function syncDocuments(
   let rewound = false;
   const index: RemoteFileIndex = { ...store.remoteIndex(link.projectId), rewound: () => { rewound = true; } };
   // One listing for the round: its reviews and its documents.
-  const remote = items ? platform.items(client, link.projectId, { ...store.itemsIndex(link.projectId), rewound: () => { rewound = true; } }) : platform.storage(client, link.projectId, index);
+  const remote = items
+    ? platform.items(client, link.projectId, { ...store.itemsIndex(link.projectId), rewound: () => { rewound = true; } }, () => reviewDocumentPaths(config, workspaceOf(config, link.workspaceId) ?? workspace))
+    : platform.storage(client, link.projectId, index);
   try {
     if (items && !uploadOnly) await pullConnections(config, platform, client, store, link, workspace);
     if (items) await mkdir(join(workspace.path, "Notes"), { recursive: true });

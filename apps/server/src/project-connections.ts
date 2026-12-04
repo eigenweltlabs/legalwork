@@ -491,20 +491,23 @@ export const PORTABLE_DOCUMENT_PREFIX = "lw-folder:";
  * folder a computer lacks stays as it is there (shown unavailable).
  */
 export async function reviewDocumentPaths(config: ServerConfig, workspace: WorkspaceInfo): Promise<{ toFirm(json: string): string; fromFirm(json: string): string }> {
-  const folders = (await projectConnectionFolders(config, workspace)).flatMap((folder) => folder.localPath ? [{ id: folder.id, root: resolve(folder.localPath) }] : []);
-  const content = resolve(workspaceContentPath(workspace));
-  const main = folders.find((folder) => folder.root === content);
+  // Each folder by its path as given and as the disk has it (a link such as /var → /private/var).
+  const folders = await Promise.all((await projectConnectionFolders(config, workspace)).flatMap((folder) => folder.localPath ? [{ id: folder.id, root: resolve(folder.localPath) }] : [])
+    .map(async (folder) => ({ ...folder, roots: [...new Set([folder.root, await canonicalFilePath(folder.root)])] })));
+  const content = await canonicalFilePath(workspaceContentPath(workspace));
+  const main = folders.find((folder) => folder.roots.includes(content));
   const toFirm = (path: string) => {
     if (path.startsWith(PORTABLE_DOCUMENT_PREFIX)) return path;
     const absolute = isAbsolute(path) ? resolve(path) : main ? join(main.root, path) : null;
-    const folder = absolute ? folders.filter((entry) => within(entry.root, absolute)).sort((a, b) => b.root.length - a.root.length)[0] : undefined;
-    return folder && absolute ? `${PORTABLE_DOCUMENT_PREFIX}${folder.id}/${relative(folder.root, absolute).split(sep).join("/")}` : path;
+    const found = absolute ? folders.flatMap((folder) => folder.roots.filter((root) => within(root, absolute)).map((root) => ({ id: folder.id, root })))
+      .sort((a, b) => b.root.length - a.root.length)[0] : undefined;
+    return found && absolute ? `${PORTABLE_DOCUMENT_PREFIX}${found.id}/${relative(found.root, absolute).split(sep).join("/")}` : path;
   };
   const fromFirm = (path: string) => {
     const match = new RegExp(`^${PORTABLE_DOCUMENT_PREFIX}([^/]+)/(.*)$`).exec(path);
     const folder = match && folders.find((entry) => entry.id === match[1]);
     if (!match || !folder) return path;
-    return folder.root === content ? match[2] : join(folder.root, ...match[2].split("/"));
+    return folder === main ? match[2] : join(folder.root, ...match[2].split("/"));
   };
   const documents = (json: string, change: (path: string) => string) => {
     try {
