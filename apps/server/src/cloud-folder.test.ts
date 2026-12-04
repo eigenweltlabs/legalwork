@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { access, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import * as os from "node:os";
@@ -19,6 +19,11 @@ test("ordinary folders named OneDrive and sibling prefixes stay shareable", () =
 });
 
 const fixtures: string[] = [];
+// These tests give the home folder through os.homedir(); the preload's
+// override for child processes would win over it.
+const discoveryHome = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+delete process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+afterAll(() => { process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME = discoveryHome; });
 afterEach(async () => {
   await Promise.all(fixtures.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });

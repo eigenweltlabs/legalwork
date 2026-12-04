@@ -353,6 +353,9 @@ describe("project sync between computers", () => {
     await mkdir(join(userHome, ".dropbox"), { recursive: true });
     await writeFile(providerConfig, JSON.stringify({ personal: { path: workspaceContentPath(cloud) } }));
     const profile = spyOn(os, "homedir").mockReturnValue(userHome);
+    // The preload's home for child processes would win over the spied one.
+    const discoveryHome = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+    delete process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
     try {
       expect(await projectSyncStatus(owner.config, cloud)).toMatchObject({ fileSharingDisabledReason: "cloud_folder" });
       await writeFile(providerConfig, "{provider update interrupted");
@@ -368,7 +371,7 @@ describe("project sync between computers", () => {
       expect((await projectSyncStore(owner.config)).linkByWorkspace(cloud.id)?.settings.scope.documents).toBe(true);
       expect(await projectSyncStatus(owner.config, cloud)).toMatchObject({ settings: { scope: { documents: false } } });
       expect(await projectSyncStatus(owner.config, local)).toMatchObject({ state: "synced", settings: { scope: { documents: true } } });
-    } finally { profile.mockRestore(); }
+    } finally { profile.mockRestore(); process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME = discoveryHome; }
   });
 
   test("cloud folders show file sharing disabled and reject enabling it through the API", async () => {
