@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, AlertTriangle, CloudOff, Eye, Loader2, Trash2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, CloudOff, Eye, Info, Loader2, Trash2 } from "lucide-react";
+import type { StorageRoot } from "@legalwork/types/file-storage";
 import type { ProjectFolderStatus } from "@legalwork/types/workspace";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Badge } from "@/components/ui/badge";
@@ -8,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/sonner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { ConfirmModal } from "@/react-app/design-system/modals/confirm-modal";
 import { t } from "@/i18n";
@@ -67,9 +69,28 @@ export function useChangeProjectFolders(client: LegalworkServerClient | null | u
 export const withoutConnections = (error: unknown) => error instanceof LegalworkServerError && error.status === 404;
 
 /** Where a folder is, for people: the place its kind names (Legal storage, the cloud connection, this computer) and the folders it is in. */
-export function folderPlace(folder: ProjectFolderStatus): string {
+export function folderPlace(folder: ProjectFolderStatus, drive?: StorageRoot): string {
+  // A folder in a sync app's folder or on a network drive: from that drive, as Finder names it.
+  const inDrive = folder.kind === "local" && drive?.localPath && folder.path?.startsWith(drive.localPath)
+    ? folder.path.slice(drive.localPath.length).split(/[\\/]+/).filter(Boolean) : null;
+  if (drive && inDrive) return [drive.name, ...inDrive.slice(0, -1)].join(" › ");
   const root = folder.kind === "legal-storage" ? t("files.legalwork_storage") : folder.kind === "cloud" ? folder.remote?.connectionName ?? t("project_folders.cloud_hint") : t("folders.on_computer");
   return [root, ...folder.location.slice(0, -1)].join(" › ");
+}
+
+/**
+ * On a folder whose access LegalWork can't see (on a drive or in connected
+ * storage, not LegalStorage): on hover, to make sure the project's people can
+ * open it. Inside a row that is a button itself, it is no stop of its own.
+ */
+export function UncheckedAccessNote({ focusable = true }: { focusable?: boolean }) {
+  const note = t("project_folders.access_unchecked");
+  return <Tooltip>
+    <TooltipTrigger render={<span tabIndex={focusable ? 0 : undefined} role="img" aria-label={note} className="inline-flex shrink-0 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" />}>
+      <Info aria-hidden className="size-3.5" />
+    </TooltipTrigger>
+    <TooltipContent className="max-w-64">{note}</TooltipContent>
+  </Tooltip>;
 }
 
 const STATE_LABELS: Partial<Record<ProjectFolderStatus["state"], () => string>> = {

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Eye, FolderPlus, Laptop, Loader2, X } from "lucide-react";
 import type { StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
-import type { ProjectFolder, ProjectFolderInput } from "@legalwork/types/workspace";
+import { SHARED_FOLDER_CONNECTION, type ProjectFolder, type ProjectFolderInput, type ProjectFolderStatus } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { pickDirectory } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -70,6 +70,18 @@ export function driveOf(drives: StorageRoot[], path: string | undefined): Storag
  */
 export function onlyHere(drives: StorageRoot[], folder: Pick<ProjectFolder, "kind" | "path">): boolean {
   return folder.kind === "local" && !driveOf(drives, folder.path);
+}
+
+/** A colleague's folder on a network drive or in a sync app, shared as where it is: it opens where this computer has it. */
+export function isDriveFolder(folder: Pick<ProjectFolder, "kind" | "remote">): boolean {
+  return folder.kind === "cloud" && folder.remote?.connectionId === SHARED_FOLDER_CONNECTION;
+}
+
+/** The drive a project's folder is on: its own path's, or for a colleague's, where this computer has it or else its service's here. */
+export function folderDrive(drives: StorageRoot[], folder: Pick<ProjectFolderStatus, "kind" | "path" | "localPath" | "remote">): StorageRoot | undefined {
+  if (folder.kind === "local") return driveOf(drives, folder.path);
+  if (!isDriveFolder(folder)) return undefined;
+  return driveOf(drives, folder.localPath) ?? drives.find((drive) => drive.service === folder.remote?.connectionName);
 }
 
 /**

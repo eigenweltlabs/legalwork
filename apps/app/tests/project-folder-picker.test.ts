@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { computerFolder, onlyHere, validFolderName } from "../src/react-app/domains/workspace/project-folder-picker";
+import { computerFolder, folderDrive, onlyHere, validFolderName } from "../src/react-app/domains/workspace/project-folder-picker";
 import { folderPlace, heldDeletions, syncError } from "../src/react-app/domains/workspace/project-folder-connections";
 
 test("a folder on this computer is named by its last part and placed in its parent", () => {
@@ -33,4 +33,16 @@ test("only a folder only on this computer is copied into LegalStorage: not one i
   expect(onlyHere(drives, { kind: "local", path: "/Users/ben/Nextcloud-old/Acme" })).toBe(true);
   expect(onlyHere(drives, { kind: "cloud" })).toBe(false);
   expect(onlyHere(drives, { kind: "legal-storage" })).toBe(false);
+});
+
+test("a folder on a drive reads from that drive, a colleague's where this computer has it or by its service", () => {
+  const nextcloud = { id: "disk:nc", name: "Nextcloud", kind: "disk" as const, writable: true, localPath: "/Users/ben/Nextcloud", service: "Nextcloud" };
+  const folder = { id: crypto.randomUUID(), name: "Acme", shared: true, state: "ready" as const, location: ["Nextcloud", "Mandate", "Acme"] };
+  const own = { ...folder, kind: "local" as const, path: "/Users/ben/Nextcloud/Mandate/Acme" };
+  expect(folderDrive([nextcloud], own)).toBe(nextcloud);
+  expect(folderPlace(own, nextcloud)).toBe("Nextcloud › Mandate");
+  const remote = { id: crypto.randomUUID(), connectionId: "legalwork:shared-folder", connectionName: "Nextcloud", connectionFingerprint: "a".repeat(64), folder: { path: "Mandate/Acme", name: "Acme" } };
+  expect(folderDrive([nextcloud], { ...folder, kind: "cloud", remote, localPath: "/Users/ben/Nextcloud/Mandate/Acme" })).toBe(nextcloud);
+  expect(folderDrive([nextcloud], { ...folder, kind: "cloud", remote })).toBe(nextcloud);
+  expect(folderDrive([nextcloud], { ...folder, kind: "cloud", remote: { ...remote, connectionId: "sharepoint", connectionName: "SharePoint" } })).toBeUndefined();
 });

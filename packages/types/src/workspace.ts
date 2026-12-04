@@ -76,6 +76,9 @@ export type ProjectFolderLocation =
 export const projectLocalFolderSchema = z.object({ id: z.string().uuid(), path: z.string().min(1).max(4096), auto: z.literal(true).optional() }).strict();
 export type ProjectLocalFolder = z.infer<typeof projectLocalFolderSchema>;
 
+/** The connection a folder on a network drive or in a sync app is shared by: where it is, never its files. */
+export const SHARED_FOLDER_CONNECTION = "legalwork:shared-folder";
+
 /**
  * A project folder that something other than LegalWork syncs (a network
  * drive, or a cloud service's sync app), shared with a synced project as a
@@ -129,7 +132,7 @@ export const projectFolderSchema = z.object({
   remote: remoteFolderSchema.optional(),
   /** local: where it is on this computer. */
   path: z.string().min(1).max(4096).optional(),
-  /** Goes with the project to its people (never for local folders). */
+  /** Goes with the project to its people: a local folder only on a network drive or in a sync app, as where it is. */
   shared: z.boolean(),
 }).strict();
 export type ProjectFolder = z.infer<typeof projectFolderSchema>;

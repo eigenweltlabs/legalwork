@@ -2356,5 +2356,56 @@ describe("projects with folder connections (layout 2)", () => {
     await runProjectSync(owner.config, { platform: firm });
     expect(await reviews.read(review.id)).toMatchObject({ name: "Prüfung (Ben)", documents: [{ path: "Vertrag.pdf" }, { path: join(legal.mirrorPath(owner.config, acme), "Brief.pdf") }, { path: "/elsewhere/Notiz.pdf" }] });
   });
-});
 
+  test("a folder in a sync app goes to colleagues as where it is, by its switch, and each opens it in their own; the owner chooses what else goes", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    // Each computer has Nextcloud in its own place; the folder inside is the same.
+    const drives = await realpath(await mkdtemp(join(tmpdir(), "legalwork-drive-")));
+    cleanups.push(() => rm(drives, { recursive: true, force: true }));
+    const roots = [{ service: "Nextcloud", root: join(drives, "Nextcloud-anna") }, { service: "Nextcloud", root: join(drives, "Nextcloud-ben") }];
+    const annas = join(roots[0].root, "Mandate", "Acme");
+    const bens = join(roots[1].root, "Mandate", "Acme");
+    await mkdir(annas, { recursive: true });
+    await mkdir(bens, { recursive: true });
+    const cloud = spyOn(cloudFolders, "isCloudFolder").mockImplementation(async (path) => resolve(path).startsWith(drives));
+    const listed = spyOn(cloudFolders, "cloudRoots").mockResolvedValue([roots[0]]);
+    cleanups.push(async () => { cloud.mockRestore(); listed.mockRestore(); });
+    const papers = join(owner.dir, "Unterlagen");
+    await mkdir(papers);
+    const akte = await layoutTwoProject(owner.config, "Akte", [{ kind: "local", path: annas }, { kind: "local", path: papers }]);
+    const [acme, unterlagen] = (await readProjectDetails(akte.path)).folders ?? [];
+    expect([acme.shared, unterlagen.shared]).toEqual([false, false]);
+    // A folder only on this computer can't be shared; one in Nextcloud can, as where it is.
+    await expect(setConnectionShared(owner.config, registered(owner.config, akte.id), unterlagen.id, true)).rejects.toMatchObject({ code: "project_folder_local" });
+    await setConnectionShared(owner.config, registered(owner.config, akte.id), acme.id, true);
+    await writeNote(join(akte.path, "Notes", "Idee-ee006b31.md"), "# Idee\n");
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId], scope: { ...ALL, notes: false, tasks: false } }));
+    await runProjectSync(owner.config, { platform });
+    const [stored] = projects.values();
+    expect(stored.record.scope).toMatchObject({ documents: false, recordings: false, notes: false, tasks: false, reviews: true, metadata: true });
+    expect(stored.items.size).toBe(0);
+    expect([...stored.connections.values()]).toMatchObject([{ id: acme.id, kind: "cloud", name: "Acme",
+      remote: { connectionId: "legalwork:shared-folder", connectionName: "Nextcloud", folder: { path: "Mandate/Acme" } } }]);
+    // On Anna's computer it stays her own folder.
+    expect((await readProjectDetails(akte.path)).folders?.[0]).toMatchObject({ kind: "local", path: annas, shared: true });
+
+    listed.mockResolvedValue([roots[1]]);
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    const { folders } = await projectFolderStatuses(member.config, registered(member.config, copy.id));
+    expect(folders.map((folder) => [folder.kind, folder.name, folder.state, folder.localPath])).toEqual([["cloud", "Acme", "ready", bens]]);
+    expect(await stat(join(copy.path, "Notes", "Idee-ee006b31.md")).catch(() => null)).toBeNull();
+
+    // Shared no more, it leaves Ben's copy and stays on Anna's computer.
+    listed.mockResolvedValue([roots[0]]);
+    await setConnectionShared(owner.config, registered(owner.config, akte.id), acme.id, false);
+    await runProjectSync(owner.config, { platform });
+    expect(stored.connections.size).toBe(0);
+    listed.mockResolvedValue([roots[1]]);
+    await runProjectSync(member.config, { platform });
+    expect((await readProjectDetails(copy.path)).folders).toEqual([]);
+    expect((await readProjectDetails(akte.path)).folders?.map((folder) => [folder.name, folder.shared])).toEqual([["Acme", false], ["Unterlagen", false]]);
+  });
+});

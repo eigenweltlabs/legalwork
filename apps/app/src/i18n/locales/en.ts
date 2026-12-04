@@ -2666,7 +2666,7 @@ export default {
   "project_folders.copy_start": "Copy",
   "project_folders.copied": "“{name}” is now in LegalStorage",
   "project_folders.share_named": "Share “{name}”",
-  "project_folders.share_hint": "Notes, Tabular Reviews, tasks and the calendar always go with the project.",
+  "project_folders.access_unchecked": "LegalWork can't see who can open this folder. Make sure everyone you share the project with has access to it.",
   "project_folders.access_gap_one": "{names} can't open “{name}”. Share the folder in LegalStorage too.",
   "project_folders.access_gap_other": "{names} can't open “{name}”. Share the folder in LegalStorage too.",
   "project_folders.share_folder": "Share folder…",

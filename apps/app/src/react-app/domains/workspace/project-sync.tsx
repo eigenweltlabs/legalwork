@@ -50,8 +50,8 @@ import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store"
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { FolderShareDialog } from "../files/folder-share-dialog";
-import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, syncError, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
-import { FolderKindIcon, LEGAL_STORAGE, driveOf, onlyHere, useLegalStorage } from "./project-folder-picker";
+import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, syncError, UncheckedAccessNote, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
+import { FolderKindIcon, LEGAL_STORAGE, folderDrive, onlyHere, useLegalStorage } from "./project-folder-picker";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -519,7 +519,7 @@ function ProjectShareDialog(props: {
   const [leaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // A project with folder connections shares folders, each with its switch, instead of choosing what is shared.
+  // A project with folder connections shares its folders each with its own switch, instead of a folder of documents.
   const connections = useProjectFolderConnections(props.client, props.workspaceId);
   const folders = connections.data?.layout === 2 ? connections.data.folders : null;
   const [folderDraft, setFolderDraft] = useState<Record<string, boolean>>({});
@@ -603,10 +603,12 @@ function ProjectShareDialog(props: {
   };
 
   const lastSync = formatTaskDateTime(data?.lastSyncAt);
+  // A project with folder connections shares its folders each with its own switch, and has no recordings of its own.
+  const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents" && row.key !== "recordings") : SCOPE_ROWS;
   const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && documentsDisabled
     ? t("project_sync.scope_reviews_without_documents") : row.label();
   const scopeSummary = settings
-    ? SCOPE_ROWS.filter((row) => settings.scope[row.key] && !blocked(row.key)).map(scopeLabel).join(", ") || t("project_sync.scope_none")
+    ? scopeRows.filter((row) => settings.scope[row.key] && !blocked(row.key)).map(scopeLabel).join(", ") || t("project_sync.scope_none")
     : "";
 
   return (
@@ -737,7 +739,8 @@ function ProjectShareDialog(props: {
                   <Button variant="link" className="h-auto p-0" onClick={() => void connections.refetch()}>{t("project_sync.retry")}</Button>
                 </p>
               </section>
-            ) : <section>
+            ) : null}
+            {folders || !(connections.isLoading || (connections.error && !withoutConnections(connections.error))) ? <section>
               <SectionTitle>{t("project_sync.scope_title")}</SectionTitle>
               {documentsDisabled ? (
                 <p className="mb-3 flex items-start gap-2 rounded-xl bg-muted px-4 py-3 text-sm text-muted-foreground">
@@ -752,7 +755,7 @@ function ProjectShareDialog(props: {
                 </CollapsibleTrigger>
                 <CollapsibleContent>
                   <ul className="divide-y divide-border border-t border-border">
-                    {SCOPE_ROWS.map((row) => (
+                    {scopeRows.map((row) => (
                       <li key={row.key}>
                         <label className="flex min-h-11 items-center gap-3 px-4 py-2 text-sm [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground">
                           {row.icon}
@@ -774,7 +777,7 @@ function ProjectShareDialog(props: {
                   </ul>
                 </CollapsibleContent>
               </Collapsible>
-            </section>}
+            </section> : null}
 
             {shared && isOwner && alone && dirty ? (
               <p className="rounded-xl bg-muted px-4 py-3 text-sm leading-relaxed">{t("project_sync.unshare_notice")}</p>
@@ -818,12 +821,12 @@ function ProjectShareDialog(props: {
 }
 
 /**
- * What a project with folder connections shares besides its notes, reviews,
- * tasks and calendar: each folder, with its switch. A folder only on this
- * computer stays there; copied into Legal storage, it can be shared. One in a
- * sync app's folder or on a network drive is shared there. For a shared
- * folder of Legal storage, who of the project's people cannot open it, with
- * the folder's own Share… to change that.
+ * The folders a project with folder connections shares, each with its
+ * switch. A folder only on this computer stays there; copied into Legal
+ * storage, it can be shared. One in a sync app's folder or on a network drive
+ * goes as where it is, colleagues open it there. Who may open a shared Legal
+ * storage folder the firm says, with the folder's own Share… to change it;
+ * for the others, a note on hover to make sure they can.
  */
 function ProjectFoldersSharing(props: {
   client: LegalworkServerClient;
@@ -852,18 +855,20 @@ function ProjectFoldersSharing(props: {
       <ul className="divide-y divide-border rounded-xl border border-border">
         {props.folders.map((folder) => {
           const on = props.draft[folder.id] ?? folder.shared;
+          const drive = folderDrive(legalStorage.drives, folder);
+          const here = onlyHere(legalStorage.drives, folder);
           return (
             <li key={folder.id} className="flex min-h-14 items-center gap-3 px-4 py-2.5">
-              <FolderKindIcon kind={folder.kind} drive={folder.kind === "local" ? driveOf(legalStorage.drives, folder.path) : undefined} className="size-6" />
+              <FolderKindIcon kind={folder.kind} drive={drive} className="size-6" />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{folder.name}</span><FolderStateChip folder={folder} /></span>
-                <span className="truncate text-xs text-muted-foreground">{onlyHere(legalStorage.drives, folder) ? t("project_folders.only_here") : folderPlace(folder)}</span>
+                <span className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{folder.name}</span><FolderStateChip folder={folder} />
+                  {on && !here && folder.kind !== "legal-storage" ? <UncheckedAccessNote /> : null}</span>
+                <span className="truncate text-xs text-muted-foreground">{here ? t("project_folders.only_here") : folderPlace(folder, drive)}</span>
                 {syncError(folder) ? <span className="truncate text-xs text-destructive">{syncError(folder)}</span> : null}
                 <HeldDeletions client={props.client} workspaceId={props.workspaceId} folder={folder} className="mt-1" />
               </span>
-              {/* A folder in a sync app's folder or on a network drive is shared there, not with the project. */}
-              {folder.kind === "local" ? (
-                props.isOwner && legalStorage.available && onlyHere(legalStorage.drives, folder) && folder.state !== "copying" ? (
+              {here ? (
+                props.isOwner && legalStorage.available && folder.state !== "copying" ? (
                   <Button size="sm" variant="outline" className="shrink-0 text-xs" disabled={props.disabled} onClick={() => setCopying(folder)}>{t("project_folders.copy_action")}</Button>
                 ) : null
               ) : props.isOwner ? (
@@ -878,7 +883,6 @@ function ProjectFoldersSharing(props: {
           );
         })}
       </ul>
-      <p className="mt-2 text-xs text-muted-foreground">{t("project_folders.share_hint")}</p>
       {props.gaps.map((gap) => (
         <div key={gap.folderConnectionId} role="status" className="mt-3 flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
           <AlertTriangle aria-hidden className="size-4 shrink-0 text-warning" />

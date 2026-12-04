@@ -18,6 +18,7 @@ import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { noteConnectionChanges } from "./project-sync.js";
+import { driveReference, findSharedFolder, isSharedFolderRemote, sharedFolderOf } from "./shared-folders.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
@@ -99,8 +100,26 @@ async function cloudMirrorOf(config: ServerConfig, remote: ProjectRemoteFolder) 
   return Promise.race([asked.catch(() => offline), pause(2_000).then(() => offline)]);
 }
 
+/** Where this computer has a colleague's folder on a network drive or in a sync app, asked at most every 30 s. */
+const drivesFound = new Map<string, { at: number; path: string | undefined }>();
+async function foundHere(remote: ProjectRemoteFolder): Promise<string | undefined> {
+  const reference = sharedFolderOf(remote);
+  if (!reference) return undefined;
+  const key = JSON.stringify(reference);
+  const known = drivesFound.get(key);
+  if (known && Date.now() - known.at < 30_000) return known.path;
+  const path = await findSharedFolder(reference).catch(() => undefined);
+  drivesFound.set(key, { at: Date.now(), path });
+  return path;
+}
+
 async function resolveConnection(config: ServerConfig, folder: ProjectFolder): Promise<Resolved> {
   if (folder.kind === "local") return folder.path && await isDirectory(folder.path) ? { state: "ready", localPath: folder.path } : { state: "missing" };
+  // A colleague's folder on a network drive or in a sync app opens where this computer has it: their drive's, never a mirror.
+  if (folder.kind === "cloud" && isSharedFolderRemote(folder.remote)) {
+    const found = await foundHere(folder.remote);
+    return found ? { state: "ready", localPath: found } : { state: "missing" };
+  }
   if (folder.kind === "cloud" && folder.remote) {
     const mirror = await cloudMirrorOf(config, folder.remote);
     const error = "error" in mirror ? mirror.error : undefined;
@@ -192,7 +211,7 @@ export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
   // Cloud folders' mirrors too, a cloud folder being copied into Legal storage included.
   const refs = new Map<string, ReturnType<typeof cloudRef>>();
   for (const workspace of config.workspaces) {
-    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.remote) refs.set(JSON.stringify(cloudRef(folder.remote)), cloudRef(folder.remote));
+    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.remote && !isSharedFolderRemote(folder.remote)) refs.set(JSON.stringify(cloudRef(folder.remote)), cloudRef(folder.remote));
   }
   if (setCloudMirrorDemand(config, [...refs.values()])) cloudMirrors.delete(config);
 }
@@ -332,7 +351,9 @@ export async function makeMain(config: ServerConfig, workspace: WorkspaceInfo, i
 export async function setConnectionShared(config: ServerConfig, workspace: WorkspaceInfo, id: string, shared: boolean) {
   const folder = (await layoutTwo(workspace))?.folders?.find((entry) => entry.id === id);
   if (!folder) throw notFound();
-  if (folder.kind === "local" && shared) throw new ApiError(400, "project_folder_local", "A folder on this computer can't be shared. Copy it into LegalStorage first.");
+  // A folder on a network drive or in a sync app is shared as where it is; one only here can't be.
+  if (folder.kind === "local" && shared && !(folder.path && await driveReference(folder.path, id, false)))
+    throw new ApiError(400, "project_folder_local", "A folder only on this computer can't be shared. Copy it into LegalStorage first.");
   if (folder.shared === shared) return workspace;
   // A colleague who stops sharing one keeps it as their own, on this computer only.
   const member = await isMember(config, workspace);
@@ -359,7 +380,7 @@ export async function syncBeforeTurn(config: ServerConfig, workspace: WorkspaceI
 export async function syncProjectMirrors(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
   const folders = (await layoutTwo(workspace))?.folders ?? [];
   const ids = folders.flatMap((folder) => folder.kind === "legal-storage" && folder.folderId ? [folder.folderId] : []);
-  const refs = folders.flatMap((folder) => folder.kind === "cloud" && folder.remote ? [cloudRef(folder.remote)] : []);
+  const refs = folders.flatMap((folder) => folder.kind === "cloud" && folder.remote && !isSharedFolderRemote(folder.remote) ? [cloudRef(folder.remote)] : []);
   await Promise.all([ids.length ? syncMirrors(config, ids) : undefined, refs.length ? syncCloudMirrors(config, refs) : undefined]);
 }
 

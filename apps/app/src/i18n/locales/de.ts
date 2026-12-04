@@ -2670,7 +2670,7 @@ const de = {
   "project_folders.copy_start": "Kopieren",
   "project_folders.copied": "„{name}“ ist jetzt in LegalStorage",
   "project_folders.share_named": "„{name}“ teilen",
-  "project_folders.share_hint": "Notizen, Tabellarische Prüfungen, Aufgaben und der Kalender gehen immer mit dem Projekt.",
+  "project_folders.access_unchecked": "LegalWork kann nicht sehen, wer diesen Ordner öffnen kann. Stellen Sie sicher, dass alle, mit denen Sie das Projekt teilen, Zugriff darauf haben.",
   "project_folders.access_gap_one": "{names} kann „{name}“ nicht öffnen. Teilen Sie den Ordner auch in LegalStorage.",
   "project_folders.access_gap_other": "{names} können „{name}“ nicht öffnen. Teilen Sie den Ordner auch in LegalStorage.",
   "project_folders.share_folder": "Ordner teilen …",

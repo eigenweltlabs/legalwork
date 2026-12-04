@@ -82,7 +82,7 @@ Open **Project Home > Notes** to see saved project notes, including ones created
 
 ## Project folders
 
-Open the project's **Files** page to see **Folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage, or **Only on this computer** and the folders above it for a folder on this computer. The main folder is marked **Main** when the project has more than one folder. A project with only one folder opens straight into it; choose **Folders** at the top to see the list.
+Open the project's **Files** page to see **Folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage, the sync folder or network drive with its logo and the folders above it (for example **Nextcloud › Mandate**), or **Only on this computer** and the folders above it for any other folder on this computer. The main folder is marked **Main** when the project has more than one folder. A project with only one folder opens straight into it; choose **Folders** at the top to see the list.
 
 Select a folder to browse its files. If the list can't be loaded, choose **Try again**. A row can also show what is happening with the folder:
 
@@ -117,7 +117,7 @@ To open the main folder from the sidebar, open the project's **…** menu and ch
 
 ### Copy a folder into LegalStorage
 
-A folder only on this computer stays there: it is never shared with the project. To share its files, copy it into LegalStorage. A folder in a sync folder or on a network drive, such as Nextcloud or OneDrive, or in connected storage is shared there already and has no copy option.
+A folder only on this computer stays there: it is never shared with the project. To share its files, copy it into LegalStorage. A folder in a sync folder or on a network drive, such as Nextcloud or OneDrive, or in connected storage has no copy option: turn **Shared** on for it in the Share dialog instead (see [Share with colleagues](#share-with-colleagues)).
 
 To copy a folder:
 
@@ -163,14 +163,19 @@ In projects made before folders, use **Linked folders** on Home to add or remove
 
 1. Select **Share** beside the project name on Home, or choose **Share project** in the project's **…** menu in the sidebar.
 2. Choose **Add people** and add named colleagues or **Everyone in your firm**. The latter also covers people who join the firm later.
-3. Under **Folders**, turn **Shared** on for each folder that should go with the project. Notes, Tabular Reviews, tasks and the calendar always go with the project.
-4. Select **Share** (or **Save**) and check the displayed sharing/sync status. Colleagues with access receive the project on their computers through the firm's service.
+3. Under **Folders**, turn **Shared** on for each folder that should go with the project.
+4. Under **What is shared**, expand the list and choose whether Tabular Reviews, notes, the calendar, tasks and project details go with the project.
+5. Select **Share** (or **Save**) and check the displayed sharing/sync status. Colleagues with access receive the project on their computers through the firm's service.
 
 A folder marked **Only on this computer** is never shared. To share its files, choose **Copy into LegalStorage…** beside it (see [Copy a folder into LegalStorage](#copy-a-folder-into-legalstorage)), then turn **Shared** on for the new folder.
 
+A folder in a sync folder or on a network drive, such as Nextcloud, OneDrive, Tresorit or a server volume, also has a **Shared** switch. Turned on, LegalWork shares only where the folder is, never its files: the service and the path inside it, or the server, the shared drive and the path. On a colleague's computer the project opens the same folder in their own sync folder or on their own drive. If their computer doesn't have it, the folder shows **Folder missing** until they sync it or connect the drive. A folder in connected storage, such as SharePoint or Google Drive, is shared the same way through each colleague's own connection.
+
+LegalWork can't see who may open a folder outside LegalStorage. Such a shared folder shows an **ⓘ** beside its name, in the Share dialog and in **Folders**: point at it to read **LegalWork can't see who can open this folder. Make sure everyone you share the project with has access to it.** Give your colleagues access in Nextcloud, OneDrive, SharePoint or on the drive itself.
+
 Sharing a project does not change who can open its LegalStorage folders: LegalStorage keeps each folder's own sharing. When someone you choose can't open a shared LegalStorage folder, the Share dialog says so while you choose, for example **Ben can't open “Acme”. Share the folder in LegalStorage too.** If that is still so after you save, the dialog stays open with the note. Choose **Share folder…** to open that folder's own sharing, with **Everyone in your firm**, colleagues with a role (**Can view**, **Can edit**, **Can manage**) and the access passed down from folders above. Until then, the folder shows **No access** on their computer. Only someone who can manage the folder can change its sharing.
 
-For projects made before folders, step 3 is **What is shared** instead: expand it and review the switches for documents and folders, reviews, notes, tasks, calendars, recordings and project details.
+For projects made before folders, there is no **Folders** step: under **What is shared**, review the switches for documents and folders, reviews, notes, tasks, calendars, recordings and project details.
 
 Only the owner changes the audience and sharing scope. Members can edit shared project content and can **Leave project**. Sharing Tabular Reviews includes their referenced documents even if general document sharing is off; calendar attachments have a similar exception. Chats are shared separately and do not sync merely because their project is shared.
 

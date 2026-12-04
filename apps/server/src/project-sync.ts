@@ -27,7 +27,7 @@ import { isNetworkFolder } from "./folder-location.js";
 import { stopMirrors } from "./legal-storage/mirrors.js";
 import { connectionsChanged, layoutTwo, reviewDocumentPaths, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
 import { projectItemsStorage, type ProjectItemsIndex, type ReviewPaths } from "./project-items-storage.js";
-import { findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
+import { driveReference, findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
 import { hashInWorker } from "./file-hash-worker.js";
@@ -42,6 +42,7 @@ import {
   patchRemoteProject,
   PROJECT_MAX_FILE_BYTES,
   type RemoteProject,
+  type RemoteProjectConnection,
   type RemoteProjectCreate,
 } from "./eigenwelt-projects.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
@@ -139,8 +140,13 @@ export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
   reviews: true,
 };
 
-/** A layout 2 project has no folder of documents: its notes, reviews, tasks and calendar always go with it; its folders go as connections. */
-const LAYOUT_TWO_SCOPE: ProjectSyncScope = { ...DEFAULT_PROJECT_SCOPE, documents: false };
+/**
+ * A layout 2 project has no folder of documents, nor recordings of its own:
+ * its folders go as connections, each with its own switch. Its notes,
+ * reviews, tasks, calendar and details go as its owner chooses.
+ */
+const layoutTwoScope = (scope: ProjectSyncScope): ProjectSyncScope => ({ ...scope, documents: false, recordings: false });
+const LAYOUT_TWO_SCOPE = layoutTwoScope(DEFAULT_PROJECT_SCOPE);
 /** A layout 2 project's notes, in its own folder. */
 const isNote = (path: string) => /^[^/]+\.md$/i.test(path);
 
@@ -451,9 +457,15 @@ async function pushConnection(config: ServerConfig, platform: ProjectSyncPlatfor
   const folders = workspace ? (await readProjectDetails(workspace.path)).folders ?? [] : [];
   const position = folders.findIndex((folder) => folder.id === id);
   const folder = folders[position];
-  if (!workspace || !folder?.shared || folder.kind === "local") return;
+  if (!workspace || !folder?.shared) return;
+  // A folder on a network drive or in a sync app goes as where it is, never its files: colleagues open it there.
+  const reference = folder.kind === "local" && folder.path ? await driveReference(folder.path, id, position === 0) : undefined;
+  const connection: RemoteProjectConnection | undefined = folder.kind !== "local"
+    ? { id, position, kind: folder.kind, name: folder.name, folderId: folder.folderId ?? null, remote: folder.remote ?? null }
+    : reference ? { id, position, kind: "cloud", name: folder.name, folderId: null, remote: toRemoteFolder(reference) } : undefined;
+  if (!connection) return;
   try {
-    await platform.connections.put(client, link.projectId, { id, position, kind: folder.kind, name: folder.name, folderId: folder.folderId ?? null, remote: folder.remote ?? null });
+    await platform.connections.put(client, link.projectId, connection);
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 403)) throw error;
     await updateProjectFolders(workspace.path, (current) => current.map((entry) => entry.id === id ? { ...entry, shared: false } : entry));
@@ -476,6 +488,8 @@ async function pullConnections(config: ServerConfig, platform: ProjectSyncPlatfo
     ...current.flatMap((folder) => {
       if (!folder.shared) return [folder];
       const theirs = firm.find((entry) => entry.id === folder.id);
+      // This computer's own folder on a drive stays as it is here; no longer at the firm, it is shared no more.
+      if (folder.kind === "local") return [theirs ? folder : { ...folder, shared: false }];
       return theirs ? [{ ...theirs, ...(folder.path ? { path: folder.path } : {}) }] : [];
     }),
     ...firm.filter((entry) => !current.some((folder) => folder.id === entry.id)),
@@ -930,8 +944,9 @@ async function syncDocuments(
   const items = workspace ? await layoutTwo(workspace) !== null : false;
   if (!workspace || !(await folderAvailable(items ? workspace.path : workspaceContentPath(workspace)))) return settled;
   const block = await fileSharingBlock(workspace);
-  const scope = items ? LAYOUT_TWO_SCOPE : folderSettings(link.settings, block).scope;
-  if (!scope.documents && !scope.notes && !scope.recordings && !scope.reviews && scope.calendar === false) {
+  const scope = items ? layoutTwoScope(link.settings.scope) : folderSettings(link.settings, block).scope;
+  // A layout 2 project's connections come along even when nothing else does.
+  if (!items && !scope.documents && !scope.notes && !scope.recordings && !scope.reviews && scope.calendar === false) {
     store.updateLink(link.workspaceId, { lastSyncAt: Date.now(), lastError: null, report: null });
     return settled;
   }
@@ -1001,7 +1016,7 @@ async function syncDocuments(
       stateRoot: workspace.path,
       remote,
       base: store.fileBase(link.projectId),
-      includes: (path) => items ? isNote(path) : scopeIncludes(scope, path, reviewed, attached),
+      includes: (path) => items ? scope.notes && isNote(path) : scopeIncludes(scope, path, reviewed, attached),
       shallow: items,
       reconcile,
       signal: client.signal,
@@ -1529,7 +1544,7 @@ export async function saveProjectSyncSettings(
   if (settings.scope.documents && block === "network_folder") {
     throw new ApiError(409, "project_sync_network_folder", "Files on a network drive are not uploaded: colleagues open them from the same drive.");
   }
-  settings = await layoutTwo(workspace) ? { ...settings, scope: LAYOUT_TWO_SCOPE } : folderSettings(settings, block);
+  settings = await layoutTwo(workspace) ? { ...settings, scope: layoutTwoScope(settings.scope) } : folderSettings(settings, block);
   const store = await projectSyncStore(config);
   const tasks = await taskStore(config);
   const link = store.linkByWorkspace(workspace.id);

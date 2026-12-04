@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { ProjectFolderLocation, ProjectRemote, ProjectRemoteFolder, ProjectSharedFolder } from "@legalwork/types/workspace";
 import { cloudRoots, type CloudRoot } from "./cloud-folder.js";
 import { folderLocation, networkMounts, type Share } from "./folder-location.js";
-import { projectSharedFolderSchema } from "./project-schema.js";
+import { projectSharedFolderSchema, SHARED_FOLDER_CONNECTION } from "./project-schema.js";
 import { readProjectDetails, updateProjectSharedFolders } from "./project-store.js";
 import { workspaceContentPath } from "./project-storage.js";
 import type { WorkspaceInfo } from "./types.js";
@@ -20,7 +20,7 @@ import type { WorkspaceInfo } from "./types.js";
  */
 
 /** References travel to the firm beside storage links, in the project's remote folders, which carry references only. */
-export const SHARED_FOLDER_CONNECTION = "legalwork:shared-folder";
+export { SHARED_FOLDER_CONNECTION };
 const NAMESPACE = "shared:";
 
 type NetworkPlace = { server: string; share: string; path: string };
@@ -116,6 +116,26 @@ function fromRemoteFolder(folder: ProjectRemoteFolder): ProjectSharedFolder[] {
     // A reference a newer app wrote differently: never a storage link either.
     return [];
   }
+}
+
+/** Whether a project's cloud connection is such a reference, not a connected storage's folder. */
+export function isSharedFolderRemote(remote: ProjectRemoteFolder | undefined): remote is ProjectRemoteFolder {
+  return remote?.connectionId === SHARED_FOLDER_CONNECTION;
+}
+
+/** The reference a project's connection carries, when it is one. */
+export function sharedFolderOf(remote: ProjectRemoteFolder | undefined): ProjectSharedFolder | undefined {
+  return isSharedFolderRemote(remote) ? fromRemoteFolder(remote)[0] : undefined;
+}
+
+/**
+ * A project's folder on this computer as colleagues find it again: on a
+ * network drive or inside a sync app's folder (Nextcloud, OneDrive…), by the
+ * connection's own id. None for a folder only here or a whole sync folder.
+ */
+export async function driveReference(path: string, id: string, main: boolean): Promise<ProjectSharedFolder | undefined> {
+  const reference = sharedReference(await folderLocation(path), main);
+  return reference && { ...reference, id };
 }
 
 /** What the firm keeps in one list, apart again: storage links stay the project's remote folders, shared folders go beside them. */
