@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Building2, ChevronRight, FolderPlus, History, Link2, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
+import { Activity, Building2, ChevronRight, FolderPlus, History, Link2, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { openDesktopPath, openDesktopUrl } from "@/app/lib/desktop";
@@ -19,6 +19,7 @@ import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { StorageEntryMenu } from "../session/panel/storage-entry-menu";
 import { DriveMark, driveHint, driveName, isDrive } from "./drive-mark";
 import { FileVersionsDialog } from "./file-versions-dialog";
+import { FolderActivityDialog } from "./folder-activity-dialog";
 import { FolderLinkDialog } from "./folder-link-dialog";
 import { FolderShareDialog } from "./folder-share-dialog";
 import { canEdit, canManage } from "./legal-storage-labels";
@@ -46,6 +47,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const [linking, setLinking] = useState<{ path: string; name: string } | null>(null);
   const [sharing, setSharing] = useState<{ path: string; name: string } | null>(null);
   const [versions, setVersions] = useState<{ path: string; name: string; editable: boolean } | null>(null);
+  const [activity, setActivity] = useState<{ path: string; name: string } | null>(null);
   const dragged = useRef<StorageEntry | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
   const live = useRef(true);
@@ -218,6 +220,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
                   ...(linkable(entry) ? [{ label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) }] : []),
                   // Legal storage's folders are shared at the firm.
                   ...(root.kind === "firm" && entry.kind === "folder" && !entry.limited ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
+                  // Who did what in it: for the folder's managers.
+                  ...(root.kind === "firm" && entry.kind === "folder" && entry.permission === "manager" ? [{ label: t("files.activity.action"), icon: <Activity />, onClick: () => setActivity({ path: entry.path, name: entry.name }) }] : []),
                 ]}>
                 <div role="button" tabIndex={0} draggable={root.writable && !entry.limited} title={entry.limited ? t("files.limited_hint") : entry.localPath ?? entry.path}
                   onClick={() => void open(entry)} onKeyDown={(event) => { if (event.key === "Enter") void open(entry); }}
@@ -267,6 +271,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       current={entries.find((entry) => entry.path === linking.path)?.link}
       onClose={() => setLinking(null)} onSaved={() => { setLinking(null); refresh(); }} />}
     {sharing && root && client && workspaceId && <FolderShareDialog client={client} workspaceId={workspaceId} storageId={root.id} path={sharing.path} name={sharing.name} onClose={() => setSharing(null)} />}
+    {activity && client && workspaceId && <FolderActivityDialog client={client} workspaceId={workspaceId} path={activity.path} name={activity.name} onClose={() => setActivity(null)} />}
     {versions && client && workspaceId && <FileVersionsDialog client={client} workspaceId={workspaceId} path={versions.path} name={versions.name} editable={versions.editable} onClose={() => setVersions(null)} onRestored={refresh} />}
   </div>;
 }

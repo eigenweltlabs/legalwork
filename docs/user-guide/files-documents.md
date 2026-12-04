@@ -54,6 +54,12 @@ Legal storage keeps every saved version of a file. Right-click a file or open it
 
 Restoring needs **Can edit** on the folder.
 
+### Activity
+
+Managers of a folder can see what happened in it and in everything inside it. Right-click the folder or open its **…** menu and choose **Activity…**. The newest entry is at the top, for example **Anna Probe uploaded “Klage.docx” (version 3)**, with when it happened. Entries cover creating, renaming, moving, sharing, linking, deleting and restoring folders, and uploading, renaming, moving, deleting, restoring, restoring versions of and downloading files. Select **Load more** for older entries.
+
+**Activity…** shows only for folders you manage. Activity can't be changed or deleted.
+
 ### Trash
 
 Deleting a folder or file in Legal storage moves it to the Trash; a folder goes there with everything in it. To get it back, open **Legal storage** and select **Trash** at the top. Each item shows where it was, when it was deleted and by whom. Select **Restore** to put it back where it was.

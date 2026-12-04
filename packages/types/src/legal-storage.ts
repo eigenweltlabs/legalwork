@@ -80,6 +80,9 @@ export type DmsAuditEntry = {
   details: Record<string, unknown>;
 };
 
+/** An audit entry as the Files page shows it: with the item's path in the folder now (null when it is no longer there). */
+export type DmsActivityEntry = DmsAuditEntry & { item: string | null };
+
 export type DmsListing = { folder?: DmsFolder | DmsLimitedFolder; path: DmsCrumb[]; folders: (DmsFolder | DmsLimitedFolder)[]; files: DmsFile[] };
 export type DmsFolderInfo = { folder: DmsFolder; path: DmsCrumb[]; inherited: DmsInherited[] };
 export type DmsFileInfo = { file: DmsFile; revisions: DmsRevision[]; path: DmsCrumb[] };

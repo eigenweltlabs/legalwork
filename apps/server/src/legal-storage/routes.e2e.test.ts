@@ -107,3 +107,26 @@ test("the Files page's Legal storage is the firm's DMS: files, versions, trash, 
   const linked: Entry = (await send("GET", `/children?${new URLSearchParams({ path: "Clients" })}`)).body.entries[0];
   expect(linked.link).toMatchObject({ recordId: matter.id, name: "Acme v. Beta" });
 }, 60_000);
+
+test("a folder's activity: its managers see who did what, each item by its path there, a page at a time", async () => {
+  const matters = dms.addFolder({ parentId: null, name: "Matters" });
+  const court = dms.addFolder({ parentId: matters, name: "Court" });
+  const claim = dms.put(court, "Claim.docx", "Claim");
+  const entry = (id: string, action: string, target: { folderId: string; fileId?: string; revision?: number }, details: Record<string, unknown> = {}) =>
+    dms.audits.push({ id, at: `2026-12-0${id}T10:00:00Z`, userId: "user-me", action, folderId: target.folderId, fileId: target.fileId ?? null, revision: target.revision ?? null, details });
+  entry("1", "folder.create", { folderId: court }, { name: "Court" });
+  entry("2", "file.upload", { folderId: court, fileId: claim.id, revision: 1 }, { name: "Claim.docx" });
+  entry("3", "file.download", { folderId: court, fileId: claim.id, revision: 1 });
+
+  const first = await send("GET", `/activity?${new URLSearchParams({ path: "Matters" })}`);
+  expect(first.status).toBe(200);
+  expect(first.body.entries.map((item: { action: string; item: string | null }) => [item.action, item.item])).toEqual([["file.download", "Court/Claim.docx"], ["file.upload", "Court/Claim.docx"]]);
+  const next = await send("GET", `/activity?${new URLSearchParams({ path: "Matters", cursor: first.body.nextCursor })}`);
+  expect(next.body).toMatchObject({ entries: [{ action: "folder.create", item: "Court" }], nextCursor: null });
+
+  // Not a manager: told so.
+  dms.addFolder({ parentId: null, name: "Shared with me", ownerUserId: "user-ben", permission: "editor" });
+  const refused = await send("GET", `/activity?${new URLSearchParams({ path: "Shared with me" })}`);
+  expect(refused.status).toBe(403);
+  expect(refused.body).toMatchObject({ code: "legal_storage_activity_managers" });
+});

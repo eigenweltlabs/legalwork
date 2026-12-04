@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import type { DmsCrumb, DmsFile, DmsFolder, DmsLimitedFolder, DmsRevision, DmsRole, DmsTrashItem } from "@legalwork/types/legal-storage";
+import type { DmsAuditEntry, DmsCrumb, DmsFile, DmsFolder, DmsLimitedFolder, DmsRevision, DmsRole, DmsTrashItem } from "@legalwork/types/legal-storage";
 
 import { ApiError } from "../errors.js";
 import type { LegalStorage } from "./client.js";
@@ -22,6 +22,8 @@ export type FakeLegalStorage = LegalStorage & {
   put(folderId: string, name: string, content: string): DmsFile;
   content(folderId: string, name: string): string | null;
   calls: string[];
+  /** What the firm's audit holds, oldest first. */
+  audits: DmsAuditEntry[];
 };
 
 const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
@@ -32,6 +34,7 @@ export function fakeLegalStorage(me = "user-me"): FakeLegalStorage {
   const folders = new Map<string, Folder>();
   const files = new Map<string, File>();
   const calls: string[] = [];
+  const audits: DmsAuditEntry[] = [];
   let clock = Date.parse("2026-12-01T10:00:00Z");
   const now = () => new Date(clock += 1000).toISOString();
 
@@ -78,7 +81,7 @@ export function fakeLegalStorage(me = "user-me"): FakeLegalStorage {
   const deletedAt = new Map<string, string>();
 
   const storage: FakeLegalStorage = {
-    folders, files, calls,
+    folders, files, calls, audits,
     addFolder({ parentId, name, ownerUserId = me, permission = "manager", shared = false }) {
       const id = randomUUID(), at = now();
       folders.set(id, { id, parentId, name, ownerUserId, permission, access: "members", orgRole: "editor", members: [], record: null, shared, createdAt: at, updatedAt: at, deleted: false });
@@ -236,6 +239,18 @@ export function fakeLegalStorage(me = "user-me"): FakeLegalStorage {
       file.revisions.push(revision);
       const { content: _content, ...wired } = revision;
       return wired;
+    },
+    async audit(id, cursor) {
+      const folder = live(id);
+      if (folder?.permission !== "manager") throw failure(403, "only a manager of this folder may do that");
+      const inFolder = (entry: DmsAuditEntry) => {
+        const at = entry.fileId ? files.get(entry.fileId)?.folderId ?? entry.folderId : entry.folderId;
+        return crumbs(at).some((crumb) => crumb.id === id);
+      };
+      const newest = audits.filter(inFolder).reverse();
+      const from = cursor ? newest.findIndex((entry) => entry.id === cursor) + 1 : 0;
+      const page = newest.slice(from, from + 2);
+      return { entries: page, nextCursor: from + 2 < newest.length ? page.at(-1)?.id ?? null : null };
     },
     async trash() {
       const items: DmsTrashItem[] = [];

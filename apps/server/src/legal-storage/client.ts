@@ -1,6 +1,6 @@
 import { open } from "node:fs/promises";
 import type {
-  DmsAccess, DmsFile, DmsFileInfo, DmsFolder, DmsFolderInfo, DmsInherited, DmsLimitedFolder, DmsListing, DmsRecord, DmsRevision, DmsSharingInput, DmsTrashItem, DmsTree,
+  DmsAccess, DmsAuditEntry, DmsFile, DmsFileInfo, DmsFolder, DmsFolderInfo, DmsInherited, DmsLimitedFolder, DmsListing, DmsRecord, DmsRevision, DmsSharingInput, DmsTrashItem, DmsTree,
 } from "@legalwork/types/legal-storage";
 import { z } from "zod";
 
@@ -41,6 +41,8 @@ export type LegalStorage = {
   restoreFile(id: string): Promise<void>;
   restoreRevision(id: string, n: number): Promise<DmsRevision>;
   trash(): Promise<DmsTrashItem[]>;
+  /** Who did what in a folder and everything in it, newest first, a page at a time (managers). Stand-ins in tests may leave it out. */
+  audit?(id: string, cursor?: string): Promise<{ entries: DmsAuditEntry[]; nextCursor: string | null }>;
 };
 
 const role = z.enum(["viewer", "editor", "manager"]);
@@ -62,6 +64,10 @@ const revisionSchema: z.ZodType<DmsRevision> = z.object({
   number: z.number(), sha256: z.string(), size: z.number(), contentType: z.string(), createdAt: z.string(), createdByUserId: z.string(), restoredFrom: z.number().nullable(),
 });
 const inheritedSchema: z.ZodType<DmsInherited> = z.object({ id: z.string(), name: z.string(), ownerUserId: z.string(), access: z.enum(["org", "members"]), orgRole: role, members });
+const auditSchema: z.ZodType<DmsAuditEntry> = z.object({
+  id: z.string(), at: z.string(), userId: z.string(), action: z.string(), folderId: z.string().nullable(), fileId: z.string().nullable(),
+  revision: z.number().nullable(), details: z.record(z.string(), z.unknown()),
+});
 const trashSchema: z.ZodType<DmsTrashItem> = z.object({
   kind: z.enum(["folder", "file"]), id: z.string(), name: z.string(), path: z.array(z.string()), deletedAt: z.string(), deletedByUserId: z.string(),
 });
@@ -205,6 +211,10 @@ export function dmsClient(client: IntakeClient): LegalStorage {
     },
     restoreFile: (fileId) => done("POST", `/files/${id(fileId)}/restore`),
     restoreRevision: async (fileId, n) => (await call(z.object({ revision: revisionSchema }), "POST", `/files/${id(fileId)}/revisions/${n}/restore`)).revision,
+    audit: async (folderId, cursor) => {
+      const page = await call(z.object({ entries: z.array(auditSchema), nextCursor: z.string().nullable() }), "GET", `/folders/${id(folderId)}/audit${cursor ? `?cursor=${id(cursor)}` : ""}`);
+      return { entries: page.entries, nextCursor: page.nextCursor };
+    },
     async trash() {
       const items: DmsTrashItem[] = [];
       const seen = new Set<string>();

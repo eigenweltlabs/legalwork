@@ -534,6 +534,23 @@ export function registerStorageRoutes({
     }
     return jsonResponse({ localPath: copy.path });
   });
+  // Who did what in a folder and everything in it, newest first (its managers): each item by its path there now.
+  addRoute(routes, "GET", `${legalStorageBase}/activity`, "client", async (ctx) => {
+    await workspace(ctx);
+    const { storage, adapter } = await legalStorageHere();
+    const place = await adapter.folderAt(storagePath(ctx.url.searchParams.get("path") ?? "", false));
+    const folder = place.listing.folder;
+    const refused = () => new ApiError(403, "legal_storage_activity_managers", "Only someone who manages this folder can see its activity.");
+    if (!place.id || !folder || folder.permission !== "manager") throw refused();
+    if (!storage.audit) throw new ApiError(404, "legal_storage_activity_unavailable", "This firm's Legal storage keeps no activity yet.");
+    const cursor = ctx.url.searchParams.get("cursor") ?? undefined;
+    const [page, tree] = await Promise.all([
+      storage.audit(place.id, cursor).catch((error: unknown) => { throw error instanceof ApiError && error.status === 403 ? refused() : error; }),
+      storage.tree(place.id),
+    ]);
+    const paths = new Map([[place.id, folder.name], ...tree.folders.map((item): [string, string] => [item.id, item.path]), ...tree.files.map((item): [string, string] => [item.id, item.path])]);
+    return jsonResponse({ entries: page.entries.map((entry) => ({ ...entry, item: paths.get(entry.fileId ?? entry.folderId ?? "") ?? null })), nextCursor: page.nextCursor });
+  });
   addRoute(routes, "GET", `${legalStorageBase}/trash`, "client", async (ctx) => {
     await workspace(ctx);
     return jsonResponse({ items: await (await legalStorageHere()).storage.trash() });
