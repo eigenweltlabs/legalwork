@@ -323,13 +323,13 @@ Legal storage main folder, which reached the firm. Not run live: a real
 SharePoint or Google Drive account, a computer without a firm.
 
 Known limits:
-- Tabular Reviews sync as items, but the document paths inside a review are
-  this computer's paths; a colleague's review of documents outside the main
-  folder may not resolve them.
+- Tabular Reviews sync as items with portable document references
+  (`lw-folder:<connectionId>/<path>`); a reference into a folder a colleague
+  doesn't have stays unavailable for them.
 - Cloud mirrors are tested live with WebDAV only, not with SharePoint or Google Drive accounts.
 - Projects made before this change keep the legacy layout; they are not
   migrated.
-- Admin takeover of a departed owner's folders, an audit screen and a purge
+- Admin takeover of a departed owner's folders and a purge
   or retention policy are not built.
 - `0002_legal_storage.sql` deletes `kind='folder'` project rows and drops
   `projects.parent_id`: safe only because 0001's folders never left this
