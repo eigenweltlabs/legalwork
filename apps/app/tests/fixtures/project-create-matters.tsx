@@ -258,41 +258,51 @@ try {
   assert.ok(document.body.textContent?.includes("Approved matter"), "A named matter role remains visible rather than becoming the generic Add Matter field");
   assert.ok(document.querySelector('button[aria-label="Edit Approved matter"]'));
   assert.ok(![...document.querySelectorAll("button")].some(item => ["Link Matter", "Link Client"].includes(item.textContent?.trim() ?? "")));
-  // Folders: by default a new folder in Legal storage named after the project; another chosen there joins it.
+  // Folders: none until the user adds one (the project then gets its own folder on this computer); the first added is the main folder.
   await render(false);
   await render(true, null, "workspace-1");
   await type(t("projects.name"), "Acme: claim");
-  assert.ok(document.body.textContent?.includes(t("project_folders.default_legal_storage", { name: "Acme- claim" })), "The default folder is named after the project");
-  await act(async () => button(t("project_folders.add_another")).click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  const legalStorage = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === `${t("files.legalwork_storage")}${t("project_folders.legal_storage_hint")}`);
-  assert.ok(legalStorage, "The folder dialog offers Legal storage");
-  await act(async () => legalStorage.click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.ok(document.body.textContent?.includes(t("project_folders.none_chosen")), "No folder is shown before one is added");
+  assert.equal(document.querySelector("fieldset ul"), null);
+  await act(async () => button(t("projects.create")).click());
+  assert.equal(submissions.at(-1)?.folders, undefined, "Without a folder, the server makes the project's own");
+  assert.equal(submissions.at(-1)?.folderMode, "default");
+  await render(false);
+  await render(true, null, "workspace-1");
+  await type(t("projects.name"), "Acme: claim");
+  const openLegalStorage = async (label: string) => {
+    await act(async () => button(label).click());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    const legalStorage = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === `${t("files.legalwork_storage")}${t("project_folders.legal_storage_hint")}`);
+    assert.ok(legalStorage, "The folder dialog offers Legal storage");
+    await act(async () => legalStorage.click());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  };
+  await openLegalStorage(t("project_folders.add_first"));
   assert.equal(button(t("folders.use_folder")).disabled, true, "The top of Legal storage is no folder");
   await act(async () => button("Clients").click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   await act(async () => button(t("folders.use_folder")).click());
-  assert.ok(document.body.textContent?.includes(t("project_folders.main")), "The first of several folders is the main folder");
-  await act(async () => button(t("projects.create")).click());
-  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage-new", parentId: null, name: "Acme- claim" }, { kind: "legal-storage", folderId: clientsFolderId }]);
-  assert.equal(submissions.at(-1)?.name, "Acme: claim");
-  // Change… replaces the new folder: the project gets the folder chosen alone.
-  await render(false);
-  await render(true, null, "workspace-1");
-  await type(t("projects.name"), "Beta");
-  await act(async () => button(t("project_folders.change")).click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  const place = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === `${t("files.legalwork_storage")}${t("project_folders.legal_storage_hint")}`);
-  assert.ok(place);
-  await act(async () => place.click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  await act(async () => button("Clients").click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  await act(async () => button(t("folders.use_folder")).click());
+  assert.ok(!document.body.textContent?.includes(t("project_folders.none_chosen")));
   assert.ok(!document.body.textContent?.includes(t("project_folders.main_hint")), "One folder needs no word on the main folder");
   await act(async () => button(t("projects.create")).click());
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }]);
+  assert.equal(submissions.at(-1)?.name, "Acme: claim");
+  // Change… replaces the main folder; removing the last folder brings back the project's own.
+  await render(false);
+  await render(true, null, "workspace-1");
+  await type(t("projects.name"), "Beta");
+  await openLegalStorage(t("project_folders.add_first"));
+  await act(async () => button("Clients").click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => button(t("folders.use_folder")).click());
+  assert.ok(button(t("project_folders.change")));
+  const removeClients = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("project_folders.remove_named", { name: "Clients" })}"]`);
+  assert.ok(removeClients);
+  await act(async () => removeClients.click());
+  assert.ok(document.body.textContent?.includes(t("project_folders.none_chosen")));
+  await act(async () => button(t("projects.create")).click());
+  assert.equal(submissions.at(-1)?.folders, undefined);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

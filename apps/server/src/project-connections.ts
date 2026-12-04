@@ -250,27 +250,16 @@ const sameFolder = (a: ProjectFolder, b: ProjectFolder) => a.kind === b.kind && 
   : a.kind === "legal-storage" ? a.folderId === b.folderId
   : a.remote?.connectionId === b.remote?.connectionId && (a.remote?.folder.id ? a.remote.folder.id === b.remote?.folder.id : a.remote?.folder.path === b.remote?.folder.path));
 
-/** A new Legal storage folder named after the project; when the firm can't take it now, `<home>/files`. */
-async function defaultConnection(config: ServerConfig, workspace: WorkspaceInfo): Promise<ProjectFolder> {
-  const name = workspace.displayName?.trim() || workspace.name;
-  const storage = await legalStorage(config).catch(() => null);
-  const folder = await storage?.createFolder({ parentId: null, name, unique: true }).catch((error: unknown) => {
-    console.warn("[project-folders] Legal storage could not take the new project's folder; it starts on this computer.", error instanceof Error ? error.message : error);
-    return null;
-  });
-  if (folder) return { id: randomUUID(), kind: "legal-storage", name: folder.name, folderId: folder.id, shared: true };
+/** The project's own folder on this computer, `<home>/files`: a plain folder, as before connections. */
+async function defaultConnection(workspace: WorkspaceInfo): Promise<ProjectFolder> {
   const own = join(workspace.path, "files");
   await mkdir(own, { recursive: true });
-  return { id: randomUUID(), kind: "local", name, path: await canonicalFilePath(own), shared: false };
+  return { id: randomUUID(), kind: "local", name: workspace.displayName?.trim() || workspace.name, path: await canonicalFilePath(own), shared: false };
 }
 
-/**
- * A new project's connections: those chosen, or the default — a new Legal
- * storage folder named after the project, private to its owner, when this
- * computer is signed in to a firm with Legal storage; else `<home>/files`.
- */
+/** A new project's connections: those chosen, or its own folder on this computer. */
 export async function createProjectConnections(config: ServerConfig, workspace: WorkspaceInfo, inputs: ProjectFolderInput[], cloud?: CloudReference): Promise<WorkspaceInfo> {
-  const folders: ProjectFolder[] = inputs.length ? [] : [await defaultConnection(config, workspace)];
+  const folders: ProjectFolder[] = inputs.length ? [] : [await defaultConnection(workspace)];
   for (const input of inputs) {
     const folder = await resolveFolderInput(config, workspace, input, cloud);
     if (!folders.some((other) => sameFolder(other, folder))) folders.push(folder);

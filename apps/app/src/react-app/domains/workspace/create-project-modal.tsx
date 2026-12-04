@@ -3,14 +3,13 @@ import { useProjectTemplateCatalog } from "./project-template-catalog";
 import { ProjectTemplateSelect } from "./project-template-select";
 import { projectFieldsSchema, type ProjectField, type ProjectFolderInput, type ProjectRecordReference } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
-import { FolderKindIcon, folderNameFor, useFolderPicker, validFolderName, type PickedFolder } from "./project-folder-picker";
+import { FolderKindIcon, useFolderPicker, type PickedFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Briefcase, ChevronRight, Eye, Plus, Settings2, X } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -35,7 +34,7 @@ export type CreateProjectInput = {
   initializeFromFolders?: boolean;
   /** The project's folders, main first. */
   folders?: ProjectFolderInput[];
-  /** Without `folders`: a new folder named after the project, in Legal storage when signed in to a firm, else on this computer. */
+  /** Without `folders`: the project's own folder on this computer. */
   folderMode?: "default";
 };
 
@@ -73,39 +72,22 @@ export function CreateProjectModal(props: {
   const fields = editedFields ?? templateFields;
   const quickFields = fields.filter(isProjectQuickAction);
   const detailFields = fields.filter(field => !isProjectQuickAction(field));
-  // The folders: a new one named after the project until the user chooses (`withDefault`), then theirs, main first.
+  // The folders the user chose, main first. None: the project gets its own folder on this computer.
   const [chosen, setChosen] = useState<PickedFolder[]>([]);
-  const [withDefault, setWithDefault] = useState(true);
   const picker = useFolderPicker({
     client: props.client, workspaceId: props.workspaceId ?? null, enabled: props.open, newFolderName: name,
-    // `main`: Change… replaces the main folder (the new one named after the project, or the first chosen).
+    // `main`: Change… replaces the main folder.
     onPick: (folder, main) => {
       const others = chosen.filter((item) => JSON.stringify(item.input) !== JSON.stringify(folder.input));
-      setChosen(main ? [folder, ...(withDefault ? others : others.filter((item) => item !== chosen[0]))] : [...others, folder]);
-      if (main) setWithDefault(false);
+      setChosen(main ? [folder, ...others.filter((item) => item !== chosen[0])] : [...others, folder]);
     },
   });
-  const legalStorage = picker.places.legalStorage;
-  const remove = (folder: PickedFolder | null) => {
-    if (!folder) { setWithDefault(false); return; }
-    const next = chosen.filter((item) => item !== folder);
-    setChosen(next);
-    // Never no folder: the new one named after the project comes back.
-    if (!next.length) setWithDefault(true);
-  };
-  const defaultFolder = folderNameFor(name);
-  // A new folder on this computer is the server's own default only: it takes no further folders.
-  const canAdd = picker.available && chosen.length < 30 && (!withDefault || legalStorage);
-  // The new folder named after the project goes along explicitly only in Legal storage; the one on this computer is the server's default alone.
-  const explicitDefault = withDefault && chosen.length > 0 && legalStorage;
-  const folders: ProjectFolderInput[] | undefined = withDefault && !chosen.length ? undefined
-    : [...(explicitDefault ? [{ kind: "legal-storage-new" as const, parentId: null, name: defaultFolder }] : []), ...chosen.map((folder) => folder.input)];
-  const foldersValid = !explicitDefault || validFolderName(defaultFolder);
-  const folderCount = chosen.length + (withDefault ? 1 : 0);
-  const folderHint = useId();
+  const remove = (folder: PickedFolder) => setChosen(chosen.filter((item) => item !== folder));
+  const canAdd = picker.available && chosen.length < 30;
+  const folders: ProjectFolderInput[] | undefined = chosen.length ? chosen.map((folder) => folder.input) : undefined;
   // The main folder brings its matter and client: filled in live where the user picked none, and replaced when another folder becomes main.
   const filled = useRef<Record<string, string[]>>({});
-  const records = withDefault ? undefined : chosen[0]?.records;
+  const records = chosen[0]?.records;
   const recordsKey = JSON.stringify(records ?? {});
   useEffect(() => {
     const directoryId = (records?.matter ?? records?.client)?.directoryId;
@@ -159,7 +141,6 @@ export function CreateProjectModal(props: {
       setInitializeFromFolders(false);
       setTemplateError(null);
       setChosen([]);
-      setWithDefault(true);
       filled.current = {};
     }
   }, [props.open]);
@@ -189,7 +170,7 @@ export function CreateProjectModal(props: {
           onSubmit={(event) => {
             if (event.target !== event.currentTarget) return;
             event.preventDefault();
-            if (!catalog.ready || props.submitting || creatingRecord || !projectName || !foldersValid) return;
+            if (!catalog.ready || props.submitting || creatingRecord || !projectName) return;
             void props.onConfirm({
               name: projectName,
               ...(editedFields !== null ? { projectFields: editedFields } : { templateId }),
@@ -201,7 +182,7 @@ export function CreateProjectModal(props: {
         >
           <InputGroup className="h-12 rounded-xl bg-background">
             <InputGroupAddon className="h-full border-r border-border px-4 text-foreground"><Briefcase className="size-5" /></InputGroupAddon>
-            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} aria-invalid={Boolean(name.trim()) && !foldersValid} aria-describedby={!foldersValid ? folderHint : undefined} placeholder={t("projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => setName(event.target.value)} />
+            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} placeholder={t("projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => setName(event.target.value)} />
           </InputGroup>
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -223,19 +204,16 @@ export function CreateProjectModal(props: {
           </div>
           <fieldset disabled={props.submitting} className="min-w-0 space-y-2">
             <legend className="mb-2 text-sm font-medium">{t("project_folders.title")}</legend>
-            <ul className="divide-y divide-border rounded-xl border border-border">
-              {withDefault && <FolderRow kind={legalStorage ? "legal-storage" : "local"} main={chosen.length > 0}
-                name={!legalStorage ? t("project_folders.default_computer") : defaultFolder ? t("project_folders.default_legal_storage", { name: defaultFolder }) : t("project_folders.default_legal_storage_unnamed")}
-                onChange={picker.available ? () => choose(true) : undefined} onRemove={chosen.length ? () => remove(null) : undefined} />}
-              {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={!withDefault && index === 0 && chosen.length > 1} readOnly={folder.readOnly}
+            {chosen.length > 0 && <ul className="divide-y divide-border rounded-xl border border-border">
+              {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={index === 0 && chosen.length > 1} readOnly={folder.readOnly}
                 name={folder.name} detail={folder.input.kind === "legal-storage-new" ? t("project_folders.new_folder_in", { place: folder.location }) : folder.location}
-                onChange={!withDefault && index === 0 ? () => choose(true) : undefined} onRemove={withDefault || chosen.length > 1 ? () => remove(folder) : undefined} />)}
-            </ul>
+                onChange={index === 0 ? () => choose(true) : undefined} onRemove={() => remove(folder)} />)}
+            </ul>}
             <div className="flex min-w-0 items-center justify-between gap-3">
-              <p id={folderHint} className={cn("min-w-0 text-xs", !foldersValid && name.trim() ? "text-destructive" : "text-muted-foreground")}>
-                {name.trim() && !foldersValid ? t("storage.invalid_name") : folderCount > 1 ? t("project_folders.main_hint") : null}
+              <p className="min-w-0 text-xs text-muted-foreground">
+                {!chosen.length ? t("project_folders.none_chosen") : chosen.length > 1 ? t("project_folders.main_hint") : null}
               </p>
-              {canAdd && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => choose(false)}><Plus className="size-3.5" />{t("project_folders.add_another")}</Button>}
+              {canAdd && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => choose(false)}><Plus className="size-3.5" />{t(chosen.length ? "project_folders.add_another" : "project_folders.add_first")}</Button>}
             </div>
           </fieldset>
           <div className="flex items-start justify-between gap-5 border-t border-border/60 pt-5">
@@ -259,7 +237,7 @@ export function CreateProjectModal(props: {
             </Button>
             <Button
               type="submit"
-              disabled={props.submitting || Boolean(creatingRecord) || !catalog.ready || !projectName || !foldersValid || !props.client}
+              disabled={props.submitting || Boolean(creatingRecord) || !catalog.ready || !projectName || !props.client}
             >
               {props.submitting ? t("projects.creating") : t(setup ? "projects.setup.create" : "projects.create")}
             </Button>

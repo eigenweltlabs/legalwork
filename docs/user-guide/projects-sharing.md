@@ -16,18 +16,17 @@ For a direct client link, choose **Link Client**, search by name and select a re
 
 All links are optional. Existing records can be selected with read access; creating a new one requires Back Office editing permission. The template's selection rules remain in effect. Unavailable or archived records cannot be newly assigned. If project creation fails, its selections stay in the dialog. A matter explicitly created with **Create and select** remains in Back Office if you later cancel the project. For an already initialized project folder, change its linked records from **Project Home** instead.
 
-To create a project, choose **New project**, enter the **Project name** and, if you like, a template and linked records. Under **Folders**, the dialog shows the folder the project gets:
+To create a project, choose **New project**, enter the **Project name** and, if you like, a template and linked records. The project's name and its folders are independent of each other.
 
-- **New folder in Legal storage: “…”** when this computer is signed in to your firm. LegalWork makes a new folder named after the project at the top of Legal storage. Only you have access to it until you share it.
-- **New folder on this computer** when it is not. LegalWork makes a folder for the project's documents on this computer.
+Under **Folders**, choose the folders the project works with. If you choose none, the dialog says **No folder chosen**, and LegalWork makes a plain folder for the project's documents on this computer. You can add more folders to the project later, or copy that folder into Legal storage.
 
-To use another folder, choose **Change…**. To work with more than one folder, choose **Add another folder…**. With Legal storage or a connected storage, both open **Choose a folder**:
+To add a folder, choose **Add folder…**, and for each further one **Add another folder…**. With Legal storage or a connected storage, both open **Choose a folder**:
 
 1. Select **Legal storage** and open folders until the folder you want is open, then choose **Use this folder**. A folder you can only view can be used too: it shows **View only**, and the assistant only reads it. To make a new folder, choose **New folder here** (at the top of Legal storage or in a folder you can add to), enter its name and choose **Use new folder**.
 2. Or select a connected storage, such as SharePoint or Google Drive, open the folder you want and choose **Use this folder**.
 3. Or select **Choose a folder on this computer…** and pick any folder, including folders on network drives and in cloud sync folders.
 
-On a computer without Legal storage or connected storage, **Change…** opens your computer's own folder window straight away, and **Add another folder…** appears once you have chosen a folder instead of the new one.
+On a computer without Legal storage or connected storage, **Add folder…** opens your computer's own folder window straight away. To replace the first folder, choose **Change…** next to it.
 
 Each folder shows where it is. With several folders, the first is marked **Main**: new files go there. Remove a folder with its ×. Finish with **Create project**. If the main folder in Legal storage is linked to a client or matter, the project's **Matter** and **Client** are filled in from it unless you chose them yourself.
 

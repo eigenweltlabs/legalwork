@@ -144,10 +144,9 @@ their content folder shows as their main folder, read-only in shape.
 
 `POST /workspaces/local` gains `folders?: ProjectFolderInput[]`
 (`{ kind: "legal-storage", folderId } | { kind: "legal-storage-new", parentId?: string | null, name } | { kind: "local", path } | { kind: "cloud", remote }`).
-None given → the default, as today: a new Legal storage folder named after the
-project at the top of Legal storage (private to the owner) when this computer
-is signed in to a firm with Legal storage; otherwise a new folder on this
-computer, `<home>/files` (as Local projects today). The new project is layout 2.
+None given → the default, as on dev: the project's own plain folder on this
+computer, `<home>/files`, whether or not it is signed in to a firm. Create
+project shows no folder until one is added. The new project is layout 2.
 
 ### Connections API (local server, `/workspace/:id/project/folders/v2`)
 
@@ -298,8 +297,8 @@ Local server:
 
 1. Notes and reviews: local files in the engine folder, rows at the firm.
 2. Existing projects are not migrated (legacy layout keeps syncing as before).
-3. Default folder: new Legal storage folder at the top when signed in to a
-   firm, else `<home>/files`.
+3. Default folder: the project's own folder on this computer, `<home>/files`
+   (no folder is made in Legal storage unless one is chosen).
 4. Cloud connections are mirrored like Legal storage folders and can be
    copied into Legal storage.
 5. No purge/retention yet: trash and revisions are kept forever.

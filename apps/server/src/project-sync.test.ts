@@ -1918,6 +1918,9 @@ async function layoutTwoProject(config: ServerConfig, name: string, folders: Pro
   return createProjectConnections(config, workspace, folders);
 }
 
+/** A new folder at the top of Legal storage, as the project's main folder. */
+const inLegalStorage = (name: string): ProjectFolderInput[] => [{ kind: "legal-storage-new", parentId: null, name }];
+
 const registered = (config: ServerConfig, id: string) => config.workspaces.find((workspace) => workspace.id === id)!;
 
 async function writeNote(path: string, text: string) {
@@ -1928,7 +1931,7 @@ async function writeNote(path: string, text: string) {
 }
 
 describe("projects with folder connections (layout 2)", () => {
-  test("a new project gets a new Legal storage folder named after it, or a folder on this computer without a firm", async () => {
+  test("a new project without a chosen folder gets its own folder on this computer, signed in to a firm or not; one in Legal storage is its main folder", async () => {
     const legal = fakeLegalStorage();
     const owner = await machine("user_anna", "Anna");
     const offline = await layoutTwoProject(owner.config, "Offline");
@@ -1936,7 +1939,10 @@ describe("projects with folder connections (layout 2)", () => {
     expect(workspaceContentPath(offline)).toBe(join(offline.path, "files"));
 
     legal.signIn(owner.config, owner.userId);
-    const akte = await layoutTwoProject(owner.config, "Akte");
+    const plain = await layoutTwoProject(owner.config, "Plain");
+    expect(await readProjectDetails(plain.path)).toMatchObject({ folders: [{ kind: "local", path: join(plain.path, "files"), shared: false }] });
+    expect(legal.folders.size).toBe(0);
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
     const [main] = (await readProjectDetails(akte.path)).folders ?? [];
     expect(main).toMatchObject({ kind: "legal-storage", name: "Akte", shared: true });
     expect(legal.folders.get(main.folderId ?? "")).toMatchObject({ name: "Akte", parentId: null, ownerUserId: owner.userId });
@@ -1949,7 +1955,7 @@ describe("projects with folder connections (layout 2)", () => {
     const legal = fakeLegalStorage();
     const owner = await machine("user_anna", "Anna");
     legal.signIn(owner.config, owner.userId);
-    const akte = await layoutTwoProject(owner.config, "Akte");
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
     const papers = join(owner.dir, "Unterlagen");
     await mkdir(papers);
     const precedents = legal.addFolder({ name: "Muster", ownerUserId: "user_carl", members: { [owner.userId]: "viewer" } });
@@ -2042,7 +2048,7 @@ describe("projects with folder connections (layout 2)", () => {
     const member = await machine("user_ben", "Ben");
     legal.signIn(owner.config, owner.userId);
     legal.signIn(member.config, member.userId);
-    const akte = await layoutTwoProject(owner.config, "Akte");
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
     const acme = legal.addFolder({ name: "Acme", ownerUserId: owner.userId, members: { [member.userId]: "editor" } });
     legal.folders.get(acme)?.files.set("engagement.txt", "Engagement letter");
     const papers = join(owner.dir, "Unterlagen");
@@ -2105,7 +2111,7 @@ describe("projects with folder connections (layout 2)", () => {
     const member = await machine("user_ben", "Ben");
     legal.signIn(owner.config, owner.userId);
     legal.signIn(member.config, member.userId);
-    const akte = await layoutTwoProject(owner.config, "Akte");
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
     await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
     await runProjectSync(owner.config, { platform });
     const [stored] = projects.values();
@@ -2216,7 +2222,7 @@ describe("projects with folder connections (layout 2)", () => {
     const owner = await machine("user_anna", "Anna");
     legal.signIn(owner.config, owner.userId);
     legal.startSyncing();
-    const akte = await layoutTwoProject(owner.config, "Akte");
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
     const [main] = (await readProjectDetails(akte.path)).folders ?? [];
     const folderId = main.folderId ?? "";
     expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(join(akte.path, "files"));
@@ -2317,7 +2323,7 @@ describe("projects with folder connections (layout 2)", () => {
     cleanups.push(async () => { for (const spy of spies) spy.mockRestore(); });
     const firm = { ...platform, items: projectItemsStorage };
 
-    const akte = await layoutTwoProject(owner.config, "Akte");
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
     const [main] = (await readProjectDetails(akte.path)).folders ?? [];
     legal.folders.get(main.folderId ?? "")?.members.set(member.userId, "editor");
     const acme = legal.addFolder({ name: "Acme", ownerUserId: owner.userId, members: { [member.userId]: "editor" } });
