@@ -164,10 +164,10 @@ function PlaceRow(props: { icon: ReactNode; name: string; detail: string; onClic
 }
 
 /**
- * One place, browsed down to the folder to use (never a storage's top). New
- * folder makes a folder where the user may add folders and opens it, to make
- * the next one in it or to use it. In Legal storage a folder they may only
- * view can be used, read only.
+ * One place, browsed to the folder to use (never a storage's top): the one
+ * selected, else the one open. New folder makes a folder where the user may
+ * add folders and selects it; opening it makes the next one in it. In Legal
+ * storage a folder they may only view can be used, read only.
  */
 function PlaceBrowser(props: {
   client: LegalworkServerClient;
@@ -183,6 +183,7 @@ function PlaceBrowser(props: {
   const storageWorkspace = place.kind === "cloud" ? place.source.sourceWorkspaceId : props.workspaceId ?? "";
   const rootName = place.kind === "cloud" ? place.source.name : t("files.legalwork_storage");
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
+  const [selected, setSelected] = useState<FolderCrumb | null>(null);
   const [naming, setNaming] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -190,14 +191,19 @@ function PlaceBrowser(props: {
   const listing = useStorageFolder(props.client, storageWorkspace, storageId, trail.at(-1)?.path ?? "");
   const here = listing.data?.pages[0]?.folder;
   const open = trail.at(-1);
+  // What Use takes: the folder selected (its listing says what the user may do there), else the one open.
+  const target = selected ? [...trail, selected] : trail;
+  const chosen = target.at(-1);
+  const chosenListing = useStorageFolder(props.client, storageWorkspace, storageId, chosen?.path ?? "");
+  const info = chosenListing.data?.pages[0]?.folder;
   // A folder seen by name only takes nothing; at Legal storage's top, anyone makes folders.
   const listed = Boolean(listing.data && !here?.limited);
   const canName = listed && (!legal || !open || (Boolean(open.id) && canAddTo(here?.permission)));
-  const usable = naming === null && listed && Boolean(open) && (!legal || Boolean(open?.id));
-  const readOnly = legal && Boolean(open) && here?.permission === "viewer";
-  const parents = [rootName, ...trail.slice(0, -1).map((crumb) => crumb.name)].join(" › ");
+  const usable = naming === null && Boolean(chosenListing.data && !info?.limited) && Boolean(chosen) && (!legal || Boolean(chosen?.id));
+  const readOnly = legal && Boolean(chosen) && info?.permission === "viewer";
+  const parents = [rootName, ...target.slice(0, -1).map((crumb) => crumb.name)].join(" › ");
   const invalid = Boolean(naming) && naming !== null && !validFolderName(naming);
-  const go = (next: FolderCrumb[]) => { setTrail(next); setNaming(null); setFailed(null); };
+  const go = (next: FolderCrumb[]) => { setTrail(next); setSelected(null); setNaming(null); setFailed(null); };
   const create = async () => {
     const name = naming?.trim().normalize("NFC") ?? "";
     if (creating || !validFolderName(name)) return;
@@ -208,9 +214,9 @@ function PlaceBrowser(props: {
       await props.client.createStorageFolder(storageWorkspace, storageId, parent ? `${parent}/${name}` : name);
       const entries = ((await listing.refetch()).data?.pages ?? []).flatMap((page) => page.entries);
       const made = entries.find((entry) => entry.kind === "folder" && entry.name.normalize("NFC") === name);
-      // The new folder opens; one not listed yet stays in the list above.
-      if (made) go([...trail, { path: made.path, name: made.name, id: made.id }]);
-      else setNaming(null);
+      // The new folder is selected: Use takes it, opening it makes the next one in it.
+      setSelected(made ? { path: made.path, name: made.name, id: made.id } : null);
+      setNaming(null);
     } catch (error) {
       setFailed(error instanceof Error ? error.message : t("storage.failed"));
     } finally {
@@ -219,15 +225,15 @@ function PlaceBrowser(props: {
   };
   const use = () => {
     if (!usable) return;
-    if (place.kind === "cloud" && open) {
-      props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: open.path }, kind: "cloud", name: open.name, location: parents });
-    } else if (open?.id) {
-      props.onPick({ input: { kind: "legal-storage", folderId: open.id }, kind: "legal-storage", name: open.name, location: parents, records: here?.records, ...(readOnly ? { readOnly } : {}) });
+    if (place.kind === "cloud" && chosen) {
+      props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: chosen.path }, kind: "cloud", name: chosen.name, location: parents });
+    } else if (chosen?.id) {
+      props.onPick({ input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, ...(readOnly ? { readOnly } : {}) });
     }
   };
   return <>
     <StorageFolderPicker client={props.client} workspaceId={storageWorkspace} storageId={storageId} name={rootName} trail={trail}
-      onChange={go} onLeave={props.onBack}
+      onChange={go} onLeave={props.onBack} selected={selected?.path} onSelect={(folder) => setSelected(selected?.path === folder.path ? null : folder)}
       action={canName && naming === null ? <Button type="button" variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => { setNaming(""); setFailed(null); }}>
         <FolderPlus />{t("files.new_folder")}
       </Button> : null}>
@@ -244,7 +250,7 @@ function PlaceBrowser(props: {
       : readOnly && naming === null ? <p className="flex items-center gap-2 rounded-xl bg-muted px-4 py-3 text-sm"><Eye aria-hidden className="size-4 shrink-0 text-muted-foreground" />{t("project_folders.view_only_hint")}</p> : null}
     <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
       <Button type="button" variant="ghost" onClick={props.onCancel}>{t("common.cancel")}</Button>
-      <Button type="button" disabled={!usable} onClick={use}>{t("folders.use_folder")}</Button>
+      <Button type="button" disabled={!usable} onClick={use} className="max-w-64"><span className="truncate">{selected ? t("folders.use_named", { name: selected.name }) : t("folders.use_folder")}</span></Button>
     </DialogFooter>
   </>;
 }

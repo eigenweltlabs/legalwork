@@ -1,8 +1,9 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight, Loader2, Lock } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Loader2, Lock } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
 
@@ -21,8 +22,10 @@ export function useStorageFolder(client: LegalworkServerClient, workspaceId: str
 
 /**
  * Browses the folders of a storage, Legal storage or a connected cloud
- * storage: the folder open in it is the one chosen. A folder seen by name
- * only opens, to reach what is shared inside, but takes nothing.
+ * storage: the folder open in it is the one chosen. With `onSelect`, a
+ * click selects a folder instead and a double click or its arrow opens it. A
+ * folder seen by name only opens, to reach what is shared inside, but takes
+ * nothing.
  */
 export function StorageFolderPicker(props: {
   client: LegalworkServerClient;
@@ -39,6 +42,9 @@ export function StorageFolderPicker(props: {
   action?: ReactNode;
   /** Above the folders, such as the new folder's name. */
   children?: ReactNode;
+  /** The path of the folder selected in the one open. */
+  selected?: string;
+  onSelect?: (folder: FolderCrumb) => void;
 }) {
   const { trail } = props;
   const children = useStorageFolder(props.client, props.workspaceId, props.storageId, trail.at(-1)?.path ?? "");
@@ -53,6 +59,10 @@ export function StorageFolderPicker(props: {
     if (opened.current) list.current?.focus();
     opened.current = true;
   }, [trail.length]);
+  // A folder selected from outside the list, such as one just made, comes into view.
+  useEffect(() => {
+    list.current?.querySelector("[data-selected=true]")?.scrollIntoView({ block: "nearest" });
+  }, [props.selected, children.data]);
 
   return <div className="overflow-hidden rounded-xl border border-border">
     <div className="flex h-11 items-center gap-2 border-b border-border px-2 text-sm">
@@ -66,13 +76,23 @@ export function StorageFolderPicker(props: {
         : children.error ? <p role="alert" className="p-3 text-sm text-destructive">{children.error instanceof Error ? children.error.message : t("storage.failed")}</p>
         : <>
           {here?.limited && <p className="flex items-center gap-2 p-2 text-xs text-muted-foreground"><Lock className="size-3.5 shrink-0" />{t("files.limited_here")}</p>}
-          {folders.map((entry) => <button key={entry.path} type="button" onClick={() => props.onChange([...trail, { path: entry.path, name: entry.name, id: entry.id }])}
-            className="flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-            <FolderIcon className="size-5 shrink-0" shared={entry.shared} />
-            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-            {entry.limited && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label={t("files.limited")} />}
-            <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
-          </button>)}
+          {folders.map((entry) => {
+            const crumb = { path: entry.path, name: entry.name, id: entry.id };
+            const open = () => props.onChange([...trail, crumb]);
+            const select = entry.limited ? undefined : props.onSelect;
+            const selected = Boolean(select) && props.selected === entry.path;
+            return <div key={entry.path} data-selected={selected} className={cn("flex min-h-10 items-center rounded-lg", selected ? "bg-muted" : "hover:bg-muted/60")}>
+              <button type="button" aria-pressed={select ? selected : undefined} onClick={select ? () => select(crumb) : open} onDoubleClick={select ? open : undefined}
+                className="flex min-h-10 min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+                <FolderIcon className="size-5 shrink-0" shared={entry.shared} />
+                <span className={cn("min-w-0 flex-1 truncate", selected && "font-medium")}>{entry.name}</span>
+                {entry.limited && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label={t("files.limited")} />}
+                {selected && <Check aria-hidden className="size-4 shrink-0" />}
+                {!select && <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />}
+              </button>
+              {select && <Button type="button" variant="ghost" size="icon-sm" className="mr-1 shrink-0 text-muted-foreground" aria-label={t("folders.open_named", { name: entry.name })} onClick={open}><ChevronRight /></Button>}
+            </div>;
+          })}
           {!folders.length && !here?.limited && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_empty")}</p>}
           {children.hasNextPage && <div className="p-2 text-center"><Button type="button" variant="ghost" size="sm" disabled={children.isFetchingNextPage} onClick={() => void children.fetchNextPage()}>{t("files.load_more")}</Button></div>}
         </>}

@@ -2619,6 +2619,8 @@ const de = {
   "folders.owner_team": "Ihr Team",
   "folders.mismatch": "Das ist ein anderer Ordner. Wählen Sie {address} auf diesem Computer.",
   "folders.drive_missing": "Dieser Ordner ist noch nicht auf diesem Computer. Verbinden Sie das Netzlaufwerk oder synchronisieren Sie den Cloud-Ordner, oder wählen Sie den Ordner.",
+  "folders.use_named": "„{name}“ verwenden",
+  "folders.open_named": "„{name}“ öffnen",
   "folders.use_folder": "Diesen Ordner verwenden",
   "folders.moved": "Dieses Projekt arbeitet jetzt im gemeinsamen Ordner",
   "folders.shared_main_title": "Gemeinsamen Projektordner verwenden",

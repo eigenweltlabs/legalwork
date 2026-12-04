@@ -2615,6 +2615,8 @@ export default {
   "folders.owner_team": "your colleagues",
   "folders.mismatch": "This is another folder. Choose {address} on this computer.",
   "folders.drive_missing": "This folder is not on this computer yet. Connect the network drive or sync the cloud folder, or choose the folder.",
+  "folders.use_named": "Use “{name}”",
+  "folders.open_named": "Open “{name}”",
   "folders.use_folder": "Use this folder",
   "folders.moved": "This project now works in the shared folder",
   "folders.shared_main_title": "Use the shared project folder",

@@ -289,7 +289,7 @@ try {
   assert.equal(button(t("folders.use_folder")).disabled, true, "The top of Legal storage is no folder");
   await act(async () => button("Clients").click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  await act(async () => button(t("folders.use_folder")).click());
+  await act(async () => button(t("folders.use_named", { name: "Clients" })).click());
   assert.ok(!document.body.textContent?.includes(t("project_folders.none_chosen")));
   assert.ok(!document.body.textContent?.includes(t("project_folders.main_hint")), "One folder needs no word on the main folder");
   await act(async () => button(t("projects.create")).click());
@@ -302,7 +302,7 @@ try {
   await openLegalStorage(t("project_folders.add_first"));
   await act(async () => button("Clients").click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  await act(async () => button(t("folders.use_folder")).click());
+  await act(async () => button(t("folders.use_named", { name: "Clients" })).click());
   assert.ok(button(t("project_folders.change")));
   const removeClients = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("project_folders.remove_named", { name: "Clients" })}"]`);
   assert.ok(removeClients);
@@ -310,7 +310,7 @@ try {
   assert.ok(document.body.textContent?.includes(t("project_folders.none_chosen")));
   await act(async () => button(t("projects.create")).click());
   assert.equal(submissions.at(-1)?.folders, undefined);
-  // New folder makes the folder and opens it: one inside another, then the inner one is used.
+  // New folder makes the folder and selects it; opened, it takes the next one, which is then used.
   await render(false);
   await render(true, null, "workspace-1");
   await type(t("projects.name"), "Gamma");
@@ -322,10 +322,14 @@ try {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   };
   await makeFolder("Acme");
-  assert.ok(document.querySelector(`[role="group"][aria-label="${t("files.legalwork_storage")} › Acme"]`), "The new folder is open");
+  assert.ok(button(t("folders.use_named", { name: "Acme" })), "The new folder is selected, to use it straight away");
+  const openAcme = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("folders.open_named", { name: "Acme" })}"]`);
+  assert.ok(openAcme);
+  await act(async () => openAcme.click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.ok(document.querySelector(`[role="group"][aria-label="${t("files.legalwork_storage")} › Acme"]`), "The new folder opens");
   await makeFolder("Klage");
-  assert.ok(document.querySelector(`[role="group"][aria-label="${t("files.legalwork_storage")} › Acme › Klage"]`), "The folder made inside it is open");
-  await act(async () => button(t("folders.use_folder")).click());
+  await act(async () => button(t("folders.use_named", { name: "Klage" })).click());
   assert.ok(document.body.textContent?.includes(`${t("files.legalwork_storage")} › Acme`), "The folder shows where it is");
   await act(async () => button(t("projects.create")).click());
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Acme/Klage" }]);
