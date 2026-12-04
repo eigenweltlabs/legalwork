@@ -102,7 +102,7 @@ To add a folder, choose **Add folder** in **Folders** and pick one in **Choose a
 
 Open a folder's **…** menu (or right-click it) for more:
 
-- **Open in Files**, for a Legal storage folder, opens it on the [Files](legalwork://app/files) page, with its versions, trash and sharing.
+- **Open in Files**, for a Legal storage folder, opens it on the **Files** page, with its versions, trash and sharing.
 - **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer, opens it there.
 - **Make main folder** makes it the project's main folder. New files go there from now on.
 - **Copy into Legal storage…**, for a folder on this computer. See below.
