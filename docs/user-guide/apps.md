@@ -8,11 +8,14 @@ An app made for you runs on your computer, inside LegalWork. It has no connectio
 
 ## Get an app
 
-1. Open a chat in any project and say what you need, for example: "Build me an app that tracks court deadlines per matter, with a due date, a status and the responsible lawyer."
-2. The assistant writes the app and adds it to LegalWork. LegalWork checks every app before it accepts it. If something does not fit, the assistant is told what to correct and tries again.
-3. The assistant answers with a link to the app. Select it to open the app, then choose **Add to sidebar** if you want it in the navigation rail.
+1. Open a chat in any project and say what you need, for example: "Build me an app that tracks court deadlines per matter, with a due date, a status and the responsible lawyer." Say how it should look if you care: your colours, your layout. LegalWork's own look is only the starting point.
+2. The assistant writes the app. LegalWork checks it; if something does not fit, the assistant is told what to correct and tries again.
+3. The app opens as a **preview** in a tab beside the chat. Try it, and tell the assistant what to change; the preview follows each change.
+4. When you like it, choose **Save to App library** in the bar above the preview. Only then is it one of your apps. **Discard** drops the preview.
 
-To change an app later, ask the assistant in the same project: "In the deadline app, add a column for the court." The assistant changes the app and adds the new version; the open app reloads.
+To change an app later, ask the assistant in the same project: "In the deadline app, add a column for the court." The changed app opens as a preview again; your App library keeps the version you saved before until you choose **Save as new version**. A preview you have not saved is also listed in the **App library** as **Not saved yet**.
+
+A link to an app in a chat opens the app in a tab beside the chat. A link to a Back Office record inside an app opens the record in a tab too.
 
 If you already have an app folder, for example from a colleague, choose **Add from folder…** in the **App library** and select it. This is available in the desktop app.
 
@@ -34,7 +37,7 @@ When you set up LegalWork for the first time, the last step, **What do you want 
 
 ## Use an app in a project
 
-Apps made for projects can open as a tab beside the chat: in the workspace tab bar choose **+** and select the app. It then knows which project it is in. Most apps also open as a page of their own, from the sidebar or the **App library**; an app made only for projects says so there and opens from a project's **+** menu.
+Every app of yours and of your firm can open as a tab beside the chat: in the workspace tab bar choose **+ > Your apps** and select the app. It then knows which project it is in. Most apps also open as a page of their own, from the sidebar or the **App library**; an app made only for projects says so there.
 
 ## Apps and your Back Office data
 

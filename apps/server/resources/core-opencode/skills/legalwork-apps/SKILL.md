@@ -10,11 +10,13 @@ description: >-
 
 # LegalWork apps
 
-A LegalWork app is a small React app in a folder of the current project. Once registered with
-`legalwork_app_register`, the user opens it from its link as a page, pins it to the sidebar, or opens it as a tab in
-a project. LegalWork runs the registered snapshot in a sandboxed frame with no
-network and no browser storage; its only way out is `@legalwork/app-kit`, whose `db` and record components read and
-write Back Office records. Revisions, the audit trail, permissions, offline use and team sync come with it.
+A LegalWork app is a small React app in a folder of the current project. `legalwork_app_register` has LegalWork
+check it and show it to the user as a **preview** in a tab beside the chat. The user looks at it, asks for changes,
+and saves it to their App library with **Save** in that tab; only then is it their app (or its new version), which
+they can pin to the sidebar, open in any project and share with their firm. LegalWork runs the checked snapshot in a
+sandboxed frame with no network and no browser storage; its only way out is `@legalwork/app-kit`, whose `db` and
+record components read and write Back Office records. Revisions, the audit trail, permissions, offline use and team
+sync come with it.
 
 Files alone never open anywhere. For a read-only chart or report, create a dashboard instead.
 
@@ -27,21 +29,25 @@ Files alone never open anywhere. For a read-only chart or report, create a dashb
    offers to add them when the user opens the app; nothing existing is changed or removed.
 3. **Write the folder** `Apps/<id>/` in the current project: `app.json`, `icon.svg`, `src/App.tsx` (default export:
    the root component), more files under `src/` as needed.
-4. **Register** it with `legalwork_app_register` and `path: "Apps/<id>"`.
-5. **Fix and register again** until `ok` is `true`. Every error names its file, line and a hint. Warnings do not
-   block registration but usually mean something will not work. Register again after every change: LegalWork runs
-   the registered snapshot, not the folder. Raise `version` when you change a registered app.
-6. **Give the user the link.** The result's `app.url` opens the app (`legalwork://app/apps/<id>`). Write it as a
-   Markdown link with the app's name, for example
-   [Deadline tracker](legalwork://app/apps/deadline-tracker), and tell them they can pin the app to the sidebar from
-   its page or under **Customize navigation > "Add apps…"**. If they report that it does not work, read
+4. **Show it** with `legalwork_app_register` and `path: "Apps/<id>"`. LegalWork checks the folder and opens the
+   preview in a tab beside the chat.
+5. **Fix and call it again** until `ok` is `true`. Every error names its file, line and a hint. Warnings do not
+   block the preview but usually mean something will not work, or could be built better: act on them unless the user
+   asked for exactly that. Call it again after every change: LegalWork runs the snapshot it checked, not the folder,
+   and the preview follows. Raise `version` when you change an app the user already saved.
+6. **Hand over.** Tell the user the preview is open beside the chat and that **Save** in that tab puts it into their
+   App library, as a new app or as the new version of one; you cannot save it for them. Until they save, the version
+   they saved before stays what the library, the sidebar and their firm have. Also give them the app's link
+   (`app.url`, `legalwork://app/apps/<id>`) as a Markdown link with the app's name, for example
+   [Deadline tracker](legalwork://app/apps/deadline-tracker): in a project it opens the app in a tab. Once saved,
+   they can pin it to the sidebar from the App library. If they report that it does not work, read
    `legalwork_app_issues`.
 
 The full contract (every `app.json` field, issue code, kit export and its exact signature) is in
 `references/contract.md`: read it with `legalwork_skill_read`, `name="legalwork-apps"`,
 `path="references/contract.md"` before using anything not shown below.
 
-## Hard rules
+## Rules LegalWork enforces
 
 - **Imports:** only `react`, `@legalwork/app-kit` and the app's own files (`./…`). No npm packages, no `import()`.
   Import exactly the names the contract lists; type-only imports (`import type { AppRecord } from
@@ -55,16 +61,46 @@ The full contract (every `app.json` field, issue code, kit export and its exact 
 - **Values:** a record's field values are under `values`, keyed by field ID. A relation holds record IDs (an array
   for a multiple relation), never names. Money is `money(1250.5, "EUR")`, never a bare number. Dates are
   `YYYY-MM-DD` strings.
-- **Components:** build with the kit's components (`Page`, `Section`, `Card`, `Field`, `Button`, `RecordTable`,
-  `RecordForm`, …). Use `Page` once, at the root. Wrap every form control in a `Field`.
-- **Styling:** Tailwind classes, colours only through the theme: `bg-background`, `text-foreground`,
-  `text-muted-foreground`, `border-border`, `bg-muted`, `bg-primary text-primary-foreground`. Never hard-coded
-  colours (`#123456`, `text-blue-600`, inline `style` colours): the app follows the user's light or dark theme.
+- **Links:** the app's frame never leaves its page. A link to a section of the app (`<a href="#result">`) scrolls
+  there; a link to a website does nothing. Open a Back Office record with `ui.openRecord(objectId, id)`.
 - **Writes answer the user:** before showing an app LegalWork starts it once hidden (`useAppContext().mode ===
   "check"`), where every write is refused. Write only in event handlers (a click, a submit), never while rendering
   or in an effect that runs on start.
 - **Options from the model:** for select fields use `OptionSelect`, `FieldInput` or `useObject` rather than copying
   the options into the code; the firm maintains them in Back Office.
+
+## How to model what the app keeps
+
+Everything the user enters and wants back later is a Back Office record, with **one field per value**:
+
+- Give every input its own field of the right type: a weight is a `number`, a date a `date`, a choice a `select`, an
+  amount a `currency`, a person or matter a `relation`. Declare them in `data.objects`.
+- Never store JSON or any other packed text in a field (`JSON.stringify(inputs)` into a `text` field, a
+  comma-separated list, key=value lines). Packed values cannot be searched, filtered, sorted, shown or edited in
+  Back Office, used in dashboards, merged when two people edit, or read by the assistant.
+- Something the user saves to reuse (a scenario, a template, a preset, a calculation with its inputs) is an object
+  of its own with one field per input, plus a `name`.
+- A list inside a record (the drinks of a calculation, the items of an invoice) is a second object whose records
+  each hold a `relation` to their parent; list them with `where: { parent: id }`. A short list of plain texts can be
+  a `textList` field.
+- Values the app computes from the inputs are computed again when shown; store a result only when it must stay as it
+  was (then as its own field).
+
+## Defaults, not limits
+
+Follow these unless the user asks for something else. When they do, build what they ask for.
+
+- **Components:** the kit's components (`Page`, `Section`, `Card`, `Field`, `Button`, `RecordTable`,
+  `RecordForm`, …) make an app that looks and behaves like LegalWork with little code: `Page` once at the root,
+  every form control in a `Field`. Your own markup and components are fine where the kit has nothing that fits.
+- **Styling:** by default use the theme's colours (`bg-background`, `text-foreground`, `text-muted-foreground`,
+  `border-border`, `bg-muted`, `bg-primary text-primary-foreground`), so the app looks at home and follows the
+  user's light or dark theme. Nothing about styling is blocked. When the user wants a look of their own (their
+  colours, a brand palette, a bold landing section, large type, their layout), build exactly that: every Tailwind
+  class works, including fixed and arbitrary colours (`bg-yellow-400`, `bg-[#ffd400]`, `text-[#111]`), and so do
+  inline styles and your own `.css` file. With fixed colours, set background and text together so it stays readable
+  in light and dark. Fonts and images cannot be loaded from the internet: use the app's own files (SVG, CSS) and
+  the fonts the system has.
 
 ## Conflicts and errors
 
@@ -73,7 +109,7 @@ The full contract (every `app.json` field, issue code, kit export and its exact 
   `message`), `not_found`, `unavailable`. Show such errors in the app; `RecordForm` already does.
 - `update()` throws `ConflictError` only when someone else changed the same fields since the app read them. Its
   `current` is the record as it is now: show it and let the user decide.
-- Registration issues `object_unknown`, `field_unknown`, `scope_undeclared` and `data_*` are about IDs: compare them
+- The issues `object_unknown`, `field_unknown`, `scope_undeclared` and `data_*` are about IDs: compare them
   with `legalwork_back_office_discover` and `app.json`. `data_setup_needed` is a warning and needs no fix.
 - `id_taken`: another app uses the ID. Choose another `id`; never remove the user's other app.
 

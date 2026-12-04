@@ -56,21 +56,34 @@ export function registerAppRoutes(options: {
     return value;
   };
 
-  route("GET", "/apps", "viewer", async () => ({ apps: await registry.listApps() }));
+  route("GET", "/apps", "viewer", async () => ({ apps: await registry.listApps(), drafts: await registry.listDrafts() }));
 
   // HTTP 200 also when the folder fails its checks: the issues are the answer.
   route("POST", "/apps/register", "collaborator", async (ctx) => {
     const input = AppRegisterInputSchema.parse(await body(ctx));
-    if (input.workspaceId !== undefined)
-      return registry.registerApp(await projectFolder(await options.resolveWorkspace(config, input.workspaceId), input.path), { origin: "local" });
+    if (input.workspaceId !== undefined) {
+      return registry.registerApp(await projectFolder(await options.resolveWorkspace(config, input.workspaceId), input.path),
+        { origin: "local", ...(input.preview ? { preview: { workspaceId: input.workspaceId } } : {}) });
+    }
     // Any folder of this computer: only the app window itself, never an agent or a remote client.
     if (ctx.actor?.type !== "host" || ctx.agentAccess) throw new ApiError(403, "app_path_project", "Name the project the app's folder is in.");
     if (!isAbsolute(input.path)) throw new ApiError(400, "app_path", "Give the app folder's full path.");
-    return registry.registerApp(await canonical(resolve(input.path)), { origin: "local" });
+    return registry.registerApp(await canonical(resolve(input.path)), { origin: "local", ...(input.preview ? { preview: { workspaceId: null } } : {}) });
   });
 
   route("GET", "/apps/firm", "viewer", () => readFirmApps(config));
-  route("GET", "/apps/:id/bundle", "viewer", async (ctx) => found(await registry.appBundle(ctx.params.id ?? "")));
+  // `?draft=1`: the app's preview, as the member sees it before saving.
+  route("GET", "/apps/:id/bundle", "viewer", async (ctx) => found(await registry.appBundle(ctx.params.id ?? "", ctx.url.searchParams.get("draft") === "1")));
+  // Saving a preview to the library, or dropping it, is the member's choice, made in the app: never an agent's.
+  route("POST", "/apps/:id/save", "owner", async (ctx) => {
+    const id = ctx.params.id ?? "";
+    if ((await registry.getApp(id))?.origin === "firm")
+      throw new ApiError(409, "app_from_firm", "Your firm has an app with this ID. Give your app another ID to save it.");
+    const app = await registry.saveDraft(id);
+    if (!app) throw new ApiError(404, "app_preview_not_found", "There is no preview of this app to save.");
+    return { app };
+  });
+  route("DELETE", "/apps/:id/draft", "owner", async (ctx) => ({ ok: await registry.discardDraft(ctx.params.id ?? "") }));
   route("POST", "/apps/:id/report", "collaborator", async (ctx) =>
     ({ app: found(await registry.reportMount(ctx.params.id ?? "", AppMountReportSchema.parse(await body(ctx)))) }));
   // Sharing with the firm and taking an app away are the device owner's choices, made in the app.
@@ -80,7 +93,7 @@ export function registerAppRoutes(options: {
   route("POST", "/apps/firm/:hubId", "owner", async (ctx) =>
     setFirmAppAdded(config, ctx.params.hubId ?? "", z.strictObject({ added: z.boolean() }).parse(await body(ctx)).added));
   route("DELETE", "/apps/:id", "owner", async (ctx) => {
-    const app = found(await registry.getApp(ctx.params.id ?? ""));
+    const app = found(await registry.getApp(ctx.params.id ?? "") ?? await registry.getDraft(ctx.params.id ?? ""));
     if (app.origin === "firm") throw new ApiError(409, "app_from_firm", "This app comes from your firm. Remove it under the firm's apps in the App library.");
     await registry.removeApp(app.id);
     return { ok: true };

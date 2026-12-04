@@ -118,6 +118,71 @@ describe("the app registry", () => {
     expect(await registry.appBundle("demo-app")).toBeNull();
   });
 
+  test("a preview is checked and runs, but is the app only once saved; dropped, it leaves what was saved", async () => {
+    const { registry, write, folder, snapshots, announced } = await setup();
+    const source = await folder("Apps/demo");
+
+    // A new app as a preview: not in the library, mountable as a preview.
+    const first = await registry.registerApp(source, { origin: "local", preview: { workspaceId: "ws_1" } });
+    expect([first.ok, first.preview, first.app?.health]).toEqual([true, true, "unchecked"]);
+    if (!first.app) throw new Error("no preview");
+    expect(await registry.listApps()).toEqual([]);
+    expect(await registry.listDrafts()).toEqual([{ ...first.app, workspaceId: "ws_1" }]);
+    expect([await registry.appBundle("demo-app"), (await registry.appBundle("demo-app", true))?.entry]).toEqual([null, "src/App.tsx"]);
+    expect(await registry.knows("demo-app")).toBe(true);
+    // Its mounts report to the preview.
+    const digest = first.app.digest;
+    expect((await registry.reportMount("demo-app", { digest, mode: "live", ok: true, issues: [] }))?.health).toBe("ok");
+    expect((await registry.getDraft("demo-app"))?.health).toBe("ok");
+
+    // Saved, it is the app, with its health; the preview is gone.
+    const saved = await registry.saveDraft("demo-app");
+    expect(saved).toMatchObject({ id: "demo-app", digest, health: "ok", sourcePath: source });
+    expect(await registry.listApps()).toEqual(saved ? [saved] : []);
+    expect(await registry.listDrafts()).toEqual([]);
+    expect(await registry.saveDraft("demo-app")).toBeNull();
+
+    // A change is a preview beside the saved version, which stays what the library has.
+    await write("Apps/demo", { "src/App.tsx": app("Demo, changed") });
+    const changed = await registry.registerApp(source, { origin: "local", preview: { workspaceId: "ws_1" } });
+    expect([changed.ok, changed.preview]).toEqual([true, true]);
+    expect((await registry.appBundle("demo-app"))?.code).not.toContain("Demo, changed");
+    expect((await registry.appBundle("demo-app", true))?.code).toContain("Demo, changed");
+    expect((await snapshots("demo-app")).sort()).toEqual([digest, changed.app?.digest ?? ""].sort());
+    // A report about the saved snapshot is the app's, not the preview's.
+    await registry.reportMount("demo-app", { digest, mode: "live", ok: false, issues: [issue("render", "Boom")] });
+    expect([(await registry.getApp("demo-app"))?.health, (await registry.getDraft("demo-app"))?.health]).toEqual(["failing", "unchecked"]);
+
+    // A folder that fails keeps the preview there was.
+    await write("Apps/demo", { "src/App.tsx": "export default function App() {\n  return <div>;\n}\n" });
+    const broken = await registry.registerApp(source, { origin: "local", preview: { workspaceId: "ws_1" } });
+    expect([broken.ok, broken.preview, broken.app?.digest]).toEqual([false, true, changed.app?.digest]);
+
+    // Dropped: the saved version is all there is.
+    const before = announced();
+    expect(await registry.discardDraft("demo-app")).toBe(true);
+    expect([await registry.listDrafts(), await snapshots("demo-app"), announced()]).toEqual([[], [digest], before + 1]);
+    expect(await registry.discardDraft("demo-app")).toBe(false);
+
+    // The folder as the library has it is nothing to preview, and settles a preview of something else.
+    await write("Apps/demo", { "src/App.tsx": app("Demo, changed") });
+    await registry.registerApp(source, { origin: "local", preview: { workspaceId: "ws_1" } });
+    await write("Apps/demo", { "src/App.tsx": app("Demo") });
+    const same = await registry.registerApp(source, { origin: "local", preview: { workspaceId: "ws_1" } });
+    expect([same.ok, same.preview, same.app?.digest]).toEqual([true, false, digest]);
+    expect(await registry.listDrafts()).toEqual([]);
+
+    // Registered outright, an app replaces its preview; removed, both go.
+    await write("Apps/demo", { "src/App.tsx": app("Demo, changed") });
+    await registry.registerApp(source, { origin: "local", preview: { workspaceId: null } });
+    await registry.registerApp(source, { origin: "local" });
+    expect([(await registry.listApps()).map((each) => each.digest), await registry.listDrafts()]).toEqual([[changed.app?.digest ?? ""], []]);
+    await write("Apps/demo", { "src/App.tsx": app("Demo, once more") });
+    await registry.registerApp(source, { origin: "local", preview: { workspaceId: null } });
+    expect(await registry.removeApp("demo-app")).toBe(true);
+    expect([await registry.listApps(), await registry.listDrafts(), await snapshots("demo-app"), await registry.knows("demo-app")]).toEqual([[], [], [], false]);
+  });
+
   test("one ID namespace: id_taken across folders and between the member's and the firm's apps", async () => {
     const { registry, write, folder } = await setup();
     const first = await registry.registerApp(await folder("Apps/one"), { origin: "local" });

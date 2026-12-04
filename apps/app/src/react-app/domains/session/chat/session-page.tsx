@@ -6,7 +6,7 @@ import { sessionDeleteError } from "../../views/session-view-delete";
 import { WorkspaceHeaderTarget } from "../../back-office/time-workspace-header";
 import { timePage } from "../../back-office/time-routes";
 import { BackOfficeWorkspaceTab, useOpenBackOfficeWorkspaceAction } from "../../back-office/back-office-workspace";
-import { useOpenAppAction } from "../../apps/app-tab";
+import { useAppPreviewTabs, useOpenAppAction } from "../../apps/app-tab";
 import { useApps } from "../../apps/app-queries";
 import { appPageId } from "../../../shell/workspace-routes";
 import { viewPanelTab } from "../../views/view-reference";
@@ -897,6 +897,7 @@ export function SessionPage(props: SessionPageProps) {
   const showWorkspacePanel = useCallback(() => setCurrentSidePanel("panel"), [setCurrentSidePanel]);
   useOpenBackOfficeWorkspaceAction(props.legalworkServerClient ? props.selectedWorkspaceId : null, backOfficeSessions, showWorkspacePanel);
   useOpenAppAction(props.legalworkServerClient, props.selectedWorkspaceId, showWorkspacePanel);
+  useAppPreviewTabs(props.legalworkServerClient, props.selectedWorkspaceId || null, showWorkspacePanel);
   const [showDelayedSessionLoadingState, setShowDelayedSessionLoadingState] = useState(false);
 
   // A reload may restore a wiki page focused beside the chat named in the URL.

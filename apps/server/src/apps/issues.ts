@@ -35,6 +35,7 @@ export const APP_ISSUE_CODES = {
   file_ignored: { severity: "warning", meaning: "A file or folder was left out of the app: an unsupported file type, a link, node_modules, dist, or a .json file that is no JSON and that nothing imports." },
   icon_not_square: { severity: "warning", meaning: "The icon's viewBox is not square, so it will look off-centre in the sidebar." },
   relation_unreadable: { severity: "warning", meaning: "A record component shows a relation field whose target object the app may not read: the related records' names and the picker fail. Add the target to permissions.backOffice.read." },
+  values_packed: { severity: "warning", meaning: "The code packs values into text with JSON.stringify (or unpacks a field with JSON.parse). What an app keeps belongs in Back Office fields, one per value: packed text cannot be searched, filtered, shown or edited in Back Office." },
   network_blocked: { severity: "warning", meaning: "The code looks like it loads something over the network (fetch, XMLHttpRequest, WebSocket, EventSource, a URL as src, a CSS url() or @import). Apps have no network; that call fails." },
   model_unavailable: { severity: "warning", meaning: "Back Office could not be read, so objects and fields were not checked against the firm's model." },
   data_setup_needed: { severity: "warning", meaning: "The firm's Back Office lacks objects or fields the app declares. LegalWork offers to add them when the app is opened." },

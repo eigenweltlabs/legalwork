@@ -296,6 +296,15 @@ function sandboxIssues(module: AppModule): AppIssue[] {
   return issues;
 }
 
+/** Values packed into one text, where each belongs in a field of its own. */
+function packedValueIssues({ path: file, code, masked }: AppModule): AppIssue[] {
+  return [...masked.matchAll(/(?<![.\w$])JSON\s*\.\s*(stringify|parse)\s*\(/g)].map((match) =>
+    issue("values_packed", `${file} uses JSON.${match[1]}. If this packs what the user entered into one Back Office field, or reads such a field, the values cannot be searched, filtered, shown or edited in Back Office.`, {
+      file, line: lineOf(code, match.index),
+      hint: "Declare one field per value in data.objects (number, date, select, currency, relation, …) and save them as separate values. A saved scenario or template is an object with a field per input; a list inside a record is a second object with a relation to its parent, or a textList field.",
+    }));
+}
+
 function styleIssues(file: string, text: string): AppIssue[] {
   const css = text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
   // An @import names its URL itself, with or without url(): one issue for it.
@@ -422,7 +431,7 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
           : `${near.length ? `Did you mean ${near.join(", ")}? ` : ""}${REFERENCE.replace("the full reference", "every export with its signature")}`,
       }));
     }
-    issues.push(...(module.kind === "code" ? sandboxIssues(module) : []));
+    issues.push(...(module.kind === "code" ? [...sandboxIssues(module), ...packedValueIssues(module)] : []));
   }
   for (const file of files) if (extensionOf(file.path) === ".css") issues.push(...styleIssues(file.path, file.content.toString("utf8")));
   for (const [path, problems] of brokenJson) {

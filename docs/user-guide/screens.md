@@ -34,7 +34,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Project Tabular Review | Ask the same questions across documents and inspect cited answers | [Tabular Review](reviews.md) |
 | Project Dashboards and dashboard files | Save previews, copy to projects or wikis, rename, export and reopen dashboards | [Dashboards](dashboards.md) |
 | App library (grid icon at the end of the navigation rail) | Open LegalWork's, your firm's and your own apps; add them to the sidebar, share or remove them | [Apps](apps.md) |
-| An app as a page or as a project tab (workspace tab bar > +) | Work in an app the assistant built for you, with your Back Office records | [Apps](apps.md) |
+| An app as a page or as a project tab (workspace tab bar > + > Your apps); a preview with Save to App library | Work in an app the assistant built for you, with your Back Office records | [Apps](apps.md) |
 | Wiki, Settings > Agent access, source file tabs | Maintain reusable knowledge; control agent approval; open source documents in separate viewer tabs | [Wiki](wiki.md) |
 | Wiki: Legal Research / Rechtliche Recherche, starter picker, area and jurisdiction indexes | Create a research wiki automatically or through Add wiki; automatically prepare legal findings and sources; review drafts or allow background filing | [Legal research knowledge base](wiki.md#your-legal-research-knowledge-base) |
 | Recorder / Recordings | Capture audio, import recordings and inspect transcripts | [Audio](audio.md) |

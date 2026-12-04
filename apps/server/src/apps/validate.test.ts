@@ -157,6 +157,14 @@ describe("checking an app folder", () => {
     expect(found(network, "network_blocked").map((each) => `${each.file}:${each.line}`).sort()).toEqual(["src/App.tsx:5", "src/App.tsx:8", "src/app.css:1"]);
   });
 
+  test("values_packed warns of JSON kept as text, where each value belongs in a field", async () => {
+    const packed = await check({ "src/App.tsx": `${APP}\nexport const pack = (inputs: object) => JSON.stringify(inputs);\nexport const unpack = (text: string) => JSON . parse(text);\n` });
+    expect(packed.ok).toBe(true);
+    expect(found(packed, "values_packed").map((each) => [each.line, each.hint?.includes("one field per value")])).toEqual([[7, true], [8, true]]);
+    // Named in a string or a comment, or a method of something else, it is no packing.
+    expect(codes(await check({ "src/App.tsx": `${APP}\n// JSON.stringify(x)\nexport const note = "JSON.parse(text)";\nexport const other = (my: { JSON: { parse(text: string): string } }) => my.JSON.parse("x");\n` }))).toEqual([]);
+  });
+
   test("scope_undeclared: reading an object it does not list, writing one it may only read", async () => {
     const read = found(await check({ "src/App.tsx": `import { useRecords } from "@legalwork/app-kit";\n${APP}\nexport function Clients() { return useRecords("clients").records.length; }\n` }), "scope_undeclared");
     expect(read[0]).toMatchObject({ file: "src/App.tsx", line: 8, hint: expect.stringContaining("permissions.backOffice.read") });

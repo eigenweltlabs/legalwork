@@ -18,6 +18,8 @@ import { cn } from "@/lib/utils";
 import { Surface } from "@/react-app/design-system/surface";
 import { onSyncPoke } from "@/react-app/kernel/sync-events";
 import { backOfficePathFor } from "../back-office/back-office-navigation";
+import { usePanelTabDestination, useRequestPanelTab } from "../session/panel/panel-tab-destination";
+import { projectViewTab } from "../session/panel/panel-tab-store";
 import { announceAppDataChanged, createAppBridge, onAppDataChanged } from "./app-bridge";
 import { useAppDataSetup, type AppDataSetup } from "./app-data";
 import { AppIcon } from "./app-icon";
@@ -36,6 +38,8 @@ export type AppFrameProps = {
   project?: AppProject | null;
   /** check: a hidden test mount that writes nothing and shows nothing. */
   mode?: AppContext["mode"];
+  /** The app's preview (what an agent built and the member has not saved yet) instead of the saved app. */
+  draft?: boolean;
   /** The app named its tab. */
   onTitle?: (title: string) => void;
   onReady?: () => void;
@@ -45,12 +49,13 @@ export type AppFrameProps = {
 };
 
 /**
- * A registered app, running in its sandboxed frame. Mounts again when the app
- * is registered anew (its digest changes).
+ * A registered app, or its preview, running in its sandboxed frame. Mounts
+ * again when what it shows changes (its digest): the agent changed the
+ * preview, or the app was saved anew.
  */
 export function AppFrame(props: AppFrameProps) {
-  const { apps, isLoading, error } = useApps(props.client);
-  const app = apps.find((item) => item.id === props.appId);
+  const { apps, drafts, isLoading, error } = useApps(props.client);
+  const app = (props.draft ? drafts : apps).find((item) => item.id === props.appId);
   // Another server is another registry: everything mounts again.
   if (app) return <MountedApp key={`${props.client.baseUrl}:${app.id}:${app.digest}`} {...props} app={app} />;
   if (props.mode === "check") return null;
@@ -69,7 +74,7 @@ function AppLoading() {
   );
 }
 
-function MountedApp({ client, app, surface, project = null, mode = "live", onTitle, onReady, onSettled, className }: AppFrameProps & { app: AppSummary }) {
+function MountedApp({ client, app, surface, project = null, mode = "live", draft = false, onTitle, onReady, onSettled, className }: AppFrameProps & { app: AppSummary }) {
   const check = mode === "check";
   // A test mount goes ahead whatever the model has: it tests the app, and reads of what is missing fail cleanly.
   const setup = useAppDataSetup(client, app, !check);
@@ -80,7 +85,7 @@ function MountedApp({ client, app, surface, project = null, mode = "live", onTit
     staleTime: Infinity,
     retry: false,
     queryFn: async () => {
-      const [bundle, runtime] = await Promise.all([client.appBundle(app.id), loadAppRuntime()]);
+      const [bundle, runtime] = await Promise.all([client.appBundle(app.id, draft), loadAppRuntime()]);
       return { bundle, runtime };
     },
   });
@@ -176,12 +181,15 @@ function RunningApp({ client, app, code, entry, runtime, surface, project, mode,
   const frame = useRef<HTMLIFrameElement>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  // In a project's workbench a record opens beside the app, as a tab; on a page of its own, in Back Office.
+  const requestTab = useRequestPanelTab();
+  const inWorkbench = usePanelTabDestination()?.kind === "workspace";
   const context = useAppContext(app, surface, project, mode);
   const [mount, setMount] = useState<{ phase: AppMountPhase; issues: AppIssue[] }>({ phase: "starting", issues: [] });
   // The listener lives as long as the frame and reads what is current through this:
   // the window makes a new client for the same server whenever its route state refreshes.
-  const latest = useRef({ client, app, context, onTitle, onReady, onSettled, navigate });
-  latest.current = { client, app, context, onTitle, onReady, onSettled, navigate };
+  const latest = useRef({ client, app, context, onTitle, onReady, onSettled, navigate, requestTab, inWorkbench });
+  latest.current = { client, app, context, onTitle, onReady, onSettled, navigate, requestTab, inWorkbench };
   const booted = useRef(false);
   const baseUrl = client.baseUrl;
 
@@ -208,7 +216,9 @@ function RunningApp({ client, app, code, entry, runtime, surface, project, mode,
       },
       openRecord: (objectId, recordId) => {
         const path = backOfficePathFor({ objectId, recordId });
-        if (path) latest.current.navigate(path);
+        if (!path) return;
+        if (latest.current.inWorkbench) latest.current.requestTab(projectViewTab("back-office", t("sidebar.backOffice"), path), { besideChat: true });
+        else latest.current.navigate(path);
       },
       onSaved: () => {
         void queryClient.invalidateQueries({ queryKey: ["back-office", baseUrl] }, { cancelRefetch: false });

@@ -15,7 +15,7 @@ At the top of the app folder. Unknown keys are refused.
 | `runtime` | `1` | required | The LegalWork app runtime this app is written for. Always 1. |
 | `entry` | string matching `^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`, at most 200 characters | `"src/App.tsx"` | The module whose default export is the app's root React component. |
 | `icon` | string matching `^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`, at most 200 characters | `"icon.svg"` | A square, single-colour SVG. LegalWork draws it in the sidebar's own colour. |
-| `surfaces` | list of `"page"` or `"project"` (at least 1, at most 2) | `["page"]` | Where the app can open: "page" (a page of its own, from the sidebar) and/or "project" (a tab inside a project, which gets that project as context). |
+| `surfaces` | list of `"page"` or `"project"` (at least 1, at most 2) | `["page"]` | Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With "page" it can also open as a page of its own, from the sidebar and the App library. List only "project" for an app that makes no sense without a project. |
 | `permissions` | object | `{"backOffice":{"read":[],"write":[]}}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
 | `permissions.backOffice` | object | `{"read":[],"write":[]}` | The Back Office objects the app works with. |
 | `permissions.backOffice.read` | list of string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters (at most 100) | `[]` | Back Office object IDs the app may read, for example ["matters", "clients"]. |
@@ -125,6 +125,7 @@ What `legalwork_app_register` and `legalwork_app_issues` return. Every issue has
 | `file_ignored` | warning | A file or folder was left out of the app: an unsupported file type, a link, node_modules, dist, or a .json file that is no JSON and that nothing imports. |
 | `icon_not_square` | warning | The icon's viewBox is not square, so it will look off-centre in the sidebar. |
 | `relation_unreadable` | warning | A record component shows a relation field whose target object the app may not read: the related records' names and the picker fail. Add the target to permissions.backOffice.read. |
+| `values_packed` | warning | The code packs values into text with JSON.stringify (or unpacks a field with JSON.parse). What an app keeps belongs in Back Office fields, one per value: packed text cannot be searched, filtered, shown or edited in Back Office. |
 | `network_blocked` | warning | The code looks like it loads something over the network (fetch, XMLHttpRequest, WebSocket, EventSource, a URL as src, a CSS url() or @import). Apps have no network; that call fails. |
 | `model_unavailable` | warning | Back Office could not be read, so objects and fields were not checked against the firm's model. |
 | `data_setup_needed` | warning | The firm's Back Office lacks objects or fields the app declares. LegalWork offers to add them when the app is opened. |

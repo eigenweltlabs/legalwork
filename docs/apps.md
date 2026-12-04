@@ -21,6 +21,8 @@ A member's agent may write any files anywhere. LegalWork has an opinion only whe
 1. **Check.** The manifest parses; every file has an allowed type and a safe path; the code compiles (sucrase: TypeScript and JSX to CommonJS modules); imports name only `react`, `@legalwork/app-kit` (and only names in the kit catalog) or the app's own files; the entry has a default export; the icon is a plain SVG; every Back Office object the code names is in `permissions`; every object in `permissions` exists in the model or is declared in `data.objects`; what the app declares can be added to the model.
 2. **Answer.** Problems go back as `AppIssue`s: a stable code, a message, the file and line, and a hint that says how to fix it. A failed registration changes nothing.
 3. **Snapshot.** What passed is stored with its SHA-256 digest. LegalWork mounts that snapshot, never the folder, so what runs is what was checked. Changing the folder changes nothing until it is registered again.
+
+   An agent's registration is kept as a **preview** (`preview: true`): the same checked snapshot, shown to the member in a project tab (`AppProjectTab`, opened by `useAppPreviewTabs`), but not the app. `POST /apps/:id/save` makes it the app, or its new version; `DELETE /apps/:id/draft` drops it. Both need the owner scope, which the app window has and an agent has not: saving is the member's decision. Until then the library, the rail and the Firm Hub keep the version saved before. "Add from folder…" in the library registers outright.
 4. **Mount report.** A window test-mounts every new snapshot hidden and without writing (`mode: "check"`), and every real mount reports too. `health` goes from `unchecked` to `ok` or `failing`, and what the app reported (render errors, rejected promises, blocked network calls, refused bridge calls) is kept as issues. The agent's register tool waits for that first report, so runtime failures reach the agent the same way static ones do.
 
 The skill's reference (`skills/legalwork-apps/references/contract.md`) is generated from the manifest schema, the registry's issue codes and the kit catalog (`apps/server/scripts/gen-apps-skill.ts`); a test fails when it is stale. The agent is told the same rules the registry enforces.
@@ -33,6 +35,7 @@ The host renders `<iframe sandbox="allow-scripts allow-forms" srcDoc={APP_FRAME_
 - **No network.** The document's CSP has `connect-src 'none'` and loads nothing from a URL. Electron additionally refuses navigations of preview frames (`apps/desktop/electron/app-url.mjs`).
 - **A constant document.** Nothing app-specific is written into the HTML. The frame's bootstrap asks for a `boot` message and gets the styles, the Tailwind theme, the scripts (Tailwind's in-browser compiler, the kit runtime) and the app's compiled modules, which it runs as blob scripts of its own. No app or library text is ever parsed as markup.
 - **`allow-forms`** only so that submit events fire; `form-action 'none'` blocks every real submission.
+- **No navigation.** The frame's document is `about:srcdoc`, so the browser would resolve a link against the app window's address and navigate the frame there. The runtime takes link clicks instead (a `#place` scrolls, a `legalwork://app/back-office/…` link opens the record), and the desktop refuses every other navigation of the frame (`allowsPreviewNavigation`, which also holds when the frame is already gone).
 
 Styling: the frame gets the design tokens (`packages/ui/src/styles/tokens.css`), Inter as a data URL, and `packages/app-kit/src/theme.css`, which maps the same semantic utilities the main app has (`bg-background`, `text-muted-foreground`, …). `@tailwindcss/browser` compiles the classes kit components and the app use, inside the frame.
 
@@ -44,6 +47,8 @@ The frame's only way out is `postMessage` to its parent (`AppBridgeRequest` → 
 - checks the app's `permissions` before anything else (`scope` error), then forwards to the native Back Office routes with the member's own access: `db.schema` → `GET /back-office?schema=1`, `db.list` → `GET /back-office/records/:object`, `db.get` → `GET /back-office/record-page`, `db.save` → `POST /back-office/records`;
 - adds `?app=<id>`, so the write is journaled as coming through that app (`actor.agentId = "app:<id>"`). That also puts apps under the rules for agent writes: no removing saved time entries, no private workday bookings;
 - refuses writes in a check mount (`dry_run`).
+
+What the registry enforces is the frame, the imports, the scopes and the data model. How an app looks is the member's and their agent's choice: the kit's components and the theme's colours are the default the skill suggests, and nothing in the registry or the frame restricts styling. The registry warns (`values_packed`) when code packs values as JSON, because what an app keeps belongs in Back Office fields.
 
 So an app can never do more than its manifest lists, nor more than the member may do in Back Office, and its writes are in the signed history like any other.
 

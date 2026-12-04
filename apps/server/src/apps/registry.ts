@@ -12,7 +12,7 @@ import type { ServerConfig } from "../types.js";
 import { issue } from "./issues.js";
 import {
   APP_MANIFEST_FILE, AppIssueSchema, AppManifestSchema, AppSummarySchema,
-  type AppBundle, type AppIssue, type AppMountReport, type AppRegisterResult, type AppSummary,
+  type AppBundle, type AppDraft, type AppIssue, type AppMountReport, type AppRegisterResult, type AppSummary,
 } from "./schema.js";
 import { validateAppFolder, type AppFile } from "./validate.js";
 
@@ -23,7 +23,12 @@ import { validateAppFolder, type AppFile } from "./validate.js";
  * sources. LegalWork mounts that snapshot, never the folder. A folder that
  * fails changes nothing.
  *
- *   <dir>/index.json                        the registered apps
+ * A folder can also be kept as a preview: checked and compiled like any other,
+ * shown to the member in a project tab, and made the app (or its new version)
+ * only when the member saves it. Until then the library, the sidebar and the
+ * firm keep the version saved before.
+ *
+ *   <dir>/index.json                        the registered apps and the previews
  *   <dir>/snapshots/<id>/<digest>/files/…   what was checked
  *   <dir>/snapshots/<id>/<digest>/bundle.js what a frame runs
  *   <dir>/snapshots/<id>/<digest>/icon.svg
@@ -34,11 +39,15 @@ const StoredSchema = z.strictObject({
   /** What registering it warned of, and what its mounts reported since. */
   warnings: z.array(AppIssueSchema),
   reported: z.array(AppIssueSchema),
+  /** A preview's project: where the agent built it. */
+  workspaceId: z.string().nullable().optional(),
 });
 type Stored = z.infer<typeof StoredSchema>;
+type Index = { apps: Stored[]; drafts: Stored[] };
 type Hub = NonNullable<AppSummary["hub"]>;
 
 const summaryOf = (stored: Stored): AppSummary => ({ ...stored.app, issues: [...stored.warnings, ...stored.reported] });
+const draftOf = (stored: Stored): AppDraft => ({ ...summaryOf(stored), workspaceId: stored.workspaceId ?? null });
 const sameIssue = (left: AppIssue, right: AppIssue) =>
   left.severity === right.severity && left.code === right.code && left.message === right.message && left.file === right.file && left.line === right.line;
 
@@ -78,23 +87,30 @@ export class AppRegistry {
     return result;
   }
 
-  private async read(): Promise<Stored[]> {
+  private async read(): Promise<Index> {
     try {
-      const index = z.object({ apps: z.array(z.unknown()) }).parse(JSON.parse(await readFile(join(this.dir, "index.json"), "utf8")));
-      return index.apps.flatMap((entry) => {
-        const stored = StoredSchema.safeParse(entry);
-        return stored.success ? [stored.data] : [];
+      const index = z.object({ apps: z.array(z.unknown()), drafts: z.array(z.unknown()).default([]) }).parse(JSON.parse(await readFile(join(this.dir, "index.json"), "utf8")));
+      const stored = (entries: unknown[]) => entries.flatMap((entry) => {
+        const parsed = StoredSchema.safeParse(entry);
+        return parsed.success ? [parsed.data] : [];
       });
+      return { apps: stored(index.apps), drafts: stored(index.drafts) };
     } catch {
-      return [];
+      return { apps: [], drafts: [] };
     }
   }
 
-  private async write(apps: readonly Stored[]): Promise<void> {
+  /** Writes the index, then drops every snapshot of `id` that neither the app nor its preview uses. */
+  private async write(index: Index, id?: string): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     const temporary = join(this.dir, `index.json.${randomUUID()}.tmp`);
-    await writeFile(temporary, JSON.stringify({ version: 1, apps }), { encoding: "utf8", mode: 0o600 });
+    await writeFile(temporary, JSON.stringify({ version: 1, ...index }), { encoding: "utf8", mode: 0o600 });
     await rename(temporary, join(this.dir, "index.json"));
+    if (id === undefined) return;
+    const used = new Set([...index.apps, ...index.drafts].filter((each) => each.app.id === id).map((each) => each.app.digest));
+    const snapshots = join(this.dir, "snapshots", id);
+    if (!used.size) await rm(snapshots, { recursive: true, force: true });
+    else for (const name of await readdir(snapshots).catch(() => [])) if (!used.has(name)) await rm(join(snapshots, name), { recursive: true, force: true });
   }
 
   private snapshot(app: Pick<AppSummary, "id" | "digest">): string {
@@ -102,16 +118,31 @@ export class AppRegistry {
   }
 
   async listApps(): Promise<AppSummary[]> {
-    return (await this.read()).map(summaryOf);
+    return (await this.read()).apps.map(summaryOf);
   }
 
   async getApp(id: string): Promise<AppSummary | null> {
     return (await this.listApps()).find((app) => app.id === id) ?? null;
   }
 
-  /** What a frame needs to mount the app: its summary, the module it starts and the compiled modules of its snapshot. */
-  async appBundle(id: string): Promise<AppBundle | null> {
-    const app = await this.getApp(id);
+  /** The previews: checked, shown to the member, not saved to the library. */
+  async listDrafts(): Promise<AppDraft[]> {
+    return (await this.read()).drafts.map(draftOf);
+  }
+
+  async getDraft(id: string): Promise<AppDraft | null> {
+    return (await this.listDrafts()).find((draft) => draft.id === id) ?? null;
+  }
+
+  /** Whether `id` names something a frame can run here: an app or a preview. */
+  async knows(id: string): Promise<boolean> {
+    const { apps, drafts } = await this.read();
+    return [...apps, ...drafts].some((each) => each.app.id === id);
+  }
+
+  /** What a frame needs to mount the app (or its preview): its summary, the module it starts and the compiled modules of its snapshot. */
+  async appBundle(id: string, draft = false): Promise<AppBundle | null> {
+    const app = draft ? await this.getDraft(id) : await this.getApp(id);
     if (!app) return null;
     const snapshot = this.snapshot(app);
     const [code, manifest] = await Promise.all([
@@ -150,18 +181,33 @@ export class AppRegistry {
     });
   }
 
-  /** Checks the folder and, when it passes, makes it the app's registered snapshot. */
-  registerApp(folder: string, options: { origin: AppSummary["origin"]; hub?: Hub | null }): Promise<AppRegisterResult> {
+  /**
+   * Checks the folder and, when it passes, makes it the app's registered
+   * snapshot, or with `preview` its preview, which the member saves.
+   */
+  registerApp(folder: string, options: { origin: AppSummary["origin"]; hub?: Hub | null; preview?: { workspaceId: string | null } }): Promise<AppRegisterResult> {
     return this.exclusive(async () => {
       const checked = await validateAppFolder(folder, { model: await this.options.model().catch(() => null) });
-      const apps = await this.read();
+      const index = await this.read();
+      const { apps, drafts } = index;
       const id = checked.manifest?.id;
-      const existing = apps.find((each) => (id ? each.app.id === id : options.origin === "local" && each.app.sourcePath === folder));
-      const refused = (issues: AppIssue[]): AppRegisterResult => ({ ok: false, app: existing ? summaryOf(existing) : null, issues });
+      const same = (each: Stored) => (id ? each.app.id === id : options.origin === "local" && each.app.sourcePath === folder);
+      const existing = apps.find(same);
+      const pending = options.preview ? drafts.find(same) : undefined;
+      const refused = (issues: AppIssue[]): AppRegisterResult =>
+        ({ ok: false, app: pending ? summaryOf(pending) : existing ? summaryOf(existing) : null, preview: Boolean(pending), issues });
       if (!checked.ok) return refused(checked.issues);
       const { manifest, digest } = checked;
-      const taken = await this.taken(existing, manifest.id, folder, options);
+      const taken = await this.taken(existing, manifest.id, folder, options) ?? (options.preview ? await this.taken(pending, manifest.id, folder, options) : null);
       if (taken) return refused([taken, ...checked.issues]);
+      // The folder is what the library already has: there is nothing to preview.
+      if (options.preview && existing?.app.digest === digest) {
+        if (pending) {
+          await this.write({ apps, drafts: drafts.filter((each) => each !== pending) }, manifest.id);
+          this.options.changed?.();
+        }
+        return { ok: true, app: summaryOf(existing), preview: false, issues: existing.warnings };
+      }
 
       const target = this.snapshot({ id: manifest.id, digest });
       const staging = `${target}.${randomUUID()}.tmp`;
@@ -188,30 +234,65 @@ export class AppRegistry {
         },
         warnings: checked.issues,
         reported: [],
+        ...(options.preview ? { workspaceId: options.preview.workspaceId } : {}),
       };
-      await this.write(existing ? apps.map((each) => (each === existing ? stored : each)) : [...apps, stored]);
-      for (const name of await readdir(dirname(target))) if (name !== digest) await rm(join(dirname(target), name), { recursive: true, force: true });
+      const replace = (list: Stored[], old: Stored | undefined) => (old ? list.map((each) => (each === old ? stored : each)) : [...list, stored]);
+      await this.write(options.preview
+        ? { apps, drafts: replace(drafts, pending) }
+        // Registered outright (from the library, or the firm's): a preview of the same app is of an older state.
+        : { apps: replace(apps, existing), drafts: drafts.filter((each) => each.app.id !== manifest.id) }, manifest.id);
       this.options.changed?.();
-      return { ok: true, app: summaryOf(stored), issues: checked.issues };
+      return { ok: true, app: summaryOf(stored), preview: Boolean(options.preview), issues: checked.issues };
     });
   }
 
-  removeApp(id: string): Promise<boolean> {
+  /** The member saves a preview: it becomes the app, or its new version. Null when there is no preview. */
+  saveDraft(id: string): Promise<AppSummary | null> {
     return this.exclusive(async () => {
-      const apps = await this.read();
-      if (!apps.some((each) => each.app.id === id)) return false;
-      await this.write(apps.filter((each) => each.app.id !== id));
-      await rm(join(this.dir, "snapshots", id), { recursive: true, force: true });
+      const { apps, drafts } = await this.read();
+      const draft = drafts.find((each) => each.app.id === id);
+      if (!draft) return null;
+      const existing = apps.find((each) => each.app.id === id);
+      const stored: Stored = {
+        app: { ...draft.app, registeredAt: new Date().toISOString(), hub: existing?.app.hub ?? draft.app.hub },
+        warnings: draft.warnings,
+        reported: draft.reported,
+      };
+      await this.write({ apps: existing ? apps.map((each) => (each === existing ? stored : each)) : [...apps, stored], drafts: drafts.filter((each) => each !== draft) }, id);
+      this.options.changed?.();
+      return summaryOf(stored);
+    });
+  }
+
+  /** The member drops a preview: what the library has stays the app. */
+  discardDraft(id: string): Promise<boolean> {
+    return this.exclusive(async () => {
+      const { apps, drafts } = await this.read();
+      if (!drafts.some((each) => each.app.id === id)) return false;
+      await this.write({ apps, drafts: drafts.filter((each) => each.app.id !== id) }, id);
       this.options.changed?.();
       return true;
     });
   }
 
-  /** What a mount of the current snapshot found. A report about another digest is about code that is gone. */
+  /** Takes the app away, and its preview with it. */
+  removeApp(id: string): Promise<boolean> {
+    return this.exclusive(async () => {
+      const { apps, drafts } = await this.read();
+      if (![...apps, ...drafts].some((each) => each.app.id === id)) return false;
+      await this.write({ apps: apps.filter((each) => each.app.id !== id), drafts: drafts.filter((each) => each.app.id !== id) }, id);
+      this.options.changed?.();
+      return true;
+    });
+  }
+
+  /** What a mount of the app's snapshot, or of its preview's, found. A report about another digest is about code that is gone. */
   reportMount(id: string, report: AppMountReport): Promise<AppSummary | null> {
     return this.exclusive(async () => {
-      const apps = await this.read();
-      const stored = apps.find((each) => each.app.id === id);
+      const index = await this.read();
+      // The preview when the report is about its snapshot; otherwise the app.
+      const stored = index.drafts.find((each) => each.app.id === id && each.app.digest === report.digest) ?? index.apps.find((each) => each.app.id === id)
+        ?? index.drafts.find((each) => each.app.id === id);
       if (!stored) return null;
       if (stored.app.digest !== report.digest) return summaryOf(stored);
       const health = report.ok ? "ok" : "failing";
@@ -223,7 +304,7 @@ export class AppRegistry {
       const changed = health !== stored.app.health || !repeated;
       stored.app.health = health;
       stored.reported = reported;
-      await this.write(apps);
+      await this.write(index);
       // The same problems once more only count up: nothing a window must re-read.
       if (changed) this.options.changed?.();
       return summaryOf(stored);
@@ -233,12 +314,12 @@ export class AppRegistry {
   /** The Firm Hub item a local app was shared as, or null once it is no longer shared. */
   setAppHub(id: string, hub: Hub | null): Promise<AppSummary | null> {
     return this.exclusive(async () => {
-      const apps = await this.read();
-      const stored = apps.find((each) => each.app.id === id);
+      const index = await this.read();
+      const stored = index.apps.find((each) => each.app.id === id);
       if (!stored) return null;
       if (stored.app.hub?.id === hub?.id && stored.app.hub?.version === hub?.version) return summaryOf(stored);
       stored.app.hub = hub;
-      await this.write(apps);
+      await this.write(index);
       this.options.changed?.();
       return summaryOf(stored);
     });

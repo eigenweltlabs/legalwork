@@ -30,7 +30,7 @@ const actions: MainRailActions = {
 function render(saved: object, path: string, children: ReactNode) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   const cache = new QueryClient();
-  cache.setQueryData(appsQueryKey(client.baseUrl), APPS);
+  cache.setQueryData(appsQueryKey(client.baseUrl), { apps: APPS, drafts: [] });
   try {
     Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => JSON.stringify(saved) }, addEventListener: noop, removeEventListener: noop } });
     return renderToStaticMarkup(<QueryClientProvider client={cache}><ShellConfigProvider><MemoryRouter initialEntries={[path]}>{children}</MemoryRouter></ShellConfigProvider></QueryClientProvider>);
