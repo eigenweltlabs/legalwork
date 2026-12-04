@@ -50,7 +50,7 @@ import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store"
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { FolderShareDialog } from "../files/folder-share-dialog";
-import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
+import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, syncError, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
 import { FolderKindIcon, LEGAL_STORAGE, useLegalStorage } from "./project-folder-picker";
 
 /**
@@ -857,6 +857,8 @@ function ProjectFoldersSharing(props: {
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{folder.name}</span><FolderStateChip folder={folder} /></span>
                 <span className="truncate text-xs text-muted-foreground">{folder.kind === "local" ? t("project_folders.only_here") : folderPlace(folder)}</span>
+                {syncError(folder) ? <span className="truncate text-xs text-destructive">{syncError(folder)}</span> : null}
+                <HeldDeletions client={props.client} workspaceId={props.workspaceId} folder={folder} className="mt-1" />
               </span>
               {folder.kind === "local" ? (
                 props.isOwner && legalStorage.available && folder.state !== "copying" ? (

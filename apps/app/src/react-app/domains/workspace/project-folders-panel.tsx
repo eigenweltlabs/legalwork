@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { Fragment, useState, type ComponentProps, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, ChevronRight, CloudUpload, FolderOpen, FolderPlus, FolderSearch, Loader2, PanelRightClose, RotateCw, Star, Unlink } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -29,7 +29,7 @@ import { WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
 import { ConnectFolderMenu, folderLocationLabel, folderLogo, useAnnounceConnectedFolders, useConnectSharedFolder, type FolderBrand } from "./connect-folder-menu";
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
-import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, useChangeProjectFolders, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
+import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, syncError, useChangeProjectFolders, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
 import { FolderKindIcon, LEGAL_STORAGE, useFolderPicker } from "./project-folder-picker";
 
 type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind: "remote"; id: string };
@@ -120,16 +120,18 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
         // The main folder always opens: a cloud main folder's new files are on this computer.
         const openable = index === 0 || Boolean(folder.localPath || folder.remote);
         const detail = [folder.kind === "local" ? t("project_folders.only_here") : null, folderPlace(folder), index === 0 && folder.kind === "cloud" ? t("project_folders.cloud_main_note") : null].filter(Boolean).join(" · ");
-        return <FileEntryActions key={folder.id} name={folder.name} actions={actions(folder, index)}>
+        const error = syncError(folder);
+        return <Fragment key={folder.id}><FileEntryActions name={folder.name} actions={actions(folder, index)}>
           <FileBrowserRow title={`${folder.name}\n${detail}`} disabled={!openable} onClick={() => setOpened(folder.id)} className="min-h-12 disabled:cursor-default"
             icon={<FolderKindIcon kind={folder.kind} className="size-6" />}
             trailing={openable && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50" />}>
             <span className="flex min-w-0 items-center gap-2"><span className="truncate">{folder.name}</span>
               {index === 0 && folders.length > 1 && <Badge variant="secondary" className="h-5 shrink-0 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground">{t("project_folders.main")}</Badge>}
               <FolderStateChip folder={folder} /></span>
-            <span className="block truncate text-[11px] text-muted-foreground">{detail}</span>
+            <span className={cn("block truncate text-[11px]", error ? "text-destructive" : "text-muted-foreground")}>{error ?? detail}</span>
           </FileBrowserRow>
-        </FileEntryActions>;
+        </FileEntryActions>
+        <HeldDeletions client={client} workspaceId={workspaceId} folder={folder} className="pb-1.5 pl-[42px] pr-2" /></Fragment>;
       })}
     </div>
     <ConfirmModal open={removing !== null} variant="danger" title={t("project_folders.remove_title", { name: removing?.name ?? "" })} message={t("project_folders.remove_body")}

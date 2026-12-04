@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CloudOff, Eye, Loader2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, CloudOff, Eye, Loader2, Trash2 } from "lucide-react";
 import type { ProjectFolderStatus } from "@legalwork/types/workspace";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Badge } from "@/components/ui/badge";
@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/sonner";
+import { cn } from "@/lib/utils";
+import { ConfirmModal } from "@/react-app/design-system/modals/confirm-modal";
 import { t } from "@/i18n";
 import { StorageFolderPicker, useStorageFolder, type FolderCrumb } from "../files/storage-folder-picker";
 import { projectErrorMessage } from "./project-errors";
@@ -25,9 +27,20 @@ export function useProjectFolderConnections(client: LegalworkServerClient | null
     queryFn: () => client!.projectFolderConnections(workspaceId!),
     enabled: Boolean(enabled && client && workspaceId),
     retry: false,
-    refetchInterval: (query) => query.state.data?.folders.some((folder) => folder.state === "syncing" || folder.state === "copying") ? 2_000 : false,
+    // Quickly while a folder syncs or copies; slowly while one has a sync problem, which takes a while to clear.
+    refetchInterval: (query) => {
+      const folders = query.state.data?.folders ?? [];
+      if (folders.some((folder) => (folder.state === "syncing" || folder.state === "copying") && !syncError(folder))) return 2_000;
+      return folders.some((folder) => syncError(folder)) ? 30_000 : false;
+    },
   });
 }
+
+/** Why a folder's last sync failed (newer servers). */
+export const syncError = (folder: ProjectFolderStatus) => "error" in folder && typeof folder.error === "string" && folder.error ? folder.error : undefined;
+
+/** Files deleted here that sync keeps in the Legal storage folder until the user allows deleting them there (newer servers). */
+export const heldDeletions = (folder: ProjectFolderStatus) => "heldDeletions" in folder && typeof folder.heldDeletions === "number" ? folder.heldDeletions : 0;
 
 /** Changes the project's folders and shows the result everywhere: a new main folder changes what every view of the project shows. */
 export function useChangeProjectFolders(client: LegalworkServerClient | null | undefined, workspaceId: string | null | undefined) {
@@ -69,6 +82,10 @@ const STATE_LABELS: Partial<Record<ProjectFolderStatus["state"], () => string>> 
 
 /** What is going on with a folder, when anything is: syncing, copying, no access, missing, offline; or that it is view only. */
 export function FolderStateChip({ folder }: { folder: ProjectFolderStatus }) {
+  const error = syncError(folder);
+  if (error) return <Badge variant="destructive" title={error} className="h-5 shrink-0 gap-1 rounded-md px-1.5 text-[11px] font-normal">
+    <AlertTriangle aria-hidden />{t("project_sync.state_error")}
+  </Badge>;
   const label = STATE_LABELS[folder.state]?.() ?? (folder.readOnly ? t("project_folders.read_only") : null);
   if (!label) return null;
   const working = folder.state === "syncing" || folder.state === "copying";
@@ -136,4 +153,25 @@ export function CopyToLegalStorageDialog(props: { client: LegalworkServerClient;
       </DialogFooter>
     </DialogContent>
   </Dialog>;
+}
+
+/**
+ * Files deleted on this computer that the Legal storage folder still has:
+ * sync holds such deletions back until the user allows them, then they go to
+ * the folder's Trash there.
+ */
+export function HeldDeletions(props: { client: LegalworkServerClient; workspaceId: string; folder: ProjectFolderStatus; className?: string }) {
+  const { change, busy } = useChangeProjectFolders(props.client, props.workspaceId);
+  const [asking, setAsking] = useState(false);
+  const count = heldDeletions(props.folder);
+  if (!count) return null;
+  return <div className={cn("flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground", props.className)}>
+    <Trash2 aria-hidden className="size-3 shrink-0" />
+    <span className="min-w-0 flex-1 truncate">{t("project_folders.held_deletions", { count })}</span>
+    <Button variant="outline" size="xs" className="shrink-0" disabled={busy} onClick={() => setAsking(true)}>{t("project_folders.allow_deletions")}</Button>
+    <ConfirmModal open={asking} variant="danger" pending={busy}
+      title={t("project_folders.allow_deletions_title", { count, name: props.folder.name })} message={t("project_folders.allow_deletions_body")}
+      confirmLabel={t("project_folders.allow_deletions_confirm")} cancelLabel={t("common.cancel")} onCancel={() => setAsking(false)}
+      onConfirm={() => void change(() => props.client.allowProjectFolderDeletions(props.workspaceId, props.folder.id), t("project_folders.deletions_allowed")).then(() => setAsking(false))} />
+  </div>;
 }

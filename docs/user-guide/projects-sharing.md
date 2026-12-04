@@ -110,6 +110,12 @@ Open a folder's **…** menu (or right-click it) for more:
 
 To open the main folder from the sidebar, open the project's **…** menu and choose **Reveal in Finder** (on Windows **Reveal in Explorer**). The item is missing when the main folder is in Legal storage (use **Open in Files**) or only online.
 
+### A folder shows Sync problem or deletions waiting
+
+**Sync problem** means LegalWork could not bring a Legal storage folder up to date on this computer. The reason shows below the folder's name; point at the mark to see it too. LegalWork tries again by itself. If it stays, check your connection or whether you still have access to the folder.
+
+**3 deletions waiting** (with the number of files) means files you deleted in the folder on this computer are still in Legal storage. LegalWork does not delete them there without asking. Choose **Allow** and confirm **Delete … from “…” in Legal storage?** to delete them there too. They go to Trash in Legal storage, where they can be restored. Until you allow it, the files stay in Legal storage for everyone.
+
 ### Copy a folder into Legal storage
 
 A folder on this computer stays on this computer: it is never shared with the project. To share its files, copy it into Legal storage:
