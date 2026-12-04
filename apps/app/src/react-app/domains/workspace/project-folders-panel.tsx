@@ -129,7 +129,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
             trailing={openable && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50" />}>
             <span className="flex min-w-0 items-center gap-2"><span className="truncate">{folder.name}</span>
               {index === 0 && folders.length > 1 && <Badge variant="secondary" className="h-5 shrink-0 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground">{t("project_folders.main")}</Badge>}
-              <FolderStateChip folder={folder} />{folder.shared && !here && folder.kind !== "legal-storage" ? <UncheckedAccessNote focusable={false} /> : null}</span>
+              <FolderStateChip folder={folder} />{folder.shared && !here && folder.kind !== "legal-storage" ? <UncheckedAccessNote inRow /> : null}</span>
             <span className={cn("block truncate text-[11px]", error ? "text-destructive" : "text-muted-foreground")}>{error ?? detail}</span>
           </FileBrowserRow>
         </FileEntryActions>

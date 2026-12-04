@@ -873,16 +873,17 @@ function ProjectFoldersSharing(props: {
                 ) : null
               ) : props.isOwner ? (
                 <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                  {t("project_sync.included")}
-                  <Switch checked={on} disabled={props.disabled} aria-label={t("project_folders.share_named", { name: folder.name })} onCheckedChange={(checked) => props.onChange(folder.id, checked)} />
+                  {t("project_folders.included")}
+                  <Switch checked={on} disabled={props.disabled} aria-label={t("project_folders.include_named", { name: folder.name })} onCheckedChange={(checked) => props.onChange(folder.id, checked)} />
                 </span>
               ) : (
-                <span className="shrink-0 text-xs text-muted-foreground">{t(on ? "project_sync.included" : "project_sync.not_included")}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">{t(on ? "project_folders.included" : "project_folders.not_included")}</span>
               )}
             </li>
           );
         })}
       </ul>
+      <p className="mt-2 text-xs text-muted-foreground">{t("project_folders.share_hint")}</p>
       {props.gaps.map((gap) => (
         <div key={gap.folderConnectionId} role="status" className="mt-3 flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
           <AlertTriangle aria-hidden className="size-4 shrink-0 text-warning" />

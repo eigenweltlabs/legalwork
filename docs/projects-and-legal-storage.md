@@ -187,7 +187,7 @@ Hidden files, `~$*` and `.DS_Store` are skipped.
 ### Sharing (project scoped)
 
 The project's Share dialog: people (Everyone in your firm / members) as on
-`origin/dev`, a **Folders** list (each connection with a switch "Shared"),
+`origin/dev`, a **Folders** list (each connection with a switch "Included": colleagues get the connection, never a copy or new access),
 and "What is shared" for reviews, notes, calendar, tasks and details as on
 `origin/dev` (no documents row: the folders replace it; no recordings).
 A folder only on this computer cannot be shared; it shows "Only on this
@@ -200,7 +200,7 @@ and a colleague's computer opens it where it has the same folder
 the dialog asks the firm who of the project's people can open it
 (`POST /folders/:id/access`) and notes: "Ben can't open “Acme”. Share the
 folder in Legal storage too." with **Share folder…** (the folder's own share
-dialog). Other shared folders show an ⓘ with a note on hover: LegalWork
+dialog). Other shared folders show an ⓘ that opens a note on click: LegalWork
 can't see who can open them, so the owner makes sure they can.
 
 A colleague's computer registers an arriving project as layout 2 with the

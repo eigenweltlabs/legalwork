@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type SyntheticEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, AlertTriangle, CloudOff, Eye, Info, Loader2, Trash2 } from "lucide-react";
 import type { StorageRoot } from "@legalwork/types/file-storage";
@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/sonner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { ConfirmModal } from "@/react-app/design-system/modals/confirm-modal";
 import { t } from "@/i18n";
@@ -80,17 +80,19 @@ export function folderPlace(folder: ProjectFolderStatus, drive?: StorageRoot): s
 
 /**
  * On a folder whose access LegalWork can't see (on a drive or in connected
- * storage, not LegalStorage): on hover, to make sure the project's people can
- * open it. Inside a row that is a button itself, it is no stop of its own.
+ * storage, not LegalStorage): a click tells to make sure the project's people
+ * can open it. Inside a row that is a button itself, its clicks stay its own.
  */
-export function UncheckedAccessNote({ focusable = true }: { focusable?: boolean }) {
-  const note = t("project_folders.access_unchecked");
-  return <Tooltip>
-    <TooltipTrigger render={<span tabIndex={focusable ? 0 : undefined} role="img" aria-label={note} className="inline-flex shrink-0 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" />}>
+export function UncheckedAccessNote({ inRow = false }: { inRow?: boolean }) {
+  const stop = (event: SyntheticEvent) => event.stopPropagation();
+  return <Popover>
+    <PopoverTrigger aria-label={t("project_folders.access_unchecked_label")} onClick={stop} onKeyDown={inRow ? stop : undefined}
+      {...(inRow ? { nativeButton: false, render: <span role="button" tabIndex={-1} /> } : {})}
+      className="inline-flex shrink-0 cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
       <Info aria-hidden className="size-3.5" />
-    </TooltipTrigger>
-    <TooltipContent className="max-w-64">{note}</TooltipContent>
-  </Tooltip>;
+    </PopoverTrigger>
+    <PopoverContent side="top" className="w-64 p-3 text-xs leading-relaxed" onClick={stop}>{t("project_folders.access_unchecked")}</PopoverContent>
+  </Popover>;
 }
 
 const STATE_LABELS: Partial<Record<ProjectFolderStatus["state"], () => string>> = {

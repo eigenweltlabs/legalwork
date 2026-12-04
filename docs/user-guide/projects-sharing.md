@@ -117,7 +117,7 @@ To open the main folder from the sidebar, open the project's **…** menu and ch
 
 ### Copy a folder into LegalStorage
 
-A folder only on this computer stays there: it is never shared with the project. To share its files, copy it into LegalStorage. A folder in a sync folder or on a network drive, such as Nextcloud or OneDrive, or in connected storage has no copy option: turn **Shared** on for it in the Share dialog instead (see [Share with colleagues](#share-with-colleagues)).
+A folder only on this computer stays there: it is never shared with the project. To share its files, copy it into LegalStorage. A folder in a sync folder or on a network drive, such as Nextcloud or OneDrive, or in connected storage has no copy option: turn **Included** on for it in the Share dialog instead (see [Share with colleagues](#share-with-colleagues)).
 
 To copy a folder:
 
@@ -163,15 +163,15 @@ In projects made before folders, use **Linked folders** on Home to add or remove
 
 1. Select **Share** beside the project name on Home, or choose **Share project** in the project's **…** menu in the sidebar.
 2. Choose **Add people** and add named colleagues or **Everyone in your firm**. The latter also covers people who join the firm later.
-3. Under **Folders**, turn **Shared** on for each folder that should go with the project.
+3. Under **Folders**, turn **Included** on for each folder that should go with the project. Colleagues get a link to the folder, not a copy: who can open it stays as set where the folder is.
 4. Under **What is shared**, expand the list and choose whether Tabular Reviews, notes, the calendar, tasks and project details go with the project.
 5. Select **Share** (or **Save**) and check the displayed sharing/sync status. Colleagues with access receive the project on their computers through the firm's service.
 
-A folder marked **Only on this computer** is never shared. To share its files, choose **Copy into LegalStorage…** beside it (see [Copy a folder into LegalStorage](#copy-a-folder-into-legalstorage)), then turn **Shared** on for the new folder.
+A folder marked **Only on this computer** is never shared. To share its files, choose **Copy into LegalStorage…** beside it (see [Copy a folder into LegalStorage](#copy-a-folder-into-legalstorage)), then turn **Included** on for the new folder.
 
-A folder in a sync folder or on a network drive, such as Nextcloud, OneDrive, Tresorit or a server volume, also has a **Shared** switch. Turned on, LegalWork shares only where the folder is, never its files: the service and the path inside it, or the server, the shared drive and the path. On a colleague's computer the project opens the same folder in their own sync folder or on their own drive. If their computer doesn't have it, the folder shows **Folder missing** until they sync it or connect the drive. A folder in connected storage, such as SharePoint or Google Drive, is shared the same way through each colleague's own connection.
+A folder in a sync folder or on a network drive, such as Nextcloud, OneDrive, Tresorit or a server volume, also has an **Included** switch. Turned on, LegalWork shares only where the folder is, never its files: the service and the path inside it, or the server, the shared drive and the path. On a colleague's computer the project opens the same folder in their own sync folder or on their own drive. If their computer doesn't have it, the folder shows **Folder missing** until they sync it or connect the drive. A folder in connected storage, such as SharePoint or Google Drive, is shared the same way through each colleague's own connection.
 
-LegalWork can't see who may open a folder outside LegalStorage. Such a shared folder shows an **ⓘ** beside its name, in the Share dialog and in **Folders**: point at it to read **LegalWork can't see who can open this folder. Make sure everyone you share the project with has access to it.** Give your colleagues access in Nextcloud, OneDrive, SharePoint or on the drive itself.
+LegalWork can't see who may open a folder outside LegalStorage. Such an included folder shows an **ⓘ** beside its name, in the Share dialog and in **Folders**: click it to read **LegalWork can't see who can open this folder. Make sure everyone you share the project with has access to it.** Give your colleagues access in Nextcloud, OneDrive, SharePoint or on the drive itself.
 
 Sharing a project does not change who can open its LegalStorage folders: LegalStorage keeps each folder's own sharing. When someone you choose can't open a shared LegalStorage folder, the Share dialog says so while you choose, for example **Ben can't open “Acme”. Share the folder in LegalStorage too.** If that is still so after you save, the dialog stays open with the note. Choose **Share folder…** to open that folder's own sharing, with **Everyone in your firm**, colleagues with a role (**Can view**, **Can edit**, **Can manage**) and the access passed down from folders above. Until then, the folder shows **No access** on their computer. Only someone who can manage the folder can change its sharing.
 
