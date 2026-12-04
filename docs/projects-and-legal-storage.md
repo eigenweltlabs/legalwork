@@ -314,15 +314,19 @@ onboarding), mirror sync both ways with revisions, Versions (restore), Trash
 (restore), sharing a project with the access note and **Share folder…**, the
 colleague's mirror starting once the folder is shared, notes as project items
 both ways, Copy into Legal storage (nested folder reuses the parent mirror),
-engine access rules for every connected folder. Not run live: an agent turn
-(no model provider in the test profiles), cloud connections (no connector
-account), a computer without a firm.
+engine access rules for every connected folder, a cloud folder on a local
+WebDAV share (sync both ways, Copy into Legal storage), Files page New folder,
+Rename and Share with roles (a viewer can't write), a private project staying
+invisible to colleagues, and an agent turn against a local stand-in model:
+the agent got the project's folders in its context and wrote a file into the
+Legal storage main folder, which reached the firm. Not run live: a real
+SharePoint or Google Drive account, a computer without a firm.
 
 Known limits:
 - Tabular Reviews sync as items, but the document paths inside a review are
   this computer's paths; a colleague's review of documents outside the main
   folder may not resolve them.
-- Cloud mirrors are not tested live (no connector account in the test profiles).
+- Cloud mirrors are tested live with WebDAV only, not with SharePoint or Google Drive accounts.
 - Projects made before this change keep the legacy layout; they are not
   migrated.
 - Admin takeover of a departed owner's folders, an audit screen and a purge
