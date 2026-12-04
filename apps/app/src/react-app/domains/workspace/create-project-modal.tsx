@@ -204,17 +204,24 @@ export function CreateProjectModal(props: {
           </div>
           <fieldset disabled={props.submitting} className="min-w-0 space-y-2">
             <legend className="mb-2 text-sm font-medium">{t("project_folders.title")}</legend>
-            {chosen.length > 0 && <ul className="divide-y divide-border rounded-xl border border-border">
-              {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={index === 0 && chosen.length > 1} readOnly={folder.readOnly}
-                name={folder.name} detail={folder.input.kind === "legal-storage-new" ? t("project_folders.new_folder_in", { place: folder.location }) : folder.location}
-                onChange={index === 0 ? () => choose(true) : undefined} onRemove={() => remove(folder)} />)}
-            </ul>}
-            <div className="flex min-w-0 items-center justify-between gap-3">
-              <p className="min-w-0 text-xs text-muted-foreground">
-                {!chosen.length ? t("project_folders.none_chosen") : chosen.length > 1 ? t("project_folders.main_hint") : null}
-              </p>
-              {canAdd && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => choose(false)}><Plus className="size-3.5" />{t(chosen.length ? "project_folders.add_another" : "project_folders.add_first")}</Button>}
-            </div>
+            {!chosen.length ? <div className="flex min-h-14 min-w-0 items-center gap-3 rounded-xl border border-dashed border-border py-2 pl-4 pr-2">
+              <FolderKindIcon kind="local" className="size-6" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm">{t("project_folders.none_chosen")}</span>
+                <span className="block text-xs text-muted-foreground">{t("project_folders.none_chosen_hint")}</span>
+              </span>
+              {canAdd && <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={() => choose(false)}><Plus className="size-3.5" />{t("project_folders.add_first")}</Button>}
+            </div> : <>
+              <ul className="divide-y divide-border rounded-xl border border-border">
+                {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={index === 0 && chosen.length > 1} readOnly={folder.readOnly}
+                  name={folder.name} detail={folder.input.kind === "legal-storage-new" ? t("project_folders.new_folder_in", { place: folder.location }) : folder.location}
+                  onChange={index === 0 ? () => choose(true) : undefined} onRemove={() => remove(folder)} />)}
+              </ul>
+              <div className="flex min-w-0 items-center justify-between gap-3">
+                <p className="min-w-0 text-xs text-muted-foreground">{chosen.length > 1 ? t("project_folders.main_hint") : null}</p>
+                {canAdd && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => choose(false)}><Plus className="size-3.5" />{t("project_folders.add_another")}</Button>}
+              </div>
+            </>}
           </fieldset>
           <div className="flex items-start justify-between gap-5 border-t border-border/60 pt-5">
             <div className="space-y-1.5"><label htmlFor="project-folder-setup" className="cursor-pointer text-sm font-medium">{t("projects.setup.label")}</label><p id="project-folder-setup-hint" className="text-xs leading-relaxed text-muted-foreground">{t(existing ? "projects.setup.hint" : "projects.setup.choose_existing")}</p></div>
