@@ -61,6 +61,8 @@ type Props = {
   target: OpenTarget;
   localReadOnly?: boolean;
   saveActions?: (persist: () => Promise<boolean>, busy: boolean) => ReactNode;
+  /** Opens the file in its own app instead of the working copy, such as a Legal storage file from its synced folder. */
+  openExternal?: () => Promise<void>;
   onClose: () => void;
 };
 
@@ -70,7 +72,7 @@ export function ArtifactMarkdownPanel(props: Props) {
   </ViewHostProvider>;
 }
 
-function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot, isRemoteWorkspace, target, localReadOnly: sourceReadOnly = false, saveActions, onClose }: Props) {
+function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot, isRemoteWorkspace, target, localReadOnly: sourceReadOnly = false, saveActions, openExternal, onClose }: Props) {
   const requestPanelTab = useRequestPanelTab();
   const requestOpenTask = useRequestOpenTask();
   const projectFiles = useProjectFiles();
@@ -379,7 +381,7 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
           <Button variant="ghost" size="icon-sm" aria-label={t("markdown.open_externally")} title={t("markdown.open_externally")} onClick={() => void runFileAction(async () => {
             if (localReadOnly || await save()) {
               if (typed()?.content !== draftRef.current?.baseline) return;
-              await openDesktopPath(absolutePath);
+              await (openExternal ?? (() => openDesktopPath(absolutePath)))();
             }
           })}><ExternalLink /></Button>
         </>}

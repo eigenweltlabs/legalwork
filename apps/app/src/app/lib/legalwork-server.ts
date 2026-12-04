@@ -2764,6 +2764,9 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     restoreLegalStorageVersion: (workspaceId: string, path: string, revision: number) =>
       requestJson<{ revision: DmsRevision }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions/restore`, { token, hostToken, method: "POST", body: { path, revision }, timeoutMs: 120_000 }),
     /** Legal storage: saves a version to a read-only copy on this computer, to open it. */
+    /** Legal storage: a file to open in its own app, from its folder synced to this computer; saving it there makes a new version. */
+    openLegalStorageFileHere: (workspaceId: string, path: string) =>
+      requestJson<{ localPath: string; readOnly: boolean }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/open-local`, { token, hostToken, method: "POST", body: { path }, timeoutMs: 900_000 }),
     openLegalStorageVersion: (workspaceId: string, path: string, revision: number) =>
       requestJson<{ localPath: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions/open`, { token, hostToken, method: "POST", body: { path, revision }, timeoutMs: 900_000 }),
     /** Legal storage: who did what in a folder and everything in it, newest first, a page at a time (its managers). */

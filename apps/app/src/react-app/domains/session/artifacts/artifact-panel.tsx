@@ -92,6 +92,8 @@ type ArtifactPanelViewProps = {
   loadFile?: () => Promise<{ data: ArrayBuffer; contentType: string | null }>;
   localReadOnly?: boolean;
   saveActions?: (persist: () => Promise<boolean>, busy: boolean) => ReactNode;
+  /** Opens the file in its own app instead of the working copy, such as a Legal storage file from its synced folder. */
+  openExternal?: () => Promise<void>;
   onClose: () => void;
 };
 
@@ -221,7 +223,7 @@ function stringProperty(value: Record<string, unknown>, key: string) {
   return typeof property === "string" ? property : "";
 }
 
-export function ArtifactPanelView({ loadFile, sourcePage, localReadOnly = false, saveActions, sessionId, client, workspaceId, workspaceRoot, isRemoteWorkspace = false, target, onClose }: ArtifactPanelViewProps) {
+export function ArtifactPanelView({ loadFile, sourcePage, localReadOnly = false, saveActions, openExternal: openInApp, sessionId, client, workspaceId, workspaceRoot, isRemoteWorkspace = false, target, onClose }: ArtifactPanelViewProps) {
   const taskActive = useDocumentTaskActive();
   const runtimeEntry = useDocumentRuntimeEntry();
   const controlSessionIds = useDocumentControlSessions(sessionId);
@@ -552,7 +554,7 @@ export function ArtifactPanelView({ loadFile, sourcePage, localReadOnly = false,
           return;
         }
       }
-      await openDesktopPath(externalPath);
+      await (openInApp ?? (() => openDesktopPath(externalPath)))();
 
       return;
     }

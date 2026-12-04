@@ -1,22 +1,30 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Activity, Building2, ChevronRight, FolderPlus, History, Link2, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
+import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Link2, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { openDesktopPath, openDesktopUrl } from "@/app/lib/desktop";
 import { readStorageDrop, storageUploadFiles, uploadStorageBatch, type StorageUploadBatch } from "@/app/lib/storage-upload";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/sonner";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
+import { ControlActionScope } from "@/react-app/shell/control/control-provider";
+import { useUiStateStore } from "@/react-app/shell/ui-state-store";
 import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
+import { DocumentPane } from "../session/panel/document-pane";
+import { filesPanelKey } from "../session/panel/panel-scope";
+import { usePanelTabStore, useSessionPanelState } from "../session/panel/panel-tab-store";
+import { SidePanel } from "../session/panel/side-panel";
 import { StorageEntryMenu } from "../session/panel/storage-entry-menu";
+import { storageFileTab } from "../session/panel/storage-file-tab";
 import { DriveMark, driveHint, driveName, isDrive } from "./drive-mark";
 import { FileVersionsDialog } from "./file-versions-dialog";
 import { FolderActivityDialog } from "./folder-activity-dialog";
@@ -24,12 +32,17 @@ import { FolderLinkDialog } from "./folder-link-dialog";
 import { FolderShareDialog } from "./folder-share-dialog";
 import { canEdit, canManage } from "./legal-storage-labels";
 import { LegalStorageTrash } from "./legal-storage-trash";
+import { openStorageFileInApp } from "./open-in-app";
+
+// Keep this identity stable: control registration updates the surrounding app.
+const noControlSessions: readonly string[] = [];
 
 /**
  * The firm's documents like a DMS: Legal storage, the network drives and
  * sync folders on this computer, and every connected storage, browsed,
  * searched and arranged in one table. Legal storage also keeps each file's
- * versions and a Trash.
+ * versions and a Trash. A file opens beside the list in the viewer the chats
+ * have, or in its own app (open-in-app.ts).
  */
 export function FilesPage({ client, workspaceId }: { client: LegalworkServerClient | null; workspaceId: string | null }) {
   const queries = useQueryClient();
@@ -52,6 +65,19 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const uploadInput = useRef<HTMLInputElement>(null);
   const live = useRef(true);
   useEffect(() => () => { live.current = false; }, []);
+  const scope = filesPanelKey(workspaceId ?? "");
+  const panel = useSessionPanelState(scope);
+  const panelOpen = useUiStateStore((state) => state.sidePanelState[scope] === "panel");
+  const [panelHost, setPanelHost] = useState<HTMLDivElement | null>(null);
+  const mobile = useIsMobile();
+  const viewing = panelOpen && panel.tabs.length > 0;
+  const closeViewer = () => useUiStateStore.getState().setSidePanelState(scope, null);
+  // The viewer's working copies are in the project Files is browsed through.
+  const workspaceRoot = useQuery({
+    queryKey: ["files-workspace-root", client?.baseUrl, workspaceId],
+    queryFn: async () => (await client!.listWorkspaces()).items.find((item) => item.id === workspaceId)?.path ?? "",
+    enabled: Boolean(client && workspaceId),
+  }).data ?? "";
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query.trim()), 250);
     return () => clearTimeout(timer);
@@ -96,21 +122,12 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
     void queries.invalidateQueries({ queryKey: ["storage-children", workspaceId, root?.id] });
     void queries.invalidateQueries({ queryKey: ["storage-filename-search", workspaceId, root?.id] });
   };
-  const open = async (entry: StorageEntry) => {
+  const open = (entry: StorageEntry) => {
     if (!root || !client || !workspaceId) return;
     if (entry.kind === "folder") { go(root, entry.path); return; }
-    try {
-      // Files on this computer open where they are, so changes save in place.
-      if (entry.localPath) await openDesktopPath(entry.localPath);
-      else if (entry.webUrl) await openDesktopUrl(entry.webUrl);
-      else {
-        const copy = await client.checkoutStorageFile(workspaceId, root.id, entry.path);
-        await openDesktopPath(copy.absolutePath ?? copy.localPath);
-        toast.info(t("files.opened_copy"));
-      }
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : t("storage.failed"));
-    }
+    // Beside the list; the next file clicked takes its place unless this one was kept or changed.
+    usePanelTabStore.getState().openTab(scope, storageFileTab(workspaceId, root, entry), undefined, undefined, { preview: true });
+    useUiStateStore.getState().setSidePanelState(scope, "panel");
   };
   const upload = async (batch: StorageUploadBatch, destination = path) => {
     if (!root || !client || !workspaceId || !batch.entries.length) return;
@@ -169,7 +186,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const failed = roots.error ?? (search ? results.error : children.error);
   const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk") && entry.kind === "folder" && !entry.limited && canManage(entry));
 
-  return <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+  return <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"><ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
+   <ResizablePanel id="files-browser" minSize={mobile ? "0px" : "360px"} className={cn("flex min-h-0 min-w-0 flex-col", mobile && viewing && "hidden")}>
     <header className="flex flex-wrap items-center gap-3 px-8 pb-2 pt-7">
       <div className="mr-auto min-w-0">
         <h1 className="text-2xl font-semibold tracking-tight">{t("files.title")}</h1>
@@ -215,7 +233,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
             : !entries.length ? <Message>{search ? t("files.no_results", { query: search }) : t(drive && !path ? "files.empty_drive" : "files.empty_folder")}</Message>
               // A folder seen by name only is not this user's to rename, move or delete.
               : entries.map((entry) => <StorageEntryMenu key={entry.path} client={client!} workspaceId={workspaceId!} root={entry.limited ? { ...root, writable: false } : root} file={entry}
-                onOpen={() => void open(entry)} onDeleted={refresh} actions={[
+                onOpen={() => open(entry)} onDeleted={refresh} actions={[
+                  ...(entry.kind === "file" ? [{ label: t("files.open_in_app"), icon: <AppWindow />, onClick: () => void openStorageFileInApp(client!, workspaceId!, root, entry) }] : []),
                   ...(root.kind === "firm" && entry.kind === "file" ? [{ label: t("files.versions.action"), icon: <History />, onClick: () => setVersions({ path: entry.path, name: entry.name, editable: canEdit(entry) }) }] : []),
                   ...(linkable(entry) ? [{ label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) }] : []),
                   // Legal storage's folders are shared at the firm.
@@ -224,7 +243,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
                   ...(root.kind === "firm" && entry.kind === "folder" && entry.permission === "manager" ? [{ label: t("files.activity.action"), icon: <Activity />, onClick: () => setActivity({ path: entry.path, name: entry.name }) }] : []),
                 ]}>
                 <div role="button" tabIndex={0} draggable={root.writable && !entry.limited} title={entry.limited ? t("files.limited_hint") : entry.localPath ?? entry.path}
-                  onClick={() => void open(entry)} onKeyDown={(event) => { if (event.key === "Enter") void open(entry); }}
+                  onClick={() => open(entry)} onKeyDown={(event) => { if (event.key === "Enter") open(entry); }}
                   onDragStart={(event) => { dragged.current = entry; event.dataTransfer.effectAllowed = "move"; }}
                   onDragEnd={() => { dragged.current = null; setDropTarget(null); }}
                   onDragOver={(event) => { if (entry.kind === "folder" && !entry.limited && (dragged.current || event.dataTransfer.types.includes("Files"))) { event.preventDefault(); event.stopPropagation(); setDropTarget(entry.path); } }}
@@ -273,6 +292,20 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
     {sharing && root && client && workspaceId && <FolderShareDialog client={client} workspaceId={workspaceId} storageId={root.id} path={sharing.path} name={sharing.name} onClose={() => setSharing(null)} />}
     {activity && client && workspaceId && <FolderActivityDialog client={client} workspaceId={workspaceId} path={activity.path} name={activity.name} onClose={() => setActivity(null)} />}
     {versions && client && workspaceId && <FileVersionsDialog client={client} workspaceId={workspaceId} path={versions.path} name={versions.name} editable={versions.editable} onClose={() => setVersions(null)} onRestored={refresh} />}
+   </ResizablePanel>
+   {viewing && <>
+     {!mobile && <ResizableHandle withHandle />}
+     <ResizablePanel id="files-viewer" defaultSize={mobile ? "100%" : "50%"} minSize={mobile ? "0px" : "360px"} className="flex min-h-0 flex-col overflow-hidden">
+       {mobile && <div className="shrink-0 border-b border-border px-3 py-2"><Button variant="ghost" size="sm" onClick={closeViewer}>{t("files.back_to_files")}</Button></div>}
+       <div ref={setPanelHost} className="min-h-0 flex-1" />
+     </ResizablePanel>
+   </>}
+  </ResizablePanelGroup>
+  {client && workspaceId && panel.tabs.length > 0 && <DocumentPane destination={viewing ? panelHost : null}>
+    <ControlActionScope active={viewing}>
+      <SidePanel sessionId={scope} client={client} workspaceId={workspaceId} workspaceRoot={workspaceRoot} controlSessionIds={noControlSessions} visible={viewing} onClose={closeViewer} />
+    </ControlActionScope>
+  </DocumentPane>}
   </div>;
 }
 

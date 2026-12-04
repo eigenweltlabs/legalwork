@@ -19,7 +19,8 @@ Projects are not folders here. A project connects to the folders it works with, 
 - **Move**: drag a file or folder onto another folder.
 - **Rename** and **Delete**: right-click a row or open its **…** menu.
 - **Search**: type in **Search files** to find files by name in the current folder and its subfolders.
-- **Open**: select a file. Files on your drives open in their own app, such as Word, and changes save in place. Files in Legal storage and in connected storage open at their web address when the service has one, otherwise as a copy; changes to that copy are not saved back. To edit a file in Legal storage, work on it in a project that uses its folder: each save there becomes a new version.
+- **Open**: select a file to see it beside the list, in the same viewer as in chats. You can edit supported files there; in Legal storage, **Save** keeps a new version.
+- **Open in app**: to work on a file in its own app, such as Word, open its **…** menu and choose **Open in app**. A file in Legal storage opens from its folder synced to this computer, as on a shared drive: each time you save it, Legal storage keeps a new version. The folder stays synced for two weeks after you last opened a file from it. If you can only view the file, changes to it are not saved. Files on your drives open where they are, so changes save in place. Files in connected storage open at their web address when the service has one, otherwise as a copy; changes to that copy are not saved back.
 
 ### Link a folder to a client or matter
 
