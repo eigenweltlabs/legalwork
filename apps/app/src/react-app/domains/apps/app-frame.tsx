@@ -5,7 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { APP_FRAME_DOCUMENT, APP_FRAME_SANDBOX } from "@legalwork/app-kit/document";
 import {
   APP_BRIDGE, AppBridgeNoticeSchema,
-  type AppBridgeBoot, type AppBridgeEvent, type AppBridgeResponse, type AppContext, type AppIssue, type AppSummary, type AppSurface,
+  type AppBridgeAsk, type AppBridgeBoot, type AppBridgeEvent, type AppBridgeResponse, type AppContext, type AppIssue, type AppSummary, type AppSurface,
 } from "@legalwork/types/apps";
 
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -23,6 +23,7 @@ import { projectViewTab } from "../session/panel/panel-tab-store";
 import { announceAppDataChanged, createAppBridge, onAppDataChanged } from "./app-bridge";
 import { useAppDataSetup, type AppDataSetup } from "./app-data";
 import { AppIcon } from "./app-icon";
+import { addLiveApp, createAppAsker } from "./app-live";
 import { createAppMount, type AppMountPhase } from "./app-mount";
 import { useApps } from "./app-queries";
 import { loadAppRuntime, type AppRuntime } from "./app-runtime";
@@ -36,6 +37,8 @@ export type AppFrameProps = {
   surface: AppSurface;
   /** The project whose tab the app is open in. */
   project?: AppProject | null;
+  /** The project workbench this tab belongs to: there the member's assistant can use the running app. */
+  workspaceId?: string | null;
   /** check: a hidden test mount that writes nothing and shows nothing. */
   mode?: AppContext["mode"];
   /** The app's preview (what an agent built and the member has not saved yet) instead of the saved app. */
@@ -74,7 +77,7 @@ function AppLoading() {
   );
 }
 
-function MountedApp({ client, app, surface, project = null, mode = "live", draft = false, onTitle, onReady, onSettled, className }: AppFrameProps & { app: AppSummary }) {
+function MountedApp({ client, app, surface, project = null, workspaceId = null, mode = "live", draft = false, onTitle, onReady, onSettled, className }: AppFrameProps & { app: AppSummary }) {
   const check = mode === "check";
   // A test mount goes ahead whatever the model has: it tests the app, and reads of what is missing fail cleanly.
   const setup = useAppDataSetup(client, app, !check);
@@ -91,27 +94,49 @@ function MountedApp({ client, app, surface, project = null, mode = "live", draft
   });
   const settle = useRef(onSettled);
   settle.current = onSettled;
-  // A test mount that cannot even load has nothing to report.
+  // An app that cannot even be loaded did not start: the registry hears of it like of any failed
+  // start, so the assistant that built the app is told. `told` is whether that report arrived.
+  const failure = loaded.isError ? (loaded.error instanceof Error ? loaded.error.message : String(loaded.error)) : null;
+  const [told, setTold] = useState(false);
+  const report = useRef({ client, app, mode });
+  report.current = { client, app, mode };
   useEffect(() => {
-    if (check && loaded.isError) settle.current?.();
-  }, [check, loaded.isError]);
+    if (failure === null) return;
+    let current = true;
+    const { client: to, app: about, mode: how } = report.current;
+    void to.reportAppMount(about.id, { digest: about.digest, mode: how, ok: false, issues: [loadIssue(failure)] }).then(() => true, () => false).then((arrived) => {
+      if (!current) return;
+      setTold(arrived);
+      settle.current?.();
+    });
+    return () => {
+      current = false;
+    };
+  }, [failure]);
 
   const running = loaded.data
     ? <RunningApp key={attempt} client={client} app={loaded.data.bundle.app} code={loaded.data.bundle.code} entry={loaded.data.bundle.entry} runtime={loaded.data.runtime} surface={surface} project={project} mode={mode}
-        onTitle={onTitle} onReady={onReady} onSettled={onSettled} onRetry={() => setAttempt((count) => count + 1)} />
+        draft={draft} workspaceId={workspaceId} onTitle={onTitle} onReady={onReady} onSettled={onSettled} onRetry={() => setAttempt((count) => count + 1)} />
     : null;
   if (check) return running;
   return (
     <div className={cn("relative flex size-full min-h-0 flex-col bg-background", className)}>
       {setup.status !== "ready" ? <AppDataSetupState app={app} setup={setup} />
-        : running ?? (loaded.isError ? (
-          <AppNotice icon={<CircleAlert />} title={t("apps.frame.load_failed_title")} description={t("apps.frame.load_failed_body")}
-            issues={[{ severity: "error", code: "app_load", message: loaded.error instanceof Error ? loaded.error.message : String(loaded.error) }]}>
+        : running ?? (failure !== null ? (
+          <AppNotice icon={<CircleAlert />} title={t("apps.frame.load_failed_title")} description={t(told ? "apps.frame.assistant_knows" : "apps.frame.load_failed_body")} issues={[loadIssue(failure)]}>
             <Button variant="outline" size="sm" onClick={() => void loaded.refetch()}>{t("apps.frame.retry")}</Button>
           </AppNotice>
         ) : <AppLoading />)}
     </div>
   );
+}
+
+/** The app's files could not be read into a frame: what the member sees and what the registry is told. */
+function loadIssue(message: string): AppIssue {
+  return {
+    severity: "error", code: "app_load", message: `LegalWork could not load the app: ${message}`.slice(0, 4000),
+    hint: "Register the app again. If the same message comes back, this is a fault of LegalWork and not of the app's files: tell the user so.",
+  };
 }
 
 function AppDataSetupState({ app, setup }: { app: AppSummary; setup: Exclude<AppDataSetup, { status: "ready" }> }) {
@@ -162,6 +187,8 @@ function useAppContext(app: AppSummary, surface: AppSurface, project: AppProject
 
 type RunningAppProps = Pick<AppFrameProps, "client" | "surface" | "onTitle" | "onReady" | "onSettled"> & {
   app: AppSummary;
+  draft: boolean;
+  workspaceId: string | null;
   code: string;
   /** The module the frame starts: the manifest's entry. */
   entry: string;
@@ -177,7 +204,7 @@ type RunningAppProps = Pick<AppFrameProps, "client" | "surface" | "onTitle" | "o
  * handed text and plain data only: no token, no address of the local server,
  * nothing of this window it could call.
  */
-function RunningApp({ client, app, code, entry, runtime, surface, project, mode, onTitle, onReady, onSettled, onRetry }: RunningAppProps) {
+function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, surface, project, mode, onTitle, onReady, onSettled, onRetry }: RunningAppProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -186,19 +213,25 @@ function RunningApp({ client, app, code, entry, runtime, surface, project, mode,
   const inWorkbench = usePanelTabDestination()?.kind === "workspace";
   const context = useAppContext(app, surface, project, mode);
   const [mount, setMount] = useState<{ phase: AppMountPhase; issues: AppIssue[] }>({ phase: "starting", issues: [] });
+  // Whether the registry has what this mount found: then the assistant has it too.
+  const [told, setTold] = useState(false);
   // The listener lives as long as the frame and reads what is current through this:
   // the window makes a new client for the same server whenever its route state refreshes.
   const latest = useRef({ client, app, context, onTitle, onReady, onSettled, navigate, requestTab, inWorkbench });
   latest.current = { client, app, context, onTitle, onReady, onSettled, navigate, requestTab, inWorkbench };
   const booted = useRef(false);
+  const asker = useRef<ReturnType<typeof createAppAsker> | null>(null);
   const baseUrl = client.baseUrl;
 
   // A layout effect: the listener is in place before the frame's document can post its first message.
   useLayoutEffect(() => {
-    const post = (message: AppBridgeBoot | AppBridgeEvent | AppBridgeResponse) => frame.current?.contentWindow?.postMessage(message, "*");
+    const post = (message: AppBridgeBoot | AppBridgeEvent | AppBridgeResponse | AppBridgeAsk) => frame.current?.contentWindow?.postMessage(message, "*");
+    const questions = createAppAsker(post);
+    asker.current = questions;
     const reports = createAppMount({
       mode,
-      send: (result) => latest.current.client.reportAppMount(latest.current.app.id, { digest: latest.current.app.digest, mode, ...result }),
+      send: (result) => latest.current.client.reportAppMount(latest.current.app.id, { digest: latest.current.app.digest, mode, ...result })
+        .then((sent) => { setTold(true); return sent; }, (error: unknown) => { setTold(false); throw error; }),
       onPhase: (phase, issues) => setMount({ phase, issues }),
       onSettled: () => latest.current.onSettled?.(),
       attached: () => frame.current?.isConnected === true,
@@ -230,6 +263,7 @@ function RunningApp({ client, app, code, entry, runtime, surface, project, mode,
       // Only this app's own frame is heard, whatever else posts to the window, and only
       // while it holds a document of no origin: the fixed one, not a page it navigated to.
       if (!source || event.source !== source || event.origin !== "null") return;
+      if (questions.receive(event.data)) return;
       const notice = AppBridgeNoticeSchema.safeParse(event.data);
       if (!notice.success) {
         void bridge(event.data).then((response) => {
@@ -257,10 +291,24 @@ function RunningApp({ client, app, code, entry, runtime, surface, project, mode,
       window.removeEventListener("message", onMessage);
       stopData();
       stopPokes();
+      questions.dispose();
+      asker.current = null;
       reports.dispose();
       booted.current = false;
     };
   }, [baseUrl, code, entry, runtime, mode, queryClient]);
+
+  // Once the app runs in a project's tab, the member's assistant can read it and fill it in. Kept apart
+  // from the frame's own lifetime: saving a preview changes what the app is called here, not the frame.
+  const running = mode === "live" && mount.phase === "ready";
+  const appId = app.id, appName = app.name, appVersion = app.version;
+  useEffect(() => {
+    if (!running || !workspaceId) return;
+    return addLiveApp({
+      appId, name: appName, version: appVersion, draft, workspaceId,
+      ask: (method, params) => asker.current?.ask(method, params) ?? Promise.reject(new Error("The app was closed.")),
+    });
+  }, [running, workspaceId, draft, appId, appName, appVersion]);
 
   // Theme, language or project changed under a running app.
   useEffect(() => {
@@ -276,7 +324,7 @@ function RunningApp({ client, app, code, entry, runtime, surface, project, mode,
       {mount.phase === "ready" ? null : (
         <div className="absolute inset-0 flex flex-col bg-background">
           {mount.phase === "starting" ? <AppLoading /> : (
-            <AppNotice icon={<CircleAlert />} title={t("apps.frame.failed_title")} description={t("apps.frame.failed_body")} issues={mount.issues}>
+            <AppNotice icon={<CircleAlert />} title={t("apps.frame.failed_title")} description={t(told ? "apps.frame.assistant_knows" : "apps.frame.failed_body")} issues={mount.issues}>
               <Button variant="outline" size="sm" onClick={onRetry}>{t("apps.frame.retry")}</Button>
             </AppNotice>
           )}

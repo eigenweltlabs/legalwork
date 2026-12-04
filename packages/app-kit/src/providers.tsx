@@ -1,5 +1,6 @@
 import { Tooltip } from "@base-ui/react/tooltip";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { MEMBER_ONLY_ATTRIBUTE } from "./agent/outline";
 import { Button } from "./components/controls";
 import { Dialog } from "./components/overlay";
 import { useStrings } from "./i18n";
@@ -16,10 +17,11 @@ function ConfirmHost() {
   const { options, answer } = shown;
   return (
     <Dialog open={current === shown} onOpenChange={(open) => !open && answer(false)} title={options.title} description={options.description} size="sm"
-      footer={<>
+      // A question to the member: the assistant using the app sees it, and leaves the answer to them.
+      footer={<div {...{ [MEMBER_ONLY_ATTRIBUTE]: "" }} className="contents">
         <Button variant="outline" onClick={() => answer(false)}>{t.cancel}</Button>
         <Button variant={options.destructive ? "destructive" : "default"} onClick={() => answer(true)}>{options.confirmLabel ?? t.confirm}</Button>
-      </>} />
+      </div>} />
   );
 }
 

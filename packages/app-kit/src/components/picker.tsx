@@ -2,6 +2,8 @@ import { Autocomplete } from "@base-ui/react/autocomplete";
 import { Combobox as BaseCombobox } from "@base-ui/react/combobox";
 import { Check, ChevronsUpDown, LoaderCircle, Plus, X } from "lucide-react";
 import { type ReactNode, useMemo, useRef, useState } from "react";
+import { AgentValueError, useAgentControl } from "../agent/registry";
+import { createRequest, pickChoice, pickChoices } from "../agent/values";
 import { useStrings } from "../i18n";
 import { cn } from "../sdk/format";
 import { foldText } from "../sdk/query";
@@ -42,6 +44,8 @@ type PickerProps = {
   loading?: boolean;
   /** Something the user asked for is under way, for example creating a record. */
   busy?: boolean;
+  /** The choices are the records of this Back Office object: said to the assistant, which then names a record instead of reading the list. */
+  recordsOf?: string;
 };
 
 function usePicker({ choices, search, onCreate }: PickerProps, query: string) {
@@ -69,7 +73,7 @@ export function SinglePicker(props: PickerProps & {
   /** The label of `value` when it is not among the choices. */
   selectedLabel?: string;
 }) {
-  const { value, onChange, clearable, selectedLabel, placeholder, emptyText, disabled, invalid, onCreate, loading, busy } = props;
+  const { value, onChange, clearable, selectedLabel, placeholder, emptyText, disabled, invalid, onCreate, loading, busy, choices, search, recordsOf } = props;
   const t = useStrings();
   const field = useFieldProps(invalid);
   // Null while the user is not typing: the input then shows what is chosen.
@@ -80,6 +84,20 @@ export function SinglePicker(props: PickerProps & {
     onChange(null);
     setQuery(null);
   };
+  const agent = useAgentControl({
+    kind: recordsOf ? "record" : "choice", value: value ?? null, shown: label, object: recordsOf, options: recordsOf ? undefined : choices,
+    creatable: Boolean(onCreate), disabled, busy: Boolean(loading || busy),
+    set: (next) => {
+      const name = createRequest(next);
+      if (name !== null) {
+        if (!onCreate) throw new AgentValueError("Nothing can be created from here: choose one of the existing ones.");
+        onCreate(name);
+      } else if (next !== null && next !== "") onChange(pickChoice(next, choices, search).value);
+      else if (clearable) onChange(null);
+      else throw new AgentValueError("One has to be chosen.");
+      setQuery(null);
+    },
+  });
   return (
     <Autocomplete.Root items={shown} filter={null} openOnInputClick autoHighlight disabled={disabled} value={query ?? label}
       onOpenChange={(open) => {
@@ -95,7 +113,7 @@ export function SinglePicker(props: PickerProps & {
           setQuery(null);
         } else if (details.reason === "input-change" || details.reason === "input-clear") setQuery(next);
       }}>
-      <div className="relative w-full min-w-0">
+      <div {...agent} className="relative w-full min-w-0">
         <Autocomplete.Input {...field} placeholder={placeholder ?? t.search} onFocus={(event) => event.currentTarget.select()}
           className={cn(fieldClass, "h-9 py-1", clearable && value ? "pe-15" : "pe-9")} />
         <div className="absolute inset-y-0 end-1.5 flex items-center gap-0.5">
@@ -135,7 +153,7 @@ export function MultiPicker(props: PickerProps & {
   /** What a chip shows, where that is more than the label. */
   renderChip?: (value: string) => ReactNode;
 }) {
-  const { values, onChange, labelOf, renderChip, choices, placeholder, emptyText, disabled, invalid, onCreate, loading, busy } = props;
+  const { values, onChange, labelOf, renderChip, choices, search, placeholder, emptyText, disabled, invalid, onCreate, loading, busy, recordsOf } = props;
   const t = useStrings();
   const field = useFieldProps(invalid);
   const anchor = useRef<HTMLDivElement>(null);
@@ -144,6 +162,17 @@ export function MultiPicker(props: PickerProps & {
   const selected = useMemo(() => (Array.isArray(values) ? values : []), [values]);
   const all = useMemo(() => [...new Set([...choices.map((choice) => choice.value), ...selected, ...shown, CREATE])], [choices, selected, shown]);
   const label = (item: string) => byValue.get(item)?.label ?? labelOf?.(item) ?? item;
+  const agent = useAgentControl({
+    kind: recordsOf ? "records" : "choices", value: selected, shown: selected.map(label).join(", "), object: recordsOf, options: recordsOf ? undefined : choices,
+    creatable: Boolean(onCreate), disabled, busy: Boolean(loading || busy),
+    set: (next) => {
+      const name = createRequest(next);
+      if (name === null) onChange(pickChoices(next, choices, search).map((choice) => choice.value));
+      else if (onCreate) onCreate(name);
+      else throw new AgentValueError("Nothing can be created from here: choose from the existing ones.");
+      setQuery("");
+    },
+  });
   return (
     <BaseCombobox.Root multiple items={all} filteredItems={shown} filter={null} value={selected} inputValue={query} disabled={disabled}
       onInputValueChange={(next) => setQuery(next)}
@@ -158,7 +187,7 @@ export function MultiPicker(props: PickerProps & {
       onOpenChange={(open, details) => {
         if (!open && details.reason === "item-press") details.cancel();
       }}>
-      <div ref={anchor} className={cn(fieldGroupClass, "flex min-h-9 cursor-text items-center gap-1 py-1 ps-1.5 pe-2")}>
+      <div ref={anchor} {...agent} className={cn(fieldGroupClass, "flex min-h-9 cursor-text items-center gap-1 py-1 ps-1.5 pe-2")}>
         <BaseCombobox.Chips className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
           {selected.map((item) => (
             <BaseCombobox.Chip key={item} aria-label={label(item)} className={chipClass}>

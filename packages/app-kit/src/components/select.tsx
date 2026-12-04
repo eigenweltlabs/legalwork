@@ -1,6 +1,8 @@
 import { Select as BaseSelect } from "@base-ui/react/select";
 import { Check, ChevronDown } from "lucide-react";
 import { useMemo } from "react";
+import { AgentValueError, useAgentControl } from "../agent/registry";
+import { pickChoice } from "../agent/values";
 import { useStrings } from "../i18n";
 import { cn } from "../sdk/format";
 import type { Option } from "../types";
@@ -23,9 +25,17 @@ export function Select({ value, onChange, options, placeholder, clearable, disab
     () => [...(clearable ? [{ value: null, label: empty }] : []), ...choices.map(({ value: item, label }) => ({ value: item, label }))],
     [choices, clearable, empty],
   );
+  const agent = useAgentControl({
+    kind: "choice", value: value ?? null, options: choices, disabled,
+    set: (next) => {
+      if (next !== null && next !== "") onChange(pickChoice(next, choices).value);
+      else if (clearable) onChange(null);
+      else throw new AgentValueError("One of the choices has to be chosen.");
+    },
+  });
   return (
     <BaseSelect.Root items={items} value={value ?? null} onValueChange={(next) => onChange(typeof next === "string" ? next : null)} disabled={disabled}>
-      <BaseSelect.Trigger {...field}
+      <BaseSelect.Trigger {...field} {...agent}
         className={cn(fieldClass, "flex h-9 cursor-default items-center justify-between gap-2 text-start select-none data-popup-open:border-ring", className)}>
         <BaseSelect.Value placeholder={empty} className="min-w-0 flex-1 truncate data-placeholder:text-placeholder" />
         <BaseSelect.Icon className="flex shrink-0 text-muted-foreground"><ChevronDown aria-hidden="true" className="size-4" /></BaseSelect.Icon>

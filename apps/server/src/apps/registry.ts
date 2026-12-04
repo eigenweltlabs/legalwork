@@ -41,6 +41,8 @@ const StoredSchema = z.strictObject({
   reported: z.array(AppIssueSchema),
   /** A preview's project: where the agent built it. */
   workspaceId: z.string().nullable().optional(),
+  /** A preview's: the chat whose agent built it. */
+  sessionId: z.string().nullable().optional(),
 });
 type Stored = z.infer<typeof StoredSchema>;
 type Index = { apps: Stored[]; drafts: Stored[] };
@@ -79,6 +81,16 @@ export class AppRegistry {
     private readonly dir: string,
     private readonly options: { model: () => Promise<BackOfficeModel | null>; changed?: () => void },
   ) {}
+
+  private previewFailed: ((preview: AppDraft, sessionId: string | null) => void) | null = null;
+
+  /**
+   * Who hears that a preview stopped working or fails in a new way, with the
+   * chat whose agent built it: the server tells that agent.
+   */
+  onPreviewFailed(listener: (preview: AppDraft, sessionId: string | null) => void): void {
+    this.previewFailed = listener;
+  }
 
   /** One change at a time: two registrations never interleave. */
   private exclusive<T>(run: () => Promise<T>): Promise<T> {
@@ -185,7 +197,7 @@ export class AppRegistry {
    * Checks the folder and, when it passes, makes it the app's registered
    * snapshot, or with `preview` its preview, which the member saves.
    */
-  registerApp(folder: string, options: { origin: AppSummary["origin"]; hub?: Hub | null; preview?: { workspaceId: string | null } }): Promise<AppRegisterResult> {
+  registerApp(folder: string, options: { origin: AppSummary["origin"]; hub?: Hub | null; preview?: { workspaceId: string | null; sessionId?: string | null } }): Promise<AppRegisterResult> {
     return this.exclusive(async () => {
       const checked = await validateAppFolder(folder, { model: await this.options.model().catch(() => null) });
       const index = await this.read();
@@ -234,7 +246,7 @@ export class AppRegistry {
         },
         warnings: checked.issues,
         reported: [],
-        ...(options.preview ? { workspaceId: options.preview.workspaceId } : {}),
+        ...(options.preview ? { workspaceId: options.preview.workspaceId, sessionId: options.preview.sessionId ?? null } : {}),
       };
       const replace = (list: Stored[], old: Stored | undefined) => (old ? list.map((each) => (each === old ? stored : each)) : [...list, stored]);
       await this.write(options.preview
@@ -307,6 +319,7 @@ export class AppRegistry {
       await this.write(index);
       // The same problems once more only count up: nothing a window must re-read.
       if (changed) this.options.changed?.();
+      if (changed && health === "failing" && index.drafts.includes(stored)) this.previewFailed?.(draftOf(stored), stored.sessionId ?? null);
       return summaryOf(stored);
     });
   }

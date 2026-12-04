@@ -6,7 +6,8 @@ import * as React from "react";
 import { Component, type ComponentType, type ReactNode, useEffect } from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { createRoot } from "react-dom/client";
-import { connect, notify, onHostEvent } from "./bridge";
+import { answerAgent } from "./agent/use";
+import { connect, notify, onAsk, onHostEvent } from "./bridge";
 import { Button } from "./components/controls";
 import { Alert } from "./components/layout";
 import { useStrings } from "./i18n";
@@ -303,6 +304,7 @@ onHostEvent((event) => {
   else applyContext(event.context);
 });
 
+onAsk(answerAgent);
 connect();
 Reflect.set(window, APP_MODULES_GLOBAL, registry);
 Reflect.set(window, APP_START_GLOBAL, start);

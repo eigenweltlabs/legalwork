@@ -9,7 +9,7 @@ import { AppFrame } from "./app-frame";
 import { useApps } from "./app-queries";
 
 /** The server this window talks to, for what lives above the routes. Follows a server that comes up later or moves. */
-function useWindowClient(enabled: boolean): LegalworkServerClient | null {
+export function useWindowClient(enabled: boolean): LegalworkServerClient | null {
   const [connection, setConnection] = useState<{ key: string; client: LegalworkServerClient } | null>(null);
   useEffect(() => {
     if (!enabled) return;

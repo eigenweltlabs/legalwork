@@ -45,7 +45,7 @@ const en = {
   timeout: "LegalWork did not answer in time. Please try again.",
   noAccess: (object: string) => `This app has no access to “${object}”.`,
   crashTitle: "This app ran into a problem",
-  crashBody: "It cannot be shown right now. Ask the person or the assistant who built it to take a look.",
+  crashBody: "There is an error, but your assistant already knows.",
   entryTitle: "This app could not be started",
 };
 
@@ -93,7 +93,7 @@ const de: typeof en = {
   timeout: "LegalWork hat nicht rechtzeitig geantwortet. Bitte versuchen Sie es erneut.",
   noAccess: (object) => `Diese App hat keinen Zugriff auf „${object}“.`,
   crashTitle: "In dieser App ist ein Problem aufgetreten",
-  crashBody: "Sie kann gerade nicht angezeigt werden. Bitten Sie die Person oder den Assistenten, der sie gebaut hat, einen Blick darauf zu werfen.",
+  crashBody: "Es gibt einen Fehler, aber Ihr Assistent weiß bereits davon.",
   entryTitle: "Diese App konnte nicht gestartet werden",
 };
 
