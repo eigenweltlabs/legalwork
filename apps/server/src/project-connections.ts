@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ProjectDetails, ProjectFolder, ProjectFolderAccessGap, ProjectFolderInput, ProjectFolderStatus, ProjectRemoteFolder } from "@legalwork/types/workspace";
 
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ApiError } from "./errors.js";
 import { canonicalFilePath } from "./file-write-lock.js";
 import { legalStorage } from "./legal-storage/client.js";
-import { allowMirrorDeletions, mirrorPending, onMirrorReady, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
+import { allowMirrorDeletions, mirrorHeldDeletions, mirrorPending, onMirrorReady, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
 import { commitRegisteredEngineProjects } from "./project-engine-registration.js";
 import { hashFile, syncExcluded } from "./project-file-sync.js";
+import { moveFileAcrossVolumes } from "./project-storage-file-move.js";
 import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
@@ -30,8 +31,9 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 /** Builds a cloud connection's reference, as linking a remote folder does (routes/project-folders.ts). */
 export type CloudReference = (workspace: WorkspaceInfo, connectionId: string, path: string) => Promise<ProjectRemoteFolder>;
-type Resolved = { state: ProjectFolderStatus["state"]; localPath?: string; readOnly?: boolean };
+type Resolved = Pick<ProjectFolderStatus, "state" | "localPath" | "readOnly" | "error" | "heldDeletions">;
 
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms).unref?.());
 const notFound = () => new ApiError(404, "project_folder_not_found", "This folder is no longer connected to the project.");
 const isDirectory = (path: string) => stat(path).then((info) => info.isDirectory(), () => false);
 const within = (root: string, path: string) => {
@@ -49,14 +51,26 @@ const copies = new Map<string, Promise<void>>();
 /** Mirrors as last resolved: the agent's reminder asks on every tool call, the firm need not hear each time. */
 const mirrors = new WeakMap<ServerConfig, Map<string, { at: number; mirror: Awaited<ReturnType<typeof resolveMirror>> }>>();
 
+/**
+ * A mirror as the firm says, asked at most every 30 s. Nothing waits on a
+ * slow firm: what was last known answers at once while it is asked again,
+ * and a first answer slower than 2 s is this computer's own knowledge.
+ */
 async function mirrorOf(config: ServerConfig, folderId: string) {
   const resolved = mirrors.get(config) ?? new Map<string, { at: number; mirror: Awaited<ReturnType<typeof resolveMirror>> }>();
   mirrors.set(config, resolved);
   const known = resolved.get(folderId);
   if (known && Date.now() - known.at < 30_000) return known.mirror;
-  const mirror = await resolveMirror(config, folderId);
-  resolved.set(folderId, { at: Date.now(), mirror });
-  return mirror;
+  const asked = resolveMirror(config, folderId).then((mirror) => {
+    resolved.set(folderId, { at: Date.now(), mirror });
+    return mirror;
+  });
+  if (known) {
+    known.at = Date.now();
+    void asked.catch(() => undefined);
+    return known.mirror;
+  }
+  return Promise.race([asked, pause(2_000).then(() => resolveMirror(config, folderId, { offline: true }))]);
 }
 
 async function resolveConnection(config: ServerConfig, folder: ProjectFolder): Promise<Resolved> {
@@ -64,8 +78,11 @@ async function resolveConnection(config: ServerConfig, folder: ProjectFolder): P
   // Cloud folders are read with the online storage tools until they get a mirror.
   if (folder.kind === "cloud" || !folder.folderId) return { state: "ready" };
   const mirror = await mirrorOf(config, folder.folderId);
-  const state = copies.has(folder.id) ? "copying" : mirror.state;
-  return "localPath" in mirror ? { state, localPath: mirror.localPath, ...(mirror.readOnly ? { readOnly: true } : {}) } : { state };
+  const error = copyErrors.get(folder.id) ?? ("error" in mirror ? mirror.error : undefined);
+  // A first round that failed is no sync under way: it says why.
+  const state = copies.has(folder.id) ? "copying" : mirror.state === "syncing" && error ? "offline" : mirror.state;
+  const held = mirrorHeldDeletions(config, folder.folderId);
+  return { state, ...("localPath" in mirror ? { localPath: mirror.localPath, ...(mirror.readOnly ? { readOnly: true } : {}) } : {}), ...(error ? { error } : {}), ...(held ? { heldDeletions: held } : {}) };
 }
 
 /** Each connection's folder on this computer, for the engine's rules and the agent's reminder. */
@@ -88,8 +105,29 @@ export async function settleContentPath(config: ServerConfig, workspace: Workspa
   const target = resolved?.state === "ready" && resolved.localPath ? resolved.localPath : own;
   if (target === own) await mkdir(own, { recursive: true });
   const settled = workspace.contentPath && resolve(workspace.contentPath) === resolve(target) ? workspace : await relocateLocalProject(config, workspace, target);
-  if (target !== own && !details.folders?.some((folder) => folder.path && resolve(folder.path) === resolve(own))) await rmdir(own).catch(() => undefined);
+  // What was saved in the stand-in meanwhile goes into the main folder, then the stand-in goes.
+  if (target !== own && !resolved?.readOnly && !details.folders?.some((folder) => folder.path && resolve(folder.path) === resolve(own))) {
+    await moveInto(own, target).catch((error: unknown) => console.warn("[project-folders] Files saved before the main folder was ready could not be moved there yet.", error instanceof Error ? error.message : error));
+    await rmdir(own).catch(() => undefined);
+  }
   return settled;
+}
+
+/** Moves a folder's files into another; a name taken there gets " (from this computer)". Empty folders left behind go. */
+async function moveInto(source: string, target: string): Promise<void> {
+  for (const item of await readdir(source, { withFileTypes: true }).catch(() => [])) {
+    const from = join(source, item.name);
+    if (item.isDirectory()) {
+      await moveInto(from, join(target, item.name));
+      await rmdir(from).catch(() => undefined);
+    } else if (item.isFile()) {
+      const extension = extname(item.name), stem = item.name.slice(0, item.name.length - extension.length);
+      let to = join(target, item.name);
+      for (let index = 1; await stat(to).then(() => true, () => false); index++) to = join(target, `${stem} (from this computer${index > 1 ? ` ${index}` : ""})${extension}`);
+      await mkdir(target, { recursive: true });
+      await moveFileAcrossVolumes(from, to);
+    }
+  }
 }
 
 /** Where each project's folders were last published to the engine. */
@@ -266,7 +304,12 @@ export async function allowConnectionDeletions(config: ServerConfig, workspace: 
   return workspace;
 }
 
-/** Brings this computer's mirrors of the project's Legal storage folders up to date, now (before a chat turn). */
+/** Before a chat turn: the project's mirrors catch up, for at most 5 s, so a slow firm never holds up the chat. */
+export async function syncBeforeTurn(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
+  await Promise.race([syncProjectMirrors(config, workspace).catch(() => undefined), pause(5_000)]);
+}
+
+/** Brings this computer's mirrors of the project's Legal storage folders up to date, now. */
 export async function syncProjectMirrors(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
   const ids = ((await layoutTwo(workspace))?.folders ?? []).flatMap((folder) => folder.kind === "legal-storage" && folder.folderId ? [folder.folderId] : []);
   if (ids.length) await syncMirrors(config, ids);
@@ -303,9 +346,11 @@ async function copyMissing(source: string, target: string): Promise<number> {
   return differing;
 }
 
-const pause = (ms: number) => new Promise((done) => setTimeout(done, ms).unref?.());
-/** Copies that ended with something left over in this process: they wait for the user to copy again. */
-const unfinished = new Set<string>();
+/** Copies that failed, by connection, and why: they wait for the user to copy again. */
+const copyErrors = new Map<string, string>();
+/** Runs of each copy that ended with something still on its way: a copy that never gets there stops after a few. */
+const copyRuns = new Map<string, number>();
+const COPY_RUNS = 5;
 
 /**
  * The copy of a local folder into the Legal storage folder that replaced its
@@ -318,7 +363,7 @@ function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: Project
   const running = copies.get(folder.id);
   if (running || !folder.folderId || !folder.path) return running ?? Promise.resolve();
   const { folderId, path } = folder;
-  unfinished.delete(folder.id);
+  if (copyErrors.has(folder.id)) return Promise.resolve();
   const job = (async () => {
     for (let attempt = 0; attempt < 30; attempt++) {
       const mirror = await resolveMirror(config, folderId);
@@ -330,16 +375,24 @@ function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: Project
         if (differing === 0 && mirrorPending(config, folderId) === 0) {
           await updateProjectFolders(workspace.path, (folders) => folders.map((entry) =>
             entry.id === folder.id && entry.folderId === folderId && entry.path === path ? { ...entry, path: undefined } : entry));
+          copyRuns.delete(folder.id);
           return;
         }
-        if (differing > 0) break;
+        if (differing > 0) {
+          copyErrors.set(folder.id, `${differing} file(s) are already in Legal storage with other content and were not copied. Compare them, then copy again.`);
+          return;
+        }
       }
       await pause(2_000);
     }
-    unfinished.add(folder.id);
+    // Still on its way: the next rounds go on, a few times.
+    const runs = (copyRuns.get(folder.id) ?? 0) + 1;
+    copyRuns.set(folder.id, runs);
+    if (runs >= COPY_RUNS) copyErrors.set(folder.id, "The copy did not finish: files kept changing, or Legal storage could not take them. Copy again to retry.");
   })().catch((error: unknown) => {
-    unfinished.add(folder.id);
-    console.warn("[project-folders] A folder could not be copied into Legal storage yet.", error instanceof Error ? error.message : error);
+    const runs = (copyRuns.get(folder.id) ?? 0) + 1;
+    copyRuns.set(folder.id, runs);
+    if (runs >= COPY_RUNS) copyErrors.set(folder.id, `The copy failed: ${error instanceof Error ? error.message : String(error)}`);
   }).finally(() => copies.delete(folder.id));
   copies.set(folder.id, job);
   return job;
@@ -356,6 +409,8 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
     if (!current) throw notFound();
     // Copying already: once more, it copies only what is still missing.
     if (current.kind === "legal-storage" && current.path) {
+      copyErrors.delete(id);
+      copyRuns.delete(id);
       void runCopy(config, workspace, current);
       return workspace;
     }
@@ -371,12 +426,10 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
   return next;
 }
 
-/** Copies a restart interrupted go on; one left over here waits for the user to copy again. */
+/** Each round, unfinished copies go on (a restart's too); a failed one waits for the user to copy again. */
 export async function resumeCopies(config: ServerConfig): Promise<void> {
   for (const workspace of config.workspaces) {
-    for (const folder of (await layoutTwo(workspace))?.folders ?? []) {
-      if (folder.kind === "legal-storage" && folder.path && !unfinished.has(folder.id)) void runCopy(config, workspace, folder);
-    }
+    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && folder.path) void runCopy(config, workspace, folder);
   }
 }
 

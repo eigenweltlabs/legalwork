@@ -157,6 +157,10 @@ export type ProjectFolderStatus = ProjectFolder & {
   state: "ready" | "syncing" | "copying" | "no-access" | "missing" | "offline";
   /** legal-storage: the caller may only read it, so the agent may only read it too. */
   readOnly?: boolean;
+  /** Why it is not in step: its mirror's last round failed, or copying into it did. */
+  error?: string;
+  /** legal-storage: deletions made here held back (many at once) until the user allows them (`.../allow-deletions`). */
+  heldDeletions?: number;
 };
 
 /** For the Share dialog: who of the project's people cannot open a shared Legal storage folder. */

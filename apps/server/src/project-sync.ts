@@ -26,7 +26,7 @@ import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
 import { stopMirrors } from "./legal-storage/mirrors.js";
 import { connectionsChanged, layoutTwo, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
-import { projectItemsStorage } from "./project-items-storage.js";
+import { projectItemsStorage, type ProjectItemsIndex } from "./project-items-storage.js";
 import { findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
@@ -110,7 +110,7 @@ export type ProjectSyncPlatform = {
   /** The firm's batch protocol for a project's uploads and deletions, when its server offers one (null: one file at a time). */
   batch?: (client: IntakeClient, projectId: string) => Promise<BatchRemote | null>;
   /** A layout 2 project's notes and Tabular Reviews at the firm (project-items-storage.ts). */
-  items: (client: IntakeClient, projectId: string) => StorageAdapter;
+  items: (client: IntakeClient, projectId: string, index?: ProjectItemsIndex) => StorageAdapter;
   /** A layout 2 project's shared folder connections at the firm. */
   connections: { list: typeof listRemoteProjectConnections; put: typeof putRemoteProjectConnection; delete: typeof deleteRemoteProjectConnection };
 };
@@ -398,7 +398,13 @@ async function pushOne(
         remoteUpdatedAt: remote.updatedAt,
         lastError: null,
       });
-      for (const folder of details.folders ?? []) if (folder.shared) await pushConnection(config, platform, client, link, folder.id);
+      // Each connection on its own: one the firm refuses does not keep the others back.
+      for (const folder of details.folders ?? []) {
+        if (folder.shared) await pushConnection(config, platform, client, link, folder.id).catch((error: unknown) => {
+          if (roundStopper(error)) throw error;
+          store.enqueue(link.projectId, { kind: "connection", id: folder.id });
+        });
+      }
       return;
     }
     case "connection":
@@ -936,11 +942,11 @@ async function syncDocuments(
   let rewound = false;
   const index: RemoteFileIndex = { ...store.remoteIndex(link.projectId), rewound: () => { rewound = true; } };
   // One listing for the round: its reviews and its documents.
-  const remote = items ? platform.items(client, link.projectId) : platform.storage(client, link.projectId, index);
+  const remote = items ? platform.items(client, link.projectId, { ...store.itemsIndex(link.projectId), rewound: () => { rewound = true; } }) : platform.storage(client, link.projectId, index);
   try {
     if (items && !uploadOnly) await pullConnections(config, platform, client, store, link, workspace);
     if (items) await mkdir(join(workspace.path, "Notes"), { recursive: true });
-    if (reconcile && remote.listFiles && !items) {
+    if (reconcile && remote.listFiles) {
       // Listed first: if the firm's server went back in time (an older backup restored), what both
       // sides agreed before no longer holds there. Forgotten, its older versions become conflicts
       // beside the newer ones here, never downloads over them or deletions.
@@ -1108,6 +1114,7 @@ async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, o
     store.clearFileBase(link.projectId);
     store.clearReviewBase(link.projectId);
     store.remoteIndex(link.projectId).clear();
+    store.itemsIndex(link.projectId).clear();
     store.updateLink(link.workspaceId, { filesReconciledAt: null });
     calendar.resendAll(link.workspaceId);
     if (link.role === "owner" && link.state === "active" && link.confirmed && !store.pendingOps(link.projectId).some((op) => op.kind === "create"))

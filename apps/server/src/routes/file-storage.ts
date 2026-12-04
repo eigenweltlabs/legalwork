@@ -455,7 +455,7 @@ export function registerStorageRoutes({
       const { storage, adapter } = await legalStorageHere();
       await storage.patchFolder(await legalStorageFolder(adapter, path), { record: record ? { kind: record.objectId === "matters" ? "matter" : "client", id: record.recordId } : null });
     } else await writeFolderLink(await driveFolder(ctx.params.storageId, storagePath(path)), record);
-    return jsonResponse({ shared: 0 });
+    return jsonResponse({ ok: true });
   });
   // Who has access to a folder of Legal storage, with which role, and what the folders above pass down.
   const sharedFolder = async (ctx: RequestContext, path: string) => {

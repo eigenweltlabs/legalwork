@@ -264,7 +264,7 @@ export function diskDriveAdapter(config: ServerConfig, drive: string): StorageAd
       await rm(local);
     },
     async deleteFolder(path, recursive) {
-      if (!path) throw holdsProject();
+      if (!path) throw new ApiError(400, "drive_root", "A drive itself can't be deleted. Delete the folders in it instead.");
       const local = await onDisk(path);
       if (!(await stat(local).catch(() => null))?.isDirectory()) throw missing();
       await keepProjects(local);

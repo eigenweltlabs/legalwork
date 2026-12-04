@@ -172,6 +172,8 @@ type Mirror = {
   /** The rounds run one after another; `next` is the round waiting, which every new trigger joins. */
   queue: Promise<void>; next: Promise<void> | null;
   pending: number;
+  /** Deletions made here the last round held back, until the user allows them. */
+  held: number;
 };
 /** `demand`: null until asked. `wanted`: the mirrors the demand needs, once arranged (`arranged`). `abort` ends running rounds when the mirrors stop. */
 type Mirrors = {
@@ -221,11 +223,12 @@ function mirrorOf(folder: Known, isMirror: (id: string) => boolean, knownOf: (id
   return index === -1 ? null : { id: folder.chain[index], index };
 }
 
-export async function resolveMirror(config: ServerConfig, folderId: string): Promise<{ state: "ready" | "syncing"; localPath: string; readOnly: boolean; error?: string } | { state: "no-access" | "offline" | "missing" }> {
+export async function resolveMirror(config: ServerConfig, folderId: string, options: { offline?: boolean } = {}): Promise<{ state: "ready" | "syncing"; localPath: string; readOnly: boolean; error?: string } | { state: "no-access" | "offline" | "missing" }> {
   const store = await mirrorStore(config);
   let known: Known | null;
   try {
-    const storage = await legalStorage(config);
+    // `offline`: as this computer last knew the folder, without asking the firm.
+    const storage = options.offline ? null : await legalStorage(config);
     known = storage ? await learn(config, storage, folderId) : store.folder(folderId);
   } catch (error) {
     // The firm answers 404 for a folder this user may not see, so it is not told apart from one that is gone.
@@ -300,7 +303,7 @@ function start(config: ServerConfig, state: Mirrors, id: string, store: MirrorSt
   const row = store.mirror(id);
   const mirror: Mirror = {
     id, watcher: null, debounce: null, queue: Promise.resolve(), next: null,
-    pending: row && row.syncedAt !== null ? row.pending : 1,
+    pending: row && row.syncedAt !== null ? row.pending : 1, held: 0,
     timer: setInterval(() => void enqueue(config, state, id), ROUND_MS),
   };
   mirror.timer.unref?.();
@@ -483,6 +486,7 @@ async function round(config: ServerConfig, state: Mirrors, mirror: Mirror): Prom
     // Held deletions are pending too.
     const was = mirror.pending;
     mirror.pending = result.pending;
+    mirror.held = result.heldDeletions;
     if (was !== 0 && mirror.pending === 0) for (const listener of readyListeners) listener(config);
     const settled = mirror.pending === 0 && !result.stale && result.conflicts.length === 0 && result.skipped.length === 0;
     store.saveRound(mirror.id, { pending: mirror.pending, settled });
@@ -528,6 +532,14 @@ export async function allowMirrorDeletions(config: ServerConfig, folderId: strin
   if (!mirror) return;
   store.allowDeletions(mirror.id);
   await enqueue(config, state, mirror.id);
+}
+
+/** Deletions made in a folder's mirror that its last round held back (many at once): they wait for `allowMirrorDeletions`. */
+export function mirrorHeldDeletions(config: ServerConfig, folderId: string): number {
+  const state = mirrorsOf(config);
+  const folder = state.known.get(folderId) ?? { id: folderId, chain: [folderId], names: [], permission: "viewer" };
+  const mirror = mirrorOf(folder, (id) => state.wanted.has(id), (id) => state.known.get(id) ?? null);
+  return mirror ? state.mirrors.get(mirror.id)?.held ?? 0 : 0;
 }
 
 /** Uploads and downloads of a folder's mirror not done yet, held deletions included; 1 while it has none or has not synced once. */

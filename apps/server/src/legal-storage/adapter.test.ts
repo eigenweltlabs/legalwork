@@ -89,7 +89,10 @@ test("a folder's client or matter shows as its link", async () => {
   const acme = dms.addFolder({ parentId: top, name: "Acme" });
   await dms.patchFolder(acme, { record: { kind: "matter", id: matterId } });
   expect((await adapter.list("Matters")).entries[0]).toMatchObject({ link: { directoryId: "dir-1", objectId: "matters", recordId: matterId, name: "Acme v. Beta" }, details: { matter: "Acme v. Beta" } });
-  expect((await adapter.list("Matters/Acme")).folder).toMatchObject({ link: { recordId: matterId } });
+  expect((await adapter.list("Matters/Acme")).folder).toMatchObject({ link: { recordId: matterId }, records: { matter: { recordId: matterId, name: "Acme v. Beta" } } });
+  // A folder inside it brings the matter to a project made there.
+  dms.addFolder({ parentId: acme, name: "Claims" });
+  expect((await adapter.list("Matters/Acme/Claims")).folder).toMatchObject({ records: { matter: { objectId: "matters", recordId: matterId, name: "Acme v. Beta" } } });
 });
 
 test("a deep path costs the top and the folder once it is known, and is found again after a rename", async () => {

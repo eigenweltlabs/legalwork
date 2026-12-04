@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { FileBase, FileBaseStore } from "./project-file-sync.js";
 import type { ReviewBase, ReviewBaseStore } from "./project-review-sync.js";
 import type { RemoteFileIndex } from "./eigenwelt-project-storage.js";
+import type { ProjectItemsIndex } from "./project-items-storage.js";
 import { remoteProjectSchema, type RemoteProject, type RemoteProjectFile } from "./eigenwelt-projects.js";
 import { openSqlite, runtimeDbPath, type Row, type SqliteHandle } from "./runtime-db.js";
 import type { ServerConfig } from "./types.js";
@@ -94,6 +95,12 @@ export const PROJECT_SYNC_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS project_remote_seq (
     project_id TEXT PRIMARY KEY NOT NULL,
     seq INTEGER NOT NULL
+  )`,
+  // A layout 2 project's notes and reviews at the firm as last listed (without their bodies), and their change number.
+  `CREATE TABLE IF NOT EXISTS project_items_index (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    seq INTEGER NOT NULL,
+    items_json TEXT NOT NULL
   )`,
   // Copies kept when both sides changed a file, until the user dismisses them.
   `CREATE TABLE IF NOT EXISTS project_conflicts (
@@ -404,6 +411,7 @@ export class ProjectSyncStore {
     this.db.run("DELETE FROM project_review_base WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_remote_files WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_remote_seq WHERE project_id = ?", [link.projectId]);
+    this.db.run("DELETE FROM project_items_index WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_conflicts WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_recording_exports WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_links WHERE workspace_id = ?", [workspaceId]);
@@ -496,6 +504,22 @@ export class ProjectSyncStore {
   }
 
   /** Forget what both sides last agreed on: the next round treats every file as new on both sides. */
+  itemsIndex(projectId: string): ProjectItemsIndex {
+    const itemSchema = z.object({ path: z.string(), kind: z.enum(["note", "review"]), key: z.string(), sha256: z.string(), size: z.number() });
+    return {
+      read: () => {
+        const row = this.db.get("SELECT seq, items_json FROM project_items_index WHERE project_id = ?", [projectId]);
+        const items = row ? z.array(itemSchema).safeParse(jsonOf(text(row.items_json))) : null;
+        return row && items?.success ? { seq: nullableNumber(row.seq) ?? 0, items: items.data } : null;
+      },
+      save: (seq, items) => this.db.run(
+        "INSERT INTO project_items_index (project_id, seq, items_json) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET seq = excluded.seq, items_json = excluded.items_json",
+        [projectId, seq, JSON.stringify(items)],
+      ),
+      clear: () => this.db.run("DELETE FROM project_items_index WHERE project_id = ?", [projectId]),
+    };
+  }
+
   clearFileBase(projectId: string): void {
     this.db.run("DELETE FROM project_file_base WHERE project_id = ?", [projectId]);
     this.db.run("DELETE FROM project_file_base_text WHERE project_id = ?", [projectId]);

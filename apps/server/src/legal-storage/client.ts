@@ -89,9 +89,9 @@ async function storageFetch(url: string, init: RequestInit): Promise<Response> {
   return response;
 }
 
-async function* chunks(links: string[], signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+async function* chunks(links: string[], signal: (ms: number) => AbortSignal): AsyncGenerator<Uint8Array> {
   for (const link of links) {
-    const body = (await storageFetch(link, { method: "GET", signal })).body;
+    const body = (await storageFetch(link, { method: "GET", signal: signal(120_000) })).body;
     if (!body) throw new ApiError(502, "legal_storage_failed", "A chunk of the file arrived without content.");
     const reader = body.getReader();
     for (let read = await reader.read(); !read.done; read = await reader.read()) yield read.value;
@@ -111,9 +111,11 @@ async function readRange(path: string, offset: number): Promise<Uint8Array<Array
 
 /** The client for one signed-in firm. */
 export function dmsClient(client: IntakeClient): LegalStorage {
+  // A slow firm never holds anything up for long: a request gives up after 15 s, a chunk of content after two minutes.
+  const within = (ms: number) => client.signal ? AbortSignal.any([client.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
   const call = async <T>(schema: z.ZodType<T>, method: string, path: string, body?: unknown) =>
-    parsed(schema, await intakeRequest(client, method, `/api/dms${path}`, body));
-  const done = async (method: string, path: string, body?: unknown) => { await intakeRequest(client, method, `/api/dms${path}`, body); };
+    parsed(schema, await intakeRequest({ ...client, signal: within(15_000) }, method, `/api/dms${path}`, body));
+  const done = async (method: string, path: string, body?: unknown) => { await intakeRequest({ ...client, signal: within(15_000) }, method, `/api/dms${path}`, body); };
   const id = encodeURIComponent;
 
   /**
@@ -124,7 +126,7 @@ export function dmsClient(client: IntakeClient): LegalStorage {
    */
   async function exchange(path: string, body: unknown): Promise<unknown> {
     const response = await fetch(`${client.platformURL}/api/dms${path}`, {
-      method: "POST", redirect: "manual", signal: client.signal, body: JSON.stringify(body),
+      method: "POST", redirect: "manual", signal: within(15_000), body: JSON.stringify(body),
       headers: { Authorization: `Bearer ${client.platformToken}`, Accept: "application/json", "Content-Type": "application/json" },
     }).catch(() => {
       throw new ApiError(502, "intake_unreachable", "Could not reach Legal storage.");
@@ -151,7 +153,7 @@ export function dmsClient(client: IntakeClient): LegalStorage {
       }
       if (round > Math.ceil(size / PROJECT_CHUNK_BYTES)) throw new ApiError(502, "intake_bad_response", "Legal storage kept asking for the same chunks.");
       for (const upload of uploads) {
-        await storageFetch(upload.url, { method: "PUT", body: await readRange(source, upload.index * PROJECT_CHUNK_BYTES), signal: client.signal });
+        await storageFetch(upload.url, { method: "PUT", body: await readRange(source, upload.index * PROJECT_CHUNK_BYTES), signal: within(120_000) });
         await exchange(`/blobs/${sha256}/${upload.index}`, { size });
         sent = true;
       }
@@ -193,7 +195,7 @@ export function dmsClient(client: IntakeClient): LegalStorage {
     },
     async download(fileId, target, revision) {
       const content = await call(z.object({ size: z.number(), sha256: z.string(), links: z.array(z.string()) }), "GET", `/files/${id(fileId)}/content${revision ? `?revision=${revision}` : ""}`);
-      return receiveFile(chunks(content.links, client.signal), target);
+      return receiveFile(chunks(content.links, within), target);
     },
     patchFile: async (fileId, patch) => (await call(fileBody, "PATCH", `/files/${id(fileId)}`, patch)).file,
     async deleteFile(fileId, ifSha256) {

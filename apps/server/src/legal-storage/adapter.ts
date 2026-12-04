@@ -178,10 +178,17 @@ export function legalStorageAdapter(storage: LegalStorage, options: { userId: st
       const place = await folderAt(path);
       const here = place.listing.folder;
       const own = here?.permission === "limited" ? undefined : here;
-      const records = own?.record || place.listing.folders.some((folder) => folder.permission !== "limited" && folder.record) ? await options.records() : null;
+      // The nearest matter and client this folder and those above it name: what a project made here gets.
+      const above = own ? await Promise.all(place.listing.path.filter((crumb) => !crumb.limited && crumb.id !== own.id)
+        .map((crumb) => storage.folder(crumb.id).then((info) => info.folder.record, () => null))) : [];
+      const named = [own?.record ?? null, ...above.reverse()];
+      const records = named.some(Boolean) || place.listing.folders.some((folder) => folder.permission !== "limited" && folder.record) ? await options.records() : null;
       const { link } = own ? linkedRecord(records, recordLink(records, own.record)) : {};
+      const nearest = (kind: DmsRecord["kind"]) => linkedRecord(records, recordLink(records, named.find((record) => record?.kind === kind) ?? null)).link;
+      const matter = nearest("matter"), client = nearest("client");
       const folder: StorageFolder = here?.permission === "limited" ? { limited: true, permission: "limited" }
-        : { ...(own ? { permission: own.permission } : {}), ...(own?.shared ? { shared: true } : {}), ...(link ? { link } : {}) };
+        : { ...(own ? { permission: own.permission } : {}), ...(own?.shared ? { shared: true } : {}), ...(link ? { link } : {}),
+          ...(matter || client ? { records: { ...(matter ? { matter } : {}), ...(client ? { client } : {}) } } : {}) };
       return { ...pageEntries(entries(path, place, records), cursor), folder };
     },
     async findEntry(path, kind) {

@@ -446,17 +446,23 @@ export type RemoteProjectItem = z.infer<typeof itemSchema>;
 export type ProjectItemKind = RemoteProjectItem["kind"];
 
 /** The project's live notes and reviews, all pages. */
-export async function listRemoteProjectItems(client: IntakeClient, projectId: string): Promise<RemoteProjectItem[]> {
-  const pageSchema = z.object({ items: z.array(itemSchema), seq: z.number().int(), more: z.boolean().optional() });
+/**
+ * What changed in the project's notes and reviews after change `since` (all
+ * live ones from 0), all pages in change order, and the number to ask from
+ * next. `reset`: the firm is behind `since` (an older backup); all of it came.
+ */
+export async function listRemoteProjectItems(client: IntakeClient, projectId: string, since = 0): Promise<{ items: RemoteProjectItem[]; seq: number; reset: boolean }> {
+  const pageSchema = z.object({ items: z.array(itemSchema), seq: z.number().int(), more: z.boolean().optional(), reset: z.boolean().optional() });
   const items: RemoteProjectItem[] = [];
-  let since = 0;
+  let reset = false;
   for (let more = true; more;) {
     const page = parsed(pageSchema, await intakeRequest(client, "GET", `${base(projectId)}/items?since=${since}`));
     items.push(...page.items);
+    reset ||= page.reset === true;
     more = page.more === true && page.seq > since;
     since = page.seq;
   }
-  return items;
+  return { items, seq: since, reset };
 }
 
 /** Writes an item; `ifSha256` names the body it replaces (null: only when there is none). A stale one is a 409. */

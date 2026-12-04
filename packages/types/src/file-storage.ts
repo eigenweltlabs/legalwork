@@ -189,9 +189,9 @@ export type StorageRoot = {
   name: string;
   /**
    * Drives on this computer (Files page): `firm`, Legal storage; `disk`, a
-   * network drive or a sync app's folder; `projects`, the projects in neither.
+   * network drive or a sync app's folder.
    */
-  kind: StorageKind | "linked" | "firm" | "disk" | "projects";
+  kind: StorageKind | "linked" | "firm" | "disk";
   writable: boolean;
   /** A drive on this computer: its folder here. */
   localPath?: string;
@@ -218,8 +218,6 @@ export type StorageEntry = {
   details?: { matter?: string; client?: string; practiceArea?: string };
   /** A drive on this computer: where the file or folder is here, to open it in its own app. */
   localPath?: string;
-  /** A drive on this computer: the project this folder is. */
-  projectId?: string;
   /** A drive on this computer: the Back Office client or matter this folder names (a project's own folder: the one in its details), with its name. */
   link?: FolderLink & { name: string };
   /** Legal storage: a folder above what is shared with this user, whose name and place only are theirs (limited access). */
@@ -238,7 +236,7 @@ export const folderLinkSchema = z.object({
 export type FolderLink = z.infer<typeof folderLinkSchema>;
 /** The folder a drive's listing is of: the project it is or is in, and the record it names. */
 export type StorageFolder = {
-  localPath?: string; projectId?: string; inProject?: boolean; link?: FolderLink & { name: string };
+  localPath?: string; link?: FolderLink & { name: string };
   /** The nearest matter and client the folder or the folders above it name: what a new project here gets. */
   records?: { matter?: FolderLink & { name: string }; client?: FolderLink & { name: string } };
   /** Legal storage: this user sees only the folder's name and what is shared with them in it; nothing goes in. */
@@ -254,7 +252,7 @@ export const storageFileSourceSchema = z.object({
   workspaceId: z.string(),
   root: z.object({
     id: z.string(), name: z.string(), writable: z.boolean(),
-    kind: z.enum(["oauth", "smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp", "linked", "firm", "disk", "projects"]),
+    kind: z.enum(["oauth", "smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp", "linked", "firm", "disk"]),
     revision: z.string().optional(), sourceConnectionId: z.string().optional(), provider: z.string().optional(),
   }),
   file: z.object({

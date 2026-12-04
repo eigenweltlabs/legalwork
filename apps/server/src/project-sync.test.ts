@@ -24,7 +24,7 @@ import { checkCondition, conflict, entry, type StorageAdapter } from "./file-sto
 import * as legalStorageClient from "./legal-storage/client.js";
 import * as legalStorageMirrors from "./legal-storage/mirrors.js";
 import { buildLegalworkRuntimeSettings } from "./legalwork-runtime-config.js";
-import { addConnection, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, setConnectionShared } from "./project-connections.js";
+import { addConnection, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, setConnectionShared, settleProjects } from "./project-connections.js";
 import { syncExcluded } from "./project-file-sync.js";
 import { readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
 import * as eigenweltProjects from "./eigenwelt-projects.js";
@@ -1833,6 +1833,8 @@ function fakeLegalStorage() {
   type Folder = { id: string; name: string; parentId: string | null; ownerUserId: string; members: Map<string, DmsRole>; files: Map<string, string> };
   const folders = new Map<string, Folder>();
   const users = new Map<ServerConfig, string>();
+  /** Mirrors not synced once yet, and why their last round failed. */
+  const syncing = new Set<string>(), errors = new Map<string, string>();
   const roleOf = (folder: Folder | undefined, userId: string): DmsRole | null =>
     !folder ? null : folder.ownerUserId === userId ? "manager" : folder.members.get(userId) ?? roleOf(folder.parentId ? folders.get(folder.parentId) : undefined, userId);
   const wire = (folder: Folder, userId: string): DmsFolder => ({
@@ -1840,6 +1842,8 @@ function fakeLegalStorage() {
     access: "members", orgRole: "editor", members: [...folder.members].map(([member, role]) => ({ userId: member, role })), record: null,
     shared: folder.members.size > 0, createdAt: "", updatedAt: "",
   });
+  /** Whether folders made from now on wait for their first mirror round. */
+  let newSyncing = false;
   const notUsed = async (): Promise<never> => {
     throw new Error("not used");
   };
@@ -1855,7 +1859,11 @@ function fakeLegalStorage() {
       if (!folder || !roleOf(folder, userId)) throw new ApiError(403, "forbidden", "no access");
       return { folder: wire(folder, userId), path: [{ id, name: folder.name, limited: false }], inherited: [] };
     },
-    createFolder: async ({ parentId, name }) => wire(folders.get(addFolder({ name, ownerUserId: userId, parentId }))!, userId),
+    createFolder: async ({ parentId, name }) => {
+      const id = addFolder({ name, ownerUserId: userId, parentId });
+      if (newSyncing) syncing.add(id);
+      return wire(folders.get(id)!, userId);
+    },
     patchFolder: notUsed, share: notUsed, deleteFolder: notUsed, restoreFolder: notUsed, tree: notUsed,
     access: async (id, userIds) => ({ access: userIds.map((member) => ({ userId: member, role: roleOf(folders.get(id), member) })) }),
     file: notUsed, upload: notUsed, download: notUsed, patchFile: notUsed, deleteFile: notUsed, restoreFile: notUsed, restoreRevision: notUsed, trash: notUsed,
@@ -1870,6 +1878,8 @@ function fakeLegalStorage() {
       const role = roleOf(folders.get(id), users.get(config) ?? "");
       if (!folders.has(id)) return { state: "missing" };
       if (!role) return { state: "no-access" };
+      const error = errors.get(id);
+      if (syncing.has(id)) return { state: "syncing", localPath: mirrorPath(config, id), readOnly: role === "viewer", ...(error ? { error } : {}) };
       // As a mirror that synced once: its folder is there.
       await mkdir(mirrorPath(config, id), { recursive: true });
       return { state: "ready", localPath: mirrorPath(config, id), readOnly: role === "viewer" };
@@ -1895,7 +1905,7 @@ function fakeLegalStorage() {
     }),
   ];
   cleanups.push(async () => { for (const spy of spies) spy.mockRestore(); });
-  return { folders, addFolder, mirrorPath, signIn: (config: ServerConfig, userId: string) => users.set(config, userId) };
+  return { folders, addFolder, mirrorPath, syncing, errors, startSyncing: () => { newSyncing = true; }, signIn: (config: ServerConfig, userId: string) => users.set(config, userId) };
 }
 
 /** A new project as the app makes one now: a record with folder connections (layout 2). */
@@ -2172,17 +2182,54 @@ describe("projects with folder connections (layout 2)", () => {
     expect([...legal.folders.values()].filter((folder) => folder.name.startsWith("Mandant"))).toHaveLength(1);
   });
 
-  test("notes and reviews are read page by page in change order: a later deletion drops an earlier entry", async () => {
+  test("notes and reviews are read in change order, then only what changed since: a later deletion drops an earlier entry", async () => {
     const at = new Date().toISOString();
-    const listed = spyOn(eigenweltProjects, "listRemoteProjectItems").mockImplementation(async () => [
-      { kind: "note", key: "A-ee006b29.md", body: "# A", sha256: null, seq: 1, updatedAt: at, deletedAt: null },
-      { kind: "note", key: "B-ee006b30.md", body: "# B", sha256: null, seq: 2, updatedAt: at, deletedAt: null },
-      { kind: "note", key: "A-ee006b29.md", body: null, sha256: null, seq: 3, updatedAt: at, deletedAt: at },
-      { kind: "review", key: "5c0ffee0-1111-4222-8333-944445555777.json", body: "{}", sha256: null, seq: 4, updatedAt: at, deletedAt: null },
-    ]);
+    const review = "5c0ffee0-1111-4222-8333-944445555777.json";
+    const asked: number[] = [];
+    const listed = spyOn(eigenweltProjects, "listRemoteProjectItems").mockImplementation(async (_client, _projectId, since = 0) => {
+      asked.push(since);
+      return since === 0 ? { seq: 4, reset: false, items: [
+        { kind: "note", key: "A-ee006b29.md", body: "# A", sha256: null, seq: 1, updatedAt: at, deletedAt: null },
+        { kind: "note", key: "B-ee006b30.md", body: "# B", sha256: null, seq: 2, updatedAt: at, deletedAt: null },
+        { kind: "note", key: "A-ee006b29.md", body: null, sha256: null, seq: 3, updatedAt: at, deletedAt: at },
+        { kind: "review", key: review, body: "{}", sha256: null, seq: 4, updatedAt: at, deletedAt: null },
+      ] } : { seq: 5, reset: false, items: [{ kind: "note", key: "B-ee006b30.md", body: null, sha256: null, seq: 5, updatedAt: at, deletedAt: at }] };
+    });
     cleanups.push(async () => { listed.mockRestore(); });
-    const items = projectItemsStorage({ platformURL: "https://platform.test", platformToken: "tok_user_anna" }, crypto.randomUUID());
-    expect((await items.listFiles?.(""))?.entries.map((entry) => entry.path)).toEqual(["B-ee006b30.md", ".legalwork/reviews/5c0ffee0-1111-4222-8333-944445555777.json"]);
+    let kept: ReturnType<NonNullable<Parameters<typeof projectItemsStorage>[2]>["read"]> = null;
+    const index = { read: () => kept, save: (seq: number, items: NonNullable<typeof kept>["items"]) => { kept = { seq, items }; }, clear: () => { kept = null; } };
+    const client = { platformURL: "https://platform.test", platformToken: "tok_user_anna" }, projectId = crypto.randomUUID();
+    expect((await projectItemsStorage(client, projectId, index).listFiles?.(""))?.entries.map((entry) => entry.path)).toEqual(["B-ee006b30.md", `.legalwork/reviews/${review}`]);
+    const next = projectItemsStorage(client, projectId, index);
+    expect((await next.listFiles?.(""))?.entries.map((entry) => entry.path)).toEqual([`.legalwork/reviews/${review}`]);
+    // A body this round did not bring is read when needed.
+    expect((await next.read(`.legalwork/reviews/${review}`)).data.toString()).toBe("{}");
+    expect(asked).toEqual([0, 4, 0]);
+  });
+
+  test("files saved before the main Legal storage folder is ready move into it; a failed first round says why", async () => {
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    legal.signIn(owner.config, owner.userId);
+    legal.startSyncing();
+    const akte = await layoutTwoProject(owner.config, "Akte");
+    const [main] = (await readProjectDetails(akte.path)).folders ?? [];
+    const folderId = main.folderId ?? "";
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(join(akte.path, "files"));
+    legal.errors.set(folderId, "Could not reach Legal storage.");
+    await settleProjects(owner.config);
+    expect((await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0]).toMatchObject({ state: "offline", error: "Could not reach Legal storage." });
+
+    await writeFile(join(akte.path, "files", "Entwurf.txt"), "Saved here");
+    await mkdir(legal.mirrorPath(owner.config, folderId), { recursive: true });
+    await writeFile(join(legal.mirrorPath(owner.config, folderId), "Entwurf.txt"), "At the firm");
+    legal.syncing.delete(folderId);
+    legal.errors.delete(folderId);
+    await settleProjects(owner.config);
+    const mirror = await realpath(legal.mirrorPath(owner.config, folderId));
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(mirror);
+    expect(await readFile(join(mirror, "Entwurf.txt"), "utf8")).toBe("At the firm");
+    expect(await readFile(join(mirror, "Entwurf (from this computer).txt"), "utf8")).toBe("Saved here");
+    expect(await stat(join(akte.path, "files")).catch(() => null)).toBeNull();
   });
 });
-
