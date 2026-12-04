@@ -16,14 +16,17 @@ const SYSTEM_ICONS: Record<string, string[]> = {
 /** The app that syncs a service's folder, where its name differs. */
 const APP_NAMES: Record<string, string> = { SharePoint: "OneDrive" };
 
-const icons = new Map<string, Promise<string | null>>();
+/** A drive's icon: a PNG data URL, and whether it is an app's icon (a tile of its own, in a transparent margin) or a free shape. */
+export type DriveIcon = { src: string; app: boolean };
+
+const icons = new Map<string, Promise<DriveIcon | null>>();
 
 /**
  * A sync folder's icon as Finder shows it: the sync app's own icon (or
- * iCloud Drive's), as a small PNG data URL. Made once per service with
- * macOS's own tools; null on other systems or when there is none.
+ * iCloud Drive's), as a small PNG. Made once per service with macOS's own
+ * tools; null on other systems or when there is none.
  */
-export function driveIcon(service: string): Promise<string | null> {
+export function driveIcon(service: string): Promise<DriveIcon | null> {
   if (process.platform !== "darwin") return Promise.resolve(null);
   const known = icons.get(service);
   if (known) return known;
@@ -45,15 +48,17 @@ async function appIconFile(service: string): Promise<string | null> {
   return null;
 }
 
-async function findIcon(service: string): Promise<string | null> {
+async function findIcon(service: string): Promise<DriveIcon | null> {
+  const app = !SYSTEM_ICONS[service];
   const sources = SYSTEM_ICONS[service] ?? [await appIconFile(service)].flatMap((file) => file ? [file] : []);
   for (const source of sources) {
     if (!(await stat(source).catch(() => null))?.isFile()) continue;
     const folder = await mkdtemp(join(tmpdir(), "legalwork-drive-icon-"));
     try {
       const png = join(folder, "icon.png");
-      await run("/usr/bin/sips", ["-s", "format", "png", "-Z", "64", source, "--out", png], { timeout: 10_000 });
-      return `data:image/png;base64,${(await readFile(png)).toString("base64")}`;
+      // Sharp in a 40 px tile on a Retina display, also with an app icon's margin trimmed.
+      await run("/usr/bin/sips", ["-s", "format", "png", "-Z", "128", source, "--out", png], { timeout: 10_000 });
+      return { src: `data:image/png;base64,${(await readFile(png)).toString("base64")}`, app };
     } catch {
       // The next source, if any.
     } finally {

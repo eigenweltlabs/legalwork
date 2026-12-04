@@ -199,6 +199,8 @@ export type StorageRoot = {
   service?: string;
   /** A `disk` sync folder's icon as Finder shows it (its sync app's), a PNG data URL, where this computer has one. */
   icon?: string;
+  /** The icon is the sync app's: a tile of its own in a transparent margin, rather than a free shape. */
+  appIcon?: boolean;
   revision?: string;
   /** A linked folder already contained in this available connection. Browsers show the source once; tools keep the scoped root. */
   sourceConnectionId?: string;

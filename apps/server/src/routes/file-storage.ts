@@ -312,7 +312,7 @@ export function registerStorageRoutes({
         ...await Promise.all((await diskLocations()).map(async (item) => {
           // As Finder shows it: the sync app's icon (none for a network drive).
           const icon = item.service === "Network drive" ? null : await driveIcon(item.service);
-          return { id: item.id, name: item.name, kind: "disk", service: item.service, writable: canWrite(ctx), localPath: item.root, ...(icon ? { icon } : {}) };
+          return { id: item.id, name: item.name, kind: "disk", service: item.service, writable: canWrite(ctx), localPath: item.root, ...(icon ? { icon: icon.src, appIcon: icon.app } : {}) };
         })),
         ...linkedRoots, ...connections
         .map((item) => ({
