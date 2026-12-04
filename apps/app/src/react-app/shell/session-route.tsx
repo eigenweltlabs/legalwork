@@ -2341,7 +2341,8 @@ export function SessionRoute() {
       let createdOnServer = false;
       if (client) {
         list = await client
-          .createLocalWorkspace({ folderPath: folder, name: workspaceName, preset, templateLanguage: currentLocale() })
+          // A project with folder connections: the folder chosen is its main folder.
+          .createLocalWorkspace({ folders: [{ kind: "local", path: folder }], name: workspaceName, preset, templateLanguage: currentLocale() })
           .then((serverList) => {
             createdOnServer = true;
             return serverList;
