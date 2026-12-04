@@ -14,8 +14,8 @@ Projects are not folders here. A project connects to the folders it works with, 
 
 ### Work with documents
 
-- **Upload**: select **Upload**, or drag files and folders from your computer onto the list or onto a folder.
-- **New folder**: adds a folder where you are.
+- **Upload**: select the upload button (arrow up) at the top, or drag files and folders from your computer onto the list or onto a folder.
+- **New folder**: the folder button with a plus at the top adds a folder where you are.
 - **Move**: drag a file or folder onto another folder.
 - **Rename** and **Delete**: right-click a row or open its **…** menu.
 - **Search**: type in **Search files** to find files by name in the current folder and its subfolders.

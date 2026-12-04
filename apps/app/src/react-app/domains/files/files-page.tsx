@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/sonner";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -192,13 +193,16 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       <div className="mr-auto min-w-0">
         <h1 className="text-2xl font-semibold tracking-tight">{t("files.title")}</h1>
       </div>
-      {root && !trash && <label className="relative flex w-72 items-center">
+      {/* One row: the search gives way when the viewer beside the list makes it narrow. */}
+      {root && !trash && <div className="flex min-w-0 flex-1 basis-64 items-center justify-end gap-2">
+      <label className="relative flex min-w-0 max-w-72 flex-1 items-center">
         <Search className="pointer-events-none absolute left-3 size-4 text-muted-foreground" />
         <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("files.search")} aria-label={t("files.search")} className="pl-9" />
-      </label>}
-      {root?.kind === "firm" && !trash && <Button variant="ghost" onClick={() => go(root, "", "trash")}><Trash2 />{t("files.trash.title")}</Button>}
-      {root && !trash && <Button variant="outline" disabled={!filesHere || Boolean(uploading)} onClick={() => uploadInput.current?.click()}><Upload />{t("files.upload")}</Button>}
-      {root && !trash && <Button disabled={!filesHere} onClick={() => { setFolderName(""); setError(""); setCreating(true); }}><FolderPlus />{t("files.new_folder")}</Button>}
+      </label>
+      {root.kind === "firm" && <Button variant="ghost" className="shrink-0" onClick={() => go(root, "", "trash")}><Trash2 />{t("files.trash.title")}</Button>}
+      <Tooltip><TooltipTrigger render={<Button variant="outline" size="icon" aria-label={t("files.upload")} disabled={!filesHere || Boolean(uploading)} onClick={() => uploadInput.current?.click()} />}><Upload /></TooltipTrigger><TooltipContent>{t("files.upload")}</TooltipContent></Tooltip>
+      <Tooltip><TooltipTrigger render={<Button size="icon" aria-label={t("files.new_folder")} disabled={!filesHere} onClick={() => { setFolderName(""); setError(""); setCreating(true); }} />}><FolderPlus /></TooltipTrigger><TooltipContent>{t("files.new_folder")}</TooltipContent></Tooltip>
+      </div>}
       <input ref={uploadInput} type="file" multiple hidden onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void upload(storageUploadFiles(files)); }} />
     </header>
     {/* On the list of locations the path is only "Files", which the heading already says. */}
