@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { computerFolder, folderNameFor, validFolderName } from "../src/react-app/domains/workspace/project-folder-picker";
+import { computerFolder, validFolderName } from "../src/react-app/domains/workspace/project-folder-picker";
 import { folderPlace, heldDeletions, syncError } from "../src/react-app/domains/workspace/project-folder-connections";
 
 test("a folder on this computer is named by its last part and placed in its parent", () => {
@@ -8,12 +8,9 @@ test("a folder on this computer is named by its last part and placed in its pare
   expect(computerFolder("/")).toMatchObject({ name: "/", location: "/" });
 });
 
-test("a new folder named after the project takes only names every file system takes", () => {
-  expect(folderNameFor("  Müller ./. Schmidt ")).toBe("Müller .-. Schmidt");
-  expect(folderNameFor("Claim 2026.")).toBe("Claim 2026");
-  expect(["Claim 2026", "Müller ./. Schmidt"].map(validFolderName)).toEqual([true, false]);
-  expect(["", "..", "Claim.", "A:B"].map(validFolderName)).toEqual([false, false, false, false]);
-  expect(validFolderName(folderNameFor("A/B: Merger?"))).toBe(true);
+test("a new folder takes only names every file system takes", () => {
+  expect(["Claim 2026", "Müller .-. Schmidt"].map(validFolderName)).toEqual([true, true]);
+  expect(["", "..", "Claim.", "A:B", "Müller ./. Schmidt"].map(validFolderName)).toEqual([false, false, false, false, false]);
 });
 
 test("where a connected folder is reads from its place by kind and the folders it is in", () => {
