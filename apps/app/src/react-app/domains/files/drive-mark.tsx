@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { FolderLocationIcon, folderLogo } from "../workspace/connect-folder-menu";
 import legalStorageLogo from "@/assets/legal-storage.png";
 
-/** Legal storage's mark: the LegalWork flower on a folder. */
+/** Legal storage's mark: the LegalWork flower on a drive of petals. */
 export function LegalStorageMark({ className }: { className?: string }) {
   return <img src={legalStorageLogo} alt="" aria-hidden className={cn("size-6 shrink-0 object-contain", className)} />;
 }
