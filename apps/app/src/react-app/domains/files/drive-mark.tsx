@@ -3,7 +3,6 @@ import { Cloud, Server } from "lucide-react";
 import type { StorageRoot } from "@legalwork/types/file-storage";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { IconTile } from "@/react-app/design-system/surface";
 import { FolderLocationIcon, folderLogo } from "../workspace/connect-folder-menu";
 import legalStorageLogo from "@/assets/legal-storage.png";
 
@@ -26,27 +25,27 @@ export function driveHint(root: StorageRoot): string {
 }
 
 /**
- * A location's mark: the same tile for every location, its logo in it. A
- * sync app's own icon is a tile itself: its transparent margin trimmed, it
- * fills ours, so every mark has the same size and outline.
+ * A location's mark, small and in the same 20 px for every location: its
+ * logo, or a sync app's own icon with the transparent margin macOS icons
+ * have trimmed, so it is as large as the logos beside it.
  */
 export function DriveMark({ root, className }: { root: StorageRoot; className?: string }) {
   const appIcon = useTrimmedIcon(root.kind === "disk" && root.appIcon ? root.icon : undefined);
-  const tile = (content: ReactNode, fill = false) => <IconTile aria-hidden className={cn(fill && "overflow-hidden", className)}>{content}</IconTile>;
-  const logo = (src: string, size = "size-5") => tile(<img src={src} alt="" className={cn(size, "object-contain")} />);
-  if (root.kind === "firm") return logo(legalStorageLogo, "size-6");
+  const box = cn("flex size-6 shrink-0 items-center justify-center", className);
+  const image = (src: string | undefined) => <span className={box}>{src && <img src={src} alt="" aria-hidden className="size-5 object-contain" />}</span>;
+  const glyph = (icon: ReactNode) => <span className={cn(box, "text-muted-foreground [&_svg]:size-4")}>{icon}</span>;
+  if (root.kind === "firm") return image(legalStorageLogo);
   if (root.kind === "disk") {
     // The logo the app ships for the service, else its sync app's icon as Finder shows it.
     const shipped = folderLogo(root.service ? { service: root.service } : undefined);
-    if (shipped) return logo(shipped);
-    if (root.icon && root.appIcon) return tile(appIcon && <img src={appIcon} alt="" className="size-full object-cover" />, true);
-    if (root.icon) return logo(root.icon, "size-6");
-    return tile(<FolderLocationIcon kind={root.service === "Network drive" ? "network" : "cloud"} />);
+    if (shipped) return image(shipped);
+    if (root.icon) return image(root.appIcon ? appIcon : root.icon);
+    return glyph(<FolderLocationIcon kind={root.service === "Network drive" ? "network" : "cloud"} />);
   }
   const shipped = folderLogo({ provider: root.provider });
-  if (shipped) return logo(shipped);
+  if (shipped) return image(shipped);
   const Icon = root.kind === "oauth" ? Cloud : Server;
-  return tile(<Icon />);
+  return glyph(<Icon />);
 }
 
 /**
