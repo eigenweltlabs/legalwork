@@ -54,6 +54,7 @@ import {
 import { verifyBackOfficeHistoryExport } from "./history-export.js";
 import { workspaceContentPath } from "../project-storage-paths.js";
 import { readProjectDetails } from "../project-store.js";
+import { appRegistry } from "../apps/registry.js";
 
 
 function recordDigest(record: BackOfficeRecord) {
@@ -108,6 +109,13 @@ export function registerBackOfficeRoutes(options: {
         );
         if (ctx.request.headers.get("x-legalwork-agent"))
           access.actor = { ...access.actor, agentId: "back-office" };
+        // A registered app's frame asks through the app window (`?app=<id>`): its writes are journaled as the app's.
+        const app = ctx.url.searchParams.get("app");
+        if (app !== null) {
+          if (!(await appRegistry(options.config).knows(app)))
+            throw new ApiError(400, "app_unknown", "This app is not registered on this computer.");
+          if (!access.actor.agentId) access.actor = { ...access.actor, agentId: `app:${app}` };
+        }
         try {
           const store = await backOfficeStore(options.config);
           store.checkIntegrity();
@@ -380,7 +388,9 @@ export function registerBackOfficeRoutes(options: {
     const existing = body.objectId === "timeEntries" && typeof body.id === "string" ? store.raw(scope, body.id) : null;
     if (body.objectId === "timeEntries" && body.archived === true) {
       if (ctx.agentAccess || actor.agentId)
-        throw new ApiError(403, "time_entry_confirmation_required", "Remove saved time entries through the Timekeeping chat's remove_entry action. Each removal requires user confirmation.");
+        throw new ApiError(403, "time_entry_confirmation_required", actor.agentId?.startsWith("app:")
+          ? "Apps cannot remove saved time entries. Remove the entry in Time tracking."
+          : "Remove saved time entries through the Timekeeping chat's remove_entry action. Each removal requires user confirmation.");
       if (existing && body.revision !== existing.revision)
         throw new ApiError(409, "time_entry_changed", "This time entry changed. Review it again before removing it.");
     }

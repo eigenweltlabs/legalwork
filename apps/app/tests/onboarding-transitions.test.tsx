@@ -20,7 +20,7 @@ describe("onboarding transitions", () => {
     expect(html).toContain("fixed inset-0 z-40");
   });
 
-  const plans = (mode: AiPlansOverlayProps["mode"], totalSteps = 7) =>
+  const plans = (mode: AiPlansOverlayProps["mode"], totalSteps = 8) =>
     renderToStaticMarkup(
       React.createElement(AiPlansOverlay, {
         mode,
@@ -71,17 +71,17 @@ describe("onboarding transitions", () => {
     expect(cards[2]).toContain("priority support");
   });
 
-  test("the plan screen appears at once as the onboarding step before permissions and research", () => {
+  test("the plan screen appears at once as the onboarding step before permissions, research and the sidebar choice", () => {
     const html = plans("onboarding");
     expect(html).toContain('data-testid="ai-plans-overlay"');
     expect(html).not.toContain("fade-in");
-    expect(html).toContain('aria-valuemax="7"');
+    expect(html).toContain('aria-valuemax="8"');
     expect(html).toContain('aria-valuenow="5"');
   });
 
-  test("web onboarding includes research in its four-step progress", () => {
-    const html = plans("onboarding", 4);
-    expect(html).toContain('aria-valuemax="4"');
+  test("web onboarding includes research and the sidebar choice in its five-step progress", () => {
+    const html = plans("onboarding", 5);
+    expect(html).toContain('aria-valuemax="5"');
     expect(html).toContain('aria-valuenow="2"');
   });
 

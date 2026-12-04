@@ -47,6 +47,8 @@ export const objectDeletions = pgTable("object_deletions", {
 //   preset           -> arbitrary settings fragment (HIDDEN on platform; Pro)
 //   review_set       -> { set: { name, description, tags, language, columns } }
 //                       (a Tabular Review prompt set; installed as the member's own copy)
+//   app              -> { files: [{ path, contentBase64 }] }  (a LegalWork app's
+//                       sources, `app.json` at the root; hub/items.ts)
 // `integration` and `preset` are retained (Postgres enums can't drop values):
 // `integration` is legacy (migrated to `mcp`); `preset` is deferred to Pro.
 export const hubItemKind = pgEnum("hub_item_kind", [
@@ -57,6 +59,7 @@ export const hubItemKind = pgEnum("hub_item_kind", [
   "mcp",
   "plugin",
   "review_set",
+  "app",
 ]);
 
 // Who gets an item (hub/kinds.ts): installed for everyone, or offered for members to add.

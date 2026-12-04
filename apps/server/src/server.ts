@@ -5,6 +5,7 @@ import { withSignOutSync } from "./signout-sync.js";
 import { scheduleBackOfficeSync, cancelScheduledBackOfficeSync } from "./back-office/sync.js";
 import { prepareFormLinks } from "./back-office/native-links.js";
 import { registerBackOfficeRoutes } from "./back-office/routes.js";
+import { registerAppRoutes } from "./apps/routes.js";
 import { assistantRouteRequiresSubscription, requireAssistantSubscription, requireAssistantWorkspaceSubscription } from "./assistant-subscription.js";
 import { createAssistantRuntime } from "./assistant-runtime.js";
 import { registerBrowserConnectionRoutes } from "./routes/browser-passwords.js";
@@ -2012,6 +2013,15 @@ function createRoutes(
     };
   });
   registerBackOfficeRoutes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace });
+  registerAppRoutes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace,
+    tellSession: async (workspace, sessionID, text) => {
+      const client = createWorkspaceOpencodeClient(config, workspace);
+      if ((await client.session.active({ signal: AbortSignal.timeout(10_000) }))[sessionID]) return "busy";
+      await client.session.synthetic({ sessionID, text, delivery: "queue", resume: true, description: "App preview", metadata: { legalworkSystemReminder: true } },
+        { signal: AbortSignal.timeout(30_000) });
+      announceSyncChange(config, "sessions");
+      return "told";
+    } });
   registerReviewRoutes({ routes, config, reviews, corpus, reviewSessions, corpusFolders: serverCorpusFolderAccess(config, approvals), jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace });
   registerCalendarEventDraftRoutes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace, requireApproval });
   registerEmailDraftRoutes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace, requireApproval });

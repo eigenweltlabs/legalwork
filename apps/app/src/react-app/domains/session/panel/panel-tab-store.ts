@@ -93,13 +93,19 @@ export type TaskPanelTab = {
 
 export type RecordingPanelTab = { id: string; type: "recording"; recordingId: string; label: string };
 
+/** A registered app open inside the project. Its label follows the title the app gives its tab. */
+export type AppPanelTab = { id: string; type: "app"; appId: string; label: string };
+export function appPanelTab(appId: string, label: string): AppPanelTab {
+  return { id: `app:${appId}`, type: "app", appId, label };
+}
+
 export type WorkflowPanelTab = { id: string; type: "workflow"; label: string };
 export type WorkflowResourcePanelTab = { id: string; type: "workflow-resource"; label: string };
 
 /** A page supplied by a workbench. Only the tab identity is persisted. */
 export type WorkspacePageTab = { id: string; type: "workspace-page"; label: string };
 
-export type PanelTab = WorkspacePageTab | ProjectViewTab | ChatPanelTab | ReviewPanelTab | BrowserPanelTab | ArtifactPanelTab | TaskPanelTab | WorkflowPanelTab | WorkflowResourcePanelTab | WikiPanelTab | ViewPanelTab | ViewDraftTab | RecordingPanelTab;
+export type PanelTab = WorkspacePageTab | ProjectViewTab | ChatPanelTab | ReviewPanelTab | BrowserPanelTab | ArtifactPanelTab | TaskPanelTab | WorkflowPanelTab | WorkflowResourcePanelTab | WikiPanelTab | ViewPanelTab | ViewDraftTab | RecordingPanelTab | AppPanelTab;
 
 export type DocumentPaneState = { id: string; tabIds: string[]; activeTabId: string | null; previewTabId?: string };
 export type SessionPanelState = {
@@ -116,7 +122,7 @@ export type SessionPanelState = {
   sideActiveTabId: string | null;
 };
 
-type PersistedPanelTab = WorkspacePageTab | RecordingPanelTab | ViewPanelTab | WikiPanelTab | ProjectViewTab | ChatPanelTab | ReviewPanelTab | TaskPanelTab | { id: string; type: "browser"; background?: boolean } | { id: string; type: "artifact"; label: string; value: string } | ArtifactPanelTab;
+type PersistedPanelTab = WorkspacePageTab | RecordingPanelTab | AppPanelTab | ViewPanelTab | WikiPanelTab | ProjectViewTab | ChatPanelTab | ReviewPanelTab | TaskPanelTab | { id: string; type: "browser"; background?: boolean } | { id: string; type: "artifact"; label: string; value: string } | ArtifactPanelTab;
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -151,6 +157,7 @@ function restoredTab(value: unknown): PanelTab | null {
   if (typeof value.label === "string") {
     if (value.type === "workspace-page") return { id: value.id, type: value.type, label: value.label };
     if (value.type === "recording" && typeof value.recordingId === "string" && value.recordingId) return { id: value.id, type: "recording", recordingId: value.recordingId, label: value.label };
+    if (value.type === "app" && typeof value.appId === "string" && value.appId) return appPanelTab(value.appId, value.label);
     if (value.type === "project-view" && isProjectView(value.view)) {
       const tab = projectViewTab(value.view, value.label, typeof value.backOfficePath === "string" ? value.backOfficePath : undefined);
       return tab.view === "back-office" && value.id.startsWith(`${tab.id}:`) ? { ...tab, id: value.id } : tab;
@@ -307,7 +314,7 @@ function dockTab(sessionId: string, session: SessionPanelState, tab: PanelTab, p
   // the file was opened locally, from connected storage, or through a source link.
   if (existing?.type === "artifact" && tab.type === "artifact" && existing.id !== tab.id) {
     tab = { ...existing, ...tab, id: existing.id, value: existing.value, storage: existing.storage, sourceProject: existing.sourceProject, preview: existing.preview };
-  } else if ((existing?.type === "view" && tab.type === "view") ||
+  } else if ((existing?.type === "view" && tab.type === "view") || (existing?.type === "app" && tab.type === "app") ||
     (existing?.type === "project-view" && existing.view === "back-office" && tab.type === "project-view" && tab.view === "back-office")) {
     // The mounted view sets its label from the loaded content.
     tab = { ...existing, ...tab, label: existing.label };
@@ -420,6 +427,7 @@ function isSameTab(left: PanelTab, right: PanelTab) {
   if (left.type === "recording" && right.type === "recording") {
     return left.label === right.label && left.recordingId === right.recordingId;
   }
+  if (left.type === "app" && right.type === "app") return left.label === right.label && left.appId === right.appId;
 
   if (left.type === "workspace-page" && right.type === "workspace-page") return left.label === right.label;
   if (left.type === "workflow" && right.type === "workflow") return left.label === right.label;
@@ -862,7 +870,7 @@ export const createPanelTabStore = (storage?: () => StateStorage) => create<Pane
           Object.entries(state.sessions).map(([sessionId, session]) => {
             const tabs = session.tabs
               .flatMap<PersistedPanelTab>((tab) => {
-                if (tab.type === "workspace-page" || tab.type === "recording" || tab.type === "chat" || tab.type === "review" || tab.type === "task" || tab.type === "project-view" || tab.type === "wiki" || tab.type === "view") return [tab];
+                if (tab.type === "workspace-page" || tab.type === "recording" || tab.type === "app" || tab.type === "chat" || tab.type === "review" || tab.type === "task" || tab.type === "project-view" || tab.type === "wiki" || tab.type === "view") return [tab];
                 // Workflow drafts and their service bindings are in-memory; never restore empty editor stubs.
                 if (tab.type === "workflow" || tab.type === "workflow-resource" || tab.type === "view-draft") return [];
                 if (tab.type === "browser") return [{ id: tab.id, type: tab.type, background: tab.background }];

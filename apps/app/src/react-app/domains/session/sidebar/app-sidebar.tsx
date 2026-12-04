@@ -792,7 +792,7 @@ function AppSidebarContent(props: AppSidebarProps) {
           <EigenweltAccountMenu client={props.accountClient} workspaceId={props.selectedWorkspaceId} />
         </MainActionRail>}
         <div className={cn("lw-chat-sidebar flex min-h-0 min-w-0 flex-1 flex-col group-data-[collapsible=icon]:hidden", props.assistantActive && "hidden")}>
-        {customizingNavigation ? <SidebarCustomization assistantIcon={props.assistantProfile?.icon} onDone={finishCustomizingNavigation} /> : <>
+        {customizingNavigation ? <SidebarCustomization client={props.accountClient} assistantIcon={props.assistantProfile?.icon} onDone={finishCustomizingNavigation} /> : <>
         <div className="flex shrink-0 flex-col pb-1 mac:titlebar-no-drag">
         <div className="shrink-0 px-2 pb-1 mac:titlebar-no-drag">
           <div className={cn("lw-sidebar-brand flex gap-2.5 px-3", showSidebarBrandName ? "items-center py-2" : "items-center py-0") }>

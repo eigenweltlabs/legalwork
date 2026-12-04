@@ -104,6 +104,7 @@ export function projectViewFromPath(pathname: string): ProjectView | undefined {
 /** Routed main panes are derived synchronously so content and sidebar cannot disagree. */
 export function sessionMainPage(pathname: string) {
   if (pathname.startsWith("/wikis/")) return "wikis";
+  if (pathname.startsWith("/apps/")) return "apps";
   switch (pathname) {
     case "/projects": return "projects";
     case "/tasks": return "tasks";
@@ -112,7 +113,13 @@ export function sessionMainPage(pathname: string) {
     case "/workflows": return "workflows";
     case "/recorder": return "recorder";
     case "/wikis": return "wikis";
+    case "/apps": return "apps";
     case "/evals": return "evals";
     default: return /^\/workspace\/[^/]+\/evals$/.test(pathname) ? "evals" : null;
   }
+}
+
+/** The app a `/apps/:appId` page shows; null on the App library itself. */
+export function appPageId(pathname: string) {
+  return /^\/apps\/([^/]+)\/?$/.exec(pathname)?.[1] ?? null;
 }

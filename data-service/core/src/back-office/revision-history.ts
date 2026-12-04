@@ -413,6 +413,19 @@ export async function platformAuditActor(
   };
 }
 
+/**
+ * Attributes the writes that follow in this audited transaction to the agent of
+ * LegalWork the member used (BackOfficeAgentIdSchema), or to the member alone
+ * (null). The author stays the authenticated caller, which the capture trigger
+ * checks; LegalWork only names the tool it acted through, as its own signed
+ * history on the member's computer does.
+ */
+export async function attributeToAgent(tx: Tx, agentId: string | null): Promise<void> {
+  await tx.execute(
+    sql`SELECT set_config('app.back_office_actor',(current_setting('app.back_office_actor')::jsonb || jsonb_build_object('kind',${agentId ? "agent" : "user"}::text,'agentId',${agentId}::text))::text,true)`,
+  );
+}
+
 /** One org lock covers baseline, business changes, capture and signed evidence. */
 export async function withBackOfficeRevisions<T>(
   caller: Principal,

@@ -507,6 +507,7 @@ export class BackOfficeStore {
       changedFields,
       changedMetadata,
       authorKey: backOfficeAuthorKey(actor),
+      ...(actor.agentId ? { agentId: actor.agentId } : {}),
     };
     const selection = base && !changedMetadata.length && selectionField(this.model(scope), base, changedFields);
     const selectionBase = selection ? selectionIds(base?.values[selection])?.map(memberHash) : undefined;

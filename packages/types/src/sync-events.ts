@@ -25,6 +25,8 @@ const SyncPokeSchema = z.object({
   sandbox: z.boolean().optional(),
   views: z.boolean().optional(),
   queues: z.boolean().optional(),
+  /** The app registry changed: an app was registered, removed, or its health changed. */
+  apps: z.boolean().optional(),
 });
 export type SyncPoke = z.infer<typeof SyncPokeSchema>;
 

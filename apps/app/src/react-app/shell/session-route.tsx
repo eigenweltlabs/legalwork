@@ -30,6 +30,7 @@ import { useSessionInbox } from "./use-session-inbox";
 import { ScheduledTasksPage } from "../domains/scheduled-tasks/scheduled-tasks-page";
 import { CalendarView } from "../domains/calendar/calendar-view";
 import { sessionMainPage, workdayProjectForRoute, workspaceCalendarRoute } from "./workspace-routes";
+import { AppsPage } from "../domains/apps/app-page";
 import { projectErrorMessage } from "../domains/workspace/project-errors";
 /** @jsxImportSource react */
 import { useOrgPolicyForbids, useOrgPolicyStore } from "@/react-app/domains/connections/org-policy";
@@ -188,6 +189,7 @@ import { AudioStep } from "@/react-app/domains/onboarding/audio-step";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
 import { ResearchDatabasesStep } from "@/react-app/domains/onboarding/research-databases";
 import { PermissionsStep } from "@/react-app/domains/onboarding/permissions-step";
+import { SidebarStep } from "@/react-app/domains/onboarding/sidebar-step";
 import {
   ensureTemplateWorkflowWatcher,
   useHiddenTemplateWorkspaceIds,
@@ -473,7 +475,7 @@ export function SessionRoute() {
     return () => window.removeEventListener(TASKS_PANE_OPEN_EVENT, handleRequest);
   }, []);
   const platform = usePlatform();
-  const { config: shellConfig } = useShellConfig();
+  const { config: shellConfig, update: updateShellConfig } = useShellConfig();
   const local = useLocal();
   const reloadCoordinator = useReloadCoordinator();
   const [timeChatWorkspace, setTimeChatWorkspace] = useState<import("./route-workspaces").RouteWorkspace | null>(null);
@@ -1020,13 +1022,14 @@ export function SessionRoute() {
 
   // Persisted onboarding stage — survives reloads; "done" for existing
   // installs. "setup" is a legacy interim value, shown as the office step.
-  // Order: office -> audio (meetings) -> dictation -> ai -> permissions -> research -> done. Signing in first
-  // lets us apply firm policies before offering permission choices.
+  // Order: office -> audio (meetings) -> dictation -> ai -> permissions -> research -> sidebar -> done. Signing in first
+  // lets us apply firm policies before offering permission choices, and the sidebar choice comes last so a
+  // firm's apps have arrived by then. Someone whose sidebar is already theirs is not asked.
   // Office, meetings and dictation are desktop-only; the web flow starts at ai.
   const onboardingStage =
     local.prefs.onboardingStage === "setup" ? "office" : local.prefs.onboardingStage;
   const setOnboardingStage = useCallback(
-    (stage: "ai" | "office" | "audio" | "dictation" | "permissions" | "research" | "done") => {
+    (stage: "ai" | "office" | "audio" | "dictation" | "permissions" | "research" | "sidebar" | "done") => {
       local.setPrefs((previous) => ({
         ...previous,
         onboardingStage: stage,
@@ -1224,11 +1227,11 @@ export function SessionRoute() {
   // Not in the Office task pane: it shares this computer's connection, and
   // its composer notice keeps the ways out in the space it has.
   const aiPlansGateEnabled = !isOfficeAddinRuntime();
-  // Organizing local project files, notes and tasks does not need an AI model.
+  // Organizing local project files, notes and tasks does not need an AI model, nor do apps.
   // Expiry stays in the conversation with role-aware inline renewal actions.
   const aiPlansGateVisible =
     aiPlansGateEnabled && onboardingStage === "done" && aiPlansVariant !== null && aiPlansVariant !== "ended" &&
-    !location.pathname.startsWith("/time") && !location.pathname.startsWith("/back-office") &&
+    !location.pathname.startsWith("/time") && !location.pathname.startsWith("/back-office") && mainPage !== "apps" &&
     location.pathname !== "/scheduled" && location.pathname !== "/projects" && !location.pathname.endsWith("/project") && !location.pathname.endsWith("/tasks") && !location.pathname.endsWith("/calendar") && !createWorkspaceOpen;
   const assistantPlansOpen = assistantUpgrade === "plans" && !assistantIncluded;
   const aiPlansScreenVisible = onboardingStage === "ai" || aiPlansGateVisible || assistantPlansOpen;
@@ -2653,15 +2656,26 @@ export function SessionRoute() {
     {onboardingStage === "research" ? <ResearchDatabasesStep
       client={selectedWorkspaceEndpoint?.client ?? client}
       workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? null}
-      totalSteps={isDesktopRuntime() ? 7 : 4}
+      totalSteps={isDesktopRuntime() ? 8 : 5}
       initialCountry={local.prefs.researchCountry}
       onCountryChange={researchCountry => local.setPrefs(previous => ({ ...previous, researchCountry }))}
-      onDone={() => finishOnboarding(onboardingAiMethod.current)}
+      onDone={() => shellConfig.sidebarChosen ? finishOnboarding(onboardingAiMethod.current) : setOnboardingStage("sidebar")}
+    /> : null}
+    {onboardingStage === "sidebar" ? <SidebarStep
+      client={client}
+      assistantIcon={assistant.data?.profile.icon}
+      totalSteps={isDesktopRuntime() ? 8 : 5}
+      onBack={() => setOnboardingStage("research")}
+      onDone={(choice) => {
+        captureAnalyticsEvent("onboarding_sidebar_done");
+        updateShellConfig(choice);
+        finishOnboarding(onboardingAiMethod.current);
+      }}
     /> : null}
     {onboardingStage === "permissions" ? (
       // The Settings -> Tool Permissions panel, with Continue as the action.
       <PermissionsStep
-        totalSteps={isDesktopRuntime() ? 7 : 4}
+        totalSteps={isDesktopRuntime() ? 8 : 5}
         legalworkClient={selectedWorkspaceEndpoint?.client ?? client}
         runtimeWorkspaceId={selectedWorkspaceEndpoint?.workspaceId || null}
         onConfigUpdated={() => {
@@ -2698,7 +2712,7 @@ export function SessionRoute() {
       // Connect a model, then load firm policy before the permissions step.
       <AiPlansOverlay
         assistantUpgrade={assistantPlansOpen}
-        totalSteps={isDesktopRuntime() ? 7 : 4}
+        totalSteps={isDesktopRuntime() ? 8 : 5}
         mode={onboardingStage === "ai" ? "onboarding" : "gate"}
         variant={assistantPlansOpen && eigenweltView?.connected ? "no-models" : aiPlansVariant ?? "new"}
         account={aiPlansAccount}
@@ -2925,6 +2939,22 @@ export function SessionRoute() {
             modelBehaviorOptions={homeModelBehavior.modelBehaviorOptions}
             onModelVariantChange={homeModel.onVariantChange}
           />
+        ) : mainPage === "apps" ? (
+          <AppsPage client={client} assistantIcon={assistant.data?.profile.icon} openBuiltin={{
+            // What each built-in's button in the navigation rail does.
+            navHome: () => navigate("/home"),
+            navAssistant: assistantDisabled ? undefined : () => { void openAssistant(); },
+            navProjects: () => navigate("/projects"),
+            navCalendar: () => navigate("/calendar"),
+            navTasks: showTasksPane,
+            navScheduled: () => navigate("/scheduled"),
+            navWorkflows: showWorkflowsPane,
+            navRecorder: showRecorderPane,
+            navWikis: () => preferredWiki ? openWikiWorkspace(preferredWiki) : navigate("/wikis"),
+            navEvaluations: showEvalsPane,
+            navTimeTracking: () => navigate("/time"),
+            navBackOffice: () => navigate("/back-office/matters"),
+          }} />
         ) : showWorkflows ? (
           workflowLibraryView
         ) : showEvals ? (
