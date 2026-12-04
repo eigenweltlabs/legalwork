@@ -1,0 +1,97 @@
+import type { AppIssue } from "@legalwork/types/apps";
+import { strings } from "./i18n";
+import { APP_BRIDGE } from "./protocol";
+import { AppError, ConflictError, appErrorCode } from "./sdk/errors";
+import { type BridgeMethod, type BridgeParams, type BridgeResults, conflictDetails, isAppContext, isObject, readResult, toAppRecord } from "./sdk/wire";
+import type { AppContext } from "./types";
+
+// The frame's side of the bridge: the only way an app reaches anything.
+// Requests go to the parent window and are answered by id; the parent also
+// sends events. Nothing here touches `window` until it is used, so the kit
+// can be imported where there is none.
+
+export type { AppIssue };
+export type HostEvent = { event: "db.changed" } | { event: "context.changed"; context: AppContext };
+type Notice = { notice: "ready" } | { notice: "issue"; issue: AppIssue } | { notice: "title"; title: string };
+
+const REQUEST_TIMEOUT_MS = 30_000;
+
+type Pending = { resolve: (result: unknown) => void; reject: (error: AppError) => void; timer: ReturnType<typeof setTimeout> };
+const pending = new Map<number, Pending>();
+const eventListeners = new Set<(event: HostEvent) => void>();
+let nextId = 1;
+let connected = false;
+
+function post(message: Record<string, unknown>): void {
+  window.parent.postMessage({ lw: APP_BRIDGE, ...message }, "*");
+}
+
+function bridgeError(error: unknown): AppError {
+  if (!isObject(error)) return new AppError("unknown", "LegalWork could not do this.");
+  const code = appErrorCode(error.code);
+  const message = typeof error.message === "string" && error.message ? error.message : "LegalWork could not do this.";
+  const conflict = code === "conflict" ? conflictDetails(error.details) : null;
+  return conflict ? new ConflictError(message, toAppRecord(conflict.record), conflict.fields, error.details) : new AppError(code, message, error.details);
+}
+
+function onMessage(event: MessageEvent): void {
+  if (event.source !== window.parent) return;
+  const data: unknown = event.data;
+  if (!isObject(data) || data.lw !== APP_BRIDGE) return;
+  if (typeof data.id === "number" && typeof data.ok === "boolean") {
+    const request = pending.get(data.id);
+    if (!request) return;
+    pending.delete(data.id);
+    clearTimeout(request.timer);
+    if (data.ok) request.resolve(data.result);
+    else request.reject(bridgeError(data.error));
+  } else if (data.event === "db.changed") emit({ event: "db.changed" });
+  else if (data.event === "context.changed" && isAppContext(data.context)) emit({ event: "context.changed", context: data.context });
+}
+
+function emit(event: HostEvent): void {
+  for (const listener of [...eventListeners]) listener(event);
+}
+
+/** Starts listening to the parent window. The runtime calls it once, when its script loads. */
+export function connect(): void {
+  if (connected) return;
+  connected = true;
+  window.addEventListener("message", onMessage);
+}
+
+export function onHostEvent(listener: (event: HostEvent) => void): () => void {
+  eventListeners.add(listener);
+  return () => eventListeners.delete(listener);
+}
+
+/** One call to LegalWork. Rejects with an AppError: the host's, or `unavailable` when no answer comes. */
+export function request<M extends BridgeMethod>(method: M, params: BridgeParams[M]): Promise<BridgeResults[M]> {
+  return new Promise<unknown>((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new AppError("unavailable", strings().timeout));
+    }, REQUEST_TIMEOUT_MS);
+    pending.set(id, { resolve, reject, timer });
+    try {
+      post({ id, method, params });
+    } catch (error) {
+      // postMessage refuses what cannot be copied, for example a function among the values.
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(new AppError("bad_request", error instanceof Error ? error.message : String(error)));
+    }
+  }).then((result) => {
+    try {
+      return readResult[method](result);
+    } catch (error) {
+      throw new AppError("unknown", error instanceof Error ? error.message : String(error));
+    }
+  });
+}
+
+/** A notice needs no answer. */
+export function notify(notice: Notice): void {
+  post(notice);
+}

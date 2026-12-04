@@ -28,6 +28,7 @@ This manual is bundled with the app. Ask the assistant a question about LegalWor
 | How do I compare documents and inspect their evidence? | [Tabular Review](reviews.md) |
 | How do I maintain and use firm knowledge pages? | [Wiki](wiki.md) |
 | How do I save or reopen a dashboard or report? | [Dashboards](dashboards.md) |
+| How do I get a small app of my own, put it in the sidebar or share it with my firm? | [Apps](apps.md) |
 | How do I compare models on my own legal tasks? | [Evaluations](evaluations.md) |
 | How do recording, dictation and Voice Mode differ? | [Audio](audio.md) |
 | How do I configure transcription models, dictation and meeting detection? | [Recorder settings](recorder-settings.md) |
@@ -39,6 +40,6 @@ This manual is bundled with the app. Ask the assistant a question about LegalWor
 
 ## Navigation
 
-The sidebar and navigation rail open the available app pages. Open **Projects**, project pages, **Calendar**, **Scheduled**, **Wiki** and a dedicated Recorder page. Select the intended folder/project before starting matter work. Memory Drive and document tabs keep files beside the conversation. Settings contains an overview and the sections listed in [Settings and privacy](settings-privacy.md).
+The sidebar and navigation rail open the available app pages. Open **Projects**, project pages, **Calendar**, **Scheduled**, **Wiki**, a dedicated Recorder page and the other apps you added to the sidebar. Everything in the navigation rail is an app; choose which ones under **Customize navigation** ([Apps](apps.md)). Select the intended folder/project before starting matter work. Memory Drive and document tabs keep files beside the conversation. Settings contains an overview and the sections listed in [Settings and privacy](settings-privacy.md).
 
 English labels in this manual identify controls. Their exact translations are in the bundled i18n reference. A translation key by itself is not evidence that a feature is exposed: some keys belong to older or hidden screens.

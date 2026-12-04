@@ -116,6 +116,15 @@ test("account switch erases the old readable cache and keeps remaining proposals
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
 
+test("a queued team change names the app or agent it was made through, so the firm's history can", async () => {
+  const { store, alice } = await fixture();
+  const viaApp = store.saveRecord("firm", { ...alice, agentId: "app:deadline-tracker" }, { objectId: "people", revision: 0, values: { name: "Through an app" } });
+  const own = store.saveRecord("firm", alice, { objectId: "people", revision: 0, values: { name: "Typed by the member" } });
+  const queued = (id: string) => store.pending("firm", 100, alice).find(entry => BackOfficeRecordSchema.safeParse(entry.change.data).data?.id === id)?.change;
+  expect(queued(viaApp.id)).toMatchObject({ agentId: "app:deadline-tracker", authorKey: alice.principalKey });
+  expect(queued(own.id)).not.toHaveProperty("agentId");
+});
+
 test("sign-out prunes managed data without requiring another sync or touching local records", async () => {
   const { store, config, oldHead, original } = await fixture();
   store.saveRecord("local", { userId: "local", model: true, edit: true, finance: true }, { objectId: "people", revision: 0, values: { name: "Local work" } });

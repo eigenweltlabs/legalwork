@@ -1,0 +1,62 @@
+# Apps
+
+Everything in the navigation rail is an app: LegalWork's own pages, such as Calendar, Tasks, Recorder or Wiki, and apps made for you or your firm. You choose which ones are in your sidebar and in which order.
+
+Your own apps are small tools for your way of working: a deadline register, an intake form, a conflict-check list, a tracker for a type of matter. You describe what you need and the assistant builds it. Such an app opens inside LegalWork and works with your Back Office records.
+
+An app made for you runs on your computer, inside LegalWork. It has no connection to the internet. It can read and change only the Back Office records it names when it is added, and never more than you may do yourself.
+
+## Get an app
+
+1. Open a chat in any project and say what you need, for example: "Build me an app that tracks court deadlines per matter, with a due date, a status and the responsible lawyer."
+2. The assistant writes the app and adds it to LegalWork. LegalWork checks every app before it accepts it. If something does not fit, the assistant is told what to correct and tries again.
+3. The assistant answers with a link to the app. Select it to open the app, then choose **Add to sidebar** if you want it in the navigation rail.
+
+To change an app later, ask the assistant in the same project: "In the deadline app, add a column for the court." The assistant changes the app and adds the new version; the open app reloads.
+
+If you already have an app folder, for example from a colleague, choose **Add from folder…** on the page of all apps and select it. This is available in the desktop app.
+
+## All apps
+
+Open **Customize navigation** using the gear at the top of the chat sidebar and choose **Add apps…** at the end of **Main actions**. The page lists every app you can use:
+
+- LegalWork's own apps, such as Calendar, Tasks or Recorder.
+- Apps your firm shares. You add an offered one with **Add**. They appear when you are signed in to a firm that shares apps.
+- Apps made on this computer. Each shows whether it is **Ready**. **Needs attention** means its last start reported a problem; open **Show details** and pass them to the assistant, or ask "Fix the problems of my deadline app".
+
+Every app offers **Open** and **Add to sidebar** or **Remove from sidebar**. Your own apps also offer **Share with firm**, **Add again from folder** after you changed its files yourself, and **Remove**. Removing an app does not delete records it created in Back Office.
+
+## Choose what is in your sidebar
+
+Choose **Add to sidebar** on any app. Its icon appears in the navigation rail, and its name shows when you point at it. To reorder or remove entries, open **Customize navigation**: under **Main actions** all apps in your sidebar are listed, LegalWork's own and yours. Drag an entry by its handle, or select the handle and use the arrow keys. Switching an entry off removes it from the sidebar; it stays on the page of all apps.
+
+When you set up LegalWork for the first time, the last step, **What do you want in your sidebar?**, lets you choose from LegalWork's apps and, once you are signed in, your firm's apps. You can change the choice at any time.
+
+## Use an app in a project
+
+Apps made for projects can open as a tab beside the chat: in the workspace tab bar choose **+** and select the app. It then knows which project it is in. Most apps also open as a page of their own, from the sidebar or the page of all apps; an app made only for projects says so there and opens from a project's **+** menu.
+
+## Apps and your Back Office data
+
+An app works with the same records as **Back Office**. A change made in an app appears in Back Office and for your colleagues once it has synced, and it is recorded in the record's **History** with the app's name. If two people change the same field at the same time, the app shows the current value and asks before overwriting it.
+
+Some apps need their own table or fields, for example a "Deadlines" table. The first time you open such an app, LegalWork lists what it wants to add to Back Office. Choose **Add to Back Office** to continue. Nothing existing is changed or removed. In a firm directory, only a model administrator can add tables and fields; ask one to open the app once.
+
+Apps cannot remove saved time entries or issue invoices. Those actions stay in **Time tracking**, with their confirmations.
+
+## Share an app with your firm
+
+Choose **Share with firm** on one of your apps. Colleagues find it on their page of all apps and can add it. After you changed the app, share it again so they receive the new version. **Stop sharing** removes it from the firm's list and from colleagues' computers; their Back Office records stay.
+
+Your firm decides who may share: all members, or administrators only. Each computer checks a firm app again before it can be opened there.
+
+Sharing sends the app itself, never your records. The records an app works with are shared through Back Office, under its permissions.
+
+## If an app does not work
+
+- **This app could not start**: open **Show details** and give them to the assistant in the project where the app was built. It can read the same details itself: "Check why my deadline app does not start."
+- **Not available** for a table: the app wants a Back Office table you may not see, or that was archived. Ask a model administrator.
+- **Changes are not saved**: you may view but not edit the directory. Editing rights are set by your firm.
+- A firm app is listed but cannot be opened: your LegalWork version may be older than the app needs. Update LegalWork.
+
+Related: [Back Office](back-office.md), [Dashboards](dashboards.md) for read-only charts and reports, [Skills and workflows](skills-workflows.md).
