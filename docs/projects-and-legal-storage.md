@@ -302,3 +302,32 @@ Local server:
 5. No purge/retention yet: trash and revisions are kept forever.
 6. No admin takeover of an owner's folders yet (an owner who leaves keeps them).
 7. The audit log is written and readable by managers via the API; no screen yet.
+
+## 8. State and known limits (built 2026-12-03/04, not deployed)
+
+Tested live with two synthetic colleagues (Anna, Ben) against the local dev
+firm: project creation with the default Legal storage folder (dialog and
+onboarding), mirror sync both ways with revisions, Versions (restore), Trash
+(restore), sharing a project with the access note and **Share folder…**, the
+colleague's mirror starting once the folder is shared, notes as project items
+both ways, Copy into Legal storage (nested folder reuses the parent mirror),
+engine access rules for every connected folder. Not run live: an agent turn
+(no model provider in the test profiles), cloud connections (no connector
+account), a computer without a firm.
+
+Known limits:
+- Cloud connections (SharePoint, OneDrive, Google Drive via connectors) are
+  references the agent reaches through its online storage tools; they get no
+  mirror and no Copy into Legal storage yet.
+- Tabular Reviews sync as items, but the document paths inside a review are
+  this computer's paths; a colleague's review of documents outside the main
+  folder may not resolve them.
+- Notes and reviews reach the firm only once the project is shared (a
+  private project stays on this computer, as before).
+- Projects made before this change keep the legacy layout; they are not
+  migrated.
+- Admin takeover of a departed owner's folders, an audit screen and a purge
+  or retention policy are not built.
+- `0002_legal_storage.sql` deletes `kind='folder'` project rows and drops
+  `projects.parent_id`: safe only because 0001's folders never left this
+  branch. Check before merging that no firm database has real 0001 data.
