@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Eye, FolderPlus, Laptop, Loader2, X } from "lucide-react";
-import type { StorageFolder } from "@legalwork/types/file-storage";
+import type { StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
 import type { ProjectFolder, ProjectFolderInput } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { pickDirectory } from "@/app/lib/desktop";
@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { t } from "@/i18n";
 import { StorageFolderPicker, useStorageFolder, type FolderCrumb } from "../files/storage-folder-picker";
-import { LegalStorageMark } from "../files/drive-mark";
+import { DriveMark, LegalStorageMark, driveHint, driveName } from "../files/drive-mark";
 import { FolderLocationIcon } from "./connect-folder-menu";
 import { useRemoteFolderSources, type FolderSource } from "./remote-folder-picker";
 
@@ -68,15 +68,21 @@ export function useLegalStorage(client: LegalworkServerClient | null, workspaceI
   });
   const browseWorkspace = workspaceId ?? any.data ?? null;
   const roots = useQuery({ queryKey: ["files-roots", client?.baseUrl, browseWorkspace], queryFn: () => client!.storageRoots(browseWorkspace!), enabled: Boolean(enabled && client && browseWorkspace) });
-  return { available: Boolean(roots.data?.roots.some((root) => root.id === LEGAL_STORAGE)), workspaceId: browseWorkspace, loading: any.isLoading || roots.isLoading };
+  return {
+    available: Boolean(roots.data?.roots.some((root) => root.id === LEGAL_STORAGE)),
+    /** Network drives and sync apps' folders here (Nextcloud, iCloud Drive…), browsed like a storage. */
+    drives: (roots.data?.roots ?? []).filter((root) => root.kind === "disk" && root.localPath),
+    workspaceId: browseWorkspace, loading: any.isLoading || roots.isLoading,
+  };
 }
 
-/** Where a project's folders can come from here: Legal storage, connected cloud storages, this computer. */
+/** Where a project's folders can come from here: Legal storage, network drives and sync folders, connected cloud storages, this computer. */
 export function useFolderPlaces(client: LegalworkServerClient | null, workspaceId: string | null, enabled = true) {
   const legal = useLegalStorage(client, workspaceId, enabled);
   const sources = useRemoteFolderSources(client, enabled);
   return {
     legalStorage: legal.available,
+    drives: legal.drives,
     /** The project Legal storage is browsed through. */
     workspaceId: legal.workspaceId,
     sources: sources.data?.sources ?? [],
@@ -97,16 +103,16 @@ export function useFolderPicker(props: { client: LegalworkServerClient | null; w
   const main = useRef(false);
   const choose = async (forMain = false) => {
     main.current = forMain;
-    if (places.loading || places.legalStorage || places.sources.length) { setOpen(true); return; }
+    if (places.loading || places.legalStorage || places.drives.length || places.sources.length) { setOpen(true); return; }
     const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
     if (typeof picked === "string" && picked) props.onPick(computerFolder(picked), forMain);
   };
   const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places}
     onClose={() => setOpen(false)} onPick={(folder) => { setOpen(false); props.onPick(folder, main.current); }} /> : null;
-  return { choose, dialog, places, available: places.legalStorage || places.sources.length > 0 || places.computer };
+  return { choose, dialog, places, available: places.legalStorage || places.drives.length > 0 || places.sources.length > 0 || places.computer };
 }
 
-type Place = { kind: "legal-storage" } | { kind: "cloud"; source: FolderSource };
+type Place = { kind: "legal-storage" } | { kind: "drive"; root: StorageRoot } | { kind: "cloud"; source: FolderSource };
 
 function FolderPickerDialog(props: {
   client: LegalworkServerClient;
@@ -140,6 +146,7 @@ function FolderPickerDialog(props: {
             {places.loading ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
               : <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
                 {places.legalStorage && <PlaceRow icon={<LegalStorageMark />} name={t("files.legalwork_storage")} detail={t("project_folders.legal_storage_hint")} onClick={() => setPlace({ kind: "legal-storage" })} />}
+                {places.drives.map((root) => <PlaceRow key={root.id} icon={<DriveMark root={root} />} name={driveName(root)} detail={driveHint(root)} onClick={() => setPlace({ kind: "drive", root })} />)}
                 {places.sources.map((source) => <PlaceRow key={`${source.sourceWorkspaceId}:${source.connectionId}`} icon={<FolderLocationIcon kind="storage" className="size-5 text-muted-foreground" />}
                   name={source.name} detail={t("project_folders.cloud_hint")} onClick={() => setPlace({ kind: "cloud", source })} />)}
                 {places.computer && <PlaceRow icon={<Laptop className="size-5 text-muted-foreground" />} name={t("folders.choose_on_computer")} detail={t("folders.on_computer_hint")} onClick={() => void fromComputer()} />}
@@ -180,9 +187,9 @@ function PlaceBrowser(props: {
 }) {
   const { place } = props;
   const legal = place.kind === "legal-storage";
-  const storageId = place.kind === "cloud" ? place.source.connectionId : LEGAL_STORAGE;
+  const storageId = place.kind === "cloud" ? place.source.connectionId : place.kind === "drive" ? place.root.id : LEGAL_STORAGE;
   const storageWorkspace = place.kind === "cloud" ? place.source.sourceWorkspaceId : props.workspaceId ?? "";
-  const rootName = place.kind === "cloud" ? place.source.name : t("files.legalwork_storage");
+  const rootName = place.kind === "cloud" ? place.source.name : place.kind === "drive" ? driveName(place.root) : t("files.legalwork_storage");
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
   const [selected, setSelected] = useState<FolderCrumb | null>(null);
   const [naming, setNaming] = useState<string | null>(null);
@@ -226,7 +233,11 @@ function PlaceBrowser(props: {
   };
   const use = () => {
     if (!usable) return;
-    if (place.kind === "cloud" && chosen) {
+    if (place.kind === "drive" && chosen && place.root.localPath) {
+      // A folder on this computer, where the drive or sync app keeps it.
+      const separator = place.root.localPath.includes("\\") ? "\\" : "/";
+      props.onPick({ ...computerFolder([place.root.localPath.replace(/[\\/]+$/, ""), ...chosen.path.split("/")].join(separator)), location: parents });
+    } else if (place.kind === "cloud" && chosen) {
       props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: chosen.path }, kind: "cloud", name: chosen.name, location: parents });
     } else if (chosen?.id) {
       props.onPick({ input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, ...(readOnly ? { readOnly } : {}) });

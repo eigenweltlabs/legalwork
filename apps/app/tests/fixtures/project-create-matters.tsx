@@ -53,8 +53,11 @@ const client = {
   getProjectTemplates: async () => catalog,
   projectFolderSources: async () => ({ sources: [] }),
   listWorkspaces: async () => ({ items: [] }),
-  storageRoots: async () => ({ roots: [{ id: "firm", name: "Legal storage", kind: "firm" as const, writable: true }] }),
-  storageChildren: async (_workspaceId: string, _id: string, path: string) => ({ entries: [...(path ? [] : [{ path: "Clients", name: "Clients", kind: "folder" as const, size: null, modifiedAt: null, id: clientsFolderId }]), ...madeFolders.get(path) ?? []], folder: { permission: "manager" as const } }),
+  storageRoots: async () => ({ roots: [{ id: "firm", name: "Legal storage", kind: "firm" as const, writable: true },
+    { id: "disk:nextcloud", name: "Nextcloud", kind: "disk" as const, service: "Nextcloud", writable: true, localPath: "/Users/test/Nextcloud" }] }),
+  storageChildren: async (_workspaceId: string, id: string, path: string) => id === "disk:nextcloud"
+    ? { entries: path ? [] : [{ path: "Akten", name: "Akten", kind: "folder" as const, size: null, modifiedAt: null }], folder: {} }
+    : ({ entries: [...(path ? [] : [{ path: "Clients", name: "Clients", kind: "folder" as const, size: null, modifiedAt: null, id: clientsFolderId }]), ...madeFolders.get(path) ?? []], folder: { permission: "manager" as const } }),
   createStorageFolder: async (_workspaceId: string, _id: string, path: string) => {
     const parent = path.split("/").slice(0, -1).join("/");
     madeFolders.set(parent, [...madeFolders.get(parent) ?? [], { path, name: path.split("/").at(-1) ?? path, kind: "folder", size: null, modifiedAt: null, id: `made:${path}` }]);
@@ -333,6 +336,22 @@ try {
   assert.ok(document.body.textContent?.includes(`${t("files.legalwork_storage")} › Acme`), "The folder shows where it is");
   await act(async () => button(t("projects.create")).click());
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Acme/Klage" }]);
+  // A sync app's folder on this computer is a place too: its folder is linked where it is here.
+  await render(false);
+  await render(true, null, "workspace-1");
+  await type(t("projects.name"), "Delta");
+  await act(async () => button(t("project_folders.add_first")).click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  const nextcloud = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === `Nextcloud${t("files.sync_folder_hint", { service: "Nextcloud" })}`);
+  assert.ok(nextcloud, "The folder dialog offers the Nextcloud folder");
+  await act(async () => nextcloud.click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => button("Akten").click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => button(t("folders.use_named", { name: "Akten" })).click());
+  assert.ok(document.body.textContent?.includes("Nextcloud"), "The folder shows where it is");
+  await act(async () => button(t("projects.create")).click());
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten" }]);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());
