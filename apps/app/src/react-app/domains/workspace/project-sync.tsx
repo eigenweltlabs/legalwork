@@ -51,7 +51,7 @@ import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { FolderShareDialog } from "../files/folder-share-dialog";
 import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, syncError, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
-import { FolderKindIcon, LEGAL_STORAGE, driveOf, useLegalStorage } from "./project-folder-picker";
+import { FolderKindIcon, LEGAL_STORAGE, driveOf, onlyHere, useLegalStorage } from "./project-folder-picker";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -819,8 +819,9 @@ function ProjectShareDialog(props: {
 
 /**
  * What a project with folder connections shares besides its notes, reviews,
- * tasks and calendar: each folder, with its switch. A folder on this computer
- * stays there; copied into Legal storage, it can be shared. For a shared
+ * tasks and calendar: each folder, with its switch. A folder only on this
+ * computer stays there; copied into Legal storage, it can be shared. One in a
+ * sync app's folder or on a network drive is shared there. For a shared
  * folder of Legal storage, who of the project's people cannot open it, with
  * the folder's own Share… to change that.
  */
@@ -856,12 +857,13 @@ function ProjectFoldersSharing(props: {
               <FolderKindIcon kind={folder.kind} drive={folder.kind === "local" ? driveOf(legalStorage.drives, folder.path) : undefined} className="size-6" />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{folder.name}</span><FolderStateChip folder={folder} /></span>
-                <span className="truncate text-xs text-muted-foreground">{folder.kind === "local" ? t("project_folders.only_here") : folderPlace(folder)}</span>
+                <span className="truncate text-xs text-muted-foreground">{onlyHere(legalStorage.drives, folder) ? t("project_folders.only_here") : folderPlace(folder)}</span>
                 {syncError(folder) ? <span className="truncate text-xs text-destructive">{syncError(folder)}</span> : null}
                 <HeldDeletions client={props.client} workspaceId={props.workspaceId} folder={folder} className="mt-1" />
               </span>
+              {/* A folder in a sync app's folder or on a network drive is shared there, not with the project. */}
               {folder.kind === "local" ? (
-                props.isOwner && legalStorage.available && folder.state !== "copying" ? (
+                props.isOwner && legalStorage.available && onlyHere(legalStorage.drives, folder) && folder.state !== "copying" ? (
                   <Button size="sm" variant="outline" className="shrink-0 text-xs" disabled={props.disabled} onClick={() => setCopying(folder)}>{t("project_folders.copy_action")}</Button>
                 ) : null
               ) : props.isOwner ? (

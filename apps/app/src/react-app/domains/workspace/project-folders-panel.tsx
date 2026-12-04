@@ -30,7 +30,7 @@ import { ConnectFolderMenu, folderLocationLabel, folderLogo, useAnnounceConnecte
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
 import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, syncError, useChangeProjectFolders, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
-import { FolderKindIcon, LEGAL_STORAGE, driveOf, useFolderPicker } from "./project-folder-picker";
+import { FolderKindIcon, LEGAL_STORAGE, driveOf, onlyHere, useFolderPicker } from "./project-folder-picker";
 
 type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind: "remote"; id: string };
 /** Where the panel sits: the chat's side panel puts its header in the side panel's top bar and can close it. */
@@ -62,7 +62,7 @@ export function ProjectFoldersPanel(props: PanelProps) {
  * The folders a project works with, main first: in Legal storage, in a
  * connected cloud storage or on this computer. Each opens in place where
  * this computer has it; its menu opens it in Finder or Explorer, makes it the
- * main folder, copies a folder on this computer into Legal storage, or
+ * main folder, copies a folder only on this computer into Legal storage, or
  * removes it from the project.
  */
 function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenStorageFile }: { local: PanelProps["local"]; client: LegalworkServerClient; workspaceId: string; folders: ProjectFolderStatus[]; onOpenStorageFile: PanelProps["onOpenStorageFile"] }) {
@@ -100,7 +100,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
       onClick: () => void openDesktopPath(folder.localPath ?? "").catch((error: unknown) => toast.error(projectErrorMessage(error))) }] : []),
     ...(index > 0 ? [{ label: t("project_folders.make_main"), icon: <Star />, disabled: busy,
       onClick: () => void change(() => client.makeMainProjectFolderConnection(workspaceId, folder.id), t("project_folders.made_main", { name: folder.name })) }] : []),
-    ...(folder.kind !== "legal-storage" && picker.places.legalStorage ? [{ label: t("project_folders.copy_action"), icon: <CloudUpload />, disabled: folder.state === "copying", onClick: () => setCopying(folder) }] : []),
+    ...(onlyHere(picker.places.drives, folder) && picker.places.legalStorage ? [{ label: t("project_folders.copy_action"), icon: <CloudUpload />, disabled: folder.state === "copying", onClick: () => setCopying(folder) }] : []),
     ...(folders.length > 1 ? [{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy, onClick: () => setRemoving(folder) }] : []),
   ];
 
@@ -119,7 +119,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
       </PanelEmptyState> : folders.map((folder, index) => {
         // The main folder always opens, as the project's own folder; the others where this computer has them or online.
         const openable = index === 0 || Boolean(folder.localPath || folder.remote);
-        const detail = [folder.kind === "local" ? t("project_folders.only_here") : null, folderPlace(folder)].filter(Boolean).join(" · ");
+        const detail = [onlyHere(picker.places.drives, folder) ? t("project_folders.only_here") : null, folderPlace(folder)].filter(Boolean).join(" · ");
         const error = syncError(folder);
         return <Fragment key={folder.id}><FileEntryActions name={folder.name} actions={actions(folder, index)}>
           <FileBrowserRow title={`${folder.name}\n${detail}`} disabled={!openable} onClick={() => setOpened(folder.id)} className="min-h-12 disabled:cursor-default"

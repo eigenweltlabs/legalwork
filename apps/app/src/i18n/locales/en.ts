@@ -2635,7 +2635,6 @@ export default {
   "project_folders.add_first": "Add folder…",
   "project_folders.main": "Main",
   "project_folders.main_hint": "The first folder is the main folder. New files go there.",
-  "project_folders.change": "Change…",
   "project_folders.add_another": "Add another folder…",
   "project_folders.remove_named": "Remove {name}",
   "project_folders.choose_title": "Choose a folder",

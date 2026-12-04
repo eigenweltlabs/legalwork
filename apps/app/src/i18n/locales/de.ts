@@ -2639,7 +2639,6 @@ const de = {
   "project_folders.add_first": "Ordner hinzufügen …",
   "project_folders.main": "Hauptordner",
   "project_folders.main_hint": "Der erste Ordner ist der Hauptordner. Neue Dateien kommen dorthin.",
-  "project_folders.change": "Ändern …",
   "project_folders.add_another": "Weiteren Ordner hinzufügen …",
   "project_folders.remove_named": "{name} entfernen",
   "project_folders.choose_title": "Ordner wählen",

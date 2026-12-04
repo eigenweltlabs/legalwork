@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { computerFolder, validFolderName } from "../src/react-app/domains/workspace/project-folder-picker";
+import { computerFolder, onlyHere, validFolderName } from "../src/react-app/domains/workspace/project-folder-picker";
 import { folderPlace, heldDeletions, syncError } from "../src/react-app/domains/workspace/project-folder-connections";
 
 test("a folder on this computer is named by its last part and placed in its parent", () => {
@@ -24,4 +24,13 @@ test("a folder's sync problem and the deletions it holds back read only when the
   const folder = { id: crypto.randomUUID(), kind: "legal-storage" as const, name: "Acme", shared: true, state: "syncing" as const, location: ["Acme"] };
   expect([syncError(folder), heldDeletions(folder)]).toEqual([undefined, 0]);
   expect([syncError({ ...folder, error: "Upload failed" }), heldDeletions({ ...folder, heldDeletions: 3 })]).toEqual(["Upload failed", 3]);
+});
+
+test("only a folder only on this computer is copied into LegalStorage: not one in a sync app's folder or on a network drive", () => {
+  const drives = [{ id: "disk:nc", name: "Nextcloud", kind: "disk" as const, writable: true, localPath: "/Users/ben/Nextcloud" }];
+  expect(onlyHere(drives, { kind: "local", path: "/Users/ben/Documents/Acme" })).toBe(true);
+  expect(onlyHere(drives, { kind: "local", path: "/Users/ben/Nextcloud/Acme" })).toBe(false);
+  expect(onlyHere(drives, { kind: "local", path: "/Users/ben/Nextcloud-old/Acme" })).toBe(true);
+  expect(onlyHere(drives, { kind: "cloud" })).toBe(false);
+  expect(onlyHere(drives, { kind: "legal-storage" })).toBe(false);
 });

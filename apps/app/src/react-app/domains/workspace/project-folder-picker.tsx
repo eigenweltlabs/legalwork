@@ -64,6 +64,15 @@ export function driveOf(drives: StorageRoot[], path: string | undefined): Storag
 }
 
 /**
+ * Whether a project's folder is only on this computer: not in LegalStorage or
+ * connected storage, nor in a sync app's folder or on a network drive, which
+ * share it already. Only such a folder is copied into LegalStorage to share it.
+ */
+export function onlyHere(drives: StorageRoot[], folder: Pick<ProjectFolder, "kind" | "path">): boolean {
+  return folder.kind === "local" && !driveOf(drives, folder.path);
+}
+
+/**
  * Whether this computer has Legal storage (signed in to a firm that keeps
  * it), and the project through which its folders are browsed: the one given,
  * or any registered here (the assistant's always is) before the first project.

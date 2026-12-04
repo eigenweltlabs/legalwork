@@ -26,7 +26,7 @@ To add a folder, choose **Add folder…**, and for each further one **Add anothe
 2. Or select a sync folder or network drive on this computer, such as Nextcloud, OneDrive or iCloud Drive, or a connected storage, such as SharePoint or Google Drive, and choose a folder the same way. **New folder** works there too.
 3. Or select **Choose a folder on this computer…** and pick any folder, including folders on network drives and in cloud sync folders.
 
-On a computer without LegalStorage or connected storage, **Add folder…** opens your computer's own folder window straight away. To replace the first folder, choose **Change…** next to it.
+On a computer without LegalStorage or connected storage, **Add folder…** opens your computer's own folder window straight away.
 
 Each folder shows where it is. With several folders, the first is marked **Main**: new files go there. Remove a folder with its ×. Finish with **Create project**. If the main folder in LegalStorage is linked to a client or matter, the project's **Matter** and **Client** are filled in from it unless you chose them yourself.
 
@@ -104,7 +104,7 @@ Open a folder's **…** menu (or right-click it) for more:
 - **Open in Files**, for a LegalStorage folder, opens it on the **Files** page, with its versions, trash and sharing.
 - **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer or in connected storage, opens it (or its synced copy) on this computer.
 - **Make main folder** makes it the project's main folder. New files go there from now on.
-- **Copy into LegalStorage…**, for a folder on this computer or in connected storage. See below.
+- **Copy into LegalStorage…**, for a folder only on this computer. See below.
 - **Remove from project** asks **Remove “…” from the project?** first. The folder and its files stay where they are; the assistant stops working with them in this project. A project keeps at least one folder.
 
 To open the main folder from the sidebar, open the project's **…** menu and choose **Reveal in Finder** (on Windows **Reveal in Explorer**). The item is missing when the main folder is in LegalStorage (use **Open in Files**) or only online.
@@ -117,7 +117,9 @@ To open the main folder from the sidebar, open the project's **…** menu and ch
 
 ### Copy a folder into LegalStorage
 
-A folder on this computer stays on this computer: it is never shared with the project. To share its files, or to keep a folder from connected storage in your firm's LegalStorage, copy it there:
+A folder only on this computer stays there: it is never shared with the project. To share its files, copy it into LegalStorage. A folder in a sync folder or on a network drive, such as Nextcloud or OneDrive, or in connected storage is shared there already and has no copy option.
+
+To copy a folder:
 
 1. In **Folders**, open the folder's **…** menu and choose **Copy into LegalStorage…**. The Share dialog offers the same button beside the folder.
 2. Under **Where in LegalStorage**, open the folder the copy should go into: the top of LegalStorage, or a folder you can add to. A folder you can only view takes no copy.
