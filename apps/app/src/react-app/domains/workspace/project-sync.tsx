@@ -51,7 +51,7 @@ import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store"
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { FolderShareDialog } from "../files/folder-share-dialog";
-import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, syncError, UncheckedAccessNote, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
+import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, InfoNote, syncError, UncheckedAccessNote, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
 import { FolderKindIcon, LEGAL_STORAGE, folderDrive, onlyHere, useLegalStorage } from "./project-folder-picker";
 
 /**
@@ -610,11 +610,16 @@ function ProjectShareDialog(props: {
   // A folder only on this computer has no connection to share: it shows apart, always, with Copy into LegalStorage.
   const connected = (folders ?? []).filter((folder) => !onlyHere(legalStorage.drives, folder));
   const included = connected.filter(sharedNow).length;
-  const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && documentsDisabled
-    ? t("project_sync.scope_reviews_without_documents") : row.label();
-  const scopeSummary = settings
-    ? [...(included ? [t("project_sync.scope_folders", { count: included })] : []), ...scopeRows.filter((row) => settings.scope[row.key] && !blocked(row.key)).map(scopeLabel)].join(", ") || t("project_sync.scope_none")
-    : "";
+  // Without a folder of documents, reviews go alone; a project with folder connections names its calendar plainly.
+  const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && (documentsDisabled || folders)
+    ? t("project_sync.scope_reviews_without_documents") : row.key === "calendar" && folders ? t("calendar.title") : row.label();
+  // One short line: the folder connections included, then the content, or "all project content" when all of it goes.
+  const contentOn = settings ? scopeRows.filter((row) => settings.scope[row.key] && !blocked(row.key)) : [];
+  const listed = new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format([
+    ...(included ? [t("project_sync.scope_folders", { count: included })] : []),
+    ...(folders && contentOn.length === scopeRows.length ? [t("project_sync.scope_all_content")] : contentOn.map(scopeLabel)),
+  ]);
+  const scopeSummary = !settings ? "" : listed ? listed.charAt(0).toLocaleUpperCase(currentLocale()) + listed.slice(1) : t("project_sync.scope_none");
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && props.onClose()}>
@@ -752,18 +757,19 @@ function ProjectShareDialog(props: {
               ) : null}
               <Collapsible className="rounded-xl border border-border">
                 <CollapsibleTrigger className="group flex min-h-12 w-full items-center gap-3 rounded-xl px-4 py-2.5 text-start text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring">
-                  <span className="min-w-0 flex-1 text-muted-foreground">{scopeSummary}</span>
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground" title={scopeSummary}>{scopeSummary}</span>
                   <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
                 </CollapsibleTrigger>
-                <CollapsibleContent>
+                <CollapsibleContent className="border-t border-border">
                   {connected.length ? <FolderConnectionRows client={props.client} workspaceId={props.workspaceId} folders={connected} drives={legalStorage.drives} draft={folderDraft} isOwner={isOwner}
                     disabled={busy || !data.connected} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} /> : null}
-                  <ul className="divide-y divide-border border-t border-border">
+                  {connected.length ? <GroupLabel className="border-t border-border">{t("project_sync.scope_content")}</GroupLabel> : null}
+                  <ul className="divide-y divide-border">
                     {scopeRows.map((row) => (
                       <li key={row.key}>
-                        <label className="flex min-h-11 items-center gap-3 px-4 py-2 text-sm [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground">
-                          {row.icon}
-                          <span className="flex-1">{scopeLabel(row)}</span>
+                        <label className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
+                          <RowIcon>{row.icon}</RowIcon>
+                          <span className="min-w-0 flex-1">{scopeLabel(row)}</span>
                           {isOwner ? (
                             <Switch
                               checked={blocked(row.key) ? false : settings.scope[row.key] !== false}
@@ -827,8 +833,18 @@ function ProjectShareDialog(props: {
   );
 }
 
+/** A group's name in the What is shared list. */
+function GroupLabel(props: { className?: string; children: ReactNode }) {
+  return <p className={cn("flex items-center gap-1.5 px-4 pb-1 pt-3 text-xs font-medium text-muted-foreground", props.className)}>{props.children}</p>;
+}
+
+/** A row's mark in the What is shared list, all the same size: a folder's logo, or an item's icon. */
+function RowIcon(props: { children: ReactNode }) {
+  return <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">{props.children}</span>;
+}
+
 /**
- * A project's folder connections, inside "What is shared", each with its
+ * A project's folder connections, first in "What is shared", each with its
  * switch: colleagues get the connection, never a copy or access. One in a
  * sync app's folder or on a network drive goes as where it is, and they open
  * it there. Who may open one outside LegalStorage LegalWork can't see: an ⓘ
@@ -845,20 +861,19 @@ function FolderConnectionRows(props: {
   onChange: (id: string, shared: boolean) => void;
 }) {
   return (
-    <div className="border-t border-border">
-      <p className="px-4 pt-3 text-xs font-medium text-muted-foreground">{t("project_folders.connections_title")}</p>
+    <>
+      <GroupLabel>{t("project_folders.connections_title")}<InfoNote label={t("project_folders.connections_about")}>{t("project_folders.share_hint")}</InfoNote></GroupLabel>
       <ul className="divide-y divide-border">
         {props.folders.map((folder) => {
           const on = props.draft[folder.id] ?? folder.shared;
           const drive = folderDrive(props.drives, folder);
           return (
-            <li key={folder.id} className="flex min-h-14 items-center gap-3 px-4 py-2">
-              <FolderKindIcon kind={folder.kind} drive={drive} className="size-6" />
+            <li key={folder.id} className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
+              <RowIcon><FolderKindIcon kind={folder.kind} drive={drive} className="size-5" /></RowIcon>
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{folder.name}</span><FolderStateChip folder={folder} />
+                <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{folder.name}</span><FolderStateChip folder={folder} />
                   {on && folder.kind !== "legal-storage" ? <UncheckedAccessNote /> : null}</span>
-                <span className="truncate text-xs text-muted-foreground">{folderPlace(folder, drive)}</span>
-                {syncError(folder) ? <span className="truncate text-xs text-destructive">{syncError(folder)}</span> : null}
+                <span className="truncate text-xs text-muted-foreground">{syncError(folder) ?? folderPlace(folder, drive)}</span>
                 <HeldDeletions client={props.client} workspaceId={props.workspaceId} folder={folder} className="mt-1" />
               </span>
               {props.isOwner
@@ -868,8 +883,7 @@ function FolderConnectionRows(props: {
           );
         })}
       </ul>
-      <p className="px-4 pb-3 text-xs text-muted-foreground">{t("project_folders.share_hint")}</p>
-    </div>
+    </>
   );
 }
 
@@ -903,7 +917,7 @@ function FolderSharingNotices(props: {
     <section className="space-y-3">
       {local.map((folder) => (
         <div key={folder.id} role="status" className="flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
-          <FolderKindIcon kind={folder.kind} className="size-5" />
+          <RowIcon><FolderKindIcon kind={folder.kind} className="size-5" /></RowIcon>
           <p className="min-w-40 flex-1">{t("project_folders.only_here_notice", { name: folder.name })}</p>
           {folder.state === "copying" ? <FolderStateChip folder={folder} />
             : props.canCopy ? <Button size="sm" variant="outline" className="text-xs" disabled={props.disabled} onClick={() => setCopying(folder)}>{t("project_folders.copy_action")}</Button> : null}
@@ -911,7 +925,7 @@ function FolderSharingNotices(props: {
       ))}
       {props.gaps.map((gap) => (
         <div key={gap.folderConnectionId} role="status" className="flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
-          <AlertTriangle aria-hidden className="size-4 shrink-0 text-warning" />
+          <RowIcon><AlertTriangle aria-hidden className="text-warning" /></RowIcon>
           <p className="min-w-40 flex-1">{t("project_folders.access_gap", { count: gap.userIds.length, names: names(gap.userIds), name: gap.name })}</p>
           {props.folders.some((folder) => folder.id === gap.folderConnectionId && folder.storagePath !== undefined)
             ? <Button size="sm" variant="outline" className="text-xs" onClick={() => setSharing(gap)}>{t("project_folders.share_folder")}</Button> : null}

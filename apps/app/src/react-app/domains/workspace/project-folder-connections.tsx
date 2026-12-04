@@ -1,4 +1,4 @@
-import { useId, useState, type SyntheticEvent } from "react";
+import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, AlertTriangle, CloudOff, Eye, Info, Loader2, Trash2 } from "lucide-react";
 import type { StorageRoot } from "@legalwork/types/file-storage";
@@ -78,21 +78,22 @@ export function folderPlace(folder: ProjectFolderStatus, drive?: StorageRoot): s
   return [root, ...folder.location.slice(0, -1)].join(" › ");
 }
 
-/**
- * On a folder whose access LegalWork can't see (on a drive or in connected
- * storage, not LegalStorage): a click tells to make sure the project's people
- * can open it. Inside a row that is a button itself, its clicks stay its own.
- */
-export function UncheckedAccessNote({ inRow = false }: { inRow?: boolean }) {
+/** A small ⓘ that shows a note on click. Inside a row that is a button itself, its clicks stay its own. */
+export function InfoNote({ label, children, inRow = false }: { label: string; children: ReactNode; inRow?: boolean }) {
   const stop = (event: SyntheticEvent) => event.stopPropagation();
   return <Popover>
-    <PopoverTrigger aria-label={t("project_folders.access_unchecked_label")} onClick={stop} onKeyDown={inRow ? stop : undefined}
+    <PopoverTrigger aria-label={label} onClick={stop} onKeyDown={inRow ? stop : undefined}
       {...(inRow ? { nativeButton: false, render: <span role="button" tabIndex={-1} /> } : {})}
       className="inline-flex shrink-0 cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
       <Info aria-hidden className="size-3.5" />
     </PopoverTrigger>
-    <PopoverContent side="top" className="w-64 p-3 text-xs leading-relaxed" onClick={stop}>{t("project_folders.access_unchecked")}</PopoverContent>
+    <PopoverContent side="top" className="w-64 p-3 text-xs leading-relaxed" onClick={stop}>{children}</PopoverContent>
   </Popover>;
+}
+
+/** On a folder whose access LegalWork can't see (on a drive or in connected storage, not LegalStorage): to make sure the project's people can open it. */
+export function UncheckedAccessNote({ inRow = false }: { inRow?: boolean }) {
+  return <InfoNote label={t("project_folders.access_unchecked_label")} inRow={inRow}>{t("project_folders.access_unchecked")}</InfoNote>;
 }
 
 const STATE_LABELS: Partial<Record<ProjectFolderStatus["state"], () => string>> = {
