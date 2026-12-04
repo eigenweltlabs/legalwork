@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AppWindow, FolderPlus, FolderSync, Loader2, MoreHorizontal, Share2, Trash2, Undo2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import type { AppSummary, FirmApp } from "@legalwork/types/apps";
+import type { AppDraft, AppSummary, FirmApp } from "@legalwork/types/apps";
 import type { AssistantIcon } from "@legalwork/types/main-assistant";
 
 import { pickDirectory } from "@/app/lib/desktop";
@@ -107,15 +107,32 @@ function HealthBadge({ health }: { health: AppSummary["health"] }) {
   );
 }
 
+/** Save a preview to the library, or drop it. */
+function PreviewActions({ client, draft, update }: { client: LegalworkServerClient | null; draft: AppDraft; update: boolean }) {
+  const { saveDraft, discardDraft } = useAppMutations(client);
+  const busy = saveDraft.isPending || discardDraft.isPending;
+  return (
+    <>
+      <Button variant="outline" size="sm" disabled={busy} aria-busy={saveDraft.isPending}
+        onClick={() => saveDraft.mutate(draft.id, { onSuccess: () => toast.success(t("apps.preview.saved", { name: draft.name })), onError: failed })}>
+        {t(update ? "apps.preview.save_version" : "apps.preview.save")}
+      </Button>
+      <Button variant="ghost" size="sm" disabled={busy} onClick={() => discardDraft.mutate(draft.id, { onSuccess: () => toast(t("apps.preview.discarded")), onError: failed })}>{t("apps.preview.discard")}</Button>
+    </>
+  );
+}
+
 function LocalApps({ client, register }: { client: LegalworkServerClient | null; register: ReturnType<typeof useRegisterApp> }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { config, update } = useShellConfig();
-  const { apps, isLoading, error } = useApps(client);
+  const { apps, drafts, isLoading, error } = useApps(client);
   const firm = useFirmApps(client);
   const { remove, share, unshare } = useAppMutations(client);
   const [confirm, setConfirm] = useState<{ action: "remove" | "share"; app: AppSummary } | null>(null);
   const local = apps.filter((app) => app.origin === "local");
+  // What an agent built that was never saved: listed, so that it is not lost with its tab.
+  const unsaved = drafts.filter((draft) => !apps.some((app) => app.id === draft.id));
   const confirmed = () => {
     if (!confirm) return;
     const { action, app } = confirm;
@@ -133,11 +150,20 @@ function LocalApps({ client, register }: { client: LegalworkServerClient | null;
     <section className="grid gap-4">
       <SectionHeading title={t("apps.mine_title")} description={t("apps.mine_description")} />
       {register.refused}
-      {local.length ? (
+      {local.length || unsaved.length ? (
         <LibraryList>
+          {unsaved.map((draft) => (
+            <LibraryRow key={`preview:${draft.id}`} icon={<AppIcon svg={draft.icon} className="size-4" />} name={draft.name} description={draft.description}
+              meta={<Badge variant="outline">{t("apps.preview.badge")}</Badge>}
+              actions={<PreviewActions client={client} draft={draft} update={false} />}>
+              <p className="text-xs leading-5 text-muted-foreground">{t("apps.preview.open_hint")}</p>
+              <AppIssueDetails issues={draft.health === "failing" ? draft.issues : []} align="start" />
+            </LibraryRow>
+          ))}
           {local.map((app) => {
             const page = app.surfaces.includes("page");
             const sourcePath = app.sourcePath;
+            const draft = drafts.find((item) => item.id === app.id);
             return (
               <LibraryRow key={app.id} icon={<AppIcon svg={app.icon} className="size-4" />} name={app.name} description={app.description}
                 meta={<><span className="text-xs tabular-nums text-muted-foreground">v{app.version}</span><HealthBadge health={app.health} /></>}
@@ -159,6 +185,12 @@ function LocalApps({ client, register }: { client: LegalworkServerClient | null;
                   </DropdownMenu>
                 </>}>
                 {page ? null : <p className="text-xs leading-5 text-muted-foreground">{t("apps.project_only")}</p>}
+                {draft ? (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <p className="text-xs leading-5 text-muted-foreground">{t("apps.preview.unsaved_changes")} · {t("apps.preview.open_hint")}</p>
+                    <PreviewActions client={client} draft={draft} update />
+                  </div>
+                ) : null}
                 {app.hub && firm.available ? <p className="text-xs leading-5 text-muted-foreground">{t("apps.shared_with_firm", { version: app.hub.version })} · {t("apps.shared_visibility")}</p> : null}
                 {/* Registration warnings stay on an app that runs fine (data it asked for and got): only a failing app shows them. */}
                 <AppIssueDetails issues={app.health === "failing" ? app.issues : []} align="start" />

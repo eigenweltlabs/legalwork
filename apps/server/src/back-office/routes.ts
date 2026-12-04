@@ -112,7 +112,7 @@ export function registerBackOfficeRoutes(options: {
         // A registered app's frame asks through the app window (`?app=<id>`): its writes are journaled as the app's.
         const app = ctx.url.searchParams.get("app");
         if (app !== null) {
-          if (!(await appRegistry(options.config).getApp(app)))
+          if (!(await appRegistry(options.config).knows(app)))
             throw new ApiError(400, "app_unknown", "This app is not registered on this computer.");
           if (!access.actor.agentId) access.actor = { ...access.actor, agentId: `app:${app}` };
         }

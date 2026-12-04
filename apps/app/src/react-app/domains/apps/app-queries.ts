@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { AppSummary, FirmApp } from "@legalwork/types/apps";
+import type { AppDraft, AppSummary, FirmApp } from "@legalwork/types/apps";
 
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { onSyncPoke } from "@/react-app/kernel/sync-events";
@@ -16,6 +16,7 @@ export function firmAppsQueryKey(baseUrl: string) {
 }
 
 const NO_APPS: AppSummary[] = [];
+const NO_DRAFTS: AppDraft[] = [];
 const NO_FIRM_APPS: FirmApp[] = [];
 
 /** A server from before apps answers 404: it has none. */
@@ -25,10 +26,12 @@ function unknownRoute(error: unknown): boolean {
 
 /**
  * The registered apps, read again whenever the server says its registry
- * changed. A server that does not know apps yet has none; any other failure
- * also shows as none here (the library reports it through `error`).
+ * changed, and with them the previews: apps and new versions an agent built
+ * that the member has not saved yet. A server that does not know apps yet has
+ * none; any other failure also shows as none here (the library reports it
+ * through `error`).
  */
-export function useApps(client: LegalworkServerClient | null): { apps: AppSummary[]; isLoading: boolean; error: unknown } {
+export function useApps(client: LegalworkServerClient | null): { apps: AppSummary[]; drafts: AppDraft[]; isLoading: boolean; error: unknown } {
   const queryClient = useQueryClient();
   const baseUrl = client?.baseUrl ?? null;
   useEffect(() => {
@@ -43,14 +46,14 @@ export function useApps(client: LegalworkServerClient | null): { apps: AppSummar
     queryFn: async () => {
       if (!client) throw new Error("No LegalWork server");
       try {
-        return await client.listApps();
+        return await client.listAppsAndDrafts();
       } catch (error) {
-        if (unknownRoute(error)) return NO_APPS;
+        if (unknownRoute(error)) return { apps: NO_APPS, drafts: NO_DRAFTS };
         throw error;
       }
     },
   });
-  return { apps: query.data ?? NO_APPS, isLoading: client !== null && query.isPending, error: query.error };
+  return { apps: query.data?.apps ?? NO_APPS, drafts: query.data?.drafts ?? NO_DRAFTS, isLoading: client !== null && query.isPending, error: query.error };
 }
 
 /** What the firm shares as apps. `available` is false without a firm (or on a server from before apps). */
@@ -100,6 +103,9 @@ export function useAppMutations(client: LegalworkServerClient | null) {
     /** Check a folder and register it; `ok: false` carries what the folder still needs. */
     register: useMutation({ mutationFn: (path: string) => requireClient(client).registerApp({ path }), onSettled }),
     remove: useMutation({ mutationFn: (id: string) => requireClient(client).removeApp(id), onSettled }),
+    /** A preview becomes the app, or its new version. */
+    saveDraft: useMutation({ mutationFn: (id: string) => requireClient(client).saveAppDraft(id), onSettled }),
+    discardDraft: useMutation({ mutationFn: (id: string) => requireClient(client).discardAppDraft(id), onSettled }),
     share: useMutation({ mutationFn: (id: string) => requireClient(client).shareApp(id), onSettled }),
     unshare: useMutation({ mutationFn: (id: string) => requireClient(client).unshareApp(id), onSettled }),
     setFirmAppAdded: useMutation({

@@ -388,8 +388,8 @@ export function HistoryPanel({
     [error, setError] = useState("");
   const path = `/history/${target.type}/${encodeURIComponent(target.id)}`;
   // Apps installed here, by ID, to name the app a change was made through.
-  const installedApps = useQueryClient().getQueryData<AppSummary[]>(appsQueryKey(client.baseUrl));
-  const appNames = new Map(installedApps?.map((app) => [app.id, app.name]));
+  const installed = useQueryClient().getQueryData<{ apps: AppSummary[]; drafts: AppSummary[] }>(appsQueryKey(client.baseUrl));
+  const appNames = new Map([...(installed?.drafts ?? []), ...(installed?.apps ?? [])].map((app) => [app.id, app.name]));
   const query = useInfiniteQuery({
     queryKey: [
       "back-office-history",

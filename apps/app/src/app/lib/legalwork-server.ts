@@ -1770,9 +1770,13 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     backOffice: (path = "", options: { method?: string; body?: unknown; team?: boolean; timeoutMs?:number; app?: string } = {}) => requestJson<unknown>(baseUrl, `/back-office${path}${path.includes("?") ? "&" : "?"}scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}${options.app ? `&app=${encodeURIComponent(options.app)}` : ""}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: options.timeoutMs ?? timeouts.binary, identifyTransportError: true }),
     // LegalWork Apps: the registry of the native server (apps/server/src/apps).
     listApps: async () => AppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps", { token, hostToken, timeoutMs: timeouts.config })).apps,
+    /** The saved apps and the previews that wait for the member to save them. */
+    listAppsAndDrafts: async () => AppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps", { token, hostToken, timeoutMs: timeouts.config })),
+    saveAppDraft: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/save`, { token, hostToken, method: "POST", timeoutMs: timeouts.config })).app),
+    discardAppDraft: (id: string) => requestJson<{ ok: boolean }>(baseUrl, `/apps/${encodeURIComponent(id)}/draft`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
     /** Checks a folder and registers it. A folder that does not pass comes back as `ok: false` with what to fix. */
     registerApp: async (input: { path: string; workspaceId?: string }) => AppRegisterResultSchema.parse(await requestJson<unknown>(baseUrl, "/apps/register", { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.binary })),
-    appBundle: async (id: string) => AppBundleSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/bundle`, { token, hostToken, timeoutMs: timeouts.binary })),
+    appBundle: async (id: string, draft = false) => AppBundleSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/bundle${draft ? "?draft=1" : ""}`, { token, hostToken, timeoutMs: timeouts.binary })),
     removeApp: (id: string) => requestJson<{ ok: true }>(baseUrl, `/apps/${encodeURIComponent(id)}`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
     reportAppMount: async (id: string, report: AppMountReport) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/report`, { token, hostToken, method: "POST", body: report, timeoutMs: timeouts.config })).app),
     firmApps: async () => FirmAppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps/firm", { token, hostToken, timeoutMs: timeouts.accountRead })),

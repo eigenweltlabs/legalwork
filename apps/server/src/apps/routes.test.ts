@@ -53,7 +53,7 @@ test("the apps HTTP API: register by project path, refuse folders outside it, bu
   };
   try {
     expect((await fetch(`${base}/apps`)).status).toBe(401);
-    expect(AppListSchema.parse(await (await call("/apps")).json())).toEqual({ apps: [] });
+    expect(AppListSchema.parse(await (await call("/apps")).json())).toEqual({ apps: [], drafts: [] });
 
     // An agent names the folder relative to its project.
     const registered = await register({ path: "Apps/intake", workspaceId: "ws_1" });
@@ -126,7 +126,7 @@ const ToolResultSchema = z.object({
   issues: z.array(z.object({ code: z.string() })), note: z.string(),
 });
 
-test("the agent's tools register an app from the session's project and report what a window's check mount found", async () => {
+test("the agent's tools show an app from the session's project as a preview, report what a window's mount found, and only the member saves it", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-app-tools-")));
   const workspace = join(root, "project");
   await write(join(workspace, "Apps/intake"), intake("intake-app"));
@@ -145,14 +145,14 @@ test("the agent's tools register an app from the session's project and report wh
   /** What an open window does with a new registration: mount it hidden and report. */
   const window = async (report: { ok: boolean; issues: unknown[] }) => {
     for (let attempt = 0; attempt < 100; attempt++) {
-      const app = AppListSchema.parse(await (await fetch(`${base}/apps`, { headers: host })).json()).apps.find((each) => each.id === "intake-app");
+      const app = AppListSchema.parse(await (await fetch(`${base}/apps`, { headers: host })).json()).drafts.find((each) => each.id === "intake-app");
       if (app?.health === "unchecked") {
         await fetch(`${base}/apps/intake-app/report`, { method: "POST", headers: host, body: JSON.stringify({ digest: app.digest, mode: "check", ...report }) });
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    throw new Error("The app was never registered.");
+    throw new Error("The app never got a preview.");
   };
   const { tool, close } = await nativePluginTools(ProjectPlugin, { directory: workspace });
   try {
@@ -164,21 +164,38 @@ test("the agent's tools register an app from the session's project and report wh
     expect([broken.ok, broken.app, broken.issues.map((each) => each.code)]).toEqual([false, null, ["compile_error"]]);
     expect(broken.note).toContain("Fix every issue");
 
-    // The window found errors: registered, but not ok.
+    // The window found errors: a preview, but not ok.
     const [failing] = await Promise.all([register("Apps/intake"), window({ ok: false, issues: [{ severity: "error", code: "render", message: "Boom" }] })]);
     expect([failing.ok, failing.app?.health, failing.issues.map((each) => each.code)]).toEqual([false, "failing", ["render"]]);
     expect(failing.note).toContain("reported errors");
-    // Registered again and started without errors: ok.
+    // Changed, checked again and started without errors: ok.
+    await write(join(workspace, "Apps/intake"), { "src/App.tsx": intake("intake-app")["src/App.tsx"] + "// fixed\n" });
     const [ok] = await Promise.all([register("Apps/intake"), window({ ok: true, issues: [] })]);
-    // With the link the agent gives the user.
+    // With the link the agent gives the user, and the word that saving is theirs.
     expect([ok.ok, ok.app, ok.issues]).toEqual([true, { id: "intake-app", name: "Intake", version: "1.0.0", health: "ok", url: "legalwork://app/apps/intake-app" }, []]);
-    expect(ok.note).toContain("Add apps…");
+    expect(ok.note).toContain("Save");
 
-    const listed = z.object({ apps: z.array(z.object({ id: z.string(), health: z.string(), origin: z.string(), errors: z.number() })) })
-      .parse(JSON.parse(await tool.legalwork_app_list.execute({})));
-    expect(listed.apps).toEqual([expect.objectContaining({ id: "intake-app", health: "ok", origin: "local", errors: 0 })]);
-    expect(JSON.parse(await tool.legalwork_app_issues.execute({ id: "intake-app" }))).toMatchObject({ ok: true, app: { health: "ok" }, issues: [] });
+    // A preview is not in the library, and an agent cannot put it there.
+    const List = z.object({ apps: z.array(z.object({ id: z.string(), health: z.string() })), previews: z.array(z.object({ id: z.string(), health: z.string(), origin: z.string(), errors: z.number() })) });
+    const listed = List.parse(JSON.parse(await tool.legalwork_app_list.execute({})));
+    expect([listed.apps, listed.previews]).toEqual([[], [expect.objectContaining({ id: "intake-app", health: "ok", origin: "local", errors: 0 })]]);
+    expect(JSON.parse(await tool.legalwork_app_issues.execute({ id: "intake-app" }))).toMatchObject({ ok: true, saved: false, app: { health: "ok" }, issues: [] });
     expect(JSON.parse(await tool.legalwork_app_issues.execute({ id: "no-such-app" }))).toMatchObject({ ok: false });
+    const agent = { authorization: "Bearer token", "content-type": "application/json" };
+    expect((await fetch(`${base}/apps/intake-app/save`, { method: "POST", headers: agent })).status).toBe(403);
+    expect((await fetch(`${base}/apps/intake-app/bundle`, { headers: host })).status).toBe(404);
+    expect((await fetch(`${base}/apps/intake-app/bundle?draft=1`, { headers: host })).status).toBe(200);
+
+    // The member saves: the preview is the app, with what its mount found.
+    const saved = await fetch(`${base}/apps/intake-app/save`, { method: "POST", headers: host });
+    expect(saved.status).toBe(200);
+    expect(z.object({ app: AppSummarySchema }).parse(await saved.json()).app).toMatchObject({ id: "intake-app", health: "ok" });
+    expect((await fetch(`${base}/apps/intake-app/save`, { method: "POST", headers: host })).status).toBe(404);
+    const after = List.parse(JSON.parse(await tool.legalwork_app_list.execute({})));
+    expect([after.apps.map((each) => each.id), after.previews]).toEqual([["intake-app"], []]);
+    // The same folder again: nothing new to preview.
+    expect(JSON.parse(await tool.legalwork_app_register.execute({ path: "Apps/intake" }))).toMatchObject({ ok: true, saved: true });
+    expect(List.parse(JSON.parse(await tool.legalwork_app_list.execute({}))).previews).toEqual([]);
   } finally {
     await close();
     await server.stop();

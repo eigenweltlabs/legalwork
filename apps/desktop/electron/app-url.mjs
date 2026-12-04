@@ -82,8 +82,24 @@ export function guardIpcMain(ipcMain, { isTrustedUrl, openChannels = [], onRejec
  */
 export function guardPreviewNavigation(contents, options = {}) {
   contents.on("will-frame-navigate", (event) => {
-    if (!isAllowedPreviewNavigation(event, options)) event.preventDefault();
+    if (!allowsPreviewNavigation(event, options)) event.preventDefault();
   });
+}
+
+/**
+ * Electron resolves `event.frame` and `event.initiator` when they are read, and
+ * throws once the frame is gone (a preview or app frame that was replaced while
+ * its navigation was on the way). A navigation of a frame that no longer exists
+ * is refused, never an error in the main process.
+ * @param {Parameters<typeof isAllowedPreviewNavigation>[0]} event
+ * @param {{isAppUrl?: (url: string) => boolean}} options
+ */
+export function allowsPreviewNavigation(event, options = {}) {
+  try {
+    return isAllowedPreviewNavigation(event, options);
+  } catch {
+    return false;
+  }
 }
 
 /** @typedef {{url: string, parent?: NavigationFrame | null}} NavigationFrame */

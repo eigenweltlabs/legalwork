@@ -21,7 +21,7 @@ const app = (id: string, name: string, origin: AppSummary["origin"]): AppSummary
 
 function render(apps: AppSummary[], totalSteps = 8) {
   const cache = new QueryClient();
-  cache.setQueryData(appsQueryKey(client.baseUrl), apps);
+  cache.setQueryData(appsQueryKey(client.baseUrl), { apps, drafts: [] });
   try {
     return renderToStaticMarkup(<QueryClientProvider client={cache}><ShellConfigProvider>
       <SidebarStep client={client} totalSteps={totalSteps} onDone={() => {}} />

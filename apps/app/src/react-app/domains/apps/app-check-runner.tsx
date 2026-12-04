@@ -58,14 +58,16 @@ function useCheckProject(client: LegalworkServerClient | null, app: AppSummary |
 export function AppCheckRunner() {
   const detached = useDetachedWindow();
   const client = useWindowClient(!detached);
-  const { apps } = useApps(client);
+  const { apps, drafts } = useApps(client);
   // Each registered version is tried once per window, also when its result could not be delivered.
   const [tried, setTried] = useState<readonly string[]>([]);
-  const next = apps.find((app) => app.health === "unchecked" && !tried.includes(app.digest));
+  // Previews first: an agent is waiting to hear whether what it just built starts.
+  const preview = drafts.find((app) => app.health === "unchecked" && !tried.includes(app.digest));
+  const next = preview ?? apps.find((app) => app.health === "unchecked" && !tried.includes(app.digest));
   const { ready, project } = useCheckProject(client, next);
   if (!client || !next || !ready) return null;
   return (
-    <AppFrame key={next.digest} client={client} appId={next.id} mode="check"
+    <AppFrame key={next.digest} client={client} appId={next.id} mode="check" draft={preview !== undefined}
       surface={next.surfaces.includes("page") ? "page" : "project"} project={project}
       onSettled={() => setTried((current) => [...current, next.digest])} />
   );

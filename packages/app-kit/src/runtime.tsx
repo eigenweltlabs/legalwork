@@ -278,6 +278,26 @@ document.addEventListener("securitypolicyviolation", (event) => {
   });
 });
 
+// The frame's document has no address of its own, so the browser would take a
+// link as a navigation of the frame to the app window's address. Nothing in an
+// app navigates: a link to a place in the app scrolls there, a link to a Back
+// Office record opens the record, and any other link stays where it is.
+document.addEventListener("click", (event) => {
+  if (event.defaultPrevented || !(event.target instanceof Element)) return;
+  const href = event.target.closest("a[href]")?.getAttribute("href");
+  if (href === null || href === undefined) return;
+  event.preventDefault();
+  if (href.startsWith("#")) {
+    let name = href.slice(1);
+    try { name = decodeURIComponent(name); } catch { /* as written */ }
+    const target = name ? document.getElementById(name) ?? document.getElementsByName(name)[0] : document.documentElement;
+    target?.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  const record = /^legalwork:\/\/app\/back-office\/([a-zA-Z][a-zA-Z0-9_-]*)\?record=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/i.exec(href);
+  if (record?.[1] && record[2]) kit.ui.openRecord(record[1], record[2]);
+});
+
 onHostEvent((event) => {
   if (event.event === "db.changed") store.invalidate();
   else applyContext(event.context);

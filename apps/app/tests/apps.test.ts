@@ -323,3 +323,17 @@ describe("Back Office history names the app a change came through", () => {
     expect(historyAppName(null)).toBeNull();
   });
 });
+
+describe("previews open beside the chat", () => {
+  test("a new or changed preview shows once; what was there when the project opened stays closed", async () => {
+    const { previewsToShow } = await import("../src/react-app/domains/apps/app-tab");
+    const first = { id: "deadline-tracker", digest: "a".repeat(64) };
+    const changed = { id: "deadline-tracker", digest: "b".repeat(64) };
+    const other = { id: "intake-form", digest: "c".repeat(64) };
+    // Nothing noted yet: the project was just opened.
+    expect(previewsToShow(null, [first])).toEqual([]);
+    expect(previewsToShow(new Set(["deadline-tracker:" + first.digest]), [first])).toEqual([]);
+    expect(previewsToShow(new Set(["deadline-tracker:" + first.digest]), [changed, other])).toEqual([changed, other]);
+    expect(previewsToShow(new Set(), [first])).toEqual([first]);
+  });
+});

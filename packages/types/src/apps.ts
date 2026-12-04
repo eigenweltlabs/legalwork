@@ -88,7 +88,7 @@ export const AppManifestSchema = z.strictObject({
   entry: AppPathSchema.default("src/App.tsx").describe("The module whose default export is the app's root React component."),
   icon: AppPathSchema.default("icon.svg").describe("A square, single-colour SVG. LegalWork draws it in the sidebar's own colour."),
   surfaces: z.array(AppSurfaceSchema).min(1).max(2).default(["page"])
-    .describe("Where the app can open: \"page\" (a page of its own, from the sidebar) and/or \"project\" (a tab inside a project, which gets that project as context)."),
+    .describe("Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With \"page\" it can also open as a page of its own, from the sidebar and the App library. List only \"project\" for an app that makes no sense without a project."),
   permissions: AppPermissionsSchema.default({ backOffice: { read: [], write: [] } })
     .describe("What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do."),
   data: z.strictObject({
@@ -182,7 +182,19 @@ export const AppSummarySchema = z.strictObject({
 });
 export type AppSummary = z.infer<typeof AppSummarySchema>;
 
-export const AppListSchema = z.strictObject({ apps: z.array(AppSummarySchema) });
+/**
+ * A preview: a checked snapshot of an app's folder that is not in the App
+ * library (yet). The member sees it in a project tab and saves it, which makes
+ * it the app, or its new version; until then the library, the sidebar and the
+ * firm keep the version saved before, if there is one.
+ */
+export const AppDraftSchema = AppSummarySchema.extend({
+  /** The project the agent built it in: its preview opens there. */
+  workspaceId: z.string().nullable(),
+});
+export type AppDraft = z.infer<typeof AppDraftSchema>;
+
+export const AppListSchema = z.strictObject({ apps: z.array(AppSummarySchema), drafts: z.array(AppDraftSchema).default([]) });
 /** What a frame needs to mount an app: the summary, the module it starts (the manifest's `entry`) and the compiled modules. */
 export const AppBundleSchema = z.strictObject({ app: AppSummarySchema, entry: AppPathSchema, code: z.string() });
 export type AppBundle = z.infer<typeof AppBundleSchema>;
@@ -191,10 +203,15 @@ export type AppBundle = z.infer<typeof AppBundleSchema>;
 export const AppRegisterInputSchema = z.strictObject({
   path: z.string().min(1).max(4096),
   workspaceId: z.string().min(1).max(200).optional(),
+  /** Keep what passes as a preview for the member to look at and save, instead of saving it to the library. */
+  preview: z.boolean().default(false),
 });
 export const AppRegisterResultSchema = z.strictObject({
   ok: z.boolean(),
+  /** What passed: the saved app, or with `preview` its preview. When it failed, what there was before, or null. */
   app: AppSummarySchema.nullable(),
+  /** `app` is a preview waiting for the member to save it. */
+  preview: z.boolean().default(false),
   issues: z.array(AppIssueSchema),
 });
 export type AppRegisterResult = z.infer<typeof AppRegisterResultSchema>;

@@ -28,6 +28,7 @@ import {
   AppWindow,
   AppWindowMac,
   ArrowRight,
+  Grid2x2Plus,
   Globe,
   Maximize2,
   Minimize2,
@@ -59,7 +60,7 @@ import { hasViewerFileDrag, readViewerFileDrop, viewerFileTabs } from "./viewer-
 import { acceptsSessionsDrag, readSessionsDrag, startSessionDrag } from "../sidebar/session-drag";
 import { type ProjectView } from "./panel-tab-store";
 import { projectFileDisplayName } from "../../workspace/project-note-title";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { Button } from "@/components/ui/button";
 import {
@@ -790,7 +791,10 @@ function SidePanelContent({
   renderWikiTab,
 }: SidePanelProps) {
   const controlSessionIds = useDocumentControlSessions(sessionId);
-  const { apps } = useApps(client);
+  const { apps, drafts } = useApps(client);
+  // Every app opens as a tab; a preview stands for its app until it is saved.
+  const tabApps = [...drafts.map(app => ({ ...app, preview: true })), ...apps.filter(app => !drafts.some(draft => draft.id === app.id)).map(app => ({ ...app, preview: false }))]
+    .sort((left, right) => left.name.localeCompare(right.name));
   const projectFiles = useProjectFiles();
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = React.useState(false);
@@ -1125,7 +1129,7 @@ function SidePanelContent({
           <PanelTabList values={paneTabs.map(tab => tab.id)} onReorder={reorderTabs}>
             {paneTabs.map(tab => <SidePanelTab key={tab.id} workspaceId={workspaceId} projectId={projectId} tab={tab}
               page={pageCatalog?.pages.find(page => page.id === tab.id)}
-              appIcon={tab.type === "app" ? apps.find(app => app.id === tab.appId)?.icon : undefined}
+              appIcon={tab.type === "app" ? tabApps.find(app => app.id === tab.appId)?.icon : undefined}
               onReorder={direction => {
                 const index = paneTabs.indexOf(tab), next = index + direction;
                 if (next < 0 || next >= paneTabs.length) return;
@@ -1175,11 +1179,19 @@ function SidePanelContent({
                 else store.openTab(sessionId, tab, pane.id);
               }}><ProjectViewIcon view={view} />{projectViewLabel(view)}</DropdownMenuItem>)}
               <DropdownMenuItem disabled={!isBrowserAvailable} onClick={() => createTab(undefined, pane.id)}><Globe /> {t("side_panel.browser")}</DropdownMenuItem>
-              {renderProjectView && apps.some(app => app.surfaces.includes("project")) && <>
+              {renderProjectView && <>
                 <DropdownMenuSeparator />
-                {apps.filter(app => app.surfaces.includes("project")).map(app => <DropdownMenuItem key={app.id} onClick={() => usePanelTabStore.getState().openTab(sessionId, appPanelTab(app.id, app.name), pane.id)}>
-                  <AppIcon svg={app.icon} className="size-4" />{app.name}
-                </DropdownMenuItem>)}
+                {/* The member's own and their firm's apps, and previews not saved yet; LegalWork's own pages are the entries above. */}
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger><Grid2x2Plus />{t("apps.tab_menu")}</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    {tabApps.length === 0 && <DropdownMenuItem disabled>{t("apps.tab_menu_empty")}</DropdownMenuItem>}
+                    {tabApps.map(app => <DropdownMenuItem key={app.id} onClick={() => usePanelTabStore.getState().openTab(sessionId, appPanelTab(app.id, app.name), pane.id)}>
+                      <AppIcon svg={app.icon} className="size-4" /><span className="min-w-0 truncate">{app.name}</span>
+                      {app.preview && <span className="ml-auto pl-3 text-xs text-muted-foreground">{t("apps.preview.badge")}</span>}
+                    </DropdownMenuItem>)}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
               </>}
             </>}
           </DropdownMenuContent>
