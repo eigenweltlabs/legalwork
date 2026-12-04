@@ -46,13 +46,21 @@ export function computerFolder(path: string): PickedFolder {
 }
 
 /** A project folder's mark: Legal storage's, a cloud folder, or a folder on this computer. */
-export function FolderKindIcon({ kind, className }: { kind: ProjectFolder["kind"]; className?: string }) {
+export function FolderKindIcon({ kind, drive, className }: { kind: ProjectFolder["kind"]; drive?: StorageRoot; className?: string }) {
   if (kind === "legal-storage") return <LegalStorageMark className={className} />;
+  // A folder in a sync app's folder or on a network drive here: that location's logo.
+  if (drive) return <DriveMark root={drive} />;
   if (kind === "cloud") return <FolderIcon className={className} cloud />;
   return <span className="relative flex shrink-0">
     <FolderIcon className={className} />
     <Laptop aria-hidden className="absolute -bottom-0.5 -right-1 size-3 rounded-sm bg-background p-px text-muted-foreground" />
   </span>;
+}
+
+/** The network drive or sync app's folder here (Nextcloud, iCloud Drive…) a folder on this computer is in, the innermost. */
+export function driveOf(drives: StorageRoot[], path: string | undefined): StorageRoot | undefined {
+  const inside = (root: string) => path === root || Boolean(path?.startsWith(/[\\/]$/.test(root) ? root : `${root}${root.includes("\\") ? "\\" : "/"}`));
+  return path ? drives.filter((drive) => drive.localPath && inside(drive.localPath)).sort((a, b) => (b.localPath?.length ?? 0) - (a.localPath?.length ?? 0))[0] : undefined;
 }
 
 /**
@@ -94,21 +102,18 @@ export function useFolderPlaces(client: LegalworkServerClient | null, workspaceI
 /**
  * Choosing a folder for a project: a dialog with Legal storage, the
  * connected cloud storages and this computer, or straight away the computer's
- * own window when there is nothing else. `main` says what the folder is for
- * (replacing the main folder), and comes back with it.
+ * own window when there is nothing else.
  */
-export function useFolderPicker(props: { client: LegalworkServerClient | null; workspaceId: string | null; enabled?: boolean; onPick: (folder: PickedFolder, main: boolean) => void }) {
+export function useFolderPicker(props: { client: LegalworkServerClient | null; workspaceId: string | null; enabled?: boolean; onPick: (folder: PickedFolder) => void }) {
   const places = useFolderPlaces(props.client, props.workspaceId, props.enabled);
   const [open, setOpen] = useState(false);
-  const main = useRef(false);
-  const choose = async (forMain = false) => {
-    main.current = forMain;
+  const choose = async () => {
     if (places.loading || places.legalStorage || places.drives.length || places.sources.length) { setOpen(true); return; }
     const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
-    if (typeof picked === "string" && picked) props.onPick(computerFolder(picked), forMain);
+    if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
   };
   const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places}
-    onClose={() => setOpen(false)} onPick={(folder) => { setOpen(false); props.onPick(folder, main.current); }} /> : null;
+    onClose={() => setOpen(false)} onPick={(folder) => { setOpen(false); props.onPick(folder); }} /> : null;
   return { choose, dialog, places, available: places.legalStorage || places.drives.length > 0 || places.sources.length > 0 || places.computer };
 }
 

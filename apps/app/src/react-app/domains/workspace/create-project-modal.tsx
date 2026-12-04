@@ -3,7 +3,8 @@ import { useProjectTemplateCatalog } from "./project-template-catalog";
 import { ProjectTemplateSelect } from "./project-template-select";
 import { projectFieldsSchema, type ProjectField, type ProjectFolderInput, type ProjectRecordReference } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
-import { FolderKindIcon, useFolderPicker, type PickedFolder } from "./project-folder-picker";
+import type { StorageRoot } from "@legalwork/types/file-storage";
+import { FolderKindIcon, driveOf, useFolderPicker, type PickedFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
@@ -76,11 +77,7 @@ export function CreateProjectModal(props: {
   const [chosen, setChosen] = useState<PickedFolder[]>([]);
   const picker = useFolderPicker({
     client: props.client, workspaceId: props.workspaceId ?? null, enabled: props.open,
-    // `main`: Change… replaces the main folder.
-    onPick: (folder, main) => {
-      const others = chosen.filter((item) => JSON.stringify(item.input) !== JSON.stringify(folder.input));
-      setChosen(main ? [folder, ...others.filter((item) => item !== chosen[0])] : [...others, folder]);
-    },
+    onPick: (folder) => setChosen([...chosen.filter((item) => JSON.stringify(item.input) !== JSON.stringify(folder.input)), folder]),
   });
   const remove = (folder: PickedFolder) => setChosen(chosen.filter((item) => item !== folder));
   const canAdd = picker.available && chosen.length < 30;
@@ -148,7 +145,7 @@ export function CreateProjectModal(props: {
   const existing = chosen[0];
   const setup = initializeFromFolders && Boolean(existing);
   const projectName = (name.trim() || (setup ? existing?.name : "") || "").slice(0, 120);
-  const choose = (main: boolean) => { void picker.choose(main); };
+  const choose = () => { void picker.choose(); };
   return (
     <>
     <Dialog
@@ -210,16 +207,17 @@ export function CreateProjectModal(props: {
                 <span className="block text-sm">{t("project_folders.none_chosen")}</span>
                 <span className="block text-xs text-muted-foreground">{t("project_folders.none_chosen_hint")}</span>
               </span>
-              {canAdd && <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={() => choose(false)}><Plus className="size-3.5" />{t("project_folders.add_first")}</Button>}
+              {canAdd && <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={choose}><Plus className="size-3.5" />{t("project_folders.add_first")}</Button>}
             </div> : <>
               <ul className="divide-y divide-border rounded-xl border border-border">
                 {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={index === 0 && chosen.length > 1} readOnly={folder.readOnly}
+                drive={folder.input.kind === "local" ? driveOf(picker.places.drives, folder.input.path) : undefined}
                   name={folder.name} detail={folder.location}
-                  onChange={index === 0 ? () => choose(true) : undefined} onRemove={() => remove(folder)} />)}
+                  onRemove={() => remove(folder)} />)}
               </ul>
               <div className="flex min-w-0 items-center justify-between gap-3">
                 <p className="min-w-0 text-xs text-muted-foreground">{chosen.length > 1 ? t("project_folders.main_hint") : null}</p>
-                {canAdd && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={() => choose(false)}><Plus className="size-3.5" />{t("project_folders.add_another")}</Button>}
+                {canAdd && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={choose}><Plus className="size-3.5" />{t("project_folders.add_another")}</Button>}
               </div>
             </>}
           </fieldset>
@@ -262,10 +260,10 @@ export function CreateProjectModal(props: {
   );
 }
 
-/** One of the new project's folders: what and where it is, Main on the first of several, Change… on the first. */
-function FolderRow(props: { kind: PickedFolder["kind"]; name: string; detail?: string; main: boolean; readOnly?: boolean; onChange?: () => void; onRemove?: () => void }) {
+/** One of the new project's folders: what and where it is, Main on the first of several. */
+function FolderRow(props: { kind: PickedFolder["kind"]; drive?: StorageRoot; name: string; detail?: string; main: boolean; readOnly?: boolean; onRemove?: () => void }) {
   return <li className="flex min-h-14 min-w-0 items-center gap-3 py-2 pl-4 pr-2">
-    <FolderKindIcon kind={props.kind} className="size-6" />
+    <FolderKindIcon kind={props.kind} drive={props.drive} className="size-6" />
     <span className="min-w-0 flex-1">
       <span className="flex min-w-0 items-center gap-2">
         <span className="truncate text-sm" title={props.name}>{props.name}</span>
@@ -274,7 +272,6 @@ function FolderRow(props: { kind: PickedFolder["kind"]; name: string; detail?: s
       </span>
       {props.detail && <span className="block truncate text-xs text-muted-foreground" title={props.detail}>{props.detail}</span>}
     </span>
-    {props.onChange && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs" onClick={props.onChange}>{t("project_folders.change")}</Button>}
     {props.onRemove && <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={t("project_folders.remove_named", { name: props.name })} onClick={props.onRemove}><X /></Button>}
   </li>;
 }

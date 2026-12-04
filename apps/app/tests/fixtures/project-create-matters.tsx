@@ -306,7 +306,7 @@ try {
   await act(async () => button("Clients").click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   await act(async () => button(t("folders.use_named", { name: "Clients" })).click());
-  assert.ok(button(t("project_folders.change")));
+  assert.ok(![...document.querySelectorAll("button")].some(item => item.textContent?.trim() === "Change…"), "A folder is removed with its ×, not changed in place");
   const removeClients = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("project_folders.remove_named", { name: "Clients" })}"]`);
   assert.ok(removeClients);
   await act(async () => removeClients.click());

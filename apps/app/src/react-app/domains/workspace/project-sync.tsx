@@ -51,7 +51,7 @@ import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { FolderShareDialog } from "../files/folder-share-dialog";
 import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, syncError, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
-import { FolderKindIcon, LEGAL_STORAGE, useLegalStorage } from "./project-folder-picker";
+import { FolderKindIcon, LEGAL_STORAGE, driveOf, useLegalStorage } from "./project-folder-picker";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -853,7 +853,7 @@ function ProjectFoldersSharing(props: {
           const on = props.draft[folder.id] ?? folder.shared;
           return (
             <li key={folder.id} className="flex min-h-14 items-center gap-3 px-4 py-2.5">
-              <FolderKindIcon kind={folder.kind} className="size-6" />
+              <FolderKindIcon kind={folder.kind} drive={folder.kind === "local" ? driveOf(legalStorage.drives, folder.path) : undefined} className="size-6" />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium">{folder.name}</span><FolderStateChip folder={folder} /></span>
                 <span className="truncate text-xs text-muted-foreground">{folder.kind === "local" ? t("project_folders.only_here") : folderPlace(folder)}</span>

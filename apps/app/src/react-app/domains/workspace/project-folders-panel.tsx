@@ -30,7 +30,7 @@ import { ConnectFolderMenu, folderLocationLabel, folderLogo, useAnnounceConnecte
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
 import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, syncError, useChangeProjectFolders, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
-import { FolderKindIcon, LEGAL_STORAGE, useFolderPicker } from "./project-folder-picker";
+import { FolderKindIcon, LEGAL_STORAGE, driveOf, useFolderPicker } from "./project-folder-picker";
 
 type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind: "remote"; id: string };
 /** Where the panel sits: the chat's side panel puts its header in the side panel's top bar and can close it. */
@@ -123,7 +123,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
         const error = syncError(folder);
         return <Fragment key={folder.id}><FileEntryActions name={folder.name} actions={actions(folder, index)}>
           <FileBrowserRow title={`${folder.name}\n${detail}`} disabled={!openable} onClick={() => setOpened(folder.id)} className="min-h-12 disabled:cursor-default"
-            icon={<FolderKindIcon kind={folder.kind} className="size-6" />}
+            icon={<FolderKindIcon kind={folder.kind} drive={folder.kind === "local" ? driveOf(picker.places.drives, folder.path) : undefined} className="size-6" />}
             trailing={openable && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50" />}>
             <span className="flex min-w-0 items-center gap-2"><span className="truncate">{folder.name}</span>
               {index === 0 && folders.length > 1 && <Badge variant="secondary" className="h-5 shrink-0 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground">{t("project_folders.main")}</Badge>}
