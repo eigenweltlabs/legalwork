@@ -17,10 +17,9 @@ import { applyDifferentialDownloadPolicy, electronUpdaterFeedConfig } from "./up
 // This file runs in its own test process: simulate Windows so the updater
 // reads latest.yml as it does on a Windows desktop.
 Object.defineProperty(process, "platform", { value: "win32" });
-const require = createRequire(import.meta.url);
-const { NsisUpdater } = require("electron-updater/out/NsisUpdater.js");
+const { NsisUpdater } = createRequire(import.meta.url)("electron-updater/out/NsisUpdater.js");
 // The updater's own copy of its runtime, so the executor matches what it expects.
-const { HttpExecutor, configureRequestOptions, configureRequestUrl } = createRequire(require.resolve("electron-updater"))("builder-util-runtime");
+const { HttpExecutor, configureRequestOptions, configureRequestUrl } = createRequire(createRequire(import.meta.url).resolve("electron-updater"))("builder-util-runtime");
 
 class NodeHttpExecutor extends HttpExecutor {
   async download(url, destination, options) {
@@ -90,10 +89,13 @@ async function feed(files) {
     });
     response.end(chunk);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${server.address().port}`, served, close: () => new Promise((resolve) => server.close(resolve)) };
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const address = server.address();
+  const port = address && typeof address === "object" ? address.port : 0;
+  return { url: `http://127.0.0.1:${port}`, served, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
+/** @param {{ tamperOldInstaller?: boolean, signatureError?: string | null, platform?: NodeJS.Platform }} [options] */
 async function update({ tamperOldInstaller = false, signatureError = null, platform = "win32" } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "legalwork-differential-"));
   const oldInstaller = installerBytes(2 * 1024 * 1024, 7);
@@ -173,7 +175,9 @@ it("a differential update with a foreign publisher is rejected exactly like a fu
 });
 
 it("macOS and Linux keep full downloads", async () => {
-  for (const platform of ["darwin", "linux"]) {
+  /** @type {NodeJS.Platform[]} */
+  const fullDownloads = ["darwin", "linux"];
+  for (const platform of fullDownloads) {
     const updater = { disableDifferentialDownload: false };
     applyDifferentialDownloadPolicy(updater, platform);
     assert.equal(updater.disableDifferentialDownload, true);
