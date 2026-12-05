@@ -246,6 +246,12 @@ async function memberRuntimeConfig(config?: ServerConfig, workspaceId?: string):
     : {};
 }
 
+/** Whether the member's selected SystemOne model can answer corpus questions. */
+export function systemOneCorpusSearchEnabled(settings: Awaited<ReturnType<typeof readSystemOneSettings>> | null) {
+  return process.env.LEGALWORK_DISABLE_JEV_SEARCH !== "1" && !!settings?.providers.some(provider => provider.status === "ready" && provider.id === settings.selection.providerId
+    && provider.models.some(model => model.id === settings.selection.model && model.questionTypes.includes("noul") && model.questionTypes.includes("choice")));
+}
+
 export async function buildLegalworkRuntimeSettings(
   config?: ServerConfig,
   workspaceId?: string,
@@ -280,8 +286,7 @@ export async function buildLegalworkRuntimeSettings(
   const jevSettings = systemOneSettings === undefined
     ? config ? await readSystemOneSettings(config).catch(() => null) : null
     : systemOneSettings;
-  const jevSearchEnabled = process.env.LEGALWORK_DISABLE_JEV_SEARCH !== "1" && !!jevSettings?.providers.some(provider => provider.status === "ready" && provider.id === jevSettings.selection.providerId
-    && provider.models.some(model => model.id === jevSettings.selection.model && model.questionTypes.includes("noul") && model.questionTypes.includes("choice")));
+  const jevSearchEnabled = systemOneCorpusSearchEnabled(jevSettings);
   // The firm's providers stay on, whatever the member disconnected.
   const firmProviderIds = config ? await orgChatEngineIds(config) : [];
   const disabledProviders = [
@@ -546,7 +551,10 @@ function queueRuntimePublication(path: string, job: () => Promise<void>, scoped:
  * Atomic (temp file + rename) so the engine never reads a partial file
  * mid-dispose.
  */
-export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, workspaceId: string, target?: WorkspaceInfo): Promise<string> {
+/** `deferSystemOne` publishes without asking the platform for SystemOne first:
+ * its corpus question tool stays denied until the caller republishes. */
+export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, workspaceId: string, target?: WorkspaceInfo,
+  options: { deferSystemOne?: boolean } = {}): Promise<string> {
   const path = legalworkRuntimeConfigFilePath(config);
   const job = async () => {
     await mkdir(engineStorageDir(config), { recursive: true });
@@ -559,7 +567,7 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
     publishedSettings.delete(config); // A retry must read the last durable publication after a partial write.
     const settingsPath = managedEngineSettingsFilePath(config);
     const commonPlugins = previous?.commonPlugins ?? new Set<string>();
-    const systemOneSettings = previous ? previous.systemOne : await readSystemOneSettings(config).catch(() => null);
+    const systemOneSettings = previous ? previous.systemOne : options.deferSystemOne ? null : await readSystemOneSettings(config).catch(() => null);
     let sharedConfiguration = previous?.shared;
     let sharedPlugins: NonNullable<ProjectSettings["configuration"]["plugins"]> = [];
     if (!sharedConfiguration) {
