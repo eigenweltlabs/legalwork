@@ -23,14 +23,22 @@ function mergeMessageParts(snapshotMessage: UIMessage, cachedMessage: UIMessage)
   return parts;
 }
 
+// The same pair is merged again on every streamed update. Returning the same
+// object keeps memoised rows from re-rendering when neither side changed.
+const mergedPairs = new WeakMap<UIMessage, { cached: UIMessage; merged: UIMessage }>();
+
 function mergeSnapshotMessageWithCached(snapshotMessage: UIMessage, cachedMessage: UIMessage): UIMessage {
+  const previous = mergedPairs.get(snapshotMessage);
+  if (previous?.cached === cachedMessage) return previous.merged;
   const metadata = snapshotMessage.metadata ?? cachedMessage.metadata;
 
-  return {
+  const merged = {
     ...snapshotMessage,
     ...(metadata === undefined ? {} : { metadata }),
     parts: mergeMessageParts(snapshotMessage, cachedMessage),
   };
+  mergedPairs.set(snapshotMessage, { cached: cachedMessage, merged });
+  return merged;
 }
 
 function messageCreated(message: UIMessage) {

@@ -95,6 +95,8 @@ export function useSessionScrollController(
   const observedViewportHeightRef = useRef(0);
   const lastGestureAtRef = useRef(0);
   const previousSessionIdRef = useRef<string | null>(null);
+  const settleFrameRef = useRef<number | undefined>(undefined);
+  const measureFrameRef = useRef<number | undefined>(undefined);
 
   const hasScrollGesture = useCallback(
     () => Date.now() - lastGestureAtRef.current < SCROLL_GESTURE_WINDOW_MS,
@@ -104,7 +106,9 @@ export function useSessionScrollController(
   const updateOverflowAnchor = useCallback(() => {
     const container = options.containerRef.current;
     if (!container) return;
-    container.style.overflowAnchor = isStickyBottom(selectedSessionId) ? "none" : "auto";
+    const next = isStickyBottom(selectedSessionId) ? "none" : "auto";
+    // Runs on every scroll-store change; an unchanged write still costs a style pass.
+    if (container.style.overflowAnchor !== next) container.style.overflowAnchor = next;
   }, [options.containerRef, selectedSessionId]);
 
   const markScrollGesture = useCallback(
@@ -178,8 +182,12 @@ export function useSessionScrollController(
       // we only settle once.
       container.scrollTop = container.scrollHeight;
       lastKnownScrollTopRef.current = container.scrollTop;
+      // One settle chain at a time: streaming re-pins on every update, and
+      // overlapping chains multiplied the layout reads per frame.
+      if (settleFrameRef.current !== undefined) window.cancelAnimationFrame(settleFrameRef.current);
       let settleFramesLeft = 3;
       const settle = () => {
+        settleFrameRef.current = undefined;
         const next = options.containerRef.current;
         if (!next) {
           programmaticScrollRef.current = false;
@@ -189,13 +197,13 @@ export function useSessionScrollController(
         lastKnownScrollTopRef.current = next.scrollTop;
         settleFramesLeft -= 1;
         if (settleFramesLeft > 0) {
-          window.requestAnimationFrame(settle);
+          settleFrameRef.current = window.requestAnimationFrame(settle);
           return;
         }
         refreshTopClippedMessage();
         releaseProgrammaticScrollSoon();
       };
-      window.requestAnimationFrame(settle);
+      settleFrameRef.current = window.requestAnimationFrame(settle);
     },
     [options.containerRef, options.emptyWelcome, refreshTopClippedMessage, releaseProgrammaticScrollSoon, selectedSessionId, setStickyBottom],
   );
@@ -317,6 +325,30 @@ export function useSessionScrollController(
     if (messageId) jumpToMessage(messageId, behavior);
   }, [selectedSessionId, jumpToMessage]);
 
+  // Convergence invariant: while following and untouched, every message
+  // update must end with the transcript at the bottom. This catches
+  // growth the ResizeObserver's re-anchor missed because the engine
+  // (WKWebView) finished layout after the pin had already settled.
+  // Measured once per frame, in the frame's own layout: reading geometry
+  // right after each React commit forced a synchronous layout per streamed
+  // update.
+  const measure = useCallback(() => {
+    measureFrameRef.current = undefined;
+    refreshTopClippedMessage();
+    const container = options.containerRef.current;
+    if (!container) return;
+    if (isStickyBottom(selectedSessionId) && !hasScrollGesture() && !isExactlyAtBottom(container)) {
+      scrollToBottom("auto");
+    }
+  }, [hasScrollGesture, options.containerRef, refreshTopClippedMessage, scrollToBottom, selectedSessionId]);
+  const measureRef = useRef(measure);
+  measureRef.current = measure;
+
+  const scheduleMeasure = useCallback(() => {
+    if (measureFrameRef.current !== undefined) return;
+    measureFrameRef.current = window.requestAnimationFrame(() => measureRef.current());
+  }, []);
+
   useEffect(() => {
     updateOverflowAnchor();
     return useSessionScrollStore.subscribe(updateOverflowAnchor);
@@ -357,7 +389,7 @@ export function useSessionScrollController(
         return;
       }
 
-      refreshTopClippedMessage();
+      scheduleMeasure();
     });
 
     observer.observe(content);
@@ -365,7 +397,7 @@ export function useSessionScrollController(
     // changing transcript content height. Keep following those changes too.
     observer.observe(container);
     return () => observer.disconnect();
-  }, [hasScrollGesture, options.containerRef, options.contentRef, refreshTopClippedMessage, scrollToBottom, selectedSessionId]);
+  }, [hasScrollGesture, options.containerRef, options.contentRef, scheduleMeasure, scrollToBottom, selectedSessionId]);
 
   useEffect(() => {
     if (selectedSessionId === previousSessionIdRef.current) return;
@@ -404,23 +436,16 @@ export function useSessionScrollController(
 
   useEffect(() => {
     void options.renderedMessages;
-    // Convergence invariant: while following and untouched, every message
-    // update must end with the transcript at the bottom. This catches
-    // growth the ResizeObserver's re-anchor missed because the engine
-    // (WKWebView) finished layout after the pin had already settled.
-    queueMicrotask(() => {
-      refreshTopClippedMessage();
-      const container = options.containerRef.current;
-      if (!container) return;
-      if (isStickyBottom(selectedSessionId) && !hasScrollGesture() && !isExactlyAtBottom(container)) {
-        scrollToBottom("auto");
-      }
-    });
-  }, [hasScrollGesture, options.containerRef, options.renderedMessages, refreshTopClippedMessage, scrollToBottom, selectedSessionId]);
+    scheduleMeasure();
+  }, [options.renderedMessages, scheduleMeasure]);
 
   useEffect(() => {
     return () => {
       clearProgrammaticScrollReset();
+      if (settleFrameRef.current !== undefined) window.cancelAnimationFrame(settleFrameRef.current);
+      if (measureFrameRef.current !== undefined) window.cancelAnimationFrame(measureFrameRef.current);
+      settleFrameRef.current = undefined;
+      measureFrameRef.current = undefined;
     };
   }, [clearProgrammaticScrollReset]);
 
