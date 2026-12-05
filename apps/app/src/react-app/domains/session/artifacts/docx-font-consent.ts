@@ -87,7 +87,16 @@ function themeSlot(reference: string): ThemeSlot | null {
  * A theme font counts only when some part actually defers to that slot, so a
  * theme nothing uses is not reported as missing.
  */
-async function documentFontFamilies(buffer: ArrayBuffer): Promise<Set<string>> {
+const familiesOf = new WeakMap<ArrayBuffer, Promise<Set<string>>>();
+
+/** One scan per file: the preload before mounting and the consent check after it share it. */
+function documentFontFamilies(buffer: ArrayBuffer): Promise<Set<string>> {
+  let families = familiesOf.get(buffer);
+  if (!families) { families = scanFontFamilies(buffer); familiesOf.set(buffer, families); }
+  return families;
+}
+
+async function scanFontFamilies(buffer: ArrayBuffer): Promise<Set<string>> {
   const families = new Set<string>();
   const slotsInUse = new Set<ThemeSlot>();
   const themeParts: string[] = [];
@@ -165,7 +174,7 @@ const EDITOR_DEFAULT_FONT = "Calibri";
 export async function preloadDocumentFonts(buffer: ArrayBuffer, timeoutMs = 1500): Promise<void> {
   if (typeof document === "undefined" || !document.fonts) return;
   const load = async () => {
-    const families = await documentFontFamilies(buffer).catch(() => new Set<string>());
+    const families = new Set(await documentFontFamilies(buffer).catch(() => []));
     families.add(EDITOR_DEFAULT_FONT);
     const faces: Promise<unknown>[] = [];
     document.fonts.forEach((face) => {
