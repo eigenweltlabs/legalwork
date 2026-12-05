@@ -154,8 +154,20 @@ function invitationForWorker(event: ICAL.Component, series: ICAL.Component, work
   if (assigned) return assigned === worker.userId;
   return !guests.length && !organizer;
 }
-export function occurrences(item: CalendarItem, projectName: string, from: string, to: string, worker?: CalendarWorker): CalendarOccurrence[] {
-  if (item.deletedAt || item.status === "cancelled") return [];
+/** One master component of an entry, prepared for expansion (an entry can hold several). */
+type ExpandableMaster =
+  | { kind: "due"; component: ICAL.Component }
+  | { kind: "single"; component: ICAL.Component; event: ICAL.Event }
+  | { kind: "series"; component: ICAL.Component; event: ICAL.Event; backwardsDays: number; reachDays: number };
+type ExpandableCalendar = { masters: ExpandableMaster[]; todo: boolean };
+// Parsing the stored iCalendar text dominates a calendar request with many entries. Entries change
+// rarely compared with how often the calendar, the reminder claim and the Assistant read them, so keep
+// the prepared form per entry together with the text and zone it came from. Expansion only reads it.
+const expandable = new Map<string, { key: string; calendar: ExpandableCalendar }>();
+const EXPANDABLE_CACHE_LIMIT = 5000;
+function expandableCalendar(item: CalendarItem): ExpandableCalendar {
+  const key = `${item.uid}\n${item.timeZone}\n${item.ical}`, cached = expandable.get(item.id);
+  if (cached?.key === key) return cached.calendar;
   const original = parseCalendar(item.ical), root = emptyCalendar(), todos = new Set<string>();
   for (const source of original.getAllSubcomponents()) {
     const c = ICAL.Component.fromString(source.toString());
@@ -166,31 +178,96 @@ export function occurrences(item: CalendarItem, projectName: string, from: strin
       root.addSubcomponent(event);
     } else root.addSubcomponent(c);
   }
-  const result: CalendarOccurrence[] = [];
+  const masters: ExpandableMaster[] = [];
   for (const c of root.getAllSubcomponents()) {
     if (!components.has(c.name) || c.hasProperty("recurrence-id")) continue;
-    if (!c.hasProperty("dtstart")) {
-      const due = c.getFirstPropertyValue("due");
-      if (due instanceof ICAL.Time) emit(c, due, null, due.toString(), false, "due");
-      continue;
-    }
-    const event = new ICAL.Event(c, { exceptions: root.getAllSubcomponents(c.name).filter(e => e.hasProperty("recurrence-id")), strictExceptions: true });
-    if (!event.isRecurring()) { const todo = todos.has(item.uid); emit(c, todo ? event.endDate : event.startDate, todo ? null : event.endDate, event.startDate.toString(), false, todo ? "dtend" : "dtstart"); continue; }
-    let backwardsDays = 0;
-    for (const exception of root.getAllSubcomponents(c.name).filter(component => component.hasProperty("recurrence-id"))) {
+    if (!c.hasProperty("dtstart")) { masters.push({ kind: "due", component: c }); continue; }
+    const exceptions = root.getAllSubcomponents(c.name).filter(e => e.hasProperty("recurrence-id"));
+    const event = new ICAL.Event(c, { exceptions, strictExceptions: true });
+    if (!event.isRecurring()) { masters.push({ kind: "single", component: c, event }); continue; }
+    let backwardsDays = 0, laterDays = 0;
+    for (const exception of exceptions) {
       const identity = exception.getFirstPropertyValue("recurrence-id"), moved = exception.getFirstPropertyValue("dtstart");
       if (identity instanceof ICAL.Time && moved instanceof ICAL.Time) {
         const originalAt = Date.parse(zonedInstant(wireTime(identity, exception, item.timeZone, "recurrence-id"), item.timeZone));
         const movedAt = Date.parse(zonedInstant(wireTime(moved, exception, item.timeZone), item.timeZone));
         backwardsDays = Math.max(backwardsDays, Math.ceil((originalAt - movedAt) / 86400000));
+        // How long after its original date a moved occurrence still lasts (wall-clock days: this is a margin).
+        laterDays = Math.max(laterDays, wallDays(identity, new ICAL.Event(exception).endDate));
       }
     }
-    const scanUntil = addDays(to, backwardsDays + 2), iterator = event.iterator();
+    // An occurrence that began before a window can reach into it through its duration or an
+    // exception that moved it later: expansion starts early enough for both.
+    const reachDays = Math.max(wallDays(event.startDate, event.endDate), laterDays, 0) + 3;
+    masters.push({ kind: "series", component: c, event, backwardsDays, reachDays });
+  }
+  const calendar = { masters, todo: todos.has(item.uid) };
+  if (cached) expandable.delete(item.id);
+  else if (expandable.size >= EXPANDABLE_CACHE_LIMIT) expandable.delete(expandable.keys().next().value!);
+  expandable.set(item.id, { key, calendar });
+  return calendar;
+}
+const wallDays = (from: ICAL.Time, to: ICAL.Time) => Math.ceil((Date.UTC(to.year, to.month - 1, to.day) - Date.UTC(from.year, from.month - 1, from.day)) / 86400000);
+const fastForwardFrequencies = new Set(["DAILY", "WEEKLY", "MONTHLY", "YEARLY"]);
+const daysInMonth = (year: number, month: number) => ICAL.Time.daysInMonth(month, year);
+/**
+ * A later start of the same series whose occurrences from there on are exactly the original ones, so
+ * expansion does not have to walk every occurrence since the series began. It moves the start by whole
+ * recurrence periods in local wall time (DST and BY-rules derived from the start stay the same) and only
+ * for rules that do not count occurrences. Returns null when the series has to be expanded from its start.
+ */
+export function seriesStartBefore(component: ICAL.Component, start: ICAL.Time, day: string): ICAL.Time | null {
+  if (component.hasProperty("rdate") || component.getAllProperties("rrule").length !== 1) return null;
+  const rule = component.getFirstPropertyValue("rrule");
+  if (!(rule instanceof ICAL.Recur) || rule.count || !fastForwardFrequencies.has(rule.freq)) return null;
+  const interval = Math.max(1, rule.interval || 1);
+  const target = { year: Number(day.slice(0, 4)), month: Number(day.slice(5, 7)), day: Number(day.slice(8, 10)) };
+  const startDay = `${String(start.year).padStart(4, "0")}-${String(start.month).padStart(2, "0")}-${String(start.day).padStart(2, "0")}`;
+  if (startDay >= day) return null;
+  const moved = start.clone();
+  if (rule.freq === "DAILY" || rule.freq === "WEEKLY") {
+    const period = rule.freq === "DAILY" ? interval : 7 * interval;
+    const days = Math.round((Date.UTC(target.year, target.month - 1, target.day) - Date.UTC(start.year, start.month - 1, start.day)) / 86400000);
+    const periods = Math.floor(days / period);
+    if (periods < 1) return null;
+    moved.adjust(periods * period, 0, 0, 0);
+    return moved;
+  }
+  const months = rule.freq === "MONTHLY" ? interval : 12 * interval;
+  const elapsed = (target.year - start.year) * 12 + (target.month - start.month) - 1;
+  // Keep the day of the month: step back while the target month does not have it (31st, 29 February).
+  for (let periods = Math.floor(elapsed / months); periods >= 1; periods--) {
+    const total = start.month - 1 + periods * months, year = start.year + Math.floor(total / 12), month = total % 12 + 1;
+    if (start.day > daysInMonth(year, month)) continue;
+    moved.year = year; moved.month = month; moved.day = start.day;
+    return moved;
+  }
+  return null;
+}
+export function occurrences(item: CalendarItem, projectName: string, from: string, to: string, worker?: CalendarWorker, options: { fromSeriesStart?: boolean } = {}): CalendarOccurrence[] {
+  if (item.deletedAt || item.status === "cancelled") return [];
+  const { masters, todo } = expandableCalendar(item);
+  // Wall-clock dates of an occurrence and its zone-local day differ by less than a day either way.
+  const earliestWallDay = addDays(from, -2), latestWallDay = addDays(to, 2);
+  let windowStart: string | undefined;
+  const fromInstant = () => windowStart ??= zonedInstant(from, item.timeZone);
+  const result: CalendarOccurrence[] = [];
+  for (const master of masters) {
+    const c = master.component;
+    if (master.kind === "due") {
+      const due = c.getFirstPropertyValue("due");
+      if (due instanceof ICAL.Time) emit(c, due, null, due.toString(), false, "due");
+      continue;
+    }
+    const event = master.event;
+    if (master.kind === "single") { emit(c, todo ? event.endDate : event.startDate, todo ? null : event.endDate, event.startDate.toString(), false, todo ? "dtend" : "dtstart"); continue; }
+    // Start at the window instead of the first occurrence of the series (same occurrences from there on).
+    const fastStart = options.fromSeriesStart ? null : seriesStartBefore(c, event.startDate, addDays(from, -master.reachDays));
+    const scanUntil = addDays(to, master.backwardsDays + 2), iterator = event.iterator(fastStart ?? undefined);
     let next = iterator.next(), steps = 0;
     while (next) {
       if (++steps > MAX_STEPS) throw new ApiError(422, "calendar_expansion_limit", "This recurrence exceeds the expansion limit.");
       const details = event.getOccurrenceDetails(next);
-      const todo = todos.has(item.uid);
       emit(details.item.component, todo ? details.endDate : details.startDate, todo ? null : details.endDate, next.toString(), true, todo ? "dtend" : "dtstart", c);
       // A range override can move an occurrence; do not stop solely at its modified date.
       if (next.toString().slice(0, 10) > scanUntil) break;
@@ -200,10 +277,12 @@ export function occurrences(item: CalendarItem, projectName: string, from: strin
   return result;
   function emit(c: ICAL.Component, start: ICAL.Time, end: ICAL.Time | null, identity: string, recurring: boolean, property = "dtstart", series = c) {
     if (c.getFirstPropertyValue("status") === "CANCELLED") return;
+    // Cheap test on the wall-clock dates first; the exact test below converts to the item's zone.
+    if (start.toString().slice(0, 10) > latestWallDay || (end ?? start).toString().slice(0, 10) < earliestWallDay) return;
     const startValue = wireTime(start, c, item.timeZone, property), endValue = end ? wireTime(end, c, item.timeZone, "dtend") : null;
     const startDay = start.isDate ? startValue : dayInZone(startValue, item.timeZone);
     const endDay = end?.isDate ? endValue : endValue ? dayInZone(endValue, item.timeZone) : startDay;
-    if (startDay >= to || (endDay && endDay < from) || (endValue && endValue > startValue && (end?.isDate ? endValue <= from : endValue <= zonedInstant(from, item.timeZone))) || (endValue === null && startDay < from)) return;
+    if (startDay >= to || (endDay && endDay < from) || (endValue && endValue > startValue && (end?.isDate ? endValue <= from : endValue <= fromInstant())) || (endValue === null && startDay < from)) return;
     if (result.length >= MAX_OCCURRENCES) throw new ApiError(422, "calendar_expansion_limit", "Too many occurrences in this range.");
     if (worker && !invitationForWorker(c, series, worker, item.assigneeUserId)) return;
     const title = c.getFirstPropertyValue("summary");
