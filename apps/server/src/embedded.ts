@@ -137,6 +137,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   config.agentSandboxEnabled = managedEngine && options.managedEngineSandbox !== false;
   config.engineProjectTrustRequired = managedEngine;
   config.engineConfigurationMode = "native-project";
+  config.engineProjectsOnDemand = managedEngine;
   config.requestHostApproval = options.requestHostApproval;
   config.desktopSupport = options.desktopSupport;
   config.pickDirectory = options.pickDirectory ?? null;
