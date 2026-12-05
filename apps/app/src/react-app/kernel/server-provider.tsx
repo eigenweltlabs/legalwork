@@ -13,7 +13,7 @@ import { OpenCode } from "@opencode/client";
 
 import { desktopFetch } from "../../app/lib/desktop";
 import { isWebDeployment } from "../../app/lib/legalwork-deployment";
-import { isDesktopRuntime } from "../../app/utils";
+import { isDesktopRuntime, isOfficeAddinRuntime } from "../../app/utils";
 import { initialServerState, serverReducer } from "./server-provider-state";
 
 export function normalizeServerUrl(input: string): string | undefined {
@@ -151,13 +151,17 @@ export function ServerProvider({ children, defaultUrl }: ServerProviderProps) {
 
     let cancelled = false;
     let busy = false;
+    let healthy = false;
 
     const run = () => {
-      if (busy) return;
+      // Once the Office pane has reached its server it stops checking: it
+      // notices a stopped server through its own requests and event streams.
+      if (busy || (healthy && isOfficeAddinRuntime())) return;
       busy = true;
       void checkHealth(active)
         .then((next) => {
           if (cancelled) return;
+          healthy = next;
           dispatchServer({ type: "healthy", healthy: next });
         })
         .finally(() => {

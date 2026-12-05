@@ -38,3 +38,18 @@ test("an event-only poll still wakes, without creating a fallback loop", async (
   poll.wake(); await settle(); expect(calls).toBe(2); expect(time.jobs).toHaveLength(0);
   poll.stop();
 });
+
+test("in the Office pane a poll runs when woken and to retry a failure, never on a timer", async () => {
+  const pane = { visibilityState: "visible", documentElement: { classList: { contains: (name: string) => name === "lw-word-pane" } }, addEventListener: () => {}, removeEventListener: () => {} };
+  Object.defineProperty(globalThis, "document", { value: pane, configurable: true });
+  try {
+    const time = clock(); let calls = 0; let fail = false;
+    const poll = startRequestPolling(async () => { calls++; if (fail) throw new Error("offline"); }, { intervalMs: 3000, schedule: time.schedule });
+    await settle(); expect(calls).toBe(1); expect(time.jobs).toHaveLength(0);
+    poll.wake(); await settle(); expect(calls).toBe(2); expect(time.jobs).toHaveLength(0);
+    fail = true; poll.wake(); await settle(); expect(time.jobs.at(-1)?.ms).toBe(6000);
+    poll.stop();
+  } finally {
+    Reflect.deleteProperty(globalThis, "document");
+  }
+});
