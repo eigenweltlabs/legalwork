@@ -103,6 +103,7 @@ async function openSqlite(path: string): Promise<Sqlite> {
 }
 
 /** Portable authored files live in the wiki. Registration, cache and durable history stay on this host. */
+const WIKI_SEARCH_LIMIT = 500;
 export class WikiStore {
   readonly path: string;
   readonly baseDir: string;
@@ -661,21 +662,46 @@ export class WikiStore {
     await this.graph(id, undefined, true);
     return [...(await this.index(id)).values()].map(row => row.page);
   }
-  async search(id: string, query: string, type?: string, match: "all" | "any" = "all") {
+  /**
+   * The wiki list only needs each wiki's summary. Reuse the last snapshot while the wiki's content
+   * revision (file watcher and periodic reconcile, see graph()), its registration and its project are
+   * unchanged, instead of walking every file of every wiki on each list request.
+   */
+  async listedSnapshot(id: string): Promise<WikiSnapshot> {
+    const key = async () => {
+      const wiki = await this.get(id), revision = await this.graph(id, undefined, true);
+      return JSON.stringify([revision.kind === "unchanged" ? revision.revision : null, wiki, this.config.workspaces.find(item => item.id === wiki.workspaceId) ?? null, this.config.readOnly]);
+    };
+    const before = await key(), cached = this.listedSnapshots.get(id);
+    if (cached?.key === before) return cached.snapshot;
     const snapshot = await this.snapshot(id);
-    if (!query.trim()) return snapshot.pages.filter((page) => !type || page.type === type);
+    this.listedSnapshots.set(id, { key: await key(), snapshot });
+    return snapshot;
+  }
+  private readonly listedSnapshots = new Map<string, { key: string; snapshot: WikiSnapshot }>();
+  /**
+   * Full-text search over the index kept by graph() (watcher + periodic reconcile), not a fresh
+   * snapshot. SQLite ranks the hits and stops at the result limit; excerpts are cut only for the
+   * returned pages, which is where most of the time went with short prefixes in large wikis.
+   */
+  async search(id: string, query: string, type?: string, match: "all" | "any" = "all") {
+    const indexed = await this.indexedPages(id);
+    if (!query.trim()) return resolveWikiLinks(indexed).filter((page) => !type || page.type === type);
     // Quoted phrases stay together; other words match prefixes. Never execute raw FTS syntax.
     const tokens = query.match(/"[^"]+"|[\p{L}\p{N}_]+/gu)?.slice(0, 30) ?? [];
     const terms = tokens.map(term => term.startsWith('"') ? `"${term.slice(1, -1).replace(/"/g, '""')}"` : `"${term}"*`).join(match === "any" ? " OR " : " AND ");
     if (!terms) return [];
     const db = await this.db();
-    const pages = new Map(snapshot.pages.filter(page => !type || page.type === type).map(page => [page.path, page]));
-    return db.all("SELECT path, bm25(wiki_search, 0, 0, 8, 1) AS score, snippet(wiki_search, 3, '', '', ' … ', 48) AS excerpt FROM wiki_search WHERE wiki=? AND wiki_search MATCH ? ORDER BY score", [id, terms])
-      .flatMap(row => {
-        const hit = z.object({ path: z.string(), score: z.number(), excerpt: z.string() }).parse(row);
-        const page = pages.get(hit.path);
-        return page ? [{ ...page, score: hit.score, excerpt: hit.excerpt }] : [];
-      }).slice(0, 500);
+    const candidates = new Map(indexed.filter(page => !type || page.type === type).map(page => [page.path, page]));
+    // Over-fetch a little: the search table can hold a page the index no longer has.
+    const ranked = db.all(`SELECT rowid, path, bm25(wiki_search, 0, 0, 8, 1) AS score FROM wiki_search WHERE wiki=? AND wiki_search MATCH ? ORDER BY score${type ? "" : ` LIMIT ${WIKI_SEARCH_LIMIT * 2}`}`, [id, terms])
+      .map(row => z.object({ rowid: z.number(), path: z.string(), score: z.number() }).parse(row))
+      .filter(hit => candidates.has(hit.path)).slice(0, WIKI_SEARCH_LIMIT);
+    if (!ranked.length) return [];
+    const excerpts = new Map(db.all("SELECT rowid, snippet(wiki_search, 3, '', '', ' … ', 48) AS excerpt FROM wiki_search WHERE wiki_search MATCH ? AND rowid IN (SELECT value FROM json_each(?))", [terms, JSON.stringify(ranked.map(hit => hit.rowid))])
+      .map(row => { const hit = z.object({ rowid: z.number(), excerpt: z.string() }).parse(row); return [hit.rowid, hit.excerpt] as const; }));
+    const pages = new Map(resolveWikiLinks(indexed, new Set(ranked.map(hit => hit.path))).map(page => [page.path, page]));
+    return ranked.flatMap(hit => { const page = pages.get(hit.path); return page ? [{ ...page, score: hit.score, excerpt: excerpts.get(hit.rowid) ?? "" }] : []; });
   }
   async read(id: string, path: string): Promise<WikiDocument> {
     wikiPath(path);

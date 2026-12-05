@@ -123,9 +123,10 @@ function WikiContentPane(props: WikiPaneProps) {
     }
     return next;
   }, enabled: Boolean(props.client && wikiId), refetchInterval: 2000 });
-  const searchResult = useQuery({ queryKey: ["wiki-search", props.serverUrl, wikiId, debouncedSearch], queryFn: async () => {
+  const searchResult = useQuery({ queryKey: ["wiki-search", props.serverUrl, wikiId, debouncedSearch], queryFn: async ({ signal }) => {
     if (!props.client) throw new Error(t("wiki.offline"));
-    return props.client.searchWiki(wikiId, debouncedSearch);
+    // A newer search makes this one obsolete: React Query aborts it instead of letting it queue.
+    return props.client.searchWiki(wikiId, debouncedSearch, undefined, signal);
   }, enabled: Boolean(props.client && wikiId && debouncedSearch.trim()) });
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["wiki-snapshot", props.serverUrl] });

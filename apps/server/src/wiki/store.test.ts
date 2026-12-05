@@ -474,6 +474,29 @@ test("full text search ranks titles, finds deep body passages, phrases, prefixes
   expect(await store.search(wiki.id, "!!!")).toEqual([]);
 });
 
+test("search stops at 500 ranked pages, cuts excerpts only for them and returns the snapshot's resolved pages", async () => {
+  const { store } = await fixture(), wiki = await store.create({ name: "Large search", template: "blank" });
+  for (let i = 0; i < 620; i++) await store.write(wiki.id, `Pages/P${String(i).padStart(3, "0")}.md`, `# Page ${i}\n\nAudit clause ${i}. See [[Pages/P000]].\n`, "");
+  const hits = await store.search(wiki.id, "audit");
+  expect(hits).toHaveLength(500);
+  expect(hits.every(hit => hit.excerpt.includes("Audit clause"))).toBe(true);
+  const snapshot = await store.snapshot(wiki.id), page = snapshot.pages.find(item => item.path === hits[0].path)!;
+  expect({ ...hits[0], score: undefined, excerpt: undefined }).toEqual({ ...page, score: undefined, excerpt: undefined });
+  expect(hits[0].links[0]).toMatchObject({ target: "Pages/P000.md", resolved: true });
+  expect((await store.search(wiki.id, "")).length).toBe(snapshot.pages.length);
+});
+
+test("the wiki list reuses a snapshot until the wiki changes", async () => {
+  const { store } = await fixture(), wiki = await store.create({ name: "Listed", template: "blank" });
+  await store.write(wiki.id, "A.md", "# A\n", "");
+  const first = await store.listedSnapshot(wiki.id);
+  expect(await store.listedSnapshot(wiki.id)).toBe(first);
+  await store.write(wiki.id, "B.md", "# B\n", "");
+  const second = await store.listedSnapshot(wiki.id);
+  expect(second).not.toBe(first);
+  expect(second.wiki.pageCount).toBe(first.wiki.pageCount + 1);
+});
+
 test("forgetting and reattaching a default local wiki retains its engine workspace", async () => {
   const f = await fixture(); f.config.projectsDirectory = join(f.root, "homes");
   const wiki = await f.store.create({ name: "Default local", template: "blank" });
