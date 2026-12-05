@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { engineBuildMode } from "../../../packages/opencode-release/prepare.mjs";
@@ -90,7 +90,20 @@ for (const jsFile of ["server.js"]) {
   }
 }
 rmSync(packagedServerRoot, { recursive: true, force: true });
-cpSync(serverDistDir, resolve(packagedServerRoot, "dist"), { recursive: true });
+// The server build bundles its modules (apps/server/scripts/bundle-server.ts) and lists the files the
+// package needs; the individual modules the bundle replaces stay out. The plugin bundles and
+// constants.json are copied as before.
+const serverPackageFiles = resolve(serverDistDir, "bundle", "package-files.json");
+// Only when this build's embedded.js is the bundle's re-export (a stale list from another branch is ignored).
+if (existsSync(serverPackageFiles) && readFileSync(resolve(serverDistDir, "embedded.js"), "utf8").startsWith("// Re-exports the bundled server")) {
+  for (const file of [...JSON.parse(readFileSync(serverPackageFiles, "utf8")), "constants.json"]) {
+    mkdirSync(dirname(resolve(packagedServerRoot, "dist", file)), { recursive: true });
+    copyFileSync(resolve(serverDistDir, file), resolve(packagedServerRoot, "dist", file));
+  }
+  cpSync(resolve(serverDistDir, "opencode-plugins"), resolve(packagedServerRoot, "dist", "opencode-plugins"), { recursive: true });
+} else {
+  cpSync(serverDistDir, resolve(packagedServerRoot, "dist"), { recursive: true });
+}
 copyFileSync(resolve(repoRoot, "apps", "server", "package.json"), resolve(packagedServerRoot, "package.json"));
 for (const fileName of readdirSync(electronRoot).filter((name) => /\.(mjs|cjs)$/.test(name)).sort()) {
   run(nodeCmd, ["--check", resolve(electronRoot, fileName)], repoRoot);

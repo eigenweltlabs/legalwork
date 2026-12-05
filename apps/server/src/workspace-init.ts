@@ -1,24 +1,19 @@
 import { retireLegacyReview } from "./reviews/retire-legacy.js";
-import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { readFile, stat, writeFile } from "node:fs/promises";
 
 import { ensureDir, exists } from "./utils.js";
 import { ApiError } from "./errors.js";
-import { CORE_OPENCODE_FILES } from "./core-skills.js";
+import { CORE_BUNDLE_SHA1, CORE_OPENCODE_PATHS } from "./core-skills-index.js";
+import { coreSkillContent } from "./core-skills-lazy.js";
 import { legalworkConfigPath, opencodeConfigPath } from "./workspace-files.js";
 import { readJsoncFile } from "./jsonc.js";
 import { ensureOpencodeStateDir } from "./opencode-state-dir.js";
 import type { ReloadReason } from "./types.js";
 import { keepProjectStateDownloaded } from "./project-availability.js";
 
-// One hash over all bundled-core file contents. Bumps whenever the app ships a new
+// One hash over all bundled-core file contents (CORE_BUNDLE_SHA1). Bumps whenever the app ships a new
 // version of these files, which triggers a refresh of the private shared library.
-// Computed on first use, not when the server is imported.
-let coreBundleHash: string | undefined;
-const currentCoreBundleHash = () => coreBundleHash ??= createHash("sha1")
-  .update(CORE_OPENCODE_FILES.map((f) => `${f.path} ${f.content}`).join(" "))
-  .digest("hex");
 
 type WorkspaceLegalworkConfig = {
   version: number;
@@ -77,22 +72,23 @@ export async function ensureCoreOpencodeFiles(workspaceRoot: string): Promise<Re
   const prev = (await exists(stampPath)) ? (await readFile(stampPath, "utf8")).trim() : "";
   // Refresh when the bundle changed (or this library was never stamped). This overwrites
   // older bundled copies so design/format updates actually reach existing workspaces.
-  const refresh = prev !== currentCoreBundleHash();
-  for (const file of CORE_OPENCODE_FILES) {
-    const dest = join(workspaceRoot, file.path);
-    if (await exists(dest)) {
-      if (!refresh) continue;
-      if ((await readFile(dest, "utf8")) === file.content) continue; // already identical
-    }
+  const refresh = prev !== CORE_BUNDLE_SHA1;
+  for (const path of CORE_OPENCODE_PATHS) {
+    const dest = join(workspaceRoot, path);
+    const present = await exists(dest);
+    if (present && !refresh) continue;
+    // Contents load only when a file is missing or the bundle changed.
+    const content = await coreSkillContent(path);
+    if (present && (await readFile(dest, "utf8")) === content) continue; // already identical
     await ensureDir(dirname(dest));
-    await writeFile(dest, file.content, "utf8");
-    if (file.path.includes("/skills/")) reasons.add("skills");
-    if (file.path.includes("/commands/")) reasons.add("commands");
-    if (file.path.includes("/agents/")) reasons.add("agents");
+    await writeFile(dest, content, "utf8");
+    if (path.includes("/skills/")) reasons.add("skills");
+    if (path.includes("/commands/")) reasons.add("commands");
+    if (path.includes("/agents/")) reasons.add("agents");
   }
   if (refresh) {
     await ensureDir(join(workspaceRoot, ".opencode"));
-    await writeFile(stampPath, `${currentCoreBundleHash()}\n`, "utf8");
+    await writeFile(stampPath, `${CORE_BUNDLE_SHA1}\n`, "utf8");
   }
   return Array.from(reasons);
 }

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
-import { CORE_OPENCODE_FILES } from "./core-skills.js";
+import { CORE_BUNDLE_SHA1, CORE_FILE_SHA256 } from "./core-skills-index.js";
 import { LEGACY_CORE_MANIFESTS } from "./legacy-core-manifests.js";
 
 const manifestSchema = z.object({
@@ -17,10 +17,9 @@ export function coreManifest(files: readonly { path: string; content: string }[]
     files: Object.fromEntries(files.map(file => [file.path, digest(file.content)])),
   };
 }
-let coreManifestCache: CoreManifest | undefined;
-/** Hashing the bundled core files (5 MB) waits for the first use, not the server import. */
-export function currentCoreManifest() {
-  return coreManifestCache ??= coreManifest(CORE_OPENCODE_FILES);
+/** The manifest of the bundled core files, from digests computed when they were generated. */
+export function currentCoreManifest(): CoreManifest {
+  return { version: 1, bundle: CORE_BUNDLE_SHA1, files: { ...CORE_FILE_SHA256 } };
 }
 
 /** Immutable private receipts let later releases recognize their unchanged

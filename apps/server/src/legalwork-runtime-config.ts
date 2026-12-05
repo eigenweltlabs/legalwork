@@ -341,7 +341,7 @@ export async function buildLegalworkRuntimeSettings(
     config ? (await appliedOrgPolicy(config, "personalization.firmInstructions"))?.value : undefined,
   );
   const library = workspace ? await resolveCapabilityLibrary(workspace, false, config ? managedCoreLibraryRoot(config) : undefined) : { skills: [], nativeSkills: [] };
-  const core = managedCoreConfiguration().config;
+  const core = (await managedCoreConfiguration()).config;
   const policies = [...runtimeConfig.policies ?? []].filter(rule => !(rule.action === "provider.use" && rule.effect === "deny" && firmProviderIds.includes(rule.resource)));
   for (const resource of disabledProviders) {
     if (policies.slice().reverse().find(rule => rule.action === "provider.use" && permissionPatternMatches(resource, rule.resource))?.effect !== "deny")
@@ -365,7 +365,7 @@ export async function buildLegalworkRuntimeSettings(
     agents: {
       ...core.agents,
       ...runtimeAgentMap(runtimeConfig),
-      [REVIEW_AGENT]: reviewAgentConfig(),
+      [REVIEW_AGENT]: await reviewAgentConfig(),
       ...(workspace?.preset === "main-assistant" ? { [ASSISTANT_BROWSER_AGENT]: {
         description: "All Assistant browser work, using the separately configured capable model", mode: "subagent",
         system: agentPrompt + "\n" + ASSISTANT_BROWSER_WORKER_INSTRUCTIONS,
@@ -588,7 +588,7 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
       // The bootstrap belongs to the app. Credentials, connectors, grants and
       // custom declarations from a project must never become another's defaults.
       sharedConfiguration = { default_agent: "legalwork", experimental: { todo: true },
-        agents: { legalwork: defaults.agents!.legalwork!, [REVIEW_AGENT]: reviewAgentConfig() },
+        agents: { legalwork: defaults.agents!.legalwork!, [REVIEW_AGENT]: await reviewAgentConfig() },
         providers: defaults.providers };
       for (const plugin of defaults.plugins ?? []) if (typeof plugin === "string") commonPlugins.add(plugin);
       for (const directory of config.managedEnginePluginDirectories ?? []) {
