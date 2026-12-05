@@ -9,10 +9,11 @@ import type { SessionInboxEntry } from "@legalwork/types/scheduled-tasks";
 import { useSessionActivityStore } from "../domains/session/status/session-activity-store";
 
 export function reconcileInboxActivity(sessions: SessionInboxEntry[]) {
-  const activity = useSessionActivityStore.getState();
-  for (const entry of sessions) {
-    if (entry.status && entry.status !== "unknown") activity.setRunStatus(entry.workspaceId, entry.sessionId, entry.status);
-  }
+  // One store update per answer: with many chats, one update per session ran
+  // every subscriber once per session and froze the window for seconds.
+  useSessionActivityStore.getState().setRunStatuses(sessions.flatMap(entry => (
+    entry.status && entry.status !== "unknown" ? [{ workspaceId: entry.workspaceId, sessionId: entry.sessionId, status: entry.status }] : []
+  )));
 }
 
 type ListedSession = { id: string; time?: { updated?: number; created?: number } };
@@ -24,6 +25,20 @@ export function inboxNeedsRefresh(entries: SessionInboxEntry[], listed: ListedSe
   return entries.some(entry => !ids.has(entry.sessionId) && entry.updatedAt >= oldest);
 }
 
+/** The inbox lists every chat of every project, so it names each project whose chats changed: only those lists are reloaded. */
+export function inboxReloadTargets(workspaces: RouteWorkspace[], sessions: SessionInboxEntry[], changed: Set<string>, listed: Record<string, ListedSession[]>) {
+  const byWorkspace = new Map<string, SessionInboxEntry[]>();
+  for (const entry of sessions) {
+    const group = byWorkspace.get(entry.workspaceId);
+    if (group) group.push(entry);
+    else byWorkspace.set(entry.workspaceId, [entry]);
+  }
+  return workspaces.filter(workspace => {
+    const id = workspaceServerId(workspace);
+    return changed.has(id) || inboxNeedsRefresh(byWorkspace.get(id) ?? [], listed[workspace.id] ?? []);
+  });
+}
+
 /** Metadata reconciliation covers background chats, reconnects and replies received while closed. */
 export function useSessionInbox(client: LegalworkServerClient | null, workspaces: RouteWorkspace[], listed: Record<string, ListedSession[]>, reload: (workspaces: RouteWorkspace[]) => Promise<unknown>) {
   const latest = useRef({ client, workspaces, listed, reload });
@@ -31,7 +46,6 @@ export function useSessionInbox(client: LegalworkServerClient | null, workspaces
   const workspaceKey = workspaces.map(workspace => workspace.id).join("|");
   useEffect(() => {
     if (!client) return;
-    let lastFullRefresh = 0;
     let previous: SessionInboxEntry[] = [];
     const poller = startRequestPolling(async signal => {
       const { sessions } = await latest.current.client!.sessionInbox(signal);
@@ -43,12 +57,7 @@ export function useSessionInbox(client: LegalworkServerClient | null, workspaces
       // full list downloads every thirty seconds to discover removed chats.
       for (const entry of previous) if (!ids.has(entry.sessionId)) changed.add(entry.workspaceId);
       previous = sessions;
-      const fullRefresh = Date.now() - lastFullRefresh >= 5 * 60_000;
-      const targets = latest.current.workspaces.filter(workspace => (
-        fullRefresh || changed.has(workspaceServerId(workspace)) ||
-        inboxNeedsRefresh(sessions.filter(entry => entry.workspaceId === workspaceServerId(workspace)), latest.current.listed[workspace.id] ?? [])
-      ));
-      if (fullRefresh) lastFullRefresh = Date.now();
+      const targets = inboxReloadTargets(latest.current.workspaces, sessions, changed, latest.current.listed);
       if (targets.length) await latest.current.reload(targets);
     }, { intervalMs: 5000, pauseWhenHidden: false });
     const unsubscribe = onSyncPoke(poke => { if (poke.sessions || poke.resync) poller.wake(); });

@@ -877,8 +877,13 @@ export function SessionRoute() {
   useSessionGroupSync({ workspaces, endpointForWorkspace });
   const seedWorkspaceActivitySessions = useSessionActivityStore((state) => state.seedWorkspaceSessions);
 
+  // One project's list answer re-seeds that project only, not all of them.
+  const seededSessionsRef = useRef(new Map<string, WorkspaceSessionGroup["sessions"]>());
   useEffect(() => {
     for (const group of workspaceSessionGroups) {
+      const seeded = seededSessionsRef.current.get(group.workspace.id);
+      if (seeded === group.sessions || (seeded?.length === 0 && group.sessions.length === 0)) continue;
+      seededSessionsRef.current.set(group.workspace.id, group.sessions);
       seedWorkspaceActivitySessions(group.workspace.id, group.sessions);
       const sessions = group.sessions.map(session => ({ id: session.id, parentID: session.parentID ?? undefined, title: session.title ?? "" }));
       seedInteractionSessions(group.workspace.id, sessions);

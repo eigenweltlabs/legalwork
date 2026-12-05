@@ -44,6 +44,15 @@ export function workspaceServerId(workspace: WorkspaceEndpointInput): string {
   return isRetiredRemoteWorkspace(workspace) ? "" : id;
 }
 
+// Endpoints are resolved per project on every render and every list answer.
+// Building the large client object each time cost seconds with 300 projects.
+let lastClient: { key: string; client: LegalworkServerClient } | null = null;
+function sharedClient(baseUrl: string, token: string | undefined, hostToken: string | undefined) {
+  const key = JSON.stringify([baseUrl, token, hostToken]);
+  if (lastClient?.key !== key) lastClient = { key, client: createLegalworkServerClient({ baseUrl, token, hostToken }) };
+  return lastClient.client;
+}
+
 /**
  * Resolve the right server endpoint for a workspace. Returns null when the
  * project is retired or no LegalWork server is connected yet. The returned object's `client`, `mountedBaseUrl`, and
@@ -62,11 +71,7 @@ export function resolveWorkspaceEndpoint(
   const localToken = (localServer.token ?? "").trim();
   const hostToken = localServer.hostToken?.trim() || undefined;
   const workspaceId = workspace.id.trim();
-  const client = localServer.localClient?.baseUrl === localBaseUrl.replace(/\/+$/, "") ? localServer.localClient : createLegalworkServerClient({
-    baseUrl: localBaseUrl,
-    token: localToken || undefined,
-    hostToken,
-  });
+  const client = localServer.localClient?.baseUrl === localBaseUrl.replace(/\/+$/, "") ? localServer.localClient : sharedClient(localBaseUrl, localToken || undefined, hostToken);
   const mountedBaseUrl = (
     buildLegalworkWorkspaceBaseUrl(localBaseUrl, workspaceId) ?? localBaseUrl
   ).replace(/\/+$/, "");
