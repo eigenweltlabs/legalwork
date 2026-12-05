@@ -54,7 +54,7 @@ Configuration changes can require an engine reload. Use the reload prompt when o
 
 Open **Settings > Updates** to see the current version, release channel and last check. Use the available check, download and install/restart controls. Background checking and automatic-download preferences are separate. A check reporting an error or unsupported runtime does not mean the app is up to date. Active work can block or warn before restart. Browser/development/package-manager environments may not support the same updater as an installed desktop build.
 
-After Home opens, the AI can need a few more seconds to start. The composer then shows **AI is starting – you can send in a moment**. You can already type your message; the send button becomes available when the AI is ready.
+After Home opens, the AI can need a few more seconds to start. The composer then shows **AI is starting. You can send in a moment.** You can already type your message; the send button becomes available when the AI is ready.
 
 If the desktop app is stuck on its startup or migration screen, click **Check for updates** in the bottom-right corner. It opens the Updates controls before the workspace finishes loading. The controls stay open if startup finishes while you are using them. During an active migration, keep LegalWork open until it finishes.
 
