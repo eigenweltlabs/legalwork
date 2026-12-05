@@ -55,7 +55,10 @@ import {
   writeWorkspaceOrderIds,
 } from "./session-memory";
 import { isSessionIndexRoute, legacySessionRoute, wikiWorkspaceRoute, workspaceSessionRoute } from "./workspace-routes";
+import { loadFirstThenFew } from "./load-first-then-few";
 
+
+const BACKGROUND_SESSION_LOADS = 4;
 export type UseWorkspaceRouteStateInput = {
   pageWorkspace?: RouteWorkspace | null;
   /** Invoked when the legalwork-server settings-changed event fires (the route bumps its settings version). */
@@ -233,6 +236,9 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       const MAX_ATTEMPTS = 6;
       const backoffMs = (attempt: number) => Math.min(500 * Math.pow(2, attempt), 4_000);
 
+      // The first project is the one on screen. The others load a few at a
+      // time so hundreds of projects do not queue in front of it on the server.
+      const warmupRetry = workspaces.length <= BACKGROUND_SESSION_LOADS;
       const fetchOnce = async (workspace: RouteWorkspace, attempt: number): Promise<void> => {
         if (isProjectRemoving(workspace.id) || !workspacesRef.current.some(item => item.id === workspace.id)) return;
         const endpoint = endpointForWorkspace(workspace);
@@ -277,7 +283,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           // load, OpenCode may still be warming up its index.  Schedule a
           // single delayed retry so the sidebar doesn't stay permanently
           // empty while the managed engine finishes starting.
-          if (items.length === 0 && attempt === 0) {
+          if (items.length === 0 && attempt === 0 && warmupRetry) {
             window.setTimeout(() => {
               if (backgroundSessionLoadInFlight.current.get(workspace.id)) return;
               backgroundSessionLoadInFlight.current.delete(workspace.id);
@@ -314,7 +320,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         }
       };
 
-      await Promise.all(workspaces.map((workspace) => fetchOnce(workspace, 0)));
+      await loadFirstThenFew(workspaces, BACKGROUND_SESSION_LOADS, workspace => fetchOnce(workspace, 0));
     },
     [endpointForWorkspace, mergeFetchedSessionsWithPending],
   );

@@ -1,5 +1,5 @@
 import { ApiError } from "./errors.js";
-import { writeLegalworkRuntimeConfigFile } from "./legalwork-runtime-config.js";
+import { activateEngineProject, writeLegalworkRuntimeConfigFile } from "./legalwork-runtime-config.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 const publications = new WeakMap<ServerConfig, Promise<void>>();
@@ -32,10 +32,20 @@ export function commitRegisteredEngineProjects<T>(config: ServerConfig, save: ()
 
 export const publishRegisteredEngineProjects = (config: ServerConfig) => commitRegisteredEngineProjects(config, async () => {});
 
-export async function awaitRegisteredEngineProjects(config: ServerConfig): Promise<void> {
+/** Wait for registry changes; with a project, also publish its engine
+ * configuration if this is its first use. A failed publication leaves the
+ * project unadmitted and is retried on the next request. */
+export async function awaitRegisteredEngineProjects(config: ServerConfig, workspace?: WorkspaceInfo): Promise<void> {
   let pending: Promise<void> | undefined;
   while (pending !== publications.get(config)) {
     pending = publications.get(config);
     await pending;
+  }
+  if (!workspace || !config.engineConfigurationMode || !config.opencodeBaseUrl) return;
+  try { await activateEngineProject(config, workspace); }
+  catch (cause) {
+    const error = new ApiError(503, "project_engine_setup_failed", "This project's AI configuration could not be applied. Retry before sending a task.");
+    error.cause = cause;
+    throw error;
   }
 }
