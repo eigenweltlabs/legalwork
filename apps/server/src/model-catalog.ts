@@ -13,13 +13,22 @@ const cacheSchema = z.object({ fetchedAt: z.number(), catalog: modelCatalogSchem
 const REFRESH_MS = 60 * 60 * 1000;
 type CatalogCache = z.infer<typeof cacheSchema>;
 
-async function writeJson(path: string, value: unknown) {
+async function writeJson(path: string, value: unknown, serialized?: Uint8Array) {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, JSON.stringify(value), { mode: 0o600, flag: "wx" });
+    await writeFile(temporary, serialized ?? JSON.stringify(value), { mode: 0o600, flag: "wx" });
     await rename(temporary, path);
   } finally { await rm(temporary, { force: true }); }
+}
+
+// The catalog is several MB of JSON. Serialising it per request blocked the server's
+// event loop for 0.6 s in the lab; it changes at most once per refresh, so keep its bytes.
+const serializedCatalogs = new WeakMap<object, Uint8Array<ArrayBuffer>>();
+function serializedCatalog(catalog: CatalogCache["catalog"]) {
+  let body = serializedCatalogs.get(catalog);
+  if (!body) serializedCatalogs.set(catalog, body = new TextEncoder().encode(JSON.stringify(catalog)));
+  return body;
 }
 
 /** One persisted switch gates both engine background refreshes and user refreshes. */
@@ -94,7 +103,8 @@ export class ModelCatalog {
   }
 
   private saveEngineCatalog(catalog: CatalogCache["catalog"]) {
-    return writeJson(this.engineFilePath, catalog);
+    // The engine file and the relay answer are the same JSON: serialise once, here.
+    return writeJson(this.engineFilePath, catalog, serializedCatalog(catalog));
   }
 
   async get(refresh = false): Promise<CatalogCache["catalog"]> {
@@ -153,7 +163,7 @@ export function modelCatalogFor(config: ServerConfig) {
 }
 
 export async function modelCatalogResponse(catalog: ModelCatalog) {
-  try { return Response.json(await catalog.get(), { headers: { "Cache-Control": "no-store" } }); }
+  try { return new Response(serializedCatalog(await catalog.get()), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }); }
   catch { return Response.json({ error: "model catalog unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } }); }
 }
 
