@@ -13,6 +13,7 @@
  * Types only, so the Electron side can import them; the runtime checks are in
  * host-channel-schema.ts.
  */
+import type { WordAddinConfig } from "./types.js";
 import type { HostApprovalRequest, StartupSupportView, SupportTicketChoice } from "@legalwork/types/desktop-ipc";
 import type { AudioRecordingDetail, AudioRecordingMeta } from "@legalwork/types/audio";
 
@@ -52,6 +53,8 @@ export type ServerConfigView = {
   opencodeBaseUrl?: string;
   opencodeUsername?: string;
   opencodePassword?: string;
+  /** The Word add-in listener settings (the host turns it on and off). */
+  wordAddin?: WordAddinConfig;
   workspaces: Array<{
     id: string; path: string; contentPath?: string; previousPath?: string; directory?: string;
     baseUrl?: string; opencodeUsername?: string; opencodePassword?: string;
@@ -69,6 +72,10 @@ export type ServerProcessView = {
 export type ServerCalls = {
   view: Call<[], ServerProcessView>;
   invalidateRawHttpTrust: Call<[], null>;
+  /** Turns the Word add-in listener on or off in the running server; answers the bound port. */
+  setWordAddin: Call<[wordAddin: WordAddinConfig], number | null>;
+  /** The network may be back: profiles waiting for the platform try again now. */
+  networkMayBeBack: Call<[], null>;
   stop: Call<[], null>;
   startupSupport: Call<[includeContact: boolean], StartupSupportView>;
   vaultReady: Call<[], null>;

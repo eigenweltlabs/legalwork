@@ -75,6 +75,7 @@ export function runServerHost(port: HostPort, platform: HostPlatform) {
           opencodeBaseUrl: current.opencodeBaseUrl,
           opencodeUsername: current.opencodeUsername,
           opencodePassword: current.opencodePassword,
+          wordAddin: current.wordAddin,
           workspaces: current.workspaces.map(workspace => ({
             id: workspace.id, path: workspace.path, contentPath: workspace.contentPath, previousPath: workspace.previousPath,
             directory: workspace.directory, baseUrl: workspace.baseUrl,
@@ -86,6 +87,11 @@ export function runServerHost(port: HostPort, platform: HostPlatform) {
       };
     },
     async invalidateRawHttpTrust() { server?.invalidateRawHttpTrust(); return null; },
+    async setWordAddin(wordAddin) {
+      if (!server) throw new Error("The server is not running.");
+      return server.setWordAddin(wordAddin);
+    },
+    async networkMayBeBack() { server?.networkMayBeBack(); return null; },
     async stop() {
       const current = server;
       server = null;
