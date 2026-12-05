@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { BackOfficeStore } from "./store.js";
+import { authenticateBackOfficeJournalInSlices } from "./journal.js";
 import { openSqlite } from "../runtime-db.js";
 import {
   openBackOfficeAuditStorage,
@@ -674,4 +675,56 @@ test("sync verification authenticates cached ciphertext again after an independe
   store.db.run("UPDATE bo_journal_entries SET sealed='{}' WHERE rowid=(SELECT max(rowid) FROM bo_journal_entries)");
   store.db.exec(guard);
   expect(() => store.checkIntegrity()).toThrow();
+});
+
+async function persistedJournal(records: number) {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-audit-slices-"));
+  directories.push(root);
+  const path = join(root, "runtime.sqlite"), directory = join(root, "audit");
+  const store = new BackOfficeStore(await openSqlite(path), await openBackOfficeAuditStorage(directory, false));
+  for (let index = 0; index < records; index++)
+    store.saveRecord("local", owner, { objectId: "people", revision: 0, values: { name: `PERF-${index}` } });
+  store.close();
+  return { db: await openSqlite(path), storage: await openBackOfficeAuditStorage(directory, true) };
+}
+
+test("journal entries are authenticated in slices that let other work run, and the store still verifies in full", async () => {
+  const { db, storage } = await persistedJournal(60);
+  let ticks = 0, running = true;
+  const tick = () => { ticks++; if (running) setImmediate(tick); };
+  setImmediate(tick);
+  await authenticateBackOfficeJournalInSlices(db, storage, 0);
+  running = false;
+  expect(ticks).toBeGreaterThan(10);
+  const store = new BackOfficeStore(db, storage);
+  stores.push(store);
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
+
+test("an entry changed after it was authenticated in slices is rejected when the store opens", async () => {
+  const { db, storage } = await persistedJournal(3);
+  await authenticateBackOfficeJournalInSlices(db, storage);
+  const guard = String(db.get("SELECT sql FROM sqlite_schema WHERE name='bo_journal_entries_no_update'")?.sql);
+  db.exec("DROP TRIGGER bo_journal_entries_no_update");
+  db.run("UPDATE bo_journal_entries SET sealed='{}' WHERE rowid=(SELECT max(rowid) FROM bo_journal_entries)");
+  db.exec(guard);
+  try {
+    expect(() => new BackOfficeStore(db, storage)).toThrow();
+  } finally {
+    db.close();
+  }
+});
+
+test("a tampered entry stops the sliced pass without accepting it, and the store reports it", async () => {
+  const { db, storage } = await persistedJournal(3);
+  const guard = String(db.get("SELECT sql FROM sqlite_schema WHERE name='bo_journal_entries_no_update'")?.sql);
+  db.exec("DROP TRIGGER bo_journal_entries_no_update");
+  db.run("UPDATE bo_journal_entries SET sealed='{}' WHERE rowid=(SELECT min(rowid) FROM bo_journal_entries)");
+  db.exec(guard);
+  await authenticateBackOfficeJournalInSlices(db, storage);
+  try {
+    expect(() => new BackOfficeStore(db, storage)).toThrow();
+  } finally {
+    db.close();
+  }
 });
