@@ -24,11 +24,11 @@ async function fixture() {
   const { state } = await import(pathToFileURL(platform).href);
   const events = [];
   const manager = createOfficeAddinManager({ app: { getPath: () => data, getVersion: () => "0.0.0" }, locateServerDist: () => dist, locatePaneDist: () => null,
-    requestServerRestart: async () => { events.push("restart"); }, onTrustStoreChanged: () => { events.push("trust-changed"); } });
+    applyListenerState: async () => { events.push("listener"); }, onTrustStoreChanged: () => { events.push("trust-changed"); } });
   return { state, manager, events, data, close: () => rm(root, { recursive: true, force: true }) };
 }
 
-test("successful explicit trust invalidates before a later manifest failure, without a restart or certificate IPC", async () => {
+test("successful explicit trust invalidates before a later manifest failure, without a listener change or certificate IPC", async () => {
   const f = await fixture();
   try {
     f.state.manifestOK = false;
@@ -45,7 +45,7 @@ test("skipped or failed OS trust never emits the successful-change notification"
       f.state.trusted = trusted; f.state.trustOK = false;
       const result = await f.manager.install("word");
       assert.equal(result.ok, trusted);
-      assert.deepEqual(f.events, trusted ? ["restart"] : []);
+      assert.deepEqual(f.events, trusted ? ["listener"] : []);
     } finally { await f.close(); }
   }
 });
@@ -60,7 +60,7 @@ test("only a successful explicit final uninstall invalidates trust, preserving d
     assert.deepEqual(f.events, []); assert.equal(f.manager.readState().apps.word, true);
     f.state.untrustOK = true;
     assert.equal((await f.manager.uninstall("word")).ok, true);
-    assert.deepEqual(f.events, ["trust-changed", "restart"]); assert.equal(f.manager.readState().apps.word, false);
+    assert.deepEqual(f.events, ["trust-changed", "listener"]); assert.equal(f.manager.readState().apps.word, false);
   } finally { await f.close(); }
 });
 
@@ -110,6 +110,6 @@ test("the trust prompt is awaited without blocking the main process", async () =
     assert.equal(served, true); assert.deepEqual(f.events, []);
     answer({ ok: true });
     assert.equal((await install).ok, true);
-    assert.deepEqual(f.events, ["trust-changed", "restart"]);
+    assert.deepEqual(f.events, ["trust-changed", "listener"]);
   } finally { await f.close(); }
 });

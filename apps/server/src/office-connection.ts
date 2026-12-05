@@ -41,6 +41,11 @@ export class OfficeConnectionService {
 
   constructor(private installationToken?: string) {}
 
+  /** Switch the add-in credential when the desktop turns the listener on or off without a restart. */
+  setInstallationToken(token: string | undefined) {
+    this.installationToken = token;
+  }
+
   private origin(request: Request): string {
     const url = new URL(request.url);
     const authority = request.headers.get("host") ?? url.host;

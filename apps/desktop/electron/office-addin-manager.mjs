@@ -43,9 +43,9 @@ function logError(message) {
  * @param {() => string | null} deps.locateServerDist  Directory holding the built server (word-addin.js), or null.
  * @param {() => string | null} deps.locatePaneDist    Directory holding the built task pane bundle, or null.
  * @param {() => void} [deps.onTrustStoreChanged] Host-only transport invalidation after a successful explicit OS trust change.
- * @param {() => Promise<unknown>} deps.requestServerRestart  Restart the embedded server so listener state applies.
+ * @param {() => Promise<unknown>} deps.applyListenerState  Turn the add-in listener on or off in the running server.
  */
-export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist, requestServerRestart, onTrustStoreChanged }) {
+export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist, applyListenerState, onTrustStoreChanged }) {
   const userDataDir = app.getPath("userData");
   const certDir = join(userDataDir, "office-addin-certs");
   const statePath = join(userDataDir, "office-addins.json");
@@ -227,14 +227,14 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
     return null;
   }
 
-  async function applyListenerState(steps) {
+  async function applyListener(steps) {
     try {
-      await requestServerRestart();
+      await applyListenerState();
       steps.push({ step: "listener", ok: true });
     } catch (error) {
       const detail = String(error?.message ?? error);
       steps.push({ step: "listener", ok: false, error: detail });
-      logError(`server restart failed: ${detail}`);
+      logError(`add-in listener update failed: ${detail}`);
     }
   }
 
@@ -312,7 +312,7 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
 
     state.apps[appId] = true;
     writeState({ ...state, installedAt: state.installedAt ?? Date.now() });
-    await applyListenerState(steps);
+    await applyListener(steps);
 
     return { ok: true, steps, status: await status() };
   }
@@ -358,7 +358,7 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
     }
 
     writeState({ apps: nextApps, port: state.port, installedAt: lastOne ? null : state.installedAt });
-    await applyListenerState(steps);
+    await applyListener(steps);
 
     return { ok: true, steps, status: await status() };
   }
