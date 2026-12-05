@@ -19,6 +19,7 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 type WriteLinks = (db: SqliteHandle, id: string) => void;
 export class CalendarStore {
   private constructor(private db: SqliteHandle) {}
+  private readonly parsedForReminders = new Map<string, { data: string; item: CalendarItem }>();
   static async open(path: string) {
     await mkdir(dirname(path), { recursive: true });
     const db = await openSqlite(path);
@@ -40,11 +41,24 @@ export class CalendarStore {
   list(projectId: string, deleted = false): CalendarItem[] {
     return this.db.all("SELECT data FROM calendar_items WHERE project_id = ?", [projectId]).map(row => CalendarItemSchema.parse(JSON.parse(String(row.data)))).filter(item => deleted || !item.deletedAt);
   }
-  /** Active entries that have reminders: the only ones the reminder claim can act on (most imported entries have none). */
-  listWithReminders(projectId: string): CalendarItem[] {
-    return this.db.all(`SELECT data FROM calendar_items WHERE project_id = ? AND json_extract(data, '$.status') = 'active'
-      AND json_extract(data, '$.deletedAt') IS NULL AND json_array_length(data, '$.reminders') > 0`, [projectId])
-      .map(row => CalendarItemSchema.parse(JSON.parse(String(row.data))));
+  /**
+   * Active entries that have reminders: the only ones the reminder claim can act on (imported entries have none).
+   * The claim runs every minute over all projects, so the text test skips entries without reminders before
+   * parsing, and parsed entries are kept until their stored text changes. Callers must not modify the result.
+   */
+  listWithReminders(projectId: string): readonly CalendarItem[] {
+    const result: CalendarItem[] = [];
+    for (const row of this.db.all(`SELECT id, data FROM calendar_items WHERE project_id = ? AND instr(data, '"reminders":[]') = 0`, [projectId])) {
+      const id = String(row.id), data = String(row.data), cached = this.parsedForReminders.get(id);
+      let item = cached?.data === data ? cached.item : null;
+      if (!item) {
+        item = CalendarItemSchema.parse(JSON.parse(data));
+        if (this.parsedForReminders.size >= 10000) this.parsedForReminders.clear();
+        this.parsedForReminders.set(id, { data, item });
+      }
+      if (item.status === "active" && !item.deletedAt && item.reminders.length) result.push(item);
+    }
+    return result;
   }
   get(projectId: string, id: string): CalendarItem {
     const row = this.db.get("SELECT data FROM calendar_items WHERE project_id = ? AND id = ?", [projectId, id]);
