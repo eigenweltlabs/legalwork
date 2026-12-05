@@ -137,6 +137,205 @@ export async function confirmChunk(
   return current?.uploadedAt ? "stored" : "missing";
 }
 
+// --- Batches (sync v2: POST …/sync/plan and …/sync/commit) -------------------------
+//
+// The same rows and objects as above, for up to hundreds of files per
+// request: one query for what is there, storage calls in parallel, one
+// statement for what changed. A plan hands out links for every chunk a file
+// lacks (not a few at a time); the commit asks storage for what was staged
+// and copies it into place, instead of one confirm request per chunk.
+
+/** One file's content: its hash and size. */
+export type BlobRef = { sha256: string; size: number };
+/** One chunk to upload: its index, its exact size, and the link that takes exactly that. */
+export type ChunkUpload = { index: number; size: number; url: string };
+
+/** Storage calls in flight at once for one batch (size checks, copies, link signing). */
+const BATCH_STORAGE_CONCURRENCY = 32;
+/** How long a plan's upload links work: a whole batch, uploaded several at a time, on a slow line. */
+export const PLAN_LINK_SECONDS = 15 * 60;
+
+const blobKey = (blob: BlobRef) => `${blob.sha256}:${blob.size}`;
+
+/** `run` over `items`, at most `limit` at once, results in order. */
+export async function eachLimited<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+function uniqueBlobs(blobs: BlobRef[]): BlobRef[] {
+  return [...new Map(blobs.map((blob) => [blobKey(blob), blob])).values()];
+}
+
+/** Every chunk row of these contents in the project, by `sha256:index`. */
+async function chunkRows(projectId: string, blobs: BlobRef[]) {
+  const shas = [...new Set(blobs.map((blob) => blob.sha256))];
+  if (shas.length === 0) return new Map<string, { objectKey: string; uploadedAt: Date | null }>();
+  const rows = await db
+    .select({ sha256: projectBlobChunks.sha256, index: projectBlobChunks.chunkIndex, objectKey: projectBlobChunks.objectKey, uploadedAt: projectBlobChunks.uploadedAt })
+    .from(projectBlobChunks)
+    .where(and(eq(projectBlobChunks.projectId, projectId), inArray(projectBlobChunks.sha256, shas)));
+  return new Map(rows.map((row) => [`${row.sha256}:${row.index}`, { objectKey: row.objectKey, uploadedAt: row.uploadedAt }]));
+}
+
+/**
+ * Upload links for every chunk these files lack, all at once: none for a
+ * chunk stored already (a rename or copy costs nothing) or staged already at
+ * its size (an interrupted upload resumes). A file whose links would pass
+ * `maxLinks` for the batch is `"later"`: the machine plans it again.
+ */
+export async function planChunkUploads(
+  projectId: string,
+  blobs: BlobRef[],
+  maxLinks: number,
+): Promise<Map<string, ChunkUpload[] | "later">> {
+  const planned = new Map<string, ChunkUpload[] | "later">();
+  const wanted = uniqueBlobs(blobs);
+  const known = await chunkRows(projectId, wanted);
+  const store = objectStore();
+  // Staged before and not counted yet: storage says whether the bytes are there.
+  const staged = wanted.flatMap((blob) =>
+    Array.from({ length: chunkCount(blob.size) }, (_, index) => ({ blob, index, row: known.get(`${blob.sha256}:${index}`) }))
+      .filter((chunk) => chunk.row !== undefined && chunk.row.uploadedAt === null),
+  );
+  const stagedSizes = await eachLimited(staged, BATCH_STORAGE_CONCURRENCY, (chunk) => store.size(chunk.row!.objectKey));
+  const ready = new Set(staged.flatMap((chunk, at) => (stagedSizes[at] === chunkSize(chunk.blob.size, chunk.index) ? [`${chunk.blob.sha256}:${chunk.index}`] : [])));
+
+  let budget = maxLinks;
+  const toLink: { blob: BlobRef; index: number; objectKey: string | null }[] = [];
+  for (const blob of wanted) {
+    const needed = Array.from({ length: chunkCount(blob.size) }, (_, index) => index).filter((index) => {
+      const row = known.get(`${blob.sha256}:${index}`);
+      return !row?.uploadedAt && !ready.has(`${blob.sha256}:${index}`);
+    });
+    if (needed.length > budget) {
+      planned.set(blobKey(blob), "later");
+      continue;
+    }
+    budget -= needed.length;
+    planned.set(blobKey(blob), []);
+    for (const index of needed) toLink.push({ blob, index, objectKey: known.get(`${blob.sha256}:${index}`)?.objectKey ?? null });
+  }
+
+  // Rows for chunks never asked for before, in one statement; a request just before may have made some.
+  const unclaimed = toLink.filter((chunk) => chunk.objectKey === null);
+  if (unclaimed.length > 0) {
+    const made = await db
+      .insert(projectBlobChunks)
+      .values(unclaimed.map((chunk) => ({
+        projectId,
+        sha256: chunk.blob.sha256,
+        chunkIndex: chunk.index,
+        objectKey: newObjectKey(`uploads/projects/${projectId}/${chunk.blob.sha256}/${chunk.index}`),
+      })))
+      .onConflictDoNothing()
+      .returning({ sha256: projectBlobChunks.sha256, index: projectBlobChunks.chunkIndex, objectKey: projectBlobChunks.objectKey });
+    const keys = new Map(made.map((row) => [`${row.sha256}:${row.index}`, row.objectKey]));
+    if (made.length < unclaimed.length) {
+      for (const [key, row] of await chunkRows(projectId, unclaimed.map((chunk) => chunk.blob))) if (!keys.has(key)) keys.set(key, row.objectKey);
+    }
+    for (const chunk of unclaimed) {
+      const objectKey = keys.get(`${chunk.blob.sha256}:${chunk.index}`);
+      if (objectKey === undefined) throw new Error("a chunk was removed while it was being claimed");
+      chunk.objectKey = objectKey;
+    }
+  }
+
+  const links = await eachLimited(toLink, BATCH_STORAGE_CONCURRENCY, (chunk) =>
+    store.uploadLink(chunk.objectKey!, chunkSize(chunk.blob.size, chunk.index), PLAN_LINK_SECONDS));
+  toLink.forEach((chunk, at) => {
+    const list = planned.get(blobKey(chunk.blob));
+    if (Array.isArray(list)) list.push({ index: chunk.index, size: chunkSize(chunk.blob.size, chunk.index), url: links[at] });
+  });
+  return planned;
+}
+
+/** A plan's answer for one file: its links, or "later". */
+export function plannedFor(plan: Map<string, ChunkUpload[] | "later">, blob: BlobRef): ChunkUpload[] | "later" {
+  return plan.get(blobKey(blob)) ?? [];
+}
+
+/**
+ * Count what machines staged for these files: each staged chunk of the right
+ * size is copied to a name no link ever pointed to (as a confirm does), all
+ * of them in parallel and counted in one statement; one of the wrong size is
+ * removed. Returns, per file (`sha256:size`), the chunks still missing.
+ * The staging objects left behind are recorded for deletion by the
+ * `project_blob_chunks` trigger, and expire with the bucket's rule anyway.
+ */
+export async function promoteStagedChunks(projectId: string, blobs: BlobRef[]): Promise<Map<string, number[]>> {
+  const wanted = uniqueBlobs(blobs);
+  const known = await chunkRows(projectId, wanted);
+  const present = new Set<string>();
+  const candidates: { blob: BlobRef; index: number; staging: string }[] = [];
+  for (const blob of wanted) {
+    for (let index = 0; index < chunkCount(blob.size); index++) {
+      const row = known.get(`${blob.sha256}:${index}`);
+      if (row?.uploadedAt) present.add(`${blob.sha256}:${index}`);
+      else if (row) candidates.push({ blob, index, staging: row.objectKey });
+    }
+  }
+  const store = objectStore();
+  const copied = await eachLimited(candidates, BATCH_STORAGE_CONCURRENCY, async (chunk) => {
+    const size = await store.size(chunk.staging);
+    if (size === null) return null;
+    if (size !== chunkSize(chunk.blob.size, chunk.index)) {
+      // As a confirm does: the next upload starts clean.
+      await store.remove([chunk.staging]).catch(() => undefined);
+      return null;
+    }
+    const placed = newObjectKey(`projects/${projectId}/${chunk.blob.sha256}/${chunk.index}`);
+    try {
+      await store.copy(chunk.staging, placed);
+    } catch {
+      await discardUntrackedObject(placed);
+      return null;
+    }
+    return { ...chunk, placed };
+  });
+  const promoted = copied.filter((chunk): chunk is NonNullable<typeof chunk> => chunk !== null);
+  if (promoted.length > 0) {
+    let counted: Set<string>;
+    try {
+      const values = sql.join(promoted.map((chunk) => sql`(${chunk.blob.sha256}, ${chunk.index}::int, ${chunk.staging}, ${chunk.placed})`), sql`, `);
+      const updated = await db.execute<{ sha256: string; chunk_index: number }>(sql`
+        UPDATE project_blob_chunks AS chunk SET object_key = v.placed, uploaded_at = now()
+        FROM (VALUES ${values}) AS v(sha256, chunk_index, staging, placed)
+        WHERE chunk.project_id = ${projectId}::uuid AND chunk.sha256 = v.sha256 AND chunk.chunk_index = v.chunk_index
+          AND chunk.object_key = v.staging AND chunk.uploaded_at IS NULL
+        RETURNING chunk.sha256, chunk.chunk_index`);
+      counted = new Set(updated.rows.map((row) => `${row.sha256}:${Number(row.chunk_index)}`));
+    } catch (error) {
+      await eachLimited(promoted, BATCH_STORAGE_CONCURRENCY, (chunk) => discardUntrackedObject(chunk.placed));
+      throw error;
+    }
+    for (const key of counted) present.add(key);
+    // Counted by a request at the same time, or dropped meanwhile: these copies are not needed.
+    const raced = promoted.filter((chunk) => !counted.has(`${chunk.blob.sha256}:${chunk.index}`));
+    if (raced.length > 0) {
+      await eachLimited(raced, BATCH_STORAGE_CONCURRENCY, (chunk) => discardUntrackedObject(chunk.placed));
+      for (const [key, row] of await chunkRows(projectId, raced.map((chunk) => chunk.blob))) if (row.uploadedAt) present.add(key);
+    }
+  }
+  return new Map(wanted.map((blob) => [
+    blobKey(blob),
+    Array.from({ length: chunkCount(blob.size) }, (_, index) => index).filter((index) => !present.has(`${blob.sha256}:${index}`)),
+  ]));
+}
+
+/** The chunks one file still lacks after `promoteStagedChunks`. */
+export function missingFor(missing: Map<string, number[]>, blob: BlobRef): number[] {
+  return missing.get(blobKey(blob)) ?? Array.from({ length: chunkCount(blob.size) }, (_, index) => index);
+}
+
 /** Which of a file's chunks are not uploaded and confirmed yet. */
 export async function missingChunks(projectId: string, sha256: string, size: number): Promise<number[]> {
   const rows = await db

@@ -51,8 +51,8 @@ export type ObjectStore = {
   /** Copy an object within the bucket, without the bytes passing through here. */
   copy(from: string, to: string): Promise<void>;
   remove(keys: string[], signal?: AbortSignal): Promise<void>;
-  /** A link that uploads exactly `size` bytes to this one object, briefly; storage refuses any other size. */
-  uploadLink(key: string, size: number): Promise<string>;
+  /** A link that uploads exactly `size` bytes to this one object, briefly (`seconds`); storage refuses any other size. */
+  uploadLink(key: string, size: number, seconds?: number): Promise<string>;
   /** A link that downloads this one object, briefly. */
   downloadLink(key: string): Promise<string>;
 };
@@ -192,12 +192,12 @@ function s3Store(settings: S3Settings, google: GoogleIdentity | null): ObjectSto
         void removeAll().then(resolve, reject).finally(() => abortSignal.removeEventListener("abort", aborted));
       });
     },
-    uploadLink(key, size) {
+    uploadLink(key, size, seconds = UPLOAD_LINK_SECONDS) {
       if (google) {
-        return googleSignedLink(google, { endpoint, region: settings.region, bucket: Bucket, key, method: "PUT", seconds: UPLOAD_LINK_SECONDS, size });
+        return googleSignedLink(google, { endpoint, region: settings.region, bucket: Bucket, key, method: "PUT", seconds, size });
       }
       return getSignedUrl(client, new PutObjectCommand({ Bucket, Key: key, ContentLength: size }), {
-        expiresIn: UPLOAD_LINK_SECONDS,
+        expiresIn: seconds,
         signableHeaders: new Set(["content-length"]),
       });
     },
