@@ -716,7 +716,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
     queryKey: ["office-recorder-live-transcript", props.workspaceId],
     queryFn: () => props.client.getRecorderLiveTranscript(props.workspaceId),
     enabled: officeAddinRuntime,
-    refetchInterval: officeAddinRuntime ? 1_000 : false,
+    // Re-read when the pane is used (focus) and after its own toggles, not every second.
+    refetchOnWindowFocus: "always",
     retry: false,
   });
   const officeRecorderStatus = officeRecorderQuery.data;
@@ -864,7 +865,9 @@ export function SessionSurface(props: SessionSurfaceProps) {
       useSessionActivityStore.getState().setRunStatus(props.workspaceId, props.sessionId, status);
       return status;
     },
-    refetchInterval: props.active === false ? false : 2_000,
+    // The pane hears run status on the engine's event stream; it re-reads on focus.
+    // A surface that is not active does not poll either.
+    refetchInterval: props.active === false || officeAddinRuntime ? false : 2_000,
     refetchOnWindowFocus: "always",
   });
   const statusState = statusQuery.data ?? currentSnapshot?.status ?? IDLE_STATUS;
