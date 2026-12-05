@@ -64,6 +64,7 @@ import { createOpenComputerUseIntegration } from "./open-computer-use.mjs";
 import { assistantRecorderLibrary } from "./audio/assistant-recorder.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
 import { windowAppearanceOptions, windowsTitleBarOverlay } from "./window-chrome.mjs";
+import { createStartupGate, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
 import { createHttpRequests } from "./http-requests.mjs";
 import { createEventStreams } from "./event-streams.mjs";
 import { BROWSER_PRELOAD_CHANNELS, createBrowserPanel } from "./browser-panel.mjs";
@@ -2938,7 +2939,12 @@ const desktopCommandHandlers = {
   },
 };
 
+// The window is created before main-process initialization has finished;
+// desktop commands wait for it so they see the same state as before.
+const mainInitialized = createStartupGate();
+
 async function handleDesktopInvoke(event, command, ...args) {
+  await mainInitialized.opened;
   const handler = desktopCommandHandlers[command];
   if (!handler) {
     throw new Error(`Electron desktop bridge method is not implemented yet: ${command}`);
@@ -2991,6 +2997,7 @@ async function createMainWindow() {
   }
 
   mainWindow.once("ready-to-show", () => {
+    startupMark("window-ready-to-show");
     if (isDevMode) {
       mainWindow?.setTitle(APP_NAME);
     }
@@ -3380,6 +3387,32 @@ if (!app.requestSingleInstanceLock()) {
     pinWindowsProcessQoS([process.pid]);
     installMediaPermissionHandlers(session, () => mainWindow, { isLoopbackCaptureArmed });
     applicationMenu.install();
+    startupMark("main-ready");
+
+    // Window first: the renderer loads its bundle and paints while the rest of
+    // start-up runs. A launch into the background (login item) keeps the old order.
+    queueDeepLinks(forwardedDeepLinks(process.argv));
+    if (process.platform === "darwin" && !startHiddenPending) {
+      try {
+        startHiddenPending = app.getLoginItemSettings().wasOpenedAtLogin === true;
+      } catch {
+        // Login-item status is a convenience; never block startup on it.
+      }
+    }
+    const earlyWindow = startHiddenPending ? null : createMainWindow();
+    if (earlyWindow) startupMark("window-created");
+    if (mainWindow && process.platform === "win32") {
+      // Show the window at once, in the colour of its title bar, instead of after
+      // the renderer's first frame; the renderer paints into it as it loads.
+      mainWindow.setBackgroundColor(windowsTitleBarOverlay(nativeTheme.shouldUseDarkColors, false).color);
+      mainWindow.show();
+      startupMark("window-shown");
+    }
+    // Importing the embedded server freezes this process for seconds. With the
+    // window already open, start it once the renderer has loaded (or after 3 s),
+    // so the first paint does not wait on that freeze. The renderer's own
+    // runtimeBootstrap request starts it earlier when it comes first.
+    const serverStartSignal = mainWindow ? rendererLoadedOrTimeout(mainWindow.webContents, 3_000) : Promise.resolve("no-window");
     await runtimeManager.prepareFreshRuntime().catch(() => undefined);
 
     // Use Tauri's existing workspace state file as canonical so rollback and
@@ -3439,16 +3472,10 @@ if (!app.requestSingleInstanceLock()) {
     await uiControlServer.start().catch((error) => {
       console.warn("[ui-control] failed to start", error);
     });
-    runtimeBootstrapPromise = bootRuntimeForSelectedWorkspace().catch(describeRuntimeBootFailure);
-
-    queueDeepLinks(forwardedDeepLinks(process.argv));
-    if (process.platform === "darwin" && !startHiddenPending) {
-      try {
-        startHiddenPending = app.getLoginItemSettings().wasOpenedAtLogin === true;
-      } catch {
-        // Login-item status is a convenience; never block startup on it.
-      }
-    }
+    void serverStartSignal.then((reason) => {
+      startupMark(`server-start:${runtimeBootstrapPromise ? "renderer-request" : reason}`);
+      return ensureRuntimeBootstrap();
+    }).then(() => startupMark("runtime-ready"));
     await systemDictation.initialize();
     // The first meeting probe starts a PowerShell helper (up to 8 s on a busy
     // machine). The window does not need its answer; its status arrives through onChange.
@@ -3488,8 +3515,10 @@ if (!app.requestSingleInstanceLock()) {
       },
     });
     powerLifecycle.start();
+    mainInitialized.open();
+    startupMark("main-initialized");
 
-    const win = await createMainWindow();
+    const win = await (earlyWindow ?? createMainWindow());
     win.webContents.on("did-finish-load", () => {
       flushPendingDeepLinks();
     });
