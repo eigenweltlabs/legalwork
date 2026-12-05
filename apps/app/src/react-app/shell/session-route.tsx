@@ -526,6 +526,7 @@ export function SessionRoute() {
     refreshRouteState,
     reconnect,
     loadWorkspaceSessionsInBackground,
+    loadShownSessionLists,
     rememberPendingCreatedSession,
     handleRuntimeSessionLoaded,
     handleRuntimeSessionUpdated,
@@ -705,7 +706,7 @@ export function SessionRoute() {
   // The server says when projects or tasks changed here: what shows them re-reads.
   useSyncEvents(client);
   useHostApprovalSync(client, workspaces, selectedSessionId);
-  useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadWorkspaceSessionsInBackground);
+  useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadShownSessionLists);
   useEffect(() => {
     if (!client || detached) return;
     let cancelled = false;
