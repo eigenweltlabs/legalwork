@@ -121,8 +121,8 @@ function SpreadsheetGrid({ rows, readOnly, disabled, onChange }: { rows: Spreads
   const columns = rows[0]?.length ?? 1;
   // Few columns share the panel's width, as the table did; many scroll sideways.
   const columnWidth = Math.max(MIN_COLUMN_WIDTH, Math.floor(viewWidth / columns));
-  const rowVirtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: () => ROW_HEIGHT, overscan: 8 });
-  const columnVirtualizer = useVirtualizer({ horizontal: true, count: columns, getScrollElement: () => scrollRef.current, estimateSize: () => columnWidth, overscan: 2 });
+  const rowVirtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: () => ROW_HEIGHT, overscan: 4 });
+  const columnVirtualizer = useVirtualizer({ horizontal: true, count: columns, getScrollElement: () => scrollRef.current, estimateSize: () => columnWidth, overscan: 1 });
   useLayoutEffect(() => { columnVirtualizer.measure(); }, [columnVirtualizer, columnWidth]);
   const visibleColumns = columnVirtualizer.getVirtualItems();
 

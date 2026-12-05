@@ -52,3 +52,15 @@ test("the editor shows a loading state until the file is parsed, not a table of 
   expect(html).toContain("animate-spin");
   expect(html).not.toContain("<input");
 });
+
+test("CSV cells parse as before: quotes, escaped quotes, line breaks inside quotes, CRLF and a missing final newline", async () => {
+  const { parseSpreadsheet } = await import("../src/react-app/domains/session/artifacts/artifact-spreadsheet-model");
+  const parse = (data: string, name = "a.csv") => parseSpreadsheet({ name, content: { kind: "text", data } });
+  expect(await parse('a,"b,c","say ""hi"""\r\n"multi\nline",,x\n')).toEqual([["a", "b,c", 'say "hi"'], ["multi\nline", "", "x"]]);
+  expect(await parse("a,b\n1,2")).toEqual([["a", "b"], ["1", "2"]]);
+  expect(await parse('ab"c,d"e,f\n')).toEqual([["abc,de", "f"]]);
+  expect(await parse('"open\n')).toEqual([["open\n"]]);
+  expect(await parse("a\tb\n", "a.tsv")).toEqual([["a", "b"]]);
+  expect(await parse("")).toEqual([[""]]);
+  expect(await parse("a,\n,\n")).toEqual([["a", ""], ["", ""]]);
+});
