@@ -102,7 +102,8 @@ test("an existing install keeps its stored port while it is free and only refres
 test("the trust prompt is awaited without blocking the main process", async () => {
   const f = await fixture();
   try {
-    let answer;
+    /** @type {(result: { ok: boolean }) => void} */
+    let answer = () => {};
     f.state.trustCa = () => new Promise((resolve) => { answer = resolve; });
     const install = f.manager.install("word");
     // While Windows' confirmation dialog is open the event loop keeps serving work.
