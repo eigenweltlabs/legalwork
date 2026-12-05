@@ -5490,6 +5490,7 @@ const de = {
   "account.reconnecting_description": "Ihr Konto ist gespeichert. Die Verbindung wird automatisch wiederhergestellt.",
   "account.offline": "Keine Verbindung",
   "account.offline_description": "Sie bleiben angemeldet. Eigenwelt ist nicht erreichbar, daher sehen Sie den zuletzt bekannten Tarif und Verbrauch. LegalWork verbindet sich automatisch wieder, sobald Sie online sind.",
+  "account.offline_try_again": "Erneut versuchen",
   "account.connected_title": "Eigenwelt-Konto",
   "account.signed_in": "Angemeldet",
   "support.title": "Hilfe",

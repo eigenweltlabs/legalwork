@@ -39,6 +39,7 @@ import {
   eigenweltBillingUrl,
   eigenweltEntitlementsQueryKey,
   hasEigenweltFeature,
+  reconnectEigenweltIfOffline,
   useEigenweltEntitlements,
 } from "@/react-app/domains/connections/eigenwelt-entitlements";
 
@@ -147,6 +148,8 @@ export function EigenweltAccountView({
   // Bumping this token cancels an in-flight sign-in wait (e.g. on unmount).
   const waitTokenRef = useRef(0);
   useEffect(() => () => void ++waitTokenRef.current, []);
+  // Opening the account while offline is a good moment to look again at once.
+  useEffect(() => reconnectEigenweltIfOffline(), []);
 
   const signIn = async () => {
     if (!serverConnected) {
@@ -339,6 +342,15 @@ export function EigenweltAccountView({
                   <WifiOff className="size-3" aria-hidden="true" />
                   {t("account.offline")} {t("account.offline_description")}
                 </span>
+                <Button
+                  variant="link"
+                  size="sm"
+                  className="h-auto p-0"
+                  disabled={entitlementsQuery.isFetching}
+                  onClick={() => reconnectEigenweltIfOffline()}
+                >
+                  {t("account.offline_try_again")}
+                </Button>
               </LayoutSectionItemDescription>
             ) : entitlementsQuery.data?.reconnecting ? (
               <LayoutSectionItemDescription>
