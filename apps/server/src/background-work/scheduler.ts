@@ -139,7 +139,7 @@ export class BackgroundJob {
 const PRIORITY_RUN = constants.priority.PRIORITY_BELOW_NORMAL;
 const PRIORITY_HELD = constants.priority.PRIORITY_LOW;
 const TURN_START = new Set(["session.execution.started"]);
-const TURN_END = new Set(["session.idle", "session.execution.failed", "session.execution.interrupted", "session.deleted"]);
+const TURN_END = new Set(["session.idle", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.deleted"]);
 
 export class BackgroundWork {
   private readonly jobs: BackgroundJob[] = [];

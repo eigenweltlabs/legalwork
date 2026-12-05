@@ -107,6 +107,14 @@ test("nothing starves: under constant activity a paused job gets a slice after m
   } finally { clearInterval(typing); job.finish(); }
 });
 
+test("a turn that starts with execution.started ends with execution.succeeded", () => {
+  const work = scheduler();
+  work.noteEngineEvent({ type: "session.execution.started", sessionID: "s2" });
+  expect(work.activity().turn).toBe(true);
+  work.noteEngineEvent({ type: "session.execution.succeeded", sessionID: "s2" });
+  expect(work.activity().turn).toBe(false);
+});
+
 test("a chat turn without an end event stops holding work back after turnStaleMs", async () => {
   const work = scheduler();
   work.noteEngineEvent({ type: "session.status", sessionID: "s1", status: "busy" });
