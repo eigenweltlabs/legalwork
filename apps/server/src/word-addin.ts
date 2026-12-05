@@ -19,6 +19,7 @@ export { preferredLoopbackPort } from "./loopback-ports.js";
 import { launchAnalyticsId } from "./launch-analytics-id.js";
 import type { ServeTlsOptions } from "./serve-node.js";
 import { buildWordAddinRedirectorHtml, buildWordAddinShellHtml, WORD_ADDIN_SHELL_VERSION } from "./word-addin-shell.js";
+import { ensureWordAddinFiles, hasWordAddinDownloadPlan } from "./word-addin-download.js";
 
 export const WORD_ADDIN_PATH_PREFIX = "/word-addin";
 
@@ -153,7 +154,8 @@ export async function resolveWordAddinDistPath(wordAddin: WordAddinConfig): Prom
       const info = await stat(join(candidate, "taskpane.html"));
       if (info.isFile()) return candidate;
     } catch {
-      // keep probing
+      // An installation that fetches the pane on first use ships only its plan.
+      if (await hasWordAddinDownloadPlan(candidate)) return candidate;
     }
   }
   return null;
@@ -358,6 +360,63 @@ async function serveStaticFile(distPath: string, relativePath: string): Promise<
 }
 
 /**
+ * Packaged builds ship each add-in file that is byte-identical to the app's
+ * own renderer file only once, in app-dist beside word-addin-dist, and list
+ * it in this manifest (written by the desktop packaging step).
+ */
+export const WORD_ADDIN_SHARED_FILES_MANIFEST = "app-dist-shared.json";
+const sharedFilesByDist = new Map<string, Promise<ReadonlySet<string>>>();
+
+async function readSharedFiles(distPath: string): Promise<ReadonlySet<string>> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(distPath, WORD_ADDIN_SHARED_FILES_MANIFEST), "utf8"));
+    if (typeof parsed !== "object" || parsed === null || !("files" in parsed) || !Array.isArray(parsed.files)) return new Set();
+    return new Set(parsed.files.filter((file): file is string => typeof file === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+const downloadedByDist = new Map<string, Promise<string>>();
+
+/** The add-in's own files fetched on first use (installations that ship only a download plan). */
+async function downloadedWordAddinFiles(root: string): Promise<string | null> {
+  if (!(await hasWordAddinDownloadPlan(root))) return null;
+  let downloaded = downloadedByDist.get(root);
+  if (!downloaded) {
+    downloaded = ensureWordAddinFiles(root);
+    downloadedByDist.set(root, downloaded);
+    // A failed download (offline) is retried by the next request.
+    downloaded.catch(() => { if (downloadedByDist.get(root) === downloaded) downloadedByDist.delete(root); });
+  }
+  return downloaded;
+}
+
+async function serveWordAddinFile(distPath: string, relativePath: string): Promise<Response | null> {
+  const own = await serveStaticFile(distPath, relativePath);
+  if (own) return own;
+  const root = resolve(distPath);
+  const downloaded = await downloadedWordAddinFiles(root);
+  if (downloaded) {
+    const fetched = await serveStaticFile(downloaded, relativePath);
+    if (fetched) return fetched;
+  }
+  let shared = sharedFilesByDist.get(root);
+  if (!shared) {
+    shared = readSharedFiles(root);
+    sharedFilesByDist.set(root, shared);
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(relativePath);
+  } catch {
+    return null;
+  }
+  if (!(await shared).has(decoded)) return null;
+  return serveStaticFile(resolve(root, "..", "app-dist"), relativePath);
+}
+
+/**
  * Analytics identity: the server-minted per-launch id plus the desktop's
  * consent flag (pushed via PUT /analytics/identity). In-memory only — a
  * server restart rotates the id and resets consent to off.
@@ -509,13 +568,17 @@ export async function handleWordAddinRequest(input: {
   // The real pane page (the vite-built entry), reached via the shell's
   // hand-off. Stays no-store so app updates apply on every load.
   const relativePath = rest === "app.html" ? "taskpane.html" : rest;
-  const file = await serveStaticFile(distPath, relativePath);
-  if (file) return file;
-  // SPA-style fallback: unknown non-asset paths load the task pane entry so
-  // deep links (hash routing) and reloads keep working.
-  if (!relativePath.includes(".")) {
-    const fallback = await serveStaticFile(distPath, "taskpane.html");
-    if (fallback) return fallback;
+  try {
+    const file = await serveWordAddinFile(distPath, relativePath);
+    if (file) return file;
+    // SPA-style fallback: unknown non-asset paths load the task pane entry so
+    // deep links (hash routing) and reloads keep working.
+    if (!relativePath.includes(".")) {
+      const fallback = await serveWordAddinFile(distPath, "taskpane.html");
+      if (fallback) return fallback;
+    }
+  } catch {
+    return jsonResponse({ code: "word_addin_bundle_unavailable", message: "The Word add-in is downloaded the first time it opens. Connect to the internet and open it again." }, 503);
   }
   return notFound("Not found");
 }

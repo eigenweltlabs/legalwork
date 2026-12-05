@@ -247,6 +247,63 @@ describe("word add-in hosting", () => {
     expect(doubleEncoded.status).toBe(404);
   });
 
+  test("serves files shared with the app renderer from app-dist, and only those", async () => {
+    const root = await createTempRoot();
+    const dist = await createDistBundle(root);
+    const appDist = join(root, "app-dist");
+    await mkdir(join(appDist, "assets"), { recursive: true });
+    await writeFile(join(appDist, "assets", "chunk-shared.js"), "export const shared = 1;");
+    await writeFile(join(appDist, "assets", "app-only.js"), "export const appOnly = 1;");
+    await writeFile(join(dist, "app-dist-shared.json"), JSON.stringify({ version: 1, files: ["assets/chunk-shared.js", "../secret.txt"] }));
+    const { baseUrl } = await startTestServer(
+      baseConfig(root, {
+        enabled: true,
+        port: 45999,
+        distPath: dist,
+        certPath: join(root, "missing.crt"),
+        keyPath: join(root, "missing.key"),
+      }),
+    );
+
+    const shared = await fetch(`${baseUrl}/word-addin/assets/chunk-shared.js`);
+    expect(shared.status).toBe(200);
+    expect(shared.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(await shared.text()).toBe("export const shared = 1;");
+    // The add-in's own files still come from its bundle.
+    expect(await (await fetch(`${baseUrl}/word-addin/assets/taskpane-abc123.js`)).text()).toBe("console.log('legalwork word addin');");
+    // Not listed: never served from the app renderer.
+    expect((await fetch(`${baseUrl}/word-addin/assets/app-only.js`)).status).toBe(404);
+    // A listed path that escapes app-dist is still refused.
+    expect((await fetch(`${baseUrl}/word-addin/..%2Fsecret.txt`)).status).toBe(404);
+  });
+
+  test("an installation without the pane fetches it once from its pinned plan, then serves it", async () => {
+    const root = await createTempRoot();
+    const dist = join(root, "word-addin-dist");
+    await mkdir(dist, { recursive: true });
+    const pane = "<!doctype html><html><body>Fetched pane</body></html>";
+    const { createHash } = await import("node:crypto");
+    const requests: string[] = [];
+    const host = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+      requests.push(new URL(request.url).pathname);
+      return new URL(request.url).pathname === "/addin/k1/taskpane.html" ? new Response(pane) : new Response(null, { status: 404 });
+    } });
+    stops.push(() => host.stop(true));
+    await writeFile(join(dist, "download.json"), JSON.stringify({ version: 1, baseUrl: `${host.url.origin}/addin/k1/`,
+      files: { "taskpane.html": { sha256: createHash("sha256").update(pane).digest("hex"), bytes: Buffer.byteLength(pane) } } }));
+    const previous = process.env.LEGALWORK_DATA_DIR;
+    process.env.LEGALWORK_DATA_DIR = join(root, "data");
+    stops.push(() => { if (previous === undefined) delete process.env.LEGALWORK_DATA_DIR; else process.env.LEGALWORK_DATA_DIR = previous; });
+    const { baseUrl } = await startTestServer(baseConfig(root, { enabled: true, port: 45999, distPath: dist,
+      certPath: join(root, "missing.crt"), keyPath: join(root, "missing.key") }));
+    for (let i = 0; i < 2; i++) {
+      const response = await fetch(`${baseUrl}/word-addin/app.html`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(pane);
+    }
+    expect(requests).toEqual(["/addin/k1/taskpane.html"]);
+  });
+
   test("serves a manifest pointing at the HTTPS add-in origin", async () => {
     const root = await createTempRoot();
     const dist = await createDistBundle(root);

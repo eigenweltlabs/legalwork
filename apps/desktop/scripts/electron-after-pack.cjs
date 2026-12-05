@@ -3,6 +3,8 @@ const path = require("node:path");
 const { Arch } = require("electron-builder");
 const { pruneOcrRuntime } = require("./packaged-ocr.cjs");
 const { assertPackagedOpencodeSdk } = require("./packaged-opencode-sdk.cjs");
+const { shareWordAddinFiles } = require("./word-addin-shared.cjs");
+const { deferWordAddin } = require("./word-addin-on-demand.cjs");
 
 const sidecarBases = [
   "opencode",
@@ -69,6 +71,8 @@ async function afterPack(context) {
   assertPackagedOpencodeSdk(resources);
   const arch = typeof context.arch === "string" ? context.arch : Arch[context.arch];
   pruneOcrRuntime(resources, context.electronPlatformName, arch);
+  shareWordAddinFiles(resources);
+  if (context.electronPlatformName === "win32") deferWordAddin({ resources, outDir: context.outDir, baseUrl: process.env.LEGALWORK_WORD_ADDIN_URL });
   const triple = targetTriple(context.electronPlatformName, arch);
   if (!triple) return;
 
@@ -95,6 +99,13 @@ async function afterPack(context) {
   for (const base of sidecarBases.filter(base => opencodeEngineSelection.kind !== "derivative" || base !== "opencode")) {
     const aliasName = `${base}${executableSuffix}`;
     const targetName = `${base}-${triple}${executableSuffix}`;
+    if (isWindows && base === "legalwork-orchestrator") {
+      // runtime.mjs resolves `<name>-<triple>.exe` before `<name>.exe`, so a
+      // second copy under the short name (115 MB) is never read on Windows.
+      if (!fs.existsSync(path.join(sidecarsDir, targetName))) throw new Error(`Missing packaged sidecar for target: ${targetName}`);
+      keep.add(targetName);
+      continue;
+    }
     copyExecutableTargetToAlias(sidecarsDir, targetName, aliasName);
     keep.add(aliasName);
     keep.add(targetName);

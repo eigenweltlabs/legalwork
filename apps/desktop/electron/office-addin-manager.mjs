@@ -261,7 +261,7 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       certPresent: existsSync(leafCertPath),
       certTrusted: backend?.caTrusted() ?? false,
       caFingerprint: caFingerprint(caCertPath),
-      paneBundlePresent: Boolean(locatePaneDist?.() && existsSync(join(locatePaneDist(), "taskpane.html"))),
+      paneBundlePresent: Boolean(locatePaneDist?.() && (existsSync(join(locatePaneDist(), "taskpane.html")) || existsSync(join(locatePaneDist(), "download.json")))),
       apps,
     };
   }
