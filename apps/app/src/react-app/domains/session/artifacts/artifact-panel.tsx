@@ -46,13 +46,10 @@ import { FileCopyPanel } from "../../workspace/file-copy-job";
 import { useDocumentPreferences } from "./document-preferences";
 import { loadMarkdownDraft, savedMarkdownDraft, type MarkdownDraft } from "./markdown-draft";
 import { useTextAutosave } from "./use-text-autosave";
+import { loadMarkdownPanel, loadSpreadsheetEditor, loadTextEditor } from "./file-editor-preload";
 
-const ArtifactTextEditor = lazy(() =>
-  import("./artifact-text-editor").then((module) => ({ default: module.ArtifactTextEditor })),
-);
-const ArtifactSpreadsheetEditor = lazy(() =>
-  import("./artifact-spreadsheet-editor").then((module) => ({ default: module.ArtifactSpreadsheetEditor })),
-);
+const ArtifactTextEditor = lazy(() => loadTextEditor().then((module) => ({ default: module.ArtifactTextEditor })));
+const ArtifactSpreadsheetEditor = lazy(() => loadSpreadsheetEditor().then((module) => ({ default: module.ArtifactSpreadsheetEditor })));
 const ArtifactDocxEditor = lazy(() =>
   import("./artifact-docx-editor").then((module) => ({ default: module.ArtifactDocxEditor })),
 );
@@ -60,7 +57,7 @@ const ArtifactDocxEditor = lazy(() =>
 const ArtifactPptxEditor = lazy(() => import("./artifact-pptx-editor").then((module) => ({ default: module.ArtifactPptxEditor })));
 const ArtifactXlsxEditor = lazy(() => import("./artifact-xlsx-editor").then((module) => ({ default: module.ArtifactXlsxEditor })));
 
-const ArtifactMarkdownPanel = lazy(() => import("./artifact-markdown-panel").then((module) => ({ default: module.ArtifactMarkdownPanel })));
+const ArtifactMarkdownPanel = lazy(() => loadMarkdownPanel().then((module) => ({ default: module.ArtifactMarkdownPanel })));
 const WikiSuggestionPanel = lazy(() => import("../../wiki/wiki-suggestion-panel").then(module => ({ default: module.WikiSuggestionPanel })));
 const ViewFilePanel = lazy(() => import("../../views/view-file-panel").then(module => ({ default: module.ViewFilePanel })));
 
