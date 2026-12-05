@@ -181,7 +181,7 @@ function WorkspaceFilesPanelContent({
     count: listing ? visibleEntries.length : 0,
     getScrollElement: () => listRef.current,
     estimateSize: () => ROW_HEIGHT,
-    overscan: 10,
+    overscan: 4,
     scrollMargin,
     getItemKey: index => visibleEntries[index]?.path ?? index,
   });

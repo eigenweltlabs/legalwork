@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Copy, Link2, MoreHorizontal, Pin } from "lucide-react";
 import type { ProjectFileSource } from "@legalwork/types/project-files";
 import { projectFileSourceKey, writeProjectFilesDrag } from "@/app/lib/project-file-drag";
@@ -25,6 +25,14 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
   const [transfer, setTransfer] = useState<"copy" | "link" | null>(null);
   // An explicit label element: without one the checkbox looks for a <label> after every render (`element.labels`), per row.
   const labelId = useId();
+  // A list row's menu is mounted when the row is first pointed at or focused, not for every row scrolled past.
+  const [menuMounted, setMenuMounted] = useState(false);
+  const focusMenu = useRef(false);
+  useEffect(() => {
+    if (!menuMounted || !focusMenu.current) return;
+    focusMenu.current = false;
+    element.current?.querySelector<HTMLElement>("[data-file-actions-trigger]")?.focus();
+  }, [menuMounted, element]);
   const pins = useFilePins();
   const pinned = Boolean(pin && pins.some(item => filePinKey(item) === filePinKey(pin)));
   const fileActions: Action[] = [...(source ? [
@@ -40,14 +48,17 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
     const Separator = context ? ContextMenuSeparator : DropdownMenuSeparator;
     return entries.map((entry, index) => entry === "separator" ? <Separator key={index} /> : <Item key={index} disabled={entry.disabled} variant={entry.destructive ? "destructive" : "default"} onClick={entry.onClick}>{entry.icon}{entry.label}</Item>);
   };
-  const menu = <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={t("project_browser.file_actions", { name })}><MoreHorizontal className="size-4" /></Button>} /><DropdownMenuContent align="end">{content(false)}</DropdownMenuContent></DropdownMenu>;
+  const menuLabel = t("project_browser.file_actions", { name });
+  const menu = <DropdownMenu><DropdownMenuTrigger render={<Button data-file-actions-trigger variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={menuLabel}><MoreHorizontal className="size-4" /></Button>} /><DropdownMenuContent align="end">{content(false)}</DropdownMenuContent></DropdownMenu>;
   if (toolbar) return menu;
+  const rowMenu = menuMounted ? menu : <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={menuLabel} aria-haspopup="menu" onFocus={() => { focusMenu.current = true; }}><MoreHorizontal className="size-4" /></Button>;
   if (contextOnly) return <ContextMenu>
     <ContextMenuTrigger render={<div className={className} />}>{children}</ContextMenuTrigger>
     <ContextMenuContent>{content(true)}</ContextMenuContent>
   </ContextMenu>;
   return <><ContextMenu>
     <ContextMenuTrigger render={<div ref={element} className={cn("group/file-entry flex min-w-0 items-center rounded-lg hover:bg-muted/40", selected && "bg-primary/10 ring-1 ring-inset ring-primary/25", className)} />} onContextMenu={event => event.stopPropagation()}
+      onPointerEnter={() => setMenuMounted(true)} onFocus={() => setMenuMounted(true)}
       onDragStart={event => {
         if (!selected || !selection || selection.items.length < 2) return;
         const sources = selection.items.flatMap(item => item.source ? [item.source] : []);
@@ -67,7 +78,7 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
         }
       }} onDoubleClickCapture={event => { if (selection?.ids.length) { event.preventDefault(); event.stopPropagation(); } }}>{children}</div>
       {pinned && <Pin className="size-3 shrink-0 fill-current text-muted-foreground" aria-label={t("project_browser.pinned")} />}
-      {menu}
+      {rowMenu}
     </ContextMenuTrigger>
     <ContextMenuContent>{content(true)}</ContextMenuContent>
   </ContextMenu>{transfer && source && <ProjectFileTransfer sources={[source]} initialMode={transfer} folder="" onClose={() => setTransfer(null)} />}</>;
