@@ -1139,6 +1139,8 @@ async function collectDetailedSupportLogs(days, signal) {
 
 const supportTicketConfirmations = createSupportTicketConfirmations();
 
+// Read once: the runtime manager and the start sequence in whenReady must agree on it.
+const serverProcessHostMode = serverProcessMode({ userDataDirectory: app.getPath("userData") });
 const runtimeManager = createRuntimeManager({
   app,
   // Chromium networking follows the system/PAC proxy and enterprise certificates.
@@ -1197,7 +1199,7 @@ const runtimeManager = createRuntimeManager({
   // stops/restarts are filtered out inside the runtime manager.
   onSidecarExit: (detail) => relayAppError("sidecar_exit", { name: "Error" }, "sidecar", detail?.exitCode ?? null),
   // The server runs in its own process unless LEGALWORK_SERVER_PROCESS=in-process (server-process-host.mjs).
-  serverProcess: serverProcessMode({ userDataDirectory: app.getPath("userData") }) === "utility" ? createServerProcessHost({
+  serverProcess: serverProcessHostMode === "utility" ? createServerProcessHost({
     fork: (modulePath) => {
       const child = utilityProcess.fork(modulePath, [], {
         serviceName: "legalwork-server",
@@ -3372,11 +3374,14 @@ if (!app.requestSingleInstanceLock()) {
     await prepareActaportMcpRuntime().catch(() => console.warn("Actaport MCP bundle unavailable. Rebuild LegalWork to enable Actaport."));
     // Recreate the private token bridge before workspace engines reconnect saved MCP entries.
     await getActaportConnection().environment();
-    // Importing the embedded server freezes this process for seconds. With the
-    // window already open, start it once the renderer has run its bundle (or after 3 s),
-    // so the first paint does not wait on that freeze. The renderer's own
-    // runtimeBootstrap request starts it earlier when it comes first.
-    const serverStartSignal = mainWindow ? rendererLoadedOrTimeout(mainWindow.webContents, 3_000) : Promise.resolve("no-window");
+    // In-process mode: importing the embedded server freezes this process for
+    // seconds. With the window already open, start it once the renderer has run
+    // its bundle (or after 3 s), so the first paint does not wait on that freeze.
+    // The renderer's own runtimeBootstrap request starts it earlier when it comes
+    // first. Server-process mode: the import runs in its own process and cannot
+    // freeze this one, so the server starts at once, in parallel with the window.
+    const serverStartSignal = serverProcessHostMode === "utility" ? Promise.resolve("server-process")
+      : mainWindow ? rendererLoadedOrTimeout(mainWindow.webContents, 3_000) : Promise.resolve("no-window");
     await runtimeManager.prepareFreshRuntime().catch(() => undefined);
 
     // Use Tauri's existing workspace state file as canonical so rollback and
