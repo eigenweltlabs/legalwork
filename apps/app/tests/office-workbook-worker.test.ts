@@ -22,3 +22,13 @@ test("a workbook opens and saves in its worker, leaving the caller's buffer inta
 test("a workbook the parser refuses reports its error", async () => {
   await expect(openWorkbookOffThread(new TextEncoder().encode("not a workbook").buffer, "broken.xlsx")).rejects.toThrow();
 });
+
+test("a sheet past 100,000 rows is refused before the full parse", async () => {
+  const { default: JSZip } = await import("jszip");
+  const zip = await JSZip.loadAsync(await fixture());
+  const path = Object.keys(zip.files).find((name) => /^xl\/worksheets\/[^/]+\.xml$/.test(name))!;
+  const xml = await zip.file(path)!.async("string");
+  zip.file(path, xml.replace("</sheetData>", '<row r="100001"><c r="A100001"><v>1</v></c></row></sheetData>'));
+  const big = await zip.generateAsync({ type: "arraybuffer" });
+  await expect(openWorkbookOffThread(big, "big.xlsx")).rejects.toThrow();
+});
