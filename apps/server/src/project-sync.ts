@@ -884,7 +884,13 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
   const key = keyOf(config);
   const store = await projectSyncStore(config);
   try {
-    const client = { ...requireIntakeClient(connection), signal };
+    const client: IntakeClient = { ...requireIntakeClient(connection), signal };
+    // A round outlives a token: each request asks for the current one, a 401 refreshes it once.
+    client.renew = async (force) => {
+      await ensureFreshPlatformToken(config, { force });
+      const target = requireIntakeClient(await readEigenweltConnection(config));
+      return target.platformURL === client.platformURL ? target.platformToken : null;
+    };
     signal.throwIfAborted();
     if (!uploadOnly) await refillNewDataset(config, store, orgId);
     result.pushed = await pushOutbox(config, platform, client, store);
