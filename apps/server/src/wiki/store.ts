@@ -13,6 +13,7 @@ import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { ApiError } from "../errors.js";
 import { publishRegisteredEngineProjects } from "../project-engine-registration.js";
 import { workspaceIdForPath } from "../workspaces.js";
+import { WikiSearchReader } from "./search-reader.js";
 import { markdownData, markdownWithData, parseWikiPage, resolveWikiLinks, wikiLinkResolver } from "./markdown.js";
 import { createWikiStarterFiles } from "./templates.js";
 import { legalResearchWikiFiles } from "./legal-research-template.js";
@@ -715,6 +716,13 @@ export class WikiStore {
     this.searchable.set(id, entry);
     return entry;
   }
+  private searchReader: WikiSearchReader | undefined;
+  /** Ranking runs in a worker thread; if that is unavailable, on the main connection as before. */
+  private async searchRows(db: Sqlite, sql: string, params: string[]) {
+    this.searchReader ??= new WikiSearchReader(join(this.baseDir, "wiki-state.sqlite"), (query, values) => db.all(query, values.map(String)));
+    try { return await this.searchReader.all(sql, params); }
+    catch { return db.all(sql, params); }
+  }
   private readonly searchable = new Map<string, { revision: string | null; pages: WikiPage[]; resolve: (page: WikiPage) => WikiPage }>();
   async search(id: string, query: string, type?: string, match: "all" | "any" = "all") {
     const { pages: indexed, resolve } = await this.searchablePages(id);
@@ -726,7 +734,7 @@ export class WikiStore {
     const db = await this.db();
     const candidates = new Map(indexed.filter(page => !type || page.type === type).map(page => [page.path, page]));
     // Over-fetch a little: the search table can hold a page the index no longer has.
-    const ranked = db.all(`SELECT rowid, path, bm25(wiki_search, 0, 0, 8, 1) AS score FROM wiki_search WHERE wiki=? AND wiki_search MATCH ? ORDER BY score${type ? "" : ` LIMIT ${WIKI_SEARCH_LIMIT * 2}`}`, [id, terms])
+    const ranked = (await this.searchRows(db, `SELECT rowid, path, bm25(wiki_search, 0, 0, 8, 1) AS score FROM wiki_search WHERE wiki=? AND wiki_search MATCH ? ORDER BY score${type ? "" : ` LIMIT ${WIKI_SEARCH_LIMIT * 2}`}`, [id, terms]))
       .map(row => rankedHitSchema.parse(row))
       .filter(hit => candidates.has(hit.path)).slice(0, WIKI_SEARCH_LIMIT);
     if (!ranked.length) return [];
