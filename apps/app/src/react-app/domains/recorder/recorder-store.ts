@@ -865,14 +865,14 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
       );
       if (needed.length) set({ permissionsNeeded: needed });
       void get().prewarm();
-      void get().ensureDiarizationReady();
       if (get().dictationState === "idle") void setDictationFeedback("idle").catch(() => {});
     },
 
     /**
-     * Speaker identification is always on, so pull its models in the
-     * background the first time — recordings then just get labeled without the
-     * user ever setting anything up.
+     * Speaker identification is always on for local transcription, so pull
+     * its models (34 MB) in the background when the user first sets local
+     * transcription up (model download) or records with it, not at every app
+     * start of people who never record locally.
      */
     ensureDiarizationReady: async () => {
       if (get().transcriptionSource === "cloud") return;
@@ -1268,6 +1268,7 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
       if (model?.plan === "premium" && !isPremiumEntitled() && !get().unlockedModels.includes(modelId)) {
         return;
       }
+      void get().ensureDiarizationReady();
       try {
         await audioModelDownload(modelId);
         await get().refreshBootstrap();
@@ -1333,6 +1334,8 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
           options?.diarize !== false &&
           options?.systemDictation !== true &&
           (get().transcriptionSource === "cloud" || bootstrap?.diarization.installed === true);
+        // Labels for the next local recording when this one starts without the models.
+        if (!diarize && options?.systemDictation !== true) void get().ensureDiarizationReady();
         // The start window (model cold-load + getUserMedia + track settle) is
         // seconds wide; if the machine sleeps inside it, roll the whole thing
         // back instead of latching a recording nobody can see.
