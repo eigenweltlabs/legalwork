@@ -1,4 +1,5 @@
 import type { ProjectRemote } from "@legalwork/types/workspace";
+import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
 import { projectFieldSchema, projectRemoteSchema } from "./project-schema.js";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -203,7 +204,7 @@ export async function listRemoteProjectChanges(client: IntakeClient, projectId: 
 async function storageFetch(url: string, init: RequestInit): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, redirect: "error" });
+    response = await fetchAnswerWithin(url, { ...init, redirect: "error" }, init.body === undefined ? PLATFORM_ANSWER_MS : PLATFORM_UPLOAD_ANSWER_MS);
   } catch {
     throw new ApiError(502, "project_storage_unreachable", "Could not reach the firm's file storage.");
   }

@@ -1,4 +1,5 @@
 import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
 import { dirname, join, resolve } from "node:path";
 
 import { ApiError } from "./errors.js";
@@ -448,7 +449,7 @@ async function hubRequest(
 ): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(`${client.platformURL}${path}`, {
+    response = await fetchAnswerWithin(`${client.platformURL}${path}`, {
       redirect: "error",
       method,
       headers: {
@@ -457,7 +458,7 @@ async function hubRequest(
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    }, body === undefined ? PLATFORM_ANSWER_MS : PLATFORM_UPLOAD_ANSWER_MS);
   } catch {
     throw new ApiError(502, "hub_unreachable", "Could not reach the Eigenwelt platform hub.");
   }
