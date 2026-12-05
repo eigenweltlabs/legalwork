@@ -4076,6 +4076,7 @@ const de = {
   "composer.queued_attachments_only": "{count} Anhang/Anhänge",
   "composer.queued_count": "{count} in der Warteschlange",
   "composer.escape_to_stop": "Drücken Sie erneut Escape, um den Agenten zu stoppen",
+  "composer.engine_starting": "KI startet. Senden ist gleich möglich.",
   "composer.skill_source": "Skill",
   "composer.stop": "Stoppen",
   "composer.tools_label": "Workflows, Skills und Integrationen",
