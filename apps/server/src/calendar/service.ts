@@ -84,14 +84,27 @@ export async function calendarExportItems(config: ServerConfig, workspace?: Work
 export async function calendarExport(config: ServerConfig, workspace: WorkspaceInfo, profile: "native" | "calendar") {
   return exportCalendar(await calendarExportItems(config, workspace), profile);
 }
+/**
+ * The last day whose occurrences can have a reminder due by now: the longest reminder lead time ahead
+ * (plus a calculated deadline's shift from its day to its cutoff and a margin for time zones). Later
+ * occurrences cannot be due yet, so expanding them up to a year ahead only cost time.
+ */
+export function reminderHorizon(item: CalendarItem, today: string) {
+  const lead = Math.ceil(Math.max(...item.reminders) / 1440);
+  const calculation = item.provenance.kind === "calculated" ? item.provenance.calculation : null;
+  const shift = calculation ? Math.max(0, Math.round((Date.parse(calculation.deadlineDay) - Date.parse(calculation.cutoff.slice(0, 10))) / 86400000)) + 2 : 0;
+  // A calculated one-off fires at its cutoff whatever its date: keep the full window for it.
+  const horizon = calculation && !/^(RRULE|RDATE)[:;]/m.test(item.ical) ? 366 : lead + shift + 3;
+  return addDays(today, Math.min(366, horizon));
+}
 /** Catch up on reminders missed while the local runtime was closed. Idempotent per occurrence. */
 export async function collectCalendarReminders(config: ServerConfig, now = Date.now()) {
   const store = await calendarStore(config), today = new Date(now).toISOString().slice(0, 10);
   for (const workspace of config.workspaces) {
     if (!(await calendarVisible(config, workspace))) continue;
     for (const item of store.list(workspace.id)) {
-      if (item.status !== "active") continue;
-      for (const occurrence of occurrences(item, workspace.name || workspace.id, addDays(today, -30), addDays(today, 366))) {
+      if (item.status !== "active" || !item.reminders.length) continue;
+      for (const occurrence of occurrences(item, workspace.name || workspace.id, addDays(today, -30), reminderHorizon(item, today))) {
         const instant = Date.parse(reminderInstant(occurrence.start, occurrence.timeZone, occurrence.recurring, item.provenance.kind === "calculated" ? item.provenance.calculation : undefined));
         for (const minutes of item.reminders) {
           const at = instant - minutes * 60000;
