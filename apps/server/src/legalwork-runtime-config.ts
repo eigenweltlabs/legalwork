@@ -41,32 +41,6 @@ import { managedConfigurationDiff } from "./managed-config-sources.js";
 import { prepareManagedGlobalLibrary } from "./managed-global-library.js";
 import { managedCoreLibraryRoot, managedCoreConfiguration, prepareManagedCoreLibrary } from "./managed-core-library.js";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  legalworkExtensionsPreviewPluginPath,
-  legalworkSandboxPluginPath,
-  legalworkCapabilitiesKnowledgePluginPath,
-  legalworkLegalMemoryKnowledgePluginPath,
-  legalworkAnthropicAdaptiveThinkingPluginPath,
-  legalworkAnthropicToolSchemaPluginPath,
-  legalworkOpenAIToolCallIdsPluginPath,
-  legalworkWordToolsPluginPath,
-  legalworkSkillToolsPluginPath,
-  legalworkStorageToolsPluginPath,
-  legalworkTaskToolsPluginPath,
-  legalworkCalendarToolsPluginPath,
-  legalworkSupportToolsPluginPath,
-  legalworkDraftToolsPluginPath,
-  legalworkScheduledTaskToolsPluginPath,
-  legalworkProjectToolsPluginPath,
-  legalworkToolOutputPluginPath,
-  legalworkToolRecoveryPluginPath,
-  legalworkReviewToolsPluginPath,
-  legalworkWikiToolsPluginPath,
-  legalworkExcelToolsPluginPath,
-  legalworkPowerPointToolsPluginPath,
-  legalworkBenchmarkToolsPluginPath,
-  legalworkOrgPolicyGuardPluginPath,
-} from "./legalwork-extensions-plugin-path.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 import {
   applyGlobalToolPermissions,
@@ -337,33 +311,11 @@ export async function buildLegalworkRuntimeSettings(
     },
     commands: { ...core.commands, ...runtimeConfig.commands },
     plugins: (await Promise.all([
-      bundledPluginSpec(legalworkExtensionsPreviewPluginPath(), config),
-      bundledPluginSpec(legalworkCapabilitiesKnowledgePluginPath(), config),
-      bundledPluginSpec(legalworkLegalMemoryKnowledgePluginPath(), config),
-      bundledPluginSpec(legalworkAnthropicAdaptiveThinkingPluginPath(), config),
-      bundledPluginSpec(legalworkAnthropicToolSchemaPluginPath(), config),
-      bundledPluginSpec(legalworkOpenAIToolCallIdsPluginPath(), config),
-      bundledPluginSpec(legalworkWordToolsPluginPath(), config),
-      bundledPluginSpec(legalworkExcelToolsPluginPath(), config),
-      bundledPluginSpec(legalworkPowerPointToolsPluginPath(), config),
-      bundledPluginSpec(legalworkBenchmarkToolsPluginPath(), config),
-      bundledPluginSpec(legalworkSkillToolsPluginPath(), config),
-      bundledPluginSpec(legalworkStorageToolsPluginPath(), config),
-      bundledPluginSpec(legalworkTaskToolsPluginPath(), config),
-      bundledPluginSpec(legalworkCalendarToolsPluginPath(), config),
-      bundledPluginSpec(legalworkSupportToolsPluginPath(), config),
-      bundledPluginSpec(legalworkDraftToolsPluginPath(), config),
-      bundledPluginSpec(legalworkScheduledTaskToolsPluginPath(), config),
-      bundledPluginSpec(legalworkAssistantToolsPluginPath(), config),
-      bundledPluginSpec(legalworkProjectToolsPluginPath(), config),
-      bundledPluginSpec(legalworkToolOutputPluginPath(), config),
-      bundledPluginSpec(legalworkToolRecoveryPluginPath(), config),
-      bundledPluginSpec(legalworkReviewToolsPluginPath(), config),
-      bundledPluginSpec(legalworkWikiToolsPluginPath(), config),
-      bundledPluginSpec(legalworkOrgPolicyGuardPluginPath(), config),
+      // The 24 shared LegalWork plugins as one engine plugin (combined-plugins.ts).
+      bundledPluginSpec(legalworkPluginPath("legalwork-plugins-common"), config),
       // The member's own plugins, unless the firm allows none.
       ...(config && (await appliedOrgPolicy(config, "plugins.allowCustom"))?.value === false ? [] : runtimePluginList(runtimeConfig).map(plugin => !workspace ? plugin : typeof plugin === "string" ? relocatedSupportReference(workspace, plugin) : { ...plugin, package: relocatedSupportReference(workspace, plugin.package) })),
-      ...(config?.agentSandboxEnabled ? [bundledPluginSpec(legalworkSandboxPluginPath(), config)] : []),
+      ...(config?.agentSandboxEnabled ? [bundledPluginSpec(legalworkPluginPath("legalwork-plugins-sandbox"), config)] : []),
     ])).filter((item, index, list) => list.indexOf(item) === index),
     policies,
     mcp: { ...runtimeConfig.mcp, servers },
@@ -541,22 +493,29 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
     await writeNativeEngineProjectRegistry(config, registered, target ? { previousDirectory } : undefined);
     const published = { path, workspaces, shared: sharedConfiguration, systemOne: systemOneSettings, commonPlugins };
     if (previous) { publishedSettings.set(config, published); return; }
+    // Process-owned plugins as combined engine plugins, in the order they had as
+    // separate plugins; the Effect-based image capture plugin stays separate.
+    // Guards repeated from the shared document start once (combined-plugins.ts).
     const mandatoryPlugins = [
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-costs"), config), options: { settingsPath, directory: join(runtimeStorageDir(config), "gateway-costs") } },
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-project-admission"), config), options: { registryPath: nativeEngineProjectRegistryPath(config), protectedHostExecution: config.agentSandboxEnabled === true } },
-      await bundledPluginSpec(legalworkPluginPath("legalwork-product-scope"), config),
-      await bundledPluginSpec(legalworkPluginPath("legalwork-digest-tools"), config),
-      await bundledPluginSpec(legalworkPluginPath("legalwork-history-image-tools"), config),
+      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-plugins-mandatory"), config), options: { plugins: [
+        { id: "legalwork.costs", options: { settingsPath, directory: join(runtimeStorageDir(config), "gateway-costs") } },
+        { id: "legalwork.project-admission", options: { registryPath: nativeEngineProjectRegistryPath(config), protectedHostExecution: config.agentSandboxEnabled === true } },
+        { id: "legalwork.product-scope" },
+        { id: "legalwork.content-digest" },
+        { id: "legalwork.history-images" },
+      ] } },
       await bundledPluginSpec(legalworkPluginPath("legalwork-tool-image-original-capture"), config),
-      await bundledPluginSpec(legalworkPluginPath("legalwork-tool-image-originals"), config),
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-managed-config"), config), options: { settingsPath, agentDefinitions: true } },
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-model-catalog"), config), options: { connectionProviders: await orgChatProviderTemplates(config), azureCatalogPath: modelCatalogFor(config).engineFilePath } },
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-commands"), config), options: { settingsPath } },
-      await bundledPluginSpec(legalworkOrgPolicyGuardPluginPath(), config),
-      ...(config.agentSandboxEnabled ? [await bundledPluginSpec(legalworkSandboxPluginPath(), config)] : []),
-      // Observe the final permission effect so a denied native MCP call has
-      // an accurate human-facing status without changing its authorization.
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-legalmemory"), config), options: { settingsPath } },
+      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-plugins-mandatory-tail"), config), options: { plugins: [
+        { id: "legalwork.tool-image-originals" },
+        { id: "legalwork.managed-config", options: { settingsPath, agentDefinitions: true } },
+        { id: "legalwork.model-catalog", options: { connectionProviders: await orgChatProviderTemplates(config), azureCatalogPath: modelCatalogFor(config).engineFilePath } },
+        { id: "legalwork.commands", options: { settingsPath } },
+        { id: "legalwork.org-policy-guard" },
+        ...(config.agentSandboxEnabled ? [{ id: "legalwork.sandbox" }] : []),
+        // Observe the final permission effect so a denied native MCP call has
+        // an accurate human-facing status without changing its authorization.
+        { id: "legalwork.legalmemory-access", options: { settingsPath } },
+      ] } },
     ];
     const content = JSON.stringify({ ...sharedConfiguration, $schema: "https://opencode.ai/config.json", update: "disable",
       plugins: [...sharedPlugins, ...commonPlugins] });
