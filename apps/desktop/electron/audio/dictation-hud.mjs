@@ -10,7 +10,7 @@ const CHANNEL = "legalwork:dictation-hud";
 
 /** A non-activating control bar: clicking it must preserve the paste target. */
 export class DictationHud {
-  /** @param {{ onStart: () => void, onStop: () => void, onCancel: () => void, onMicrophoneMenu?: () => void, onSetup?: () => void, onMeetingStart?: () => void, onMeetingStop?: () => void, onMeetingDismiss?: () => void, onMeetingOpen?: () => void, stopwatchRequest?: (action?: {type: string, id: string}, profileId?: string, includeMatters?: boolean) => Promise<unknown> }} actions */
+  /** @param {{ onStart: () => void, onStop: () => void, onCancel: () => void, onMicrophoneMenu?: () => void, onSetup?: () => void, onMeetingStart?: () => void, onMeetingStop?: () => void, onMeetingDismiss?: () => void, onMeetingOpen?: () => void, stopwatchRequest?: (action?: {type: string, id: string}, profileId?: string, includeMatters?: boolean) => Promise<unknown>, watchServer?: (onPoke: (poke: Record<string, unknown>) => void, onLive: (live: boolean) => void) => () => void }} actions */
   constructor(actions) {
     this.actions = actions;
     /** @type {BrowserWindow | null} */
@@ -23,6 +23,8 @@ export class DictationHud {
       this.sendState();
     });
     this.stopwatchTimer = null;
+    /** @type {(() => void) | null} */
+    this.stopWatchingServer = null;
     this.state = "idle";
     this.message = "";
     this.microphoneName = "";
@@ -333,12 +335,8 @@ export class DictationHud {
   /** @param {import("@legalwork/types/audio").AudioSystemDictationStatus} status */
   async setStatus(status) {
     if (this.stopwatch && status.miniBarEnabled !== this.status.miniBarEnabled) {
-      clearInterval(this.stopwatchTimer);
-      if (status.miniBarEnabled) {
-        void this.stopwatch.refresh();
-        this.stopwatchTimer = setInterval(() => void this.stopwatch.refresh(), 10_000);
-        this.stopwatchTimer.unref();
-      }
+      this.stopStopwatchRefresh();
+      if (status.miniBarEnabled) this.startStopwatchRefresh();
     }
     this.status = status;
     await this.setState(this.state, this.message);
@@ -386,8 +384,36 @@ export class DictationHud {
     this.window.webContents.send(`${CHANNEL}:level`, level);
   }
 
-  destroy() {
+  /**
+   * The clock changes through the server's stopwatch routes, which announce it
+   * ("stopwatch"); while the main process hears those announcements the bar
+   * re-reads only then (plus a reconcile every 5 minutes). While the line is
+   * down it reads every 10 seconds as before.
+   */
+  startStopwatchRefresh() {
+    const stopwatch = this.stopwatch;
+    if (!stopwatch) return;
+    const every = (ms) => {
+      clearInterval(this.stopwatchTimer);
+      this.stopwatchTimer = setInterval(() => void stopwatch.refresh(), ms);
+      this.stopwatchTimer.unref();
+    };
+    void stopwatch.refresh();
+    every(10_000);
+    this.stopWatchingServer = this.actions.watchServer?.((poke) => {
+      if (poke.stopwatch || poke.backOffice || poke.policy || poke.resync) void stopwatch.refresh();
+    }, (live) => every(live ? 5 * 60_000 : 10_000)) ?? null;
+  }
+
+  stopStopwatchRefresh() {
     clearInterval(this.stopwatchTimer);
+    this.stopwatchTimer = null;
+    this.stopWatchingServer?.();
+    this.stopWatchingServer = null;
+  }
+
+  destroy() {
+    this.stopStopwatchRefresh();
     this.updateVersion += 1;
     clearInterval(this.cursorTimer);
     clearInterval(this.dragTimer);
