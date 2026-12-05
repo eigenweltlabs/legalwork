@@ -18,6 +18,7 @@ import {
 import { AppProviders } from "@/react-app/shell/providers";
 import { DEFAULT_SHELL_CONFIG, SHELL_CONFIG_STORAGE_KEY } from "@/react-app/shell/shell-config";
 import { officeReady, openLegalworkApp } from "./office";
+import { installPaneConnection } from "./pane-connection";
 import { WordAddinRoot } from "./word-addin-root";
 import "@/app/index.css";
 import "./word-pane.css";
@@ -215,6 +216,9 @@ if (!root) {
 root.dataset.legalworkDeployment = getLegalWorkDeployment();
 // Scope hook for the pane-only compact styles in word-pane.css.
 document.documentElement.classList.add("lw-word-pane");
+
+// Before any request: waits out a quit LegalWork instead of retrying in loops.
+installPaneConnection();
 
 // Office.js must finish initializing before the app renders; outside Word
 // this resolves immediately and the pane behaves like a plain web client.
