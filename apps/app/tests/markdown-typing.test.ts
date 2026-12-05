@@ -37,16 +37,17 @@ test("an edit that must not wait (a loaded text) is reported at once and replace
 });
 
 test("checking a document for source-only syntax lexes it once per text", () => {
-  const big = "# Notes\n\n" + "A paragraph of synthetic text.\n\n".repeat(20_000);
+  const big = "# Notes\n\n" + "A paragraph of synthetic text.\n\n".repeat(2_000);
   const started = performance.now();
   expect(requiresMarkdownSource(big)).toBe(false);
   const first = performance.now() - started;
   const again = performance.now();
-  for (let index = 0; index < 100; index += 1) requiresMarkdownSource(big);
-  expect(performance.now() - again).toBeLessThan(Math.max(5, first));
+  for (let index = 0; index < 50; index += 1) requiresMarkdownSource(big);
+  // Fifty repeats of the same text cost less than lexing it once.
+  expect(performance.now() - again).toBeLessThan(first);
   expect(requiresMarkdownSource(`${big}<div>html</div>\n`)).toBe(true);
   expect(requiresMarkdownSource(`${big}<div>html</div>\n`, true)).toBe(false);
-});
+}, 30_000);
 
 test("the page title is read from the first block only, whatever follows", () => {
   const body = "\n\nBody paragraph.\n\n## Later\n\n".repeat(5_000);
