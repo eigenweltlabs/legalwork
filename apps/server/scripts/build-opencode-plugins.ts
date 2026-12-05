@@ -22,6 +22,8 @@ for (const name of pluginNames) {
   const build = await Bun.build({
     entrypoints: [join(server, "src", "opencode-plugins", `${name}.ts`)],
     outdir: join(output, name), naming: "index.js", target: "node", format: "esm",
+    // The engine parses the combined bundles again for every project.
+    minify: name.startsWith("legalwork-plugins-"),
     external: ["@opencode/plugin", "@opencode/plugin/*", "effect", "effect/*"],
   });
   if (!build.success) throw new AggregateError(build.logs, `Could not build native plugin ${name}`);

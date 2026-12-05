@@ -109,8 +109,11 @@ export function combinedPlugin(id: string, modules: readonly Plugin.Plugin[]): P
         if (started().has(key)) continue;
         started().add(key);
         const registered: Disposable[] = [];
+        const begin = performance.now();
         try {
           const cleanup = await plugin.setup(innerContext(ctx, entry.options, registered));
+          // Diagnostics only (lab measurements): per-plugin start time on stderr.
+          if (process.env.LEGALWORK_PLUGIN_TIMING) console.error(JSON.stringify({ combined: id, plugin: entry.id, ms: Math.round(performance.now() - begin), directory }));
           cleanups.push({ key, cleanup: typeof cleanup === "function" ? cleanup : undefined });
         } catch (error) {
           for (const registration of registered.reverse()) await Promise.resolve(registration.dispose()).catch(() => {});
