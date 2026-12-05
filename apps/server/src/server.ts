@@ -2057,6 +2057,10 @@ function createRoutes(
   for (const method of ["GET","POST"]) addRoute(routes, method, "/private-timesheet/activity", "host-token", async ctx => {
     if (ctx.agentAccess || !["localhost","127.0.0.1","::1","[::1]"].includes(config.host)) throw new ApiError(403,"private_activity","Open your local desktop.");
     if (method === "GET") {
+      // The first read opens the Back Office store, whose journal check blocks
+      // this process for 1.5-1.9 s on a 4-vCPU Windows VM. At app start, let
+      // the engine start first: that work decides when a message can be sent.
+      await config.managedEngineStartup?.catch(() => undefined);
       const profile = await currentActivityProfile(config);
       const { profileId, path, principal, user, scope } = profile;
       if (ctx.url.searchParams.has("date")) {
