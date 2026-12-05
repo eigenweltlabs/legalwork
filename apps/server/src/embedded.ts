@@ -148,11 +148,14 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   config.renderHtmlPdf = options.renderHtmlPdf;
   if (managedEngine) config.projectsDirectory = options.projectsDirectory || localProjectsDirectory();
   config.recorder = options.recorder ?? null;
-  // Pin established project homes before startup readers. Legacy roots are
-  // selectively read during migration: pinning their whole cloud tree here
-  // would also download every omitted dependency/cache.
-  if (!config.readOnly) await Promise.all(config.workspaces.filter(workspace => !managedEngine || workspace.contentPath).map(workspace => keepProjectStateDownloaded(workspace.path)));
-  startupMark("embedded:pin");
+  // Ask the storage client to keep established project homes downloaded.
+  // Legacy roots are selectively read during migration: pinning their whole
+  // cloud tree here would also download every omitted dependency/cache. The
+  // request (a helper process on Windows) runs while the server prepares and
+  // listens; a read of a file that is not local yet downloads it either way.
+  // The engine and the background writers start after it has finished.
+  const projectStatePinned = config.readOnly ? Promise.resolve() : Promise.all(config.workspaces.filter(workspace => !managedEngine || workspace.contentPath).map(workspace => keepProjectStateDownloaded(workspace.path)));
+  projectStatePinned.catch(() => undefined);
 
   // Spawn managed OpenCode if requested and no explicit base URL was provided.
   const managed: {
@@ -226,6 +229,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     startupMark("embedded:listening");
     const serverUrl = `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${port}`;
     options.onListening?.({ port, url: serverUrl });
+    await projectStatePinned;
     if (!config.opencodeBaseUrl && options.manageOpencode) {
       const workspace = config.workspaces[0];
       if (workspace?.path) {
