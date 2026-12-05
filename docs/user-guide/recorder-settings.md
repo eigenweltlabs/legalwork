@@ -10,6 +10,8 @@ Open **Settings > Recorder** in the desktop app. **Models** configures transcrip
 2. For local transcription, choose a model tier and select **Download**. Wait for installation, then select **Use** if it is not already selected. The selection badge and installed state are separate: a selected download is not ready until it completes. The first local model download also fetches the speaker detection models (about 34 MB); a local recording started before they are present has no speaker labels, and later recordings have them.
 3. Return to Recorder and make a short recording. Play it back and inspect the transcript before recording a longer meeting.
 
+A local model is loaded into memory only when you record, import a file or dictate, and is released again after 5 minutes without use. Opening Recorder or these settings does not load it. The first use after that shows **Loading model…** for a few seconds (longer for larger models); recording starts at once and the speech from those seconds is transcribed once the model is ready.
+
 | Control or state | Meaning |
 | --- | --- |
 | Basic / Standard / Premium / Maximum | Local model choices with different resource requirements. Use the app's size and hardware guidance; premium choices can require entitlement. |

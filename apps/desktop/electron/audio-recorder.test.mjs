@@ -352,6 +352,42 @@ test("recorder service records, transcribes, finalizes files", async () => {
   await fsp.rm(workspaceDir, { recursive: true, force: true });
 });
 
+test("a local model is unloaded after the idle period, never while a recording runs", async () => {
+  const userDataDir = await tempDir("lw-recorder-idle-");
+  const workers = [];
+  const statuses = [];
+  const service = new RecorderService({ userDataDir, idleUnloadMs: 40, forkWorker: () => {
+    const worker = new FakeWorker();
+    worker.killed = false;
+    worker.kill = () => { worker.killed = true; };
+    workers.push(worker);
+    return worker;
+  } });
+  service.broadcast = (event) => { if (event.type === "transcriber-status") statuses.push(event.status.state); };
+  try {
+    await installFakeModel(service, "whisper-tiny");
+    assert.equal(workers.length, 0, "constructing the service starts no worker");
+    await service.startTranscriber({ modelId: "whisper-tiny", language: "auto" });
+    const meta = await service.startRecording({ modelId: "whisper-tiny", sources: ["microphone"] });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(workers[0].killed, false, "an active recording keeps the model loaded");
+    await service.stopRecording(meta.id);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(workers[0].killed, false, "the countdown restarts when the recording ends");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(workers[0].killed, true);
+    assert.equal(service.worker, null);
+    assert.equal(service.transcriberStatus.state, "idle");
+    assert.equal(statuses.at(-1), "idle");
+    // The next use loads it again.
+    assert.equal((await service.startTranscriber({ modelId: "whisper-tiny", language: "auto" })).state, "loading");
+    assert.equal(workers.length, 2);
+  } finally {
+    service.dispose();
+    await fsp.rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
 test("imported files resolve for playback under their original extension", async () => {
   const userDataDir = await tempDir("lw-recorder-");
   const service = new RecorderService({ userDataDir, forkWorker: () => new FakeWorker() });
