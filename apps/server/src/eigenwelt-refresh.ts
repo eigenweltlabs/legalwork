@@ -18,6 +18,7 @@ import {
   clearCachedEigenweltPaidManifest, parseManifestModels,
   refreshEigenweltPaidManifest,
 } from "./eigenwelt-paid-manifest.js";
+import { onPlatformAnswer } from "./platform-answer-timeout.js";
 import type { ServerConfig } from "./types.js";
 
 const REFRESH_SKEW_MS = 60_000;
@@ -35,7 +36,104 @@ const inFlight = new Map<string, { refreshToken: string; run: Promise<string | n
  */
 const RETRY_FIRST_MS = 10_000;
 const RETRY_MAX_MS = 60_000;
-const retryAt = new Map<string, { failures: number; at: number }>();
+type Waiting = {
+  failures: number;
+  at: number;
+  config: ServerConfig;
+  /** The last attempt got no answer at all (not an HTTP error). */
+  unreachable: boolean;
+  /** Origin the refresh goes to: an answer from there means it is reachable again. */
+  origin: string | null;
+};
+const retryAt = new Map<string, Waiting>();
+/**
+ * The network can come back long before the next scheduled attempt. Then the
+ * waiting profile tries at once ("reconnect now"), when
+ * - the operating system or Chromium reports a connection again ("network"),
+ * - another call to the same platform got an answer ("platform"), or
+ * - the user does something that needs the platform ("user").
+ * At most one such attempt per 5 s per profile, so clicks or a flapping
+ * network cannot bring back the retry storm; a request inside that gap runs
+ * at its end. A failed attempt counts like any other: the schedule goes on
+ * doubling from there.
+ */
+export type ReconnectReason = "network" | "network-again" | "platform" | "user";
+const RECONNECT_GAP_MS = 5_000;
+const reconnectAt = new Map<string, number>();
+const reconnectLater = new Map<string, ReturnType<typeof setTimeout>>();
+const reconnectedHandlers = new Set<(config: ServerConfig) => void>();
+
+/** Called after the first successful refresh that ends a wait (the platform is reachable again). */
+export function onReconnected(handler: (config: ServerConfig) => void): () => void {
+  reconnectedHandlers.add(handler);
+  return () => { reconnectedHandlers.delete(handler); };
+}
+
+function endWaiting(path: string): boolean {
+  const timer = reconnectLater.get(path);
+  if (timer) clearTimeout(timer);
+  reconnectLater.delete(path);
+  reconnectAt.delete(path);
+  return retryAt.delete(path);
+}
+
+/**
+ * Try the refresh now if this profile is waiting after a failure. Returns the
+ * attempt, or null when nothing was waiting or the attempt was put off to the
+ * end of the 5 s gap.
+ */
+export function reconnectNow(config: ServerConfig, reason: ReconnectReason): Promise<string | null> | null {
+  const path = runtimeDbPath(config);
+  const waiting = retryAt.get(path);
+  if (!waiting) return null;
+  // An attempt already running may have started a moment before the network
+  // came back: when it fails, this request still gets its own attempt.
+  const running = inFlight.get(path);
+  if (running) {
+    return running.run.then((token) => retryAt.has(path) ? reconnectNow(config, reason) ?? token : token);
+  }
+  const wait = (reconnectAt.get(path) ?? Number.NEGATIVE_INFINITY) + RECONNECT_GAP_MS - Date.now();
+  if (wait > 0) {
+    if (!reconnectLater.has(path)) {
+      const timer = setTimeout(() => {
+        reconnectLater.delete(path);
+        void reconnectNow(config, reason)?.catch(() => undefined);
+      }, wait);
+      timer.unref?.();
+      reconnectLater.set(path, timer);
+    }
+    return null;
+  }
+  reconnectAt.set(path, Date.now());
+  waiting.at = 0;
+  console.info(`[eigenwelt-refresh] trying now: ${reason}`);
+  const attempt = ensureFreshPlatformToken(config, { force: true });
+  // The first signal of a returning network can come before its routes work:
+  // one more try after the gap if this one found nothing.
+  if (reason === "network") {
+    void attempt.then(() => {
+      if (retryAt.get(path)?.unreachable) void reconnectNow(config, "network-again")?.catch(() => undefined);
+    }, () => undefined);
+  }
+  return attempt;
+}
+
+/** Every profile that is waiting tries now (the operating system reports a connection again). */
+export function reconnectWaitingProfiles(reason: ReconnectReason): void {
+  for (const { config } of [...retryAt.values()]) void reconnectNow(config, reason)?.catch(() => undefined);
+}
+
+// Another call reached the platform the refresh goes to: it is reachable again.
+// Only after "no answer at all", and only for that platform: a firm's own data
+// service answering in the office says nothing about the internet, and a
+// platform answering with errors must not be asked every few seconds.
+onPlatformAnswer((url) => {
+  let origin: string;
+  try { origin = new URL(url).origin; } catch { return; }
+  for (const waiting of [...retryAt.values()]) {
+    if (waiting.unreachable && waiting.origin === origin) void reconnectNow(waiting.config, "platform")?.catch(() => undefined);
+  }
+});
 let dataTargetChanged: ((config: ServerConfig) => void) | null = null;
 
 /**
@@ -73,10 +171,14 @@ export async function ensureFreshPlatformToken(config: ServerConfig,
 async function latestToken(config: ServerConfig): Promise<string | null> {
   return (await readEigenweltConnection(config)).platformToken;
 }
-async function retryLater(config: ServerConfig, expected: RefreshSnapshot, reason: string): Promise<string | null> {
+async function retryLater(config: ServerConfig, expected: RefreshSnapshot, reason: string, platformUrl: string): Promise<string | null> {
   const failures = (retryAt.get(runtimeDbPath(config))?.failures ?? 0) + 1;
   const delay = Math.min(RETRY_FIRST_MS * 2 ** (failures - 1), RETRY_MAX_MS);
-  retryAt.set(runtimeDbPath(config), { failures, at: Date.now() + delay });
+  let origin: string | null = null;
+  try { origin = new URL(platformUrl).origin; } catch { /* no platform answer can end this wait */ }
+  retryAt.set(runtimeDbPath(config), {
+    failures, at: Date.now() + delay, config, unreachable: reason === EIGENWELT_UNREACHABLE, origin,
+  });
   console.warn(`[eigenwelt-refresh] reconnecting: ${reason}; next attempt in ${delay / 1000} s`);
   await writeEigenweltConnectionIfCurrent(config, { refreshError: reason }, expected);
   return latestToken(config);
@@ -94,8 +196,9 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
   let response: Response;
   let payload: unknown;
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const platformUrl = eigenweltConnectionPlatformUrl(conn);
   try {
-    response = await fetch(`${eigenweltConnectionPlatformUrl(conn)}/api/desktop/refresh`, {
+    response = await fetch(`${platformUrl}/api/desktop/refresh`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refreshToken: conn.refreshToken, requestId }),
       signal, redirect: "error",
@@ -107,10 +210,10 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
       payload = null;
     }
   } catch {
-    return retryLater(config, expected, EIGENWELT_UNREACHABLE);
+    return retryLater(config, expected, EIGENWELT_UNREACHABLE, platformUrl);
   }
   if (response.status === 401) {
-    retryAt.delete(runtimeDbPath(config));
+    endWaiting(runtimeDbPath(config));
     const reason = isRecord(payload) && typeof payload.code === "string" && rejectionCodes.has(payload.code)
       ? payload.code : "refresh_rejected";
     await withEigenweltConnectionLock(config, async () => {
@@ -125,11 +228,11 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
     });
     return latestToken(config);
   }
-  if (!response.ok) return retryLater(config, expected, `http_${response.status}`);
+  if (!response.ok) return retryLater(config, expected, `http_${response.status}`, platformUrl);
   if (!isRecord(payload) || typeof payload.platformToken !== "string" || !payload.platformToken ||
     typeof payload.refreshToken !== "string" || !payload.refreshToken ||
     typeof payload.accessTokenExpiresAt !== "number" || !Number.isSafeInteger(payload.accessTokenExpiresAt) ||
-    payload.accessTokenExpiresAt <= 0) return retryLater(config, expected, "invalid_response");
+    payload.accessTokenExpiresAt <= 0) return retryLater(config, expected, "invalid_response", platformUrl);
 
   const entitlements = parseEigenweltEntitlements(payload.entitlements);
   const account = parseEigenweltAccountIdentity(payload.account);
@@ -154,6 +257,7 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
   const dataUrlBefore = eigenweltDataTarget(conn)?.url ?? null;
   let upgraded = false;
   let saved = false;
+  let reconnected = false;
   await withEigenweltConnectionLock(config, async () => {
     const written = await writeEigenweltConnectionIfCurrent(config, {
       platformToken, refreshToken, accessTokenExpiresAt: expiresAt,
@@ -165,7 +269,7 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
     }, expected);
     if (!written) return;
     saved = true;
-    retryAt.delete(runtimeDbPath(config));
+    reconnected = endWaiting(runtimeDbPath(config));
     upgraded = Boolean(regionalPlatformURL);
     if (Array.isArray(models)) {
       await applyEigenweltPaidManifestModels(config, parseManifestModels(models)).catch(() => undefined);
@@ -176,12 +280,25 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
   // Do not guess replacements or hold the connection lock during network I/O.
   if (upgraded) await refreshEigenweltPaidManifest(config).catch(() => undefined);
   if (saved && eigenweltDataTarget(await readEigenweltConnection(config))?.url !== dataUrlBefore) dataTargetChanged?.(config);
+  if (reconnected) {
+    console.info("[eigenwelt-refresh] reconnected");
+    for (const handler of [...reconnectedHandlers]) {
+      try { handler(config); } catch { /* catching up is best effort */ }
+    }
+  }
   return latestToken(config);
 }
 
 export async function readFreshEntitlementsView(config: ServerConfig,
-  options?: { force?: boolean }): Promise<EigenweltEntitlementsView> {
-  try { await ensureFreshPlatformToken(config, options); }
+  options?: { force?: boolean; reconnect?: "user" | "network" }): Promise<EigenweltEntitlementsView> {
+  try {
+    // The user asked (opened the account, pressed "Try again", sent a message)
+    // or the browser reports the network back: stop waiting now. The attempt
+    // replaces the forced refresh of this read.
+    const attempt = options?.reconnect ? reconnectNow(config, options.reconnect) : null;
+    if (attempt) await attempt;
+    else await ensureFreshPlatformToken(config, { force: options?.force });
+  }
   catch {
     // A failed local save leaves the persisted request ID available for retry.
     console.warn("[eigenwelt-refresh] refresh storage unavailable");

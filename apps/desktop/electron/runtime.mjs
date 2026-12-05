@@ -2309,6 +2309,8 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     prepareFreshRuntime: () => withRuntimeLifecycle(() => prepareFreshRuntime()),
     prepareOpencodeConfig: async () => prepareOpencodeConfig({ ...loadUserEnvFile(), ...process.env }),
     dispose: () => withRuntimeLifecycle(() => stopAllRuntimeChildren()),
+    // The OS reports a network connection again: an account waiting between refreshes reconnects now.
+    networkMayBeBack: () => inProcessServer?.networkMayBeBack?.(),
     forceStopOwnedChildren: () => {
       const managed = inProcessServer?.managedOpencodeStatus?.();
       if (managed?.running) killProcessId(managed.pid, "SIGKILL");
