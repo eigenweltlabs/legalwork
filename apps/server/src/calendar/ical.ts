@@ -163,11 +163,11 @@ type ExpandableCalendar = { masters: ExpandableMaster[]; todo: boolean };
 // Parsing the stored iCalendar text dominates a calendar request with many entries. Entries change
 // rarely compared with how often the calendar, the reminder claim and the Assistant read them, so keep
 // the prepared form per entry together with the text and zone it came from. Expansion only reads it.
-const expandable = new Map<string, { key: string; calendar: ExpandableCalendar }>();
+const expandable = new Map<string, { uid: string; timeZone: string; ical: string; calendar: ExpandableCalendar }>();
 const EXPANDABLE_CACHE_LIMIT = 5000;
 function expandableCalendar(item: CalendarItem): ExpandableCalendar {
-  const key = `${item.uid}\n${item.timeZone}\n${item.ical}`, cached = expandable.get(item.id);
-  if (cached?.key === key) return cached.calendar;
+  const cached = expandable.get(item.id);
+  if (cached && cached.ical === item.ical && cached.timeZone === item.timeZone && cached.uid === item.uid) return cached.calendar;
   const original = parseCalendar(item.ical), root = emptyCalendar(), todos = new Set<string>();
   for (const source of original.getAllSubcomponents()) {
     const c = ICAL.Component.fromString(source.toString());
@@ -204,7 +204,7 @@ function expandableCalendar(item: CalendarItem): ExpandableCalendar {
   const calendar = { masters, todo: todos.has(item.uid) };
   if (cached) expandable.delete(item.id);
   else if (expandable.size >= EXPANDABLE_CACHE_LIMIT) expandable.delete(expandable.keys().next().value!);
-  expandable.set(item.id, { key, calendar });
+  expandable.set(item.id, { uid: item.uid, timeZone: item.timeZone, ical: item.ical, calendar });
   return calendar;
 }
 const wallDays = (from: ICAL.Time, to: ICAL.Time) => Math.ceil((Date.UTC(to.year, to.month - 1, to.day) - Date.UTC(from.year, from.month - 1, from.day)) / 86400000);
