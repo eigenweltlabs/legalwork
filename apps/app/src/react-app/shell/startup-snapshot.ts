@@ -82,12 +82,14 @@ export function readStartupSnapshot(): StartupSnapshot | null {
 
 let lastWrittenContent = "";
 
-/** Writes only when projects or chats changed, not on every refresh. */
+/** Writes only when projects or chats changed, not on every refresh. Without
+ * projects there is nothing to show: the saved view is removed instead. */
 export function writeStartupSnapshot(snapshot: StartupSnapshot) {
   const content = JSON.stringify({ ...snapshot, savedAt: 0 });
   if (content === lastWrittenContent) return;
   try {
-    localStorage.setItem(STARTUP_SNAPSHOT_KEY, JSON.stringify(snapshot));
+    if (snapshot.projects.length) localStorage.setItem(STARTUP_SNAPSHOT_KEY, JSON.stringify(snapshot));
+    else localStorage.removeItem(STARTUP_SNAPSHOT_KEY);
     lastWrittenContent = content;
   } catch {
     // Storage full or unavailable: the next start shows the plain start screen.

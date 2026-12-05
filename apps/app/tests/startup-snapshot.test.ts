@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { buildStartupSnapshot, parseStartupSnapshot, setStartupIntent, takeStartupIntent } from "../src/react-app/shell/startup-snapshot";
+import { buildStartupSnapshot, parseStartupSnapshot, readStartupSnapshot, setStartupIntent, STARTUP_SNAPSHOT_KEY, takeStartupIntent, writeStartupSnapshot } from "../src/react-app/shell/startup-snapshot";
 
 const session = (id: string, updated: number, extra: { parentID?: string; title?: string } = {}) => ({ id, title: extra.title ?? `Chat ${id}`, parentID: extra.parentID ?? null, time: { updated } });
 
@@ -35,4 +35,19 @@ test("a click in the start screen is taken once", () => {
   setStartupIntent({ workspaceId: "ws_a", sessionId: null });
   expect(takeStartupIntent()).toEqual({ workspaceId: "ws_a", sessionId: null });
   expect(takeStartupIntent()).toBeNull();
+});
+
+test("the saved view is written from live data, read back, and removed when no project is left", () => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); } };
+  Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
+  const snapshot = buildStartupSnapshot({ workspaces: [{ id: "ws_a", name: "PERF A", wiki: false }], sessionsByWorkspaceId: {}, selectedWorkspaceId: "ws_a", pinnedIds: new Set() });
+  writeStartupSnapshot(snapshot);
+  expect(readStartupSnapshot()).toEqual(snapshot);
+  store.set(STARTUP_SNAPSHOT_KEY, "{damaged");
+  expect(readStartupSnapshot()).toBeNull();
+  expect(store.has(STARTUP_SNAPSHOT_KEY)).toBe(false);
+  writeStartupSnapshot(snapshot);
+  writeStartupSnapshot(buildStartupSnapshot({ workspaces: [], sessionsByWorkspaceId: {}, selectedWorkspaceId: null, pinnedIds: new Set() }));
+  expect(store.has(STARTUP_SNAPSHOT_KEY)).toBe(false);
 });
