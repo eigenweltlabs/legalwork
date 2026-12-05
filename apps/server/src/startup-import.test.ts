@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 
 // Each of these loads with its first use, not with the server import (startup time).
-const LAZY = /node_modules[\\/](\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?(@napi-rs[\\/]canvas|openai|@aws-sdk[\\/]client-s3|@azure[\\/]storage-blob|@google-cloud[\\/]storage|ssh2|basic-ftp|webdav|smb3-client|undici-transport|postal-mime|@embedpdf[\\/]pdfium)[\\/]/;
+const LAZY = /node_modules[\\/](\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?(@napi-rs[\\/]canvas|openai|@aws-sdk[\\/]client-s3|@azure[\\/]storage-blob|@google-cloud[\\/]storage|ssh2|basic-ftp|webdav|smb3-client|undici-transport|postal-mime|@embedpdf[\\/]pdfium|image-size|smol-toml)[\\/]/;
 
 test("importing the embedded server leaves feature libraries unloaded until first use", async () => {
   const script = `
