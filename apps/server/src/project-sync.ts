@@ -36,7 +36,8 @@ import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { syncCalendarSubscriptions } from "./calendar/subscriptions.js";
 import { ApiError } from "./errors.js";
 import type { StorageAdapter } from "./file-storage/common.js";
-import { fileKey, hashFile, moveToSyncTrash, syncExcluded, syncProjectFiles } from "./project-file-sync.js";
+import { fileKey, hashFile, moveToSyncTrash, syncExcluded, syncProjectFiles, type BatchRemote } from "./project-file-sync.js";
+import { projectSyncV2, projectSyncV2Limits } from "./project-sync-v2.js";
 import { pendingReviewChanges, reviewDocumentKeys, syncProjectReviews } from "./project-review-sync.js";
 import {
   defaultProjectRoot,
@@ -91,6 +92,8 @@ export type ProjectSyncPlatform = {
   deleteProject: typeof deleteRemoteProject;
   /** A project's documents at the firm; `index` keeps their listing between rounds. */
   storage: (client: IntakeClient, projectId: string, index: RemoteFileIndex) => StorageAdapter;
+  /** The firm's batch protocol for a project's uploads and deletions, when its server offers one (null: one file at a time). */
+  batch?: (client: IntakeClient, projectId: string) => Promise<BatchRemote | null>;
 };
 
 const REAL_PLATFORM: ProjectSyncPlatform = {
@@ -99,6 +102,10 @@ const REAL_PLATFORM: ProjectSyncPlatform = {
   patchProject: patchRemoteProject,
   deleteProject: deleteRemoteProject,
   storage: eigenweltProjectStorage,
+  batch: async (client, projectId) => {
+    const limits = await projectSyncV2Limits(client, projectId);
+    return limits && projectSyncV2(client, projectId, limits);
+  },
 };
 
 export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
@@ -772,6 +779,7 @@ async function syncDocuments(
     const attached = cloud ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
     const files = await syncProjectFiles({
       enabled: !cloud || scope.notes || scope.recordings,
+      batch: platform.batch ? await platform.batch(client, link.projectId) : null,
       root: resolve(workspaceContentPath(workspace)),
       stateRoot: workspace.path,
       remote,
@@ -884,7 +892,13 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
   const key = keyOf(config);
   const store = await projectSyncStore(config);
   try {
-    const client = { ...requireIntakeClient(connection), signal };
+    const client: IntakeClient = { ...requireIntakeClient(connection), signal };
+    // A round outlives a token: each request asks for the current one, a 401 refreshes it once.
+    client.renew = async (force) => {
+      await ensureFreshPlatformToken(config, { force });
+      const target = requireIntakeClient(await readEigenweltConnection(config));
+      return target.platformURL === client.platformURL ? target.platformToken : null;
+    };
     signal.throwIfAborted();
     if (!uploadOnly) await refillNewDataset(config, store, orgId);
     result.pushed = await pushOutbox(config, platform, client, store);

@@ -8,6 +8,8 @@ import { join } from "node:path";
 import type { ProjectField, ProjectSyncSettings } from "@legalwork/types/workspace";
 
 import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
+import type { RemoteFileIndex } from "./eigenwelt-project-storage.js";
+import type { BatchOutcome, BatchRemote } from "./project-file-sync.js";
 import { resetFirmDatasetCacheForTests } from "./firm-dataset.js";
 import * as cloudFolders from "./cloud-folder.js";
 import * as fileSync from "./project-file-sync.js";
@@ -1413,4 +1415,80 @@ for (const retry of [false, true]) test(`removing a migrated downloaded copy cle
     expect(await stat(migrated.path).catch(() => null)).toBeNull();
     expect(store.ownedCopy(copy.id)).toBeNull();
   } finally { if (previous === undefined) delete process.env.LEGALWORK_PROJECTS_DIR; else process.env.LEGALWORK_PROJECTS_DIR = previous; }
+});
+
+/**
+ * The firm's batch protocol (sync v2) over the fake firm's documents: each
+ * put and delete by the same revision rules, every batch recorded. `offered`
+ * says whether the firm's server has it now (switched between rounds).
+ */
+function fakeBatch(platform: ProjectSyncPlatform, offered: () => boolean, hold?: (signal: AbortSignal | undefined) => Promise<void>) {
+  const batches: { projectId: string; puts: string[]; deletes: string[] }[] = [];
+  const index: RemoteFileIndex = { seq: () => null, files: () => [], replace: () => {}, apply: () => {}, clear: () => {} };
+  const batch = async (client: IntakeClient, projectId: string): Promise<BatchRemote | null> => {
+    if (!offered()) return null;
+    const storage = platform.storage(client, projectId, index);
+    return {
+      apply: async (puts, deletes) => {
+        batches.push({ projectId, puts: puts.map((put) => put.path), deletes: deletes.map((entry) => entry.path) });
+        await hold?.(client.signal);
+        const outcomes = new Map<string, BatchOutcome>();
+        for (const put of puts) {
+          try {
+            await storage.upload(put.path, put.abs, put.contentType, put.ifMatch === null ? { createOnly: true } : { version: put.ifMatch });
+            outcomes.set(put.key, { status: "synced" });
+          } catch {
+            outcomes.set(put.key, { status: "conflict" });
+          }
+        }
+        for (const entry of deletes) {
+          try {
+            await storage.deleteFile?.(entry.path, { version: entry.ifMatch });
+            outcomes.set(entry.key, { status: "deleted" });
+          } catch {
+            outcomes.set(entry.key, { status: "conflict" });
+          }
+        }
+        return outcomes;
+      },
+    };
+  };
+  return { platform: { ...platform, batch }, batches };
+}
+
+describe("project sync with the batch protocol", () => {
+  test("uses it while the firm's server offers it, one file at a time while it does not, and switches both ways", async () => {
+    const { platform: base } = fakeFirm();
+    let offered = true;
+    const { platform, batches } = fakeBatch(base, () => offered);
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const akte = await localProject(owner.config, "Akte");
+    await write(akte, "a.txt", "A");
+    await write(akte, "b.txt", "B");
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
+    expect((await runProjectSync(owner.config, { platform })).error).toBeNull();
+    expect(batches.map((entry) => entry.puts.sort())).toEqual([["a.txt", "b.txt"]]);
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    expect(await read(copy, "b.txt")).toBe("B");
+
+    // The firm's server without it (a firm's own data service on an older release): one file at a time, as before.
+    offered = false;
+    await write(akte, "a.txt", "A2");
+    await runProjectSync(owner.config, { platform });
+    expect(batches).toHaveLength(1);
+    await runProjectSync(member.config, { platform });
+    expect(await read(copy, "a.txt")).toBe("A2");
+
+    // And back: the member's edit and deletion go as one batch.
+    offered = true;
+    await write(copy, "a.txt", "A3");
+    await rm(join(workspaceContentPath(copy), "b.txt"));
+    await runProjectSync(member.config, { platform });
+    expect(batches.at(-1)).toMatchObject({ puts: ["a.txt"], deletes: ["b.txt"] });
+    await runProjectSync(owner.config, { platform });
+    expect(await read(akte, "a.txt")).toBe("A3");
+    expect(await read(akte, "b.txt")).toBeNull();
+  });
 });

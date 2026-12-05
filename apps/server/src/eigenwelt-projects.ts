@@ -60,7 +60,7 @@ const projectPageSchema = z.object({
   hidden: z.array(z.string()).optional(),
 });
 
-const fileSchema = z.object({
+export const fileSchema = z.object({
   path: z.string(),
   sha256: z.string(),
   size: z.number(),
@@ -71,7 +71,7 @@ const fileSchema = z.object({
 export type RemoteProjectFile = z.infer<typeof fileSchema>;
 
 /** A 2xx body of the wrong shape came from the wrong responder: fail, never read it as empty. */
-function parsed<T>(schema: z.ZodType<T>, json: unknown): T {
+export function parsed<T>(schema: z.ZodType<T>, json: unknown): T {
   const result = schema.safeParse(json);
   if (!result.success) {
     throw new ApiError(502, "intake_bad_response", "The Eigenwelt service sent a response LegalWork could not read.");
