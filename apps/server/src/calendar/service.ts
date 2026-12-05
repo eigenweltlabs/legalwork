@@ -102,8 +102,7 @@ export async function collectCalendarReminders(config: ServerConfig, now = Date.
   const store = await calendarStore(config), today = new Date(now).toISOString().slice(0, 10);
   for (const workspace of config.workspaces) {
     if (!(await calendarVisible(config, workspace))) continue;
-    for (const item of store.list(workspace.id)) {
-      if (item.status !== "active" || !item.reminders.length) continue;
+    for (const item of store.listWithReminders(workspace.id)) {
       for (const occurrence of occurrences(item, workspace.name || workspace.id, addDays(today, -30), reminderHorizon(item, today))) {
         const instant = Date.parse(reminderInstant(occurrence.start, occurrence.timeZone, occurrence.recurring, item.provenance.kind === "calculated" ? item.provenance.calculation : undefined));
         for (const minutes of item.reminders) {

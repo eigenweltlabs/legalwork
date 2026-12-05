@@ -123,6 +123,19 @@ describe("time zone conversion", () => {
 });
 
 describe("reminder claim horizon", () => {
+  test("reads only active entries that have reminders", async () => {
+    const db = await store();
+    const reminded = db.create("project", { title: "Default reminder", start: "2026-12-10" });
+    const silent = db.create("project", { title: "No reminder", start: "2026-12-10", reminders: [] });
+    const done = db.create("project", { title: "Done", start: "2026-12-10" });
+    db.patch("project", done.id, { revision: done.revision, status: "completed" });
+    const removed = db.create("project", { title: "Deleted", start: "2026-12-10" });
+    db.remove("project", removed.id, removed.revision);
+    db.import("project", calendar(series["daily UTC"][0]), "imported.ics");
+    db.create("other", { title: "Other project", start: "2026-12-10" });
+    expect(db.listWithReminders("project").map(item => item.id)).toEqual([reminded.id]);
+    expect(db.list("project").map(item => item.id)).toContain(silent.id);
+  });
   test("covers the longest reminder lead time, not a year", () => {
     const item = { reminders: [30, 1440], provenance: { kind: "manual" }, ical: "RRULE:FREQ=DAILY" } as Parameters<typeof reminderHorizon>[0];
     expect(reminderHorizon(item, "2026-12-05")).toBe("2026-12-09");
