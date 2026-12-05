@@ -14,9 +14,8 @@ import { backgroundBudgets, type BackgroundBudgets } from "./budgets.js";
  *   an agent's OCR read, the sandbox boot) starts at once; the job in the lane pauses at its next checkpoint.
  *   A unit already in progress (one page, one speech segment) always finishes.
  * - Yield to the user: while a key, click or scroll arrived in the last `quietMs`, or a chat turn runs, the lane's
- *   job is paused at its checkpoints (or, for a job the user waits for and that is only competing with typing,
- *   throttled to the lowest process priority). No pause lasts longer than `maxPauseMs` in one piece; then the job
- *   runs throttled for `sliceMs`.
+ *   job is paused at its checkpoints. No pause lasts longer than `maxPauseMs` in one piece (5 s for a job the user
+ *   waits for, 30 s for other work); then the job runs throttled, at idle priority, for `sliceMs`.
  * - Processes bound to a job run below normal priority, and at idle priority while their job is paused,
  *   throttled or waiting.
  */
@@ -317,8 +316,6 @@ export class BackgroundWork {
     const interactive = this.jobs.some(other => other.origin === "interactive");
     const turn = this.turns.size > 0;
     if (!interactive && !turn && !this.inputActive) { this.clearPause(job); return "run"; }
-    // Typing alone only throttles a job the user started and waits for; everything else pauses.
-    if (job.origin === "user" && !interactive && !turn) { this.clearPause(job); return "throttle"; }
     if (job.sliceUntil !== undefined && now < job.sliceUntil) return "throttle";
     if (job.sliceUntil !== undefined || job.pausedAt === undefined) {
       job.sliceUntil = undefined;

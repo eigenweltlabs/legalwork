@@ -74,9 +74,10 @@ test("a request waits while its job is paused and its worker runs at idle priori
   const pending = work.within(job, () => worker.request({}, signal())).then(value => { answered = true; return reply(value); });
   await new Promise(resolve => setTimeout(resolve, 150));
   expect(answered).toBe(false);
-  // The turn ends; the user is still reading, so the job runs throttled.
+  // The turn ends; the job resumes once the app has been quiet for a moment, at first throttled by the bound
+  // pause of the scheduler or at below-normal priority.
   work.noteEngineEvent({ type: "session.idle", sessionID: "worker-test" });
   const answer = await pending;
-  expect(answer.priority).toBe(19);
+  expect(answer.priority).toBeGreaterThanOrEqual(10);
   expect(answer.threads).toBe(String(backgroundBudgets.ocr.threads));
 });

@@ -56,12 +56,11 @@ test("work for the running chat turn starts at once and pauses the lane until it
   expect(job.pace).toBe("run");
 });
 
-test("typing throttles a job the user waits for and pauses other work until the app is quiet", async () => {
+test("typing pauses the lane's job until the app is quiet", async () => {
   const work = scheduler();
   const user = work.start({ kind: "transcription", origin: "user", label: "call.wav" });
   work.noteInput();
-  expect(user.pace).toBe("throttle");
-  await user.checkpoint();
+  expect(user.pace).toBe("pause");
   user.finish();
   const background = work.start({ kind: "document-preparation", origin: "background", label: "index" });
   work.noteInput();
@@ -85,10 +84,10 @@ test("a chat turn pauses the lane until the turn ends and the app is quiet again
   work.noteEngineEvent({ type: "session.text.delta", sessionID: "s1" });
   work.noteEngineEvent({ type: "session.idle", sessionID: "s1" });
   expect(work.activity().turn).toBe(false);
-  expect(job.pace).toBe("throttle");
+  expect(job.pace).toBe("pause");
   await sleep(budgets.quietMs + 20);
   expect(job.pace).toBe("run");
-  expect(paces).toEqual(["run", "pause", "throttle", "run"]);
+  expect(paces).toEqual(["run", "pause", "run"]);
   job.finish();
 });
 
