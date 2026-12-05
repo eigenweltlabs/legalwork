@@ -24,6 +24,7 @@ import { SettingsRoute } from "./settings-route";
 import { ShellConfigProvider } from "./shell-config";
 import { StealthMode } from "./stealth-mode";
 import { DesktopTimeActivityListener } from "./desktop-time-activity";
+import { BackgroundWorkListener } from "./background-work";
 import { TaskNotificationsListener } from "./task-notifications-listener";
 import { AssistantNotificationsListener } from "./assistant-notifications-listener";
 import { SupportTicketDialog } from "./support-ticket-dialog";
@@ -70,6 +71,7 @@ export function AppRoot() {
           <LegalworkRouteControlActions />
           <LegalMemoryPermissions />
           <DesktopTimeActivityListener />
+          <BackgroundWorkListener />
           <Routes>
               <Route
                 path="/welcome"

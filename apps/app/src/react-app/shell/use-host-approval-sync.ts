@@ -3,6 +3,8 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { refreshHostApprovals, type ApprovalWorkspace } from "./host-approval-feed";
 import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 
+const documentHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+
 type Source = { client: LegalworkServerClient; workspaces: readonly ApprovalWorkspace[] };
 type Refresh = (...args: Parameters<typeof refreshHostApprovals>) => Promise<number | void>;
 
@@ -42,7 +44,8 @@ export function createHostApprovalFeed(refresh: Refresh = refreshHostApprovals, 
       // A consumer that joined or changed while this read ran gets an immediate read of its own.
       const again = pending || revision !== started;
       pending = false;
-      if (sources.size && (again || waiting || !live())) timer = setTimeout(() => void run(), again ? 0 : interval);
+      // A hidden window does not reconcile on the timer; it reads once when shown again.
+      if (sources.size && (again || ((waiting || !live()) && !documentHidden()))) timer = setTimeout(() => { if (again || !documentHidden()) void run(); }, again ? 0 : interval);
     }
   };
   const start = () => {
@@ -50,9 +53,15 @@ export function createHostApprovalFeed(refresh: Refresh = refreshHostApprovals, 
     // The line dropped: reconcile on the timer again until it is back.
     const unwatch = useSyncEventsLive.subscribe((state, previous) => { if (state.live !== previous.live && !state.live) void run(); });
     const focus = () => { void run(); };
+    const shown = () => { if (!documentHidden()) void run(); };
     const target = typeof window === "undefined" ? undefined : window;
     target?.addEventListener("focus", focus);
-    stop = () => { clearTimeout(timer); timer = undefined; unsubscribe(); unwatch(); target?.removeEventListener("focus", focus); stop = undefined; };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", shown);
+    stop = () => {
+      clearTimeout(timer); timer = undefined; unsubscribe(); unwatch(); target?.removeEventListener("focus", focus);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", shown);
+      stop = undefined;
+    };
   };
   return {
     /** Adds a consumer and reads at once; the returned function removes it again. */

@@ -31,6 +31,15 @@ export function onSyncPoke(listener: (poke: SyncPoke) => void): () => void {
   };
 }
 
+/**
+ * How a screen re-reads what an event says changed: at once while the window
+ * is shown; while it is hidden (minimised) the data is only marked stale, and
+ * React Query reads it once when the window is shown again.
+ */
+export function refetchWhileShown(): "active" | "none" {
+  return typeof document !== "undefined" && document.visibilityState === "hidden" ? "none" : "active";
+}
+
 const RETRY_MS = 1_000;
 const MAX_RETRY_MS = 60_000;
 

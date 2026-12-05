@@ -73,6 +73,8 @@ declare global {
         workdayDesktopStatus?: () => Promise<Pick<DesktopActivitySample, "platform" | "permission">>;
         requestWorkdayDesktopPermission?: () => Promise<Pick<DesktopActivitySample, "platform" | "permission">>;
         sampleWorkdayDesktopActivity?: () => Promise<DesktopActivitySample>;
+        /** Keep this window unthrottled while hidden (background work runs); false lets it be throttled again. */
+        keepRunningInBackground?: (keep: boolean) => Promise<boolean>;
         getArchitectureInfo?: () => Promise<{
           appArch: string;
           appArchLabel: string;
