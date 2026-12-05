@@ -34,6 +34,7 @@ const recordingInputs: AudioRecordingStartInput[] = [];
 let retainedRecordings: AudioRecordingMeta[] = [];
 let captureSources: AudioCaptureSourceKind[] = [];
 let meetingOpens = 0;
+let diarizationDownloads = 0;
 let meetingStatus: AudioMeetingStatus = { detectionEnabled: true, detectionSupported: true, detected: null, state: "idle", recordingId: null, startedAt: null, error: null };
 let captureCallbacks: CaptureCallbacks | null = null;
 let captureOptions: { dictation?: boolean; signal?: AbortSignal } | undefined;
@@ -91,7 +92,7 @@ mock.module("../src/app/lib/desktop", () => ({
     meetingFeedback.push(state); meetingStatus = { ...meetingStatus, state, recordingId: recordingId ?? null, error: error ?? null }; return meetingStatus;
   },
   audioMeetingOpen: async () => { meetingOpens += 1; },
-  audioCaptureOpenSettings: noop, audioCapturePermissionsRequest: noop, audioDiarizationDownload: noop,
+  audioCaptureOpenSettings: noop, audioCapturePermissionsRequest: noop, audioDiarizationDownload: async () => { diarizationDownloads += 1; },
   audioModelDelete: noop, audioModelDownload: noop, audioModelDownloadCancel: noop, audioOverlaySetVisible: noop, audioRecorderBootstrap: () => bootstrapResult(),
   audioSystemDictationMicrophonesGet: async () => ({ selection: "auto", selectedName: null, devices: [], resolvedDeviceId: null, activeName: null }),
   audioSystemDictationMicrophonesUpdate: noop, audioSystemDictationMicrophoneSelect: noop, audioSystemDictationMicrophoneActive: noop,
@@ -836,4 +837,16 @@ test("cloud meetings enable the second speaker pass without local models and app
   handleEvent({ type: "recording-warning", recordingId: meta.id, error: "Speaker detection is unavailable." });
   expect(store.getState().recording?.id).toBe(meta.id);
   expect(captureStops).toBe(0);
+});
+
+test("speaker models are fetched when local transcription is set up or used, not at app start", async () => {
+  diarizationDownloads = 0;
+  store.setState({ initialized: false });
+  await store.getState().init();
+  expect(diarizationDownloads).toBe(0);
+  await store.getState().downloadModel("test-model");
+  expect(diarizationDownloads).toBe(1);
+  store.setState({ transcriptionSource: "cloud" });
+  await store.getState().downloadModel("test-model");
+  expect(diarizationDownloads).toBe(1);
 });
