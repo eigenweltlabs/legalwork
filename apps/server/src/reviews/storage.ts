@@ -17,10 +17,24 @@ export function within(root: string, path: string) {
   const part = relative(root, path);
   return !isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`);
 }
+const sharingViolation = (error: unknown) => error instanceof Error && "code" in error && (error.code === "EPERM" || error.code === "EACCES" || error.code === "EBUSY");
+/**
+ * Windows refuses to replace a file while any process has it open (EPERM/EACCES/EBUSY), for example a
+ * virus scanner, an indexer or the sync of the project folder. Such opens are short: retry for about 2 s.
+ */
+export async function renameReplacing(from: string, to: string, attempts = 12) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await rename(from, to); }
+    catch (error) {
+      if (!sharingViolation(error) || attempt >= attempts) { await rm(from, { force: true }).catch(() => undefined); throw error; }
+      await new Promise(resolve => setTimeout(resolve, Math.min(400, 10 * 2 ** attempt)));
+    }
+  }
+}
 export async function atomicJson(path: string, data: unknown) {
   const tmp = `${path}.${randomUUID()}.tmp`;
   await writeFile(tmp, JSON.stringify(data), { flag: "wx", mode: 0o600 });
-  await rename(tmp, path);
+  await renameReplacing(tmp, path);
 }
 export async function readJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   // On Linux, Bun's realpath(file) can report " (deleted)" when an atomic
@@ -30,6 +44,15 @@ export async function readJson<T>(path: string, schema: z.ZodType<T>): Promise<T
   if (file.isSymbolicLink() || await realpath(directory) !== directory) throw new ApiError(403, "review_path", "Review storage must not use symbolic links.");
   if (file.size > 64 * 1024 * 1024) throw new ApiError(413, "review_size", "Review storage exceeds the size limit.");
   return schema.parse(JSON.parse(await readFile(path, "utf8")));
+}
+const parsedReviews = new Map<string, { mtimeMs: number; size: number; review: SavedReview }>();
+async function remember(path: string, review: SavedReview) {
+  // Stat right after the write or read; a later change by another process changes size or time.
+  try {
+    const file = await lstat(path);
+    if (parsedReviews.size >= 64 && !parsedReviews.has(path)) parsedReviews.delete(parsedReviews.keys().next().value!);
+    parsedReviews.set(path, { mtimeMs: file.mtimeMs, size: file.size, review });
+  } catch { parsedReviews.delete(path); }
 }
 export class ReviewStore {
   constructor(readonly workspace: string) {}
@@ -44,9 +67,30 @@ export class ReviewStore {
     return directory;
   }
   async path(id: string) { return join(await this.directory(), `${z.string().uuid().parse(id)}.json`); }
+  /**
+   * Reads wait for a running write of the same review: on Windows an open reader makes the write's
+   * replace fail. The last parsed review is kept per file and reused while the file is unchanged, so
+   * the 1 s update poll does not read and validate the whole review each time.
+   */
   async read(id: string) {
-    try { return await readJson(await this.path(id), SavedReviewSchema); }
+    const path = await this.path(id);
+    return serialized(path, () => this.readUnlocked(id, path));
+  }
+  private async readUnlocked(id: string, path?: string) {
+    path ??= await this.path(id);
+    try {
+      const file = await lstat(path), cached = parsedReviews.get(path);
+      if (cached && !file.isSymbolicLink() && cached.mtimeMs === file.mtimeMs && cached.size === file.size) return structuredClone(cached.review);
+      const review = await readJson(path, SavedReviewSchema);
+      await remember(path, review);
+      return structuredClone(review);
+    }
     catch (error) { if (missing(error)) throw new ApiError(404, "review_not_found", "Review not found in this project."); throw error; }
+  }
+  private async write(path: string, review: SavedReview) {
+    const valid = SavedReviewSchema.parse(review);
+    await atomicJson(path, valid);
+    await remember(path, valid);
   }
   async list() {
     const directory = await this.directory();
@@ -59,26 +103,26 @@ export class ReviewStore {
   }
   async create(value: SavedReview) {
     return serialized(await this.path(value.id), async () => {
-      try { return await this.read(value.id); }
+      try { return await this.readUnlocked(value.id); }
       catch (error) { if (!(error instanceof ApiError && error.code === "review_not_found")) throw error; }
-      await atomicJson(await this.path(value.id), SavedReviewSchema.parse(value));
+      await this.write(await this.path(value.id), value);
       return value;
     });
   }
   async update(id: string, change: (review: SavedReview) => SavedReview | void, revision?: number) {
     return serialized(await this.path(id), async () => {
-      const current = await this.read(id);
+      const current = await this.readUnlocked(id);
       if (revision !== undefined && current.revision !== revision) throw new ApiError(409, "review_conflict", "This review has changed. Reload it before saving.");
       const result = change(current) ?? current;
       result.revision++; result.updatedAt = Date.now();
-      await atomicJson(await this.path(id), SavedReviewSchema.parse(result));
+      await this.write(await this.path(id), result);
       return result;
     });
   }
   async archive(review: SavedReview) {
     if (!review.runId) return;
     return serialized(await this.path(review.id), async () => {
-      await this.read(review.id); // A concurrent delete must not recreate history.
+      await this.readUnlocked(review.id); // A concurrent delete must not recreate history.
       const directory = join(await this.directory(), "history");
       await mkdir(directory, { recursive: true, mode: 0o700 });
       if (await realpath(directory) !== directory) throw new ApiError(403, "review_path", "Invalid review history path.");
@@ -88,7 +132,7 @@ export class ReviewStore {
   async remove(id: string, revision: number) {
     const path = await this.path(id);
     return serialized(path, async () => {
-      const current = await this.read(id);
+      const current = await this.readUnlocked(id, path);
       if (current.status === "running") throw new ApiError(409, "review_delete_running", "Stop the review before deleting it.");
       if (current.revision !== revision) throw new ApiError(409, "review_conflict", "This review has changed. Reload it before deleting.");
       const history = join(await this.directory(), "history");
@@ -99,6 +143,7 @@ export class ReviewStore {
         }
       } catch (error) { if (!missing(error)) throw error; }
       await rm(path);
+      parsedReviews.delete(path);
     });
   }
 }
