@@ -38,6 +38,7 @@ import { OrgPolicyFeatureOff } from "@/react-app/domains/connections/org-policy-
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -706,6 +707,15 @@ export function SessionRoute() {
   useSyncEvents(client);
   useHostApprovalSync(client, workspaces, selectedSessionId);
   useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadWorkspaceSessionsInBackground);
+  // Reminder toasts navigate with the current router state; reading it here keeps route changes
+  // from restarting the claim below (each restart claimed at once, on every navigation).
+  const showCalendarReminders = useEffectEvent((reminders: { id: string; projectId: string; title: string; deadline: string }[]) => {
+    for (const reminder of reminders) {
+      const target = workspaceCalendarRoute(reminder.projectId);
+      toast.info(`${reminder.title} · ${reminder.deadline.slice(0, 10)}`, { id: reminder.id, action: { label: t("calendar.title"), onClick: () => navigate(target) } });
+      void platform.notify(reminder.title, reminder.deadline.slice(0, 10), () => navigate(target));
+    }
+  });
   useEffect(() => {
     if (!client || detached) return;
     let cancelled = false;
@@ -713,16 +723,12 @@ export function SessionRoute() {
       try {
         const { reminders } = await client.claimCalendarReminders();
         if (cancelled) return;
-        for (const reminder of reminders) {
-          const target = workspaceCalendarRoute(reminder.projectId);
-          toast.info(`${reminder.title} · ${reminder.deadline.slice(0, 10)}`, { id: reminder.id, action: { label: t("calendar.title"), onClick: () => navigate(target) } });
-          void platform.notify(reminder.title, reminder.deadline.slice(0, 10), () => navigate(target));
-        }
+        showCalendarReminders(reminders);
       } catch { /* Retry after a server restart or while disconnected. */ }
     };
     void poll(); const timer = window.setInterval(() => void poll(), 60000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [client?.baseUrl, detached, platform, navigate]);
+  }, [client?.baseUrl, detached]);
   useEffect(() => onSyncPoke((poke) => {
     if (poke.projects || poke.resync) {
       void getReactQueryClient().invalidateQueries({ queryKey: ["project-sync"] });
