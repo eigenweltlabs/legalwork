@@ -137,6 +137,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   config.agentSandboxEnabled = managedEngine && options.managedEngineSandbox !== false;
   config.engineProjectTrustRequired = managedEngine;
   config.engineConfigurationMode = "native-project";
+  config.engineProjectsOnDemand = managedEngine;
   config.requestHostApproval = options.requestHostApproval;
   config.desktopSupport = options.desktopSupport;
   config.pickDirectory = options.pickDirectory ?? null;
@@ -180,7 +181,9 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   if (!config.readOnly) {
     await retireSharedLegacyReview(globalSkillsDir());
     await ensureBundledWorkflows();
-    for (const workspace of config.workspaces) {
+    // On demand, other projects check their files on first use (request
+    // bootstrap or engine activation) instead of one after another here.
+    for (const workspace of config.engineProjectsOnDemand ? config.workspaces.filter((item, index) => index === 0 || item.id === selectedWorkspaceId) : config.workspaces) {
       // A disconnected cloud project must not prevent the shared server from
       // starting. Its requests retry initialization and return the real error.
       await ensureWorkspaceFiles(workspace.path, workspace.preset ?? "starter", { skipCloudPin: managedEngine && !workspace.contentPath }).catch((error: unknown) => {
@@ -194,6 +197,8 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   const connectorImport = await importConnectorsIntoSharedRow(config, {
     runtimeConfigFile: legalworkRuntimeConfigFilePath(config),
     globalOpencodeConfigFile: globalOpenCodeConfigPath(),
+    // On demand, other projects fold in their own connectors on first use.
+    ...(config.engineProjectsOnDemand ? { workspaces: config.workspaces.slice(0, 1) } : {}),
   }).catch((error: unknown) => {
     console.warn(`[embedded] connector import skipped: ${error instanceof Error ? error.message : String(error)}`);
     return { imported: [] as string[] };

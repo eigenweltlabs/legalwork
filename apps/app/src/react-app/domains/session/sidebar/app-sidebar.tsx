@@ -141,12 +141,13 @@ import { ProjectFolderIcon } from "../../workspace/project-sync";
 import { useProjectRemoving } from "@/app/lib/project-removal-state";
 import { projectSectionGroups, reorderProjectSection } from "./project-sections";
 import { useProjectSyncStore } from "../../workspace/project-sync-store";
-import { unreadSession, unreadWorkspace, runningWorkspace, useSessionInboxStore } from "./session-inbox-store";
+import { projectChatsUnread, unreadSession, unreadWorkspace, runningWorkspace, useSessionInboxStore } from "./session-inbox-store";
+import { useSessionListDemand } from "../../../shell/session-list-demand";
 import { workspaceServerId } from "@/app/lib/workspace-endpoint";
 import { useProjectFavoritesStore } from "../../workspace/project-favorites-store";
 
-function useUnreadChats(sessions: SessionListItem[]) {
-  return useSessionInboxStore(state => sessions.some(session => !isSessionArchived(session) && unreadSession(state, session.id)));
+function useUnreadChats(sessions: SessionListItem[], workspaceId?: string) {
+  return useSessionInboxStore(state => projectChatsUnread(state, sessions.filter(session => !isSessionArchived(session)), workspaceId));
 }
 
 function ScheduledSessionIcon({ sessionId }: { sessionId: string }) {
@@ -629,6 +630,9 @@ function AppSidebarContent(props: AppSidebarProps) {
     if (!id) return;
     expandWorkspace(id);
   }, [props.selectedWorkspaceId, props.selectedSessionId, expandWorkspace]);
+  // An expanded project shows its chats: ask for its list now.
+  const showSessionList = useSessionListDemand(state => state.show);
+  React.useEffect(() => { for (const id of expandedWorkspaceIds) showSessionList(id); }, [expandedWorkspaceIds, showSessionList]);
 
   React.useEffect(() => {
     const workspaceId = props.selectedWorkspaceId.trim();
@@ -983,7 +987,7 @@ function WorkspaceSidebarGroup({
   const ctx = useSidebarContext();
   const workspace = group.workspace;
   const removing = useProjectRemoving(workspace.id);
-  const unread = useUnreadChats(group.sessions);
+  const unread = useUnreadChats(group.sessions, workspaceServerId(workspace));
   const backgroundRunning = useSessionInboxStore(state => runningWorkspace(state, workspaceServerId(workspace)));
   const isConnecting = ctx.connectingWorkspaceId === workspace.id;
   const connectionState: WorkspaceConnectionState = ctx.workspaceConnectionStateById[workspace.id] ?? {
