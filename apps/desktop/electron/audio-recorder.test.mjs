@@ -179,6 +179,7 @@ class FakeWorker extends EventEmitter {
   constructor() {
     super();
     this.messages = [];
+    this.killed = false;
   }
 
   postMessage(message) {
