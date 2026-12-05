@@ -472,3 +472,22 @@ describe("syncProjectFiles with a batch protocol", () => {
     expect(s.base.map.size).toBe(0);
   });
 });
+
+describe("syncProjectFiles with change tracking", () => {
+  test("a file still being written waits, and says a round should come soon", async () => {
+    const s = await setup();
+    await s.write("scan.pdf", "half");
+    const result = await run(s, { settleMs: 60_000, now: () => new Date() });
+    expect(result).toMatchObject({ uploaded: 0, pending: 1, waiting: true });
+  });
+
+  test("the folder as change tracking reports it is used instead of a walk", async () => {
+    const s = await setup();
+    await s.write("seen.txt", "S");
+    await s.write("unseen.txt", "U");
+    const result = await run(s, { localFiles: async () => [{ path: "seen.txt", abs: join(s.root, "seen.txt"), size: 1, mtimeMs: 0 }] });
+    expect(result.uploaded).toBe(1);
+    expect(s.remote.text("seen.txt")).toBe("S");
+    expect(s.remote.text("unseen.txt")).toBeUndefined();
+  });
+});

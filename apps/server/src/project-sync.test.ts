@@ -1492,3 +1492,97 @@ describe("project sync with the batch protocol", () => {
     expect(await read(akte, "b.txt")).toBeNull();
   });
 });
+
+describe("project sync rounds", () => {
+  test("stopping sharing ends the round that is uploading the project at once", async () => {
+    const { platform: base, projects } = fakeFirm();
+    let entered = () => {};
+    const uploading = new Promise<void>((resolve) => { entered = resolve; });
+    const hold = (signal: AbortSignal | undefined) => new Promise<void>((_, reject) => {
+      entered();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    let holding = false;
+    const { platform } = fakeBatch(base, () => true, (signal) => (holding ? hold(signal) : Promise.resolve()));
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    for (let i = 0; i < 20; i++) await write(akte, `Dok ${i}.txt`, `Inhalt ${i}`);
+    const requests: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return new Response("unavailable", { status: 503 });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    try {
+      holding = true;
+      const round = runProjectSync(owner.config, { platform });
+      await uploading;
+      const stopped = Date.now();
+      await stopProjectSync(owner.config, akte);
+      const result = await round;
+      expect(Date.now() - stopped).toBeLessThan(1_000);
+      expect(result.error).not.toBeNull();
+      expect([...projects.values()][0].files.size).toBe(0);
+      expect((await projectSyncStatus(owner.config, akte)).mode).toBe("local");
+      await runProjectSync(owner.config, { platform });
+      expect([...projects.values()][0].deleted).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("a background round with nothing changed here or at the firm does not compare the files again", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await write(akte, "a.txt", "A");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(owner.config, { platform, tracked: true });
+    const compared = spyOn(fileSync, "syncProjectFiles");
+    try {
+      await runProjectSync(owner.config, { platform, tracked: true });
+      await runProjectSync(owner.config, { platform, tracked: true });
+      expect(compared).not.toHaveBeenCalled();
+      // A round someone asks for directly still looks.
+      await runProjectSync(owner.config, { platform });
+      expect(compared).toHaveBeenCalledTimes(1);
+    } finally { compared.mockRestore(); }
+  });
+
+  test("an upload refused because someone wrote first is settled by a round right away, not by the next timer", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const akte = await localProject(owner.config, "Akte");
+    await write(akte, "Notiz.txt", "eins");
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    await write(copy, "Notiz.txt", "Ben");
+    await runProjectSync(member.config, { platform });
+    await write(akte, "Notiz.txt", "Anna");
+    const requests: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return new Response("unavailable", { status: 503 });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    try {
+      // The owner's change goes up against the version it last saw, and is refused.
+      await runProjectSync(owner.config, { platform, push: true });
+      for (let waited = 0; requests.length === 0 && waited < 2_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+      // The reconcile round followed at once (without the fake platform it went to the firm itself).
+      expect(requests.some((url) => url.startsWith("https://platform.test/"))).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    // That round, here with the fake firm, settles it: theirs keeps the name, this computer's version is kept beside it.
+    await runProjectSync(owner.config, { platform });
+    expect(await read(akte, "Notiz.txt")).toBe("Ben");
+    const status = await projectSyncStatus(owner.config, akte);
+    expect(status.conflicts).toHaveLength(1);
+    expect(await read(akte, status.conflicts[0].copyPath)).toBe("Anna");
+  });
+});
