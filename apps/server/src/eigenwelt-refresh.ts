@@ -8,7 +8,7 @@ import {
   validateEigenweltPlatformUrl,
 } from "./eigenwelt-auth.js";
 import {
-  claimEigenweltRefreshRequest, readEigenweltConnection, readEigenweltEntitlementsView,
+  claimEigenweltRefreshRequest, EIGENWELT_UNREACHABLE, readEigenweltConnection, readEigenweltEntitlementsView,
   runtimeDbPath, withEigenweltConnectionLock, writeEigenweltConnection,
   writeEigenweltConnectionIfCurrent,
   type EigenweltConnection, type EigenweltEntitlementsView, type RefreshSnapshot,
@@ -26,6 +26,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 const inFlight = new Map<string, { refreshToken: string; run: Promise<string | null> }>();
+/**
+ * After a refresh that could not reach the platform (or got no usable answer),
+ * every caller waits before the next attempt: 10 s, doubling per failure, at
+ * most 60 s. Offline, each platform-bound call used to try again at once (44
+ * attempts in the first 75 s of an offline launch). A rejected refresh token
+ * still signs out at once; a failure never drops the stored session.
+ */
+const RETRY_FIRST_MS = 10_000;
+const RETRY_MAX_MS = 60_000;
+const retryAt = new Map<string, { failures: number; at: number }>();
 let dataTargetChanged: ((config: ServerConfig) => void) | null = null;
 
 /**
@@ -49,6 +59,8 @@ export async function ensureFreshPlatformToken(config: ServerConfig,
   if (!options?.force && !conn.refreshRequestId && conn.platformToken &&
     expiresAt - Date.now() > REFRESH_SKEW_MS) return conn.platformToken;
   const path = runtimeDbPath(config);
+  const waiting = retryAt.get(path);
+  if (waiting && waiting.at > Date.now()) return conn.platformToken;
   const existing = inFlight.get(path);
   if (existing?.refreshToken === conn.refreshToken) return existing.run;
   const run = doRefresh(config, conn).finally(() => {
@@ -62,7 +74,10 @@ async function latestToken(config: ServerConfig): Promise<string | null> {
   return (await readEigenweltConnection(config)).platformToken;
 }
 async function retryLater(config: ServerConfig, expected: RefreshSnapshot, reason: string): Promise<string | null> {
-  console.warn(`[eigenwelt-refresh] reconnecting: ${reason}`);
+  const failures = (retryAt.get(runtimeDbPath(config))?.failures ?? 0) + 1;
+  const delay = Math.min(RETRY_FIRST_MS * 2 ** (failures - 1), RETRY_MAX_MS);
+  retryAt.set(runtimeDbPath(config), { failures, at: Date.now() + delay });
+  console.warn(`[eigenwelt-refresh] reconnecting: ${reason}; next attempt in ${delay / 1000} s`);
   await writeEigenweltConnectionIfCurrent(config, { refreshError: reason }, expected);
   return latestToken(config);
 }
@@ -92,9 +107,10 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
       payload = null;
     }
   } catch {
-    return retryLater(config, expected, "network_or_timeout");
+    return retryLater(config, expected, EIGENWELT_UNREACHABLE);
   }
   if (response.status === 401) {
+    retryAt.delete(runtimeDbPath(config));
     const reason = isRecord(payload) && typeof payload.code === "string" && rejectionCodes.has(payload.code)
       ? payload.code : "refresh_rejected";
     await withEigenweltConnectionLock(config, async () => {
@@ -149,6 +165,7 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
     }, expected);
     if (!written) return;
     saved = true;
+    retryAt.delete(runtimeDbPath(config));
     upgraded = Boolean(regionalPlatformURL);
     if (Array.isArray(models)) {
       await applyEigenweltPaidManifestModels(config, parseManifestModels(models)).catch(() => undefined);
