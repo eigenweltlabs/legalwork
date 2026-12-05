@@ -122,7 +122,7 @@ test("server calls resolve with the result and reject when the process exits", a
   const failing = handle.configView();
   const view = child.sent.at(-1);
   child.reply("result", { id: view.id, ok: false, error: { message: "boom", status: 503, code: "server_starting" } });
-  await assert.rejects(failing, (error) => error.message === "boom" && error.status === 503 && error.code === "server_starting");
+  await assert.rejects(failing, { message: "boom", status: 503, code: "server_starting" });
 
   const lost = handle.configView();
   child.exit(1);
@@ -144,7 +144,7 @@ test("the engine view refreshes the cached engine state used by synchronous call
 test("a crashed server process is restarted on the same port and the host is told", async () => {
   const { host, children, states } = harness();
   const restarted = [];
-  const handle = await host.start(embedded({ port: 4321 }), { serverDistDirectory: "/dist", onRestarted: (value) => restarted.push(value.port) });
+  const handle = await host.start(embedded({ port: 4321 }), { serverDistDirectory: "/dist", onRestarted: (value) => { restarted.push(value.port); } });
   children[0].exit(3);
   await until(() => restarted.length === 1);
   assert.equal(children.length, 2);
