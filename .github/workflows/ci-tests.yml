@@ -290,6 +290,7 @@ jobs:
     needs: [ sandbox-runtime, opencode-derivative ]
     uses: ./.github/workflows/ci-desktop-packaging.yml
     with:
+      windows-only: true
       derivative-manifest-sha256: ${{ needs.opencode-derivative.outputs.manifest-sha256 }}
       engine-build-mode: ${{ inputs.production_engine && 'production' || 'development' }}
   windows-meetings:

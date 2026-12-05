@@ -573,5 +573,29 @@ export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart 
     }
   });
 
+  // PERF LAB MEASUREMENT BUILD ONLY (branch perf/install-update-measure, never merged):
+  // check a local feed, download and run Install & restart by itself, logging timestamps.
+  if (process.env.LEGALWORK_TEST_UPDATE_FEED && process.env.LEGALWORK_TEST_UPDATE_AUTO === "1") {
+    const log = (message) => console.log(`[k-update] ${new Date().toISOString()} ${message}`);
+    app.whenReady().then(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      const updater = await ensureAutoUpdater();
+      if (!updater) return log("no updater");
+      updater.logger = { info: (m) => log(`info ${m}`), warn: (m) => log(`warn ${m}`), error: (m) => log(`error ${m}`), debug: () => {} };
+      updater.setFeedURL(electronUpdaterFeedConfig(process.env.LEGALWORK_TEST_UPDATE_FEED));
+      const result = await updater.checkForUpdates();
+      log(`check ${result?.updateInfo?.version}`);
+      if (!isEligibleUpdate(result, resolveAppVersion(app))) return log("no eligible update");
+      let transferred = 0;
+      updater.on("download-progress", (info) => { transferred = info.transferred ?? transferred; });
+      const started = Date.now();
+      await updater.downloadUpdate();
+      log(`downloaded in ${Date.now() - started} ms, progress transferred ${transferred}`);
+      updateReady = true;
+      log("quitAndInstall");
+      updater.quitAndInstall(false, true);
+    }).catch((error) => log(`failed ${error?.stack ?? error}`));
+  }
+
   return { ensureAutoUpdater };
 }

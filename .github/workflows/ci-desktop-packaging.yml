@@ -124,13 +124,19 @@ jobs:
         run: node apps/desktop/scripts/packaged-startup-regression.mjs "apps/desktop/dist-electron/${{ matrix.executable }}"
       - name: Verify Windows installer packaging
         if: runner.os == 'Windows'
+        env:
+          LEGALWORK_SANDBOX_RUNTIME_URL: http://127.0.0.1:8765/sandbox-runtime
         run: pnpm --dir apps/desktop exec electron-builder --config electron-builder.yml --win --${{ matrix.arch }} --publish never
       - name: Upload Windows test installer
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer-${{ matrix.arch }}
-          path: apps/desktop/dist-electron/legalwork-win-${{ matrix.arch }}-*.exe
+          path: |
+            apps/desktop/dist-electron/legalwork-win-${{ matrix.arch }}-*.exe
+            apps/desktop/dist-electron/legalwork-win-${{ matrix.arch }}-*.exe.blockmap
+            apps/desktop/dist-electron/*.yml
+            apps/desktop/dist-electron/sandbox-runtime/**
           if-no-files-found: error
           retention-days: 7
       - name: Verify Linux native modules
