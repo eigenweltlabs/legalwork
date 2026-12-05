@@ -4,7 +4,7 @@ import { boxSchema, contentSchema, OCR_MAX_RESPONSE_BYTES, OcrError } from "./ty
 import type { OcrEngine, OcrEngineInfo } from "./types.js";
 import { localEngineSchema } from "./settings.js";
 import type { LocalEngineSettings } from "./settings.js";
-import { pageInput, readBlocks, type VlAnswer, type VlRequest } from "./vl-blocks.js";
+import type { VlAnswer, VlRequest } from "./vl-blocks.js";
 import { LlamaServer, readers } from "./llama.js";
 import { lowerPriority, sharedWorker, type WorkerProcess } from "./worker-process.js";
 
@@ -95,6 +95,7 @@ export function createLocalOcrEngine(input: LocalEngineSettings, runtime: LocalO
         return answers;
       };
       const whole = async () => {
+        const { pageInput } = await import("./vl-blocks.js");
         const [answer] = await read([{ image: await pageInput(page), prompt: "OCR:", limit: 4096 }]);
         return contentSchema.parse({ text: answer!.cut ? "" : answer!.text.trim(), regions: [], truncated: answer!.cut });
       };
@@ -106,7 +107,10 @@ export function createLocalOcrEngine(input: LocalEngineSettings, runtime: LocalO
       catch (error) { throw error instanceof OcrError ? error : invalid(); }
       // Layout found no blocks: without text lines the page is blank; otherwise it is read whole, as there is nothing to crop.
       if (!page.blocks.length) return lines.length ? whole() : { text: "", regions: [], truncated: false };
-      try { return contentSchema.parse(await readBlocks({ ...page, blocks: page.blocks }, lines, read)); }
+      try {
+        const { readBlocks } = await import("./vl-blocks.js");
+        return contentSchema.parse(await readBlocks({ ...page, blocks: page.blocks }, lines, read));
+      }
       catch (error) { throw error instanceof OcrError ? error : new OcrError("local-failed", failed); }
     },
     // The shared OCR worker stays loaded for the next job and exits when idle.

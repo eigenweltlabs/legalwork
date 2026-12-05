@@ -14,7 +14,9 @@ import { keepProjectStateDownloaded } from "./project-availability.js";
 
 // One hash over all bundled-core file contents. Bumps whenever the app ships a new
 // version of these files, which triggers a refresh of the private shared library.
-const CORE_BUNDLE_HASH = createHash("sha1")
+// Computed on first use, not when the server is imported.
+let coreBundleHash: string | undefined;
+const currentCoreBundleHash = () => coreBundleHash ??= createHash("sha1")
   .update(CORE_OPENCODE_FILES.map((f) => `${f.path} ${f.content}`).join(" "))
   .digest("hex");
 
@@ -75,7 +77,7 @@ export async function ensureCoreOpencodeFiles(workspaceRoot: string): Promise<Re
   const prev = (await exists(stampPath)) ? (await readFile(stampPath, "utf8")).trim() : "";
   // Refresh when the bundle changed (or this library was never stamped). This overwrites
   // older bundled copies so design/format updates actually reach existing workspaces.
-  const refresh = prev !== CORE_BUNDLE_HASH;
+  const refresh = prev !== currentCoreBundleHash();
   for (const file of CORE_OPENCODE_FILES) {
     const dest = join(workspaceRoot, file.path);
     if (await exists(dest)) {
@@ -90,7 +92,7 @@ export async function ensureCoreOpencodeFiles(workspaceRoot: string): Promise<Re
   }
   if (refresh) {
     await ensureDir(join(workspaceRoot, ".opencode"));
-    await writeFile(stampPath, `${CORE_BUNDLE_HASH}\n`, "utf8");
+    await writeFile(stampPath, `${currentCoreBundleHash()}\n`, "utf8");
   }
   return Array.from(reasons);
 }
