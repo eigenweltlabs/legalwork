@@ -3,6 +3,7 @@ const path = require("node:path");
 const { Arch } = require("electron-builder");
 const { pruneOcrRuntime } = require("./packaged-ocr.cjs");
 const { assertPackagedOpencodeSdk } = require("./packaged-opencode-sdk.cjs");
+const { alignAsarData } = require("./asar-layout.cjs");
 
 const sidecarBases = [
   "opencode",
@@ -69,6 +70,10 @@ async function afterPack(context) {
   assertPackagedOpencodeSdk(resources);
   const arch = typeof context.arch === "string" ? context.arch : Arch[context.arch];
   pruneOcrRuntime(resources, context.electronPlatformName, arch);
+  // Windows updates are differential; keep unchanged dependencies on
+  // unchanged installer blocks (see asar-layout.cjs).
+  const appArchive = path.join(resources, "app.asar");
+  if (context.electronPlatformName === "win32" && fs.existsSync(appArchive)) alignAsarData(appArchive);
   const triple = targetTriple(context.electronPlatformName, arch);
   if (!triple) return;
 
