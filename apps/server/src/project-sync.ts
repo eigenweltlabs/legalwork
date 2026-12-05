@@ -883,6 +883,10 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
   result.ran = true;
   const key = keyOf(config);
   const store = await projectSyncStore(config);
+  // What windows show of project sync: the overview and each link apart from its round timestamps.
+  const shown = async () => JSON.stringify([await projectSyncOverview(config).catch(() => null),
+    store.links(orgId).map(({ lastSyncAt: _at, remoteUpdatedAt: _updated, filesReconciledAt: _reconciled, ...link }) => link)]);
+  const before = await shown();
   try {
     const client = { ...requireIntakeClient(connection), signal };
     signal.throwIfAborted();
@@ -927,8 +931,12 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
     catch (error) { result.error ??= messageOf(error); }
   }
   if (!uploadOnly && !signal.aborted) refreshWatchers(config, store.links(orgId));
-  // What the round changed (states, files, conflicts) shows in the app now.
-  announceSyncChange(config, "projects");
+  // What the round changed (states, files, conflicts) shows in the app now. A round that
+  // moved nothing and left every project's state as it was is not announced: each
+  // announcement makes every window re-read its projects and their chat lists.
+  // (Every round lists the newest project again, so "pulled" alone is no change.)
+  if (result.arrived + result.removed > 0 || await shown() !== before)
+    announceSyncChange(config, "projects");
   return result;
 }
 

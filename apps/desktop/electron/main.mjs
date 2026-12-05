@@ -34,6 +34,7 @@ import { DictationPermissions } from "./audio/dictation-permissions.mjs";
 import { AppAudioTap } from "./audio/app-audio.mjs";
 import { CallOverlay } from "./audio/call-overlay.mjs";
 import { requestHudStopwatch } from "./audio/hud-stopwatch.mjs";
+import { listenServerSyncEvents } from "./server-sync-events.mjs";
 import { DictationHud } from "./audio/dictation-hud.mjs";
 import { MeetingMonitor } from "./audio/meeting-monitor.mjs";
 import { DictationMicrophones } from "./audio/dictation-microphones.mjs";
@@ -803,6 +804,7 @@ const callOverlay = new CallOverlay({
 const dictationHud = new DictationHud({
   stopwatchRequest: async (action, profileId, includeMatters) =>
     requestHudStopwatch(await runtimeManager.legalworkServerInfo(), action, profileId, includeMatters),
+  watchServer: (onPoke, onLive) => listenServerSyncEvents(() => runtimeManager.legalworkServerInfo(), onPoke, { onLive }),
   onStart: () => systemDictation.toggleHandsFree(),
   onSetup: () => {
     void createMainWindow().then(window => {

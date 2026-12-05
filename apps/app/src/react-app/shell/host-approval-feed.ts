@@ -8,9 +8,10 @@ export type ApprovalWorkspace = { id: string; workspaceType?: RouteWorkspace["wo
 export const hostApprovalScope = (baseUrl: string, workspaceId: string) =>
   `host-approvals:${JSON.stringify([baseUrl.replace(/\/+$/, ""), workspaceId])}`;
 
-/** Each host owns its credentials, snapshot and failure state. */
+/** Each host owns its credentials, snapshot and failure state. Returns how many decisions are pending. */
 export async function refreshHostApprovals(client: LegalworkServerClient | null, workspaces: readonly ApprovalWorkspace[],
-  current: () => boolean) {
+  current: () => boolean): Promise<number> {
+  let pending = 0;
   const local = { localClient: client, baseUrl: client?.baseUrl, token: client?.token };
   const sources = workspaces.flatMap(workspace => {
     const endpoint = resolveWorkspaceEndpoint(workspace, local);
@@ -22,8 +23,10 @@ export async function refreshHostApprovals(client: LegalworkServerClient | null,
     let read = reads.get(endpoint.client);
     if (!read) { read = endpoint.client.pendingHostApprovals(); reads.set(endpoint.client, read); }
     const result = await read;
+    const items = result.items.filter(request => request.workspaceId === endpoint.workspaceId);
+    pending += items.length;
     if (current()) seedHostApprovalState(hostApprovalScope(endpoint.baseUrl, endpoint.workspaceId),
-      result.items.filter(request => request.workspaceId === endpoint.workspaceId),
-      { workspaceId: endpoint.workspaceId, baseUrl: endpoint.opencodeBaseUrl });
+      items, { workspaceId: endpoint.workspaceId, baseUrl: endpoint.opencodeBaseUrl });
   }));
+  return pending;
 }

@@ -1,15 +1,22 @@
 import { useEffect, useRef } from "react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { refreshHostApprovals, type ApprovalWorkspace } from "./host-approval-feed";
-import { onSyncPoke } from "@/react-app/kernel/sync-events";
+import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 
 type Source = { client: LegalworkServerClient; workspaces: readonly ApprovalWorkspace[] };
-type Refresh = typeof refreshHostApprovals;
+type Refresh = (...args: Parameters<typeof refreshHostApprovals>) => Promise<number | void>;
 
-/** One approvals feed per window: every mounted shell and chat adds its workspaces, and one loop reads for all of them. */
-export function createHostApprovalFeed(refresh: Refresh = refreshHostApprovals, interval = 5000) {
+/**
+ * One approvals feed per window: every mounted shell and chat adds its
+ * workspaces, and one read serves all of them. While the window's sync
+ * events are live, a read happens when the server announces approvals (and
+ * on resync, focus, or a new consumer); the 5-second reconcile runs only while
+ * a decision is pending (an expiry must not leave a stale decision on screen
+ * if its event raced a discarded snapshot) or while the line is down.
+ */
+export function createHostApprovalFeed(refresh: Refresh = refreshHostApprovals, interval = 5000, live: () => boolean = () => useSyncEventsLive.getState().live) {
   const sources = new Set<Source>();
-  let revision = 0, running = false, pending = false;
+  let revision = 0, running = false, pending = false, waiting = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stop: (() => void) | undefined;
   const run = async () => {
@@ -27,23 +34,25 @@ export function createHostApprovalFeed(refresh: Refresh = refreshHostApprovals, 
         if (!workspaces) groups.set(current.client, workspaces = new Map());
         for (const workspace of current.workspaces) workspaces.set(JSON.stringify([workspace.id, workspace.workspaceType]), workspace);
       }
-      await Promise.allSettled([...groups].map(([client, workspaces]) => refresh(client, [...workspaces.values()], () => revision === started && sources.size > 0)));
+      const counts = await Promise.allSettled([...groups].map(([client, workspaces]) => refresh(client, [...workspaces.values()], () => revision === started && sources.size > 0)));
+      // A failed read counts as "maybe waiting": keep reconciling until one succeeds.
+      waiting = counts.some(result => result.status === "rejected" || result.value === undefined || result.value > 0);
     } finally {
       running = false;
       // A consumer that joined or changed while this read ran gets an immediate read of its own.
       const again = pending || revision !== started;
       pending = false;
-      // Reconcile even while SSE is live: an expiry must not leave a stale
-      // decision on screen if its event raced a discarded snapshot.
-      if (sources.size) timer = setTimeout(() => void run(), again ? 0 : interval);
+      if (sources.size && (again || waiting || !live())) timer = setTimeout(() => void run(), again ? 0 : interval);
     }
   };
   const start = () => {
     const unsubscribe = onSyncPoke((poke) => { if (poke.approvals || poke.resync) void run(); });
+    // The line dropped: reconcile on the timer again until it is back.
+    const unwatch = useSyncEventsLive.subscribe((state, previous) => { if (state.live !== previous.live && !state.live) void run(); });
     const focus = () => { void run(); };
     const target = typeof window === "undefined" ? undefined : window;
     target?.addEventListener("focus", focus);
-    stop = () => { clearTimeout(timer); timer = undefined; unsubscribe(); target?.removeEventListener("focus", focus); stop = undefined; };
+    stop = () => { clearTimeout(timer); timer = undefined; unsubscribe(); unwatch(); target?.removeEventListener("focus", focus); stop = undefined; };
   };
   return {
     /** Adds a consumer and reads at once; the returned function removes it again. */

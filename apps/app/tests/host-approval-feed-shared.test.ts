@@ -51,3 +51,25 @@ test("a chat that mounts while a read runs gets its own read at once and the sta
   expect(applied.slice(1).every(Boolean)).toBe(true);
   shell(); chat();
 });
+
+test("while sync events are live, approvals are read on announcements and reconciled only while a decision is pending", async () => {
+  let pending = 0;
+  const reads: number[] = [];
+  const feed = createHostApprovalFeed(async () => { reads.push(Date.now()); return pending; }, 10, () => true);
+  const stop = feed.add({ client: client("local"), workspaces: [{ id: "a" }] });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  // Nothing pending: one read when the consumer joined, none on a timer.
+  expect(reads.length).toBe(1);
+  pending = 1;
+  // Another chat mounts (as an approvals announcement would): it reads at once.
+  const chat = feed.add({ client: client("local"), workspaces: [{ id: "b" }] });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  // A pending decision is reconciled every interval until it is gone.
+  expect(reads.length).toBeGreaterThan(3);
+  pending = 0;
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const settled = reads.length;
+  await new Promise(resolve => setTimeout(resolve, 60));
+  expect(reads.length).toBe(settled);
+  stop(); chat();
+});

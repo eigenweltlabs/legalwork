@@ -14,6 +14,7 @@ import * as fileSync from "./project-file-sync.js";
 import type { IntakeClient } from "./eigenwelt-intake.js";
 import type { RemoteProject } from "./eigenwelt-projects.js";
 import { ApiError } from "./errors.js";
+import { syncEventStream } from "./app-sync-events.js";
 import { checkCondition, conflict, entry, type StorageAdapter } from "./file-storage/common.js";
 import { readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
@@ -391,6 +392,35 @@ describe("project sync between computers", () => {
       expect(remote.files.has(`.legalwork/reviews/${review.id}.json`)).toBe(true);
       expect(remote.files.get("notes/meeting.md")?.bytes.toString()).toBe("App note");
     } finally { check.mockRestore(); }
+  });
+
+  test("a round is announced to open windows when it moved something, not when it changed nothing", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const project = await localProject(owner.config, "PERF announced rounds");
+    await saveProjectSyncSettings(owner.config, project, settings({ memberIds: [member.userId] }));
+    await write(project, "a.txt", "one");
+    const heard = async (config: ServerConfig) => {
+      const window = new AbortController();
+      const response = syncEventStream(config, window.signal);
+      expect((await runProjectSync(config, { platform })).error).toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      window.abort();
+      return response.text();
+    };
+    expect(await heard(owner.config)).toContain('"projects":true');
+    expect(await heard(member.config)).toContain('"projects":true');
+    // Let the rounds settle (the member's first round confirms its copy), then nothing changes anywhere: rounds are quiet.
+    await heard(owner.config); await heard(member.config);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(await heard(owner.config)).not.toContain('"projects":true');
+    expect(await heard(member.config)).not.toContain('"projects":true');
+    // A change uploaded by the owner is announced where it arrives.
+    await write(project, "a.txt", "two");
+    await heard(owner.config);
+    expect(await heard(member.config)).toContain('"projects":true');
+    expect(await read(projectsOf(member.config)[0], "a.txt")).toBe("two");
   });
 
   test("a manual sync consumes its scheduled round without calling the real platform later", async () => {

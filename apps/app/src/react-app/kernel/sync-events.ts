@@ -71,11 +71,15 @@ export function useSyncEvents(client: LegalworkServerClient | null): void {
               ...(poke.projects || poke.tasks || poke.policy || poke.hub || poke.sessions || poke.approvals || poke.reload || poke.resync ? ["calendar"] : []),
               ...(poke.reviews || poke.resync ? ["project-reviews"] : []),
               ...(poke.projectNotes || poke.projects || poke.resync ? ["project-notes"] : []),
-              ...(poke.suggestions || poke.resync ? ["wiki-suggestion", "wiki-suggestions"] : []),
+              ...(poke.projects || poke.resync ? ["main-assistant-profile"] : []),
+              ...(poke.policy || poke.backOffice || poke.resync ? ["time-tracking-profile"] : []),
+              ...(poke.hub || poke.policy || poke.resync ? ["storage-roots"] : []),
+              ...(poke.suggestions || poke.resync ? ["wiki-suggestion", "wiki-suggestions", "wiki-contributions"] : []),
               ...(poke.views || poke.resync ? ["ui-view", "ui-views"] : []),
               ...(poke.queues || poke.resync ? ["session-message-queue"] : []),
-              ...(poke.sessions || poke.resync ? ["scheduled-tasks", "scheduled-task"] : []),
+              ...(poke.sessions || poke.resync ? ["scheduled-tasks", "scheduled-task", "workday-active-chats"] : []),
               ...(poke.sandbox || poke.policy || poke.reload || poke.resync ? ["sandbox-default", "session-sandbox"] : []),
+              ...(poke.reload || poke.hub || poke.resync ? ["settings"] : []),
             ];
             for (const root of roots) void getReactQueryClient().invalidateQueries({ queryKey: [root] });
             for (const listener of listeners) listener(poke);

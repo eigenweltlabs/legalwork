@@ -8,6 +8,7 @@ import { STORAGE_CHANGED_EVENT } from "../../settings/pages/storage-providers";
 import { MemoryDriveIcon } from "./memory-drive-icon";
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertCircle, Pin, ChevronRight, HardDrive, Loader2, PanelRightClose, RotateCw, Search, X } from "lucide-react";
 
@@ -118,7 +119,8 @@ function LegalMemoryFilesPanelContent({
     // Internet-offline does not make the desktop's loopback server unreachable.
     networkMode: client && isLoopbackLegalworkServerUrl(client.baseUrl) ? "always" : "online",
     enabled: Boolean(client && workspaceId),
-    refetchInterval: 30_000,
+    // The firm's storage connections change through hub/policy rounds, which are announced (kernel/sync-events.ts).
+    refetchInterval: () => useSyncEventsLive.getState().live ? 5 * 60_000 : 30_000,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
     retry: false,

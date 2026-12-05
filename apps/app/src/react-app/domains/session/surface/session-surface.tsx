@@ -28,6 +28,9 @@ import { hasAssistantReplyAfter } from "@/react-app/domains/connections/usage-co
 import { eigenweltUsageLimitFromError, isProviderUsageLimitError, parseProviderUsageLimit, providerFromUsageLimitError } from "@/app/lib/provider-usage-limit";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types";
 import { useContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { scopesOf } from "@legalwork/types/sync-events";
+import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
+import { getReactQueryClient } from "@/react-app/infra/query-client";
 import type { UIMessage } from "ai";
 import { useQuery } from "@tanstack/react-query";
 import type { SessionStatus } from "@opencode/client";
@@ -845,7 +848,9 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const currentSnapshot = snapshotQuery.data?.session.id === props.sessionId ? snapshotQuery.data : null;
   const transcriptState = useSharedQueryState<UIMessage[]>(transcriptQueryKey, EMPTY_TRANSCRIPT);
   // SSE can miss the initial busy event (especially after a workspace switch).
-  // Reconcile the visible session with the engine, independently of transcript snapshots.
+  // Reconcile the visible session with the engine, independently of transcript snapshots:
+  // once when it is shown, every 2 s while it runs, and when the server announces a run
+  // change of this chat. An idle chat is not polled while the server's announcements are live.
   // Background tabs rely on the event stream and the session inbox instead of one poll each.
   const statusQuery = useQuery<SessionStatus>({
     queryKey: statusQueryKey,
@@ -864,9 +869,21 @@ export function SessionSurface(props: SessionSurfaceProps) {
       useSessionActivityStore.getState().setRunStatus(props.workspaceId, props.sessionId, status);
       return status;
     },
-    refetchInterval: props.active === false ? false : 2_000,
+    refetchInterval: query => {
+      if (props.active === false) return false;
+      const running = query.state.data?.type === "busy" || query.state.data?.type === "retry"
+        || useSessionActivityStore.getState().recordsByWorkspaceId[props.workspaceId]?.[props.sessionId]?.runActive === true;
+      return running ? 2_000 : useSyncEventsLive.getState().live ? false : 10_000;
+    },
     refetchOnWindowFocus: "always",
   });
+  useEffect(() => {
+    if (props.active === false) return;
+    return onSyncPoke(poke => {
+      const sessions = scopesOf(poke, "session");
+      if (sessions && (sessions.length === 0 || sessions.some(scope => scope.sessionId === props.sessionId))) void getReactQueryClient().invalidateQueries({ queryKey: statusQueryKey, exact: true });
+    });
+  }, [props.active, props.sessionId, statusQueryKey]);
   const statusState = statusQuery.data ?? currentSnapshot?.status ?? IDLE_STATUS;
   const hasActivePlan = hasUnfinishedTodos(props.todos ?? []);
 

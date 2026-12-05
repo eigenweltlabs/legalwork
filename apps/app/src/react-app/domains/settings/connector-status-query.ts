@@ -1,4 +1,5 @@
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 
 type StatusReader = Pick<LegalworkServerClient, "baseUrl" | "connectorSavedStatus">;
 
@@ -14,6 +15,7 @@ export function connectorStatusQuery(client: StatusReader | null) {
     retry: (failures: number, error: Error) => failures < 2 && !(error instanceof LegalworkServerError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429),
     staleTime: 15_000,
     gcTime: 0,
-    refetchInterval: 15_000,
+    // Re-read on open, focus and reload announcements; on a short timer only while the server's sync line is down.
+    refetchInterval: () => useSyncEventsLive.getState().live ? 5 * 60_000 : 15_000,
   };
 }

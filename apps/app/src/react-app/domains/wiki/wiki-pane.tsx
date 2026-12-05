@@ -10,6 +10,9 @@ import { ViewList, useSavedViews } from "../views/view-list";
 import { parseViewReference, viewPanelTab } from "../views/view-reference";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { scopesOf } from "@legalwork/types/sync-events";
+import { useLiveWatch } from "@/react-app/kernel/live-subscriptions";
+import { onSyncPoke } from "@/react-app/kernel/sync-events";
 import { ArrowUpRight, BookOpen, Check, ChevronDown, History, Loader2, LockKeyhole, Plus, RefreshCw, Settings2, Users, X } from "lucide-react";
 import type { WikiAsset, WikiEntryOperation, WikiPage, WikiSnapshot, WikiVault } from "@legalwork/types/wiki";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -110,6 +113,7 @@ function WikiContentPane(props: WikiPaneProps) {
     if (!props.client) throw new Error(t("wiki.offline"));
     return props.client.wikiSnapshot(wikiId);
   }, enabled: Boolean(props.client && wikiId) });
+  const watchingWiki = useLiveWatch(props.client && wikiId ? { kind: "wiki", wikiId } : null);
   useQuery({ queryKey: ["wiki-revision", props.serverUrl, wikiId], queryFn: async () => {
     if (!props.client) throw new Error(t("wiki.offline"));
     const next = await props.client.wikiGraphRevision(wikiId);
@@ -122,7 +126,18 @@ function WikiContentPane(props: WikiPaneProps) {
       void queryClient.invalidateQueries({ queryKey: ["ui-views", props.serverUrl, "wiki", wikiId] });
     }
     return next;
-  }, enabled: Boolean(props.client && wikiId), refetchInterval: 2000 });
+  // The server watches this wiki's folder while it is shown and announces changes ("wiki"); without a working watch, poll.
+  }, enabled: Boolean(props.client && wikiId), refetchInterval: watchingWiki ? false : 10_000 });
+  useEffect(() => {
+    if (!wikiId) return;
+    return onSyncPoke(poke => {
+      const wikis = scopesOf(poke, "wiki");
+      if (poke.resync || (wikis !== null && (wikis.length === 0 || wikis.some(scope => scope.wikiId === wikiId)))) {
+        void queryClient.invalidateQueries({ queryKey: ["wiki-revision", props.serverUrl, wikiId] });
+        void queryClient.invalidateQueries({ queryKey: ["wiki-graph", props.serverUrl, wikiId] });
+      }
+    });
+  }, [queryClient, props.serverUrl, wikiId]);
   const searchResult = useQuery({ queryKey: ["wiki-search", props.serverUrl, wikiId, debouncedSearch], queryFn: async () => {
     if (!props.client) throw new Error(t("wiki.offline"));
     return props.client.searchWiki(wikiId, debouncedSearch);
