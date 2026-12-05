@@ -93,6 +93,7 @@ export class RecorderService {
    *   pinProcessQoS?: (pids: number[]) => void,
    *   resolveCloudConnection?: (modelId: string) => Promise<{ url: string, apiKey: string }>,
    *   generateMeetingNotes?: (input: { model: string, transcript: string, settings: import("@legalwork/types/audio").AudioMeetingNotesSettings, speakers: { id: number, label: string }[] }, signal: AbortSignal) => Promise<{ title?: string, summary?: string, speakerNames?: Record<string, string> }>,
+   *   idleUnloadMs?: number,
    * }} options
    */
   constructor(options) {
@@ -110,6 +111,16 @@ export class RecorderService {
     // window can't get it EcoQoS-throttled (slow decode = slow paste); no-op
     // off Windows and in tests.
     this.pinProcessQoS = options.pinProcessQoS ?? (() => {});
+    // A loaded local model holds 0.3–3.5 GB in its own process. Load it on
+    // first use and release it after this much time without a recording,
+    // import or dictation; reloading costs about 2 s (Super small) to 5 s
+    // (Premium) on a 4-core PC, which the next start absorbs while capture
+    // already runs and its audio is buffered.
+    this.idleUnloadMs = options.idleUnloadMs ?? 5 * 60_000;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this.idleUnloadTimer = null;
+    /** Recordings between stopRecording and their saved transcript. */
+    this.stoppingRecordings = 0;
     this.resolveWorkerPath =
       options.resolveWorkerPath ?? (() => path.join(__dirname, "transcription-worker.cjs"));
     // Injectable so unit tests run without electron.
@@ -530,6 +541,7 @@ export class RecorderService {
       this.loadedModel?.modelId === modelId &&
       this.loadedModel?.language === language
     ) {
+      this.armIdleUnload();
       return this.transcriberStatus;
     }
 
@@ -546,6 +558,7 @@ export class RecorderService {
       this.worker = null;
       this.workerReady = false;
       this.loadedModel = null;
+      this.armIdleUnload();
       // Keep a specific error (e.g. the worker's own crash report) over the
       // generic exit message.
       if (this.transcriberStatus.state !== "idle" && this.transcriberStatus.state !== "error") {
@@ -565,7 +578,23 @@ export class RecorderService {
       numThreads: 2,
     });
     this.loadedModel = { modelId, language };
+    this.armIdleUnload();
     return this.transcriberStatus;
+  }
+
+  /** (Re)start the idle countdown after which a loaded local model is unloaded. */
+  armIdleUnload() {
+    if (this.idleUnloadTimer) clearTimeout(this.idleUnloadTimer);
+    this.idleUnloadTimer = null;
+    if (!this.worker || isCloudTranscriptionModel(this.loadedModel?.modelId)) return;
+    this.idleUnloadTimer = setTimeout(() => {
+      this.idleUnloadTimer = null;
+      // A recording being stopped has left activeRecordings but may still wait
+      // for its last segments; its stop re-arms the countdown when it ends.
+      if (this.activeRecordings.size || this.backgroundRecordings.size || this.stoppingRecordings) this.armIdleUnload();
+      else this.stopTranscriber();
+    }, this.idleUnloadMs);
+    this.idleUnloadTimer.unref?.();
   }
 
   handleWorkerMessage(message) {
@@ -791,6 +820,8 @@ export class RecorderService {
   }
 
   stopWorker() {
+    if (this.idleUnloadTimer) clearTimeout(this.idleUnloadTimer);
+    this.idleUnloadTimer = null;
     if (this.worker) {
       try {
         this.worker.postMessage({ type: "stop" });
@@ -993,6 +1024,7 @@ export class RecorderService {
   async stopRecording(recordingId) {
     const recording = this.activeRecordings.get(recordingId);
     if (!recording) throw new Error(`Unknown recording: ${recordingId}`);
+    this.stoppingRecordings += 1;
     try {
       recording.finishing ??= this.finishRecording(recordingId, recording);
       return await recording.finishing;
@@ -1002,7 +1034,9 @@ export class RecorderService {
       this.forgetRecordingStreams(recordingId);
       throw error;
     } finally {
+      this.stoppingRecordings -= 1;
       this.powerSessions.release(`recording:${recordingId}`);
+      this.armIdleUnload();
     }
   }
 
@@ -1243,6 +1277,7 @@ export class RecorderService {
     if (!recording) return;
     this.activeRecordings.delete(recordingId);
     this.powerSessions.release(`recording:${recordingId}`);
+    this.armIdleUnload();
     // A pending finalize must settle before removing its folder; otherwise a
     // late completion can recreate cancelled files or write into a new session.
     await recording.finishing?.catch(() => {});
@@ -1333,6 +1368,7 @@ export class RecorderService {
       return await this.finishImport(recordingId, recording, durationMs);
     } finally {
       this.powerSessions.release(`recording:${recordingId}`);
+      this.armIdleUnload();
     }
   }
 
