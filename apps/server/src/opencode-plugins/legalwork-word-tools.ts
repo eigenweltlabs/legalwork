@@ -1,4 +1,4 @@
-import { registerPrimaryContext } from "./native-review-worker.js";
+import { registerGuidance } from "./plugin-guidance.js";
 import { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 
@@ -62,7 +62,8 @@ const readDocumentArgs = z.object({
     .min(1_000)
     .max(200_000)
     .optional()
-    .describe("Maximum number of characters to return. Defaults to 30000; the result reports if it was truncated."),
+    .describe("Maximum number of characters to return. Defaults to 30000."),
+  offset: z.number().int().min(0).optional().describe("Character offset to start at. Pass the previous result's next_offset to read the next page."),
 });
 
 const searchArgs = z.object({
@@ -147,16 +148,15 @@ export default Plugin.define({
   async setup(ctx) {
     const cleanup = await registerAppStateReminders(ctx, {
       topic: "word-pane",
-      read: async (_sessionID, directory) => {
-        const pane = await officePaneIfKnown("word", directory);
+      read: async (_sessionID, directory, step) => {
+        const pane = await officePaneIfKnown("word", directory, step);
         if (pane === undefined) return null;
         return pane ? wordModeInstruction(pane.documentUrl) : "";
       },
       cleared: "The LegalWork pane in Microsoft Word is no longer connected. Earlier Word reminders no longer apply; word_* tools are unavailable until the user opens the pane again.",
     });
-    await registerPrimaryContext(ctx, (event) => {
-      event.system.push({ type: "text", text: WORD_TOOLS_INSTRUCTION });
-    });
+    await registerGuidance(ctx, [{ topic: "word", text: WORD_TOOLS_INSTRUCTION, tools: tool => tool.startsWith("word_") || tool.startsWith("inapp_docx_"),
+      summary: "Word: try inapp_docx_read_document first for an open document; otherwise word_* tools via the Word pane (tracked changes)." }]);
     await ctx.tool.hook("execute.before", async (event) => {
       if (!["shell", "legalwork_shell", "subagent"].includes(event.tool)) return;
       if (!event.input || typeof event.input !== "object" || Array.isArray(event.input)) return;
@@ -171,7 +171,7 @@ export default Plugin.define({
       editor.add(nativeTool(ctx, {
         name: "word_read_document",
         description:
-          "Read the text of the Microsoft Word document currently open next to the LegalWork pane. Returns the document text (possibly truncated), its length, and the document URL. Use this before any edit so anchors are exact.",
+          "Read the text of the Microsoft Word document currently open next to the LegalWork pane. Returns one page of text, its length, and the document URL; next_offset is set while more text follows. Use this before any edit so anchors are exact.",
         schema: readDocumentArgs,
         async execute(args, context) {
           return callOfficeTool(context, "word_read_document", args);

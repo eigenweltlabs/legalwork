@@ -9,7 +9,6 @@ import { getLegalWorkDeployment } from "./app/lib/legalwork-deployment";
 import { bootstrapTheme } from "./app/theme";
 import { isDesktopRuntime } from "./app/utils";
 import { initLocale } from "./i18n";
-import { supportAccountQueryOptions } from "./react-app/domains/connections/eigenwelt-entitlements";
 import { getReactQueryClient } from "./react-app/infra/query-client";
 import {
   createDefaultPlatform,
@@ -36,7 +35,6 @@ const platform = createDefaultPlatform();
 const queryClient = getReactQueryClient();
 const desktop = isDesktopRuntime();
 const Router = desktop ? HashRouter : BrowserRouter;
-if (desktop) void queryClient.prefetchQuery(supportAccountQueryOptions());
 
 ReactDOM.createRoot(root).render(
   <React.StrictMode>

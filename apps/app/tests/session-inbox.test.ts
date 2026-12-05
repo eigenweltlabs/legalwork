@@ -10,7 +10,7 @@ const inbox = createSessionInboxStore(() => ({
   removeItem: (key: string) => storage.delete(key),
 }));
 const { useSessionManagementStore: pins } = await import("../src/react-app/domains/session/sidebar/session-management-store");
-const { inboxNeedsRefresh, reconcileInboxActivity } = await import("../src/react-app/shell/use-session-inbox");
+const { inboxNeedsRefresh, inboxReloadTargets, reconcileInboxActivity } = await import("../src/react-app/shell/use-session-inbox");
 const entry = (assistantAt = 10): SessionInboxEntry => ({ workspaceId: "project", sessionId: "chat", updatedAt: assistantAt, assistantAt });
 beforeEach(() => {
   inbox.setState({ entries: {}, readAt: {}, pinnedRunIds: {}, openSessionId: null, openWorkspaceId: null, trackingStartedAt: 0 });
@@ -202,4 +202,50 @@ test("a running chat the server no longer lists stops the project spinner", asyn
   expect(inbox.getState().entries["jev-worker"]).toBeUndefined();
   // Idle chats outside the snapshot keep their read history.
   expect(inbox.getState().entries.chat).toBeDefined();
+});
+
+test("an inbox answer is one activity store update and unchanged chats keep their records", async () => {
+  const { useSessionActivityStore: activity } = await import("../src/react-app/domains/session/status/session-activity-store");
+  activity.setState({ recordsByWorkspaceId: {}, statusesByWorkspaceId: {} });
+  const answer: SessionInboxEntry[] = Array.from({ length: 300 }, (_, index) => ({ ...entry(1), sessionId: `chat-${index}`, workspaceId: `project-${index % 3}`, status: "idle" }));
+  let updates = 0;
+  const unsubscribe = activity.subscribe(() => { updates++; });
+  reconcileInboxActivity(answer);
+  expect(updates).toBe(1);
+  const first = activity.getState();
+  reconcileInboxActivity(answer);
+  expect(updates).toBe(1);
+  expect(activity.getState()).toBe(first);
+  reconcileInboxActivity(answer.map(item => item.sessionId === "chat-4" ? { ...item, status: "busy" } : item));
+  unsubscribe();
+  expect(updates).toBe(2);
+  const next = activity.getState();
+  expect(next.getStatus("project-1", "chat-4")).toBe("thinking");
+  expect(next.recordsByWorkspaceId["project-1"]?.["chat-4"]).not.toBe(first.recordsByWorkspaceId["project-1"]?.["chat-4"]);
+  expect(next.recordsByWorkspaceId["project-1"]?.["chat-1"]).toBe(first.recordsByWorkspaceId["project-1"]?.["chat-1"]);
+  expect(next.recordsByWorkspaceId["project-0"]).toBe(first.recordsByWorkspaceId["project-0"]);
+  expect(next.statusesByWorkspaceId["project-2"]).toBe(first.statusesByWorkspaceId["project-2"]);
+});
+
+test("store subscribers see only the chats whose activity changed", async () => {
+  const { changedActivityRecords, useSessionActivityStore: activity } = await import("../src/react-app/domains/session/status/session-activity-store");
+  activity.setState({ recordsByWorkspaceId: {}, statusesByWorkspaceId: {} });
+  reconcileInboxActivity([{ ...entry(1), sessionId: "a", status: "idle" }, { ...entry(1), sessionId: "b", status: "idle" }, { ...entry(1), workspaceId: "other", sessionId: "c", status: "idle" }]);
+  const before = activity.getState();
+  activity.getState().setRunStatus("project", "b", "busy");
+  activity.getState().removeSession("other", "c");
+  const after = activity.getState();
+  expect(changedActivityRecords(after, before)).toEqual([{ workspaceId: "project", sessionId: "b" }, { workspaceId: "other", sessionId: "c" }]);
+  expect(changedActivityRecords(after, after)).toEqual([]);
+});
+
+test("only projects named by the inbox reload their chat lists", () => {
+  const project = (id: string) => ({ id, name: id, path: `/${id}`, workspaceType: "local", displayNameResolved: id });
+  const workspaces = [project("project"), project("quiet"), project("empty")];
+  const listed = { project: [{ id: "chat", time: { updated: 10 } }], quiet: [{ id: "old", time: { updated: 5 } }], empty: [] };
+  const answer = [entry(10), { ...entry(5), workspaceId: "quiet", sessionId: "old" }];
+  expect(inboxReloadTargets(workspaces, answer, new Set(), listed)).toEqual([]);
+  expect(inboxReloadTargets(workspaces, answer, new Set(["project"]), listed).map(item => item.id)).toEqual(["project"]);
+  // A chat the list does not show yet still reloads its project.
+  expect(inboxReloadTargets(workspaces, [...answer, { ...entry(20), workspaceId: "empty", sessionId: "new" }], new Set(), listed).map(item => item.id)).toEqual(["empty"]);
 });

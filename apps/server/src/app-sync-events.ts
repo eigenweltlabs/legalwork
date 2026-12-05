@@ -7,13 +7,13 @@ import type { ServerConfig } from "./types.js";
  * server-sent event stream open to this server (GET /sync/events). An event
  * says only that projects, tasks or the firm's policy changed here (a sync round brought or
  * sent something, a reminder came due, another window or an agent changed a
- * task); the window re-reads what it shows. The first event on every
+ * task, a file appeared in a folder a window lists); the window re-reads what it shows. The first event on every
  * connection is a resync, so what happened before, or while it was not
  * connected, is not missed. While the stream is open, the app does not poll
  * what it covers.
  */
 
-type Change = "backOffice" | "projects" | "projectNotes" | "tasks" | "policy" | "hub" | "sessions" | "approvals" | "groups" | "reload" | "reviews" | "suggestions" | "sandbox" | "views" | "queues";
+type Change = "backOffice" | "projects" | "projectNotes" | "tasks" | "policy" | "hub" | "sessions" | "approvals" | "groups" | "reload" | "reviews" | "suggestions" | "sandbox" | "views" | "queues" | "engine" | "files";
 
 /** Changes close together go as one event: a round that brought ten notes reloads once. */
 const COALESCE_MS = 250;

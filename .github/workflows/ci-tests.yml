@@ -296,14 +296,29 @@ jobs:
     needs: changes
     if: needs.changes.outputs.windows_meetings == 'true' && (github.event_name != 'workflow_dispatch' || (!inputs.mac_signing_acceptance && !inputs.unit_acceptance && !inputs.windows_archive_acceptance && !inputs.native_source_acceptance))
     runs-on: windows-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24.22.1
-      - name: Test Windows meeting detection and native metadata helper
-        run: node --test apps/desktop/electron/windows-meeting-probe.test.mjs apps/desktop/electron/meeting-monitor.test.mjs
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.4.0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      # The meeting worker and the cloud-folder checks call Windows through the
+      # server's compiled Windows API layer (Koffi), as the packaged app does.
+      - uses: ./.github/actions/install-dependencies
+        with:
+          ignore-scripts: "true"
+          filter: |
+            legalwork-server...
+      - name: Build the server's Windows API layer
+        run: pnpm --filter legalwork-server build
+      - name: Test Windows meeting detection and the Windows API layer
+        run: node --test apps/desktop/electron/windows-meeting-probe.test.mjs apps/desktop/electron/meeting-monitor.test.mjs apps/desktop/electron/windows-native.test.mjs
 
   windows-drafts:
     needs: changes

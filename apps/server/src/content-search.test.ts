@@ -51,7 +51,7 @@ test("connected document OCR writes preparation files only into the local engine
 
 async function settled(f: Awaited<ReturnType<typeof fixture>>, query: string) {
   for (let index = 0; index < 200; index++) {
-    const result = await searchFileContents(f.workspace, query, signal(), f.preparation);
+    const result = await searchFileContents(f.workspace, query, signal(), f.preparation, { prepare: true });
     if (!result.preparing) return result;
     await Bun.sleep(20);
   }
@@ -133,9 +133,41 @@ test("retry recovers every unreadable file across the background concurrency lim
   for (const name of ["first.png", "second.png", "third.png"]) await writeFile(join(f.root, name), png);
   expect((await settled(f, "escrow")).incomplete).toBe(3);
   f.setFailure(false);
-  await searchFileContents(f.workspace, "escrow", signal(), f.preparation, true);
+  await searchFileContents(f.workspace, "escrow", signal(), f.preparation, { retry: true });
   const recovered = await settled(f, "escrow");
   expect(recovered.items).toHaveLength(3);
   expect(recovered.incomplete).toBe(0);
   expect(recovered.retryable).toBe(false);
 });
+
+test("a search never starts document preparation and reports what is not searchable yet", async () => {
+  const f = await fixture();
+  await writeFile(join(f.root, "scan.png"), await readFile(new URL("./ocr/fixtures/bilingual.png", import.meta.url)));
+  await writeFile(join(f.root, "escrow-terms.txt"), "Quarterly escrow deposits.");
+  for (let index = 0; index < 5; index++) {
+    const result = await searchFileContents(f.workspace, "escrow", signal(), f.preparation);
+    expect(result.items.map(item => item.path)).toEqual(["escrow-terms.txt"]);
+    expect(result.unprepared).toBe(1);
+    expect(result.preparing).toBe(0);
+    await Bun.sleep(20);
+  }
+  expect(f.calls()).toBe(0);
+  expect(await stat(join(f.root, ".opencode")).catch(() => null)).toBeNull();
+  // Once prepared on request, its contents are searchable without preparing again.
+  expect((await settled(f, "escrow")).items).toHaveLength(2);
+  const prepared = await searchFileContents(f.workspace, "escrow", signal(), f.preparation);
+  expect(prepared.items).toHaveLength(2); expect(prepared.unprepared).toBe(0); expect(f.calls()).toBe(1);
+});
+
+test("file names are found in projects larger than the former walk limit", async () => {
+  const f = await fixture();
+  for (let folder = 0; folder < 21; folder++) {
+    await mkdir(join(f.root, `matter-${folder}`));
+    await Promise.all(Array.from({ length: 1000 }, (_, index) => writeFile(join(f.root, `matter-${folder}`, `doc-${index}.bin`), "")));
+  }
+  await writeFile(join(f.root, "matter-20", "PROD-004999.pdf"), "not a real pdf");
+  const result = await searchFileContents(f.workspace, "PROD-004999", signal(), f.preparation);
+  expect(result.items.map(item => item.path)).toEqual(["matter-20/PROD-004999.pdf"]);
+  expect(result.limited).toBe(false);
+  expect(f.calls()).toBe(0);
+}, 60_000);

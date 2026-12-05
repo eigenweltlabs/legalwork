@@ -47,7 +47,10 @@ export function createEngineClient(config: ServerConfig, workspace: WorkspaceInf
       const passive = method === "GET" && (url.pathname === "/api/info" || url.pathname === "/api/event" || /^\/api\/session\/[^/]+$/.test(url.pathname))
         || method === "POST" && (/^\/api\/session\/[^/]+\/interrupt$/.test(url.pathname) || /\/legalwork\.commands\/cancel$/.test(url.pathname));
       if (!passive) {
-        await abortableAdmission(() => awaitRegisteredEngineProjects(config), signal);
+        // Chat lists and transcripts are read from saved history and load no
+        // project; anything else in the project publishes its configuration first.
+        const historyRead = method === "GET" && /^\/api\/session(?:\/[^/]+\/message)?$/.test(url.pathname);
+        await abortableAdmission(() => awaitRegisteredEngineProjects(config, historyRead ? undefined : workspace), signal);
         await abortableAdmission(() => assertEngineProjectReady(config, workspace), signal);
       }
       assertManagedHistoryReadable(config, method, url.pathname);

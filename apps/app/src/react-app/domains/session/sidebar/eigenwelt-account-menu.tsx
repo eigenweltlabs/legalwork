@@ -35,12 +35,12 @@ export function EigenweltAccountMenu({ client, workspaceId }: {
     }
   };
   const query = useEigenweltEntitlements({ client, workspaceId });
-  const { account, entitlements, connected, reconnecting } = query.data ?? {};
+  const { account, entitlements, connected, reconnecting, offline } = query.data ?? {};
   const name = connected ? account?.userName?.trim() || account?.userEmail || t("account.connected_title") : t("account.connected_title");
   const initials = connected && (account?.userName || account?.userEmail)
     ? (account.userName?.trim() || account.userEmail || "").split(/[\s@]+/).filter(Boolean).slice(0, 2).map(word => Array.from(word)[0]).join("").toLocaleUpperCase()
     : null;
-  const status = query.isError ? t("account.status_unavailable") : !query.data ? t("firm_hub.loading") : reconnecting ? t("account.reconnecting") : connected ? t("account.signed_in") : t("account.signed_out");
+  const status = query.isError ? t("account.status_unavailable") : !query.data ? t("firm_hub.loading") : offline ? t("account.offline") : reconnecting ? t("account.reconnecting") : connected ? t("account.signed_in") : t("account.signed_out");
   const plan = connected && entitlements?.plan && isEigenweltEntitledStatus(entitlements.subscriptionStatus)
     ? entitlements.plan.charAt(0).toUpperCase() + entitlements.plan.slice(1)
     : null;

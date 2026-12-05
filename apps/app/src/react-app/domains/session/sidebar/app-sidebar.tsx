@@ -140,13 +140,15 @@ import { EigenweltAccountMenu } from "./eigenwelt-account-menu";
 import { ProjectFolderIcon } from "../../workspace/project-sync";
 import { useProjectRemoving } from "@/app/lib/project-removal-state";
 import { projectSectionGroups, reorderProjectSection } from "./project-sections";
+import { VIRTUAL_PROJECT_THRESHOLD, VirtualProjectList } from "./virtual-project-list";
 import { useProjectSyncStore } from "../../workspace/project-sync-store";
-import { unreadSession, unreadWorkspace, runningWorkspace, useSessionInboxStore } from "./session-inbox-store";
+import { projectChatsUnread, unreadSession, unreadWorkspace, runningWorkspace, useSessionInboxStore } from "./session-inbox-store";
+import { useSessionListDemand } from "../../../shell/session-list-demand";
 import { workspaceServerId } from "@/app/lib/workspace-endpoint";
 import { useProjectFavoritesStore } from "../../workspace/project-favorites-store";
 
-function useUnreadChats(sessions: SessionListItem[]) {
-  return useSessionInboxStore(state => sessions.some(session => !isSessionArchived(session) && unreadSession(state, session.id)));
+function useUnreadChats(sessions: SessionListItem[], workspaceId?: string) {
+  return useSessionInboxStore(state => projectChatsUnread(state, sessions.filter(session => !isSessionArchived(session)), workspaceId));
 }
 
 function ScheduledSessionIcon({ sessionId }: { sessionId: string }) {
@@ -629,6 +631,9 @@ function AppSidebarContent(props: AppSidebarProps) {
     if (!id) return;
     expandWorkspace(id);
   }, [props.selectedWorkspaceId, props.selectedSessionId, expandWorkspace]);
+  // An expanded project shows its chats: ask for its list now.
+  const showSessionList = useSessionListDemand(state => state.show);
+  React.useEffect(() => { for (const id of expandedWorkspaceIds) showSessionList(id); }, [expandedWorkspaceIds, showSessionList]);
 
   React.useEffect(() => {
     const workspaceId = props.selectedWorkspaceId.trim();
@@ -721,6 +726,9 @@ function AppSidebarContent(props: AppSidebarProps) {
     navWikis: { onClick: () => props.onShowWikis ? props.onShowWikis() : navigate("/wikis"), active: props.activeNav === "wikis" },
     navEvaluations: { onClick: () => props.onShowEvals?.(), active: props.activeNav === "evals" },
   };
+  // With hundreds of projects only the rows near the visible part are rendered.
+  const [projectScroller, setProjectScroller] = React.useState<HTMLDivElement | null>(null);
+  const renderProject = (group: WorkspaceSessionGroup) => <WorkspaceReorderItem key={group.workspace.id} group={group} showInitialLoading={props.showInitialLoading} canReorder={Boolean(props.onReorderWorkspaces)} />;
   const sessionSection = (key: "sectionPinned" | "sectionRecent") => {
     const sessions = allSessions.filter(({ session }) => key === "sectionPinned" ? pinned.has(session.id) : !pinned.has(session.id));
     if (key === "sectionPinned") sessions.sort((a, b) => pinOrder.indexOf(a.session.id) - pinOrder.indexOf(b.session.id));
@@ -826,7 +834,7 @@ function AppSidebarContent(props: AppSidebarProps) {
           {newChatSection}
         </SidebarMenu>
         </div>
-        <LazyMotion features={domMax}><m.div layoutScroll data-slot="sidebar-content" data-sidebar="content" className="no-scrollbar min-h-0 flex-1 overflow-y-auto pt-1 mac:titlebar-no-drag">
+        <LazyMotion features={domMax}><m.div ref={setProjectScroller} layoutScroll data-slot="sidebar-content" data-sidebar="content" className="no-scrollbar min-h-0 flex-1 overflow-y-auto pt-1 mac:titlebar-no-drag">
           {shellConfig.chatSectionOrder.filter(key => key !== "navNewChat").filter(key => shellConfig[key]).map(key => {
             if (key === "sectionPinnedProjects") return pinnedProjects.length ? <section key={key} className="px-2 pb-3">
               <button className="flex h-9 w-full items-center gap-1.5 px-2 text-xs text-muted-foreground" onClick={() => toggleSection(key)} aria-expanded={!closedSections.has(key)}>
@@ -843,8 +851,10 @@ function AppSidebarContent(props: AppSidebarProps) {
                 <Button variant="ghost" size="icon-xs" aria-label={t("sidebar.all_projects")} title={t("sidebar.all_projects")} onClick={() => props.onShowProjects?.()}><LayoutGrid className="size-3.5" /></Button>
                 {!shared && <Button variant="ghost" size="icon-xs" aria-label={t("projects.create")} onClick={props.onOpenCreateWorkspace}><Plus className="size-3.5" /></Button>}
               </div>
-              {!closedSections.has(key) && <Reorder.Group as="div" axis="y" values={groups.map(group => group.workspace.id)} onReorder={ids => props.onReorderWorkspaces?.(reorderProjectSection(props.workspaceSessionGroups.map(group => group.workspace.id), ids))} className="flex flex-col gap-px">
-                {groups.map(group => <WorkspaceReorderItem key={group.workspace.id} group={group} showInitialLoading={props.showInitialLoading} canReorder={Boolean(props.onReorderWorkspaces)} />)}
+              {!closedSections.has(key) && <Reorder.Group as="div" axis="y" values={groups.map(group => group.workspace.id)} onReorder={ids => props.onReorderWorkspaces?.(reorderProjectSection(props.workspaceSessionGroups.map(group => group.workspace.id), ids))} className={cn("flex flex-col", groups.length <= VIRTUAL_PROJECT_THRESHOLD && "gap-px")}>
+                {groups.length > VIRTUAL_PROJECT_THRESHOLD
+                  ? <VirtualProjectList items={groups} itemKey={group => group.workspace.id} keepMounted={group => expandedWorkspaceIds.has(group.workspace.id)} scrollElement={projectScroller} renderItem={renderProject} />
+                  : groups.map(renderProject)}
                 {shared && !groups.length && <p className="px-4 py-2 text-xs text-muted-foreground">{t("projects.shared_empty")}</p>}
               </Reorder.Group>}
             </section>;
@@ -983,7 +993,7 @@ function WorkspaceSidebarGroup({
   const ctx = useSidebarContext();
   const workspace = group.workspace;
   const removing = useProjectRemoving(workspace.id);
-  const unread = useUnreadChats(group.sessions);
+  const unread = useUnreadChats(group.sessions, workspaceServerId(workspace));
   const backgroundRunning = useSessionInboxStore(state => runningWorkspace(state, workspaceServerId(workspace)));
   const isConnecting = ctx.connectingWorkspaceId === workspace.id;
   const connectionState: WorkspaceConnectionState = ctx.workspaceConnectionStateById[workspace.id] ?? {

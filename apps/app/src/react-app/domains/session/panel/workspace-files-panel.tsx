@@ -4,6 +4,7 @@ import { ProjectLinkedFiles } from "../../workspace/project-linked-files";
 /** @jsxImportSource react */
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertCircle, Pin, ChevronRight, Eye, EyeOff, PanelRightClose, RotateCw, Search, X } from "lucide-react";
 
 import type {
@@ -20,7 +21,7 @@ import { DashboardIcon } from "@/react-app/design-system/dashboard-icon";
 import { FileBrowserRow } from "@/react-app/design-system/file-browser-row";
 import { PanelEmptyState, PanelHeader } from "@/react-app/design-system/panel-chrome";
 
-import { useFilePins } from "./file-pins";
+import { filePinKey, useFilePins, type FilePin } from "./file-pins";
 import { WorkspaceEntryMenu, WorkspaceUploadButton } from "./workspace-entry-menu";
 
 
@@ -31,7 +32,8 @@ import { writeWorkspaceFileDrag } from "@/app/lib/workspace-file-drag";
 import { t } from "@/i18n";
 import { projectErrorMessage } from "../../workspace/project-errors";
 import { ProjectFilesDropzone } from "../../workspace/project-files-dropzone";
-import { FileSelectionProvider, useHasFileSelection } from "../../workspace/file-selection";
+import { FileSelectionProvider, useFileSelectionCollection, useHasFileSelection, type FileSelectionItem } from "../../workspace/file-selection";
+import { useFilesRefreshInterval } from "../../workspace/files-refresh";
 import { WorkspaceFileMoveTarget } from "../../workspace/workspace-file-move-target";
 import { writeWorkspaceFileMove } from "@/app/lib/workspace-file-move";
 
@@ -50,6 +52,8 @@ type WorkspaceFilesPanelProps = {
 };
 
 const SKELETON_ROW_WIDTHS = ["56%", "72%", "44%", "64%", "38%", "52%"];
+/** One file or folder row (`FileBrowserRow`, h-9): fixed, so no row is measured (a layout read per row). */
+const ROW_HEIGHT = 36;
 
 // Remember the folder when navigating away from a workspace and back.
 const lastPathByWorkspace = new Map<string, string>();
@@ -89,16 +93,20 @@ function WorkspaceFilesPanelContent({
   const [showHidden, setShowHidden] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [searchQuery, setSearchQuery] = React.useState("");
+  // Documents are prepared for content search only when the user asks for it.
+  const [prepare, setPrepare] = React.useState(false);
   React.useEffect(() => {
-    const timer = setTimeout(() => setSearchQuery(query.trim()), 250);
+    // Search once typing pauses; a superseded search is cancelled through its signal.
+    const timer = setTimeout(() => { setSearchQuery(query.trim()); setPrepare(false); }, 400);
     return () => clearTimeout(timer);
   }, [query]);
   const searching = searchable && Boolean(query.trim());
   const search = useQuery({
-    queryKey: ["project-file-search", workspaceId, searchQuery, client?.baseUrl],
-    queryFn: ({ signal }) => client!.searchContents(workspaceId!, "files", searchQuery, signal),
+    queryKey: ["project-file-search", workspaceId, searchQuery, prepare, client?.baseUrl],
+    queryFn: ({ signal }) => client!.searchContents(workspaceId!, "files", searchQuery, signal, { prepare }),
     enabled: Boolean(searchable && active && client && workspaceId && searchQuery),
     staleTime: 15_000,
+    refetchInterval: current => prepare && current.state.data?.preparing ? 2_000 : false,
   });
 
 
@@ -109,6 +117,9 @@ function WorkspaceFilesPanelContent({
   }, [path, workspaceId, scope]);
   const breadcrumbsRef = React.useRef<HTMLElement>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
+  const headerRef = React.useRef<HTMLDivElement>(null);
+  const entriesRef = React.useRef<HTMLDivElement>(null);
+  const refreshInterval = useFilesRefreshInterval(client?.baseUrl, active);
 
   const { data, error, isError, isLoading, isFetching, refetch } = useQuery<LegalworkWorkspaceDirectoryList>({
     queryKey: ["workspace-files", workspaceId, path, client?.baseUrl] as const,
@@ -120,9 +131,10 @@ function WorkspaceFilesPanelContent({
     },
     enabled: Boolean(active && client && workspaceId),
     staleTime: 15_000,
-    // Agent scripts and external apps can add files without engine events.
-    // Poll only the visible folder; hidden/collapsed panes retain their state.
-    refetchInterval: active ? 2_000 : false,
+    // Agent scripts and external apps can add files without engine events:
+    // the server announces a change of a listed folder (a `files` sync event),
+    // and only without that line is the visible folder re-read, slowly.
+    refetchInterval: refreshInterval,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: "always",
   });
@@ -156,6 +168,42 @@ function WorkspaceFilesPanelContent({
   }, [data?.entries, showHidden]);
 
   const hiddenCount = (data?.entries.length ?? 0) - visibleEntries.length;
+  const listing = !searching && !isLoading && !isError && visibleEntries.length > 0;
+
+  // Only the rows in view are mounted; the list above them (linked and pinned
+  // files) is measured once when it changes size, never per row.
+  const [scrollMargin, setScrollMargin] = React.useState(0);
+  React.useLayoutEffect(() => {
+    const header = headerRef.current, entries = entriesRef.current;
+    if (!listing || !header || !entries) return;
+    const observer = new ResizeObserver(() => setScrollMargin(entries.offsetTop));
+    observer.observe(header);
+    setScrollMargin(entries.offsetTop);
+    return () => observer.disconnect();
+  }, [listing, path]);
+  const virtualizer = useVirtualizer({
+    count: listing ? visibleEntries.length : 0,
+    getScrollElement: () => listRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 4,
+    scrollMargin,
+    getItemKey: index => visibleEntries[index]?.path ?? index,
+  });
+
+  // Selection, Select all and Shift ranges cover the whole folder, not only mounted rows.
+  const openFileRef = React.useRef(onOpenFile);
+  openFileRef.current = onOpenFile;
+  const selectable = React.useMemo(() => !listing || !client || !workspaceId ? [] : visibleEntries.flatMap((entry): FileSelectionItem[] => {
+    if (entry.kind !== "file") return [];
+    const pin: FilePin = { workspaceId, source: "local", path: entry.path, name: entry.name };
+    return [{
+      key: filePinKey(pin), name: viewFiles.get(entry.path)?.title ?? entry.name, pin,
+      source: projectFiles?.identify(client, workspaceId, entry) ?? undefined,
+      file: { client, workspaceId, path: entry.path, isRemoteWorkspace },
+      open: () => openFileRef.current(entry),
+    }];
+  }), [listing, client, workspaceId, visibleEntries, viewFiles, projectFiles, isRemoteWorkspace]);
+  useFileSelectionCollection(selectable);
 
   // Deep paths overflow the breadcrumb bar; keep the current folder in view.
   React.useEffect(() => {
@@ -285,14 +333,16 @@ function WorkspaceFilesPanelContent({
 
         <WorkspaceEntryMenu client={client} workspaceId={workspaceId} workspaceRoot={workspaceRoot} isRemoteWorkspace={isRemoteWorkspace}
           folderPath={path} onRefresh={() => void refetch()} className="flex min-h-0 flex-1 flex-col" contextOnly>
-        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2">
+        <div ref={listRef} className="relative min-h-0 flex-1 overflow-y-auto p-2">
+          <div ref={headerRef}>
           {client && workspaceId && projectId && <ProjectLinkedFiles client={client} workspaceId={workspaceId} projectId={projectId} folder={path} query={query} active={active} />}
           {!searching && pins.length > 0 && <section className="mb-3 border-b border-border/60 pb-3" aria-label={t("project_browser.pinned")}>
             <h3 className="flex items-center gap-2 px-2 py-2 text-xs font-medium text-muted-foreground"><Pin className="size-3.5" />{t("project_browser.pinned")}</h3>
             {pins.map(pin => renderEntry({ kind: "file", name: pin.name, path: pin.path }, true))}
           </section>}
+          </div>
           {searching ? <div>
-            {query.trim() !== searchQuery || search.isFetching ? <p role="status" className="p-3 text-sm text-muted-foreground">{t("project_browser.searching")}</p> : search.error ? <PanelEmptyState icon={<AlertCircle />} title={t("project_browser.search_failed")} description={projectErrorMessage(search.error)}><Button variant="outline" size="sm" onClick={() => void search.refetch()}>{t("workspace_files.try_again")}</Button></PanelEmptyState> : <>
+            {query.trim() !== searchQuery || search.isLoading ? <p role="status" className="p-3 text-sm text-muted-foreground">{t("project_browser.searching")}</p> : search.error ? <PanelEmptyState icon={<AlertCircle />} title={t("project_browser.search_failed")} description={projectErrorMessage(search.error)}><Button variant="outline" size="sm" onClick={() => void search.refetch()}>{t("workspace_files.try_again")}</Button></PanelEmptyState> : <>
               {search.data?.items.filter(item => item.path).map(item => {
                 const filePath = item.path!;
                 const view = viewFiles.get(filePath);
@@ -305,7 +355,8 @@ function WorkspaceFilesPanelContent({
                 </WorkspaceEntryMenu>;
               })}
               {!search.data?.items.length && <PanelEmptyState icon={<Search />} title={t("project_browser.no_matches")} description={t("project_browser.try_search")} />}
-              {(search.data?.limited || search.data?.skipped || search.data?.preparing || search.data?.incomplete) ? <p role="status" className="p-3 text-xs text-muted-foreground">{t("project_browser.partial_search")}</p> : null}
+              {(search.data?.limited || search.data?.skipped || search.data?.preparing || search.data?.incomplete) ? <p role="status" className="p-3 text-xs text-muted-foreground">{search.data?.preparing ? t("content_search.preparing", { count: search.data.preparing }) : t("project_browser.partial_search")}</p> : null}
+              {search.data?.unprepared ? <div role="status" className="flex items-center justify-between gap-2 p-3 text-xs text-muted-foreground"><span>{t("project_browser.name_only", { count: search.data.unprepared })}</span><Button variant="outline" size="sm" onClick={() => setPrepare(true)}>{t("project_browser.prepare_documents")}</Button></div> : null}
             </>}
           </div> : isLoading ? (
             <div className="space-y-0.5">
@@ -340,7 +391,14 @@ function WorkspaceFilesPanelContent({
             </PanelEmptyState>
           ) : (
             <>
-              {visibleEntries.map(entry => renderEntry(entry))}
+              <div ref={entriesRef} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+                {virtualizer.getVirtualItems().map(item => {
+                  const entry = visibleEntries[item.index];
+                  return entry ? <div key={item.key} data-index={item.index} className="absolute left-0 top-0 w-full overflow-hidden" style={{ height: ROW_HEIGHT, transform: `translateY(${item.start - scrollMargin}px)` }}>
+                    {renderEntry(entry)}
+                  </div> : null;
+                })}
+              </div>
               {data?.truncated ? (
                 <p className="px-2.5 py-2 text-center text-[11px] text-muted-foreground/70">
                   {t("workspace_files.more_entries")}

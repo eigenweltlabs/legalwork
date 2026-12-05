@@ -38,7 +38,7 @@ import { refreshEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { startModelCatalogRelay } from "./model-catalog.js";
 import type { ServeResult } from "./serve-node.js";
-import type { ServerConfig } from "./types.js";
+import type { ServerConfig, WordAddinConfig } from "./types.js";
 import { orgPolicyEngineDir } from "./org-policy-engine.js";
 import { createConfiguredManagedEngine, startManagedEngineLifecycle } from "./managed-engine-lifecycle.js";
 import { legacyMcpAuthPath } from "./legacy-mcp-credentials.js";
@@ -46,6 +46,7 @@ import { opencodeEngineIdentity } from "@legalwork/opencode-release/candidate";
 import { ensureWikiAgentToken } from "./wiki/agent-access.js";
 import { WikiStore } from "./wiki/store.js";
 import { canonicalProjectPath, projectPathKey } from "./workspace-path-match.js";
+import { startupMark } from "./startup-marks.js";
 
 export type EmbeddedServerOptions = CliArgs & {
   /** Publish the bound API while the managed engine is still starting/migrating. */
@@ -88,6 +89,8 @@ export type EmbeddedServerHandle = {
   port: number;
   /** Bound port of the Office add-in HTTPS listener, or null when it is off. */
   wordAddinPort: number | null;
+  /** Start, move or stop the Office add-in listener without restarting server and engine; resolves to its bound port. */
+  setWordAddin: (wordAddin: WordAddinConfig) => Promise<number | null>;
   /** Full base URL, e.g. http://127.0.0.1:48123 */
   url: string;
   /** The resolved server config (with OpenCode URLs populated). */
@@ -130,23 +133,31 @@ async function selectedEmbeddedWorkspaceId(config: ServerConfig, directory: stri
 }
 
 export async function startEmbeddedServer(options: EmbeddedServerOptions): Promise<EmbeddedServerHandle> {
+  startupMark("embedded:start");
   const config = await resolveServerConfig(options, { approvalMode: options.defaultApprovalMode });
+  startupMark("embedded:config");
   config.decryptLegacyConnectorSecrets = options.decryptLegacyConnectorSecrets;
   const managedEngine = options.manageOpencode === true && !config.opencodeBaseUrl;
   if (managedEngine) await opencodeEngineIdentity(options.opencodeBin?.trim() || "opencode", options.opencodeCandidateBuild);
+  startupMark("embedded:engine-identity");
   config.agentSandboxEnabled = managedEngine && options.managedEngineSandbox !== false;
   config.engineProjectTrustRequired = managedEngine;
   config.engineConfigurationMode = "native-project";
+  config.engineProjectsOnDemand = managedEngine;
   config.requestHostApproval = options.requestHostApproval;
   config.desktopSupport = options.desktopSupport;
   config.pickDirectory = options.pickDirectory ?? null;
   config.renderHtmlPdf = options.renderHtmlPdf;
   if (managedEngine) config.projectsDirectory = options.projectsDirectory || localProjectsDirectory();
   config.recorder = options.recorder ?? null;
-  // Pin established project homes before startup readers. Legacy roots are
-  // selectively read during migration: pinning their whole cloud tree here
-  // would also download every omitted dependency/cache.
-  if (!config.readOnly) await Promise.all(config.workspaces.filter(workspace => !managedEngine || workspace.contentPath).map(workspace => keepProjectStateDownloaded(workspace.path)));
+  // Ask the storage client to keep established project homes downloaded.
+  // Legacy roots are selectively read during migration: pinning their whole
+  // cloud tree here would also download every omitted dependency/cache. The
+  // request (a helper process on Windows) runs while the server prepares and
+  // listens; a read of a file that is not local yet downloads it either way.
+  // The engine and the background writers start after it has finished.
+  const projectStatePinned = config.readOnly ? Promise.resolve() : Promise.all(config.workspaces.filter(workspace => !managedEngine || workspace.contentPath).map(workspace => keepProjectStateDownloaded(workspace.path)));
+  projectStatePinned.catch(() => undefined);
 
   // Spawn managed OpenCode if requested and no explicit base URL was provided.
   const managed: {
@@ -161,12 +172,15 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   // connector imports can observe the current configuration.
   const startupWikis = new WikiStore(config);
   try { await startupWikis.list({ publish: false }); } finally { await startupWikis.close(); }
+  startupMark("embedded:wikis");
   const selectedWorkspaceId = await selectedEmbeddedWorkspaceId(config, options.opencodeDirectory);
+  startupMark("embedded:selected");
   // The selection can still name the old connected folder. Managed engines
   // always use registered engine homes, including configuration before spawn.
   if (managedEngine) for (const workspace of config.workspaces) workspace.directory = workspace.path;
   await bootstrapRuntimeOpencodeConfig(config);
   await prepareConnectorStorage(config);
+  startupMark("embedded:runtime-config+connectors");
   const storageMigrationPending = managedEngine && !config.readOnly && config.workspaces.some(workspace => !workspace.contentPath);
   config.projectStorageMigrating = storageMigrationPending;
   if (storageMigrationPending || managedEngine && await projectSessionMovesPending(config)) {
@@ -177,27 +191,38 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     await stopManagedOpencodeService({ configDirectory: orgPolicyEngineDir(config), stateDirectory: join(engineStorageDir(config), "engine-home", "state") });
   }
 
+  startupMark("embedded:migration-check");
   if (!config.readOnly) {
     await retireSharedLegacyReview(globalSkillsDir());
+    startupMark("embedded:retire-review");
     await ensureBundledWorkflows();
-    for (const workspace of config.workspaces) {
+    startupMark("embedded:bundled-workflows");
+    // On demand, other projects check their files on first use (request
+    // bootstrap or engine activation) instead of one after another here.
+    for (const workspace of config.engineProjectsOnDemand ? config.workspaces.filter((item, index) => index === 0 || item.id === selectedWorkspaceId) : config.workspaces) {
       // A disconnected cloud project must not prevent the shared server from
       // starting. Its requests retry initialization and return the real error.
-      await ensureWorkspaceFiles(workspace.path, workspace.preset ?? "starter", { skipCloudPin: managedEngine && !workspace.contentPath }).catch((error: unknown) => {
+      // Its Keep Downloaded request is already running (above); the server asks
+      // again for every project after listen, before background writers start.
+      await ensureWorkspaceFiles(workspace.path, workspace.preset ?? "starter", { skipCloudPin: true }).catch((error: unknown) => {
         console.warn(`[workspace-init] ${workspace.path}: ${error instanceof Error ? error.message : String(error)}`);
       });
     }
   }
+  startupMark("embedded:workspace-files");
   // Desktop connectors are shared by every workspace. Fold what earlier builds
   // stored per workspace or in files into the shared row before the engine
   // config file is built from it, so nothing already connected disappears.
   const connectorImport = await importConnectorsIntoSharedRow(config, {
     runtimeConfigFile: legalworkRuntimeConfigFilePath(config),
     globalOpencodeConfigFile: globalOpenCodeConfigPath(),
+    // On demand, other projects fold in their own connectors on first use.
+    ...(config.engineProjectsOnDemand ? { workspaces: config.workspaces.slice(0, 1) } : {}),
   }).catch((error: unknown) => {
     console.warn(`[embedded] connector import skipped: ${error instanceof Error ? error.message : String(error)}`);
     return { imported: [] as string[] };
   });
+  startupMark("embedded:connector-import");
   if (connectorImport.imported.length > 0) {
     console.log(`[embedded] moved connectors into the shared store: ${connectorImport.imported.join(", ")}`);
   }
@@ -205,8 +230,10 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   const server = await startServer(config, { modelDownloadFetch: options.modelDownloadFetch,
     ...(options.rawHttpNodeExecutable ? { rawHttpNodeExecutable: options.rawHttpNodeExecutable } : {}),
     ...(options.toolImageRasterRuntime ? { toolImageRasterRuntime: options.toolImageRasterRuntime } : {}), onListening: async (port) => {
+    startupMark("embedded:listening");
     const serverUrl = `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${port}`;
     options.onListening?.({ port, url: serverUrl });
+    await projectStatePinned;
     if (!config.opencodeBaseUrl && options.manageOpencode) {
       const workspace = config.workspaces[0];
       if (workspace?.path) {
@@ -307,6 +334,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   return {
     port: server.port,
     wordAddinPort: server.wordAddinPort,
+    setWordAddin: (wordAddin) => server.setWordAddin(wordAddin),
     url: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${server.port}`,
     config,
     selectedWorkspaceId,

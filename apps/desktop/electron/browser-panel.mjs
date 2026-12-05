@@ -1090,6 +1090,7 @@ function createWindowBrowserPanel({ app, BaseWindow, WebContentsView, clipboard,
     });
     ipcMain.handle("legalwork:browser:releaseSession", (_event, sessionId) => {
       idle.active(sessionId, false);
+      nativeHost?.release(window(), sessionId);
       for (const tab of [...browserTabs.values()]) {
         if (tab.taskSessionId !== sessionId) continue;
         tab.taskActive = false;

@@ -9,7 +9,8 @@ import { runtimeEngineConfiguration } from "./runtime-config-upgrade.js";
 import { permissionAction, permissionPatternMatches } from "./agent-sandbox/permissions.js";
 import { engineStorageDir, legalworkRuntimeConfigFilePath } from "./engine-storage.js";
 import { runtimeDbPath } from "./runtime-db.js";
-import { embeddedNativePluginBundle } from "./native-plugin-assets.js";
+import { embeddedNativePluginBundle, embeddedNativePluginBundles } from "./native-plugin-assets.js";
+import { COMBINED_PLUGIN_IMPLEMENTATION, COMBINED_PLUGIN_PREFIX, type CombinedPluginEntry } from "./combined-plugin-layout.js";
 import { resolveCapabilityLibrary } from "./capability-library.js";
 import { managedSettingsFileSchema, type ManagedSettingsFile } from "./managed-engine-settings.js";
 import { connectedConfigurationPath, connectedMcpServer, relocatedSupportReference, relocatedProviderFiles } from "./connected-project-config.js";
@@ -32,8 +33,11 @@ import { modelCatalogFor } from "./model-catalog.js";
  * runtime-DB write — unlike the previous OPENCODE_CONFIG_CONTENT env var,
  * which was frozen at spawn and reverted MCP state on each dispose.
  */
-import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { writeGeneratedConfigFile } from "./generated-config-file.js";
+import { ensureWorkspaceFiles } from "./workspace-init.js";
+import { importConnectorsIntoSharedRow } from "./mcp-shared-store.js";
+import { globalOpenCodeConfigPath } from "./mcp.js";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { listGlobalSkills, listSkills } from "./skills.js";
@@ -41,32 +45,6 @@ import { managedConfigurationDiff } from "./managed-config-sources.js";
 import { prepareManagedGlobalLibrary } from "./managed-global-library.js";
 import { managedCoreLibraryRoot, managedCoreConfiguration, prepareManagedCoreLibrary } from "./managed-core-library.js";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  legalworkExtensionsPreviewPluginPath,
-  legalworkSandboxPluginPath,
-  legalworkCapabilitiesKnowledgePluginPath,
-  legalworkLegalMemoryKnowledgePluginPath,
-  legalworkAnthropicAdaptiveThinkingPluginPath,
-  legalworkAnthropicToolSchemaPluginPath,
-  legalworkOpenAIToolCallIdsPluginPath,
-  legalworkWordToolsPluginPath,
-  legalworkSkillToolsPluginPath,
-  legalworkStorageToolsPluginPath,
-  legalworkTaskToolsPluginPath,
-  legalworkCalendarToolsPluginPath,
-  legalworkSupportToolsPluginPath,
-  legalworkDraftToolsPluginPath,
-  legalworkScheduledTaskToolsPluginPath,
-  legalworkProjectToolsPluginPath,
-  legalworkToolOutputPluginPath,
-  legalworkToolRecoveryPluginPath,
-  legalworkReviewToolsPluginPath,
-  legalworkWikiToolsPluginPath,
-  legalworkExcelToolsPluginPath,
-  legalworkPowerPointToolsPluginPath,
-  legalworkBenchmarkToolsPluginPath,
-  legalworkOrgPolicyGuardPluginPath,
-} from "./legalwork-extensions-plugin-path.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 import {
   applyGlobalToolPermissions,
@@ -162,29 +140,31 @@ LegalWork can preview, edit, and download standard artifacts when you create or 
 - For document, spreadsheet and presentation work, open the working file with inapp_documents_open before reading/editing it, then use the matching live inapp_* tools. For a new deliverable based on a template, use its copy_to option to create and open a separate workspace copy. An empty viewer means open the file, not switch to Python. Use a file pipeline only for an unsupported operation, an unavailable editor, or an explicit user request, and reopen the result for review.
 - Do not invent Workspace/<id>/... paths unless a tool returns them; prefer clean workspace-relative paths.
 - For websites or React/UI previews, start the dev server when useful and mention the http://localhost:<port> URL.
-- For spreadsheets, use .csv for simple tabular data and .xlsx when the user asks for Excel/XLS specifically.
+- For spreadsheets, use .csv for simple tabular data and .xlsx when the user asks for Excel/XLS specifically.`;
 
-## Tabular review prompt library
-
-- To create or update reusable review prompts or sets, load \`author-review-prompts\` and use \`legalwork_review_library_save\`. These are structured library entries under Workflows > Tabular Review Prompts, not SKILL.md workflows. Preserve existing legacy workflows. Never create new tabular workflow skills.
-
-## Quick questions about a document corpus
-
-- A question such as "Which contracts in this folder contain a change-of-control provision?" is semantic file search, not a request to create or look up a tabular review. When available, call \`legalwork_jev_corpus_question\` directly with that folder and a per-document question. Do not first look up review settings, review lists, prompt sets or extension actions.
-- Use the exact user-named subfolder, not the entire project. For a large collection such as a DMS or a large folder, first check its structure and pass only the subfolders or files that can hold the answer. Passing the project root searches ALL files; do so only if every file really needs to be checked. Folder paths are traversed automatically and run in ONE job. Do not generate file lists with shell commands or split into arbitrary 250/500-file batches.
-- The same question is applied independently to EACH document: ask "Does this document contain X?", not "Which files contain X?" Classification also concerns one document and takes explicit answer options. Filter compact results, then open relevant files only. Extraction and OCR happen inside the tool; do not read the corpus into your context first. Unclear, errors and unsupported sources never mean No. This tool does not create a saved review.
-- Only call tools exposed in the current session. If Jev Search is unavailable, say so briefly and use available project-local tools where practical. Do not turn a search question into a saved review or try hidden tool names.
-
-## Starting tabular reviews
-- Load the bundled \`start-tabular-review\` skill for requests to start a tabular review. Read \`legalwork_review_settings\` before choosing columns. Reuse prompt-library sets where appropriate.
-- Use attached paths directly, or \`legalwork_review_files\` for source discovery. Do not show a project overview widget or load a PDF-reading skill for review setup. OCR and creation IDs are automatic.
-- The user's request to start a review is fulfilled when \`legalwork_review_start\` succeeds. The table runs independently; its live card tracks progress. Do not wait, poll, read results, or summarize answers unless the user explicitly asked for results too.
-- After starting, end the turn with at most one short sentence in the user's language, such as "Review started." or "Prüfung gestartet." Never refer to the card as above or below; its placement can change. Do not narrate setup, enumerate columns or settings, add a Markdown table, or offer follow-up work. Report real blockers briefly.
-- When asked for results, call \`legalwork_review_results\` with the known review ID directly. Default overview gives full-scope counts/distributions; use answers for document-specific findings and evidence for exact sources and probabilities. Use its server-side filters, search and typed comparisons. Do not invent a revision or offset: continue with only the review ID and returned cursor. Respect coverage and read free-text answers before summarizing them. Never read internal result/tool-output files or run shell commands to retrieve review findings. Once the requested information is available, answer concisely and stop.`;
+// A verified copy is reused while neither the source nor the copy changed on
+// disk, so a publication does not re-read and re-hash every bundle per project.
+const verifiedPluginCopies = new Map<string, { source: string; copy: string; directory: string }>();
+const fileIdentity = (path: string) => {
+  try { const info = statSync(path); return `${info.size}:${info.mtimeMs}:${info.ino}`; }
+  catch { return undefined; }
+};
 
 // Native configured plugins are directories. The released host resolves their
 // entrypoints and supplies its own plugin/effect runtime on every platform.
 async function bundledPluginSpec(absolutePath: string, config?: ServerConfig): Promise<string> {
+  if (!config || !absolutePath.endsWith(".js")) return dirname(absolutePath);
+  const key = JSON.stringify([runtimeStorageDir(config), absolutePath]);
+  const known = verifiedPluginCopies.get(key);
+  const source = fileIdentity(absolutePath);
+  if (known && source && known.source === source && known.copy === fileIdentity(join(known.directory, basename(absolutePath)))) return known.directory;
+  const directory = await verifiedBundledPluginCopy(absolutePath, config);
+  const copy = fileIdentity(join(directory, basename(absolutePath)));
+  if (source && copy) verifiedPluginCopies.set(key, { source, copy, directory });
+  return directory;
+}
+
+async function verifiedBundledPluginCopy(absolutePath: string, config?: ServerConfig): Promise<string> {
   if (config && absolutePath.endsWith(".js")) {
     // Bundled plugins are standalone. Give changed code a new physical path:
     // the engine can retain imported modules across workspace disposal, even
@@ -197,28 +177,63 @@ async function bundledPluginSpec(absolutePath: string, config?: ServerConfig): P
     });
     const hash = createHash("sha256").update(content).digest("hex");
     const directory = join(runtimeStorageDir(config), "bundled-plugins", hash);
-    const destination = join(directory, basename(absolutePath));
-    await mkdir(directory, { recursive: true });
-    const existing = await readFile(destination).catch(error => {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-      throw error;
-    });
-    if (existing !== undefined) {
-      if (!existing.equals(content)) throw new Error("An immutable LegalWork plugin bundle was changed outside the application.");
-      return dirname(destination);
-    }
-    const temporary = `${destination}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, content, { mode: 0o600 });
-      try { await link(temporary, destination); }
-      catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-        if (!(await readFile(destination)).equals(content)) throw new Error("An immutable LegalWork plugin bundle was changed outside the application.");
-      }
-    } finally { await rm(temporary, { force: true }); }
-    return dirname(destination);
+    await stageImmutableFile(join(directory, basename(absolutePath)), content);
+    return directory;
   }
   return dirname(absolutePath);
+}
+
+/** Write a content-addressed plugin file once; an existing copy must be unchanged. */
+async function stageImmutableFile(destination: string, content: Buffer) {
+  await mkdir(dirname(destination), { recursive: true });
+  const existing = await readFile(destination).catch(error => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (existing !== undefined) {
+    if (!existing.equals(content)) throw new Error("An immutable LegalWork plugin bundle was changed outside the application.");
+    return;
+  }
+  const temporary = `${destination}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, content, { mode: 0o600 });
+    try { await link(temporary, destination); }
+    catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      if (!(await readFile(destination)).equals(content)) throw new Error("An immutable LegalWork plugin bundle was changed outside the application.");
+    }
+  } finally { await rm(temporary, { force: true }); }
+}
+
+/**
+ * The combined engine plugins (combined-plugin-layout.ts):
+ * their entry modules, shared implementation and first-use chunks are staged
+ * together as one content-addressed tree, so their relative imports resolve
+ * in the staged copy too.
+ */
+async function combinedPluginSpecs(config?: ServerConfig): Promise<Record<CombinedPluginEntry, string>> {
+  const source = dirname(dirname(legalworkPluginPath(COMBINED_PLUGIN_IMPLEMENTATION)));
+  let root = source;
+  if (config) {
+    const files = await readdir(source, { withFileTypes: true })
+      .then(entries => Promise.all(entries.filter(entry => entry.isDirectory() && entry.name.startsWith(COMBINED_PLUGIN_PREFIX))
+        .map(async entry => ({ name: entry.name, content: await readFile(join(source, entry.name, "index.js")) }))))
+      .catch(error => {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+        const embedded = embeddedNativePluginBundles(COMBINED_PLUGIN_PREFIX);
+        if (!embedded.length) throw error;
+        return embedded.map(file => ({ name: file.name, content: Buffer.from(file.content) }));
+      });
+    files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    const hash = createHash("sha256");
+    for (const file of files) hash.update(file.name).update("\0").update(createHash("sha256").update(file.content).digest("hex")).update("\0");
+    root = join(runtimeStorageDir(config), "bundled-plugins", hash.digest("hex"));
+    for (const file of files) await stageImmutableFile(join(root, file.name, "index.js"), file.content);
+  }
+  const at = (entry: CombinedPluginEntry) => join(root, entry);
+  return { "legalwork-plugins-common": at("legalwork-plugins-common"), "legalwork-plugins-sandbox": at("legalwork-plugins-sandbox"),
+    "legalwork-plugins-mandatory": at("legalwork-plugins-mandatory"), "legalwork-plugins-mandatory-tail": at("legalwork-plugins-mandatory-tail"),
+    "legalwork-plugins-original-capture": at("legalwork-plugins-original-capture") };
 }
 
 // Application defaults precede the selected project's native rules.
@@ -237,6 +252,7 @@ export async function buildLegalworkRuntimeSettings(
   systemOneSettings?: Awaited<ReturnType<typeof readSystemOneSettings>> | null,
 ) {
   const runtimeConfig = await memberRuntimeConfig(config, workspaceId);
+  const combined = await combinedPluginSpecs(config);
   const personalization = config
     ? await readGlobalPersonalizationSettings(config)
     : null;
@@ -355,33 +371,11 @@ export async function buildLegalworkRuntimeSettings(
     },
     commands: { ...core.commands, ...runtimeConfig.commands },
     plugins: (await Promise.all([
-      bundledPluginSpec(legalworkExtensionsPreviewPluginPath(), config),
-      bundledPluginSpec(legalworkCapabilitiesKnowledgePluginPath(), config),
-      bundledPluginSpec(legalworkLegalMemoryKnowledgePluginPath(), config),
-      bundledPluginSpec(legalworkAnthropicAdaptiveThinkingPluginPath(), config),
-      bundledPluginSpec(legalworkAnthropicToolSchemaPluginPath(), config),
-      bundledPluginSpec(legalworkOpenAIToolCallIdsPluginPath(), config),
-      bundledPluginSpec(legalworkWordToolsPluginPath(), config),
-      bundledPluginSpec(legalworkExcelToolsPluginPath(), config),
-      bundledPluginSpec(legalworkPowerPointToolsPluginPath(), config),
-      bundledPluginSpec(legalworkBenchmarkToolsPluginPath(), config),
-      bundledPluginSpec(legalworkSkillToolsPluginPath(), config),
-      bundledPluginSpec(legalworkStorageToolsPluginPath(), config),
-      bundledPluginSpec(legalworkTaskToolsPluginPath(), config),
-      bundledPluginSpec(legalworkCalendarToolsPluginPath(), config),
-      bundledPluginSpec(legalworkSupportToolsPluginPath(), config),
-      bundledPluginSpec(legalworkDraftToolsPluginPath(), config),
-      bundledPluginSpec(legalworkScheduledTaskToolsPluginPath(), config),
-      bundledPluginSpec(legalworkAssistantToolsPluginPath(), config),
-      bundledPluginSpec(legalworkProjectToolsPluginPath(), config),
-      bundledPluginSpec(legalworkToolOutputPluginPath(), config),
-      bundledPluginSpec(legalworkToolRecoveryPluginPath(), config),
-      bundledPluginSpec(legalworkReviewToolsPluginPath(), config),
-      bundledPluginSpec(legalworkWikiToolsPluginPath(), config),
-      bundledPluginSpec(legalworkOrgPolicyGuardPluginPath(), config),
+      // The 24 shared LegalWork plugins as one engine plugin (combined-plugins.ts).
+      combined["legalwork-plugins-common"],
       // The member's own plugins, unless the firm allows none.
       ...(config && (await appliedOrgPolicy(config, "plugins.allowCustom"))?.value === false ? [] : runtimePluginList(runtimeConfig).map(plugin => !workspace ? plugin : typeof plugin === "string" ? relocatedSupportReference(workspace, plugin) : { ...plugin, package: relocatedSupportReference(workspace, plugin.package) })),
-      ...(config?.agentSandboxEnabled ? [bundledPluginSpec(legalworkSandboxPluginPath(), config)] : []),
+      ...(config?.agentSandboxEnabled ? [combined["legalwork-plugins-sandbox"]] : []),
     ])).filter((item, index, list) => list.indexOf(item) === index),
     policies,
     mcp: { ...runtimeConfig.mcp, servers },
@@ -481,6 +475,56 @@ const publishedSettings = new WeakMap<ServerConfig, {
   systemOne: Awaited<ReturnType<typeof readSystemOneSettings>> | null;
 }>();
 
+// Projects published by this process (on demand mode only). Every other
+// registered project is absent from the admission registry and the settings
+// file, so the engine refuses to run anything there until it is published.
+const activatedProjects = new WeakMap<ServerConfig, Map<string, Promise<void>>>();
+function activationsFor(config: ServerConfig) {
+  let activations = activatedProjects.get(config);
+  if (!activations) { activations = new Map(); activatedProjects.set(config, activations); }
+  return activations;
+}
+function trackActivation(config: ServerConfig, workspaceId: string, publication: Promise<unknown>) {
+  const activations = activationsFor(config);
+  const tracked = publication.then(() => undefined);
+  activations.set(workspaceId, tracked);
+  // A failed publication stays unadmitted and is retried on the next use.
+  tracked.then(() => config.onEngineProjectActivated?.(workspaceId), () => { if (activations.get(workspaceId) === tracked) activations.delete(workspaceId); });
+}
+
+/** Registered projects whose engine configuration this process keeps published. */
+export function activeEngineProjects(config: ServerConfig): WorkspaceInfo[] {
+  if (!config.engineProjectsOnDemand) return config.workspaces;
+  const activations = activationsFor(config);
+  return config.workspaces.filter(workspace => activations.has(workspace.id));
+}
+
+/** Publish one project's engine configuration before its first use. Unchanged
+ * projects cost one settings build; nothing is written for them. */
+export async function activateEngineProject(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
+  if (!config.engineProjectsOnDemand || !config.workspaces.some(item => item.id === workspace.id)) return;
+  const pending = activationsFor(config).get(workspace.id);
+  if (pending) return pending;
+  // Startup skips the legacy connector import of unused projects; fold this
+  // project's own connectors into the shared row before it is published.
+  await importConnectorsIntoSharedRow(config, { runtimeConfigFile: legalworkRuntimeConfigFilePath(config), globalOpencodeConfigFile: globalOpenCodeConfigPath(), workspaces: [workspace] }).catch((error: unknown) => {
+    console.warn(`[embedded] connector import skipped for ${workspace.id}: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  // Startup skips the support-file check of unused projects; do it before the engine loads one.
+  await ensureWorkspaceFiles(workspace.path, workspace.preset ?? "starter", { skipCloudPin: Boolean(config.projectsDirectory && !workspace.contentPath) }).catch((error: unknown) => {
+    console.warn(`[workspace-init] ${workspace.path}: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  // A scoped publication extends the shared settings of this process. Without
+  // them (first start, or after a failed write) rebuild the active set instead.
+  if (publishedSettings.get(config)?.path === legalworkRuntimeConfigFilePath(config)) {
+    await writeLegalworkRuntimeConfigFile(config, workspace.id, workspace);
+    return;
+  }
+  const full = writeLegalworkRuntimeConfigFile(config, config.workspaces[0]!.id);
+  trackActivation(config, workspace.id, full);
+  await full;
+}
+
 // Coalesce consecutive full rebuilds. A scoped update keeps its own place in
 // the queue so concurrent creates cannot replace each other's registry entry.
 function queueRuntimePublication(path: string, job: () => Promise<void>, scoped: boolean) {
@@ -506,7 +550,10 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
   const path = legalworkRuntimeConfigFilePath(config);
   const job = async () => {
     await mkdir(engineStorageDir(config), { recursive: true });
-    const registered = target ? [target] : config.workspaces;
+    // On demand, a full rebuild covers only the projects already in use. The
+    // others are dropped from settings and admission and publish on first use.
+    const registered = target ? [target] : config.engineProjectsOnDemand
+      ? activeEngineProjects(config) : config.workspaces;
     const last = publishedSettings.get(config);
     const previous = target && last?.path === path ? last : undefined;
     publishedSettings.delete(config); // A retry must read the last durable publication after a partial write.
@@ -559,22 +606,30 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
     await writeNativeEngineProjectRegistry(config, registered, target ? { previousDirectory } : undefined);
     const published = { path, workspaces, shared: sharedConfiguration, systemOne: systemOneSettings, commonPlugins };
     if (previous) { publishedSettings.set(config, published); return; }
+    // Process-owned plugins as combined engine plugins, in the order they had as
+    // separate plugins; the Effect-based image capture plugin stays separate.
+    // Guards repeated from the shared document start once (combined-plugins.ts).
+    const combined = await combinedPluginSpecs(config);
     const mandatoryPlugins = [
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-costs"), config), options: { settingsPath, directory: join(runtimeStorageDir(config), "gateway-costs") } },
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-project-admission"), config), options: { registryPath: nativeEngineProjectRegistryPath(config), protectedHostExecution: config.agentSandboxEnabled === true } },
-      await bundledPluginSpec(legalworkPluginPath("legalwork-product-scope"), config),
-      await bundledPluginSpec(legalworkPluginPath("legalwork-digest-tools"), config),
-      await bundledPluginSpec(legalworkPluginPath("legalwork-history-image-tools"), config),
-      await bundledPluginSpec(legalworkPluginPath("legalwork-tool-image-original-capture"), config),
-      await bundledPluginSpec(legalworkPluginPath("legalwork-tool-image-originals"), config),
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-managed-config"), config), options: { settingsPath, agentDefinitions: true } },
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-model-catalog"), config), options: { connectionProviders: await orgChatProviderTemplates(config), azureCatalogPath: modelCatalogFor(config).engineFilePath } },
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-commands"), config), options: { settingsPath } },
-      await bundledPluginSpec(legalworkOrgPolicyGuardPluginPath(), config),
-      ...(config.agentSandboxEnabled ? [await bundledPluginSpec(legalworkSandboxPluginPath(), config)] : []),
-      // Observe the final permission effect so a denied native MCP call has
-      // an accurate human-facing status without changing its authorization.
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-legalmemory"), config), options: { settingsPath } },
+      { package: combined["legalwork-plugins-mandatory"], options: { plugins: [
+        { id: "legalwork.costs", options: { settingsPath, directory: join(runtimeStorageDir(config), "gateway-costs") } },
+        { id: "legalwork.project-admission", options: { registryPath: nativeEngineProjectRegistryPath(config), protectedHostExecution: config.agentSandboxEnabled === true } },
+        { id: "legalwork.product-scope" },
+        { id: "legalwork.content-digest" },
+        { id: "legalwork.history-images" },
+      ] } },
+      combined["legalwork-plugins-original-capture"],
+      { package: combined["legalwork-plugins-mandatory-tail"], options: { plugins: [
+        { id: "legalwork.tool-image-originals" },
+        { id: "legalwork.managed-config", options: { settingsPath, agentDefinitions: true } },
+        { id: "legalwork.model-catalog", options: { connectionProviders: await orgChatProviderTemplates(config), azureCatalogPath: modelCatalogFor(config).engineFilePath } },
+        { id: "legalwork.commands", options: { settingsPath } },
+        { id: "legalwork.org-policy-guard" },
+        ...(config.agentSandboxEnabled ? [{ id: "legalwork.sandbox" }] : []),
+        // Observe the final permission effect so a denied native MCP call has
+        // an accurate human-facing status without changing its authorization.
+        { id: "legalwork.legalmemory-access", options: { settingsPath } },
+      ] } },
     ];
     const content = JSON.stringify({ ...sharedConfiguration, $schema: "https://opencode.ai/config.json", update: "disable",
       plugins: [...sharedPlugins, ...commonPlugins] });
@@ -591,7 +646,12 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
     await writeGeneratedConfigFile(join(orgPolicyEngineDir(config), "runtime-config.revision"), createHash("sha256").update(content).update(settingsContent).digest("hex"));
     publishedSettings.set(config, published);
   };
-  await queueRuntimePublication(path, job, !!target);
+  const publication = queueRuntimePublication(path, job, !!target);
+  if (config.engineProjectsOnDemand) {
+    const activated = target?.id ?? workspaceId;
+    if (target || (config.workspaces.some(workspace => workspace.id === activated) && !activationsFor(config).has(activated))) trackActivation(config, activated, publication);
+  }
+  await publication;
   return path;
 }
 
@@ -633,9 +693,14 @@ export function keepLegalworkRuntimeConfigFileFresh(config: ServerConfig, worksp
       && ![GLOBAL_TOOL_PERMISSIONS_ID, GLOBAL_PERSONALIZATION_ID, GLOBAL_MCP_ID].includes(writtenWorkspaceId)) return;
     const path = legalworkRuntimeConfigFilePath(config);
     if (deferredRuntimePublications.has(path) || deferredRuntimePublications.has(JSON.stringify([path, writtenWorkspaceId]))) return;
+    // On demand, a project's own write republishes only that project, and an
+    // unpublished project reads its current settings on first use.
+    const project = config.engineProjectsOnDemand && writtenWorkspaceId !== workspaceId
+      ? config.workspaces.find(workspace => workspace.id === writtenWorkspaceId) : undefined;
+    if (project && !activeEngineProjects(config).includes(project)) return;
     // Each engine owns its generated files and process policy even when two
     // LegalWork instances observe the same shared settings database.
-    pending = writeLegalworkRuntimeConfigFile(config, workspaceId).then(() => undefined, () => undefined);
+    pending = (project ? writeLegalworkRuntimeConfigFile(config, project.id, project) : writeLegalworkRuntimeConfigFile(config, workspaceId)).then(() => undefined, () => undefined);
   });
   return async () => { unsubscribe(); await pending; };
 }

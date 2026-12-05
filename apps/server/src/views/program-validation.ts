@@ -1,6 +1,6 @@
 import type { ViewInput } from "@legalwork/types/views";
 import { ApiError } from "../errors.js";
-import { dashboardProgramErrors } from "./schema.js";
+import { dashboardProgramErrors } from "./openui.js";
 
 export function dashboardDiagnostics(input: ViewInput) {
   const bindings = [...Object.keys(input.queries), ...Object.keys(input.datasets ?? {})];

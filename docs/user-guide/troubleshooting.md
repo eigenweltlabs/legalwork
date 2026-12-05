@@ -48,11 +48,17 @@ LegalWork also upgrades older saved connector settings during startup and retrie
 
 If automatic reconnection to the local service fails, **LegalWork couldn’t reconnect.** appears in the workspace. In tabbed workspaces, the message is inside the tab content, below the tab bar. Choose **Try again** to rerun local-service recovery. The button shows **Reconnecting…** while the attempt runs, and the message disappears when the connection is restored. Choose **Show details** to inspect the actual failure, or **Hide details** to collapse it. The workspace keeps its tab bar and pane layout, and you can switch between open chats to read messages already loaded on this device. Sending and changing messages resume after reconnection. Your drafts stay available while you retry. A separate startup failure screen can ask you to restart LegalWork if the service never finishes starting.
 
+If LegalWork closed unexpectedly while a document was still opening (for example a very large file that used up the computer's memory), that document's tab is not reopened at the next start, so LegalWork can start normally. Open the file again from **Files** when you need it. Tabs that were already open are restored as usual. Large CSV and TSV files open quickly; only the rows and columns on screen are drawn while you scroll.
+
 Configuration changes can require an engine reload. Use the reload prompt when offered and account for active tasks. Restarting a worker is different from switching chats or reloading the browser. A full application restart may be required after OS permission changes or an installed update. Avoid resetting configuration as the first response to an ordinary provider error.
 
 ## Updates
 
 Open **Settings > Updates** to see the current version, release channel and last check. Use the available check, download and install/restart controls. Background checking and automatic-download preferences are separate. A check reporting an error or unsupported runtime does not mean the app is up to date. Active work can block or warn before restart. Browser/development/package-manager environments may not support the same updater as an installed desktop build.
+
+While LegalWork starts, the window shows your projects, pinned chats and recent chats as they were when you last used the app, with the note **Starting LegalWork. This is your last saved view; it turns live in a moment. What you click opens as soon as it is ready.** Nothing can be changed there yet. Select a project or chat to open it as soon as LegalWork is ready; it shows **Opens when ready** until then. If that project no longer exists, Home opens instead. The first start after installing, or after the saved view could not be read, shows the plain startup screen.
+
+After Home opens, the AI can need a few more seconds to start. The composer then shows **AI is starting. You can send in a moment.** You can already type your message; the send button becomes available when the AI is ready.
 
 If the desktop app is stuck on its startup or migration screen, click **Check for updates** in the bottom-right corner. It opens the Updates controls before the workspace finishes loading. The controls stay open if startup finishes while you are using them. During an active migration, keep LegalWork open until it finishes.
 

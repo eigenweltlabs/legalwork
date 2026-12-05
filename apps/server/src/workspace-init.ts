@@ -14,7 +14,9 @@ import { keepProjectStateDownloaded } from "./project-availability.js";
 
 // One hash over all bundled-core file contents. Bumps whenever the app ships a new
 // version of these files, which triggers a refresh of the private shared library.
-const CORE_BUNDLE_HASH = createHash("sha1")
+// Computed on first use, not when the server is imported.
+let coreBundleHash: string | undefined;
+const currentCoreBundleHash = () => coreBundleHash ??= createHash("sha1")
   .update(CORE_OPENCODE_FILES.map((f) => `${f.path} ${f.content}`).join(" "))
   .digest("hex");
 
@@ -75,7 +77,7 @@ export async function ensureCoreOpencodeFiles(workspaceRoot: string): Promise<Re
   const prev = (await exists(stampPath)) ? (await readFile(stampPath, "utf8")).trim() : "";
   // Refresh when the bundle changed (or this library was never stamped). This overwrites
   // older bundled copies so design/format updates actually reach existing workspaces.
-  const refresh = prev !== CORE_BUNDLE_HASH;
+  const refresh = prev !== currentCoreBundleHash();
   for (const file of CORE_OPENCODE_FILES) {
     const dest = join(workspaceRoot, file.path);
     if (await exists(dest)) {
@@ -90,7 +92,7 @@ export async function ensureCoreOpencodeFiles(workspaceRoot: string): Promise<Re
   }
   if (refresh) {
     await ensureDir(join(workspaceRoot, ".opencode"));
-    await writeFile(stampPath, `${CORE_BUNDLE_HASH}\n`, "utf8");
+    await writeFile(stampPath, `${currentCoreBundleHash()}\n`, "utf8");
   }
   return Array.from(reasons);
 }
@@ -103,7 +105,7 @@ async function ensureOpencodeConfig(workspaceRoot: string): Promise<boolean> {
   return false;
 }
 
-export async function ensureWorkspaceFiles(workspaceRoot: string, presetInput: string, options: { skipCloudPin?: boolean } = {}): Promise<EnsureWorkspaceFilesResult> {
+export async function ensureWorkspaceFiles(workspaceRoot: string, presetInput: string, options: { skipCloudPin?: boolean; managedHome?: boolean } = {}): Promise<EnsureWorkspaceFilesResult> {
   const preset = normalizePreset(presetInput);
   if (!workspaceRoot.trim()) {
     throw new ApiError(400, "invalid_workspace_path", "workspace path is required");
@@ -118,7 +120,7 @@ export async function ensureWorkspaceFiles(workspaceRoot: string, presetInput: s
   // engine's instance bootstrap throw EEXIST, which 500s every route for this
   // workspace (issue #62).
   const stateDir = await ensureOpencodeStateDir(workspaceRoot);
-  if (!options.skipCloudPin) await keepProjectStateDownloaded(workspaceRoot);
+  if (!options.skipCloudPin) await keepProjectStateDownloaded(workspaceRoot, { managedHome: options.managedHome });
   if (stateDir.movedTo) {
     console.warn(
       `[workspace-init] ${stateDir.path} was a file, not a folder; moved it to ${stateDir.movedTo} so OpenCode can start.`,

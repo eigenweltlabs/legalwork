@@ -26,7 +26,7 @@ app.whenReady().then(async () => {
     const source = await readFile(new URL("../electron/main.mjs", import.meta.url), "utf8");
     const commands = [];
     const context = { spawn: (executable, args, options) => { commands.push({ executable, args }); return spawn(executable, args, options); }, setTimeout, clearTimeout, app, existsSync, resolveKeyMonitorPath };
-    runInNewContext(source.slice(source.indexOf("const WINDOWS_PASTE_SCRIPT ="), source.indexOf("async function showSupportLogsProgressWindow")) + "\nthis.runPaste = runSystemPasteCommand;", context);
+    runInNewContext(source.slice(source.indexOf("function runChildProcess("), source.indexOf("async function showSupportLogsProgressWindow")) + "\nthis.runPaste = runSystemPasteCommand;", context);
     service = new SystemDictationService({
       userDataDir: directory, platform: "darwin", clipboard, systemPreferences,
       globalShortcut: { register: () => false, unregister: () => {} }, shell: { openExternal: async () => {} },

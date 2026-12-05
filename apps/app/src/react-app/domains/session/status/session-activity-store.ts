@@ -36,6 +36,8 @@ type SessionActivityStore = {
   seedWorkspaceSessions: (workspaceId: string, sessions: SessionLike[]) => void;
   seedSessionRun: (workspaceId: string, sessionId: string, status: unknown, assistantOutput: boolean) => void;
   setRunStatus: (workspaceId: string, sessionId: string, status: unknown) => void;
+  /** Many run statuses in one store update; records whose activity does not change keep their identity. */
+  setRunStatuses: (runs: { workspaceId: string; sessionId: string; status: unknown }[]) => void;
   markMessageRole: (workspaceId: string, sessionId: string, messageId: string, role: SessionMessageRole) => void;
   markAssistantOutput: (workspaceId: string, sessionId: string, messageId?: string, options?: { allowUnknownMessageRole?: boolean }) => void;
   setWaitingRequest: (workspaceId: string, sessionId: string, kind: "permission" | "question", requestId: string, waiting: boolean) => void;
@@ -124,6 +126,33 @@ function updateRecord(
   };
 }
 
+function withRunStatus(record: SessionActivityRecord, status: unknown): SessionActivityRecord {
+  const normalized = normalizeRunStatus(status);
+  const runActive = normalized === "running" || normalized === "retry";
+  return {
+    ...record,
+    runActive,
+    assistantOutput: runActive && record.runActive ? record.assistantOutput : false,
+    errorActive: runActive ? false : record.errorActive,
+    errorMessage: runActive ? null : record.errorMessage,
+    compacting: runActive ? record.compacting : false,
+    // A pending permission or question outlives the run that raised it. The
+    // engine reports the session idle while it blocks on the user, so the
+    // run status is authoritative for `runActive` but never for these: only
+    // a reply (`permission.replied` / `question.replied`) or the reconnect
+    // reconciliation may clear them. Dropping them here left the sidebar
+    // blank while the approval modal was still open, because an idle
+    // session renders no indicator at all.
+    waitingPermissionIds: record.waitingPermissionIds,
+    waitingQuestionIds: record.waitingQuestionIds,
+  };
+}
+
+function sameActivity(a: SessionActivityRecord, b: SessionActivityRecord) {
+  return a.runActive === b.runActive && a.assistantOutput === b.assistantOutput && a.errorActive === b.errorActive &&
+    a.errorMessage === b.errorMessage && a.compacting === b.compacting;
+}
+
 function removeValue(values: string[], value: string) {
   return values.filter((item) => item !== value);
 }
@@ -210,27 +239,41 @@ export const useSessionActivityStore = create<SessionActivityStore>((set, get) =
     const workspace = workspaceId.trim();
     const session = sessionId.trim();
     if (!workspace || !session) return;
-    set((state) => updateRecord(state, workspace, session, (record) => {
-      const normalized = normalizeRunStatus(status);
-      const runActive = normalized === "running" || normalized === "retry";
-      return {
-        ...record,
-        runActive,
-        assistantOutput: runActive && record.runActive ? record.assistantOutput : false,
-        errorActive: runActive ? false : record.errorActive,
-        errorMessage: runActive ? null : record.errorMessage,
-        compacting: runActive ? record.compacting : false,
-        // A pending permission or question outlives the run that raised it. The
-        // engine reports the session idle while it blocks on the user, so the
-        // run status is authoritative for `runActive` but never for these: only
-        // a reply (`permission.replied` / `question.replied`) or the reconnect
-        // reconciliation may clear them. Dropping them here left the sidebar
-        // blank while the approval modal was still open, because an idle
-        // session renders no indicator at all.
-        waitingPermissionIds: record.waitingPermissionIds,
-        waitingQuestionIds: record.waitingQuestionIds,
-      };
-    }));
+    set((state) => updateRecord(state, workspace, session, (record) => withRunStatus(record, status)));
+  },
+  setRunStatuses: (runs) => {
+    const state = get();
+    const records = { ...state.recordsByWorkspaceId };
+    const statuses = { ...state.statusesByWorkspaceId };
+    const copies = new Map<string, Record<string, SessionActivityRecord>>();
+    const statusCopies = new Map<string, Record<string, SessionActivityStatus>>();
+    const now = Date.now();
+    for (const run of runs) {
+      const workspace = run.workspaceId.trim();
+      const session = run.sessionId.trim();
+      if (!workspace || !session) continue;
+      const previous = records[workspace]?.[session];
+      const next = withRunStatus(previous ?? createRecord(), run.status);
+      // Unchanged sessions keep their record: subscribers compare identities.
+      if (previous && sameActivity(previous, next)) continue;
+      const status = statusForRecord(next);
+      let copy = copies.get(workspace);
+      if (!copy) {
+        copy = { ...records[workspace] };
+        copies.set(workspace, copy);
+        records[workspace] = copy;
+      }
+      copy[session] = { ...next, status, updatedAt: now };
+      if (statuses[workspace]?.[session] === status) continue;
+      let statusCopy = statusCopies.get(workspace);
+      if (!statusCopy) {
+        statusCopy = { ...statuses[workspace] };
+        statusCopies.set(workspace, statusCopy);
+        statuses[workspace] = statusCopy;
+      }
+      statusCopy[session] = status;
+    }
+    if (copies.size) set({ recordsByWorkspaceId: records, statusesByWorkspaceId: statusCopies.size ? statuses : state.statusesByWorkspaceId });
   },
   markMessageRole: (workspaceId, sessionId, messageId, role) => {
     const workspace = workspaceId.trim();
@@ -350,11 +393,28 @@ export function getSessionActivityStatusLabel(status: SessionActivityStatus) {
   return t("session.assistant_idle");
 }
 
-useSessionActivityStore.subscribe((state, previous) => {
-  for (const [workspace, sessions] of Object.entries(state.recordsByWorkspaceId)) {
-    if (sessions === previous.recordsByWorkspaceId[workspace]) continue;
-    for (const [id, record] of Object.entries(sessions)) {
-      if (record !== previous.recordsByWorkspaceId[workspace]?.[id] && (record.runActive || Object.keys(record.messageRoles).length)) retainSessionInLists(id);
+type ActivityRecords = Pick<SessionActivityStore, "recordsByWorkspaceId">;
+
+/** Sessions whose record was added, replaced or removed between two store states. */
+export function changedActivityRecords(state: ActivityRecords, previous: ActivityRecords) {
+  const changed: { workspaceId: string; sessionId: string }[] = [];
+  const collect = (from: ActivityRecords, to: ActivityRecords, removedOnly: boolean) => {
+    for (const [workspaceId, records] of Object.entries(from.recordsByWorkspaceId)) {
+      const other = to.recordsByWorkspaceId[workspaceId];
+      if (records === other) continue;
+      for (const [sessionId, record] of Object.entries(records)) {
+        if (removedOnly ? !other?.[sessionId] : record !== other?.[sessionId]) changed.push({ workspaceId, sessionId });
+      }
     }
+  };
+  collect(state, previous, false);
+  collect(previous, state, true);
+  return changed;
+}
+
+useSessionActivityStore.subscribe((state, previous) => {
+  for (const { workspaceId, sessionId } of changedActivityRecords(state, previous)) {
+    const record = state.recordsByWorkspaceId[workspaceId]?.[sessionId];
+    if (record && (record.runActive || Object.keys(record.messageRoles).length)) retainSessionInLists(sessionId);
   }
 });

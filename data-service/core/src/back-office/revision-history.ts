@@ -187,6 +187,11 @@ type ProofPrefix = {
   stamp: string;
   head: BackOfficeAuditHead;
   expected: Map<string, string>;
+  // Matter record id -> sequences of verified entries whose record names that
+  // matter before or after (projectLinks, shown in the matter's history). The
+  // matter is inside the sealed payload, so no database index can find them;
+  // this map is derived from the same verified entries as `expected`.
+  links: Map<string, number[]>;
 };
 type Verified = {
   proof?: ProofPrefix;
@@ -327,11 +332,12 @@ async function verifiedHistory(tx: Tx, stream: Stream, key: Buffer) {
       ? old
       : undefined;
   if (prior?.head.sequence === end)
-    return { head: prior.head, expected: new Map(prior.expected) };
+    return { head: prior.head, expected: new Map(prior.expected), links: prior.links, stamp: prior.stamp };
 
   const stamp = await prefixStamp(tx, stream.org_id, end);
   let head = prior?.head ?? root(stream);
   const expected = new Map(prior?.expected);
+  const links = new Map(prior?.links);
   // Catch up a cold worker in pages. Only verified commitments are retained.
   while (head.sequence < end) {
     const rows =
@@ -352,13 +358,37 @@ async function verifiedHistory(tx: Tx, stream: Stream, key: Buffer) {
           "Back Office history does not extend its verified checkpoint.",
         );
       apply(expected, entry);
+      link(links, entry);
       head = { ...head, sequence: proof.sequence, hash: proof.hash };
     }
   }
   if ((await prefixStamp(tx, stream.org_id, end)) !== stamp)
     throw new Error("Back Office history changed during verification.");
-  cache.proof = { head, expected: new Map(expected), stamp };
-  return { head, expected };
+  cache.proof = { head, expected: new Map(expected), stamp, links };
+  return { head, expected, links, stamp };
+}
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A record state as history shows it: the record itself or a row envelope's `data`. */
+function recordStates(entry: BackOfficeAuditEntry) {
+  if (entry.payload.entityType !== "record") return [];
+  return [entry.payload.before, entry.payload.after].flatMap((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    const inner = value.data;
+    return [value, ...(inner && typeof inner === "object" && !Array.isArray(inner) ? [inner] : [])].flatMap((state) => {
+      const values = state.values;
+      return values && typeof values === "object" && !Array.isArray(values) ? [{ objectId: state.objectId, values }] : [];
+    });
+  });
+}
+/** Adds an entry to the matter -> sequences map when one of its record states is a projectLink naming a matter. */
+function link(links: Map<string, number[]>, entry: BackOfficeAuditEntry) {
+  const matters = new Set(
+    recordStates(entry).flatMap((state) =>
+      state.objectId === "projectLinks" && typeof state.values.matter === "string" ? [state.values.matter] : [],
+    ),
+  );
+  // Copy on write: an earlier checkpoint may share the array.
+  for (const matter of matters) links.set(matter, [...(links.get(matter) ?? []), entry.proof.sequence]);
 }
 function decodeEntry(
   stream: Stream,
@@ -471,6 +501,7 @@ export async function withBackOfficeRevisions<T>(
     }
     const history = await verifiedHistory(tx, stream, key);
     const nonces = await stateNonces(tx, stream, key);
+    const links = new Map(history.links);
     let head = history.head;
     const signedRows: SQL[] = [];
     const flushSigned = async () => {
@@ -518,6 +549,7 @@ export async function withBackOfficeRevisions<T>(
         identity,
       );
       apply(history.expected, entry);
+      link(links, entry);
       if (payload.entityType !== "directory") {
         if (afterNonce === null) nonces.delete(entityKey);
         else nonces.set(entityKey, afterNonce);
@@ -638,6 +670,7 @@ export async function withBackOfficeRevisions<T>(
           head,
           expected: new Map(history.expected),
           stamp: await prefixStamp(tx, stream.org_id, head.sequence),
+          links,
         };
     }
     return value;
@@ -674,8 +707,7 @@ export async function verifyDirectoryRead(tx: Tx, orgId: string) {
   return true;
 }
 
-/** Internal full evidence reader. Public history/export must apply record/field ACLs. */
-export async function readBackOfficeRevisions(tx: Tx, orgId: string) {
+async function openRevisions(tx: Tx, orgId: string) {
   await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
   await lockBackOfficeRevisions(tx, orgId);
   const identity = configuration();
@@ -699,7 +731,111 @@ export async function readBackOfficeRevisions(tx: Tx, orgId: string) {
     ),
     "hex",
   );
+  return { stream, key };
+}
+
+/** Internal full evidence reader. Public history/export must apply record/field ACLs.
+ * Verifies the whole chain from its root on every call (both signatures of
+ * every entry, every payload, every state transition) and the projection of
+ * every Back Office row. Exports and view histories use it. */
+export async function readBackOfficeRevisions(tx: Tx, orgId: string) {
+  const opened = await openRevisions(tx, orgId);
+  if (!opened) return null;
+  const { stream, key } = opened;
   const result = await read(tx, stream, key);
   await assertProjection(tx, stream, result.expected, key);
   return { entries: result.entries, head: result.head };
+}
+
+/**
+ * The entries one record's (or the model's) history is built from, instead of
+ * the firm's whole chain: the model's entries, the record's own, those of
+ * project links that name it as their matter, and the own entries of every
+ * record its displayed states reach through `matter` or a relation value (with
+ * their matter chains). `readableBackOfficeHistory` reads nothing else for a
+ * record or model target, so its result over these entries and these records'
+ * current rows equals its result over the whole chain and all records.
+ *
+ * Integrity (docs/back-office-revisions.md, "What a history read verifies"):
+ * - The chain is the one `verifiedHistory` verified: from its root on this
+ *   worker's first use of the stream, afterwards every new entry, with the
+ *   SQL stamp of every older entry's tuple version unchanged. Every Back Office
+ *   write relies on the same checkpoint. The caller runs inside
+ *   `withBackOfficeRevisions`, which also checked every row's projection.
+ * - Each entry read here is decrypted and its payload checked against its
+ *   signed proof again; the stamp is re-checked after reading, so the rows read
+ *   are the tuple versions that were verified.
+ * - Per entity, the entries read must replay from empty to the verified state
+ *   commitment of that entity: an entity's entry missing from the index query
+ *   fails the read.
+ * Not re-done per request (it was before): the Ed25519 signature check of
+ * every entry of the firm, from the root, by this request.
+ */
+export async function readBackOfficeEntityRevisions(
+  tx: Tx,
+  orgId: string,
+  target: { type: "record" | "model"; id: string },
+) {
+  const opened = await openRevisions(tx, orgId);
+  if (!opened) return null;
+  const { stream, key } = opened;
+  const history = await verifiedHistory(tx, stream, key);
+  const entries = new Map<number, BackOfficeAuditEntry>();
+  const recordKey = (id: string) => backOfficeAuditEntityKey(orgId, "record", id);
+  const complete = new Set([backOfficeAuditEntityKey(orgId, "model", "model")]);
+  const ids = new Set<string>(), shown = new Set<string>();
+  const linked = new Set(target.type === "record" ? history.links.get(target.id) : []);
+  if (target.type === "record") {
+    ids.add(target.id);
+    shown.add(target.id);
+    complete.add(recordKey(target.id));
+  }
+  let keys = [...complete], sequences = [...linked];
+  while (keys.length || sequences.length) {
+    // Two index lookups: back_office_revision_entries_entity (org_id, proof->>'entityKey', sequence) and the primary key.
+    const rows = await tx.execute(sql`SELECT sequence,event_id,proof,sealed FROM back_office_revision_entries
+      WHERE org_id=${orgId} AND (proof->>'entityKey')=ANY(${sql.param(keys)}::text[]) AND sequence<=${history.head.sequence}
+      UNION ALL SELECT sequence,event_id,proof,sealed FROM back_office_revision_entries
+      WHERE org_id=${orgId} AND sequence=ANY(${sql.param(sequences)}::bigint[]) AND sequence<=${history.head.sequence}
+      ORDER BY sequence`);
+    const next = new Set<string>();
+    for (const row of rows.rows) {
+      if (entries.has(Number(row.sequence))) continue;
+      const entry = decodeEntry(stream, key, row);
+      if (entry.proof.streamId !== stream.stream_id || entry.proof.publicKey !== stream.public_key)
+        throw new Error("Back Office history does not extend its verified checkpoint.");
+      entries.set(entry.proof.sequence, entry);
+      if (entry.payload.entityType !== "record") continue;
+      const own = entry.payload.entityId;
+      if (linked.has(entry.proof.sequence)) shown.add(own);
+      next.add(own);
+      for (const state of recordStates(entry)) {
+        next.add(String(state.values.matter));
+        if (shown.has(own))
+          for (const value of Object.values(state.values))
+            for (const id of Array.isArray(value) ? value : [value]) next.add(String(id));
+      }
+    }
+    keys = [];
+    sequences = [];
+    for (const id of next)
+      if (uuid.test(id) && !ids.has(id)) {
+        ids.add(id);
+        complete.add(recordKey(id));
+        keys.push(recordKey(id));
+      }
+  }
+  if ((await prefixStamp(tx, orgId, history.head.sequence)) !== history.stamp)
+    throw new Error("Back Office history changed during verification.");
+  const ordered = [...entries.values()].sort((a, b) => a.proof.sequence - b.proof.sequence);
+  const states = new Map<string, string>();
+  for (const entry of ordered) {
+    if (!complete.has(entry.proof.entityKey))
+      throw new Error("Back Office history contains an entry of an unexpected entity.");
+    apply(states, entry);
+  }
+  for (const entity of complete)
+    if (states.get(entity) !== history.expected.get(entity))
+      throw new Error("Back Office history of this entry is incomplete.");
+  return { entries: ordered, head: history.head, recordIds: [...ids] };
 }

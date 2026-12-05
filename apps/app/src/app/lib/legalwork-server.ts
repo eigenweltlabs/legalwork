@@ -272,6 +272,8 @@ export type EigenweltEntitlementsView = {
   connected: boolean;
   /** Temporary refresh failure; the saved account remains connected. */
   reconnecting?: boolean;
+  /** The platform could not be reached: the plan shown is the last known one. */
+  offline?: boolean;
   /**
    * Fingerprint of the model list the server currently serves (admins turn
    * models on and off on the platform); null when not connected. Only the
@@ -1831,7 +1833,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     uploadWikiAsset: (id: string, path: string, data: ArrayBuffer) => requestJson<{ path: string }>(baseUrl, `/wikis/${encodeURIComponent(id)}/asset`, { token, hostToken, method: "POST", body: { path, dataBase64: arrayBufferToBase64(data) }, timeoutMs: timeouts.binary }),
     downloadWikiAsset: (id: string, path: string) => requestBinary(baseUrl, `/wikis/${encodeURIComponent(id)}/asset?path=${encodeURIComponent(path)}`, { token, hostToken, timeoutMs: timeouts.binary }),
     syncWiki: (id: string) => requestJson<WikiSyncStatus>(baseUrl, `/wikis/${encodeURIComponent(id)}/sync`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
-    searchWiki: (id: string, query: string, type?: string) => requestJson<{ items: WikiPage[] }>(baseUrl, `/wikis/${encodeURIComponent(id)}/search?q=${encodeURIComponent(query)}${type ? `&type=${encodeURIComponent(type)}` : ""}`, { token, hostToken }),
+    searchWiki: (id: string, query: string, type?: string, signal?: AbortSignal) => requestJson<{ items: WikiPage[] }>(baseUrl, `/wikis/${encodeURIComponent(id)}/search?q=${encodeURIComponent(query)}${type ? `&type=${encodeURIComponent(type)}` : ""}`, { token, hostToken, signal }),
     health: () =>
       requestJson<{ ok: boolean; version: string; uptimeMs: number; engine?: { status: "starting" | "migrating" | "ready" | "error" } }>(baseUrl, "/health", { token, hostToken, timeoutMs: timeouts.health }),
     migrationProgress: () => requestJson<MigrationProgressResponse>(baseUrl, "/migration/progress", { token, hostToken, timeoutMs: timeouts.health }),
@@ -2296,9 +2298,9 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     },
     searchSourcePage: (workspaceId: string, source: SearchSourceReference) => requestJson<SearchSourcePage>(baseUrl,
       `/workspace/${encodeURIComponent(workspaceId)}/search-source`, { method: "POST", body: source, token, hostToken }),
-    searchContents: (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal?: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean }) =>
+    searchContents: (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal?: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean; prepare?: boolean }) =>
       requestJson<ContentSearchResponse>(baseUrl,
-        kind === "tasks" ? `/tasks/search?${new URLSearchParams({ q: query, ...(options?.projectOnly ? { projectId: workspaceId } : {}) })}` : `/workspace/${encodeURIComponent(workspaceId)}/search/${kind}?${new URLSearchParams({ q: query, ...(options?.retry ? { retry: "true" } : {}) })}`,
+        kind === "tasks" ? `/tasks/search?${new URLSearchParams({ q: query, ...(options?.projectOnly ? { projectId: workspaceId } : {}) })}` : `/workspace/${encodeURIComponent(workspaceId)}/search/${kind}?${new URLSearchParams({ q: query, ...(options?.retry ? { retry: "true" } : {}), ...(options?.prepare ? { prepare: "true" } : {}) })}`,
         { token, hostToken, signal, timeoutMs: 60_000 }),
     getSession: (workspaceId: string, sessionId: string) =>
       requestJson<{ item: SessionInfo }>(

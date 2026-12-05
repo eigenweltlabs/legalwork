@@ -67,6 +67,8 @@ export function useSyncEvents(client: LegalworkServerClient | null): void {
               ...(poke.suggestions || poke.resync ? ["wiki-suggestion", "wiki-suggestions"] : []),
               ...(poke.views || poke.resync ? ["ui-view", "ui-views"] : []),
               ...(poke.queues || poke.resync ? ["session-message-queue"] : []),
+              ...(poke.files || poke.resync ? ["workspace-files"] : []),
+              ...(poke.files || poke.projects || poke.resync ? ["project-file-links"] : []),
               ...(poke.sessions || poke.resync ? ["scheduled-tasks", "scheduled-task"] : []),
               ...(poke.sandbox || poke.policy || poke.reload || poke.resync ? ["sandbox-default", "session-sandbox"] : []),
             ];

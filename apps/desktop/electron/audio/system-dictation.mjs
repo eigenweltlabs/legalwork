@@ -160,7 +160,8 @@ export class SystemDictationService {
     this.monitorAvailable = false;
     this.error = null;
     this.escapeRegistered = false;
-    this.pasteQueue = Promise.resolve({ pasted: false, copied: false, error: null });
+    /** @type {Promise<void>} */
+    this.pasteQueue = Promise.resolve();
   }
 
   async initialize() {
@@ -684,14 +685,19 @@ export class SystemDictationService {
   pasteText(text) {
     const value = String(text ?? "").trim();
     const epoch = this.pasteEpoch;
-    this.pasteQueue = this.pasteQueue
-      .catch(() => ({ pasted: false, copied: false, error: null }))
+    const paste = this.pasteQueue
+      .catch(() => {})
       .then(() => this.performPaste(value, epoch));
-    return this.pasteQueue;
+    // The caller is answered once the keystroke is sent; the next paste still
+    // waits until this one has put the user's clipboard back.
+    this.pasteQueue = paste.then(({ restored }) => restored);
+    return paste.then(({ result }) => result);
   }
 
+  /** @returns {Promise<{ result: { pasted: boolean, copied: boolean, error: string | null }, restored: Promise<void> }>} */
   async performPaste(text, epoch) {
-    if (!text || epoch !== this.pasteEpoch) return { pasted: false, copied: false, error: null };
+    const done = (result, restored = Promise.resolve()) => ({ result, restored });
+    if (!text || epoch !== this.pasteEpoch) return done({ pasted: false, copied: false, error: null });
 
     let snapshot = null;
     try {
@@ -702,45 +708,46 @@ export class SystemDictationService {
     this.clipboard.writeText(text);
 
     if (this.platform === "darwin" && this.accessibilityStatus() !== "granted") {
-      return {
+      return done({
         pasted: false,
         copied: true,
         error: "Accessibility is not enabled. The dictation was copied; press Command+V to paste it.",
-      };
+      });
     }
     if (this.platform === "linux") {
-      return {
+      return done({
         pasted: false,
         copied: true,
         error: "Automatic paste is currently available on macOS and Windows. The dictation was copied.",
-      };
+      });
     }
 
     try {
       await sleep(PASTE_DELAY_MS);
       if (epoch !== this.pasteEpoch) {
         if (snapshot !== null && this.clipboard.readText() === text) restoreClipboard(this.clipboard, snapshot);
-        return { pasted: false, copied: false, error: null };
+        return done({ pasted: false, copied: false, error: null });
       }
       const pasted = await this.runPasteCommand(this.platform);
-      if (pasted === false) return { pasted: false, copied: true, error: null };
+      if (pasted === false) return done({ pasted: false, copied: true, error: null });
     } catch (error) {
-      return {
+      return done({
         pasted: false,
         copied: true,
         error: `Could not paste automatically. The dictation was copied: ${error instanceof Error ? error.message : String(error)}`,
-      };
+      });
     }
 
-    await sleep(RESTORE_DELAY_MS);
-    if (snapshot !== null && this.clipboard.readText() === text) {
+    // The target application reads the clipboard after it handles Ctrl+V.
+    const restored = sleep(RESTORE_DELAY_MS).then(() => {
+      if (snapshot === null || this.clipboard.readText() !== text) return;
       try {
         restoreClipboard(this.clipboard, snapshot);
       } catch {
         // Paste succeeded; failing to restore an exotic format must not report insertion failure.
       }
-    }
-    return { pasted: true, copied: true, error: null };
+    });
+    return done({ pasted: true, copied: true, error: null }, restored);
   }
 
   dispose() {

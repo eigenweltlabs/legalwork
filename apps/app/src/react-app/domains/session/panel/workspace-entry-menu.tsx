@@ -80,7 +80,7 @@ export function WorkspaceEntryMenu({ client, workspaceId, workspaceRoot, isRemot
       void copyFiles(files, targetFolder);
     }} />}
     {action === "rename" && view && client && <ViewRenameDialog client={client} view={view} onClose={() => { setAction(null); onRefresh(); }} />}
-    <Dialog open={action !== null && !(action === "rename" && view)} onOpenChange={(open) => { if (!busy && !open) setAction(null); }}>
+    {action !== null && !(action === "rename" && view) && <Dialog open onOpenChange={(open) => { if (!busy && !open) setAction(null); }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
@@ -131,7 +131,7 @@ export function WorkspaceEntryMenu({ client, workspaceId, workspaceRoot, isRemot
           </Button>
         </DialogFooter>
       </DialogContent>
-    </Dialog>
+    </Dialog>}
   </>;
 }
 

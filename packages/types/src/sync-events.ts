@@ -25,6 +25,9 @@ const SyncPokeSchema = z.object({
   sandbox: z.boolean().optional(),
   views: z.boolean().optional(),
   queues: z.boolean().optional(),
+  /** The managed engine stopped or came back: read /health. */
+  engine: z.boolean().optional(),
+  files: z.boolean().optional(),
 });
 export type SyncPoke = z.infer<typeof SyncPokeSchema>;
 

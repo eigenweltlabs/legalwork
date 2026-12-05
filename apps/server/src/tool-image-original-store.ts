@@ -10,14 +10,15 @@ import { ApiError } from "./errors.js";
 import { toolImageOriginal, type ToolImageOriginal, type ToolImageOriginalReference, type ToolImageCaptureInput } from "./tool-image-original-schema.js";
 import { canonicalFilePath } from "./file-write-lock.js";
 import { isAbsolute, relative, sep } from "node:path";
-import { imageSize } from "image-size";
 import { workspaceContentPath } from "./project-storage-paths.js";
 
 const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const cursor = z.object({ sessionID: z.string(), after: z.number().int().nonnegative().safe(), through: z.number().int().nonnegative().safe() }).strict();
 const row = z.object({ seq: z.number().int().positive().safe(), metadata: z.string() });
 const missing = () => new ApiError(404, "tool_image_original_unavailable", "This original image is unavailable in the authorized chat history.");
-function header(bytes: Uint8Array): ToolImageOriginal["header"] {
+/** The image header reader (26 modules) loads with the first original image, not with the server. */
+async function header(bytes: Uint8Array): Promise<ToolImageOriginal["header"]> {
+  const { imageSize } = await import("image-size");
   try {
     const value = imageSize(bytes);
     if (!Number.isSafeInteger(value.width) || value.width <= 0 || !Number.isSafeInteger(value.height) || value.height <= 0 || !value.type) return { status: "unavailable" };
@@ -98,6 +99,7 @@ export function toolImageOriginalStore(config: ServerConfig) {
       await beforeCommit(); signal.throwIfAborted();
       await rename(temporary, destination);
       const renamed = await open(destination, "r+"); try { await renamed.sync(); } finally { await renamed.close(); }
+      const imageHeader = await header(bytes);
       const db = await database();
       try {
         db.exec("BEGIN IMMEDIATE");
@@ -105,7 +107,7 @@ export function toolImageOriginalStore(config: ServerConfig) {
           notDeleted(db, storageNamespace, sessionID);
           const previous = z.object({ value: z.number().int().nonnegative().safe() }).parse(db.get("SELECT COALESCE(MAX(ordinal),0) AS value FROM tool_image_originals WHERE storage_namespace=? AND session_id=? AND message_id=? AND call_id=?", [storageNamespace, sessionID, input.messageID, input.callID]));
           const metadata: ToolImageOriginal = { reference: { id, sessionID, sha256: sha256(bytes) }, bytes: bytes.byteLength, mime: input.mime,
-            ...(input.name === undefined ? {} : { name: input.name }), header: header(bytes), provenance: "pre-normalization-tool-original",
+            ...(input.name === undefined ? {} : { name: input.name }), header: imageHeader, provenance: "pre-normalization-tool-original",
             source: { messageID: input.messageID, outerCallID: input.callID, tool: input.tool, contentIndex: input.contentIndex, captureOrdinal: previous.value + 1,
               linkage: source.linkage, storageNamespace, capturedDirectory: source.directory, capturedProjectID: source.projectID, capturedWorkspaceID: source.workspaceID, capturedAt: Date.now() } };
           db.run("INSERT INTO tool_image_originals (id,storage_namespace,session_id,message_id,call_id,ordinal,metadata) VALUES (?,?,?,?,?,?,?)", [id, storageNamespace, sessionID, input.messageID, input.callID, metadata.source.captureOrdinal, JSON.stringify(metadata)]);

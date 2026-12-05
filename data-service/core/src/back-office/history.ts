@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import {
   BackOfficeModelSchema,
@@ -19,6 +19,7 @@ import { canReadDirectoryRecord, directoryProjectIds, parseDirectoryRecord } fro
 import { supportsLegacyField } from "./sync-compatibility.ts";
 import {
   platformAuditActor,
+  readBackOfficeEntityRevisions,
   readBackOfficeRevisions,
   signPlatformHistoryExport,
   withBackOfficeRevisions,
@@ -55,13 +56,29 @@ export async function platformBackOfficeHistory(
       throw new IntakeError(404, "not_found", "The history is unavailable.");
     const model = BackOfficeModelSchema.parse(root.model),
       views = z.array(BackOfficeViewSchema).parse(root.views);
-    const stored = await tx
-      .select()
-      .from(backOfficeRecords)
-      .where(eq(backOfficeRecords.orgId, caller.orgId));
-    const records = stored.map(row => parseDirectoryRecord(row.data));
+    // A page of one record's or the model's history reads that entry's part of
+    // the chain and the rows it refers to (readBackOfficeEntityRevisions);
+    // exports and view histories read and verify the whole chain.
+    const partial = !options.export && target.type !== "view";
+    const readRecords = async (ids?: string[]) =>
+      (
+        await tx
+          .select()
+          .from(backOfficeRecords)
+          .where(
+            ids
+              ? and(eq(backOfficeRecords.orgId, caller.orgId), inArray(backOfficeRecords.id, ids))
+              : eq(backOfficeRecords.orgId, caller.orgId),
+          )
+      ).map((row) => parseDirectoryRecord(row.data));
+    let records = partial ? [] : await readRecords();
     const projectIds = await directoryProjectIds(tx, caller);
     if (target.type === "record") {
+      if (partial) {
+        const [own] = await readRecords([target.id]);
+        const matter = own?.values.matter;
+        records = typeof matter === "string" && matter !== own.id ? [own, ...(await readRecords([matter]))] : own ? [own] : [];
+      }
       const record = records.find((record) => record.id === target.id);
       if (
         !record ||
@@ -87,9 +104,14 @@ export async function platformBackOfficeHistory(
           "The view history is unavailable.",
         );
     }
-    const evidence = await readBackOfficeRevisions(tx, caller.orgId);
+    const part =
+      partial && target.type !== "view"
+        ? await readBackOfficeEntityRevisions(tx, caller.orgId, { type: target.type, id: target.id })
+        : null;
+    const evidence = partial ? part : await readBackOfficeRevisions(tx, caller.orgId);
     if (!evidence)
       throw new Error("Back Office revision history is unavailable.");
+    if (part?.recordIds.length) records = await readRecords(part.recordIds);
     const items = readableBackOfficeHistory({
       entries: evidence.entries,
       model,

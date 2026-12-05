@@ -38,6 +38,7 @@ import { OrgPolicyFeatureOff } from "@/react-app/domains/connections/org-policy-
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -526,6 +527,7 @@ export function SessionRoute() {
     refreshRouteState,
     reconnect,
     loadWorkspaceSessionsInBackground,
+    loadShownSessionLists,
     rememberPendingCreatedSession,
     handleRuntimeSessionLoaded,
     handleRuntimeSessionUpdated,
@@ -705,24 +707,30 @@ export function SessionRoute() {
   // The server says when projects or tasks changed here: what shows them re-reads.
   useSyncEvents(client);
   useHostApprovalSync(client, workspaces, selectedSessionId);
-  useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadWorkspaceSessionsInBackground);
+  useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadShownSessionLists);
+  // Reminder toasts navigate with the current router state; reading it here keeps route changes
+  // from restarting the claim below (each restart claimed at once, on every navigation).
+  const showCalendarReminders = useEffectEvent((reminders: { id: string; projectId: string; title: string; deadline: string }[]) => {
+    for (const reminder of reminders) {
+      const target = workspaceCalendarRoute(reminder.projectId);
+      toast.info(`${reminder.title} · ${reminder.deadline.slice(0, 10)}`, { id: reminder.id, action: { label: t("calendar.title"), onClick: () => navigate(target) } });
+      void platform.notify(reminder.title, reminder.deadline.slice(0, 10), () => navigate(target));
+    }
+  });
   useEffect(() => {
-    if (!client || detached) return;
+    // The desktop app, which runs whenever the Office pane does, claims and shows reminders.
+    if (!client || detached || isOfficeAddinRuntime()) return;
     let cancelled = false;
     const poll = async () => {
       try {
         const { reminders } = await client.claimCalendarReminders();
         if (cancelled) return;
-        for (const reminder of reminders) {
-          const target = workspaceCalendarRoute(reminder.projectId);
-          toast.info(`${reminder.title} · ${reminder.deadline.slice(0, 10)}`, { id: reminder.id, action: { label: t("calendar.title"), onClick: () => navigate(target) } });
-          void platform.notify(reminder.title, reminder.deadline.slice(0, 10), () => navigate(target));
-        }
+        showCalendarReminders(reminders);
       } catch { /* Retry after a server restart or while disconnected. */ }
     };
     void poll(); const timer = window.setInterval(() => void poll(), 60000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [client?.baseUrl, detached, platform, navigate]);
+  }, [client?.baseUrl, detached]);
   useEffect(() => onSyncPoke((poke) => {
     if (poke.projects || poke.resync) {
       void getReactQueryClient().invalidateQueries({ queryKey: ["project-sync"] });
@@ -877,8 +885,13 @@ export function SessionRoute() {
   useSessionGroupSync({ workspaces, endpointForWorkspace });
   const seedWorkspaceActivitySessions = useSessionActivityStore((state) => state.seedWorkspaceSessions);
 
+  // One project's list answer re-seeds that project only, not all of them.
+  const seededSessionsRef = useRef(new Map<string, WorkspaceSessionGroup["sessions"]>());
   useEffect(() => {
     for (const group of workspaceSessionGroups) {
+      const seeded = seededSessionsRef.current.get(group.workspace.id);
+      if (seeded === group.sessions || (seeded?.length === 0 && group.sessions.length === 0)) continue;
+      seededSessionsRef.current.set(group.workspace.id, group.sessions);
       seedWorkspaceActivitySessions(group.workspace.id, group.sessions);
       const sessions = group.sessions.map(session => ({ id: session.id, parentID: session.parentID ?? undefined, title: session.title ?? "" }));
       seedInteractionSessions(group.workspace.id, sessions);
@@ -2232,7 +2245,7 @@ export function SessionRoute() {
     server: endpointForWorkspace(workspace)?.baseUrl ?? workspace.id,
   })), [sidebarWorkspaces, endpointForWorkspace]);
 
-  const searchContents = useCallback(async (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean }) => {
+  const searchContents = useCallback(async (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean; prepare?: boolean }) => {
     const workspace = workspaces.find(item => item.id === workspaceId);
     const endpoint = workspace ? endpointForWorkspace(workspace) : null;
     if (!endpoint) throw new Error("Project is unavailable.");

@@ -434,7 +434,19 @@ export class BackOfficeStore {
     }, { actor, action: "file.commit" });
   }
 
+  /** Committed binding already matches the account and permissions: nothing to write. */
+  private bound(scope: string, actor: BackOfficeActor) {
+    const current = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
+    const previous = current ? ReplicaBindingSchema.parse(JSON.parse(String(current.data))) : null;
+    return previous?.principalKey === backOfficeAuthorKey(actor) && Boolean(previous.replicaId) &&
+      canonicalBackOfficeAudit(previous.permissions ?? null) === canonicalBackOfficeAudit({ model: actor.model, edit: actor.edit, finance: actor.finance });
+  }
   bindAccount(scope: string, actor: BackOfficeActor) {
+    // Called on every Back Office and timesheet access: read first, write only on a change.
+    if (!this.transactionDepth) {
+      this.requireAccount(scope, actor);
+      if (this.bound(scope, actor)) return;
+    }
     this.transaction(() => {
       this.requireAccount(scope, actor);
       const key = backOfficeAuthorKey(actor);
@@ -459,11 +471,16 @@ export class BackOfficeStore {
   }
 
   suspendAccount(scope: string, principalKey: string | null, message: string, expectedConnection?: string | null, preservePrincipal?: string | null) {
-    this.transaction(() => {
-      if (expectedConnection !== undefined && this.connectedPrincipalKey() !== expectedConnection) return;
+    const unchanged = () => {
+      if (expectedConnection !== undefined && this.connectedPrincipalKey() !== expectedConnection) return true;
       const row = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
       const bound = row ? z.object({ principalKey: z.string() }).parse(JSON.parse(String(row.data))).principalKey : null;
-      if (bound && ((principalKey !== null && bound !== principalKey) || (preservePrincipal && bound === preservePrincipal))) return;
+      return Boolean(bound && ((principalKey !== null && bound !== principalKey) || (preservePrincipal && bound === preservePrincipal)));
+    };
+    // Account reconciliation runs on every access; it writes only when it suspends.
+    if (!this.transactionDepth && unchanged()) return;
+    this.transaction(() => {
+      if (unchanged()) return;
       this.suspendTeam(scope, message);
     }, { action: "cache.account-revoke" });
   }

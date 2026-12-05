@@ -24,6 +24,7 @@ import { PremiumUpgradeDialog } from "./model-tier-select";
 import { usePremiumUpsell } from "./premium-upsell-context";
 import { useRecorderStore } from "./recorder-store";
 import { CloudModelList } from "./cloud-model-list";
+import { ModelSpeedWarning } from "./model-tier-select";
 
 function ModelRow(props: { model: AudioModelState; recommended: boolean; selected: boolean }) {
   const { model } = props;
@@ -95,6 +96,7 @@ function ModelRow(props: { model: AudioModelState; recommended: boolean; selecte
             ) : null}
           </div>
           <div className="mt-0.5 text-xs text-subtext">{tagline}</div>
+          <ModelSpeedWarning modelId={model.id} />
           {model.state === "downloading" ? (
             <div className="mt-2 flex items-center gap-2">
               <Progress value={progress} className="h-1.5 flex-1" />
