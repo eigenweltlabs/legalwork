@@ -1886,6 +1886,19 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     };
   }
 
+  // The release each update channel offers, from the platform's desktop
+  // state through the signed-in account; null when unavailable (updater.mjs
+  // then checks GitHub as before).
+  async function desktopReleaseChannels() {
+    const config = inProcessServer?.config;
+    const dist = locateServerDistDir();
+    if (!config || !dist) return null;
+    const modulePath = path.join(dist, "desktop-release.js");
+    if (!existsSync(modulePath)) return null;
+    const { readDesktopReleaseChannels } = await import(pathToFileURL(modulePath).href);
+    return readDesktopReleaseChannels(config);
+  }
+
   async function legalworkServerInfo() {
     return snapshotLegalworkServerState(legalworkServerState);
   }
@@ -2327,6 +2340,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     engineDoctor,
     engineInstall,
     legalworkServerInfo,
+    desktopReleaseChannels,
     credentialVault,
     legalworkServerRestart: (options) => withRuntimeLifecycle(() => legalworkServerRestart(options)),
     officeAddinStatus: () => officeAddinManager.status(),
