@@ -42,6 +42,7 @@ import {
   audioImportStart,
   audioImportSource,
   audioImportFinish,
+  audioImportStop,
   audioTranscriptionResume,
   audioRecordingAudioRead,
   audioRecordingCancel,
@@ -210,7 +211,12 @@ export type RecorderState = {
    * A file drag-dropped for transcription (or an incomplete transcript being
    * resumed) is being decoded/transcribed; progress once the worker reports it.
    */
-  importing: { fileName: string; recordingId?: string; durationMs?: number; transcribedMs?: number } | null;
+  importing: {
+    fileName: string; recordingId?: string; durationMs?: number; transcribedMs?: number;
+    /** Set by the app's background-work scheduler: waiting for other work, or paused/slowed while the user works. */
+    wait?: { state: "queued" | "running" | "paused" | "throttled"; waitingFor?: string };
+    stopping?: boolean;
+  } | null;
   levels: CaptureLevels;
   overlayVisible: boolean;
   copilotEntries: CopilotEntry[];
@@ -315,6 +321,8 @@ type RecorderActions = {
   importAudioFile: (file: File) => Promise<void>;
   /** Continue an incomplete local transcript from where it stopped. */
   resumeTranscription: (recording: AudioRecordingMeta) => Promise<void>;
+  /** Stop the running import early; what is transcribed is kept as an incomplete, resumable transcript. */
+  stopImport: () => Promise<void>;
   deleteRecording: (recordingId: string) => Promise<void>;
   renameRecording: (recordingId: string, title: string) => Promise<void>;
   setRecordingProject: (recordingId: string, projectId: string, linked: boolean) => Promise<void>;
@@ -644,6 +652,12 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
       case "transcription-progress": {
         if (state.importing?.recordingId === event.recordingId) {
           set({ importing: { ...state.importing, transcribedMs: event.transcribedMs } });
+        }
+        break;
+      }
+      case "transcription-wait": {
+        if (state.importing?.recordingId === event.recordingId) {
+          set({ importing: { ...state.importing, wait: { state: event.state, ...(event.waitingFor ? { waitingFor: event.waitingFor } : {}) } } });
         }
         break;
       }
@@ -1732,6 +1746,13 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
         set({ importing: null });
         await get().refreshRecordings();
       }
+    },
+
+    stopImport: async () => {
+      const importing = get().importing;
+      if (!importing?.recordingId || importing.stopping) return;
+      set({ importing: { ...importing, stopping: true } });
+      await audioImportStop(importing.recordingId).catch(() => false);
     },
 
     resumeTranscription: async (recording) => {

@@ -416,6 +416,8 @@ export type AudioRecorderEvent =
   | { type: "recording-diarizing"; recordingId: string }
   /** An import (or resumed transcript) has transcribed this far into its audio. */
   | { type: "transcription-progress"; recordingId: string; transcribedMs: number }
+  /** How the app's background-work scheduler treats an import: waiting for other work, paused or slowed while the user works, or running. */
+  | { type: "transcription-wait"; recordingId: string; state: "queued" | "running" | "paused" | "throttled"; waitingFor?: string }
   | { type: "transcriber-status"; status: AudioTranscriberStatus }
   | { type: "transcript-partial"; streamId: string; segment: AudioTranscriptSegment; parts?: AudioTranscriptSegment[] }
   | { type: "transcript-segment"; streamId: string; segment: AudioTranscriptSegment }

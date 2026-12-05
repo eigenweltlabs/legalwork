@@ -1806,3 +1806,117 @@ test("the capture worklet advances both input clocks even when one track has no 
   assert.equal(delivered(mic).length, delivered(system).length);
   assert.deepEqual(delivered(mic), [...new Float32Array(128).fill(.25), ...new Float32Array(128), ...new Float32Array(128).fill(.5)]);
 });
+
+// ── background-work scheduling ────────────────────────────────────────────
+
+test("a paused worker holds its queued decodes until the scheduler releases it", async () => {
+  const messages = [];
+  /** @type {(event: { data: object }) => void} */
+  let onMessage = () => assert.fail("worker did not subscribe to messages");
+  class Vad {
+    acceptWaveform() {}
+    isDetected() { return false; }
+    isEmpty() { return true; }
+    flush() {}
+  }
+  const source = await fsp.readFile(path.join(__dirname, "audio", "transcription-worker.cjs"), "utf8");
+  runInNewContext(source, {
+    Float32Array, Buffer, setTimeout, setInterval, clearInterval, performance,
+    require: name => name === "sherpa-onnx-node" ? { Vad } : {},
+    process: {
+      env: { LEGALWORK_TRANSCRIBER_FAKE_ASR: "1" }, on: () => {},
+      parentPort: { postMessage: message => messages.push(message), on: (_event, callback) => { onMessage = callback; } },
+    },
+  });
+  onMessage({ data: { type: "load", vadPath: "test-vad" } });
+  onMessage({ data: { type: "pace", paused: true } });
+  onMessage({ data: { type: "pcm", streamId: "import", buffer: new Float32Array(2048).buffer } });
+  onMessage({ data: { type: "finalize", streamId: "import" } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(messages.some(message => message.type === "finalized"), false, "nothing is decoded while paused");
+  onMessage({ data: { type: "pace", paused: false } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(messages.filter(message => message.type === "finalized" && message.streamId === "import").length, 1);
+});
+
+/** Stands in for the server's scheduler (apps/server/src/background-work/scheduler.ts): the test sets the pace. */
+function fakeBackgroundWork() {
+  const listeners = new Set();
+  const jobs = [];
+  const bound = [];
+  const work = {
+    jobs, bound,
+    limits: { transcription: { threads: 3, idleUnloadMs: 60_000, stallMs: 60 } },
+    start(input) {
+      const job = {
+        id: `job-${jobs.length + 1}`, input, state: "running", pace: "run", done: 0, finished: false,
+        started: Promise.resolve(),
+        progress(done) { job.done = done; },
+        bindProcess(pid, restore) { bound.push({ pid, restore }); return () => bound.push({ pid, restore, unbound: true }); },
+        finish() { job.finished = true; },
+      };
+      jobs.push(job);
+      return job;
+    },
+    snapshot: () => jobs.filter(job => !job.finished).map(job => ({ id: job.id, state: job.state === "queued" ? "queued" : job.pace === "pause" ? "paused" : job.pace === "throttle" ? "throttled" : "running", ...(job.state === "queued" ? { waitingFor: "PERF-scan.pdf" } : {}) })),
+    noteInput() {},
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    set(job, state, pace) { job.state = state; job.pace = pace; for (const listener of [...listeners]) listener(); },
+  };
+  return work;
+}
+
+test("an import is a scheduler job: its worker waits, pauses and resumes with it; a live recording is never held", async t => {
+  const work = fakeBackgroundWork();
+  const { service, workers, events, meta } = await importService(t, { backgroundWork: () => work });
+  const worker = workers[0];
+  const job = work.jobs[0];
+  assert.equal(job.input.kind, "transcription");
+  assert.equal(job.input.origin, "user");
+  assert.equal(worker.messages.find(message => message.type === "load").numThreads, 3, "threads come from the scheduler's budget");
+  assert.equal(service.idleUnloadMs, 60_000);
+
+  work.set(job, "queued", "pause");
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: true });
+  assert.deepEqual(events.filter(event => event.type === "transcription-wait").at(-1), { type: "transcription-wait", recordingId: meta.id, state: "queued", waitingFor: "PERF-scan.pdf" });
+  work.set(job, "running", "throttle");
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: false });
+  work.set(job, "running", "pause");
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: true });
+  assert.deepEqual(work.bound[0], { pid: 0, restore: os.constants.priority.PRIORITY_NORMAL });
+
+  // A live recording shares the worker: it is released at once and unbound from the import's priority.
+  const live = await service.startRecording({ modelId: "whisper-tiny", sources: ["microphone"] });
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: false });
+  assert.equal(work.bound.at(-1).unbound, true);
+  await service.cancelRecording(live.id);
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: true });
+
+  worker.segment(meta.id, "seg-1", 0, 4_000);
+  assert.equal(job.done, 4_000);
+  work.set(job, "running", "run");
+  const finishing = service.importFileFinish(meta.id, 3_600_000);
+  queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+  assert.equal((await finishing).status, "complete");
+  assert.equal(job.finished, true, "the job ends with the import");
+});
+
+test("stopping an import keeps what was transcribed as incomplete, stops its audio and ends its job", async t => {
+  const work = fakeBackgroundWork();
+  const { service, workers, meta } = await importService(t, { backgroundWork: () => work });
+  const worker = workers[0];
+  const job = work.jobs[0];
+  worker.segment(meta.id, "seg-1", 0, 786_000);
+  // The scheduler's cancel (or the import card's Stop) reaches stopImport.
+  job.input.cancel();
+  assert.equal(job.finished, true);
+  assert.ok(worker.messages.some(message => message.type === "drop" && message.streamId === meta.id));
+  const sent = worker.messages.filter(message => message.type === "pcm").length;
+  service.feedPcm(meta.id, new Float32Array(1600).buffer);
+  assert.equal(worker.messages.filter(message => message.type === "pcm").length, sent, "the rest of the audio is not sent");
+  const done = await service.importFileFinish(meta.id, 3_629_000);
+  assert.equal(done.status, "incomplete");
+  assert.match(done.error, /Transcription was stopped\. The transcript covers 13:06 of 1:00:29/);
+  assert.equal((await service.getRecording(meta.id)).meta.status, "incomplete");
+  assert.equal(service.stopImport(meta.id), false, "nothing left to stop");
+});

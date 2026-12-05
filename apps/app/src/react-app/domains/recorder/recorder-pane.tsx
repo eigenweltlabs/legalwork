@@ -580,7 +580,7 @@ export function RecorderPane(props: {
         {importing ? (
           <SectionCard className="mt-4 flex-row items-center gap-3">
             <Loader2 className="size-4 shrink-0 animate-spin text-brand" />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-medium text-ink">
                 {t("recorder.import_transcribing")} {importing.fileName}
               </div>
@@ -589,10 +589,20 @@ export function RecorderPane(props: {
                 : importing.durationMs && importing.transcribedMs !== undefined
                   ? t("recorder.import_progress", { transcribed: formatClock(importing.transcribedMs), total: formatClock(importing.durationMs) })
                   : t("recorder.import_transcribing_hint")}</div>
+              {importing.wait?.state === "queued" || importing.wait?.state === "paused" ? (
+                <div role="status" className="text-xs text-subtext">{importing.wait.state === "queued"
+                  ? importing.wait.waitingFor ? t("recorder.import_waiting_for", { name: importing.wait.waitingFor }) : t("recorder.import_waiting")
+                  : t("recorder.import_paused")}</div>
+              ) : null}
               {importing.durationMs && importing.transcribedMs !== undefined ? (
                 <Progress value={Math.min(100, Math.round((importing.transcribedMs / importing.durationMs) * 100))} className="mt-2 w-64 max-w-full" aria-label={t("recorder.import_progress_label")} />
               ) : null}
             </div>
+            {importing.recordingId ? (
+              <Button variant="outline" size="sm" className="shrink-0" disabled={importing.stopping} onClick={() => void store.stopImport()}>
+                {t("recorder.import_stop")}
+              </Button>
+            ) : null}
           </SectionCard>
         ) : null}
 

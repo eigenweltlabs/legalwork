@@ -76,7 +76,7 @@ export class BackgroundJob {
   private grant!: () => void;
   private granted = false;
   private readonly waiters = new Set<() => void>();
-  private readonly processes = new Map<number, number | undefined>();
+  private readonly processes = new Map<number, { applied?: number; restore: number }>();
   /** Start of the current pause, for the starvation bound. */
   pausedAt?: number;
   sliceUntil?: number;
@@ -109,16 +109,16 @@ export class BackgroundJob {
     if (total !== undefined) this.total = total;
   }
 
-  /** Runs this process at the job's priority until the returned function is called. */
-  bindProcess(pid: number | undefined): () => void {
+  /** Runs this process at the job's priority until the returned function is called, which sets `restore`. */
+  bindProcess(pid: number | undefined, restore: number = constants.priority.PRIORITY_BELOW_NORMAL): () => void {
     if (pid === undefined || this.state === "finished") return () => {};
-    this.processes.set(pid, undefined);
+    this.processes.set(pid, { restore });
     this.owner.applyPriority(this);
     return () => {
       if (!this.processes.has(pid)) return;
       this.processes.delete(pid);
-      // Back to the worker's own default; the next job binds it again.
-      this.owner.setPriority(pid, constants.priority.PRIORITY_BELOW_NORMAL);
+      // Back to the process's own default; the next job binds it again.
+      this.owner.setPriority(pid, restore);
     };
   }
 
@@ -147,6 +147,8 @@ export class BackgroundWork {
   private readonly storage = new AsyncLocalStorage<BackgroundJob>();
   private readonly listeners = new Set<() => void>();
   private readonly budgets: NonNullable<Options["budgets"]>;
+  /** The budgets of every kind of heavy work, for workers in other parts of the app (the desktop recorder). */
+  readonly limits: BackgroundBudgets = backgroundBudgets;
   private readonly now: () => number;
   private lastInput = Number.NEGATIVE_INFINITY;
   private inputActive = false;
@@ -255,7 +257,7 @@ export class BackgroundWork {
     clearTimeout(job.timer);
     job.state = "finished";
     job.wake();
-    for (const pid of job.boundProcesses().keys()) this.setPriority(pid, PRIORITY_RUN);
+    for (const [pid, bound] of job.boundProcesses()) this.setPriority(pid, bound.restore);
     job.boundProcesses().clear();
     const ran = job.startedAt === undefined ? 0 : this.now() - job.startedAt;
     this.log(`finished ${job.kind} ${job.origin} ${job.id.slice(0, 8)} waited=${(job.startedAt ?? this.now()) - job.queuedAt}ms ran=${ran}ms held=${job.heldMs}ms`);
@@ -265,9 +267,9 @@ export class BackgroundWork {
   /** @internal */
   applyPriority(job: BackgroundJob) {
     const priority = job.origin === "interactive" || (job.state === "running" && job.pace === "run") ? PRIORITY_RUN : PRIORITY_HELD;
-    for (const [pid, applied] of job.boundProcesses()) {
-      if (applied === priority) continue;
-      job.boundProcesses().set(pid, priority);
+    for (const [pid, bound] of job.boundProcesses()) {
+      if (bound.applied === priority) continue;
+      bound.applied = priority;
       this.setPriority(pid, priority);
     }
   }
@@ -392,3 +394,6 @@ function shared(): BackgroundWork {
 
 /** The process-wide scheduler. */
 export function backgroundWork(): BackgroundWork { return shared(); }
+
+// Registered as soon as the server loads, so the desktop main process finds it before the first job.
+shared();
