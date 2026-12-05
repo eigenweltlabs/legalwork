@@ -4,6 +4,10 @@ import { ProjectLinkedFiles } from "../../workspace/project-linked-files";
 /** @jsxImportSource react */
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
+import { scopesOf } from "@legalwork/types/sync-events";
+import { useLiveWatch } from "@/react-app/kernel/live-subscriptions";
+import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
+import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { AlertCircle, Pin, ChevronRight, Eye, EyeOff, PanelRightClose, RotateCw, Search, X } from "lucide-react";
 
 import type {
@@ -60,6 +64,12 @@ function workspaceDisplayName(workspaceRoot: string): string {
   return name || "Workspace";
 }
 
+/** The folder that holds `path` ("" for a top-level entry). */
+function parentFolder(path: string): string {
+  const index = path.lastIndexOf("/");
+  return index < 0 ? "" : path.slice(0, index);
+}
+
 export function WorkspaceFilesPanel(props: WorkspaceFilesPanelProps) {
   const hasSelection = useHasFileSelection();
   const files = useProjectFiles();
@@ -110,6 +120,21 @@ function WorkspaceFilesPanelContent({
   const breadcrumbsRef = React.useRef<HTMLElement>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
 
+  // The server watches this project's folder while the panel is shown and announces changes ("files").
+  const watching = useLiveWatch(active && client && workspaceId ? { kind: "files", workspaceId } : null);
+  const live = useSyncEventsLive(state => state.live);
+  React.useEffect(() => {
+    if (!active || !workspaceId) return;
+    return onSyncPoke(poke => {
+      const cache = getReactQueryClient();
+      const files = scopesOf(poke, "files");
+      const shown = files !== null && (files.length === 0 || files.some(scope => scope.workspaceId === workspaceId && (scope.path === undefined || scope.path === path || parentFolder(scope.path) === path)));
+      // Reconnected: one catch-up read of what is shown.
+      if (poke.resync || shown) void cache.invalidateQueries({ queryKey: ["workspace-files", workspaceId, path] });
+      if (poke.resync || poke.views || shown) void cache.invalidateQueries({ queryKey: ["workspace-view-files", client?.baseUrl, workspaceId] });
+    });
+  }, [active, workspaceId, path, client?.baseUrl]);
+
   const { data, error, isError, isLoading, isFetching, refetch } = useQuery<LegalworkWorkspaceDirectoryList>({
     queryKey: ["workspace-files", workspaceId, path, client?.baseUrl] as const,
     queryFn: async () => {
@@ -120,9 +145,9 @@ function WorkspaceFilesPanelContent({
     },
     enabled: Boolean(active && client && workspaceId),
     staleTime: 15_000,
-    // Agent scripts and external apps can add files without engine events.
-    // Poll only the visible folder; hidden/collapsed panes retain their state.
-    refetchInterval: active ? 2_000 : false,
+    // Agent scripts and external apps can add files without engine events: the server's
+    // folder watch announces them. Without a working watch, poll only the visible folder.
+    refetchInterval: active && !watching ? 10_000 : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: "always",
   });
@@ -135,7 +160,7 @@ function WorkspaceFilesPanelContent({
       return client.listViews(wiki ? { kind: "wiki", id: wiki.id } : { kind: "workspace", id: workspaceId });
     },
     enabled: Boolean(active && client && workspaceId && (data?.entries.some(entry => /\.view\.json$/i.test(entry.path)) || pins.some(pin => /\.view\.json$/i.test(pin.path)) || search.data?.items.some(item => item.path && /\.view\.json$/i.test(item.path)))),
-    staleTime: 10_000, refetchInterval: active ? 10_000 : false,
+    staleTime: 10_000, refetchInterval: active && !live ? 10_000 : false,
   });
   const viewFiles = React.useMemo(() => new Map((savedViews.data?.items ?? []).map(view => [view.path ?? `Views/${view.id}.view.json`, view])), [savedViews.data?.items]);
 
