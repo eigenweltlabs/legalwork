@@ -438,6 +438,11 @@ export function SessionPage(props: SessionPageProps) {
   }, [props.projectPage, props.selectedWorkspaceId]);
   useEffect(() => { void restoreWorkspaceWindow(props.selectedWorkspaceId).catch(() => toast.error(t("projects.open_in_new_window_failed"))); }, [props.selectedWorkspaceId]);
   const [workspaceHost, setWorkspaceHost] = useState<HTMLDivElement | null>(null);
+  // The project's panel is kept alive behind Home once it was shown, but not mounted before:
+  // Home must not open the last project's tabs (a large document) in the background.
+  const [shownWorkspaceId, setShownWorkspaceId] = useState<string | null>(null);
+  if (!hasMainView && shownWorkspaceId !== props.selectedWorkspaceId) setShownWorkspaceId(props.selectedWorkspaceId);
+  const workspaceShown = !hasMainView || shownWorkspaceId === props.selectedWorkspaceId;
   useEffect(() => { usePanelTabStore.getState().migrateWorkspace(props.selectedWorkspaceId); }, [props.selectedWorkspaceId]);
   const workflowsPage = props.sidebar.activeNav === "workflows";
   const workflowPanel = useSessionPanelState(workflowsPanelKey(props.selectedWorkspaceId));
@@ -1707,7 +1712,7 @@ export function SessionPage(props: SessionPageProps) {
           </PanelTabDestinationProvider>
         </ControlActionScope>
       </DocumentPane>)}
-      {canRenderWorkspace && !timeWorkspaceActive && <DocumentPane key={`workspace:${props.selectedWorkspaceId}`} destination={hasMainView ? null : workspaceHost}>
+      {canRenderWorkspace && !timeWorkspaceActive && workspaceShown && <DocumentPane key={`workspace:${props.selectedWorkspaceId}`} destination={hasMainView ? null : workspaceHost}>
         <ControlActionScope active={!hasMainView}>
           {renderWorkspacePanel(undefined, !hasMainView)}
         </ControlActionScope>

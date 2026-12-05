@@ -1,4 +1,5 @@
 import { workspaceFileRoot } from "@legalwork/types/workspace";
+import { useTabOpenGuard } from "../panel/tab-open-guard";
 import { resolveLocalFilePath } from "@/app/lib/local-file-path.impl.js";
 import { useProjectFiles } from "../../workspace/project-file-context";
 import { documentNavigationSchema } from "@legalwork/types/office-editor";
@@ -120,6 +121,7 @@ function isTextContent(target: OpenTarget): boolean {
 }
 
 export function ArtifactPanel(input: ArtifactPanelProps) {
+  useTabOpenGuard(input.tab.id);
   const props = input.tab.source ? { ...input, workspaceId: input.tab.source.workspaceId, workspaceRoot: input.tab.source.workspaceRoot, isRemoteWorkspace: false } : input;
   if (props.tab.wikiSource || props.tab.pendingImportId || props.tab.sourceProject || props.tab.searchSources || props.tab.reviewCitation || props.tab.reviewRecognition || !props.client || !props.workspaceId) return <ArtifactPanelContent {...props} />;
   return <PersistentArtifactPanel {...props} />;
