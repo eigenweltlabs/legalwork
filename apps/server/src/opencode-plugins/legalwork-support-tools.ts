@@ -60,7 +60,7 @@ export default Plugin.define({ id: "legalwork.support", async setup(ctx) {
     editor.add({ ...ticket, options: { permission: submit, codemode: false } });
   });
   await registerGuidance(ctx, [{ topic: "support", text: GUIDANCE, tools: tool => tool.startsWith("legalwork_support_"),
-    summary: "LegalWork help and troubleshooting: bundled help and legalwork_support_diagnostics; a ticket only when the user wants one." }]);
+    summary: "Troubleshooting LegalWork: legalwork_support_diagnostics. Never call legalwork_support_submit_ticket unless the user explicitly asks to send a support ticket; how-to questions are answered from the legalwork-help skill." }]);
   await ctx.session.hook("context", async event => {
     if (await isNativeReviewWorker(ctx, event.sessionID, event.agent)) {
       delete event.tools[diagnostics];
