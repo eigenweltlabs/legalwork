@@ -6718,6 +6718,12 @@ const de = {
   "recorder.import_file": "Datei importieren",
   "recorder.import_drop_hint": "Audiodatei hier ablegen, um sie lokal zu transkribieren",
   "recorder.import_transcribing": "Transkribiere",
+  "recorder.import_progress": "{transcribed} von {total} transkribiert",
+  "recorder.import_progress_label": "Fortschritt der Transkription",
+  "recorder.transcript_incomplete": "Transkript unvollständig: {transcribed} von {total}",
+  "recorder.transcript_incomplete_detail": "Dieses Transkript ist unvollständig: Es reicht bis {transcribed} von {total}. Wählen Sie im Recorder „Transkription fortsetzen“, um den Rest zu transkribieren.",
+  "recorder.transcript_incomplete_saved": "Die Transkription wurde vorzeitig beendet. Das Transkript wurde als unvollständig gespeichert ({transcribed} von {total}); wählen Sie „Transkription fortsetzen“, um es abzuschließen.",
+  "recorder.resume_transcription": "Transkription fortsetzen",
   "recorder.import_transcribing_hint":
     "Wird auf dem Gerät dekodiert und transkribiert, bei langen Dateien kann das etwas dauern.",
   "recorder.import_no_model":
