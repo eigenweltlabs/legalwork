@@ -131,7 +131,7 @@ const LEGALWORK_EXTENSION_DISCOVERY_INSTRUCTION =
   'If the user asks for something you cannot do with obvious built-in tools, check LegalWork extensions before saying the capability is unavailable. Use legalwork_extension_list_actions to inspect available extension actions, then call the matching action with legalwork_extension_call. Each action\'s inputSchema describes the fields inside args. Always supply args, using {} when no fields are needed. Example: legalwork_extension_call({extensionId:"outlook", action:"create_draft", args:{to:["recipient@example.com"], subject:"Review", body:"Please review."}}). Do not put these fields under input or at the top level.';
 
 /** The reminder protocol is needed on every turn; kept short. */
-const APP_STATE_SUMMARY = "Live app state (open files, Office panes, project details, preferences, connected sources) arrives in <system-reminder topic=\"...\"> blocks in user messages and tool results. LegalWork adds them, not the user. The latest reminder per topic replaces earlier ones; without one, nothing is open or connected there. Several documents can be open at once.";
+const APP_STATE_SUMMARY = "Live app state arrives in <system-reminder topic=\"...\"> blocks that LegalWork adds to messages and tool results; the latest per topic is current, and without one nothing is open there.";
 
 /** Splits a fixed instruction text at its \"## \" headings; the text before the first heading has the key "". */
 function guidanceSections(text: string): Map<string, string> {
@@ -778,15 +778,15 @@ export const LegalWorkExtensionsPreview = Plugin.define({
     await registerPrimaryContext(ctx, event => { event.system.push({ type: "text", text: APP_STATE_SUMMARY }); });
     await registerGuidance(ctx, [
       { topic: "extensions", text: LEGALWORK_EXTENSION_DISCOVERY_INSTRUCTION, tools: tool => tool.startsWith("legalwork_extension_"),
-        summary: "Before saying a capability is unavailable, check legalwork_extension_list_actions and call the action with legalwork_extension_call (args {} when none)." },
+        summary: "Before calling a capability unavailable, check legalwork_extension_list_actions and use legalwork_extension_call." },
       { topic: "app", text: [ui.get(""), ui.get("Cross-session memory")].filter(Boolean).join("\n\n"), tools: tool => tool.startsWith("legalwork_ui_"),
-        summary: "Navigate or control the LegalWork app (settings, providers, Back Office) only with legalwork_ui_* tools, never browser tools. Read other chats' transcripts with project/assistant list/read tools (kind=sessions) without opening them; only when the user asks about a previous chat." },
+        summary: "Control the LegalWork app only with legalwork_ui_* tools, never browser tools. Read other chats with list/read tools (kind=sessions) only when asked about a previous chat; never open them to read." },
       { topic: "documents", text: [ui.get("Document work is independent of the user's screen"), ui.get("Showing a document location")].filter(Boolean).join("\n\n"), tools: tool => tool.startsWith("inapp_") && !tool.startsWith("inapp_pptx_"),
-        summary: "Document work runs on task drafts in the background (inapp_documents_open/list, inapp_docx_/md_/xlsx_ tools; new Markdown with inapp_markdown_create). Never navigate, focus or open viewers just to read; read connected sources with storage_read_file." },
+        summary: "Documents are task drafts edited in the background with inapp_* tools; never navigate or open viewers just to read; read connected sources with storage_read_file." },
       { topic: "presentations", text: ui.get("Presentation visual review") ?? "", tools: tool => tool.startsWith("inapp_pptx_"),
-        summary: "Presentations open in LegalWork: inapp_pptx_read_presentation, inapp_pptx_add_slide and the other inapp_pptx_* tools; one inapp_pptx_preview per finished slide." },
+        summary: "Presentations open in LegalWork: inapp_pptx_* tools." },
       { topic: "browser", text: ui.get("Built-in Browser (external websites)") ?? "", tools: tool => tool.startsWith("browser") || tool.startsWith("legalwork_browser_"),
-        summary: "External websites only: the built-in browser through Code Mode browser.* functions and legalwork_browser_* tools. Website logins: legalwork_browser_request_password / legalwork_browser_fill_password; never ask for passwords in chat." },
+        summary: "External websites only, via the built-in browser (Code Mode browser.* and legalwork_browser_* tools). Logins: legalwork_browser_request_password; never ask for passwords in chat." },
     ]);
     await ctx.tool.hook("execute.before", async event => {
       const session = await ctx.session.get({ sessionID: event.sessionID });

@@ -76,7 +76,7 @@ export default Plugin.define({ id: "legalwork.calendar", async setup(ctx) {
   await definitions["experimental.chat.system.transform"]({}, output);
   await registerGuidance(ctx, [{ topic: "deadlines", text: output.system.join("\n\n"),
     tools: tool => tool.startsWith("legalwork_deadline_") || tool.startsWith("legalwork_calculation_"),
-    summary: "Legal deadlines: load the jurisdiction's deadline skill and its corrections with legalwork_skill_load, then legalwork_deadline_calculate with source-supported facts and legalwork_calculation_present; never guess a missing controlling event." }]);
+    summary: "Legal deadlines: load the jurisdiction deadline skill, then legalwork_deadline_calculate and legalwork_calculation_present; never guess the controlling event." }]);
   await ctx.tool.transform(editor => {
     for (const [name, definition] of Object.entries(definitions.tool)) editor.add(nativeTool(ctx, {
       name, description: definition.description, schema: z.object(definition.args), execute: definition.execute,

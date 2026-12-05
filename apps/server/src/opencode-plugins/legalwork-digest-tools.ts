@@ -9,7 +9,7 @@ export const LegalWorkDigestTools = Plugin.define({
   id: "legalwork.content-digest",
   async setup(ctx) {
     await registerGuidance(ctx, [{ topic: "digest", text: guidance, tools: tool => tool === "legalwork_content_digest",
-      summary: "Checksums of retrieved content: call legalwork_content_digest from Code Mode with the exact text or base64 bytes." }]);
+      summary: "Checksums of retrieved content: legalwork_content_digest in Code Mode." }]);
     const registration = await ctx.tool.transform(editor => editor.add(nativeTool(ctx, {
       name: "legalwork_content_digest",
       description: "Compute a native SHA-256, SHA-384 or SHA-512 checksum/hash of exact content already returned by tools. From Code Mode, pass data directly without repeating it in your reply. Returns only algorithm, encoding, byte count and hexadecimal digest; reads no file or network. Hashing JSON.stringify(value) proves that serialization, not the original transport or document bytes.",

@@ -51,7 +51,7 @@ export const LegalWorkSandbox = Plugin.define({
       },
     });
     await registerGuidance(ctx, [{ topic: "shell", text: guidance, tools: tool => tool === "legalwork_shell" || tool === "legalwork_webfetch" || tool === "legalwork_websearch",
-      summary: "Run shell commands with legalwork_shell, read web pages with legalwork_webfetch and search with legalwork_websearch; they follow the chat's sandbox and network settings." }]);
+      summary: "Commands: legalwork_shell; web pages: legalwork_webfetch; web search: legalwork_websearch." }]);
     // Commands expand shell interpolation outside the tool catalog. Guard the
     // native shell domain as well, before it can create any host process.
     await ctx.shell.hook("create.before", () => { throw new Error("Use legalwork_shell for command execution."); });

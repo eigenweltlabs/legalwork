@@ -179,7 +179,7 @@ export default Plugin.define({
     const pdf = pdfReading();
     await pdf.register(ctx);
     await registerGuidance(ctx, [{ topic: "storage", text: RULES, tools: tool => tool.startsWith("storage_"),
-      summary: "Connected file storage (Google Drive, OneDrive, SharePoint and others): storage_* tools, starting with storage_list_connections. Matter and client questions search the project's linked folders or storage, not previous chats; read documents with storage_read_file." }]);
+      summary: "Connected file storage (Drive, OneDrive, SharePoint): storage_* tools, starting with storage_list_connections. Matter questions search linked folders or storage, not previous chats." }]);
     await ctx.tool.transform(editor => {
       editor.add(defineTool(ctx, "storage_list_connections", "List the enabled file storage connections in this task's workspace, including IDs, names, provider types and write access. Does not scan the connected storage.",
         z.object({}),

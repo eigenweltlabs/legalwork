@@ -27,7 +27,7 @@ export type Guidance = {
 };
 
 /** Size budget (bytes) for all fixed plugin text of one request: summaries and the few always-needed rules. Was about 103 KB. */
-export const GUIDANCE_SUMMARY_BUDGET = 7_000;
+export const GUIDANCE_SUMMARY_BUDGET = 4_500;
 export const GUIDE_TOOL = "legalwork_guide";
 
 const REGISTRY = Symbol.for("legalwork.plugins.guidance.v1");

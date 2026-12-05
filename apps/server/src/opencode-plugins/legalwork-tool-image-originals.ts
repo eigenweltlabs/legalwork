@@ -36,7 +36,7 @@ function fileContent(uri: string, mime: string, name: string) {
 
 export default Plugin.define({ id: "legalwork.tool-image-originals", async setup(ctx) {
   const hook = await registerGuidance(ctx, [{ topic: "tool-images", text: guidance, tools: tool => tool.startsWith("legalwork_tool_image_original_"),
-    summary: "Untouched original bytes of a tool image: legalwork_tool_image_original_list, then legalwork_tool_image_original_read with an exact returned reference." }]);
+    summary: "Original tool image bytes: legalwork_tool_image_original_list/read." }]);
   const registration = await ctx.tool.transform(editor => {
     editor.add(nativeTool(ctx, { name: "legalwork_tool_image_original_list", permission: "domain", schema: toolImageOriginalListInput, outputSchema: toolImageOriginalPage,
       description: "Discover metadata for exact pre-normalization tool-image originals after their native source call commits. Only this chat and verified current same-project ancestors are available. Follow nextCursor even on empty pages;100 records per page is not a total limit. Header dimensions are labelled expectations, not a fresh decode.",

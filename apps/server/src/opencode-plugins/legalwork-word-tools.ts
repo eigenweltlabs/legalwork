@@ -155,7 +155,7 @@ export default Plugin.define({
       cleared: "The LegalWork pane in Microsoft Word is no longer connected. Earlier Word reminders no longer apply; word_* tools are unavailable until the user opens the pane again.",
     });
     await registerGuidance(ctx, [{ topic: "word", text: WORD_TOOLS_INSTRUCTION, tools: tool => tool.startsWith("word_") || tool.startsWith("inapp_docx_"),
-      summary: "Word documents: for an open document try inapp_docx_read_document first and stay with inapp_docx_* if it succeeds; otherwise word_* tools through the LegalWork pane in Word (read first; edits are tracked changes)." }]);
+      summary: "Word: try inapp_docx_read_document first for an open document; otherwise word_* tools via the Word pane (tracked changes)." }]);
     await ctx.tool.hook("execute.before", async (event) => {
       if (!["shell", "legalwork_shell", "subagent"].includes(event.tool)) return;
       if (!event.input || typeof event.input !== "object" || Array.isArray(event.input)) return;

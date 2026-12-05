@@ -123,7 +123,7 @@ export default Plugin.define({
       cleared: "No presentation is active any more, neither in LegalWork's viewer nor in Microsoft PowerPoint. Earlier PowerPoint reminders no longer apply.",
     });
     await registerGuidance(ctx, [{ topic: "powerpoint", text: PPT_TOOLS_INSTRUCTION, tools: tool => tool.startsWith("ppt_"),
-      summary: "PowerPoint: ppt_* tools (including ppt_run_code) only when a reminder says the PowerPoint pane is connected; presentations open in LegalWork use inapp_pptx_* tools." }]);
+      summary: "PowerPoint: ppt_* tools only when a reminder says the pane is connected; otherwise inapp_pptx_* tools." }]);
     await ctx.tool.transform((editor) => {
       editor.add(nativeTool(ctx, {
         name: "ppt_read_presentation",

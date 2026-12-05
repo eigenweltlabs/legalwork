@@ -15,7 +15,7 @@ import { registerAppStateReminders } from "./native-app-state-reminders.js";
 import { projectPersonalizationPrompt } from "./project-personalization.js";
 
 /** Explains the [guide:<topic>] lines that plugins put into the system prompt (see plugin-guidance.ts). */
-const GUIDE_CONVENTION = "Lines starting with [guide:<topic>] summarize an area of LegalWork. Before you first work in such an area in this chat, call legalwork_guide with its topic (several at once if needed) and follow the complete instructions it returns; they take precedence over the one-line summary.";
+const GUIDE_CONVENTION = "[guide:<topic>] lines summarize areas. Before first working in one in this chat, call legalwork_guide with its topic and follow the full instructions.";
 
 const LEGALWORK_CAPABILITIES_KNOWLEDGE = `You are running inside LegalWork, a local-first desktop app for agentic legal work.
 
@@ -119,7 +119,7 @@ export default Plugin.define({
       event.system.push({ type: "text", text: GUIDE_CONVENTION });
     });
     await registerGuidance(ctx, [{ topic: "legalwork", text: LEGALWORK_CAPABILITIES_KNOWLEDGE,
-      summary: "You run inside LegalWork, a local-first desktop app for agentic legal work. Use LegalWork UI tools, not browser tools, to control the app. For how LegalWork works or where a control is, load the legalwork-help skill. Website login setup: call legalwork_browser_request_password directly." }]);
+      summary: "You run inside LegalWork, a desktop app for legal work. How-to questions about LegalWork: load the legalwork-help skill." }]);
     const guide = await ctx.tool.transform(editor => editor.add(nativeTool(ctx, {
       name: GUIDE_TOOL,
       description: "Return LegalWork's complete instructions for one or more [guide:<topic>] areas of the system prompt. Read them before first working in an area in this chat.",

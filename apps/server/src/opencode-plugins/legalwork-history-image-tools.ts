@@ -28,7 +28,7 @@ async function request(context: OpenCodeContext, targetSessionID: string, action
 
 export default Plugin.define({ id: "legalwork.history-images", async setup(ctx) {
   const hook = await registerGuidance(ctx, [{ topic: "history-images", text: guidance, tools: tool => tool.startsWith("legalwork_history_image_"),
-    summary: "An earlier chat image that is no longer visible: legalwork_history_image_list, then legalwork_history_image_read with an exact returned reference." }]);
+    summary: "Earlier chat images: legalwork_history_image_list/read." }]);
   const tools = await ctx.tool.transform(editor => {
     editor.add(nativeTool(ctx, {
       name: "legalwork_history_image_list", permission: "domain", schema: historyImageListInput, outputSchema: historyImagePage,
