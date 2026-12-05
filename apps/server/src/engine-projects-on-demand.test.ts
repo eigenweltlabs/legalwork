@@ -107,3 +107,13 @@ test("projects published by another process stay unadmitted after a restart unti
   expect(await admitted(config, 1)).toBe(false);
   expect(await admitted(config, 2)).toBe(false);
 });
+
+test("first use also runs the project's support-file check that start no longer does for every project", async () => {
+  const { config } = await fixture(2);
+  await writeLegalworkRuntimeConfigFile(config, "ws_0");
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(join(config.workspaces[1]!.path, ".opencode"), "a stray file");
+  await activateEngineProject(config, config.workspaces[1]!);
+  expect((await stat(join(config.workspaces[1]!.path, ".opencode"))).isDirectory()).toBe(true);
+  expect(await admitted(config, 1)).toBe(true);
+});

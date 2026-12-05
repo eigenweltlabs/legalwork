@@ -34,6 +34,7 @@ import { modelCatalogFor } from "./model-catalog.js";
  */
 import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { writeGeneratedConfigFile } from "./generated-config-file.js";
+import { ensureWorkspaceFiles } from "./workspace-init.js";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { listGlobalSkills, listSkills } from "./skills.js";
@@ -531,6 +532,10 @@ export async function activateEngineProject(config: ServerConfig, workspace: Wor
   if (!config.engineProjectsOnDemand || !config.workspaces.some(item => item.id === workspace.id)) return;
   const pending = activationsFor(config).get(workspace.id);
   if (pending) return pending;
+  // Startup skips the support-file check of unused projects; do it before the engine loads one.
+  await ensureWorkspaceFiles(workspace.path, workspace.preset ?? "starter", { skipCloudPin: Boolean(config.projectsDirectory && !workspace.contentPath) }).catch((error: unknown) => {
+    console.warn(`[workspace-init] ${workspace.path}: ${error instanceof Error ? error.message : String(error)}`);
+  });
   // A scoped publication extends the shared settings of this process. Without
   // them (first start, or after a failed write) rebuild the active set instead.
   if (publishedSettings.get(config)?.path === legalworkRuntimeConfigFilePath(config)) {
