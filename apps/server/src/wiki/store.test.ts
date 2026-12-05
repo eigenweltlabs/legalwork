@@ -486,6 +486,18 @@ test("search stops at 500 ranked pages, cuts excerpts only for them and returns 
   expect((await store.search(wiki.id, "")).length).toBe(snapshot.pages.length);
 });
 
+test("search excerpts are cut around the first match, also deep inside a large page", async () => {
+  const { searchExcerpt } = await import("./store.js");
+  const long = "Opening words. " + "filler text here ".repeat(100000) + "the governing law of England applies " + "tail words ".repeat(100);
+  const excerpt = searchExcerpt(['"governing law"'])(long);
+  expect(excerpt).toContain("governing law of England");
+  expect(excerpt.startsWith(" … ")).toBe(true);
+  expect(excerpt.endsWith(" … ")).toBe(true);
+  expect(excerpt.length).toBeLessThan(600);
+  expect(searchExcerpt(["gover"])("# Title\n\nGoverning rules.")).toBe("# Title\n\nGoverning rules.");
+  expect(searchExcerpt(["zzz"])("No match here.")).toBe("No match here.");
+});
+
 test("the wiki list reuses a snapshot until the wiki changes", async () => {
   const { store } = await fixture(), wiki = await store.create({ name: "Listed", template: "blank" });
   await store.write(wiki.id, "A.md", "# A\n", "");

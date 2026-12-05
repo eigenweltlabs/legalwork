@@ -104,6 +104,27 @@ async function openSqlite(path: string): Promise<Sqlite> {
 
 /** Portable authored files live in the wiki. Registration, cache and durable history stay on this host. */
 const WIKI_SEARCH_LIMIT = 500;
+/** Like FTS5 snippet(): about 48 words around the first match of any search term, " … " where text was cut. */
+export function searchExcerpt(tokens: string[]) {
+  const word = "[\\p{L}\\p{N}_]", escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const patterns = tokens.map(token => token.startsWith('"')
+    ? token.slice(1, -1).match(/[\p{L}\p{N}_]+/gu)?.map(escape).join(`${word.replace("[", "[^")}+`) ?? ""
+    : escape(token)).filter(Boolean);
+  const match = patterns.length ? new RegExp(`(?<!${word})(?:${patterns.join("|")})`, "iu") : null;
+  return (text: string) => {
+    const at = match ? Math.max(0, text.search(match)) : 0;
+    const words = /\S+/g, recent: number[] = [];
+    let skipped = 0, after = 0, end = text.length;
+    // Ten words before the match lie well within the 2,000 characters before it.
+    words.lastIndex = Math.max(0, at - 2000); if (words.lastIndex) skipped = 1;
+    for (let found = words.exec(text); found; found = words.exec(text)) {
+      if (found.index < at) { recent.push(found.index); if (recent.length > 10) { recent.shift(); skipped++; } continue; }
+      if (++after > 38) { end = found.index; break; }
+    }
+    const start = skipped ? recent[0] ?? at : 0;
+    return `${start > 0 ? " … " : ""}${text.slice(start, end).trim()}${end < text.length ? " … " : ""}`;
+  };
+}
 export class WikiStore {
   readonly path: string;
   readonly baseDir: string;
@@ -698,10 +719,11 @@ export class WikiStore {
       .map(row => z.object({ rowid: z.number(), path: z.string(), score: z.number() }).parse(row))
       .filter(hit => candidates.has(hit.path)).slice(0, WIKI_SEARCH_LIMIT);
     if (!ranked.length) return [];
-    const excerpts = new Map(db.all("SELECT rowid, snippet(wiki_search, 3, '', '', ' … ', 48) AS excerpt FROM wiki_search WHERE wiki_search MATCH ? AND rowid IN (SELECT value FROM json_each(?))", [terms, JSON.stringify(ranked.map(hit => hit.rowid))])
-      .map(row => { const hit = z.object({ rowid: z.number(), excerpt: z.string() }).parse(row); return [hit.rowid, hit.excerpt] as const; }));
+    // FTS5 snippet() walks every matching token of a page: seconds for a short prefix in a 2 MB page.
+    // The excerpt is cut around the first match in the indexed text instead.
+    const index = await this.index(id), excerpt = searchExcerpt(tokens);
     const pages = new Map(resolveWikiLinks(indexed, new Set(ranked.map(hit => hit.path))).map(page => [page.path, page]));
-    return ranked.flatMap(hit => { const page = pages.get(hit.path); return page ? [{ ...page, score: hit.score, excerpt: excerpts.get(hit.rowid) ?? "" }] : []; });
+    return ranked.flatMap(hit => { const page = pages.get(hit.path); return page ? [{ ...page, score: hit.score, excerpt: excerpt(index.get(hit.path)?.content ?? "") }] : []; });
   }
   async read(id: string, path: string): Promise<WikiDocument> {
     wikiPath(path);
