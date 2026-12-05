@@ -1,4 +1,4 @@
-import { registerPrimaryContext } from "./native-review-worker.js";
+import { registerGuidance } from "./plugin-guidance.js";
 import { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 
@@ -104,9 +104,8 @@ export default Plugin.define({
       },
       cleared: "The LegalWork pane in Microsoft Excel is no longer connected. Earlier Excel reminders no longer apply; excel_* tools are unavailable until the user opens the pane again.",
     });
-    await registerPrimaryContext(ctx, (event) => {
-      event.system.push({ type: "text", text: EXCEL_TOOLS_INSTRUCTION });
-    });
+    await registerGuidance(ctx, [{ topic: "excel", text: EXCEL_TOOLS_INSTRUCTION, tools: tool => tool.startsWith("excel_"),
+      summary: "Excel: workbooks open in LegalWork use inapp_* editor tools; the Microsoft Excel pane uses excel_* tools (read before writing, never overwrite unread data)." }]);
     await ctx.tool.transform((editor) => {
       editor.add(nativeTool(ctx, {
         name: "excel_read_workbook",

@@ -1,4 +1,5 @@
 import { nativeFileEdits } from "./native-file-edits.js";
+import { registerGuidance } from "./plugin-guidance.js";
 import { Plugin } from "@opencode/plugin";
 import { nativeTool, nativeToolAbortSignal } from "./native-tool.js";
 import { registerAppStateReminders } from "./native-app-state-reminders.js";
@@ -129,8 +130,22 @@ const inAppDocxReviewArgsSchema = z.object({
 const LEGALWORK_EXTENSION_DISCOVERY_INSTRUCTION =
   'If the user asks for something you cannot do with obvious built-in tools, check LegalWork extensions before saying the capability is unavailable. Use legalwork_extension_list_actions to inspect available extension actions, then call the matching action with legalwork_extension_call. Each action\'s inputSchema describes the fields inside args. Always supply args, using {} when no fields are needed. Example: legalwork_extension_call({extensionId:"outlook", action:"create_draft", args:{to:["recipient@example.com"], subject:"Review", body:"Please review."}}). Do not put these fields under input or at the top level.';
 
-const APP_STATE_INSTRUCTION = `## Live app state
-What is open in LegalWork right now (files in the sidebar, Microsoft Office panes, project details and writing preferences, connected sources) is reported in <system-reminder topic="..."> blocks inside user messages and tool results. LegalWork adds them; they are not written by the user and not part of the tool's output. The most recent reminder on a topic is current and replaces all earlier ones on the same topic. Without a reminder on a topic, assume nothing is open or connected there. Several can be open at once, for example a Word document and an Excel workbook: choose tools by which document a request is about; reading from one and editing another in the same task is expected.`;
+/** The reminder protocol is needed on every turn; kept short. */
+const APP_STATE_SUMMARY = "Live app state (open files, Office panes, project details, preferences, connected sources) arrives in <system-reminder topic=\"...\"> blocks in user messages and tool results. LegalWork adds them, not the user. The latest reminder per topic replaces earlier ones; without one, nothing is open or connected there. Several documents can be open at once.";
+
+/** Splits a fixed instruction text at its \"## \" headings; the text before the first heading has the key "". */
+function guidanceSections(text: string): Map<string, string> {
+  const sections = new Map<string, string>();
+  let heading = "", lines: string[] = [];
+  const flush = () => { const body = lines.join("\n").trim(); if (body) sections.set(heading, (heading ? `## ${heading}\n` : "") + body); };
+  for (const line of text.split("\n")) {
+    const match = /^## (.+)$/.exec(line);
+    if (match) { flush(); heading = match[1]!.trim(); lines = []; continue; }
+    lines.push(line);
+  }
+  flush();
+  return sections;
+}
 
 const LEGALWORK_UI_CONTROL_INSTRUCTION =
   `IMPORTANT: You are running inside the LegalWork desktop app. When the user asks you to open settings, navigate the app, add providers, or control the LegalWork UI in any way, ALWAYS use the legalwork_ui_* tools — NOT the browser_* tools. The browser tools are for external websites only. The legalwork_ui_* tools control the app directly and are instant (one tool call).
@@ -759,9 +774,20 @@ export const LegalWorkExtensionsPreview = Plugin.define({
       if (!state) { state = nativeFileEdits(directory); edits.set(directory, state); }
       return state;
     };
-    await registerPrimaryContext(ctx, event => {
-      for (const text of [LEGALWORK_EXTENSION_DISCOVERY_INSTRUCTION, LEGALWORK_UI_CONTROL_INSTRUCTION, APP_STATE_INSTRUCTION]) event.system.push({ type: "text", text });
-    });
+    const ui = guidanceSections(LEGALWORK_UI_CONTROL_INSTRUCTION);
+    await registerPrimaryContext(ctx, event => { event.system.push({ type: "text", text: APP_STATE_SUMMARY }); });
+    await registerGuidance(ctx, [
+      { topic: "extensions", text: LEGALWORK_EXTENSION_DISCOVERY_INSTRUCTION, tools: tool => tool.startsWith("legalwork_extension_"),
+        summary: "Before saying a capability is unavailable, check legalwork_extension_list_actions and call the action with legalwork_extension_call (args {} when none)." },
+      { topic: "app", text: [ui.get(""), ui.get("Cross-session memory")].filter(Boolean).join("\n\n"), tools: tool => tool.startsWith("legalwork_ui_"),
+        summary: "Navigate or control the LegalWork app (settings, providers, Back Office) only with legalwork_ui_* tools, never browser tools. Read other chats' transcripts with project/assistant list/read tools (kind=sessions) without opening them; only when the user asks about a previous chat." },
+      { topic: "documents", text: [ui.get("Document work is independent of the user's screen"), ui.get("Showing a document location")].filter(Boolean).join("\n\n"), tools: tool => tool.startsWith("inapp_") && !tool.startsWith("inapp_pptx_"),
+        summary: "Document work runs on task drafts in the background (inapp_documents_open/list, inapp_docx_/md_/xlsx_ tools; new Markdown with inapp_markdown_create). Never navigate, focus or open viewers just to read; read connected sources with storage_read_file." },
+      { topic: "presentations", text: ui.get("Presentation visual review") ?? "", tools: tool => tool.startsWith("inapp_pptx_"),
+        summary: "Presentations open in LegalWork: inapp_pptx_read_presentation, inapp_pptx_add_slide and the other inapp_pptx_* tools; one inapp_pptx_preview per finished slide." },
+      { topic: "browser", text: ui.get("Built-in Browser (external websites)") ?? "", tools: tool => tool.startsWith("browser") || tool.startsWith("legalwork_browser_"),
+        summary: "External websites only: the built-in browser through Code Mode browser.* functions and legalwork_browser_* tools. Website logins: legalwork_browser_request_password / legalwork_browser_fill_password; never ask for passwords in chat." },
+    ]);
     await ctx.tool.hook("execute.before", async event => {
       const session = await ctx.session.get({ sessionID: event.sessionID });
       const args = event.input && typeof event.input === "object" && !Array.isArray(event.input) ? Object.fromEntries(Object.entries(event.input)) : {};

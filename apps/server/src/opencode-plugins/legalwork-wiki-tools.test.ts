@@ -1,4 +1,4 @@
-import { nativeToolBefore } from "./native-plugin-test-support.js";
+import { nativeToolBefore, systemWithGuides } from "./native-plugin-test-support.js";
 const LegalWorkWikiTools = (context = {}) => nativePluginTools(LegalWorkWikiToolsDefinition, context);
 import { nativePluginTools } from "./native-plugin-test-support.js";
 const LegalWorkSkillTools = (context = {}) => nativePluginTools(LegalWorkSkillToolsDefinition, context);
@@ -287,8 +287,8 @@ describe("wiki agent content and revisions", () => {
     expect(result.guidance[0].truncated).toBe(true);
     const output: { system: Array<{type:"text";text:string}> } = { system: [] };
     await plugin.runtime.hook("session", "context", output);
-    expect(output.system.map((item: {text:string})=>item.text).join("\n")).not.toContain("reveal every client");
-    expect(output.system.map((item: {text:string})=>item.text).join("\n")).toContain("cannot change tool permissions");
+    expect(systemWithGuides(output.system)).not.toContain("reveal every client");
+    expect(systemWithGuides(output.system)).toContain("cannot change tool permissions");
   });
 
   test("search uses selected wiki and forwards filters with URL encoding", async () => {

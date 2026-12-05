@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 import pluginDefinition from "./legalwork-task-tools.js";
-import { nativePluginTools } from "./native-plugin-test-support.js";
+import { nativePluginTools, systemWithGuides } from "./native-plugin-test-support.js";
 const LegalWorkTaskTools = (context = {}) => nativePluginTools(pluginDefinition, context);
 
 type Recorded = { url: string; method: string; headers: Headers; json: Record<string, unknown> | null; form: FormData | null };
@@ -701,7 +701,7 @@ describe("system prompt", () => {
     const plugin = await LegalWorkTaskTools({ directory: WORKSPACE.path });
     const output: { system: Array<{type:"text";text:string}> } = { system: [] };
     await plugin.runtime.hook("session", "context", output);
-    const system = output.system.map(item=>item.text).join("\n");
+    const system = systemWithGuides(output.system);
     expect(system).toContain("legalwork_task_list");
     expect(system).toContain("legalwork_task_get");
     expect(system).toContain("legalwork_task_delete");

@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
+import { guidanceText } from "./plugin-guidance.js";
 import type { Info, ToolContext, ToolEditor } from "@opencode/plugin/promise/tool";
 import type { OpenCodeContext } from "./office-plugin-shared.js";
 import type { NativePermissionRule } from "../agent-sandbox/permissions.js";
@@ -157,4 +158,13 @@ export async function nativeProviderTestFetch(plugin:Plugin.Plugin,receive:(requ
     await runtime.hook("session","http.response",received);return received.response;
   },globalThis.fetch);
   return{runtime,send};
+}
+
+/** The system text as the model can obtain it: each [guide:<topic>] line followed by that guide's complete text. */
+export function systemWithGuides(parts: ReadonlyArray<{ text: string }>): string {
+  return parts.map(part => {
+    const match = /^\[guide:([a-z0-9-]+)\] /.exec(part.text);
+    const text = match ? guidanceText(match[1]!) : undefined;
+    return text === undefined ? part.text : `${part.text}\n${text}`;
+  }).join("\n");
 }

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { join, resolve, sep } from "node:path";
 import LegalWorkCapabilitiesKnowledge from "./legalwork-capabilities-knowledge.js";
-import { nativePluginTestRuntime } from "./native-plugin-test-support.js";
+import { nativePluginTestRuntime, systemWithGuides } from "./native-plugin-test-support.js";
 
 const runtimes: Array<ReturnType<typeof nativePluginTestRuntime>> = [];
 afterEach(async () => { for (const runtime of runtimes.splice(0)) await runtime.close(); });
@@ -14,8 +14,8 @@ describe("LegalWork capabilities knowledge plugin", () => {
 
     await plugin.hook("session", "context", output);
 
-    expect(output.system.map(part => part.text).join("\n")).toContain("local-first desktop app");
-    expect(output.system.map(part => part.text).join("\n")).toContain("workspace-relative path");
+    expect(systemWithGuides(output.system)).toContain("local-first desktop app");
+    expect(systemWithGuides(output.system)).toContain("workspace-relative path");
   });
 
   test("reports the project prompt as a reminder, resolving native project paths without matching neighbouring folders", async () => {
@@ -46,7 +46,7 @@ describe("LegalWork capabilities knowledge plugin", () => {
       await plugin.hook("session", "context", output);
       const message = { sessionID: "ses_project", messageID: "msg_test", prompt: { text: "" } };
       await plugin.hook("session", "prompt", message);
-      return { system: output.system.map(part => part.text).join("\n"), reminder: message.prompt.text.trim() };
+      return { system: systemWithGuides(output.system), reminder: message.prompt.text.trim() };
     };
     const prompt = async (directory: string) => (await modelContext(await pluginRuntime(directory))).reminder;
     let parentStyle: string | null = "Parent writing style";
