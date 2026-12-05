@@ -182,8 +182,6 @@ function WorkspaceFilesPanelContent({
     getScrollElement: () => listRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 4,
-    // Rows scrolled into view render after the scroll event, not inside it: one long scroll task becomes two short ones.
-    useFlushSync: false,
     scrollMargin,
     getItemKey: index => visibleEntries[index]?.path ?? index,
   });
