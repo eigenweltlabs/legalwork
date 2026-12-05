@@ -8,6 +8,8 @@ import { basename, isAbsolute, join } from "node:path";
 import { z } from "zod";
 
 import { buildSkillMarkdown, resolveSkillName } from "../skill-tool-content.js";
+import { isCoreLibrarySkill, renderSkillIndex } from "../skill-index.js";
+import { registerAppStateReminders } from "./native-app-state-reminders.js";
 
 import { resolveWorkspaceId, serverToken, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 
@@ -166,6 +168,24 @@ async function attachResources(
 }
 export default Plugin.define({id:"legalwork.skills",async setup(ctx){
 const loaded = new Map<string, Map<string, z.infer<typeof packageEntry>>>();
+// Installed skills leave the engine's per-request listing and reach the
+// conversation once as a compact index (skill-index.ts); the skill tool loads
+// them unchanged. The system prompt stays fixed.
+const indexed = new Set<string>();
+await ctx.skill.transform(editor => {
+  indexed.clear();
+  for (const skill of editor.list()) {
+    if (skill.autoinvoke === false || skill.description === undefined || isCoreLibrarySkill(skill.path)) continue;
+    indexed.add(skill.id);
+    editor.update(skill.id, item => { item.autoinvoke = false; });
+  }
+});
+const cleanup = await registerAppStateReminders(ctx, {
+  topic: "skills",
+  read: async () => renderSkillIndex((await ctx.skill.list()).data.flatMap(skill =>
+    indexed.has(skill.id) && skill.description !== undefined ? [{ id: skill.id, description: skill.description }] : [])),
+  cleared: "No further skills are installed. Earlier skill lists no longer apply.",
+});
 function sessionKey(workspace: string, context: OpenCodeContext) {
     if (!context.sessionID || !context.ask) throw new Error("Skill resources require a chat identity and permission checks.");
     return `${workspace}:${context.sessionID}`;
@@ -326,4 +346,5 @@ async execute(_rawArgs: unknown, context: OpenCodeContext) {
         }
       }}));
 });
+return cleanup;
 }});
