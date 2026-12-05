@@ -440,14 +440,14 @@ describe("refresh back-off while the platform cannot be reached", () => {
 
 describe("reconnecting at once when the network is back", () => {
   /** A platform that is unreachable (the connection is dropped), answers 503, or works. */
-  async function platform(): Promise<{ url: string; calls: () => number; set: (mode: "down" | "error" | "up") => void }> {
+  async function platform(dropAfterMs = 0): Promise<{ url: string; calls: () => number; set: (mode: "down" | "error" | "up") => void }> {
     let calls = 0;
     let mode: "down" | "error" | "up" = "down";
     const server: Server = createServer((req, res) => {
       req.resume();
       if (req.method !== "POST" || req.url !== "/api/desktop/refresh") { res.writeHead(404).end(); return; }
       calls++;
-      if (mode === "down") { req.socket.destroy(); return; }
+      if (mode === "down") { setTimeout(() => req.socket.destroy(), dropAfterMs); return; }
       const ok = mode === "up";
       res.writeHead(ok ? 200 : 503, { "Content-Type": "application/json" }).end(JSON.stringify(ok
         ? { platformToken: "rotated-access", refreshToken: "rotated-refresh", accessTokenExpiresAt: Date.now() + 900_000 }
@@ -523,7 +523,7 @@ describe("reconnecting at once when the network is back", () => {
   test("the user asks (account opened, Try again, message sent): one attempt now, no second refresh", async () => {
     const { config, platform: p } = await offlineFirm();
     p.set("up");
-    const view = await readFreshEntitlementsView(config, { force: true, reconnect: true });
+    const view = await readFreshEntitlementsView(config, { force: true, reconnect: "user" });
     expect(view).toMatchObject({ connected: true });
     expect(view.offline).toBeUndefined();
     expect(p.calls()).toBe(2);
@@ -596,7 +596,7 @@ describe("reconnecting at once when the network is back", () => {
     void reconnectNow(config, "network");
     notePlatformAnswer(`${p.url}/api/hub/items`);
     wakeSyncEvents(config);
-    await readFreshEntitlementsView(config, { force: true, reconnect: true });
+    await readFreshEntitlementsView(config, { force: true, reconnect: "user" });
     await readFreshEntitlementsView(config, { force: true });
     const before = chunks;
     await Bun.sleep(200);
@@ -608,4 +608,28 @@ describe("reconnecting at once when the network is back", () => {
     await reader.cancel();
     await reading;
   });
+
+  test("a request that meets an attempt started just before the network came back gets its own attempt", async () => {
+    const config = await signedInFirm();
+    // Each failing attempt takes 150 ms here, like a connection that is still being set up.
+    const p = await platform(150);
+    process.env.EIGENWELT_PLATFORM_URL = p.url;
+    await readFreshEntitlementsView(config);
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => start + 10_001 + (performance.now() % 1));
+    try {
+      // The scheduled attempt starts while the network is still down...
+      const scheduled = ensureFreshPlatformToken(config);
+      for (let waited = 0; p.calls() < 2 && waited < 2_000; waited += 5) await Bun.sleep(5);
+      // ...the network comes back and the signal arrives while it is running.
+      p.set("up");
+      const signal = reconnectNow(config, "network");
+      expect(signal).not.toBeNull();
+      await scheduled;
+      await signal;
+      expect(p.calls()).toBe(3);
+      expect((await readFreshEntitlementsView(config)).offline).toBeUndefined();
+    } finally { clock.mockRestore(); }
+  });
 });
+

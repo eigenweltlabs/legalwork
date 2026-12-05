@@ -3287,9 +3287,11 @@ function createRoutes(
     // so the plan/usage the desktop shows stays live. `?refresh=1` forces the
     // pull now (the post-checkout "waiting for your subscription" poll).
     const force = ctx.url.searchParams.get("refresh") === "1";
-    // `?reconnect=1`: the network is back or the user needs the platform now;
-    // while offline, try at once (at most every 5 s) instead of at the next scheduled attempt.
-    const reconnect = ctx.url.searchParams.get("reconnect") === "1";
+    // `?reconnect=1` (the user needs the platform) or `?reconnect=network` (the
+    // browser reports the network back): while offline, try at once (at most
+    // every 5 s) instead of at the next scheduled attempt.
+    const reconnectParam = ctx.url.searchParams.get("reconnect");
+    const reconnect = reconnectParam === "network" ? "network" : reconnectParam === "1" ? "user" : undefined;
     const view = await readFreshEntitlementsView(config, { force, reconnect });
     // Offline these would only fail again; the sync event stream catches up once the platform answers.
     if (view.connected && !view.offline) {

@@ -2620,7 +2620,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       `/workspace/${encodeURIComponent(workspaceId)}/eigenwelt/usage`, { token, hostToken, method: "POST", body: action }),
     supportContact: (signal?: AbortSignal) => requestJson<{ contact: SupportContact | null }>(baseUrl, "/support/contact", { hostToken, signal }),
     // `reconnect`: offline, try to reach the platform now instead of at the next scheduled attempt.
-    eigenweltEntitlements: (workspaceId: string, opts?: { refresh?: boolean; reconnect?: boolean }) =>
+    eigenweltEntitlements: (workspaceId: string, opts?: { refresh?: boolean; reconnect?: "user" | "network" }) =>
       requestJson<EigenweltEntitlementsView>(
         baseUrl,
         `/workspace/${encodeURIComponent(workspaceId)}/eigenwelt/entitlements${eigenweltEntitlementsQuery(opts)}`,
@@ -3657,7 +3657,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
 
 export type LegalworkServerClient = ReturnType<typeof createLegalworkServerClient>;
 
-function eigenweltEntitlementsQuery(opts?: { refresh?: boolean; reconnect?: boolean }): string {
-  const params = [opts?.refresh ? "refresh=1" : "", opts?.reconnect ? "reconnect=1" : ""].filter(Boolean);
+function eigenweltEntitlementsQuery(opts?: { refresh?: boolean; reconnect?: "user" | "network" }): string {
+  const params = [opts?.refresh ? "refresh=1" : "", opts?.reconnect ? `reconnect=${opts.reconnect === "network" ? "network" : "1"}` : ""].filter(Boolean);
   return params.length ? `?${params.join("&")}` : "";
 }

@@ -86,8 +86,12 @@ export function reconnectNow(config: ServerConfig, reason: ReconnectReason): Pro
   const path = runtimeDbPath(config);
   const waiting = retryAt.get(path);
   if (!waiting) return null;
+  // An attempt already running may have started a moment before the network
+  // came back: when it fails, this request still gets its own attempt.
   const running = inFlight.get(path);
-  if (running) return running.run;
+  if (running) {
+    return running.run.then((token) => retryAt.has(path) ? reconnectNow(config, reason) ?? token : token);
+  }
   const wait = (reconnectAt.get(path) ?? Number.NEGATIVE_INFINITY) + RECONNECT_GAP_MS - Date.now();
   if (wait > 0) {
     if (!reconnectLater.has(path)) {
@@ -286,11 +290,12 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
 }
 
 export async function readFreshEntitlementsView(config: ServerConfig,
-  options?: { force?: boolean; reconnect?: boolean }): Promise<EigenweltEntitlementsView> {
+  options?: { force?: boolean; reconnect?: "user" | "network" }): Promise<EigenweltEntitlementsView> {
   try {
-    // The user asked (opened the account, pressed "Try again", sent a message):
-    // stop waiting now. The attempt replaces the forced refresh of this read.
-    const attempt = options?.reconnect ? reconnectNow(config, "user") : null;
+    // The user asked (opened the account, pressed "Try again", sent a message)
+    // or the browser reports the network back: stop waiting now. The attempt
+    // replaces the forced refresh of this read.
+    const attempt = options?.reconnect ? reconnectNow(config, options.reconnect) : null;
     if (attempt) await attempt;
     else await ensureFreshPlatformToken(config, { force: options?.force });
   }
