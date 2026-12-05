@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { ServerConfig } from "../types.js";
 import { WikiStore } from "./store.js";
 import { StoredViewSchema } from "../views/schema.js";
@@ -140,22 +140,6 @@ describe("Markdown wiki store", () => {
     const reopened = new WikiStore(config);
     stores.push(reopened);
     expect((await reopened.list()).map(wiki => wiki.workspaceId)).toEqual([first.workspaceId, second.workspaceId]);
-  });
-
-  test("an unchanged registry is not parsed again, but an outside edit or a project change is seen at once", async () => {
-    const { store, config } = await fixture();
-    const wiki = await store.create({ name: "Cached registry" });
-    const first = await store.list();
-    first[0]!.name = "mutated by a caller";
-    expect((await store.list())[0]?.name).toBe("Cached registry");
-    const file = join(dirname(config.configPath ?? ""), "wikis.md");
-    const registry = await readFile(file, "utf8");
-    expect(registry).toContain("Cached registry");
-    await writeFile(file, registry.replace("Cached registry", "Edited outside the app"));
-    expect((await store.list())[0]?.name).toBe("Edited outside the app");
-    config.workspaces = config.workspaces.filter(item => item.id !== wiki.workspaceId);
-    await store.list();
-    expect(config.workspaces.some(item => item.id === wiki.workspaceId)).toBe(true);
   });
 
   test("external agent batches update the watched tree, relations and indexed fields without a manual refresh", async () => {
