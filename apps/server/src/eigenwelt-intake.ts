@@ -184,7 +184,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // Entitlement + client
 // ---------------------------------------------------------------------------
 
-export type IntakeClient = { platformURL: string; platformToken: string; signal?: AbortSignal };
+export type IntakeClient = {
+  platformURL: string;
+  platformToken: string;
+  signal?: AbortSignal;
+  /**
+   * The current token for this client's address, refreshed first when `force`
+   * (after a 401) or when it is about to run out; null when there is none or
+   * the firm's data moved elsewhere. A client with it outlives its first
+   * token: a 401 is refreshed once and the request sent again.
+   */
+  renew?: (force: boolean) => Promise<string | null>;
+};
 
 /**
  * Build a platform client from a stored connection, or fail with a clear 403.
@@ -238,6 +249,25 @@ export async function intakeFetch(
   method: string,
   path: string,
   init: IntakeFetchInit = {},
+): Promise<Response> {
+  const used = client.platformToken;
+  try {
+    return await intakeSend(client, method, path, init);
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 401) || !client.renew) throw error;
+    // Expired between rounds or mid-round: refresh once, and send it again with the new token.
+    const fresh = client.platformToken !== used ? client.platformToken : await client.renew(true).catch(() => null);
+    if (!fresh || fresh === used) throw error;
+    client.platformToken = fresh;
+    return intakeSend(client, method, path, init);
+  }
+}
+
+async function intakeSend(
+  client: IntakeClient,
+  method: string,
+  path: string,
+  init: IntakeFetchInit,
 ): Promise<Response> {
   const timesheet = path === "/api/back-office/timesheet" || path.startsWith("/api/back-office/timesheet?");
   const requestId = timesheet ? randomUUID() : undefined;
