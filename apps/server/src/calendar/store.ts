@@ -19,7 +19,7 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 type WriteLinks = (db: SqliteHandle, id: string) => void;
 export class CalendarStore {
   private constructor(private db: SqliteHandle) {}
-  private readonly parsedForReminders = new Map<string, { data: string; item: CalendarItem }>();
+  private readonly parsedForReminders = new Map<string, { fingerprint: string; item: CalendarItem }>();
   static async open(path: string) {
     await mkdir(dirname(path), { recursive: true });
     const db = await openSqlite(path);
@@ -44,19 +44,24 @@ export class CalendarStore {
   /**
    * Active entries that have reminders: the only ones the reminder claim can act on (imported entries have none).
    * The claim runs every minute over all projects, so the text test skips entries without reminders before
-   * parsing, and parsed entries are kept until their stored text changes. Callers must not modify the result.
+   * parsing, and parsed entries are kept while their size, revision and update time are unchanged. Callers must not modify the result.
    */
   listWithReminders(projectId: string): readonly CalendarItem[] {
-    const result: CalendarItem[] = [];
-    for (const row of this.db.all(`SELECT id, data FROM calendar_items WHERE project_id = ? AND instr(data, '"reminders":[]') = 0`, [projectId])) {
-      const id = String(row.id), data = String(row.data), cached = this.parsedForReminders.get(id);
-      let item = cached?.data === data ? cached.item : null;
-      if (!item) {
-        item = CalendarItemSchema.parse(JSON.parse(data));
-        if (this.parsedForReminders.size >= 10000) this.parsedForReminders.clear();
-        this.parsedForReminders.set(id, { data, item });
-      }
-      if (item.status === "active" && !item.deletedAt && item.reminders.length) result.push(item);
+    const result: CalendarItem[] = [], stale: string[] = [];
+    // Compare a cheap fingerprint first and read the stored text only for entries that changed.
+    const rows = this.db.all(`SELECT id, length(data) AS size, json_extract(data, '$.revision') AS revision, json_extract(data, '$.updatedAt') AS updated
+      FROM calendar_items WHERE project_id = ? AND instr(data, '"reminders":[]') = 0`, [projectId]);
+    const fingerprints = new Map(rows.map(row => [String(row.id), `${row.size}|${row.revision}|${row.updated}`]));
+    for (const [id, fingerprint] of fingerprints) if (this.parsedForReminders.get(id)?.fingerprint !== fingerprint) stale.push(id);
+    if (this.parsedForReminders.size + stale.length > 10000) { this.parsedForReminders.clear(); stale.splice(0, stale.length, ...fingerprints.keys()); }
+    if (stale.length) for (const row of this.db.all(`SELECT id, data FROM calendar_items WHERE id IN (SELECT value FROM json_each(?))`, [JSON.stringify(stale)])) {
+      const id = String(row.id), fingerprint = fingerprints.get(id);
+      if (fingerprint === undefined) continue;
+      this.parsedForReminders.set(id, { fingerprint, item: CalendarItemSchema.parse(JSON.parse(String(row.data))) });
+    }
+    for (const id of fingerprints.keys()) {
+      const item = this.parsedForReminders.get(id)?.item;
+      if (item && item.status === "active" && !item.deletedAt && item.reminders.length) result.push(item);
     }
     return result;
   }

@@ -134,6 +134,10 @@ describe("reminder claim horizon", () => {
     db.import("project", calendar(series["daily UTC"][0]), "imported.ics");
     db.create("other", { title: "Other project", start: "2026-12-10" });
     expect(db.listWithReminders("project").map(item => item.id)).toEqual([reminded.id]);
+    const renamed = db.patch("project", reminded.id, { revision: reminded.revision, title: "Renamed" });
+    expect(db.listWithReminders("project").map(item => item.title)).toEqual(["Renamed"]);
+    db.patch("project", reminded.id, { revision: renamed.revision, reminders: [] });
+    expect(db.listWithReminders("project")).toEqual([]);
     expect(db.list("project").map(item => item.id)).toContain(silent.id);
   });
   test("queued reminders are written once per claim and stay delivered", async () => {
