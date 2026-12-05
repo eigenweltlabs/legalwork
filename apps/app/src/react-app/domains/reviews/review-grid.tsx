@@ -1,6 +1,6 @@
 import { reviewColumnLabel } from "./review-labels";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowLeft, ArrowRight, BookOpen, FileText, MoreHorizontal, Pencil, RotateCcw, Trash2, X, CircleCheck, ListFilter, Text, ChevronUp, ChevronDown, CalendarDays, Hash, Banknote, Percent, ListChecks, ScanText } from "lucide-react";
 import type { ReviewCell, ReviewColumn, ReviewDocument, SavedReview } from "@legalwork/types/reviews";
 import { incompatibleJevQuestion } from "@legalwork/types/reviews";
@@ -33,10 +33,20 @@ export function ReviewGrid({ review, onSelect, selected, onEdit, onSave, onColum
   const cells = useMemo(() => new Map(review.cells.map(cell => [`${cell.documentId}:${cell.columnKey}`, cell])), [review.cells]);
   const allSelected = review.documents.length > 0 && review.documents.every(document => selectedDocuments.includes(document.id));
   const someSelected = review.documents.some(document => selectedDocuments.includes(document.id));
+  // Scroll steps update the window in a normal render, not synchronously inside each scroll event.
   const rows = useVirtualizer({ count: review.documents.length, getScrollElement: () => scroll.current, estimateSize: () => 45,
-    getItemKey: index => review.documents[index].id, scrollMargin: 56, scrollPaddingStart: 56, overscan: 5, initialRect: { width: 1024, height: 600 } });
+    getItemKey: index => review.documents[index].id, scrollMargin: 56, scrollPaddingStart: 56, overscan: 5, initialRect: { width: 1024, height: 600 }, useFlushSync: false });
   const columns = useVirtualizer({ horizontal: true, count: review.columns.length, getScrollElement: () => scroll.current, estimateSize: () => 256,
-    getItemKey: index => review.columns[index].key, paddingStart: 256, paddingEnd: 40, scrollPaddingStart: 256, overscan: 1, initialRect: { width: 1024, height: 600 } });
+    getItemKey: index => review.columns[index].key, paddingStart: 256, paddingEnd: 40, scrollPaddingStart: 256, overscan: 1, initialRect: { width: 1024, height: 600 }, useFlushSync: false });
+  // Stable handlers so rows that did not change skip rendering while scrolling.
+  const latest = useRef({ onSelect, selectedDocuments, onSelectDocuments, requestPanelTab });
+  latest.current = { onSelect, selectedDocuments, onSelectDocuments, requestPanelTab };
+  const select = useCallback((cell: ReviewCell) => latest.current.onSelect(cell), []);
+  const toggleDocument = useCallback((id: string, checked: boolean) => {
+    const { selectedDocuments, onSelectDocuments } = latest.current;
+    onSelectDocuments(checked ? [...selectedDocuments, id] : selectedDocuments.filter(item => item !== id));
+  }, []);
+  const openTab = useCallback((tab: Parameters<typeof requestPanelTab>[0]) => latest.current.requestPanelTab(tab), []);
   const visibleRows = rows.getVirtualItems(), visibleColumns = columns.getVirtualItems();
   const top = visibleRows.length ? visibleRows[0].start - 56 : 0;
   const bottom = visibleRows.length ? rows.getTotalSize() - visibleRows[visibleRows.length - 1].end + 56 : 0;
@@ -92,28 +102,46 @@ export function ReviewGrid({ review, onSelect, selected, onEdit, onSave, onColum
       {top > 0 && <TableRow aria-hidden="true" className="hover:bg-transparent"><TableCell className="border-0 p-0" colSpan={visibleColumns.length + 2 + Number(left > 0) + Number(right > 0)} style={{ height: top }} /></TableRow>}
       {visibleRows.map(item => {
         const document = review.documents[item.index];
-        return <TableRow key={document.id} aria-rowindex={item.index + 2} style={{ height: 45 }} data-state={selectedDocuments.includes(document.id) ? "selected" : undefined} className="group hover:bg-muted/25">
-          <TableCell aria-colindex={1} className="sticky left-0 z-20 w-64 min-w-64 max-w-64 border-b border-r bg-background px-3 py-0 group-data-[state=selected]:bg-muted [&:has([role=checkbox])]:pe-3">
-            <div className="flex h-11 items-center gap-3"><Checkbox aria-label={t("review.select_document", { name: document.name })} checked={selectedDocuments.includes(document.id)} onCheckedChange={checked => onSelectDocuments(checked ? [...selectedDocuments, document.id] : selectedDocuments.filter(id => id !== document.id))} />
-              <button className="flex min-w-0 flex-1 items-center gap-2 text-left hover:underline" title={document.error || document.name} onClick={() => requestPanelTab({ id: `review-document:${review.id}:${document.id}`, type: "artifact", label: document.name, value: document.path, preview: classifyOpenTarget(document.path, "file") })}><FileText className="size-3.5 shrink-0 text-muted-foreground" /><span className="min-w-0"><span className="block truncate">{document.name}</span>{document.status === "preparing" && <span className="block truncate text-[10px] text-muted-foreground">{t("review.pages", { done: document.completedPages, total: document.pageCount })}</span>}{document.error ? <span className="block truncate text-[10px] text-warning">{document.error}</span> : document.status === "needs_review" && <span className="block truncate text-[10px] text-warning">{t("review.document_needs_review")}</span>}</span></button>
-              {recognizable(document) && <Button variant="ghost" size="icon-sm" className={cn("shrink-0", document.status === "needs_review" ? "text-warning" : "text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100")} aria-label={t("review.recognized_text")} title={t("review.recognized_text")} onClick={() => requestPanelTab(recognitionTab(review, document))}><ScanText className="size-3.5" /></Button>}
-            </div>
-          </TableCell>
-          {left > 0 && <TableCell aria-hidden="true" className="border-b p-0" style={{ width: left }} />}
-          {visibleColumns.map(itemColumn => {
-            const column = review.columns[itemColumn.index], cell = cells.get(`${document.id}:${column.key}`);
-            const active = selected?.documentId === document.id && selected.columnKey === column.key;
-            const excluded = review.settings.mode === "jev" && incompatibleJevQuestion(column);
-            return <TableCell key={column.key} aria-colindex={itemColumn.index + 2} data-review-row={item.index} data-review-column={itemColumn.index} className={cn("w-64 min-w-64 max-w-64 border-b border-r border-r-border/40 p-0", excluded ? "bg-muted/60 text-muted-foreground" : active && "bg-accent")}>{cell && <ReviewCellPreview cell={cell} excluded={excluded} label={`${document.name}: ${column.label}`} onDetails={() => onSelect(cell)} />}</TableCell>;
-          })}
-          {right > 0 && <TableCell aria-hidden="true" className="border-b p-0" style={{ width: right }} />}
-          <TableCell aria-colindex={review.columns.length + 2} className="border-b p-0" />
-        </TableRow>;
+        return <ReviewGridRow key={document.id} review={review} document={document} rowIndex={item.index} cells={cells}
+          firstColumn={visibleColumns[0]?.index ?? 0} lastColumn={visibleColumns.at(-1)?.index ?? -1} left={left} right={right}
+          checked={selectedDocuments.includes(document.id)} activeColumn={selected?.documentId === document.id ? selected.columnKey : undefined}
+          onSelect={select} onToggle={toggleDocument} onOpen={openTab} />;
       })}
       {bottom > 0 && <TableRow aria-hidden="true" className="hover:bg-transparent"><TableCell className="border-0 p-0" colSpan={visibleColumns.length + 2 + Number(left > 0) + Number(right > 0)} style={{ height: bottom }} /></TableRow>}
     </TableBody>
   </Table>;
 }
+
+type ReviewGridRowProps = {
+  review: SavedReview; document: ReviewDocument; rowIndex: number; cells: Map<string, ReviewCell>;
+  /** Visible column window (inclusive); the virtual columns are contiguous. */
+  firstColumn: number; lastColumn: number; left: number; right: number;
+  checked: boolean; activeColumn?: string;
+  onSelect: (cell: ReviewCell) => void; onToggle: (id: string, checked: boolean) => void;
+  onOpen: (tab: Parameters<ReturnType<typeof useRequestPanelTab>>[0]) => void;
+};
+
+/** One document row; re-renders only when its data, selection or column window change. */
+const ReviewGridRow = memo(function ReviewGridRow({ review, document, rowIndex, cells, firstColumn, lastColumn, left, right, checked, activeColumn, onSelect, onToggle, onOpen }: ReviewGridRowProps) {
+  const columnIndexes = lastColumn < firstColumn ? [] : Array.from({ length: lastColumn - firstColumn + 1 }, (_, offset) => firstColumn + offset);
+  return <TableRow aria-rowindex={rowIndex + 2} style={{ height: 45 }} data-state={checked ? "selected" : undefined} className="group hover:bg-muted/25">
+    <TableCell aria-colindex={1} className="sticky left-0 z-20 w-64 min-w-64 max-w-64 border-b border-r bg-background px-3 py-0 group-data-[state=selected]:bg-muted [&:has([role=checkbox])]:pe-3">
+      <div className="flex h-11 items-center gap-3"><Checkbox aria-label={t("review.select_document", { name: document.name })} checked={checked} onCheckedChange={next => onToggle(document.id, next)} />
+        <button className="flex min-w-0 flex-1 items-center gap-2 text-left hover:underline" title={document.error || document.name} onClick={() => onOpen({ id: `review-document:${review.id}:${document.id}`, type: "artifact", label: document.name, value: document.path, preview: classifyOpenTarget(document.path, "file") })}><FileText className="size-3.5 shrink-0 text-muted-foreground" /><span className="min-w-0"><span className="block truncate">{document.name}</span>{document.status === "preparing" && <span className="block truncate text-[10px] text-muted-foreground">{t("review.pages", { done: document.completedPages, total: document.pageCount })}</span>}{document.error ? <span className="block truncate text-[10px] text-warning">{document.error}</span> : document.status === "needs_review" && <span className="block truncate text-[10px] text-warning">{t("review.document_needs_review")}</span>}</span></button>
+        {recognizable(document) && <Button variant="ghost" size="icon-sm" className={cn("shrink-0", document.status === "needs_review" ? "text-warning" : "text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100")} aria-label={t("review.recognized_text")} title={t("review.recognized_text")} onClick={() => onOpen(recognitionTab(review, document))}><ScanText className="size-3.5" /></Button>}
+      </div>
+    </TableCell>
+    {left > 0 && <TableCell aria-hidden="true" className="border-b p-0" style={{ width: left }} />}
+    {columnIndexes.map(columnIndex => {
+      const column = review.columns[columnIndex], cell = cells.get(`${document.id}:${column.key}`);
+      const active = activeColumn === column.key;
+      const excluded = review.settings.mode === "jev" && incompatibleJevQuestion(column);
+      return <TableCell key={column.key} aria-colindex={columnIndex + 2} data-review-row={rowIndex} data-review-column={columnIndex} className={cn("w-64 min-w-64 max-w-64 border-b border-r border-r-border/40 p-0", excluded ? "bg-muted/60 text-muted-foreground" : active && "bg-accent")}>{cell && <ReviewCellPreview cell={cell} excluded={excluded} label={`${document.name}: ${column.label}`} onDetails={onSelect} />}</TableCell>;
+    })}
+    {right > 0 && <TableCell aria-hidden="true" className="border-b p-0" style={{ width: right }} />}
+    <TableCell aria-colindex={review.columns.length + 2} className="border-b p-0" />
+  </TableRow>;
+});
 
 export function ReviewCellDetail({ client, workspaceId, review, cell, onClose, onRerun, onNavigate, busy }: { client: LegalworkServerClient; workspaceId: string; review: SavedReview; cell: ReviewCell; onClose: () => void; onRerun: () => void; onNavigate: (cell: ReviewCell) => void; busy: boolean }) {
   const requestPanelTab = useRequestPanelTab();
