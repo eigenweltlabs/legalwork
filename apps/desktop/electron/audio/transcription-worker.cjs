@@ -20,6 +20,7 @@
  *   in : { type: "drop", streamId }                       // discard stream state
  *   out: { type: "ready" } | { type: "load-error", error }
  *   out: { type: "partial" | "segment", streamId, text, startMs, endMs }
+ *        (segment also: decodeMs, audioMs — decode wall time and decoded audio, for speed measurement)
  *   out: { type: "finalized", streamId }
  *   out: { type: "busy" }                                 // heartbeat while decodes are queued
  */
@@ -294,12 +295,16 @@ function drainVadSegments(state) {
     void enqueueDecode(async () => {
       if (!recognizer) return;
       try {
+        const decodeStarted = performance.now();
         const text = await decodeSamples(samples);
+        const decodeMs = Math.round(performance.now() - decodeStarted);
         if (text) {
           send({
             type: "segment",
             streamId: state.streamId,
             id: `seg-${++segmentCounter}`,
+            decodeMs,
+            audioMs: msFromSamples(samples.length),
             generation,
             speaker: identifySpeaker(state.streamId, speech),
             text,
