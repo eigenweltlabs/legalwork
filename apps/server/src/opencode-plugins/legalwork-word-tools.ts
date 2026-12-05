@@ -62,7 +62,8 @@ const readDocumentArgs = z.object({
     .min(1_000)
     .max(200_000)
     .optional()
-    .describe("Maximum number of characters to return. Defaults to 30000; the result reports if it was truncated."),
+    .describe("Maximum number of characters to return. Defaults to 30000."),
+  offset: z.number().int().min(0).optional().describe("Character offset to start at. Pass the previous result's next_offset to read the next page."),
 });
 
 const searchArgs = z.object({
@@ -170,7 +171,7 @@ export default Plugin.define({
       editor.add(nativeTool(ctx, {
         name: "word_read_document",
         description:
-          "Read the text of the Microsoft Word document currently open next to the LegalWork pane. Returns the document text (possibly truncated), its length, and the document URL. Use this before any edit so anchors are exact.",
+          "Read the text of the Microsoft Word document currently open next to the LegalWork pane. Returns one page of text, its length, and the document URL; next_offset is set while more text follows. Use this before any edit so anchors are exact.",
         schema: readDocumentArgs,
         async execute(args, context) {
           return callOfficeTool(context, "word_read_document", args);
