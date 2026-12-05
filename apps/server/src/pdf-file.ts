@@ -1,9 +1,8 @@
 import { readSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
-import { createCanvas, ImageData } from "@napi-rs/canvas";
-import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
-import { pdfAsset } from "./document-preparation/pdf-assets.js";
+import type { WrappedPdfiumModule } from "@embedpdf/pdfium";
+import { nativeCanvas, pdfAsset } from "./document-preparation/lazy-assets.js";
 import type { RenderedDocument } from "./document-preparation/render.js";
 import { ApiError } from "./errors.js";
 import { PDF_IN_MEMORY_MAX_BYTES } from "./pdf-read-schema.js";
@@ -25,7 +24,8 @@ export class PdfFile {
 
   static async open(handle: FileHandle, size: number, signal: AbortSignal) {
     signal.throwIfAborted();
-    const engine = await init({ wasmBinary: pdfAsset("pdfium.wasm") });
+    const { init } = await import("@embedpdf/pdfium");
+    const engine = await init({ wasmBinary: await pdfAsset("pdfium.wasm") });
     engine.PDFiumExt_Init();
     const runtime = engine.pdfium, access = runtime.wasmExports.malloc(12);
     const budget = { remaining: PDF_IN_MEMORY_MAX_BYTES, exceeded: false };
@@ -136,6 +136,7 @@ export class PdfFile {
           this.checkBudget();
           const pointer = this.engine.FPDFBitmap_GetBuffer(bitmap);
           const pixels = new Uint8ClampedArray(heap(this.engine).slice(pointer, pointer + width * height * 4));
+          const { createCanvas, ImageData } = await nativeCanvas();
           const canvas = createCanvas(width, height);
           canvas.getContext("2d").putImageData(new ImageData(pixels, width, height), 0, 0);
           signal.throwIfAborted();

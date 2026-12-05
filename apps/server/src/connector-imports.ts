@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parse as parseToml } from "smol-toml";
 import type { PluginImportCandidate, PluginImportConnector, PluginImportProvider } from "@legalwork/types/plugin-import";
 import { ApiError } from "./errors.js";
 import { connectorConfigVariables, isCredentialHeader } from "./connector-config.js";
@@ -19,7 +18,7 @@ async function readConfig(path: string): Promise<Record<string, unknown>> {
   if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_CONFIG_BYTES) throw new Error("Not an ordinary connector configuration file.");
   const text = await readFile(path, "utf8");
   if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) throw new Error("Connector configuration is too large.");
-  const parsed: unknown = /\.toml$/i.test(path) ? parseToml(text) : JSON.parse(text);
+  const parsed: unknown = /\.toml$/i.test(path) ? (await import("smol-toml")).parse(text) : JSON.parse(text);
   if (!record(parsed)) throw new Error("Expected a configuration object.");
   return parsed;
 }

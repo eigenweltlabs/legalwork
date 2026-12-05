@@ -9,7 +9,7 @@ import { renderEml, type EmailAttachment } from "./eml.js";
 import { EmailDraftSchema } from "./schema.js";
 import { z } from "zod";
 import { workspaceFileRoot } from "../project-storage-paths.js";
-import PostalMime, { type Address } from "postal-mime";
+import type { Address } from "postal-mime";
 import { connectorMailDraftTargetSchema, connectorCalendarDraftTargetSchema, connectorDraftDeliverySchema } from "../connectors/schema.js";
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -105,6 +105,8 @@ export function editableDraftMetadata(current: unknown) {
 /** Called inside the draft write lock; retain the provider MIME exactly, including inline parts. */
 export async function prepareEmailDraftReload(root: string, draft: EmailDraft, content: Buffer) {
   if (content.length > 25 * 1024 * 1024) throw new ApiError(413, "connector_email_size", "This mailbox draft is too large to reload.");
+  // The MIME parser loads with the first reload, not with the server.
+  const { default: PostalMime } = await import("postal-mime");
   const message = await PostalMime.parse(content, { attachmentEncoding: "base64", maxNestingDepth: 32, maxHeadersSize: 256 * 1024, forceRfc822Attachments: true, maxRfc822NestingDepth: 0 })
     .catch(() => { throw new ApiError(502, "connector_api_invalid", "The mailbox draft could not be read. Open it in the mail app to review it."); });
   const addresses = (items: Address[]) => items.flatMap(item => item.group ?? [item]).map(item => item.name ? `${JSON.stringify(item.name)} <${item.address}>` : item.address).join(", ");
