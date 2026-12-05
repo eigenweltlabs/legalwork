@@ -23,7 +23,7 @@ import { getReactQueryClient } from "../../infra/query-client";
 const EIGENWELT_ENTITLEMENTS_ROOT = ["eigenwelt-entitlements"] as const;
 let lastAccessErrorRefreshAt = 0;
 /** The next account read asks the server to reconnect now (see `reconnectEigenweltIfOffline`). */
-let reconnectRequested = false;
+let reconnectRequested: "user" | "network" | null = null;
 let onlineListenerInstalled = false;
 
 /**
@@ -32,18 +32,18 @@ let onlineListenerInstalled = false;
  * platform (opens the account, presses "Try again", sends a message), ask it
  * to try now. The server allows one such attempt per 5 s; online this does nothing.
  */
-export function reconnectEigenweltIfOffline() {
+export function reconnectEigenweltIfOffline(reason: "user" | "network" = "user") {
   const queryClient = getReactQueryClient();
   const view = queryClient.getQueryData<EigenweltEntitlementsView>(EIGENWELT_ENTITLEMENTS_ROOT);
   if (!view?.offline && !view?.reconnecting) return;
-  reconnectRequested = true;
-  void queryClient.refetchQueries({ queryKey: EIGENWELT_ENTITLEMENTS_ROOT });
+  reconnectRequested = reconnectRequested === "network" ? "network" : reason;
+  void queryClient.invalidateQueries({ queryKey: EIGENWELT_ENTITLEMENTS_ROOT });
 }
 
 function listenForNetworkBack() {
   if (onlineListenerInstalled || typeof window === "undefined") return;
   onlineListenerInstalled = true;
-  window.addEventListener("online", () => reconnectEigenweltIfOffline());
+  window.addEventListener("online", () => reconnectEigenweltIfOffline("network"));
 }
 
 export function supportAccountQueryOptions() {
@@ -110,11 +110,14 @@ export function eigenweltEntitlementsQueryOptions(input: {
     refetchInterval: (query) => query.state.data?.offline ? 5_000 : query.state.data?.reconnecting ? 15_000 : 5 * 60_000,
     queryFn: async (): Promise<EigenweltEntitlementsView> => {
       if (!input.client || !input.workspaceId) {
-        return { entitlements: null, account: null, platformURL: null, connected: false };
+        // The cache entry is shared: a read started with another caller's
+        // options that has no client must not turn a signed-in view into "signed out".
+        return getReactQueryClient().getQueryData<EigenweltEntitlementsView>(EIGENWELT_ENTITLEMENTS_ROOT)
+          ?? { entitlements: null, account: null, platformURL: null, connected: false };
       }
       const reconnect = reconnectRequested;
-      reconnectRequested = false;
-      return input.client.eigenweltEntitlements(input.workspaceId, { refresh: true, ...(reconnect ? { reconnect: true } : {}) });
+      reconnectRequested = null;
+      return input.client.eigenweltEntitlements(input.workspaceId, { refresh: true, ...(reconnect ? { reconnect } : {}) });
     },
   });
 }
