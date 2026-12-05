@@ -195,80 +195,6 @@ export type DesktopBootstrapConfig = {
   requireSignin: boolean;
 };
 
-export type OrchestratorDetachedHost = {
-  legalworkUrl: string;
-  token: string;
-  ownerToken?: string | null;
-  hostToken: string;
-  port: number;
-  /** "none" | "docker" | "microsandbox" today; kept open like WorkspaceWire. */
-  sandboxBackend?: string | null;
-  sandboxRunId?: string | null;
-  sandboxContainerName?: string | null;
-};
-
-export type SandboxDoctorResult = {
-  installed: boolean;
-  daemonRunning: boolean;
-  permissionOk: boolean;
-  ready: boolean;
-  clientVersion?: string | null;
-  serverVersion?: string | null;
-  error?: string | null;
-  debug?: {
-    candidates: string[];
-    selectedBin?: string | null;
-    versionCommand?: {
-      status: number;
-      stdout: string;
-      stderr: string;
-    } | null;
-    infoCommand?: {
-      status: number;
-      stdout: string;
-      stderr: string;
-    } | null;
-  } | null;
-};
-
-export type LegalworkDockerCleanupResult = {
-  candidates: string[];
-  removed: string[];
-  errors: string[];
-};
-
-export type SandboxDebugProbeResult = {
-  startedAt: number;
-  finishedAt: number;
-  runId: string;
-  workspacePath: string;
-  ready: boolean;
-  doctor: SandboxDoctorResult;
-  detachedHost?: OrchestratorDetachedHost | null;
-  dockerInspect?: {
-    status: number;
-    stdout: string;
-    stderr: string;
-  } | null;
-  dockerLogs?: {
-    status: number;
-    stdout: string;
-    stderr: string;
-  } | null;
-  cleanup: {
-    containerName?: string | null;
-    containerRemoved: boolean;
-    removeResult?: {
-      status: number;
-      stdout: string;
-      stderr: string;
-    } | null;
-    workspaceRemoved: boolean;
-    errors: string[];
-  };
-  error?: string | null;
-};
-
 export type ExecResult = {
   ok: boolean;
   status: number;
@@ -492,10 +418,6 @@ export type DesktopCommandMap = {
   orchestratorStatus: { args: []; result: unknown };
   orchestratorWorkspaceActivate: { args: [input?: Record<string, unknown>]; result: unknown };
   orchestratorInstanceDispose: { args: [instanceId: string]; result: unknown };
-  orchestratorStartDetached: {
-    args: [input?: Record<string, unknown>];
-    result: OrchestratorDetachedHost;
-  };
 
   // App / bridge info
   appBuildInfo: { args: []; result: AppBuildInfo };
@@ -525,12 +447,6 @@ export type DesktopCommandMap = {
     result: DesktopBootstrapConfig;
   };
   nukeLegalworkAndOpencodeConfigAndExit: { args: []; result: unknown };
-
-  // Sandbox
-  sandboxDoctor: { args: []; result: SandboxDoctorResult };
-  sandboxStop: { args: [runId: string]; result: unknown };
-  sandboxCleanupLegalworkContainers: { args: []; result: LegalworkDockerCleanupResult };
-  sandboxDebugProbe: { args: []; result: SandboxDebugProbeResult };
 
   // Legalwork server sidecar
   legalworkServerInfo: { args: []; result: LegalworkServerInfo };
