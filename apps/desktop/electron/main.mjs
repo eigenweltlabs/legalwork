@@ -29,6 +29,7 @@ import { CommunicationNotifications } from "./communication-notifications.mjs";
 import { configureRemoteDebugging } from "./remote-debugging.mjs";
 import { configureFakeMediaForTests, installMediaPermissionHandlers } from "./media-permissions.mjs";
 import { appendLoopbackFeatureFlags, disableLoopbackAudio, enableLoopbackAudio, isLoopbackCaptureArmed } from "./audio/loopback.mjs";
+import { appendFeatures, isFeatureSwitch } from "./chromium-features.mjs";
 import { captureAuthStatus, openCapturePermissionSettings, requestCapturePermission } from "./audio/capture-permissions.mjs";
 import { DictationPermissions } from "./audio/dictation-permissions.mjs";
 import { AppAudioTap } from "./audio/app-audio.mjs";
@@ -612,9 +613,10 @@ nativeTheme.on("updated", applyDockIcon);
 
 // Windows are throttled while hidden (backgroundThrottling). Chromium's native
 // occlusion tracking can report a maximised, foreground window as hidden and
-// stop painting it (seen on Windows Server VMs without a viewer); a minimised
-// window is reported hidden without it. Only minimising hides the window here.
-if (process.platform === "win32") app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+// stop painting it (seen on a Windows Server VM's console session); a minimised
+// window is reported hidden without it. Only minimising hides the window here:
+// a window that is visible but covered by another one is not throttled.
+if (process.platform === "win32") appendFeatures(app, "disable-features", ["CalculateNativeWinOcclusion"]);
 
 // Apply extra Chromium flags from ELECTRON_EXTRA_LAUNCH_ARGS.
 // Used in headless environments to pass e.g. --disable-gpu.
@@ -624,9 +626,9 @@ if (extraLaunchArgs) {
     const cleaned = arg.replace(/^--/, "");
     if (!cleaned) continue;
     const eqIdx = cleaned.indexOf("=");
-    if (eqIdx > 0) {
-      app.commandLine.appendSwitch(cleaned.slice(0, eqIdx), cleaned.slice(eqIdx + 1));
-    } else {
+    if (eqIdx > 0 && isFeatureSwitch(cleaned.slice(0, eqIdx))) {
+      appendFeatures(app, cleaned.slice(0, eqIdx) === "enable-features" ? "enable-features" : "disable-features", cleaned.slice(eqIdx + 1).split(","));
+    } else if (eqIdx > 0) {
       app.commandLine.appendSwitch(cleaned);
     }
   }
