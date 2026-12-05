@@ -89,7 +89,7 @@ export function AssistantNotificationsListener() {
       finally {
         running = false;
         // While the server announces chat changes, read only when it does; poll only while the line is down.
-        if (!stopped && (pending || (!useSyncEventsLive.getState().live && document.visibilityState !== "hidden"))) { timer = setTimeout(() => void poll(), pending ? 0 : 5000); pending = false; }
+        if (!stopped && (pending || (!useSyncEventsLive.getState().live && document.visibilityState !== "hidden"))) { const now = pending; timer = setTimeout(() => { if (now || document.visibilityState !== "hidden") void poll(); }, pending ? 0 : 5000); pending = false; }
       }
     };
     const unsubscribe = onSyncPoke(poke => {

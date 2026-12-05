@@ -40,7 +40,7 @@ export function useCalendarReminderClaims(client: LegalworkServerClient | null, 
       finally {
         running = false;
         // A hidden window claims when the server announces a due reminder, and once when shown again.
-        if (!cancelled && document.visibilityState !== "hidden") timer = setTimeout(() => void claim(), useSyncEventsLive.getState().live ? LIVE_RECONCILE_MS : OFFLINE_POLL_MS);
+        if (!cancelled && document.visibilityState !== "hidden") timer = setTimeout(() => { if (document.visibilityState !== "hidden") void claim(); }, useSyncEventsLive.getState().live ? LIVE_RECONCILE_MS : OFFLINE_POLL_MS);
       }
     };
     const unsubscribe = onSyncPoke(poke => { if (poke.reminders || poke.resync) void claim(); });

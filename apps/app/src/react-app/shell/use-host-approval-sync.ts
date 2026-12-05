@@ -45,7 +45,7 @@ export function createHostApprovalFeed(refresh: Refresh = refreshHostApprovals, 
       const again = pending || revision !== started;
       pending = false;
       // A hidden window does not reconcile on the timer; it reads once when shown again.
-      if (sources.size && (again || ((waiting || !live()) && !documentHidden()))) timer = setTimeout(() => void run(), again ? 0 : interval);
+      if (sources.size && (again || ((waiting || !live()) && !documentHidden()))) timer = setTimeout(() => { if (again || !documentHidden()) void run(); }, again ? 0 : interval);
     }
   };
   const start = () => {
