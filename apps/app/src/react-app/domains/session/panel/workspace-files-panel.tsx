@@ -52,7 +52,7 @@ type WorkspaceFilesPanelProps = {
 };
 
 const SKELETON_ROW_WIDTHS = ["56%", "72%", "44%", "64%", "38%", "52%"];
-/** One file or folder row (`FileBrowserRow`, min-h-9); rows are measured once they are shown. */
+/** One file or folder row (`FileBrowserRow`, h-9): fixed, so no row is measured (a layout read per row). */
 const ROW_HEIGHT = 36;
 
 // Remember the folder when navigating away from a workspace and back.
@@ -389,7 +389,7 @@ function WorkspaceFilesPanelContent({
               <div ref={entriesRef} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
                 {virtualizer.getVirtualItems().map(item => {
                   const entry = visibleEntries[item.index];
-                  return entry ? <div key={item.key} ref={virtualizer.measureElement} data-index={item.index} className="absolute left-0 top-0 w-full" style={{ transform: `translateY(${item.start - scrollMargin}px)` }}>
+                  return entry ? <div key={item.key} data-index={item.index} className="absolute left-0 top-0 w-full overflow-hidden" style={{ height: ROW_HEIGHT, transform: `translateY(${item.start - scrollMargin}px)` }}>
                     {renderEntry(entry)}
                   </div> : null;
                 })}

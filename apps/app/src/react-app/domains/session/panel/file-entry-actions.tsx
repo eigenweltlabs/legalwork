@@ -25,13 +25,14 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
   const [transfer, setTransfer] = useState<"copy" | "link" | null>(null);
   // An explicit label element: without one the checkbox looks for a <label> after every render (`element.labels`), per row.
   const labelId = useId();
-  // A list row's menu is mounted when the row is first pointed at or focused, not for every row scrolled past.
+  // A list row's checkbox and menu are mounted when the row is first pointed at or focused (or while files are
+  // selected), not for every row scrolled past. A stand-in that took focus hands it to the real control.
   const [menuMounted, setMenuMounted] = useState(false);
-  const focusMenu = useRef(false);
+  const focusTarget = useRef<string | null>(null);
   useEffect(() => {
-    if (!menuMounted || !focusMenu.current) return;
-    focusMenu.current = false;
-    element.current?.querySelector<HTMLElement>("[data-file-actions-trigger]")?.focus();
+    if (!menuMounted || !focusTarget.current) return;
+    element.current?.querySelector<HTMLElement>(focusTarget.current)?.focus();
+    focusTarget.current = null;
   }, [menuMounted, element]);
   const pins = useFilePins();
   const pinned = Boolean(pin && pins.some(item => filePinKey(item) === filePinKey(pin)));
@@ -51,7 +52,7 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
   const menuLabel = t("project_browser.file_actions", { name });
   const menu = <DropdownMenu><DropdownMenuTrigger render={<Button data-file-actions-trigger variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={menuLabel}><MoreHorizontal className="size-4" /></Button>} /><DropdownMenuContent align="end">{content(false)}</DropdownMenuContent></DropdownMenu>;
   if (toolbar) return menu;
-  const rowMenu = menuMounted ? menu : <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={menuLabel} aria-haspopup="menu" onFocus={() => { focusMenu.current = true; }}><MoreHorizontal className="size-4" /></Button>;
+  const rowMenu = menuMounted ? menu : <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={menuLabel} aria-haspopup="menu" onFocus={() => { focusTarget.current = "[data-file-actions-trigger]"; }}><MoreHorizontal className="size-4" /></Button>;
   if (contextOnly) return <ContextMenu>
     <ContextMenuTrigger render={<div className={className} />}>{children}</ContextMenuTrigger>
     <ContextMenuContent>{content(true)}</ContextMenuContent>
@@ -71,7 +72,9 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
         }
       }}>
       {selection && key && onOpen && <span id={labelId} hidden>{t("project_browser.select_item", { name })}</span>}
-      {selection && key && onOpen && <Checkbox className="ml-2 mr-1" aria-labelledby={labelId} checked={selected} onCheckedChange={(_checked, details) => selection.toggle(key, details.event instanceof MouseEvent && details.event.shiftKey, element.current)} />}
+      {selection && key && onOpen && (menuMounted || selection.ids.length > 0
+        ? <Checkbox className="ml-2 mr-1" aria-labelledby={labelId} checked={selected} onCheckedChange={(_checked, details) => selection.toggle(key, details.event instanceof MouseEvent && details.event.shiftKey, element.current)} />
+        : <span role="checkbox" aria-checked="false" aria-labelledby={labelId} tabIndex={0} className="ml-2 mr-1 size-4 shrink-0 rounded-[5px] bg-input/90" onFocus={() => { focusTarget.current = '[data-slot="checkbox"]'; }} />)}
       <div className="min-w-0 flex-1" onClickCapture={event => {
         if (selection && key && onOpen && (event.metaKey || event.ctrlKey || event.shiftKey || selection.ids.length)) {
           event.preventDefault(); event.stopPropagation(); selection.toggle(key, event.shiftKey, element.current);
