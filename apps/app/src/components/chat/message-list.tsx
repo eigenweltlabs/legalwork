@@ -145,8 +145,9 @@ import { assistantMessageSender } from "@/react-app/domains/session/sync/assista
 import { PromptCostRow } from "./cost-indicator";
 import { useSessionCosts } from "@/react-app/domains/session/surface/session-costs";
 
-function MessageTimestamp({ message, className }: { message: UIMessage; className?: string }) {
-  const created = getMessageCreated(message)
+// Memoised on the time value: every row re-rendered and re-formatted its
+// timestamp on each streamed update.
+const MessageTimestamp = React.memo(function MessageTimestamp({ created, className }: { created: number | null; className?: string }) {
   if (created === null) return null
 
   return (
@@ -160,7 +161,7 @@ function MessageTimestamp({ message, className }: { message: UIMessage; classNam
       {formatMessageTimestamp(created)}
     </span>
   )
-}
+})
 
 interface ToolMessageProps {
   part: ToolUIPart | DynamicToolUIPart
@@ -692,7 +693,7 @@ const UserMessage = React.memo(
                     assistantChat && "pointer-events-none absolute right-0 -bottom-4 z-10 group-hover:pointer-events-auto focus-within:pointer-events-auto"
                   )}
                 >
-                  <MessageTimestamp message={message} className="mr-1.5" />
+                  <MessageTimestamp created={getMessageCreated(message)} className="mr-1.5" />
                   <CopyMessageButton messages={[message]} />
                   {messageText && !localOutgoing && (assistantChat || !isStreaming) ? (
                     <MessageAction tooltip={t("message_list.edit_message")}>
@@ -907,14 +908,24 @@ const EMPTY_MESSAGES: UIMessage[] = []
 
 interface AssistantMessageGroupProps {
   items: UIMessageWithIndex[]
-  messages: UIMessage[]
+  /** Index of the transcript's last message; -1 for groups that cannot hold it. */
+  lastMessageIndex: number
+  /** The user message this turn answers. */
+  promptId?: string
   isStreaming: boolean
   showTyping?: boolean
 }
 
-function MessageGroup({
+function sameGroupItems(a: UIMessageWithIndex[], b: UIMessageWithIndex[]) {
+  return a.length === b.length && a.every((item, index) => item.message === b[index]?.message && item.index === b[index]?.index)
+}
+
+// Groups are rebuilt on every transcript update; only a group whose messages
+// changed re-renders, so a streamed token touches the live turn alone.
+const MessageGroup = React.memo(function MessageGroup({
   items,
-  messages,
+  lastMessageIndex,
+  promptId,
   isStreaming,
   showTyping = false,
 }: AssistantMessageGroupProps) {
@@ -923,7 +934,7 @@ function MessageGroup({
   const displayItems = React.useMemo(() => groupAssistantToolRuns(items, showThinking), [items, showThinking])
   const searchLimit = webSearchUsageLimitError(items.flatMap(item => item.message.parts));
   const lastItem = items[items.length - 1]
-  const isLiveGroup = isStreaming && lastItem?.index === messages.length - 1
+  const isLiveGroup = isStreaming && lastItem?.index === lastMessageIndex
   // Every document this turn's LegalMemory calls returned, read from the tool
   // results rather than from anything the model wrote.
   const legalMemoryDocuments = React.useMemo(
@@ -951,7 +962,7 @@ function MessageGroup({
   const hasText = renderableItems.some((item) => item.message.parts.some((part) => part.type === "text" && part.text.trim()))
 
   const renderItem = (item: UIMessageWithIndex, groupIndex: number) => {
-    const isLastMessage = item.index === messages.length - 1
+    const isLastMessage = item.index === lastMessageIndex
 
     return (
       <div key={item.message.id}>
@@ -988,7 +999,7 @@ function MessageGroup({
       </div> : null}
       {(hasText || showCosts) && !showTyping && (assistantChat || !isLiveGroup) && (
         <PromptCostRow messageIds={items.map(item => item.message.id)}
-          promptId={messages.slice(0, items[0]?.index ?? 0).findLast(message => message.role === "user")?.id} busy={isLiveGroup}
+          promptId={promptId} busy={isLiveGroup}
           className={cn(
           "flex min-w-0 flex-wrap items-center gap-2 transition-opacity duration-150",
           !showCosts && "opacity-0 group-hover/message-group:opacity-100 focus-within:opacity-100",
@@ -1025,13 +1036,14 @@ function MessageGroup({
               </>
             ) : null}
           </MessageActions>}
-          <MessageTimestamp message={lastItem.message} />
+          <MessageTimestamp created={getMessageCreated(lastItem.message)} />
           {/* <MessageSources messages={items.map((item) => item.message)} /> */}
         </PromptCostRow>
       )}
       </div>
   )
-}
+}, (previous, next) => previous.lastMessageIndex === next.lastMessageIndex && previous.promptId === next.promptId &&
+  previous.isStreaming === next.isStreaming && previous.showTyping === next.showTyping && sameGroupItems(previous.items, next.items))
 
 interface SessionMessageListProps {
   showWelcome?: boolean
@@ -1075,6 +1087,15 @@ function SessionMessageList({ showWelcome = true, welcomeVariant, eigenweltPlan 
   useWikiSuggestions(messages, status !== "ready");
   const isStreaming = status === "streaming" || status === "retrying"
   const items = React.useMemo(() => groupMessages(messages, status), [messages, status]);
+  const promptIds = React.useMemo(() => {
+    const ids = new Map<(typeof items)[number], string>()
+    let prompt: string | undefined
+    for (const item of items) {
+      if (!isMessageGroup(item)) { if (item.message.role === "user") prompt = item.message.id; continue }
+      if (prompt) ids.set(item, prompt)
+    }
+    return ids
+  }, [items]);
   const error = useSessionErrorMessage();
   const hasSessionErrorMessage = React.useMemo(() => messages.some(isSessionErrorMessage), [messages])
   const errorStates = React.useMemo(() => ({ states: sessionErrorStates(messages), idle: status === "ready" }), [messages, status])
@@ -1102,7 +1123,8 @@ function SessionMessageList({ showWelcome = true, welcomeVariant, eigenweltPlan 
             <MessageGroup
               key={key}
               items={item.messages}
-              messages={messages}
+              lastMessageIndex={item === lastItem ? messages.length - 1 : -1}
+              promptId={promptIds.get(item)}
               isStreaming={isStreaming}
               showTyping={showAssistantTyping && item === lastItem}
             />

@@ -23,6 +23,18 @@ export function resolveRenderedSessionSnapshot(input: {
   return null;
 }
 
+// Runs on every streamed update while the snapshot stays the same object:
+// convert it once instead of rebuilding every message (and every row) each time.
+const convertedSnapshots = new WeakMap<LegalworkSessionSnapshot, UIMessage[]>();
+function snapshotUIMessages(snapshot: LegalworkSessionSnapshot) {
+  let messages = convertedSnapshots.get(snapshot);
+  if (!messages) {
+    messages = snapshotToUIMessages(snapshot);
+    convertedSnapshots.set(snapshot, messages);
+  }
+  return messages;
+}
+
 export function deriveRenderedSessionMessages(input: {
   transcriptState: UIMessage[] | null | undefined;
   snapshot: LegalworkSessionSnapshot | null | undefined;
@@ -31,7 +43,7 @@ export function deriveRenderedSessionMessages(input: {
   const liveMessages = input.transcriptState ?? [];
 
   const snapshotMessages = input.snapshot && input.snapshot.messages.length > 0
-    ? snapshotToUIMessages(input.snapshot)
+    ? snapshotUIMessages(input.snapshot)
     : [];
 
   // Render the server snapshot as the history floor and layer live stream

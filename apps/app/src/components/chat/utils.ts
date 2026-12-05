@@ -73,21 +73,25 @@ export function getMessageCreated(message: UIMessage): number | null {
   return typeof created === "number" ? created : null
 }
 
+// Formatters are costly to create; toLocale*String builds a new one per call.
+// The default locale does not change while the window is open.
+let timestampFormats: { time: Intl.DateTimeFormat; day: Intl.DateTimeFormat; dayYear: Intl.DateTimeFormat } | null = null
+
 export function formatMessageTimestamp(timestampMs: number): string {
+  timestampFormats ??= {
+    time: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }),
+    day: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }),
+    dayYear: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }),
+  }
   const date = new Date(timestampMs)
   const now = new Date()
-  const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+  const time = timestampFormats.time.format(date)
 
   if (date.toDateString() === now.toDateString()) {
     return time
   }
 
-  const sameYear = date.getFullYear() === now.getFullYear()
-  const day = date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    ...(sameYear ? {} : { year: "numeric" }),
-  })
+  const day = (date.getFullYear() === now.getFullYear() ? timestampFormats.day : timestampFormats.dayYear).format(date)
 
   return `${day}, ${time}`
 }
