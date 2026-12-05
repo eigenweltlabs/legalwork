@@ -135,7 +135,7 @@ In the usage details, **Input tokens** is **New input** plus **Reused input**. N
 
 ## App updates
 
-Under **Settings > Updates**, automatic checks run at startup and periodically while the app is visible. They can check again after you return to a long-running app. Turning automatic checks off stops these periodic checks. A download in progress or an update ready to install is left alone. Website outages fall back to GitHub for the same selected release. Without an internet connection the check shows "Can’t reach the update server. Check your internet connection and try again."
+Under **Settings > Updates**, automatic checks run at startup and periodically while the app is visible. They can check again after you return to a long-running app. Turning automatic checks off stops these periodic checks. A download in progress or an update ready to install is left alone. While you are signed in, the check asks your Eigenwelt account which release your channel offers; signed out, or when that answer is unavailable, it reads LegalWork's release list on GitHub. Website outages fall back to GitHub for the same selected release. Without an internet connection the check shows "Can’t reach the update server. Check your internet connection and try again."
 
 To support gradual updates, the updater creates a random installation ID at the first update check and stores it locally. It uses this ID to keep your installation in a consistent rollout group. The ID is included in requests to the update feed, together with the selected update channel and app version.
 

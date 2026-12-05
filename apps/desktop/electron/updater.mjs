@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createUpdaterPreferences } from "./updater-preferences.mjs";
-import { compareVersions, resolveReleaseFeed } from "./release-feeds.mjs";
+import { compareVersions, resolveReleaseFeed, withPlatformReleases } from "./release-feeds.mjs";
 
 const ELECTRON_UPDATER_CHANNEL_FILENAME = "electron-updater-channel.v1.json";
 
@@ -333,7 +333,8 @@ export function serializeUpdaterTasks() {
 
 // electron-updater wiring. Packaged-only; dev builds skip this so the
 // updater doesn't try to probe a non-existent release channel.
-export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart = async () => true }) {
+export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart = async () => true, platformReleases = async () => null }) {
+  const resolveFeed = withPlatformReleases(resolveReleaseFeed, platformReleases);
   const preferences = createUpdaterPreferences(app);
   ipcMain.handle("legalwork:updater:getPreferences", (_event, legacy) => preferences.read(legacy));
   ipcMain.handle("legalwork:updater:setPreferences", (_event, patch) => preferences.write(patch));
@@ -451,7 +452,7 @@ export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart 
       };
     };
     try {
-      const { channelState, result, selectedRelease } = await checkForUpdatesWithFeedFallback(app, updater);
+      const { channelState, result, selectedRelease } = await checkForUpdatesWithFeedFallback(app, updater, { resolveFeed });
       return shapeCheckResult(result, channelState, selectedRelease);
     } catch (error) {
       /* Last-ditch recovery, deliberately dumb: if anything above threw before
@@ -493,7 +494,7 @@ export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart 
       // update info came from, and channel switches clear the cache below.
       const currentVersion = resolveAppVersion(app);
       if (!checkedUpdate || !isVersionNewer(checkedUpdate.version, currentVersion)) {
-        const { channelState, result, selectedRelease } = await checkForUpdatesWithFeedFallback(app, updater);
+        const { channelState, result, selectedRelease } = await checkForUpdatesWithFeedFallback(app, updater, { resolveFeed });
         const info = result?.updateInfo ?? null;
         checkedUpdate = isEligibleUpdate(result, currentVersion)
           ? { version: info.version, release: selectedRelease, feedUrl: channelState.feedUrl }
