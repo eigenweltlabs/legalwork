@@ -161,8 +161,12 @@ export async function unresolvedDocumentFonts(buffer: ArrayBuffer): Promise<stri
     .sort((a, b) => a.localeCompare(b));
 }
 
-/** The editor measures text in Calibri where a document names no font. */
-const EDITOR_DEFAULT_FONT = "Calibri";
+/**
+ * Faces the editor itself uses: Calibri where a document names no font, and
+ * "Segoe UI" in its own controls (office-fonts.css aliases it to a bundled
+ * clone, so it loads lazily like a document font and triggers the same relayout).
+ */
+const EDITOR_FONTS = ["Calibri", "Segoe UI"];
 
 /**
  * Load the bundled faces (office-fonts.css) of the families a document uses
@@ -175,7 +179,7 @@ export async function preloadDocumentFonts(buffer: ArrayBuffer, timeoutMs = 1500
   if (typeof document === "undefined" || !document.fonts) return;
   const load = async () => {
     const families = new Set(await documentFontFamilies(buffer).catch(() => []));
-    families.add(EDITOR_DEFAULT_FONT);
+    for (const family of EDITOR_FONTS) families.add(family);
     const faces: Promise<unknown>[] = [];
     document.fonts.forEach((face) => {
       if (face.status === "unloaded" && families.has(face.family.replace(/^["']|["']$/g, ""))) faces.push(face.load().catch(() => null));

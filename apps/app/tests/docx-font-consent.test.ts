@@ -205,10 +205,10 @@ describe("preloadDocumentFonts", () => {
   beforeEach(() => { loaded.length = 0; });
   afterEach(() => { Reflect.deleteProperty(globalThis, "document"); });
 
-  test("loads the bundled faces the document and the editor's default use, nothing else", async () => {
-    install([face("\"Arial\""), face("Calibri"), face("Georgia"), { ...face("Cambria"), status: "loaded" }]);
+  test("loads the bundled faces the document and the editor use, nothing else", async () => {
+    install([face("\"Arial\""), face("Calibri"), face("Segoe UI"), face("Georgia"), { ...face("Cambria"), status: "loaded" }]);
     await preloadDocumentFonts(await docxNaming("Arial", "Cambria"));
-    expect(loaded.sort()).toEqual(["\"Arial\"", "Calibri"]);
+    expect(loaded.sort()).toEqual(["\"Arial\"", "Calibri", "Segoe UI"]);
   });
 
   test("a face that never loads does not hold up opening", async () => {
