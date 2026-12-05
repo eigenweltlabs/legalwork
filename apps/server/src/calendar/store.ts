@@ -337,14 +337,12 @@ export class CalendarStore {
     this.db.run("DELETE FROM calendar_subscriptions WHERE account = ? AND scope = ?", [account, workspaceId ?? ""]);
   }
   enqueueReminder(key: string, data: unknown) { this.enqueueReminders([{ key, data }]); }
-  /** One transaction for a whole claim, and no write for a reminder that is already queued unchanged. */
+  /** One write for a whole claim, and none for a reminder that is already queued unchanged. */
   enqueueReminders(reminders: { key: string; data: unknown }[]) {
     if (!reminders.length) return;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      for (const { key, data } of reminders) this.db.run("INSERT INTO calendar_reminders (key, data) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data WHERE delivered = 0 AND data <> excluded.data", [key, JSON.stringify(data)]);
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    // One statement for all of them: preparing a statement per reminder cost more than writing it.
+    this.db.run(`INSERT INTO calendar_reminders (key, data) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?) WHERE true
+      ON CONFLICT(key) DO UPDATE SET data = excluded.data WHERE delivered = 0 AND data <> excluded.data`, [JSON.stringify(reminders.map(({ key, data }) => [key, JSON.stringify(data)]))]);
   }
   claimReminders(allowedProjects?: Set<string>, userId: string | null = null) {
     this.db.exec("BEGIN IMMEDIATE");

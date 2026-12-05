@@ -7,8 +7,14 @@ export function dayDate(day: string): Date {
     throw new ApiError(400, "invalid_calendar_date", "Use a valid calendar date.");
   return date;
 }
+// Calendar expansion asks for the same few shifted days for every entry; remember recent answers.
+const shiftedDays = new Map<string, string>();
 export function addDays(day: string, count: number): string {
-  const date = dayDate(day); date.setUTCDate(date.getUTCDate() + count); return dayOf(date);
+  const key = `${day}|${count}`, known = shiftedDays.get(key);
+  if (known) return known;
+  const date = dayDate(day); date.setUTCDate(date.getUTCDate() + count);
+  if (shiftedDays.size >= 5000) shiftedDays.clear();
+  shiftedDays.set(key, dayOf(date)); return dayOf(date);
 }
 export function weekday(day: string): number { return dayDate(day).getUTCDay(); }
 // Creating an Intl.DateTimeFormat costs far more than formatting with it, and
@@ -26,7 +32,16 @@ function wallClock(zone: string): Intl.DateTimeFormat | null {
   return format;
 }
 export function zoneValid(zone: string): boolean { return wallClock(zone) !== null; }
+// Expansion converts the same occurrence instants on every request and every claim.
+const wallTimes = new Map<string, string>();
 function localAt(instant: number, zone: string): string {
+  const key = `${zone}|${instant}`, known = wallTimes.get(key);
+  if (known !== undefined) return known;
+  const value = formatWallTime(instant, zone);
+  if (wallTimes.size >= 50000) wallTimes.clear();
+  wallTimes.set(key, value); return value;
+}
+function formatWallTime(instant: number, zone: string): string {
   const format = wallClock(zone);
   if (!format) throw new RangeError(`Invalid time zone specified: ${zone}`);
   let year = "", month = "", day = "", hour = "", minute = "", second = "";
