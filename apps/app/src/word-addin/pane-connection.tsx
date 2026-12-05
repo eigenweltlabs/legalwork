@@ -34,6 +34,8 @@ const subscribeBrowserOnline = (listener: () => void) => {
   };
 };
 const readBrowserOnline = () => navigator.onLine;
+// Rendered outside a browser (tests, server rendering): connected and online.
+const connected = () => true;
 
 /**
  * LegalWork not running: a full-pane notice with "Open LegalWork" over the
@@ -42,8 +44,8 @@ const readBrowserOnline = () => navigator.onLine;
  * keeps working, only model answers need the connection.
  */
 export function PaneConnectionNotice() {
-  const reachable = useSyncExternalStore(subscribeReachable, readReachable);
-  const online = useSyncExternalStore(subscribeBrowserOnline, readBrowserOnline);
+  const reachable = useSyncExternalStore(subscribeReachable, readReachable, connected);
+  const online = useSyncExternalStore(subscribeBrowserOnline, readBrowserOnline, connected);
   if (!reachable) {
     return (
       <div
