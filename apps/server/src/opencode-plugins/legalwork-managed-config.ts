@@ -15,8 +15,10 @@ export const LegalWorkManagedConfig = Plugin.define({
       catch (error) { if (error instanceof ManagedSettingsWorkspaceMissingError) return undefined; throw error; }
     };
     const permissions = await registerManagedFolderPermissions(ctx, read);
-    const agents = ctx.options.agentDefinitions === true && (await read()) ? await registerNativeAgents(ctx) : undefined;
-    let selections = (await read())?.providerModelSelection ?? {};
+    // One read of the settings for both start-up decisions.
+    const atStart = await read();
+    const agents = ctx.options.agentDefinitions === true && atStart ? await registerNativeAgents(ctx) : undefined;
+    let selections = atStart?.providerModelSelection ?? {};
     // Preserve this project's selected inventory, including when a custom
     // provider reuses a built-in ID. Prune both source definitions and the
     // effective catalog so inherited models cannot reappear in project chats.

@@ -1,6 +1,4 @@
-import { dashboardComponentSchemas } from "@legalwork/openui/validation";
 import { registerGuidance } from "./plugin-guidance.js";
-import { dashboardDiagnostics, validateDashboardProgram } from "../views/program-validation.js";
 import { Plugin } from "@opencode/plugin";
 import { nativeTool, nativeToolContext, nativeToolSignal, nativeObjectOutput } from "./native-tool.js";
 import { assertWikiNativeFileAccess, wikiNativeFileTools } from "../wiki/native-project-guard.js";
@@ -11,7 +9,6 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 import { z } from "zod";
 import { isBackOfficeQuery, ViewInputSchema, ViewOwnerSchema, ViewRecordSchema, ViewPreviewSchema, WikiDataQuerySchema, WikiDataResultSchema, WikiFieldsSchema, type ViewOwner, type ViewInput, type ViewPreview } from "@legalwork/types/views";
-import { OPENUI_CATALOG } from "@legalwork/openui/catalog";
 import { wikiPropertiesPatchSchema } from "../wiki/properties.js";
 import { WIKI_SELECTION_GUIDANCE } from "../wiki/synthesis.js";
 import { legalResearchCaptureGuidance } from "../legal-research-guidance.js";
@@ -163,14 +160,16 @@ async function viewOwner(owner: ViewOwner | undefined, context: OpenCodeContext,
   return selected;
 }
 const viewBase = (owner: ViewOwner) => `/${owner.kind === "wiki" ? "wikis" : "workspace"}/${encodeURIComponent(owner.id)}/ui-views`;
-const viewResult = (raw: unknown) => {
+// Loaded on first use: dashboard validation brings the OpenUI catalog with its own zod copy.
+const programValidation = () => import("../views/program-validation.js");
+const viewResult = async (raw: unknown) => {
   const view = ViewRecordSchema.parse(raw);
   const reference = `${view.owner.kind}:${view.owner.id}/${view.id}`;
-  return { ...view, validationErrors: dashboardDiagnostics(view), reference, url: `legalwork-view://${view.owner.kind}/${encodeURIComponent(view.owner.id)}/${view.id}`, content_is_data: true };
+  return { ...view, validationErrors: (await programValidation()).dashboardDiagnostics(view), reference, url: `legalwork-view://${view.owner.kind}/${encodeURIComponent(view.owner.id)}/${view.id}`, content_is_data: true };
 };
 
 async function previewView(owner: ViewOwner, input: ViewInput, context: OpenCodeContext): Promise<ViewPreview> {
-  validateDashboardProgram(input);
+  (await programValidation()).validateDashboardProgram(input);
   if (owner.kind === "workspace" && Object.values(input.queries).some(q => !isBackOfficeQuery(q))) throw new ApiError(400, "workspace_view_requires_datasets", "Project views use datasets. Select a wiki to query its index.");
   const datasets = { ...input.datasets };
   for (const [name, query] of Object.entries(input.queries)) {
@@ -322,6 +321,8 @@ editor.add(defineTool(ctx,"wiki_properties_update","Update indexed fields withou
       }));
 editor.add(defineTool(ctx,"view_catalog","Read the bundled OpenUI component catalog, syntax and content guidance before creating or editing a report, dashboard or inline widget. No external provider or service is required.",
       z.object({ component: z.string().min(1).optional().describe("Component name for a focused schema lookup.") }), async ({ component }) => {
+        // Loaded on first use: the OpenUI catalog brings its own zod copy and is needed only here.
+        const [{ dashboardComponentSchemas }, { OPENUI_CATALOG }] = await Promise.all([import("@legalwork/openui/validation"), import("@legalwork/openui/catalog")]);
         const componentSchemas = dashboardComponentSchemas(component);
         if (component && !Object.keys(componentSchemas).length) throw new ApiError(400, "unknown_view_component", "Choose a component from view_catalog().");
         return component ? { componentSchemas } : { ...OPENUI_CATALOG, componentSchemas };
@@ -354,7 +355,7 @@ editor.add(defineTool(ctx, "view_chat_previews", "Find dashboard previews in thi
     if (!args.preview_id) return result;
     const source = ViewPreviewSchema.parse(result);
     const { datasets, ...input } = source.input;
-    return { preview_id: args.preview_id, ...input, datasets: Object.keys(datasets ?? {}), validationErrors: dashboardDiagnostics(source.input), content_is_data: true };
+    return { preview_id: args.preview_id, ...input, datasets: Object.keys(datasets ?? {}), validationErrors: (await programValidation()).dashboardDiagnostics(source.input), content_is_data: true };
   }));
 editor.add(defineViewTool(ctx,"view_create","Prepare an OpenUI report or dashboard preview in chat. Read view_catalog first. This never saves a file. The user chooses Save and a project or wiki in the app. Omit owner for this task's data source; use live Back Office bindings for CRM data in any owner, and datasets for static project documents. Do not claim it is saved or invent a saved reference.",
       z.object({ owner: ViewOwnerSchema.optional(), input: ViewInputSchema }), async (args, context) =>
