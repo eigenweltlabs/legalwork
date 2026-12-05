@@ -5,8 +5,10 @@
  * but backed by `node:http`. This allows the server to run in any Node.js
  * environment (including Electron's main process) without Bun.
  */
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { createSecureServer, Http2ServerResponse, type Http2ServerRequest } from "node:http2";
 import { createServer as createTlsServer } from "node:https";
+import type { Socket } from "node:net";
 import { Readable } from "node:stream";
 
 export type ServeTlsOptions = {
@@ -25,14 +27,29 @@ export type ServeOptions = {
   tls?: ServeTlsOptions;
   /** Reject an occupied port instead of falling back to an OS-assigned one. */
   strictPort?: boolean;
+  /**
+   * With `tls`: offer HTTP/2 (ALPN `h2`, HTTP/1.1 still accepted). A browser
+   * then sends all requests to this origin as streams over one connection,
+   * so long-lived requests (event streams, long polls) no longer use up its
+   * six HTTP/1.1 connections. Requests reach `fetch` exactly as over
+   * HTTP/1.1: same headers (the `:authority` pseudo-header becomes `Host`),
+   * same handler, same authentication.
+   */
+  http2?: boolean;
 };
+
+type NodeRequest = IncomingMessage | Http2ServerRequest;
+type NodeResponse = ServerResponse | Http2ServerResponse;
+
+/** Connection-specific headers HTTP/2 forbids (RFC 9113 section 8.2.2). */
+const HTTP2_FORBIDDEN_RESPONSE_HEADERS = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"]);
 
 export type ServeResult = {
   port: number;
   stop: () => void | Promise<void>;
 };
 
-function isResponseWritable(nodeRes: ServerResponse): boolean {
+function isResponseWritable(nodeRes: NodeResponse): boolean {
   return !nodeRes.destroyed && !nodeRes.closed && !nodeRes.writableEnded;
 }
 
@@ -55,12 +72,33 @@ function isExpectedConnectionAbort(error: unknown): boolean {
   );
 }
 
-function endResponse(nodeRes: ServerResponse, chunk?: string): void {
+function endResponse(nodeRes: NodeResponse, chunk?: string): void {
   if (!isResponseWritable(nodeRes)) return;
+  if (nodeRes instanceof Http2ServerResponse) {
+    if (chunk === undefined) nodeRes.end();
+    else nodeRes.end(chunk);
+    return;
+  }
   nodeRes.end(chunk);
 }
 
-async function waitForDrainOrClose(nodeRes: ServerResponse): Promise<void> {
+function writeHead(nodeRes: NodeResponse, status: number, headers: OutgoingHttpHeaders): void {
+  if (nodeRes instanceof Http2ServerResponse) {
+    const allowed: OutgoingHttpHeaders = {};
+    for (const [key, value] of Object.entries(headers)) {
+      if (!HTTP2_FORBIDDEN_RESPONSE_HEADERS.has(key.toLowerCase())) allowed[key] = value;
+    }
+    nodeRes.writeHead(status, allowed);
+    return;
+  }
+  nodeRes.writeHead(status, headers);
+}
+
+function writeChunk(nodeRes: NodeResponse, chunk: Uint8Array): boolean {
+  return nodeRes instanceof Http2ServerResponse ? nodeRes.write(chunk) : nodeRes.write(chunk);
+}
+
+async function waitForDrainOrClose(nodeRes: NodeResponse): Promise<void> {
   if (!isResponseWritable(nodeRes)) return;
 
   await new Promise<void>((resolve, reject) => {
@@ -91,20 +129,28 @@ async function waitForDrainOrClose(nodeRes: ServerResponse): Promise<void> {
 /**
  * Convert a Node.js IncomingMessage into a Web API Request.
  */
-function toWebRequest(nodeReq: IncomingMessage, hostname: string, port: number, scheme: "http" | "https", signal: AbortSignal): Request {
+function toWebRequest(nodeReq: NodeRequest, hostname: string, port: number, scheme: "http" | "https", signal: AbortSignal): Request {
   const url = `${scheme}://${hostname}:${port}${nodeReq.url ?? "/"}`;
   const method = nodeReq.method ?? "GET";
   const headers = new Headers();
 
   // Node headers can be string | string[] | undefined
   for (const [key, value] of Object.entries(nodeReq.headers)) {
-    if (value == null) continue;
+    // HTTP/2 pseudo-headers (:method, :path, :scheme, :authority) are not
+    // header fields; the request line carries them.
+    if (value == null || key.startsWith(":")) continue;
     if (Array.isArray(value)) {
       for (const v of value) headers.append(key, v);
     } else {
       headers.set(key, value);
     }
   }
+
+  // HTTP/2 names the authority in `:authority` instead of `Host`. The
+  // handler's host and origin checks read `Host`, so give them the same value
+  // an HTTP/1.1 request carries (never a value the client did not send).
+  const authority = nodeReq.headers[":authority"];
+  if (!headers.has("host") && typeof authority === "string") headers.set("host", authority);
 
   const hasBody = method !== "GET" && method !== "HEAD";
 
@@ -127,7 +173,7 @@ function toWebRequest(nodeReq: IncomingMessage, hostname: string, port: number, 
 /**
  * Write a Web API Response to a Node.js ServerResponse.
  */
-async function writeWebResponse(webRes: Response, nodeRes: ServerResponse): Promise<void> {
+async function writeWebResponse(webRes: Response, nodeRes: NodeResponse): Promise<void> {
   const headersObj: Record<string, string | string[]> = {};
   webRes.headers.forEach((value, key) => {
     const existing = headersObj[key];
@@ -140,7 +186,7 @@ async function writeWebResponse(webRes: Response, nodeRes: ServerResponse): Prom
 
   if (!isResponseWritable(nodeRes)) return;
 
-  nodeRes.writeHead(webRes.status, headersObj);
+  writeHead(nodeRes, webRes.status, headersObj);
 
   if (!webRes.body) {
     endResponse(nodeRes);
@@ -153,7 +199,7 @@ async function writeWebResponse(webRes: Response, nodeRes: ServerResponse): Prom
       const { done, value } = await reader.read();
       if (done) break;
       if (!isResponseWritable(nodeRes)) break;
-      if (!nodeRes.write(value)) {
+      if (!writeChunk(nodeRes, value)) {
         await waitForDrainOrClose(nodeRes);
       }
     }
@@ -204,7 +250,8 @@ export function serve(options: ServeOptions): Promise<ServeResult> {
   // Bun's node:http shim loses disconnect events after a request body is read.
   // Its native Request retains the abort signal while approvals are pending.
   // Electron and ordinary Node continue to use the adapter below.
-  if (typeof Bun !== "undefined") {
+  // HTTP/2 always uses node:http2 (Bun implements it as well).
+  if (typeof Bun !== "undefined" && !(options.http2 && options.tls)) {
     const start = (port: number) => Bun.serve({
       hostname: options.hostname, port, idleTimeout: options.idleTimeout,
       development: false,
@@ -248,7 +295,7 @@ export function serve(options: ServeOptions): Promise<ServeResult> {
   const { hostname, port, fetch: fetchHandler } = options;
   const scheme: "http" | "https" = options.tls ? "https" : "http";
 
-  const handleRequest = async (nodeReq: IncomingMessage, nodeRes: ServerResponse) => {
+  const handleRequest = async (nodeReq: NodeRequest, nodeRes: NodeResponse) => {
     const controller = new AbortController();
     const abort = () => controller.abort();
     const close = () => { if (!nodeRes.writableEnded) abort(); };
@@ -276,7 +323,7 @@ export function serve(options: ServeOptions): Promise<ServeResult> {
       console.error("[serve-node] Unhandled error:", error);
       if (!isResponseWritable(nodeRes)) return;
       if (!nodeRes.headersSent) {
-        nodeRes.writeHead(500, { "Content-Type": "application/json" });
+        writeHead(nodeRes, 500, { "Content-Type": "application/json" });
       }
       endResponse(nodeRes, JSON.stringify({ error: "internal_error" }));
     } finally {
@@ -285,13 +332,24 @@ export function serve(options: ServeOptions): Promise<ServeResult> {
     }
   };
 
-  const server = options.tls
-    ? createTlsServer({ cert: options.tls.cert, key: options.tls.key }, handleRequest)
-    : createServer(handleRequest);
+  const server = options.tls && options.http2
+    ? createSecureServer({ cert: options.tls.cert, key: options.tls.key, allowHTTP1: true }, handleRequest)
+    : options.tls
+      ? createTlsServer({ cert: options.tls.cert, key: options.tls.key }, handleRequest)
+      : createServer(handleRequest);
 
-  // Set keep-alive timeout to match Bun's idleTimeout
-  if (options.idleTimeout) {
+  // Set keep-alive timeout to match Bun's idleTimeout (HTTP/1.1 servers; an
+  // HTTP/2 session stays open while the browser keeps it).
+  if (options.idleTimeout && "keepAliveTimeout" in server) {
     server.keepAliveTimeout = options.idleTimeout * 1000;
+  }
+  // node:http2 has no closeAllConnections(): track its sockets to end them on stop.
+  const http2Sockets = new Set<Socket>();
+  if (!("closeAllConnections" in server)) {
+    server.on("connection", (socket: Socket) => {
+      http2Sockets.add(socket);
+      socket.once("close", () => http2Sockets.delete(socket));
+    });
   }
 
   let boundPort = port;
@@ -332,7 +390,8 @@ export function serve(options: ServeOptions): Promise<ServeResult> {
               }
               stopResolve();
             });
-            server.closeAllConnections();
+            if ("closeAllConnections" in server) server.closeAllConnections();
+            for (const socket of http2Sockets) socket.destroy();
           });
           return stopPromise;
         },
