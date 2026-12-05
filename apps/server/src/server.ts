@@ -1,3 +1,4 @@
+import { startupMark } from "./startup-marks.js";
 import { syncDesktopProfile } from "./time-capture/desktop-activity.js";
 import { workspaceContentPath, workspaceFileRoot } from "./project-storage.js";
 import { signOutBackOffice } from "./back-office/sync.js";
@@ -861,24 +862,28 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   await bootstrapRuntimeOpencodeConfig(config);
   await prepareConnectorStorage(config);
   await readCurrentHistory(config);
+  startupMark("server:preflight");
   const retiredCount = config.workspaces.filter(isRetiredRemoteWorkspace).length;
   if (retiredCount) {
     config.workspaceWarnings = [...(config.workspaceWarnings ?? []), `${retiredCount} saved remote agent workspace(s) are no longer supported. Their original connection settings remain in the saved configuration.`];
     config.workspaces = config.workspaces.filter(workspace => !isRetiredRemoteWorkspace(workspace));
   }
   const approvals = new ApprovalService(config.approval, config.requestHostApproval, () => announceSyncChange(config, "approvals"), await openRememberedApprovalStore(config));
+  startupMark("server:approvals");
   const rawHttpTransport = runtimeOptions.rawHttpNodeExecutable ? createNodeRawHttpTransport(runtimeOptions.rawHttpNodeExecutable) : undefined;
   const toolImageRaster = createToolImageRaster(runtimeOptions.toolImageRasterRuntime ?? resolveNodeToolImageRasterRuntime);
   const agentSandbox = new AgentSandboxService(config, approvals, undefined, rawHttpTransport?.send,
     async (workspace, sessionID) => (await getWorkspaceEngineSession(createWorkspaceOpencodeClient(config, workspace), workspace, sessionID)).model);
   const officeTls = config.wordAddin?.enabled ? await loadWordAddinTls(config.wordAddin) : null;
   const officeConnection = new OfficeConnectionService(officeTls ? await loadOfficeConnectionToken(officeTls.keyPath) : undefined);
+  startupMark("server:office-tls");
   const reloadEvents = new ReloadEventStore(200, () => announceSyncChange(config, "reload"));
   const tokens = new TokenService(config);
   const env = new EnvService();
   const logger = createServerLogger(config);
   const wikiStore = new WikiStore(config);
   await wikiStore.list();
+  startupMark("server:wikis");
   let backgroundStarted = false;
   const backgroundStops: Array<() => void> = [];
   let watcherHandle: ReturnType<typeof startReloadWatchers> | undefined;
@@ -925,6 +930,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     createClient: (workspace, directory) =>
       createDirectoryOpencodeClient(config, workspace, directory),
   });
+  startupMark("server:services-a");
   const ocr = new OcrManager(join(config.configPath ? dirname(resolve(config.configPath)) : join(homedir(), ".config", "legalwork"), "ocr"), () => orgOcr(config), runtimeOptions.modelDownloadFetch);
   const preparation = new DocumentPreparation(ocr, { layout: runtimeOptions.documentLayout });
   const corpus = new CorpusService({
@@ -944,8 +950,10 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     requireUnmanaged: () => requireOrgPolicyUnmanaged(config, "reviews.defaults"),
   }));
   const scheduledTasks = await ScheduledTaskStore.open(runtimeDbPath(config), () => announceSyncChange(config, "sessions"));
+  startupMark("server:scheduled-store");
   const assistantRuntime = await createAssistantRuntime(config, { scheduledTasks, deferStart: true, resolveWorkspace: id => resolveWorkspace(config, id),
     changed: restartReloadWatchers, tokenActive: hash => tokens.isActiveHash(hash) });
+  startupMark("server:assistant-runtime");
   const scheduledWorkspace = async (task: ScheduledTask) => {
     const workspace = await resolveWorkspace(config, task.workspaceId);
 
@@ -1000,6 +1008,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   });
   const routes = createRoutes(config, approvals, tokens, env, officeTools, restartReloadWatchers, benchmarkRunner, ocr, preparation, reviews, corpus, scheduledTasks, wikiStore, wikiSync, assistantRuntime.startTimeReview);
   await assistantRuntime.register(routes, { jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, requireApproval });
+  startupMark("server:routes");
   registerToolImageOriginalRoutes({ routes, config, raster: toolImageRaster, jsonResponse, resolveWorkspace, ensureWritable, requireClientScope, requireApproval });
   configureWikiAgentSessionLookup(config, async (workspace, sessionID, directory, signal) => {
     const session = await getWorkspaceEngineSession(createDirectoryOpencodeClient(config, workspace, directory), workspace, sessionID);
@@ -1058,6 +1067,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   };
 
   let ready = false;
+  let firstAnswerMarked = false;
   const serverOptions: {
     hostname: string;
     port: number;
@@ -1078,6 +1088,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
 
       const finalize = (response: Response) => {
         const wrapped = withCors(response, request, config);
+        if (ready && !firstAnswerMarked) { firstAnswerMarked = true; startupMark(`server:first-answer ${request.method} ${url.pathname} ${response.status}`); }
         if (config.logRequests) {
             logRequest({
               logger,
@@ -1271,6 +1282,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     ...serverOptions,
     idleTimeout: 120,
   });
+  startupMark("server:serve");
 
   config.port = server.port;
 

@@ -16,6 +16,7 @@ import { migrateLegacyWindowsOpenCodeConfig } from "./opencode-config-migration.
 import { downloadOpencodeBinary, opencodeRelease, opencodeReleaseTarget } from "./opencode-release.mjs";
 import { opencodeEngineIdentity, verifyOpencodeForExecution } from "@legalwork/opencode-release/candidate";
 import { installSelectedOpencodeEngine, opencodeEngineSelection } from "@legalwork/opencode-release/selection";
+import { startupMark } from "./startup-sequence.mjs";
 
 const __runtimeDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1376,6 +1377,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function startLegalworkServer(options) {
+    startupMark("server:start");
     const previousSelection = { id: embeddedWorkspaceId, path: embeddedRequestedPath };
     const currentPort = legalworkServerState.port;
     const managedOpencode = options.manageOpencode ? resolveOpencodeBinary(options.opencodeBinPath) : null;
@@ -1422,7 +1424,9 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     // Dev must prefer apps/server/dist; build output also stages a packaged
     // copy under apps/desktop/server for electron-builder.
     const embeddedPath = locateEmbeddedServerPath();
+    startupMark("server:import-start");
     const { startEmbeddedServer } = await import(pathToFileURL(embeddedPath).href);
+    startupMark("server:import-done");
     // startEmbeddedServer falls back to an OS-assigned port if `port` races
     // into EADDRINUSE (see apps/server/src/serve-node.ts), so the bound port
     // below is authoritative.
