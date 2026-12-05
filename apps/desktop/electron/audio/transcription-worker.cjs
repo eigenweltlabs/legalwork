@@ -21,6 +21,7 @@
  *   out: { type: "ready" } | { type: "load-error", error }
  *   out: { type: "partial" | "segment", streamId, text, startMs, endMs }
  *   out: { type: "finalized", streamId }
+ *   out: { type: "busy" }                                 // heartbeat while decodes are queued
  */
 
 "use strict";
@@ -217,9 +218,27 @@ async function handleLoad(message) {
   }
 }
 
-/** Serialize decodes — one at a time keeps CPU predictable during calls. */
+let pendingDecodes = 0;
+let heartbeat = null;
+
+/**
+ * Serialize decodes — one at a time keeps CPU predictable during calls. While
+ * work is queued, a heartbeat tells the service the worker is alive even when
+ * one slow decode takes minutes, so it can wait without a fixed deadline.
+ */
 function enqueueDecode(task) {
-  decodeQueue = decodeQueue.then(task, task);
+  pendingDecodes += 1;
+  if (!heartbeat) {
+    heartbeat = setInterval(() => send({ type: "busy" }), 10_000);
+    heartbeat.unref?.();
+  }
+  decodeQueue = decodeQueue.then(task, task).finally(() => {
+    pendingDecodes -= 1;
+    if (pendingDecodes === 0) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+  });
   return decodeQueue;
 }
 

@@ -94,6 +94,7 @@ export class RecorderService {
    *   resolveCloudConnection?: (modelId: string) => Promise<{ url: string, apiKey: string }>,
    *   generateMeetingNotes?: (input: { model: string, transcript: string, settings: import("@legalwork/types/audio").AudioMeetingNotesSettings, speakers: { id: number, label: string }[] }, signal: AbortSignal) => Promise<{ title?: string, summary?: string, speakerNames?: Record<string, string> }>,
    *   idleUnloadMs?: number,
+   *   transcriptionStallMs?: number,
    * }} options
    */
   constructor(options) {
@@ -119,6 +120,12 @@ export class RecorderService {
     this.idleUnloadMs = options.idleUnloadMs ?? 5 * 60_000;
     /** @type {ReturnType<typeof setTimeout> | null} */
     this.idleUnloadTimer = null;
+    // Local transcription has no deadline: a long import can need longer than
+    // its audio. It gives up only when the worker exits or has sent nothing
+    // (no segment, no heartbeat) for this long; the transcript is then saved
+    // as incomplete, never as finished.
+    this.transcriptionStallMs = options.transcriptionStallMs ?? 3 * 60_000;
+    this.workerActivityAt = 0;
     this.resolveWorkerPath =
       options.resolveWorkerPath ?? (() => path.join(__dirname, "transcription-worker.cjs"));
     // Injectable so unit tests run without electron.
@@ -184,6 +191,10 @@ export class RecorderService {
      *   cancelled?: boolean,
      *   finishing?: Promise<import("@legalwork/types/audio").AudioRecordingMeta>,
      *   importAudioPath?: string,
+     *   importing?: boolean,
+     *   offsetMs?: number,
+     *   transcriptionLost?: boolean,
+     *   abandonFinalize?: (() => void) | null,
      *   diarize?: boolean,
      *   cloudSpeakers?: Map<string, { ids: Map<number, number>, turns: { startMs: number, endMs: number, speaker: number | null }[], words: { text?: string, startMs: number, endMs: number, speaker: number | null }[], endMs: number }>,
      *   cloudDiarize?: boolean,
@@ -355,8 +366,8 @@ export class RecorderService {
     return operation;
   }
 
-  createTranscriptJournal(meta) {
-    const stream = fs.createWriteStream(path.join(meta.folderPath, "transcript.jsonl"));
+  createTranscriptJournal(meta, flags = "w") {
+    const stream = fs.createWriteStream(path.join(meta.folderPath, "transcript.jsonl"), { flags });
     stream.on("error", error => {
       meta.status = "error";
       meta.error = `Could not save transcript segments: ${error.message}`;
@@ -557,6 +568,13 @@ export class RecorderService {
       this.workerReady = false;
       this.loadedModel = null;
       this.armIdleUnload();
+      // Audio already sent to the dead worker is gone; its recordings cannot
+      // finish their transcript and must not be saved as complete.
+      for (const recording of this.activeRecordings.values()) {
+        if (recording.meta.transcriptionSource === "cloud") continue;
+        recording.transcriptionLost = true;
+        recording.abandonFinalize?.();
+      }
       // Keep a specific error (e.g. the worker's own crash report) over the
       // generic exit message.
       if (this.transcriberStatus.state !== "idle" && this.transcriberStatus.state !== "error") {
@@ -598,6 +616,7 @@ export class RecorderService {
     const input = this.recordingInputs.get(message.streamId);
     const streamId = input?.recordingId ?? message.streamId;
     const recording = this.activeRecordings.get(streamId) ?? this.backgroundRecordings.get(streamId);
+    this.workerActivityAt = Date.now();
     switch (message.type) {
       case "ready": {
         this.workerReady = true;
@@ -622,10 +641,13 @@ export class RecorderService {
       }
       case "partial":
       case "segment": {
+        // A resumed transcript continues at offsetMs of the same audio; the new
+        // worker counts from zero and restarts its segment ids.
+        const offsetMs = recording?.offsetMs ?? 0;
         const segment = {
-          id: message.type === "segment" ? (input ? `${message.streamId}:${message.id}` : message.id) : `partial-${message.streamId}`,
-          startMs: message.startMs,
-          endMs: message.endMs,
+          id: message.type === "segment" ? (input ? `${message.streamId}:${message.id}` : offsetMs ? `${message.id}@${offsetMs}` : message.id) : `partial-${message.streamId}`,
+          startMs: message.startMs + offsetMs,
+          endMs: message.endMs + offsetMs,
           text: message.text,
           final: message.type === "segment",
           speaker: input?.speaker ?? (Number.isInteger(message.speaker) && message.speaker >= 0 ? message.speaker : null),
@@ -648,6 +670,9 @@ export class RecorderService {
             if (outOfOrder) this.liveTranscript.revision++;
             void this.writeLiveTranscript();
           }
+        }
+        if (segment.final && recording?.importing) {
+          this.broadcast({ type: "transcription-progress", recordingId: streamId, transcribedMs: segment.endMs });
         }
         if (segment.final) {
           for (const part of parts) this.broadcast({ type: "transcript-segment", streamId, segment: part });
@@ -1054,18 +1079,20 @@ export class RecorderService {
     // Cloud speaker detection runs after the live transcript has finished.
     if (this.worker && this.workerReady) {
       if (recording.diarize) this.broadcast({ type: "recording-diarizing", recordingId });
-      const cloud = recording.meta.transcriptionSource === "cloud";
-      // A very short dictation can finish while the cloud connection is still opening.
-      const finalizeTimeout = recording.diarize ? 10 * 60_000 : cloud ? 120_000 : 15_000;
-      await new Promise((resolve) => {
+      if (recording.meta.transcriptionSource !== "cloud") {
+        if (recording.meta.status === "error") this.dropRecordingStreams(recordingId);
+        else if (!await this.waitForFinalized(recording, streamIds)) {
+          this.markIncomplete(recording, "Transcription stopped before the end of the recording.");
+          this.dropRecordingStreams(recordingId);
+        }
+      } else await new Promise((resolve) => {
+        // A very short dictation can finish while the cloud connection is still opening.
         const timeout = setTimeout(() => {
-          if (cloud) {
-            recording.meta.status = "error";
-            recording.meta.error = "Cloud transcription did not finish.";
-            this.dropRecordingStreams(recordingId, !recording.meta.ephemeral);
-          }
+          recording.meta.status = "error";
+          recording.meta.error = "Cloud transcription did not finish.";
+          this.dropRecordingStreams(recordingId, !recording.meta.ephemeral);
           resolve(undefined);
-        }, finalizeTimeout);
+        }, 120_000);
         recording.resolveFinalized = () => {
           clearTimeout(timeout);
           resolve(undefined);
@@ -1099,7 +1126,8 @@ export class RecorderService {
     meta.durationMs = stoppedAt - recording.startedAt;
     meta.sizeBytes = recording.sizeBytes;
     meta.segmentCount = recording.segments.length;
-    if (meta.status !== "error") meta.status = "complete";
+    if (recording.transcriptionLost && meta.status === "recording") this.markIncomplete(recording, "The transcription engine stopped during the recording.");
+    if (meta.status === "recording") meta.status = "complete";
     meta.transcriptPath = path.join(meta.folderPath, "transcript.json");
 
     const segments = recording.segments.sort((a, b) => a.startMs - b.startMs);
@@ -1306,7 +1334,9 @@ export class RecorderService {
       id,
       title: sanitizeTitle(input?.title || stripExtension(input?.fileName) || defaultRecordingTitle()),
       createdAt: Date.now(),
-      durationMs: 0,
+      // Known before the first PCM arrives, so an interrupted import can say
+      // how much of the file it covers.
+      durationMs: Math.max(0, Number(input?.durationMs) || 0),
       language: input?.language ?? "auto",
       modelId: input?.modelId ?? null,
       sources: [],
@@ -1328,6 +1358,7 @@ export class RecorderService {
       transcriptStream: this.createTranscriptJournal(meta),
       resolveFinalized: null,
       importAudioPath: audioPath,
+      importing: true,
     };
     this.activeRecordings.set(id, recording);
     // Same key namespace as live recordings: the shared cancelRecording
@@ -1376,35 +1407,97 @@ export class RecorderService {
       }
     }
 
-    // Flush the VAD and wait for the worker to drain its decode queue. Files can
-    // be long, so the safety timeout is generous; normal completion resolves on
-    // the worker's `finalized` message.
-    if (this.worker && this.workerReady) {
-      await new Promise((resolve) => {
-        const timeout = setTimeout(resolve, 15 * 60_000);
-        recording.resolveFinalized = () => {
-          clearTimeout(timeout);
-          resolve(undefined);
-        };
-        this.worker.postMessage({ type: "finalize", streamId: recordingId });
-      });
-    }
+    // Flush the VAD and wait for the worker to drain its decode queue, however
+    // long that takes while it makes progress (see transcriptionStallMs).
+    const complete = !recording.transcriptionLost && Boolean(this.worker && this.workerReady)
+      && await this.waitForFinalized(recording, [recordingId]);
+    if (recording.cancelled) throw new Error("Import cancelled.");
     this.pendingPcm.delete(recordingId);
+    if (!complete) this.dropRecordingStreams(recordingId);
     this.activeRecordings.delete(recordingId);
 
     const meta = recording.meta;
     const segments = recording.segments.sort((a, b) => a.startMs - b.startMs);
     const lastEnd = segments.length ? segments[segments.length - 1].endMs : 0;
-    meta.durationMs = Math.max(Number(durationMs) || 0, lastEnd);
+    meta.durationMs = Math.max(Number(durationMs) || 0, meta.durationMs, lastEnd);
     meta.sizeBytes = recording.sizeBytes;
     meta.segmentCount = segments.length;
-    if (meta.status !== "error") meta.status = "complete";
+    if (!complete) this.markIncomplete(recording, "Transcription stopped before the end of the file.");
+    else if (meta.status === "recording") {
+      meta.status = "complete";
+      delete meta.transcribedMs;
+      meta.error = null;
+    }
     meta.transcriptPath = path.join(meta.folderPath, "transcript.json");
 
     await finishStream(recording.transcriptStream);
     await writeTranscriptFiles(meta, segments);
     await writeMeta(meta.folderPath, meta);
     return meta;
+  }
+
+  /**
+   * Resolve true once the worker finalized every stream; false when the worker
+   * exits or stays silent for transcriptionStallMs. There is no fixed deadline.
+   */
+  waitForFinalized(recording, streamIds) {
+    return new Promise((resolve) => {
+      const finish = (complete) => {
+        clearInterval(watchdog);
+        recording.resolveFinalized = null;
+        recording.abandonFinalize = null;
+        resolve(complete);
+      };
+      const watchdog = setInterval(() => {
+        if (Date.now() - this.workerActivityAt > this.transcriptionStallMs) finish(false);
+      }, Math.min(5_000, this.transcriptionStallMs));
+      recording.resolveFinalized = () => finish(true);
+      recording.abandonFinalize = () => finish(false);
+      recording.finalizingStreams = new Set(streamIds);
+      if (recording.transcriptionLost || !this.worker) return finish(false);
+      this.workerActivityAt = Date.now();
+      for (const streamId of streamIds) this.worker.postMessage({ type: "finalize", streamId });
+    });
+  }
+
+  /** Save what was transcribed, explicitly marked as not finished. */
+  markIncomplete(recording, reason) {
+    const meta = recording.meta;
+    meta.status = "incomplete";
+    meta.transcribedMs = recording.segments.reduce((end, segment) => Math.max(end, segment.endMs), recording.offsetMs ?? 0);
+    meta.error = `${reason} The transcript covers ${formatClockTime(meta.transcribedMs)}${meta.durationMs ? ` of ${formatClockTime(meta.durationMs)}` : ""}.`;
+  }
+
+  /**
+   * Continue an incomplete local transcript from where it stopped. The renderer
+   * decodes the saved audio again and streams the rest (from resumeFromMs) as
+   * PCM, then calls importFileFinish like an import.
+   */
+  async resumeTranscription(recordingId) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(recordingId) || this.activeRecordings.has(recordingId)) throw new Error("This transcript cannot be resumed now.");
+    const detail = await this.getRecording(recordingId);
+    if (!detail || !canResumeTranscription(detail.meta)) throw new Error("This transcript cannot be resumed.");
+    const meta = { ...detail.meta, status: "recording", error: null, folderPath: path.join(this.recordingsDir, recordingId) };
+    const resumeFromMs = meta.transcribedMs ?? 0;
+    // Recovery after another interruption reads the journal, which keeps the
+    // earlier segments; the stale transcript.json would hide the new ones.
+    await fsp.rm(path.join(meta.folderPath, "transcript.json"), { force: true });
+    const recording = {
+      meta,
+      segments: detail.segments,
+      sizeBytes: meta.sizeBytes,
+      startedAt: Date.now(),
+      audioStream: null,
+      transcriptStream: this.createTranscriptJournal(meta, "a"),
+      resolveFinalized: null,
+      importing: true,
+      offsetMs: resumeFromMs,
+    };
+    this.activeRecordings.set(recordingId, recording);
+    this.powerSessions.acquire(`recording:${recordingId}`);
+    await writeMeta(meta.folderPath, meta);
+    this.broadcast({ type: "recording-started", recordingId });
+    return { meta, resumeFromMs };
   }
 
   async listRecordings() {
@@ -1480,10 +1573,18 @@ export class RecorderService {
       segments = [...recovered.values()].sort((a, b) => a.startMs - b.startMs);
     }
     if (meta.status === "recording") {
-      meta.status = "error";
-      meta.error = "Recording was interrupted. Saved audio and transcript segments have been recovered.";
+      const transcribedMs = segments.reduce((end, segment) => Math.max(end, segment.endMs), 0);
+      if (meta.transcriptionSource === "cloud") {
+        meta.status = "error";
+        meta.error = "Recording was interrupted. Saved audio and transcript segments have been recovered.";
+      } else {
+        // The app closed while the local transcript was still being written.
+        meta.status = "incomplete";
+        meta.transcribedMs = transcribedMs;
+        meta.error = `Transcription was interrupted. The transcript covers ${formatClockTime(transcribedMs)}${meta.durationMs ? ` of ${formatClockTime(meta.durationMs)}` : ""}.`;
+      }
       meta.segmentCount = segments.length;
-      meta.durationMs = segments.reduce((end, segment) => Math.max(end, segment.endMs), 0);
+      meta.durationMs = Math.max(meta.durationMs ?? 0, transcribedMs);
       meta.sizeBytes = meta.audioPath ? (await fsp.stat(meta.audioPath).catch(() => null))?.size ?? 0 : 0;
       meta.transcriptPath = path.join(folderPath, "transcript.json");
       meta.speakerCount = new Set(segments.flatMap(segment => segment.speaker == null ? [] : [segment.speaker])).size || null;
@@ -1559,6 +1660,13 @@ export class RecorderService {
     const audioPath = path.join(folder, audioName);
     if (!audioPath.startsWith(folder + path.sep)) return null;
     return fs.existsSync(audioPath) ? audioPath : null;
+  }
+
+  /** Bytes of a recording's saved audio file (same resolution as playback). */
+  async readRecordingAudio(recordingId) {
+    const filePath = this.recordingAudioFilePath(recordingId);
+    if (!filePath) throw new Error("The saved audio file was not found.");
+    return fsp.readFile(filePath);
   }
 
   async deleteRecording(recordingId) {
@@ -1726,6 +1834,12 @@ export class RecorderService {
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
+
+/** An incomplete local transcript with one saved audio file can be continued. */
+export function canResumeTranscription(meta) {
+  return meta.status === "incomplete" && meta.transcriptionSource !== "cloud" && !meta.ephemeral
+    && Boolean(meta.audioPath) && !meta.sourceAudioPaths;
+}
 
 async function finishStream(stream) {
   if (!stream) return;
