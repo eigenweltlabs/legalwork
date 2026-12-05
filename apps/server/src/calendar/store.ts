@@ -19,7 +19,10 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 type WriteLinks = (db: SqliteHandle, id: string) => void;
 export class CalendarStore {
   private constructor(private db: SqliteHandle) {}
-  private readonly parsedForReminders = new Map<string, { fingerprint: string; item: CalendarItem }>();
+  private readonly parsedForReminders = new Map<string, { data: string; item: CalendarItem }>();
+  // Every change of stored entries goes through this class: bumped on each one, it tells cached lists apart.
+  private generation = 0;
+  private readonly withReminders = new Map<string, { generation: number; items: CalendarItem[] }>();
   static async open(path: string) {
     await mkdir(dirname(path), { recursive: true });
     const db = await openSqlite(path);
@@ -44,26 +47,24 @@ export class CalendarStore {
   /**
    * Active entries that have reminders: the only ones the reminder claim can act on (imported entries have none).
    * The claim runs every minute over all projects, so the text test skips entries without reminders before
-   * parsing, and parsed entries are kept while their size, revision and update time are unchanged. Callers must not modify the result.
+   * parsing; the list is kept until any entry changes, parsed entries until their stored text changes. Callers must not modify the result.
    */
   listWithReminders(projectId: string): readonly CalendarItem[] {
-    const result: CalendarItem[] = [], stale: string[] = [];
-    // Compare a cheap fingerprint first and read the stored text only for entries that changed.
-    const rows = this.db.all(`SELECT id, length(data) AS size, json_extract(data, '$.revision') AS revision, json_extract(data, '$.updatedAt') AS updated
-      FROM calendar_items WHERE project_id = ? AND instr(data, '"reminders":[]') = 0`, [projectId]);
-    const fingerprints = new Map(rows.map(row => [String(row.id), `${row.size}|${row.revision}|${row.updated}`]));
-    for (const [id, fingerprint] of fingerprints) if (this.parsedForReminders.get(id)?.fingerprint !== fingerprint) stale.push(id);
-    if (this.parsedForReminders.size + stale.length > 10000) { this.parsedForReminders.clear(); stale.splice(0, stale.length, ...fingerprints.keys()); }
-    if (stale.length) for (const row of this.db.all(`SELECT id, data FROM calendar_items WHERE id IN (SELECT value FROM json_each(?))`, [JSON.stringify(stale)])) {
-      const id = String(row.id), fingerprint = fingerprints.get(id);
-      if (fingerprint === undefined) continue;
-      this.parsedForReminders.set(id, { fingerprint, item: CalendarItemSchema.parse(JSON.parse(String(row.data))) });
+    const cached = this.withReminders.get(projectId);
+    if (cached?.generation === this.generation) return cached.items;
+    const items: CalendarItem[] = [];
+    for (const row of this.db.all(`SELECT id, data FROM calendar_items WHERE project_id = ? AND instr(data, '"reminders":[]') = 0`, [projectId])) {
+      const id = String(row.id), data = String(row.data), parsed = this.parsedForReminders.get(id);
+      let item = parsed?.data === data ? parsed.item : null;
+      if (!item) {
+        item = CalendarItemSchema.parse(JSON.parse(data));
+        if (this.parsedForReminders.size >= 10000) this.parsedForReminders.clear();
+        this.parsedForReminders.set(id, { data, item });
+      }
+      if (item.status === "active" && !item.deletedAt && item.reminders.length) items.push(item);
     }
-    for (const id of fingerprints.keys()) {
-      const item = this.parsedForReminders.get(id)?.item;
-      if (item && item.status === "active" && !item.deletedAt && item.reminders.length) result.push(item);
-    }
-    return result;
+    this.withReminders.set(projectId, { generation: this.generation, items });
+    return items;
   }
   get(projectId: string, id: string): CalendarItem {
     const row = this.db.get("SELECT data FROM calendar_items WHERE project_id = ? AND id = ?", [projectId, id]);
@@ -104,6 +105,7 @@ export class CalendarStore {
       const current = old ? CalendarItemSchema.parse(JSON.parse(String(old.data))) : null;
       if (expected !== undefined && current?.revision !== expected) throw new ApiError(409, "calendar_conflict", "This deadline changed. Review the current entry before saving.", { current });
       if (current && (current.uid !== item.uid || current.projectId !== item.projectId)) throw new ApiError(409, "calendar_identity", "Calendar identity cannot change.");
+      this.generation++;
       this.db.run(`INSERT INTO calendar_items (id, project_id, uid, data, remote_revision, dirty, replica) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET data = excluded.data, remote_revision = CASE WHEN ? IS NULL THEN calendar_items.remote_revision ELSE excluded.remote_revision END,
         dirty = excluded.dirty, replica = CASE WHEN ? IS NULL THEN calendar_items.replica ELSE excluded.replica END`,
@@ -319,6 +321,7 @@ export class CalendarStore {
   withdraw(projectId: string, keepLocal: boolean) {
     if (keepLocal) this.db.run("UPDATE calendar_items SET replica = 0, remote_revision = 0, dirty = 1 WHERE project_id = ?", [projectId]);
     else this.db.run("DELETE FROM calendar_items WHERE project_id = ? AND replica = 1", [projectId]);
+    this.generation++;
   }
   createFeed(projectId: string | null) {
     const token = `${randomUUID()}${randomUUID()}`;
