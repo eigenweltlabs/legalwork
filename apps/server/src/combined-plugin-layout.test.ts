@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { COMBINED_PLUGIN_ENTRIES, COMBINED_PLUGIN_IMPLEMENTATION, combinedPluginEntrySource, type CombinedPluginEntry } from "./plugin-implementation.js";
+import { COMBINED_PLUGIN_ENTRIES, COMBINED_PLUGIN_IMPLEMENTATION, combinedPluginEntrySource, type CombinedPluginEntry } from "./combined-plugin-layout.js";
 
 const COUNTER = "__legalworkImplementationFixtureEvaluations";
 

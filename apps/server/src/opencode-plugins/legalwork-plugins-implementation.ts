@@ -1,6 +1,6 @@
 /**
  * The code of every combined LegalWork engine plugin in one bundle, evaluated
- * once per engine process. See plugin-implementation.ts.
+ * once per engine process. See combined-plugin-layout.ts.
  */
 export { default as common } from "./legalwork-plugins-common.js";
 export { default as sandbox } from "./legalwork-plugins-sandbox.js";

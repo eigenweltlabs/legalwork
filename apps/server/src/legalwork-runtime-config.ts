@@ -10,7 +10,7 @@ import { permissionAction, permissionPatternMatches } from "./agent-sandbox/perm
 import { engineStorageDir, legalworkRuntimeConfigFilePath } from "./engine-storage.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { embeddedNativePluginBundle, embeddedNativePluginBundles } from "./native-plugin-assets.js";
-import { COMBINED_PLUGIN_IMPLEMENTATION, COMBINED_PLUGIN_PREFIX, type CombinedPluginEntry } from "./opencode-plugins/plugin-implementation.js";
+import { COMBINED_PLUGIN_IMPLEMENTATION, COMBINED_PLUGIN_PREFIX, type CombinedPluginEntry } from "./combined-plugin-layout.js";
 import { resolveCapabilityLibrary } from "./capability-library.js";
 import { managedSettingsFileSchema, type ManagedSettingsFile } from "./managed-engine-settings.js";
 import { connectedConfigurationPath, connectedMcpServer, relocatedSupportReference, relocatedProviderFiles } from "./connected-project-config.js";
@@ -183,7 +183,7 @@ async function stageImmutableFile(destination: string, content: Buffer) {
 }
 
 /**
- * The combined engine plugins (opencode-plugins/plugin-implementation.ts):
+ * The combined engine plugins (combined-plugin-layout.ts):
  * their entry modules, shared implementation and first-use chunks are staged
  * together as one content-addressed tree, so their relative imports resolve
  * in the staged copy too.

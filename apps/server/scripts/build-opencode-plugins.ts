@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { COMBINED_PLUGIN_CHUNK, COMBINED_PLUGIN_ENTRIES, COMBINED_PLUGIN_IMPLEMENTATION, COMBINED_PLUGIN_PREFIX, combinedPluginEntrySource, type CombinedPluginEntry } from "../src/opencode-plugins/plugin-implementation.js";
+import { COMBINED_PLUGIN_CHUNK, COMBINED_PLUGIN_ENTRIES, COMBINED_PLUGIN_IMPLEMENTATION, COMBINED_PLUGIN_PREFIX, combinedPluginEntrySource, type CombinedPluginEntry } from "../src/combined-plugin-layout.js";
 
 const server = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const pluginNames = [
@@ -27,7 +27,7 @@ for (const name of pluginNames) {
   if (!build.success) throw new AggregateError(build.logs, `Could not build native plugin ${name}`);
 }
 
-// Combined engine plugins (plugin-implementation.ts): one shared implementation,
+// Combined engine plugins (combined-plugin-layout.ts): one shared implementation,
 // minified because the engine parses it, its first-use chunks, and one small
 // entry module per plugin; every file is <directory>/index.js.
 const build = await Bun.build({
