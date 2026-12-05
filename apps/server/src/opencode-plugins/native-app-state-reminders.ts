@@ -45,6 +45,24 @@ function latestState(history: History, topic: string): string | null {
   return latest;
 }
 
+type Reader = { topic: string; read: ReminderOptions["read"]; toolResults: boolean };
+const READERS = Symbol.for("legalwork.plugins.app-state-readers.v1");
+
+/** Every topic of one project (plugin location), across all plugin bundles of the engine process. */
+function readers(scope: string): Map<string, Reader> {
+  let all: unknown = Reflect.get(globalThis, READERS);
+  if (!(all instanceof Map)) { all = new Map<string, Map<string, Reader>>(); Reflect.set(globalThis, READERS, all); }
+  const byScope: Map<string, Map<string, Reader>> = all instanceof Map ? all : new Map();
+  let scoped = byScope.get(scope);
+  if (!scoped) { scoped = new Map(); byScope.set(scope, scoped); }
+  return scoped;
+}
+
+/** One read per topic for one prompt or tool result, shared by the topic's own hook. */
+function topicRead(step: object, reader: Reader, sessionID: string, directory: string): Promise<string | null> {
+  return sharedEventRead(step, `reminders:read:${reader.topic}:${sessionID}`, () => reader.read(sessionID, directory, step));
+}
+
 /**
  * Durable, chronological app context through the public V2 plugin API.
  * Fixed instructions stay in context hooks; live state never changes the system prefix.
@@ -55,6 +73,12 @@ export async function registerAppStateReminders(ctx: Plugin.Context, options: Re
   const queues = new Map<string, Promise<void>>();
   const codeMode = new Map<string, Set<string>>();
   const controller = new AbortController();
+  // The engine runs the topics' hooks one after the other. The first hook of a
+  // prompt or tool result starts the reads of all topics of this project at
+  // once; each topic then waits only for its own answer.
+  const scope = ctx.location?.directory ?? "";
+  const self: Reader = { topic: options.topic, read: options.read, toolResults: options.toolResults !== false };
+  readers(scope).set(options.topic, self);
 
   async function serial(sessionID: string, run: () => Promise<void>): Promise<void> {
     const previous = queues.get(sessionID) ?? Promise.resolve();
@@ -78,7 +102,12 @@ export async function registerAppStateReminders(ctx: Plugin.Context, options: Re
         reported.set(sessionID, last === options.cleared ? "" : last ?? "");
         reset.delete(sessionID);
       }
-      const state = await options.read(sessionID, session.location.directory, step);
+      const directory = session.location.directory;
+      for (const reader of readers(scope).values()) {
+        if (reader === self || (!admission && !reader.toolResults)) continue;
+        void topicRead(step, reader, sessionID, directory).catch(() => {});
+      }
+      const state = await topicRead(step, self, sessionID, directory);
       if (state === null || state === reported.get(sessionID)) return;
       await publish(reminder(options.topic, state || options.cleared), state);
       // A prompt draft is not admitted yet. Reload durable state on the next prompt,
@@ -166,5 +195,9 @@ export async function registerAppStateReminders(ctx: Plugin.Context, options: Re
     }
   })();
 
-  return () => controller.abort();
+  return () => {
+    controller.abort();
+    const scoped = readers(scope);
+    if (scoped.get(options.topic) === self) scoped.delete(options.topic);
+  };
 }
