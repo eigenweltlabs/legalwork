@@ -21,19 +21,27 @@ import type { Plugin } from "@opencode/plugin";
  * Deduplication: a plugin listed by two combined plugins (the mandatory list
  * repeats some guards so an authored document cannot remove them) starts once
  * per project, from the first combined plugin, as the engine does for a
- * package configured twice.
+ * package configured twice. "Per project" means per loaded engine location:
+ * the engine gives all plugins of one location load the same `ctx.location`
+ * object and a new one when it loads the location again (measured on the
+ * released engine). A reload can start before the previous load is disposed,
+ * so the record must not be keyed by the folder alone.
  */
 type Entry = { id: string; options: Record<string, unknown> };
 type Disposable = { dispose: () => unknown };
 
-const STARTED = Symbol.for("legalwork.plugins.combined-started.v1");
+const STARTED = Symbol.for("legalwork.plugins.combined-started.v2");
 const FAILURES = Symbol.for("legalwork.plugins.combined-failures.v1");
 
-function started(): Set<string> {
+/** Plugins started for one location load (keyed by that load's `ctx.location` object). */
+function startedFor(location: object): Set<string> {
   const existing: unknown = Reflect.get(globalThis, STARTED);
-  if (existing instanceof Set) return existing;
+  const loads = existing instanceof WeakMap ? existing : new WeakMap<object, Set<string>>();
+  if (loads !== existing) Reflect.set(globalThis, STARTED, loads);
+  const known: unknown = loads.get(location);
+  if (known instanceof Set) return known;
   const created = new Set<string>();
-  Reflect.set(globalThis, STARTED, created);
+  loads.set(location, created);
   return created;
 }
 
@@ -95,6 +103,8 @@ export function combinedPlugin(id: string, modules: readonly Plugin.Plugin[]): P
     id,
     async setup(ctx) {
       const directory = ctx.location?.directory ?? "";
+      // Without a location object (never the case in the engine) nothing is shared.
+      const started = startedFor(isRecord(ctx.location) ? ctx.location : {});
       const cleanups: Array<{ key: string; cleanup?: () => unknown }> = [];
       // Without a list (a plain package reference in a shared document), every
       // bundled plugin runs in bundle order with no options of its own.
@@ -105,9 +115,9 @@ export function combinedPlugin(id: string, modules: readonly Plugin.Plugin[]): P
           console.error(`[${id}] ${entry.id} is not part of this plugin bundle`);
           continue;
         }
-        const key = `${directory}\0${entry.id}`;
-        if (started().has(key)) continue;
-        started().add(key);
+        const key = entry.id;
+        if (started.has(key)) continue;
+        started.add(key);
         const registered: Disposable[] = [];
         const begin = performance.now();
         try {
@@ -120,7 +130,7 @@ export function combinedPlugin(id: string, modules: readonly Plugin.Plugin[]): P
           const message = error instanceof Error ? error.message : String(error);
           console.error(`[${id}] ${entry.id} failed to start: ${message}`);
           combinedPluginFailures().push({ id: entry.id, directory, message });
-          started().delete(key);
+          started.delete(key);
         }
       }
       return async () => {
@@ -129,7 +139,7 @@ export function combinedPlugin(id: string, modules: readonly Plugin.Plugin[]): P
           // plugin when it unloads, as it would for the separate plugins.
           try { if (cleanup) await cleanup(); } catch (error) {
             console.error(`[${id}] cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
-          } finally { started().delete(key); }
+          } finally { started.delete(key); }
         }
       };
     },
