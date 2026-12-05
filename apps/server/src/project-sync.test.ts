@@ -1532,6 +1532,25 @@ describe("project sync rounds", () => {
     }
   });
 
+  test("a background round with nothing changed here or at the firm does not compare the files again", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await write(akte, "a.txt", "A");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(owner.config, { platform, tracked: true });
+    const compared = spyOn(fileSync, "syncProjectFiles");
+    try {
+      await runProjectSync(owner.config, { platform, tracked: true });
+      await runProjectSync(owner.config, { platform, tracked: true });
+      expect(compared).not.toHaveBeenCalled();
+      // A round someone asks for directly still looks.
+      await runProjectSync(owner.config, { platform });
+      expect(compared).toHaveBeenCalledTimes(1);
+    } finally { compared.mockRestore(); }
+  });
+
   test("an upload refused because someone wrote first is settled by a round right away, not by the next timer", async () => {
     const { platform } = fakeFirm();
     const owner = await machine("user_anna", "Anna");

@@ -169,6 +169,12 @@ const trees = new Map<string, Map<string, LocalTree>>();
 const pushOnly = new Map<string, boolean>();
 /** Rounds in a row that left something to retry. */
 const retries = new Map<string, number>();
+/**
+ * Per project, what its last round that left nothing to do saw (folder,
+ * settings, listing). A background round that sees the same skips the
+ * file-by-file comparison: nothing changed here or at the firm since.
+ */
+const quiet = new Map<string, string>();
 
 /** The firm's pokes reach this computer (or stopped reaching it): the timer steps back (or in again). */
 export function setProjectSyncPoked(config: ServerConfig, live: boolean): void {
@@ -793,6 +799,13 @@ async function syncDocuments(
     const attached = cloud ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
     const root = resolve(workspaceContentPath(workspace));
     const tree = localTree(config, link, workspace, root);
+    const quietKey = `${keyOf(config)}\n${link.workspaceId}`;
+    const seen = () => JSON.stringify([tree.version, link.settings, link.filesReconciledAt, link.allowDeletions, scope, reviewed && [...reviewed].sort(), attached && [...attached].sort()]);
+    const reviewsIdle = reviews === null || (reviews.uploaded + reviews.downloaded + reviews.removedLocal + reviews.removedRemote === 0 && !reviews.stale && reviews.pending === 0);
+    if (tracked && !reconcile && reviewsIdle && quiet.get(quietKey) === seen()) {
+      store.updateLink(link.workspaceId, { lastSyncAt: Date.now() });
+      return settled;
+    }
     const files = await syncProjectFiles({
       enabled: !cloud || scope.notes || scope.recordings,
       batch: platform.batch ? await platform.batch(client, link.projectId) : null,
@@ -827,6 +840,7 @@ async function syncDocuments(
     // Refused as stale (someone wrote first) or left in conflict: a reconcile settles it now, not at the next timer.
     settled.stale = stale || files.conflicts.length > 0;
     settled.waiting = files.waiting;
+    const nothingLeft = !settled.stale && !settled.waiting && files.pending === 0 && files.heldDeletions === 0 && reviewsIdle;
     // The firm had something the kept listing did not: list it whole next time.
     if (stale) index.clear();
     store.updateLink(link.workspaceId, {
@@ -842,6 +856,9 @@ async function syncDocuments(
       },
     });
     if (moved(reviews)) scheduleProjectSync(config);
+    const after = store.linkByWorkspace(link.workspaceId);
+    if (nothingLeft && after) quiet.set(quietKey, JSON.stringify([tree.version, after.settings, after.filesReconciledAt, after.allowDeletions, scope, reviewed && [...reviewed].sort(), attached && [...attached].sort()]));
+    else quiet.delete(quietKey);
   } catch (error) {
     if (roundStopper(error)) throw error;
     if (error instanceof ApiError && error.status === 404) {

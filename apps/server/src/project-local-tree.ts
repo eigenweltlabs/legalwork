@@ -24,11 +24,13 @@ export class LocalTree {
   private dirty = new Set<string>();
   private whole = true;
   private walkedAt = 0;
+  private changes = 0;
 
   constructor(readonly root: string) {}
 
   /** The watcher saw `name` (relative to the root, as the system spells it) change; null: it could not say what. */
   changed(name: string | null): void {
+    this.changes += 1;
     const raw = name?.split(/[\\/]/).filter(Boolean).join("/") ?? "";
     if (raw) this.dirty.add(raw);
     else this.whole = true;
@@ -36,7 +38,13 @@ export class LocalTree {
 
   /** The watcher stopped, failed or started anew: what happened meanwhile is unknown. */
   lost(): void {
+    this.changes += 1;
     this.whole = true;
+  }
+
+  /** Moves whenever the folder may have changed since it was last read: equal means nothing to look at. */
+  get version(): number {
+    return this.changes;
   }
 
   /**
@@ -48,6 +56,7 @@ export class LocalTree {
     if (walk || this.whole || Date.now() - this.walkedAt > FULL_WALK_MS) {
       const started = Date.now();
       this.whole = false;
+      this.changes += 1;
       this.dirty.clear();
       this.files = new Map((await walkLocal(this.root)).map((entry) => [entry.path, entry]));
       this.walkedAt = started;
