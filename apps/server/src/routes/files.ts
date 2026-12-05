@@ -1138,7 +1138,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     await requireApproval(ctx, { workspaceId: workspace.id, action: "workspace.file.write", summary: "Update linked project files", paths: [join(workspace.path, ".legalwork", "project-file-links.json")] });
     if (body.remove === true && typeof body.id === "string") {
       const links = await updateProjectFileLinks(workspace.path, links => links.filter(link => link.id !== body.id));
-      announceSyncChange(config, "files");
+      announceSyncChange(config, "files", { kind: "files", workspaceId: workspace.id });
       return jsonResponse({ links });
     }
     const parsed = projectFileLinkSchema.safeParse({ ...body, id: body.id ?? randomUUID(), createdAt: Date.now() });
@@ -1150,7 +1150,8 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
       if (typeof body.id === "string" && !links.some(link => link.id === id)) throw new ApiError(404, "not_found", "Link no longer exists");
       return [...links.filter(link => link.id !== id), { ...parsed.data, id }];
     });
-    announceSyncChange(config, "files");
+    // Windows showing this project's files re-read its links (live-subscriptions).
+    announceSyncChange(config, "files", { kind: "files", workspaceId: workspace.id });
     return jsonResponse({ links });
   });
   addRoute(routes, "POST", "/workspace/:id/files/import", "client", async (ctx) => {
@@ -1259,7 +1260,8 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
 
     const dirents = await readdir(absPath, { withFileTypes: true });
     // Windows showing this folder hear when it changes instead of re-reading it on a timer.
-    watchListedFolder(absPath, () => announceSyncChange(config, "files"));
+    // Scoped like the live-subscription folder watch (live-subscriptions.ts), so both coalesce into one event.
+    watchListedFolder(absPath, () => announceSyncChange(config, "files", { kind: "files", workspaceId: workspace.id, path: relativePath }));
     type DirectoryEntry = { name: string; path: string; kind: "file" | "dir"; empty?: boolean; size?: number; updatedAt?: number };
     const entries = (
       await Promise.all(

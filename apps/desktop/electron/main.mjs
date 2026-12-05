@@ -29,11 +29,13 @@ import { CommunicationNotifications } from "./communication-notifications.mjs";
 import { configureRemoteDebugging } from "./remote-debugging.mjs";
 import { configureFakeMediaForTests, installMediaPermissionHandlers } from "./media-permissions.mjs";
 import { appendLoopbackFeatureFlags, disableLoopbackAudio, enableLoopbackAudio, isLoopbackCaptureArmed } from "./audio/loopback.mjs";
+import { appendFeatures, isFeatureSwitch } from "./chromium-features.mjs";
 import { captureAuthStatus, openCapturePermissionSettings, requestCapturePermission } from "./audio/capture-permissions.mjs";
 import { DictationPermissions } from "./audio/dictation-permissions.mjs";
 import { AppAudioTap } from "./audio/app-audio.mjs";
 import { CallOverlay } from "./audio/call-overlay.mjs";
 import { requestHudStopwatch } from "./audio/hud-stopwatch.mjs";
+import { listenServerSyncEvents } from "./server-sync-events.mjs";
 import { DictationHud } from "./audio/dictation-hud.mjs";
 import { MeetingMonitor } from "./audio/meeting-monitor.mjs";
 import { DictationMicrophones } from "./audio/dictation-microphones.mjs";
@@ -543,6 +545,13 @@ if (process.platform === "darwin") {
 }
 nativeTheme.on("updated", applyDockIcon);
 
+// Windows are throttled while hidden (backgroundThrottling). Chromium's native
+// occlusion tracking can report a maximised, foreground window as hidden and
+// stop painting it (seen on a Windows Server VM's console session); a minimised
+// window is reported hidden without it. Only minimising hides the window here:
+// a window that is visible but covered by another one is not throttled.
+if (process.platform === "win32") appendFeatures(app, "disable-features", ["CalculateNativeWinOcclusion"]);
+
 startupMark("main-module-loaded");
 
 // Apply extra Chromium flags from ELECTRON_EXTRA_LAUNCH_ARGS.
@@ -553,9 +562,9 @@ if (extraLaunchArgs) {
     const cleaned = arg.replace(/^--/, "");
     if (!cleaned) continue;
     const eqIdx = cleaned.indexOf("=");
-    if (eqIdx > 0) {
-      app.commandLine.appendSwitch(cleaned.slice(0, eqIdx), cleaned.slice(eqIdx + 1));
-    } else {
+    if (eqIdx > 0 && isFeatureSwitch(cleaned.slice(0, eqIdx))) {
+      appendFeatures(app, cleaned.slice(0, eqIdx) === "enable-features" ? "enable-features" : "disable-features", cleaned.slice(eqIdx + 1).split(","));
+    } else if (eqIdx > 0) {
       app.commandLine.appendSwitch(cleaned);
     }
   }
@@ -742,6 +751,7 @@ const callOverlay = new CallOverlay({
 const dictationHud = new DictationHud({
   stopwatchRequest: async (action, profileId, includeMatters) =>
     requestHudStopwatch(await runtimeManager.legalworkServerInfo(), action, profileId, includeMatters),
+  watchServer: (onPoke, onLive) => listenServerSyncEvents(() => runtimeManager.legalworkServerInfo(), onPoke, { onLive }),
   onStart: () => systemDictation.toggleHandsFree(),
   onSetup: () => {
     void createMainWindow().then(window => {
@@ -1771,7 +1781,7 @@ async function openAppWindow(event, route, title = "") {
     ...windowAppearanceOptions(process.platform, nativeTheme.shouldUseDarkColors, nativeAppearanceMode === "blackout"),
     ...(APP_ICON_IMAGE && !APP_ICON_IMAGE.isEmpty() ? { icon: APP_ICON_IMAGE } : {}),
     webPreferences: {
-      backgroundThrottling: false,
+      backgroundThrottling: true,
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
@@ -2945,9 +2955,11 @@ async function createMainWindow(options = {}) {
     ...windowAppearanceOptions(process.platform, nativeTheme.shouldUseDarkColors, nativeAppearanceMode === "blackout"),
     ...(APP_ICON_IMAGE && !APP_ICON_IMAGE.isEmpty() ? { icon: APP_ICON_IMAGE } : {}),
     webPreferences: {
-      // The renderer owns session dispatch + event streams; keep it running
-      // while hidden/minimized so background tasks are not interrupted.
-      backgroundThrottling: false,
+      // A hidden or minimised window is throttled and its page learns it is
+      // hidden, so screens stop their reads. While the page has work that must
+      // go on in the background (a chat runs, a recording, desktop activity
+      // capture) it asks to keep running (legalwork:window:keepRunningInBackground).
+      backgroundThrottling: true,
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
@@ -3137,6 +3149,14 @@ for (const [channel, method] of Object.entries({
   workdayDesktopStatus: workdayDesktop.status, requestWorkdayDesktopPermission: workdayDesktop.requestPermission,
   sampleWorkdayDesktopActivity: workdayDesktop.sample,
 })) ipcMain.handle("legalwork:system:" + channel, event => { requireWorkdayMainFrame(event); return method(); });
+// A window whose page has background work (a running chat, a recording,
+// desktop activity capture) is not throttled while hidden; otherwise it is,
+// and the page pauses its reads until it is shown again.
+ipcMain.handle("legalwork:window:keepRunningInBackground", (event, keep) => {
+  if (typeof keep !== "boolean" || !event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isAppUrl(event.sender.getURL())) return false;
+  event.sender.setBackgroundThrottling(!keep);
+  return true;
+});
 ipcMain.handle("legalwork:system:microphoneStatus", async () => {
   if (process.platform !== "darwin") return { platform: process.platform, status: "not-mac" };
   return { platform: process.platform, status: systemPreferences.getMediaAccessStatus("microphone") };

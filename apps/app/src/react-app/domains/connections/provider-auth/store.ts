@@ -1,5 +1,6 @@
 import { orgChatEngineId } from "@legalwork/types/org-policy";
 import { startRequestPolling } from "@/app/lib/request-poller";
+import { onSyncPoke } from "@/react-app/kernel/sync-events";
 import type { SystemOneConfiguration } from "@legalwork/types/systemone";
 import { useSyncExternalStore } from "react";
 import { EIGENWELT_SIGN_IN_TIMEOUT_MS, type EigenweltCheckoutSelection } from "@legalwork/types/eigenwelt-checkout";
@@ -210,7 +211,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   let started = false;
   let lastWorkspaceKey = "";
   let modelRefreshPoller: ReturnType<typeof startRequestPolling> | undefined;
-  let modelRefreshIntervalMs = 60_000;
+  let modelRefreshIntervalMs = 10 * 60_000;
+  let stopModelRefreshPokes: (() => void) | undefined;
   const modelRefreshes = new Map<string, ReturnType<typeof performModelRefresh>>();
 
   let state: MutableState = {
@@ -786,7 +788,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     if (!target.legalworkClient || !target.legalworkWorkspaceId || workspaceKey !== currentWorkspaceKey()) return null;
     const result = await target.legalworkClient.refreshCustomProviderModels(target.legalworkWorkspaceId, input);
     if (disposed || workspaceKey !== currentWorkspaceKey()) return result;
-    modelRefreshIntervalMs = Object.values(result.providers).some(status => status.pendingReload) ? 15_000 : 60_000;
+    // The server limits upstream discovery to once an hour; a pending reload is watched closely,
+    // otherwise new models of a custom provider are looked for every 10 minutes (and on reload announcements).
+    modelRefreshIntervalMs = Object.values(result.providers).some(status => status.pendingReload) ? 15_000 : 10 * 60_000;
     if (result.reloaded) {
       await refreshProviderListQueries(getReactQueryClient());
       await refreshProviders();
@@ -1159,6 +1163,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     refreshSnapshot();
     emitChange();
     modelRefreshPoller = startRequestPolling(() => refreshCustomProviderModels(), { intervalMs: () => modelRefreshIntervalMs });
+    const poller = modelRefreshPoller;
+    stopModelRefreshPokes = onSyncPoke(poke => { if (poke.reload) poller.wake(); });
   };
 
   const dispose = () => {
@@ -1168,6 +1174,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     started = false;
     modelRefreshPoller?.stop();
     modelRefreshPoller = undefined;
+    stopModelRefreshPokes?.();
+    stopModelRefreshPokes = undefined;
     listeners.clear();
   };
 

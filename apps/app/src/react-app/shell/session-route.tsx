@@ -29,7 +29,7 @@ import { currentAssistantQuery, resolveAssistantChat, savedAssistantQuery, seedS
 import { useSessionInbox } from "./use-session-inbox";
 import { ScheduledTasksPage } from "../domains/scheduled-tasks/scheduled-tasks-page";
 import { CalendarView } from "../domains/calendar/calendar-view";
-import { sessionMainPage, workdayProjectForRoute, workspaceCalendarRoute } from "./workspace-routes";
+import { sessionMainPage, workdayProjectForRoute } from "./workspace-routes";
 import { projectErrorMessage } from "../domains/workspace/project-errors";
 /** @jsxImportSource react */
 import { useOrgPolicyForbids, useOrgPolicyStore } from "@/react-app/domains/connections/org-policy";
@@ -38,7 +38,6 @@ import { OrgPolicyFeatureOff } from "@/react-app/domains/connections/org-policy-
 import {
   useCallback,
   useEffect,
-  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -150,6 +149,7 @@ import { useLocal } from "@/react-app/kernel/local-provider";
 import { useChatModelPreferences } from "@/react-app/kernel/use-chat-model-preferences";
 import { useNotificationStore } from "@/react-app/kernel/notification-store";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { useCalendarReminderClaims } from "./use-calendar-reminder-claims";
 import { onSyncPoke, useSyncEvents } from "@/react-app/kernel/sync-events";
 import { SessionPage, type OpenSessionTab } from "@/react-app/domains/session/chat/session-page";
 import { AppHome } from "@/react-app/domains/session/home/app-home";
@@ -708,29 +708,9 @@ export function SessionRoute() {
   useSyncEvents(client);
   useHostApprovalSync(client, workspaces, selectedSessionId);
   useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadShownSessionLists);
-  // Reminder toasts navigate with the current router state; reading it here keeps route changes
-  // from restarting the claim below (each restart claimed at once, on every navigation).
-  const showCalendarReminders = useEffectEvent((reminders: { id: string; projectId: string; title: string; deadline: string }[]) => {
-    for (const reminder of reminders) {
-      const target = workspaceCalendarRoute(reminder.projectId);
-      toast.info(`${reminder.title} · ${reminder.deadline.slice(0, 10)}`, { id: reminder.id, action: { label: t("calendar.title"), onClick: () => navigate(target) } });
-      void platform.notify(reminder.title, reminder.deadline.slice(0, 10), () => navigate(target));
-    }
-  });
-  useEffect(() => {
-    // The desktop app, which runs whenever the Office pane does, claims and shows reminders.
-    if (!client || detached || isOfficeAddinRuntime()) return;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const { reminders } = await client.claimCalendarReminders();
-        if (cancelled) return;
-        showCalendarReminders(reminders);
-      } catch { /* Retry after a server restart or while disconnected. */ }
-    };
-    void poll(); const timer = window.setInterval(() => void poll(), 60000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [client?.baseUrl, detached]);
+  // Claims reminders when the server announces one is due (and every 5 minutes for platform-held
+  // ones); it reads navigate through a ref, so route changes do not restart or repeat the claim.
+  useCalendarReminderClaims(client, detached, platform, navigate);
   useEffect(() => onSyncPoke((poke) => {
     if (poke.projects || poke.resync) {
       void getReactQueryClient().invalidateQueries({ queryKey: ["project-sync"] });

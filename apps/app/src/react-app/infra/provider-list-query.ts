@@ -7,6 +7,7 @@ import { filterProviderList } from "../../app/utils/providers";
 import type { ProviderListView } from "../../app/types";
 import { ensureNativeCatalogReady, invalidateNativeCatalogReady } from "../../app/lib/opencode-catalog-ready";
 import { createCoalescedRefresh } from "../shell/coalesced-refresh";
+import { refetchWhileShown } from "../kernel/sync-events";
 import { RETIRED_FREE_PROVIDER_IDS, type NativeProviderDisplay } from "@legalwork/types/native-model-display";
 
 export const PROVIDER_LIST_CACHE_MS = 5 * 60 * 1000;
@@ -322,7 +323,8 @@ export function useProviderListQuery(input: {
     if (!client || input.enabled === false) return;
     const queryKey = providerListQueryKey(input);
     return shareProviderCatalogObserver(JSON.stringify(queryKey), client, async () => {
-      await queryClient.invalidateQueries({ queryKey, exact: true });
+      // A minimised window reads the changed catalog once when it is shown again.
+      await queryClient.invalidateQueries({ queryKey, exact: true, refetchType: refetchWhileShown() });
     });
   }, [input.client, input.baseUrl, input.directory, input.enabled, queryClient]);
   return useQuery({

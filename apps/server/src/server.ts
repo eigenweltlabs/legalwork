@@ -66,6 +66,8 @@ import { assertManagedHistoryReadable, createEngineClient, getWorkspaceEngineSes
 import { sameProjectDirectory } from "./workspace-path-match.js";
 import { canonicalFilePath } from "./file-write-lock.js";
 import { scopedNativeEvents } from "./native-proxy-events.js";
+import { sharedEngineEvents, stopWatchingEngineSessions, watchEngineSessions } from "./engine-events.js";
+import { registerLiveSubscriptionRoutes } from "./live-subscriptions.js";
 import { nativeProxyPath, assertNativeProxyRoute, nativeProxySessionID, assertNativeProxyDirectory, nativeProxyFilePath, pathWithin } from "./native-proxy-policy.js";
 import { publicNativeConfigSnapshot } from "./native-client-projection.js";
 import { mergePrivateProviderEdits, mergeNativeFields, mergeProviderModelSelection } from "./native-provider-edit.js";
@@ -317,6 +319,7 @@ import {
 } from "./eigenwelt-intake.js";
 import { parseTaskConflictChoice, taskStore } from "./task-store.js";
 import { startTaskReminderTimer } from "./task-notifications.js";
+import { watchCalendarReminders } from "./calendar/reminder-watch.js";
 import { runTaskSync, scheduleTaskSync, signOutOfFirmTasks, startTaskSyncTimer } from "./task-sync.js";
 import {
   configureProjectSync,
@@ -1380,6 +1383,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       stopFirmHub();
       await wikiSync.stop();
       await wikiStore.close();
+      stopWatchingEngineSessions(config);
       benchmarkRunner.dispose();
       watcherHandle?.close();
       workspaceBootstrapPromises.delete(config);
@@ -1401,7 +1405,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     backgroundStarted = true;
     restartReloadWatchers();
     for (const start of [() => startTaskSyncTimer(config), () => startProjectSyncTimer(config), () => startSyncEvents(config),
-      () => startSandboxSettingsSync(config), () => startTaskReminderTimer(config)]) backgroundStops.push(start());
+      () => startSandboxSettingsSync(config), () => startTaskReminderTimer(config), () => watchCalendarReminders(config)]) backgroundStops.push(start());
     void scheduleOrgPolicySync(config, { force: true });
     void scheduleFirmHubSync(config, { force: true });
     wikiSync.start();
@@ -1549,16 +1553,24 @@ async function forwardOpencodeRequest(input: NativeProxyInput) {
     }
   }
   if (method === "GET" && path === "/event") {
-    const roots = await Promise.all(input.config.workspaces.map(async project => {
-      try { assertWikiWorkspaceAccess(actor, wikiForDirectory(wikis, project.directory || project.path, input.config.workspaces)); return project.directory || project.path; }
+    // Which projects and wikis this caller may see; re-checked when projects or the policy change, without closing the stream.
+    const scope = async (registrations: Awaited<ReturnType<WikiStore["list"]>>) => ({ registrations, roots: await Promise.all(input.config.workspaces.map(async project => {
+      try { assertWikiWorkspaceAccess(actor, wikiForDirectory(registrations, project.directory || project.path, input.config.workspaces)); return project.directory || project.path; }
       catch { return null; }
-    }));
+    })) });
+    let visible = scope(wikis);
+    watchEngineSessions(input.config, workspace);
     return scopedNativeEvents(client, async directory => {
-      try { assertWikiWorkspaceAccess(actor, wikiForDirectory(wikis, await realpath(directory).catch(() => resolve(directory)), input.config.workspaces)); }
+      const { registrations, roots } = await visible;
+      try { assertWikiWorkspaceAccess(actor, wikiForDirectory(registrations, await realpath(directory).catch(() => resolve(directory)), input.config.workspaces)); }
       catch { return false; }
       for (const candidate of roots) if (candidate && await pathWithin(candidate, directory)) return true;
       return false;
-    }, input.request.signal, close => onSyncChange(input.config, change => { if (change === "projects" || change === "policy") close(); }));
+    }, input.request.signal, reset => onSyncChange(input.config, change => {
+      if (change !== "projects" && change !== "policy") return;
+      visible = new WikiStore(input.config).list().then(scope);
+      reset();
+    }), { events: sharedEngineEvents(input.config, workspace) });
   }
   if (method === "GET" && path === "/session/active") {
     const active = await client.session.active();
@@ -4422,6 +4434,8 @@ function createRoutes(
 
   // What the app windows hear about sync (app-sync-events.ts): one stream each.
   addRoute(routes, "GET", "/sync/events", "client", async (ctx) => syncEventStream(config, ctx.request.signal));
+  // Folders and wikis a window watches while its stream is open (live-subscriptions.ts).
+  registerLiveSubscriptionRoutes({ routes, config, jsonResponse, readJsonBody, resolveWorkspace, wikiRoot: async id => (await wikiStore.get(id)).root });
 
   addRoute(routes, "GET", "/project-sync", "client", async () => {
     return jsonResponse(await projectSyncOverview(config));

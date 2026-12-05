@@ -53,3 +53,29 @@ test("in the Office pane a poll runs when woken and to retry a failure, never on
     Reflect.deleteProperty(globalThis, "document");
   }
 });
+
+test("with pauseTimerWhenHidden a hidden window skips the timer but still reads on events, and catches up once when shown", async () => {
+  const time = clock(); let calls = 0;
+  let state = "visible";
+  const listeners = new Set<() => void>();
+  const original = globalThis.document;
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    get visibilityState() { return state; },
+    documentElement: { classList: { contains: () => false } },
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+  } });
+  try {
+    const poll = startRequestPolling(async () => { calls++; }, { intervalMs: 3000, pauseWhenHidden: false, pauseTimerWhenHidden: true, schedule: time.schedule });
+    await settle(); expect(calls).toBe(1);
+    state = "hidden"; for (const listener of listeners) listener();
+    time.tick(); await settle(); expect(calls).toBe(1);
+    poll.wake(); await settle(); expect(calls).toBe(2);
+    expect(time.jobs.filter(job => !job.cancelled)).toHaveLength(0);
+    state = "visible"; for (const listener of listeners) listener();
+    await settle(); expect(calls).toBe(3);
+    poll.stop();
+  } finally {
+    Object.defineProperty(globalThis, "document", { configurable: true, value: original });
+  }
+});

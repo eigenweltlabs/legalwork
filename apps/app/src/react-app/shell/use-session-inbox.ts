@@ -3,7 +3,7 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import type { RouteWorkspace } from "./route-workspaces";
 import { workspaceServerId } from "@/app/lib/workspace-endpoint";
 import { startRequestPolling } from "@/app/lib/request-poller";
-import { onSyncPoke } from "@/react-app/kernel/sync-events";
+import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { useSessionInboxStore } from "../domains/session/sidebar/session-inbox-store";
 import type { SessionInboxEntry } from "@legalwork/types/scheduled-tasks";
 import { useSessionActivityStore } from "../domains/session/status/session-activity-store";
@@ -46,6 +46,8 @@ export function useSessionInbox(client: LegalworkServerClient | null, workspaces
   const workspaceKey = workspaces.map(workspace => workspace.id).join("|");
   useEffect(() => {
     if (!client) return;
+    // The lists were just loaded with the route: the first full reload is due one interval later.
+    let lastFullRefresh = Date.now();
     let previous: SessionInboxEntry[] = [];
     const poller = startRequestPolling(async signal => {
       const { sessions } = await latest.current.client!.sessionInbox(signal);
@@ -57,9 +59,16 @@ export function useSessionInbox(client: LegalworkServerClient | null, workspaces
       // full list downloads every thirty seconds to discover removed chats.
       for (const entry of previous) if (!ids.has(entry.sessionId)) changed.add(entry.workspaceId);
       previous = sessions;
-      const targets = inboxReloadTargets(latest.current.workspaces, sessions, changed, latest.current.listed);
+      // Only projects whose chats changed are reloaded (inboxReloadTargets). As a safety net every
+      // project's list is reloaded now and then to catch what the inbox cannot show; while the
+      // server announces chat changes that is every 30 minutes, otherwise every 5.
+      const fullRefresh = Date.now() - lastFullRefresh >= (useSyncEventsLive.getState().live ? 30 : 5) * 60_000;
+      const targets = fullRefresh ? latest.current.workspaces : inboxReloadTargets(latest.current.workspaces, sessions, changed, latest.current.listed);
+      if (fullRefresh) lastFullRefresh = Date.now();
       if (targets.length) await latest.current.reload(targets);
-    }, { intervalMs: 5000, pauseWhenHidden: false });
+    // The server announces every chat run change ("sessions"); while that line is live a slow
+    // reconcile covers what it cannot see (another device's chats arriving through sync).
+    }, { intervalMs: () => useSyncEventsLive.getState().live ? 5 * 60_000 : 5000, pauseWhenHidden: false, pauseTimerWhenHidden: true });
     const unsubscribe = onSyncPoke(poke => { if (poke.sessions || poke.resync) poller.wake(); });
     const wake = () => poller.wake();
     window.addEventListener("focus", wake);
