@@ -322,6 +322,9 @@ export function createServerProcessHost(host) {
         },
         processState: () => ({ mode: "utility", state, pid: child?.pid ?? null, restarts: crashes.length, lastExitCode }),
         invalidateRawHttpTrust() { void callServer("invalidateRawHttpTrust").catch(() => undefined); },
+        /** @param {import("../../server/src/types.js").WordAddinConfig} wordAddin */
+        setWordAddin: (wordAddin) => callServer("setWordAddin", wordAddin),
+        networkMayBeBack() { void callServer("networkMayBeBack").catch(() => undefined); },
         /** @param {boolean} includeContact */
         startupSupport: (includeContact) => callServer("startupSupport", includeContact),
         /** The server process owns every vault write; main reads and writes through it. */

@@ -35,10 +35,10 @@ import { importConnectorsIntoSharedRow } from "./mcp-shared-store.js";
 import { prepareManagedOpencodeDependencies } from "./managed-opencode-dependencies.js";
 import { prepareManagedOpencodeEngineDb } from "./managed-opencode-db.js";
 import { refreshEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
-import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
+import { ensureFreshPlatformToken, reconnectWaitingProfiles } from "./eigenwelt-refresh.js";
 import { startModelCatalogRelay } from "./model-catalog.js";
 import type { ServeResult } from "./serve-node.js";
-import type { ServerConfig } from "./types.js";
+import type { ServerConfig, WordAddinConfig } from "./types.js";
 import { orgPolicyEngineDir } from "./org-policy-engine.js";
 import { createConfiguredManagedEngine, startManagedEngineLifecycle } from "./managed-engine-lifecycle.js";
 import { legacyMcpAuthPath } from "./legacy-mcp-credentials.js";
@@ -88,6 +88,8 @@ export type EmbeddedServerHandle = {
   port: number;
   /** Bound port of the Office add-in HTTPS listener, or null when it is off. */
   wordAddinPort: number | null;
+  /** Start, move or stop the Office add-in listener without restarting server and engine; resolves to its bound port. */
+  setWordAddin: (wordAddin: WordAddinConfig) => Promise<number | null>;
   /** Full base URL, e.g. http://127.0.0.1:48123 */
   url: string;
   /** The resolved server config (with OpenCode URLs populated). */
@@ -101,6 +103,8 @@ export type EmbeddedServerHandle = {
   stop: () => Promise<void>;
   /** Host-only notification after a successful explicit OS trust change. */
   invalidateRawHttpTrust: () => void;
+  /** Host-only: the operating system reports a network connection again (or the computer woke up). */
+  networkMayBeBack: () => void;
 };
 
 async function selectedEmbeddedWorkspaceId(config: ServerConfig, directory: string | undefined): Promise<string | null> {
@@ -307,10 +311,12 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   return {
     port: server.port,
     wordAddinPort: server.wordAddinPort,
+    setWordAddin: (wordAddin) => server.setWordAddin(wordAddin),
     url: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${server.port}`,
     config,
     selectedWorkspaceId,
     invalidateRawHttpTrust: () => server.invalidateRawHttpTrust(),
+    networkMayBeBack: () => reconnectWaitingProfiles("network"),
     get managedOpencodeExecution() { return managed.engine?.execution ?? null; },
     managedOpencodeStatus: () => managed.engine
       ? { running: managed.engine.running(), pid: managed.engine.pid }

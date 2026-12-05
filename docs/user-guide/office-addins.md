@@ -8,7 +8,7 @@ LegalWork can run its assistant in a sidebar inside Microsoft Word, Excel and Po
 
 1. Open **Settings > Office Add-ins** in LegalWork.
 2. Choose **Install** for the Office application you want. The app detects installed Office applications and shows each one's status.
-3. Approve the operating system's certificate-trust prompt. This sets up a secure localhost connection between Office and LegalWork. Do not provide your OS password in chat.
+3. Approve the operating system's certificate-trust prompt. This sets up a secure localhost connection between Office and LegalWork. Do not provide your OS password in chat. While the prompt is open, the app row shows **Installing…** and you can keep using LegalWork; running chats continue.
 4. Fully quit and reopen the Office application. On macOS, use Command+Q rather than just closing the document window.
 5. In Office, open LegalWork under **Home > Add-ins** and keep its sidebar open with the target document.
 

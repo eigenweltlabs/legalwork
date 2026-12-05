@@ -671,7 +671,18 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     app,
     locateServerDist: locateServerDistDir,
     locatePaneDist: locatePaneDistDir,
-    requestServerRestart: () => withRuntimeLifecycle(() => legalworkServerRestart({})),
+    // Turns the add-in listener on/off in the running server; a restart would
+    // also restart the engine and interrupt running chats.
+    applyListenerState: () => withRuntimeLifecycle(async () => {
+      if (!inProcessServer) return legalworkServerRestart({});
+      const addin = await officeAddinManager.serverConfig();
+      // In-process the server's config is at hand; in server-process mode it is read through the process (configView).
+      const current = inProcessServer.config ?? await inProcessServer.configView();
+      const port = await inProcessServer.setWordAddin(addin
+        ? { enabled: true, port: addin.wordAddinPort ?? current.wordAddin.port, certPath: addin.wordAddinCert, keyPath: addin.wordAddinKey, distPath: addin.wordAddinDist }
+        : { ...current.wordAddin, enabled: false });
+      await officeAddinManager.syncListenerPort(port);
+    }),
     onTrustStoreChanged: () => inProcessServer?.invalidateRawHttpTrust(),
   });
 
@@ -2347,6 +2358,8 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     prepareFreshRuntime: () => withRuntimeLifecycle(() => prepareFreshRuntime()),
     prepareOpencodeConfig: async () => prepareOpencodeConfig({ ...loadUserEnvFile(), ...process.env }),
     dispose: () => withRuntimeLifecycle(() => stopAllRuntimeChildren()),
+    // The OS reports a network connection again: an account waiting between refreshes reconnects now.
+    networkMayBeBack: () => inProcessServer?.networkMayBeBack?.(),
     forceStopOwnedChildren: () => {
       inProcessServer?.forceStop?.();
       const managed = inProcessServer?.managedOpencodeStatus?.();

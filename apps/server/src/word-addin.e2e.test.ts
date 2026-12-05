@@ -354,4 +354,26 @@ describe("word add-in listener port", () => {
     const bootstrap = await fetch(`https://localhost:${server.wordAddinPort}/word-addin/bootstrap`, { tls: { rejectUnauthorized: false } });
     expect((await bootstrap.json()).wordAddinPort).toBe(server.wordAddinPort!);
   }, 15000);
+
+  test("turns on and off in the running server without a restart", async () => {
+    const root = await createTempRoot();
+    const certPath = join(root, "localhost.crt"), keyPath = join(root, "localhost.key");
+    expect(Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]).exitCode).toBe(0);
+    const config = baseConfig(root);
+    const { server, baseUrl } = await startTestServer(config);
+    expect(server.wordAddinPort).toBeNull();
+    const wordAddin = { enabled: true, port: loopbackPortCandidates("officeAddin")[0]!, certPath, keyPath, distPath: await createDistBundle(root) };
+    const port = await server.setWordAddin(wordAddin);
+    expect(port).toBe(config.wordAddin!.port);
+    const bootstrap = await fetch(`https://localhost:${port}/word-addin/bootstrap`, { tls: { rejectUnauthorized: false } });
+    expect((await bootstrap.json()).wordAddinPort).toBe(port!);
+    const launch = await loadOfficeConnectionToken(keyPath);
+    const session = await fetch(`${baseUrl}/word-addin/session`, { method: "POST", headers: { Origin: baseUrl, "X-Legalwork-Office-Launch": launch } });
+    expect(session.status).toBe(200);
+
+    expect(await server.setWordAddin({ ...wordAddin, enabled: false })).toBeNull();
+    await expect(fetch(`https://localhost:${port}/word-addin/bootstrap`, { tls: { rejectUnauthorized: false } })).rejects.toThrow();
+    expect((await fetch(`${baseUrl}/word-addin/session`, { method: "POST", headers: { Origin: baseUrl, "X-Legalwork-Office-Launch": launch } })).status).toBe(404);
+    expect((await fetch(`${baseUrl}/health`)).status).toBe(200);
+  }, 15000);
 });
