@@ -205,6 +205,7 @@ export class BackgroundWork {
     const ends = TURN_END.has(event.type) || (event.type === "session.status" && event.status === "idle");
     if (ends) {
       if (!this.turns.delete(id)) return;
+      this.log(`turn ended ${event.type}${event.status ? `:${event.status}` : ""} ${id.slice(-8)}; ${this.turns.size} running`);
       // The answer has just arrived; the user reads it. Resume like after typing.
       this.noteInput();
       if (!this.turns.size) this.update();
@@ -212,6 +213,7 @@ export class BackgroundWork {
     }
     if (!starts && !this.turns.has(id)) return;
     const first = !this.turns.size;
+    if (!this.turns.has(id)) this.log(`turn started ${event.type}${event.status ? `:${event.status}` : ""} ${id.slice(-8)}`);
     this.turns.set(id, this.now());
     this.armTurnTimer();
     if (first) this.update();
@@ -366,7 +368,7 @@ export class BackgroundWork {
       this.turnTimer = undefined;
       const now = this.now();
       let ended = false;
-      for (const [id, at] of this.turns) if (now - at >= this.budgets.turnStaleMs) { this.turns.delete(id); ended = true; }
+      for (const [id, at] of this.turns) if (now - at >= this.budgets.turnStaleMs) { this.turns.delete(id); ended = true; this.log(`turn stale ${id.slice(-8)}`); }
       if (this.turns.size) {
         const oldest = Math.min(...this.turns.values());
         this.turnTimer = setTimeout(check, Math.max(1, oldest + this.budgets.turnStaleMs - now));
