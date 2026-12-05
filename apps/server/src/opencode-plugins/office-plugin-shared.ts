@@ -70,22 +70,23 @@ export async function sessionFileWorkspace(context: OpenCodeContext) {
 const workspaceListSchema = z.object({ items: z.array(z.object({ id: z.string(), path: z.string(), contentPath: z.string().nullable().optional(), previousPath: z.string().nullable().optional() })) });
 type ToolWorkspace = z.infer<typeof workspaceListSchema>["items"][number];
 
-/** A session-scoped answer is shared only by the reads of one prompt or tool result. */
-const SESSION_WORKSPACE_CACHE_MS = 1_500;
+async function fetchWorkspaces(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<ToolWorkspace[]> {
+  const response = await fetch(`${url}/workspaces`, { headers, signal });
+  if (!response.ok) throw new Error(`Workspace lookup failed: HTTP ${response.status}`);
+  return workspaceListSchema.parse(await response.json()).items;
+}
 
 export async function listWorkspaces(context?: OpenCodeContext): Promise<ToolWorkspace[]> {
   const url = serverUrl();
   const headers = await workspaceToolHeaders(context);
-  const sessionScoped = Boolean(headers["x-legalwork-wiki-agent-token"]);
-  // Keyed by server URL and the exact credentials: the cached ids belong to
-  // one server and one caller scope. Shared by every plugin bundle.
-  const key = `workspaces:${url}\0${JSON.stringify(headers)}`;
-  // An aborted caller must not fail the other bundles waiting on the same read.
-  return sharedRead(key, sessionScoped ? SESSION_WORKSPACE_CACHE_MS : WORKSPACE_CACHE_MS, async () => {
-    const response = await fetch(`${url}/workspaces`, { headers, signal: AbortSignal.timeout(8_000) });
-    if (!response.ok) throw new Error(`Workspace lookup failed: HTTP ${response.status}`);
-    return workspaceListSchema.parse(await response.json()).items;
-  });
+  // A session-scoped answer follows the session's current grant: never cached.
+  if (headers["x-legalwork-wiki-agent-token"]) {
+    return fetchWorkspaces(url, headers, context?.abort ? AbortSignal.any([context.abort, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000));
+  }
+  // Keyed by server URL: the cached ids belong to one server, so an engine
+  // pointed at a different LegalWork server must not read the previous one's.
+  // Shared by every plugin bundle; an aborted caller must not fail the others.
+  return sharedRead(`workspaces:${url}\0${serverToken()}`, WORKSPACE_CACHE_MS, () => fetchWorkspaces(url, headers, AbortSignal.timeout(8_000)));
 }
 
 export async function resolveWorkspaceInfo(context: OpenCodeContext, options: { requireDirectory?: boolean } = {}): Promise<ToolWorkspace> {
