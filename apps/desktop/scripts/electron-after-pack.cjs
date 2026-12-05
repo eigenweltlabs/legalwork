@@ -4,9 +4,9 @@ const { Arch } = require("electron-builder");
 const { pruneOcrRuntime } = require("./packaged-ocr.cjs");
 const { assertPackagedOpencodeSdk } = require("./packaged-opencode-sdk.cjs");
 
+// The orchestrator is not shipped on any platform: nothing in the app starts it.
 const sidecarBases = [
   "opencode",
-  "legalwork-orchestrator",
 ];
 
 function targetTriple(platformName, arch) {
@@ -92,9 +92,7 @@ async function afterPack(context) {
   const executableSuffix = isWindows ? ".exe" : "";
   const keep = new Set();
 
-  const shipped = sidecarBases.filter(base => (opencodeEngineSelection.kind !== "derivative" || base !== "opencode")
-    // Windows ships no orchestrator (electron-builder.yml).
-    && !(isWindows && base === "legalwork-orchestrator"));
+  const shipped = sidecarBases.filter(base => opencodeEngineSelection.kind !== "derivative" || base !== "opencode");
   for (const base of shipped) {
     const aliasName = `${base}${executableSuffix}`;
     const targetName = `${base}-${triple}${executableSuffix}`;
