@@ -32,7 +32,7 @@ test("worker finalization preserves audio ending between VAD windows", async () 
   }
   const source = await fsp.readFile(path.join(__dirname, "audio", "transcription-worker.cjs"), "utf8");
   runInNewContext(source, {
-    Float32Array, Buffer, setTimeout,
+    Float32Array, Buffer, setTimeout, setInterval, clearInterval,
     require: name => name === "sherpa-onnx-node" ? { Vad } : {},
     process: {
       env: { LEGALWORK_TRANSCRIBER_FAKE_ASR: "1" }, on: () => {},
@@ -381,6 +381,118 @@ test("imported files resolve for playback under their original extension", async
 
   service.dispose();
   await fsp.rm(userDataDir, { recursive: true, force: true });
+});
+
+/** A worker whose segments and finalization are driven by the test. */
+class ManualWorker extends EventEmitter {
+  constructor() {
+    super();
+    this.messages = [];
+    this.pid = 0;
+  }
+  postMessage(message) {
+    this.messages.push(message);
+    if (message.type === "load") queueMicrotask(() => this.emit("message", { type: "ready" }));
+  }
+  segment(streamId, id, startMs, endMs) {
+    this.emit("message", { type: "segment", streamId, id, text: `text ${id}`, startMs, endMs });
+  }
+  kill() {}
+}
+
+async function importService(t, options = {}) {
+  const userDataDir = await tempDir("lw-recorder-import-");
+  const workers = [];
+  const events = [];
+  const service = new RecorderService({ userDataDir, transcriptionStallMs: 60, forkWorker: () => {
+    const worker = new ManualWorker();
+    workers.push(worker);
+    return worker;
+  }, ...options });
+  service.broadcast = (event) => events.push(event);
+  t.after(async () => { service.dispose(); await fsp.rm(userDataDir, { recursive: true, force: true }); });
+  await installFakeModel(service, "whisper-tiny");
+  await service.startTranscriber({ modelId: "whisper-tiny", language: "en" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const meta = await service.importFileStart({ fileName: "PERF-long.wav", language: "en", modelId: "whisper-tiny", durationMs: 3_600_000 });
+  await service.importFileSource(meta.id, new TextEncoder().encode("wav-bytes").buffer);
+  return { service, workers, events, meta, userDataDir };
+}
+
+test("a long import is waited for while the worker makes progress, with progress events", async t => {
+  const { service, workers, events, meta } = await importService(t);
+  const worker = workers[0];
+  const finishing = service.importFileFinish(meta.id, 3_600_000);
+  // Longer than the stall limit in total, but never silent for that long.
+  for (let index = 1; index <= 6; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    worker.emit("message", { type: "busy" });
+    worker.segment(meta.id, `seg-${index}`, index * 600_000 - 5_000, index * 600_000);
+  }
+  worker.emit("message", { type: "finalized", streamId: meta.id });
+  const done = await finishing;
+  assert.equal(done.status, "complete");
+  assert.equal(done.transcribedMs, undefined);
+  assert.equal(done.segmentCount, 6);
+  assert.deepEqual(events.filter(event => event.type === "transcription-progress").map(event => event.transcribedMs),
+    [600_000, 1_200_000, 1_800_000, 2_400_000, 3_000_000, 3_600_000]);
+});
+
+test("an import whose worker stalls or exits is saved as incomplete, never as complete", async t => {
+  for (const failure of ["stall", "exit"]) {
+    const { service, workers, meta } = await importService(t);
+    const worker = workers[0];
+    worker.segment(meta.id, "seg-1", 0, 786_000);
+    const finishing = service.importFileFinish(meta.id, 3_629_000);
+    if (failure === "exit") worker.emit("exit", 1);
+    const done = await finishing;
+    assert.equal(done.status, "incomplete", failure);
+    assert.equal(done.transcribedMs, 786_000);
+    assert.equal(done.durationMs, 3_629_000);
+    assert.match(done.error, /covers 13:06 of 1:00:29/);
+    const saved = await service.getRecording(meta.id);
+    assert.equal(saved.meta.status, "incomplete");
+    assert.equal(saved.segments.length, 1);
+    if (failure === "stall") assert.ok(worker.messages.some(message => message.type === "drop" && message.streamId === meta.id));
+  }
+});
+
+test("closing the app mid-import reopens as incomplete, and resuming completes the same transcript", async t => {
+  const { service, workers, meta, userDataDir } = await importService(t);
+  workers[0].segment(meta.id, "seg-1", 0, 4_000);
+  workers[0].segment(meta.id, "seg-2", 5_000, 9_000);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  service.dispose(); // app quit while the worker was still decoding
+
+  const reopened = new RecorderService({ userDataDir, transcriptionStallMs: 60, forkWorker: () => {
+    const worker = new ManualWorker();
+    workers.push(worker);
+    return worker;
+  } });
+  reopened.broadcast = () => {};
+  t.after(() => reopened.dispose());
+  const [listed] = await reopened.listRecordings();
+  assert.equal(listed.status, "incomplete");
+  assert.equal(listed.transcribedMs, 9_000);
+  assert.equal(listed.durationMs, 3_600_000);
+  assert.equal((await reopened.getRecording(meta.id)).meta.status, "incomplete", "the state survives another reopen");
+
+  await installFakeModel(reopened, "whisper-tiny");
+  await reopened.startTranscriber({ modelId: "whisper-tiny", language: "en" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await reopened.readRecordingAudio(meta.id)).toString(), "wav-bytes", "the renderer decodes the saved file again");
+  const { resumeFromMs } = await reopened.resumeTranscription(meta.id);
+  assert.equal(resumeFromMs, 9_000);
+  const worker = workers.at(-1);
+  worker.segment(meta.id, "seg-1", 1_000, 3_000); // the new worker counts from the resume point
+  const finishing = reopened.importFileFinish(meta.id, 3_600_000);
+  queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+  const done = await finishing;
+  assert.equal(done.status, "complete");
+  const detail = await reopened.getRecording(meta.id);
+  assert.deepEqual(detail.segments.map(segment => [segment.startMs, segment.endMs]), [[0, 4_000], [5_000, 9_000], [10_000, 12_000]]);
+  assert.equal(new Set(detail.segments.map(segment => segment.id)).size, 3);
+  await assert.rejects(reopened.resumeTranscription(meta.id), /cannot be resumed/);
 });
 
 test("project recording links persist through finalization and reopening without moving audio", async () => {
@@ -853,7 +965,9 @@ test("interrupted recordings recover their segment journal and tolerate a torn f
   const restarted = new RecorderService({ userDataDir });
   try {
     const listed = await restarted.listRecordings();
-    assert.equal(listed[0].status, "error");
+    // A local transcript that was still being written is saved as incomplete, not finished.
+    assert.equal(listed[0].status, "incomplete");
+    assert.equal(listed[0].transcribedMs, 2000);
     assert.match(listed[0].error, /interrupted/);
     const detail = await restarted.getRecording(meta.id);
     assert.equal(detail.segments.length, 1);

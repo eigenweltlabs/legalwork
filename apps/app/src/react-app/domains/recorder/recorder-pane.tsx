@@ -24,6 +24,7 @@ import {
   Pause,
   Pencil,
   Play,
+  RotateCcw,
   Settings2,
   Square,
   Trash2,
@@ -35,6 +36,7 @@ import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
 import {
   Select,
   SelectContent,
@@ -51,7 +53,7 @@ import { toast } from "@/components/ui/sonner";
 import type { AudioRecordingMeta } from "@legalwork/types/audio";
 
 import { ModelTierSelect } from "./model-tier-select";
-import { isCloudAvailabilityError, isTranscriptionReady } from "./recorder-store";
+import { canResumeTranscription, formatClock, isCloudAvailabilityError, isTranscriptionReady, recordingAudioUrl } from "./recorder-store";
 import { PermissionsPanel } from "./permissions-panel";
 import {
   RecorderSetup,
@@ -78,14 +80,6 @@ function SectionCard(props: { className?: string; children: React.ReactNode }) {
   );
 }
 
-function formatDuration(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
-}
 
 /** Recordings list page size — paginated so a long history stays manageable. */
 const RECORDINGS_PER_PAGE = 8;
@@ -99,7 +93,7 @@ function RecordingTimer({ startedAt }: { startedAt: number }) {
     const timer = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(timer);
   }, []);
-  return <span className="tabular-nums">{formatDuration(now - startedAt)}</span>;
+  return <span className="tabular-nums">{formatClock(now - startedAt)}</span>;
 }
 
 function SourceToggle(props: {
@@ -134,10 +128,6 @@ function SourceToggle(props: {
 }
 
 
-/** URL served by the main-process `lw-recording://` protocol (streams audio.webm). */
-function recordingAudioSrc(recordingId: string): string {
-  return `lw-recording://audio/${encodeURIComponent(recordingId)}`;
-}
 
 // Only one recording plays at a time: whichever <audio> starts pauses the
 // previously playing one (row buttons and the modal player all share this).
@@ -172,7 +162,7 @@ function fixInfiniteDuration(el: HTMLAudioElement) {
  * scrubber + time (transcript modal).
  */
 function RecordingPlayer(props: { recordingId: string; compact?: boolean }) {
-  const src = recordingAudioSrc(props.recordingId);
+  const src = recordingAudioUrl(props.recordingId);
 
   if (!props.compact) {
     return (
@@ -289,8 +279,9 @@ export function RecordingRow(props: {
           <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-subtext">
             <span>{new Date(recording.createdAt).toLocaleDateString(currentLocale(), { dateStyle: "medium" })}</span>
             <span className="tabular-nums">{new Date(recording.createdAt).toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit" })}</span>
-            <span className="tabular-nums">{formatDuration(recording.durationMs)}</span>
+            <span className="tabular-nums">{formatClock(recording.durationMs)}</span>
             {recording.speakerProcessing ? <span className="inline-flex items-center gap-1"><Loader2 className="size-3 animate-spin" />{t("recorder.diarize_identifying")}</span> : null}
+            {recording.status === "incomplete" ? <span className="text-warning">{t("recorder.transcript_incomplete", { transcribed: formatClock(recording.transcribedMs ?? 0), total: formatClock(recording.durationMs) })}</span> : null}
           </div>
           {savedTo ? (
             <div className="mt-1 truncate text-xs text-success">
@@ -300,6 +291,11 @@ export function RecordingRow(props: {
         </button>
       )}
       <div className="flex shrink-0 items-center gap-1">
+        {canResumeTranscription(recording) ? (
+          <Button variant="outline" size="sm" disabled={Boolean(store.recording || store.importing || store.starting)} onClick={() => void store.resumeTranscription(recording)}>
+            <RotateCcw data-icon="inline-start" />{t("recorder.resume_transcription")}
+          </Button>
+        ) : null}
         {props.workspaceTargets.length > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("recorder.link_projects")} title={t("recorder.link_projects")}><Link2 /></Button>} />
@@ -588,7 +584,12 @@ export function RecorderPane(props: {
               <div className="truncate text-sm font-medium text-ink">
                 {t("recorder.import_transcribing")} {importing.fileName}
               </div>
-              <div className="text-xs text-subtext">{t("recorder.import_transcribing_hint")}</div>
+              <div className="text-xs text-subtext">{importing.durationMs && importing.transcribedMs !== undefined
+                ? t("recorder.import_progress", { transcribed: formatClock(importing.transcribedMs), total: formatClock(importing.durationMs) })
+                : t("recorder.import_transcribing_hint")}</div>
+              {importing.durationMs && importing.transcribedMs !== undefined ? (
+                <Progress value={Math.min(100, Math.round((importing.transcribedMs / importing.durationMs) * 100))} className="mt-2 w-64 max-w-full" aria-label={t("recorder.import_progress_label")} />
+              ) : null}
             </div>
           </SectionCard>
         ) : null}
