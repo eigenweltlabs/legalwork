@@ -56,6 +56,10 @@ import {
 } from "./session-memory";
 import { isSessionIndexRoute, legacySessionRoute, wikiWorkspaceRoute, workspaceSessionRoute } from "./workspace-routes";
 import { loadFirstThenFew } from "./load-first-then-few";
+import { useSessionListDemand, wantedSessionListIds } from "./session-list-demand";
+import { useSessionInboxStore } from "../domains/session/sidebar/session-inbox-store";
+import { useSessionManagementStore } from "../domains/session/sidebar/session-management-store";
+import { workspaceServerId } from "@/app/lib/workspace-endpoint";
 
 
 const BACKGROUND_SESSION_LOADS = 4;
@@ -148,6 +152,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     writeWorkspaceOrderIds(nextOrder);
   }, [workspaces]);
   const sessionsByWorkspaceIdRef = useRef<Record<string, RouteSession[]>>({});
+  // Lists actually fetched; the map above also holds empty placeholders.
+  const loadedSessionListIdsRef = useRef(new Set<string>());
+  const wantedSessionLists = useCallback((selectedId: string) => wantedSessionListIds({
+    workspaces: workspacesRef.current, serverId: workspaceServerId, selectedWorkspaceId: selectedId,
+    shown: useSessionListDemand.getState().shown, entries: useSessionInboxStore.getState().entries,
+    pinnedSessionIds: useSessionManagementStore.getState().pinnedIds,
+  }), []);
   const pendingCreatedSessionIdsRef = useRef<Record<string, Record<string, number>>>({});
   const startupRetryTimerRef = useRef<number | null>(null);
   const [retryingWorkspaceIds, setRetryingWorkspaceIds] = useState<string[]>([]);
@@ -256,6 +267,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         try {
           const response = await endpoint.client.listSessions(endpoint.workspaceId, { limit: 200 });
           if (!isCurrentRequest()) return;
+          loadedSessionListIdsRef.current.add(workspace.id);
           const fetchedItems = response.items ?? [];
           const workspaceRoot = normalizeDirectoryPath(workspace.path ?? "");
           const items = workspaceRoot
@@ -450,7 +462,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       setRetryingWorkspaceIds(
         cachedEntries.flatMap((entry) =>
           entry.sessions.length === 0 &&
-          (entry.workspaceId === nextWorkspaceId || !alreadyLoadedWorkspaceIds.has(entry.workspaceId))
+          (entry.workspaceId === nextWorkspaceId || (!alreadyLoadedWorkspaceIds.has(entry.workspaceId) && wantedSessionLists(nextWorkspaceId).has(entry.workspaceId)))
             ? [entry.workspaceId]
             : [],
         ),
@@ -479,8 +491,10 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       // so the UI is interactive immediately; the sidebar shows a
       // loading state per-workspace until the list arrives.
       const selectedWorkspace = nextWorkspaces.find((workspace) => workspace.id === nextWorkspaceId);
+      // Only lists that can be seen; others load when shown (session-list-demand.ts).
+      const wanted = wantedSessionLists(nextWorkspaceId);
       const backgroundWorkspaces = nextWorkspaces.filter(
-        (workspace) => workspace.id === nextWorkspaceId || !alreadyLoadedWorkspaceIds.has(workspace.id),
+        (workspace) => workspace.id === nextWorkspaceId || (!alreadyLoadedWorkspaceIds.has(workspace.id) && wanted.has(workspace.id)),
       );
       if (backgroundWorkspaces.length > 0) {
         const orderedWorkspaces = selectedWorkspace
@@ -516,7 +530,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         markBootRouteReady();
       }
     }
-  }, [loadWorkspaceSessionsInBackground, markBootRouteReady]);
+  }, [loadWorkspaceSessionsInBackground, markBootRouteReady, wantedSessionLists]);
   const refreshRouteState = useMemo(() => createCoalescedRefresh(refreshOnce), [refreshOnce]);
   const reconnectRecovery = useMemo(() => createLocalReconnectRecovery(async () => {
     const workspace = workspacesRef.current.find(item => item.id === selectedWorkspaceId);
@@ -785,7 +799,26 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         : null,
     [opencodeBaseUrl, selectedWorkspaceError, selectedWorkspaceRoot, selectedWorkspaceServerToken, selectedWorkspaceEndpoint?.hostToken, selectedWorkspaceRemoving],
   );
+  // Inbox refreshes reach only lists that are loaded or can be seen.
+  const loadShownSessionLists = useCallback((targets: RouteWorkspace[]) => {
+    const wanted = wantedSessionLists(selectedWorkspaceId);
+    return loadWorkspaceSessionsInBackground(targets.filter(workspace => wanted.has(workspace.id) || loadedSessionListIdsRef.current.has(workspace.id)));
+  }, [loadWorkspaceSessionsInBackground, selectedWorkspaceId, wantedSessionLists]);
+  // A project expanded in the sidebar, or named by a recent or pinned chat, loads its list then.
+  useEffect(() => {
+    const requestedSessionListIds = new Set<string>();
+    const loadNewlyWanted = () => {
+      const wanted = wantedSessionLists(selectedWorkspaceId);
+      const missing = workspacesRef.current.filter(workspace => wanted.has(workspace.id) && !loadedSessionListIdsRef.current.has(workspace.id) && !requestedSessionListIds.has(workspace.id));
+      for (const workspace of missing) requestedSessionListIds.add(workspace.id);
+      if (missing.length) void loadWorkspaceSessionsInBackground(missing);
+    };
+    const stopDemand = useSessionListDemand.subscribe(loadNewlyWanted);
+    const stopInbox = useSessionInboxStore.subscribe((state, previous) => { if (state.entries !== previous.entries) loadNewlyWanted(); });
+    return () => { stopDemand(); stopInbox(); };
+  }, [loadWorkspaceSessionsInBackground, selectedWorkspaceId, wantedSessionLists]);
   return {
+    loadShownSessionLists,
     navigateToWorkspaceSession,
     routeWorkspaceId,
     selectedSessionId,
