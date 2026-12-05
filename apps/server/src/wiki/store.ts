@@ -602,7 +602,11 @@ export class WikiStore {
     return inventory;
   }
   /** Graph polling refreshes changed files, not full rich snapshots. Explicit snapshots still reconcile. */
-  async graph(id: string, since?: string, revisionOnly = false): Promise<WikiGraphResponse> {
+  /**
+   * `periodic: false`: with a working file watcher, apply the changes it reported but skip the timed full rescan; the wiki
+   * pane's revision poll keeps doing that. Search and the wiki list use it so they never wait for a rescan.
+   */
+  async graph(id: string, since?: string, revisionOnly = false, { periodic = true }: { periodic?: boolean } = {}): Promise<WikiGraphResponse> {
     return serial(`${this.path}:${id}`, async () => {
       const wiki = await this.get(id);
       await this.safeRoot(wiki.root);
@@ -626,7 +630,7 @@ export class WikiStore {
       const configuration = JSON.stringify(wiki);
       if (state.configuration !== configuration) { state.configuration = configuration; state.contentRevision = randomUUID(); }
       const scanInterval = state.watcher ? 60_000 : 5_000;
-      if (state.reconcile || Date.now() - state.lastScan >= scanInterval) {
+      if (state.reconcile || ((periodic || !state.watcher) && Date.now() - state.lastScan >= scanInterval)) {
         state.reconcile = false;
         state.changed.clear();
         try { await this.refresh(id); state.lastScan = Date.now(); }
@@ -692,7 +696,7 @@ export class WikiStore {
    */
   async listedSnapshot(id: string): Promise<WikiSnapshot> {
     const key = async () => {
-      const wiki = await this.get(id), revision = await this.graph(id, undefined, true);
+      const wiki = await this.get(id), revision = await this.graph(id, undefined, true, { periodic: false });
       return JSON.stringify([revision.kind === "unchanged" ? revision.revision : null, wiki, this.config.workspaces.find(item => item.id === wiki.workspaceId) ?? null, this.config.readOnly]);
     };
     const before = await key(), cached = this.listedSnapshots.get(id);
@@ -709,7 +713,7 @@ export class WikiStore {
    */
   /** Indexed pages and a link resolver for them, rebuilt only when the wiki's content revision changes. */
   private async searchablePages(id: string) {
-    const graph = await this.graph(id, undefined, true), revision = graph.kind === "unchanged" ? graph.revision : null;
+    const graph = await this.graph(id, undefined, true, { periodic: false }), revision = graph.kind === "unchanged" ? graph.revision : null;
     const cached = this.searchable.get(id);
     if (cached && revision && cached.revision === revision) return cached;
     const pages = [...(await this.index(id)).values()].map(row => row.page), entry = { revision, pages, resolve: wikiLinkResolver(pages) };
