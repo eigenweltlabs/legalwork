@@ -162,7 +162,7 @@ export async function registerLocalProject(
   };
   if (existing?.contentPath) workspace = { ...workspace, path: existing.path, contentPath: existing.contentPath, previousPath: existing.previousPath };
   else if (config.projectsDirectory) workspace = await recoverLocalProject(config, workspace) ?? await prepareLocalProject(config, workspace);
-  await ensureWorkspaceFiles(workspace.path, input.preset);
+  await ensureWorkspaceFiles(workspace.path, input.preset, { managedHome: Boolean(workspace.contentPath) });
   if (input.projectFields) await initializeProjectFields(workspace.path, input.projectFields);
   const previous = config.workspaces.find(entry => entry.id === workspace.id);
   if (previous && (previous.workspaceType !== workspace.workspaceType || (previous.directory || previous.path) !== workspace.path)) revokeWikiProjectEverywhere(config, workspace.id);

@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,6 +41,33 @@ test.skipIf(process.platform === "win32")("linked state folders are not pinned t
     expect(result.stdout).not.toContain("com.apple.fileprovider.pinned");
   }
 });
+
+test.skipIf(!["darwin", "win32"].includes(process.platform))("a project found outside every sync root is not probed again, nor is a managed home beside it", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "LegalWork-offline-parent-"));
+  roots.push(parent);
+  const spawn = spyOn(childProcess, "execFile");
+  try {
+    const first = await fixture(parent);
+    await keepProjectStateDownloaded(first);
+    const probed = spawn.mock.calls.length;
+    expect(probed).toBeGreaterThan(0);
+    // A replaced state folder (new identity) and a new managed home beside it.
+    await rm(join(first, ".legalwork"), { recursive: true });
+    await mkdir(join(first, ".legalwork"));
+    await keepProjectStateDownloaded(first);
+    await keepProjectStateDownloaded(await fixture(parent), { managedHome: true });
+    expect(spawn.mock.calls.length).toBe(probed);
+    // Elsewhere nothing is known yet.
+    const elsewhere = await mkdtemp(join(tmpdir(), "LegalWork-offline-parent-"));
+    roots.push(elsewhere);
+    await keepProjectStateDownloaded(await fixture(elsewhere), { managedHome: true });
+    const afterElsewhere = spawn.mock.calls.length;
+    expect(afterElsewhere).toBeGreaterThan(probed);
+    // A folder the user chose may itself be a sync root: never inferred from its parent.
+    await keepProjectStateDownloaded(await fixture(parent));
+    expect(spawn.mock.calls.length).toBeGreaterThan(afterElsewhere);
+  } finally { spawn.mockRestore(); }
+}, 60_000);
 
 test.skipIf(process.platform !== "win32")("real Windows interop compiles and rejects a non-cloud folder, including literal shell characters", async () => {
   const root = await fixture();

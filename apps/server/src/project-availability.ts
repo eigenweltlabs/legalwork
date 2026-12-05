@@ -1,11 +1,24 @@
 import { execFile } from "node:child_process";
 import { lstat, readdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { isCloudFolder } from "./cloud-folder.js";
+import { dirname, join, resolve } from "node:path";
+import { cloudProbeTtlMs, isCloudFolder } from "./cloud-folder.js";
 
 type PinResult = "requested" | "unsupported";
 const attempts = new Map<string, { identity: string; expires: number; work: Promise<void> }>();
 const warnings = new Set<string>();
+/** Folders known to lie outside every cloud sync root, until the time noted. */
+const localFolders = new Map<string, number>();
+
+function knownLocal(directory: string): boolean {
+  return (localFolders.get(directory) ?? 0) > Date.now();
+}
+
+/** A folder outside every sync root is not inside one, and neither is its parent. */
+function rememberLocal(root: string): void {
+  const expires = Date.now() + cloudProbeTtlMs;
+  localFolders.set(root, expires);
+  localFolders.set(dirname(root), expires);
+}
 const pinAttribute = "com.apple.fileprovider.pinned#PX";
 
 function run(command: string, args: string[], input?: string): Promise<string> {
@@ -150,10 +163,17 @@ export async function requestWindowsFolderPin(directory: string): Promise<PinRes
 /** Requests persistent offline availability, not sync exclusion. Downloading
  * remains asynchronous and provider-owned; a successful request is not proof
  * that every descendant is already resident. Failures do not fail startup. */
-export async function keepProjectStateDownloaded(root: string): Promise<void> {
+export async function keepProjectStateDownloaded(root: string, options: { managedHome?: boolean } = {}): Promise<void> {
   if (process.platform !== "darwin" && process.platform !== "win32") return;
+  const home = resolve(root);
+  // LegalWork creates managed project homes itself, so a home is never a sync
+  // root of its own: when its parent is outside every root, so is the home.
+  const parent = localFolders.get(dirname(home));
+  if (options.managedHome && parent && parent > Date.now()) localFolders.set(home, parent);
+  // The state folders are LegalWork's own and never sync roots either.
+  if (knownLocal(home)) return;
   await Promise.all([".opencode", ".legalwork"].map(async name => {
-    const directory = join(resolve(root), name);
+    const directory = join(home, name);
     try {
       const info = await lstat(directory);
       if (!info.isDirectory() || info.isSymbolicLink()) return;
@@ -164,6 +184,7 @@ export async function keepProjectStateDownloaded(root: string): Promise<void> {
         const result = process.platform === "darwin" ? await pinMac(directory) : await requestWindowsFolderPin(directory);
         if (result === "unsupported") {
           if (process.platform === "darwin" && await isCloudFolder(directory)) throw new Error("Storage client does not expose a supported offline pin");
+          rememberLocal(home);
         } else {
           console.info(`[project-availability] Keep Downloaded requested for ${directory}`);
           const attempt = attempts.get(directory);
