@@ -13,6 +13,7 @@ Open **Settings > Recorder** in the desktop app. **Models** configures transcrip
 | Control or state | Meaning |
 | --- | --- |
 | Basic / Standard / Premium / Maximum | Local model choices with different resource requirements. Use the app's size and hardware guidance; premium choices can require entitlement. |
+| Recommended / "Slower than real time on this computer" | LegalWork times every local transcription and keeps the result per model for this computer. **Recommended** follows that measured speed (until anything is measured, only fast computers get **Basic**). A model that needs longer than the audio itself shows a warning with the measured or estimated factor: it still works, but live transcripts fall behind and imports take longer than the recording. Choose a faster model for meetings on such a computer. |
 | Download / Cancel / error | Download installs model files. Cancel stops that download; retry a failed download after checking disk space and the displayed error. |
 | Use / selected badge | Chooses the installed model for subsequent transcription. |
 | Detect existing models / Import, where offered | Reuse compatible model files already on disk. A random audio file is not a transcription model. |

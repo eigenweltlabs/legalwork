@@ -5972,6 +5972,8 @@ export default {
   "premium_upsell.checkout_link": "Checkout link",
   "premium_upsell.copy_link": "Copy link",
   "premium_upsell.open_again": "Open again",
+  "recorder.model_slow_measured": "Slower than real time on this computer: it needs about {factor}× the length of the audio (measured here). Live transcripts fall behind and imports take longer than the recording.",
+  "recorder.model_slow_estimated": "Probably slower than real time on this computer: about {factor}× the length of the audio (estimated from another model measured here). Live transcripts would fall behind and imports take longer than the recording.",
   "recorder.tier_device_badge": "Powerful computer",
   "recorder.tier_device_title": "Needs a powerful computer",
   "recorder.tier_device_hint": "This model is large and runs best on a recent computer with plenty of memory and CPU cores. You can still install it to test.",
