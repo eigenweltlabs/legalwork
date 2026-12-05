@@ -32,25 +32,6 @@ export async function readSessionStatuses(
     ]),
   );
 }
-export async function readTodos(
-  client: Client,
-  sessionID: string,
-): Promise<Todo[]> {
-  const messages = await readMessages(client, sessionID);
-  for (const message of messages.toReversed())
-    for (const part of message.parts.toReversed()) {
-      if (
-        part.type !== "tool" ||
-        part.tool !== "todowrite" ||
-        part.state.status !== "completed"
-      )
-        continue;
-      const value = projectNativeTodos(part.state.metadata.todos, part.id);
-      if (value) return value;
-    }
-  return [];
-}
-
 /** Native todowrite metadata is the same full plan in history and live events. */
 export function projectNativeTodos(value: unknown, toolID: string): Todo[] | undefined {
   if (!Array.isArray(value)) return;
