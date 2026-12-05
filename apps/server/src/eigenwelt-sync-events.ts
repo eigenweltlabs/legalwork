@@ -29,6 +29,12 @@ const POKE_DELAY_MS = 300;
 /** Signed out, or no firm: look again this often. */
 const IDLE_RETRY_MS = 30_000;
 const MAX_BACKOFF_MS = 60_000;
+/**
+ * The platform writes a comment line every 25 s. Nothing at all for this long
+ * means the connection died without closing (sleep, a changed network, a
+ * captive portal): drop it and connect again instead of waiting for TCP.
+ */
+const SILENCE_MS = 60_000;
 
 /** Per computer profile, the open stream: what its pokes start, and how to make it connect again now. */
 const streams = new Map<string, { onPoke: (poke: SyncPoke) => void; reconnect: () => void }>();
@@ -68,7 +74,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 /** Keep the stream open while the server runs; returns the stop function. */
 export function startSyncEvents(
   config: ServerConfig,
-  options: { fetch?: typeof fetch; onPoke?: (poke: SyncPoke) => void } = {},
+  options: { fetch?: typeof fetch; onPoke?: (poke: SyncPoke) => void; silenceMs?: number } = {},
 ): () => void {
   const stop = new AbortController();
   const onPoke = options.onPoke ?? catchUp(config);
@@ -91,11 +97,18 @@ export function startSyncEvents(
       }
       await ensureFreshPlatformToken(config).catch(() => null);
       let heard = false;
+      const silent = new AbortController();
+      const silenceMs = options.silenceMs ?? SILENCE_MS;
+      let silence = setTimeout(() => silent.abort(), silenceMs);
+      const alive = () => {
+        clearTimeout(silence);
+        silence = setTimeout(() => silent.abort(), silenceMs);
+      };
       try {
         const client = requireIntakeClient(await readEigenweltConnection(config));
         const response = await (options.fetch ?? fetch)(`${client.platformURL}/api/sync/events`, {
           headers: { Authorization: `Bearer ${client.platformToken}`, Accept: "text/event-stream" },
-          signal,
+          signal: AbortSignal.any([signal, silent.signal]),
         });
         if (!response.ok || !response.body) throw new Error(`sync events: HTTP ${response.status}`);
         setProjectSyncPoked(config, true);
@@ -106,12 +119,15 @@ export function startSyncEvents(
           const poke = syncPokeOf(data);
           if (poke) onPoke(poke);
         });
+        alive();
         for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+          alive();
           feed(decoder.decode(chunk.value, { stream: true }));
         }
       } catch {
-        // Dropped, refused or unreachable: connect again, backing off unless it had worked.
+        // Dropped, refused, unreachable or silent: connect again, backing off unless it had worked.
       } finally {
+        clearTimeout(silence);
         setProjectSyncPoked(config, false);
       }
       // Told to follow the firm's data elsewhere: connect there now, without backing off.

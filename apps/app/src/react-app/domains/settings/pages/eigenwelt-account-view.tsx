@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Sparkles,
   Users,
+  WifiOff,
 } from "lucide-react";
 import { Button, Card } from "@legalwork/ui/react";
 
@@ -332,7 +333,14 @@ export function EigenweltAccountView({
             {account?.userName && account.userEmail ? (
               <LayoutSectionItemDescription>{account.userEmail}</LayoutSectionItemDescription>
             ) : null}
-            {entitlementsQuery.data?.reconnecting ? (
+            {entitlementsQuery.data?.offline ? (
+              <LayoutSectionItemDescription>
+                <span role="status" className="flex items-center gap-2">
+                  <WifiOff className="size-3" aria-hidden="true" />
+                  {t("account.offline")} {t("account.offline_description")}
+                </span>
+              </LayoutSectionItemDescription>
+            ) : entitlementsQuery.data?.reconnecting ? (
               <LayoutSectionItemDescription>
                 <span role="status" className="flex items-center gap-2">
                   <Loader2 className="size-3 animate-spin" aria-hidden="true" />

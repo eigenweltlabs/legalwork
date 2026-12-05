@@ -100,4 +100,37 @@ describe("pokes from the firm", () => {
     expect(sent).toHaveLength(3);
     expect(pokes).toEqual([{ resync: true }, { resync: true }, { resync: true }, { resync: true }]);
   });
+
+  test("a stream that goes silent is dropped and opened again; comment pings keep it open", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "legalwork-pokes-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const config = { configPath: join(dir, "server.json"), workspaces: [] } as unknown as ServerConfig;
+    await writeEigenweltConnection(config, {
+      platformToken: "tok_anna",
+      account: { userId: "user_anna", userName: "Anna", userEmail: "anna@kanzlei.test", orgId: "org_kanzlei", orgName: "Kanzlei" },
+    });
+    const opened: number[] = [];
+    const dropped: number[] = [];
+    const fakeFetch = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const index = opened.push(Date.now()) - 1;
+        // The first connection dies without closing; the second gets the platform's comment line every 40 ms.
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('data: {"resync":true}\n\n'));
+            const ping = index === 0 ? undefined : setInterval(() => controller.enqueue(new TextEncoder().encode(": ping\n\n")), 40);
+            init?.signal?.addEventListener("abort", () => { clearInterval(ping); dropped.push(index); controller.error(init.signal?.reason); }, { once: true });
+          },
+        });
+        return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+      },
+      { preconnect: fetch.preconnect },
+    );
+    cleanups.push(startSyncEvents(config, { fetch: fakeFetch, onPoke: () => {}, silenceMs: 150 }));
+    for (let waited = 0; opened.length < 2 && waited < 5_000; waited += 20) await Bun.sleep(20);
+    expect(dropped).toEqual([0]);
+    await Bun.sleep(600);
+    expect(opened).toHaveLength(2);
+    expect(dropped).toEqual([0]);
+  });
 });

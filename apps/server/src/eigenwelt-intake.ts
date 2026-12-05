@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
 import { ApiError } from "./errors.js";
 import { eigenweltDataTarget } from "./eigenwelt-endpoints.js";
 
@@ -242,7 +243,7 @@ export async function intakeFetch(
   const requestId = timesheet ? randomUUID() : undefined;
   let response: Response;
   try {
-    response = await fetch(`${client.platformURL}${path}`, {
+    response = await fetchAnswerWithin(`${client.platformURL}${path}`, {
       method,
       // The platform never redirects an API call: a redirect is a gate turning
       // the request away (to its sign-in page, say), and following it would
@@ -256,7 +257,7 @@ export async function intakeFetch(
       },
       body: init.body,
       signal: client.signal,
-    });
+    }, init.body === undefined ? PLATFORM_ANSWER_MS : PLATFORM_UPLOAD_ANSWER_MS);
   } catch {
     throw new ApiError(502, "intake_unreachable", "Could not reach the Eigenwelt intake service.");
   }

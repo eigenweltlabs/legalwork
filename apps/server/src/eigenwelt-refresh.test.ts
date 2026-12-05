@@ -312,7 +312,11 @@ describe("interrupted and delayed refresh recovery", () => {
       res.writeHead(calls === 1 ? 503 : 200).end(JSON.stringify(rotated()));
     });
     expect((await readFreshEntitlementsView(config, { force: true })).reconnecting).toBe(true);
-    expect((await readFreshEntitlementsView(config)).reconnecting).toBeUndefined();
+    // After the platform error the next attempt waits (see "refresh back-off").
+    const later = Date.now() + 10_001;
+    const clock = spyOn(Date, "now").mockImplementation(() => later);
+    try { expect((await readFreshEntitlementsView(config)).reconnecting).toBeUndefined(); }
+    finally { clock.mockRestore(); }
     expect(calls).toBe(2);
   });
 
@@ -349,5 +353,82 @@ describe("interrupted and delayed refresh recovery", () => {
       expect(view.reconnecting).toBe(true);
       expect((await readEigenweltConnection(config)).refreshRequestId).toBeTruthy();
     } finally { mock.mockRestore(); }
+  });
+});
+
+describe("refresh back-off while the platform cannot be reached", () => {
+  async function counting(status: () => number): Promise<{ url: string; calls: () => number }> {
+    let calls = 0;
+    const server: Server = createServer((req, res) => {
+      req.resume();
+      if (req.method !== "POST" || req.url !== "/api/desktop/refresh") { res.writeHead(404).end(); return; }
+      calls++;
+      const code = status();
+      res.writeHead(code, { "Content-Type": "application/json" }).end(JSON.stringify(code === 200
+        ? { platformToken: "rotated-access", refreshToken: "rotated-refresh", accessTokenExpiresAt: Date.now() + 900_000 }
+        : { code: "unavailable" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    cleanups.push(() => { server.closeAllConnections(); return new Promise<void>((resolve) => server.close(() => resolve())); });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("platform failed to bind");
+    return { url: `http://127.0.0.1:${address.port}`, calls: () => calls };
+  }
+
+  test("every caller waits after a failure, 10 s doubling to 60 s: at most 3 attempts in the first minute", async () => {
+    const config = await signedInFirm();
+    const platform = await counting(() => 503);
+    process.env.EIGENWELT_PLATFORM_URL = platform.url;
+    const start = Date.now();
+    let now = start;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const attemptsAt: number[] = [];
+      // Every platform-bound route asks for a fresh token; the Account screen even forces one.
+      for (let second = 0; second <= 75; second++) {
+        now = start + second * 1_000;
+        const before = platform.calls();
+        await Promise.all([ensureFreshPlatformToken(config), readFreshEntitlementsView(config, { force: true })]);
+        if (platform.calls() > before) attemptsAt.push(second);
+      }
+      expect(attemptsAt).toEqual([0, 10, 30, 70]);
+      expect(attemptsAt.filter((second) => second < 60)).toHaveLength(3);
+      const view = await readFreshEntitlementsView(config);
+      expect(view.connected).toBe(true);
+      expect(view.account?.orgName).toBe("Kanzlei Berg");
+      expect((await readEigenweltConnection(config)).refreshToken).toBe("refresh-token");
+    } finally { clock.mockRestore(); }
+  });
+
+  test("a success ends the waiting, and a rejection still signs out at once", async () => {
+    const config = await signedInFirm();
+    let status = 503;
+    const platform = await counting(() => status);
+    process.env.EIGENWELT_PLATFORM_URL = platform.url;
+    const start = Date.now();
+    let now = start;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      await ensureFreshPlatformToken(config);
+      status = 200;
+      now = start + 10_001;
+      expect(await ensureFreshPlatformToken(config)).toBe("rotated-access");
+      await writeEigenweltConnection(config, { accessTokenExpiresAt: now - 1 });
+      status = 401;
+      await ensureFreshPlatformToken(config);
+      expect(platform.calls()).toBe(3);
+      expect((await readFreshEntitlementsView(config)).connected).toBe(false);
+    } finally { clock.mockRestore(); }
+  });
+
+  test("an unreachable platform shows as offline, not as a platform error", async () => {
+    const offline = await signedInFirm();
+    process.env.EIGENWELT_PLATFORM_URL = "http://127.0.0.1:1";
+    expect(await readFreshEntitlementsView(offline)).toMatchObject({ connected: true, reconnecting: true, offline: true });
+    const failing = await signedInFirm();
+    process.env.EIGENWELT_PLATFORM_URL = (await counting(() => 503)).url;
+    const view = await readFreshEntitlementsView(failing);
+    expect(view.reconnecting).toBe(true);
+    expect(view.offline).toBeUndefined();
   });
 });
