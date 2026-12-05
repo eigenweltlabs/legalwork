@@ -706,6 +706,9 @@ export function SessionRoute() {
   useSyncEvents(client);
   useHostApprovalSync(client, workspaces, selectedSessionId);
   useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadWorkspaceSessionsInBackground);
+  // navigate changes with every route: the reminder poll must not restart (and claim at once) on each navigation.
+  const reminderNavigate = useRef(navigate);
+  reminderNavigate.current = navigate;
   useEffect(() => {
     if (!client || detached) return;
     let cancelled = false;
@@ -715,14 +718,14 @@ export function SessionRoute() {
         if (cancelled) return;
         for (const reminder of reminders) {
           const target = workspaceCalendarRoute(reminder.projectId);
-          toast.info(`${reminder.title} · ${reminder.deadline.slice(0, 10)}`, { id: reminder.id, action: { label: t("calendar.title"), onClick: () => navigate(target) } });
-          void platform.notify(reminder.title, reminder.deadline.slice(0, 10), () => navigate(target));
+          toast.info(`${reminder.title} · ${reminder.deadline.slice(0, 10)}`, { id: reminder.id, action: { label: t("calendar.title"), onClick: () => reminderNavigate.current(target) } });
+          void platform.notify(reminder.title, reminder.deadline.slice(0, 10), () => reminderNavigate.current(target));
         }
       } catch { /* Retry after a server restart or while disconnected. */ }
     };
     void poll(); const timer = window.setInterval(() => void poll(), 60000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [client?.baseUrl, detached, platform, navigate]);
+  }, [client?.baseUrl, detached, platform]);
   useEffect(() => onSyncPoke((poke) => {
     if (poke.projects || poke.resync) {
       void getReactQueryClient().invalidateQueries({ queryKey: ["project-sync"] });
