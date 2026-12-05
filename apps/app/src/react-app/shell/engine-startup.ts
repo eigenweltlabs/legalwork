@@ -12,10 +12,16 @@ export type EngineStartupState =
 
 type EngineHealth = { engine?: { status: "starting" | "migrating" | "ready" | "error" } };
 
-export function pauseStartupPoll(signal: AbortSignal) {
+/** A busy machine can leave the in-process server silent for 10 s or more while
+ * it starts. Failed health checks are retried with back-off for about a minute
+ * (10 attempts of up to 3 s each, pauses 0.5 → 5 s) before the start counts as failed. */
+const MAX_HEALTH_FAILURES = 10;
+const healthRetryPauseMs = (failures: number) => Math.min(500 * 2 ** (failures - 1), 5000);
+
+export function pauseStartupPoll(signal: AbortSignal, ms = 500) {
   return new Promise<void>((resolve, reject) => {
     const abort = () => { clearTimeout(timer); reject(signal.reason); };
-    const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, 500);
+    const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, ms);
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
   });
@@ -36,8 +42,8 @@ export async function waitForEngineReady(options: {
     let health: EngineHealth;
     try { health = await options.health(); failures = 0; }
     catch (error) {
-      if (++failures >= 3) throw error;
-      await (options.pause ?? pauseStartupPoll)(options.signal);
+      if (++failures >= MAX_HEALTH_FAILURES) throw error;
+      await (options.pause ?? pauseStartupPoll)(options.signal, healthRetryPauseMs(failures));
       continue;
     }
     options.signal.throwIfAborted();

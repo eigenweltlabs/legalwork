@@ -3450,7 +3450,9 @@ if (!app.requestSingleInstanceLock()) {
       }
     }
     await systemDictation.initialize();
-    await meetingMonitor.initialize();
+    // The first meeting probe starts a PowerShell helper (up to 8 s on a busy
+    // machine). The window does not need its answer; its status arrives through onChange.
+    void meetingMonitor.initialize().catch((error) => console.warn("[meeting-monitor] initialize failed", error));
     syncBackgroundPresence();
 
     // Suspend/resume/lock sequencing: stop work immediately on suspend (the
