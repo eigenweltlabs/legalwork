@@ -17,15 +17,6 @@ import type { DeadlineResult } from "./deadline-rules.js";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 type WriteLinks = (db: SqliteHandle, id: string) => void;
-
-const itemChanges = new Set<() => void>();
-/** Hear every calendar entry this computer saves (created, changed, removed, received); returns the unsubscribe. */
-export function onCalendarItemsChange(listener: () => void): () => void {
-  itemChanges.add(listener);
-  return () => {
-    itemChanges.delete(listener);
-  };
-}
 export class CalendarStore {
   private constructor(private db: SqliteHandle) {}
   static async open(path: string) {
@@ -98,9 +89,7 @@ export class CalendarStore {
         if (item.kind !== "deadline") throw new ApiError(400, "native_link_kind", "Only deadlines can have Back Office links.");
         writeLinks(this.db, item.id);
       }
-      if (transaction) this.db.exec("COMMIT");
-      for (const listener of itemChanges) listener();
-      return item;
+      if (transaction) this.db.exec("COMMIT"); return item;
     } catch (error) { if (transaction) this.db.exec("ROLLBACK"); throw error; }
   }
   private checkedCalculation(projectId: string, calculationId: string, input: Pick<CalendarItem, "kind" | "start" | "timeZone">, reviewed = false): DeadlineCalculation {

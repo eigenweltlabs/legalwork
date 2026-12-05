@@ -6,7 +6,7 @@ import { addDays } from "./dates.js";
 import { occurrences } from "./ical.js";
 import { reminderInstant } from "./reminder-dates.js";
 import { calendarVisible } from "./service.js";
-import { calendarStore, onCalendarItemsChange } from "./store.js";
+import { calendarStore } from "./store.js";
 
 /** Look again at least this often (the calendar can also change through sync rounds that announce "projects"). */
 const MAX_WAIT_MS = 10 * 60_000;
@@ -57,7 +57,7 @@ async function scan(config: ServerConfig, since: number, now: number) {
  * Tell the windows when a calendar reminder comes due ("reminders"), so they
  * claim it then instead of every minute and on every screen change. The
  * server wakes at the next reminder's time (and at least every 10 minutes),
- * and looks again shortly after a calendar entry is saved or projects or tasks change.
+ * and looks again shortly after projects or tasks change.
  */
 export function watchCalendarReminders(config: ServerConfig, announce: () => void = () => announceSyncChange(config, "reminders")): () => void {
   let stopped = false, running = false, again = false;
@@ -89,8 +89,6 @@ export function watchCalendarReminders(config: ServerConfig, announce: () => voi
     }
   };
   const unsubscribe = onSyncChange(config, change => { if (change === "projects" || change === "tasks") wait(SETTLE_MS); });
-  // An entry saved here (in a window, by an agent, by a calendar sync) may bring a reminder before the next wake-up.
-  const stopItems = onCalendarItemsChange(() => wait(SETTLE_MS));
   wait(0);
-  return () => { stopped = true; clearTimeout(timer); unsubscribe(); stopItems(); };
+  return () => { stopped = true; clearTimeout(timer); unsubscribe(); };
 }
