@@ -22,7 +22,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 
-import { app, autoUpdater, BaseWindow, BrowserWindow, WebContentsView, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain as electronIpcMain, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, systemPreferences } from "electron";
+import { app, autoUpdater, BaseWindow, BrowserWindow, WebContentsView, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain as electronIpcMain, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, systemPreferences, utilityProcess } from "electron";
 import { createActaportConnection, prepareActaportRuntime } from "./actaport.mjs";
 import { notificationIcon, showNativeNotification } from "./desktop-notifications.mjs";
 import { CommunicationNotifications } from "./communication-notifications.mjs";
@@ -49,6 +49,7 @@ import { AppTray } from "./tray.mjs";
 import { pinWindowsProcessQoS } from "./windows-qos.mjs";
 import { registerMigrationIpc } from "./migration.mjs";
 import { createRuntimeManager, resolveLegalworkServerConfigPath } from "./runtime.mjs";
+import { createServerProcessHost, serverProcessMode } from "./server-process-host.mjs";
 import { architectureInfo, findArchitectureDownload, normalizeRuntimeArch, resolveSystemArch as nativeSystemArch } from "./architecture.mjs";
 import { createMcpOAuthCallbackBroker, watchMcpOAuthOwner } from "./mcp-oauth-callback.mjs";
 import { buildSupportBundleText, collectTechnicalSupportBundle, defaultSupportBundleFileName, readChatSupportLog } from "./support-bundle.mjs";
@@ -1262,6 +1263,17 @@ const runtimeManager = createRuntimeManager({
   // an unexpected exit as a content-free `sidecar_exit` app_error. Intentional
   // stops/restarts are filtered out inside the runtime manager.
   onSidecarExit: (detail) => relayAppError("sidecar_exit", { name: "Error" }, "sidecar", detail?.exitCode ?? null),
+  // The server runs in its own process unless LEGALWORK_SERVER_PROCESS=in-process (server-process-host.mjs).
+  serverProcess: serverProcessMode({ userDataDirectory: app.getPath("userData") }) === "utility" ? createServerProcessHost({
+    fork: (modulePath) => utilityProcess.fork(modulePath, [], {
+      serviceName: "legalwork-server",
+      // Model downloads follow the window's network settings (proxy, enterprise certificates).
+      session: session.defaultSession,
+      stdio: "inherit",
+    }),
+    entryPath: path.join(__dirname, "server-process.mjs"),
+    logsDirectory: app.getPath("logs"),
+  }) : null,
 });
 
 let runtimeDisposedForQuit = false;

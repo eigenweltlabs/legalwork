@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { createServerProcessHost, serverProcessMode, serverStartOptions, SERVER_PROCESS_SETTING_FILE } from "./server-process-host.mjs";
+
+/** A fake utility process: records what main sends, lets the test answer as the server would. */
+function fakeChild(pid) {
+  const child = Object.assign(new EventEmitter(), {
+    pid,
+    sent: [],
+    killed: false,
+    postMessage(message) { child.sent.push(message); child.emit("posted", message); },
+    kill() { child.killed = true; child.pid = undefined; setImmediate(() => child.emit("exit", 1)); return true; },
+    reply(type, fields) { child.emit("message", { type, ...fields }); },
+    exit(code) { child.pid = undefined; child.emit("exit", code); },
+  });
+  return child;
+}
+
+function harness(options = {}) {
+  const children = [];
+  const states = [];
+  const host = createServerProcessHost({
+    fork: () => {
+      const child = fakeChild(1000 + children.length);
+      children.push(child);
+      // Answer the start like a healthy server process, unless the test drives it.
+      child.on("posted", (message) => {
+        if (message.type === "start" && !options.manualStart) {
+          setImmediate(() => child.reply("started", { port: message.options.server.port || 4100, url: `http://127.0.0.1:${message.options.server.port || 4100}`, wordAddinPort: null, selectedWorkspaceId: "ws" }));
+        }
+      });
+      return child;
+    },
+    entryPath: "/app/electron/server-process.mjs",
+    logsDirectory: "/logs",
+    restartDelaysMs: [1, 1, 1],
+    maxCrashes: options.maxCrashes ?? 5,
+    stopTimeoutMs: 50,
+    onStateChange: (state) => states.push(state.state),
+  });
+  return { host, children, states };
+}
+
+const embedded = (extra = {}) => ({
+  host: "127.0.0.1", port: 0, token: "client-token", hostToken: "host-token", workspaces: [], configPath: "/cfg/server.json",
+  manageOpencode: true, defaultApprovalMode: "auto",
+  rawHttpNodeExecutable: () => "/node", toolImageRasterRuntime: () => { throw new Error("no image runtime"); },
+  ...extra,
+});
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const until = async (check) => { for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5)); assert.ok(check()); };
+
+test("the mode switch defaults to the server process and honours the environment and the saved setting", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "server-process-mode-"));
+  try {
+    assert.equal(serverProcessMode({ env: {} }), "utility");
+    assert.equal(serverProcessMode({ env: { LEGALWORK_SERVER_PROCESS: "in-process" } }), "in-process");
+    writeFileSync(path.join(directory, SERVER_PROCESS_SETTING_FILE), JSON.stringify({ mode: "in-process" }));
+    assert.equal(serverProcessMode({ env: {}, userDataDirectory: directory }), "in-process");
+    assert.equal(serverProcessMode({ env: { LEGALWORK_SERVER_PROCESS: "utility" }, userDataDirectory: directory }), "utility");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("start options carry plain values and hook flags, never functions", () => {
+  const options = serverStartOptions(embedded({ requestHostApproval: async () => "allow", pickDirectory: async () => null }));
+  assert.equal(options.server.token, "client-token");
+  assert.deepEqual(options.rawHttpNodeExecutable, { value: "/node" });
+  assert.deepEqual(options.toolImageRasterRuntime, { error: "no image runtime" });
+  assert.deepEqual(options.hooks, { approval: true, support: false, pickDirectory: true, renderHtmlPdf: false, decryptLegacySecrets: false, recorder: false });
+  assert.equal(JSON.stringify(options).includes("function"), false);
+  assert.doesNotThrow(() => structuredClone(options));
+  assert.throws(() => serverStartOptions(embedded({ opencodeCandidateBuild: {} })), /in-process server/);
+});
+
+test("boots the process, reports listening, and answers host calls with abort", async () => {
+  const listening = [];
+  const { host, children } = harness();
+  const approvals = [];
+  const handle = await host.start(embedded({
+    onListening: (connection) => listening.push(connection),
+    requestHostApproval: (request, signal) => new Promise((resolve) => { approvals.push(request.id); signal.addEventListener("abort", () => resolve("deny")); }),
+    pickDirectory: async (options) => `/picked/${options.title}`,
+  }), { serverDistDirectory: "/app/server/dist" });
+  const child = children[0];
+  assert.deepEqual(child.sent[0], { type: "boot", serverDistDirectory: "/app/server/dist", logsDirectory: "/logs" });
+  assert.equal(child.sent[1].type, "start");
+  assert.equal(handle.port, 4100);
+  child.reply("listening", { port: 4100, url: "http://127.0.0.1:4100" });
+  assert.deepEqual(listening, [{ port: 4100, url: "http://127.0.0.1:4100" }]);
+
+  child.reply("call", { id: 7, kind: "pickDirectory", input: [{ title: "Docs" }] });
+  await until(() => child.sent.some((message) => message.type === "result" && message.id === 7));
+  assert.deepEqual(child.sent.find((message) => message.id === 7), { type: "result", id: 7, ok: true, value: "/picked/Docs" });
+
+  child.reply("call", { id: 8, kind: "approval", input: [{ id: "approval-1" }] });
+  await until(() => approvals.length === 1);
+  child.reply("abort", { id: 8 });
+  await until(() => child.sent.some((message) => message.id === 8));
+  assert.deepEqual(child.sent.find((message) => message.id === 8), { type: "result", id: 8, ok: true, value: "deny" });
+
+  child.reply("call", { id: 9, kind: "nope", input: [] });
+  await until(() => child.sent.some((message) => message.id === 9));
+  assert.equal(child.sent.find((message) => message.id === 9).ok, false);
+});
+
+test("server calls resolve with the result and reject when the process exits", async () => {
+  const { host, children } = harness();
+  const handle = await host.start(embedded(), { serverDistDirectory: "/dist" });
+  const child = children[0];
+  const support = handle.startupSupport(true);
+  const call = child.sent.at(-1);
+  assert.deepEqual({ type: call.type, kind: call.kind, input: call.input }, { type: "call", kind: "startupSupport", input: [true] });
+  child.reply("result", { id: call.id, ok: true, value: { authenticated: false, contact: null } });
+  assert.deepEqual(await support, { authenticated: false, contact: null });
+
+  const failing = handle.configView();
+  const view = child.sent.at(-1);
+  child.reply("result", { id: view.id, ok: false, error: { message: "boom", status: 503, code: "server_starting" } });
+  await assert.rejects(failing, (error) => error.message === "boom" && error.status === 503 && error.code === "server_starting");
+
+  const lost = handle.configView();
+  child.exit(1);
+  await assert.rejects(lost, /exited/);
+});
+
+test("the engine view refreshes the cached engine state used by synchronous callers", async () => {
+  const { host, children } = harness();
+  const handle = await host.start(embedded(), { serverDistDirectory: "/dist" });
+  const child = children[0];
+  assert.equal(handle.managedOpencodeStatus(), null);
+  const pending = handle.configView();
+  const call = child.sent.at(-1);
+  child.reply("result", { id: call.id, ok: true, value: { config: { workspaces: [], opencodeBaseUrl: "http://127.0.0.1:5000" }, engine: { running: true, pid: 55 }, execution: null } });
+  assert.equal((await pending).opencodeBaseUrl, "http://127.0.0.1:5000");
+  assert.deepEqual(handle.managedOpencodeStatus(), { running: true, pid: 55 });
+});
+
+test("a crashed server process is restarted on the same port and the host is told", async () => {
+  const { host, children, states } = harness();
+  const restarted = [];
+  const handle = await host.start(embedded({ port: 4321 }), { serverDistDirectory: "/dist", onRestarted: (value) => restarted.push(value.port) });
+  children[0].exit(3);
+  await until(() => restarted.length === 1);
+  assert.equal(children.length, 2);
+  assert.equal(children[1].sent[1].options.server.port, 4321);
+  assert.equal(children[1].sent[1].options.server.token, "client-token");
+  assert.deepEqual(restarted, [4321]);
+  assert.deepEqual(handle.processState(), { mode: "utility", state: "ready", pid: 1001, restarts: 1, lastExitCode: 3 });
+  assert.ok(states.includes("restarting"));
+});
+
+test("gives up after too many exits and reports the error state", async () => {
+  const { host, children } = harness({ maxCrashes: 2 });
+  const handle = await host.start(embedded({ port: 4321 }), { serverDistDirectory: "/dist" });
+  for (let crash = 0; crash < 3; crash++) {
+    await until(() => children.length === crash + 1 && handle.processState().state === "ready");
+    children[crash].exit(9);
+  }
+  await until(() => handle.processState().state === "error");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(children.length, 3);
+  await assert.rejects(handle.configView(), /not running/);
+});
+
+test("a failed start rejects without restarting", async () => {
+  const { host, children } = harness({ manualStart: true });
+  const starting = host.start(embedded(), { serverDistDirectory: "/dist" });
+  await tick();
+  children[0].reply("startFailed", { error: { message: "port in use" } });
+  await assert.rejects(starting, /port in use/);
+  children[0].exit(1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(children.length, 1);
+});
+
+test("stop asks the server to stop, then ends the process; no restart after stop", async () => {
+  const { host, children } = harness();
+  const handle = await host.start(embedded(), { serverDistDirectory: "/dist" });
+  const child = children[0];
+  child.on("posted", (message) => {
+    if (message.type === "call" && message.kind === "stop") setImmediate(() => { child.reply("result", { id: message.id, ok: true, value: null }); child.exit(0); });
+  });
+  await handle.stop();
+  assert.equal(child.killed, false);
+  assert.equal(handle.processState().state, "stopped");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(children.length, 1);
+});
+
+test("stop kills a server process that does not answer", async () => {
+  const { host, children } = harness();
+  const handle = await host.start(embedded(), { serverDistDirectory: "/dist" });
+  await handle.stop();
+  assert.equal(children[0].killed, true);
+  assert.equal(children.length, 1);
+});
+
+test("vault access goes through the server process; schemas are applied in main", async () => {
+  const { host, children } = harness();
+  const directory = mkdtempSync(path.join(os.tmpdir(), "server-dist-"));
+  writeFileSync(path.join(directory, "browser-passwords.js"), "export class BrowserPasswordStore { constructor(vault) { this.vault = vault; } matchesEntryWebsite(saved, url) { return saved.origin === new URL(url).origin; } }");
+  try {
+    const handle = await host.start(embedded(), { serverDistDirectory: directory });
+    const child = children[0];
+    child.on("posted", (message) => {
+      if (message.type !== "call") return;
+      const answers = { vaultGetEntry: { token: "t" }, vaultSetEntry: true, vaultReady: null, browserPasswordsList: [{ id: "p" }] };
+      setImmediate(() => child.reply("result", { id: message.id, ok: true, value: answers[message.kind] }));
+    });
+    const { vault, lock, browserPasswords } = await handle.credentialVault();
+    const schema = { parse: (value) => ({ ...value, parsed: true }) };
+    await vault.ready();
+    assert.deepEqual(await vault.getEntry("k", schema), { token: "t", parsed: true });
+    assert.equal(await vault.setEntry("k", schema, { token: "u" }), true);
+    assert.deepEqual(child.sent.find((message) => message.kind === "vaultSetEntry").input, ["k", { token: "u", parsed: true }]);
+    assert.deepEqual(await browserPasswords.list("https://example.com"), [{ id: "p" }]);
+    assert.equal(browserPasswords.matchesEntryWebsite({ origin: "https://example.com" }, "https://example.com/login"), true);
+    const order = [];
+    await Promise.all([
+      lock("key", async () => { order.push("a1"); await tick(); order.push("a2"); }),
+      lock("key", async () => { order.push("b"); }),
+    ]);
+    assert.deepEqual(order, ["a1", "a2", "b"]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
