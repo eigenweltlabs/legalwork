@@ -46,7 +46,6 @@ import { opencodeEngineIdentity } from "@legalwork/opencode-release/candidate";
 import { ensureWikiAgentToken } from "./wiki/agent-access.js";
 import { WikiStore } from "./wiki/store.js";
 import { canonicalProjectPath, projectPathKey } from "./workspace-path-match.js";
-import { startupMark } from "./startup-marks.js";
 
 export type EmbeddedServerOptions = CliArgs & {
   /** Publish the bound API while the managed engine is still starting/migrating. */
@@ -131,13 +130,10 @@ async function selectedEmbeddedWorkspaceId(config: ServerConfig, directory: stri
 }
 
 export async function startEmbeddedServer(options: EmbeddedServerOptions): Promise<EmbeddedServerHandle> {
-  startupMark("embedded:start");
   const config = await resolveServerConfig(options, { approvalMode: options.defaultApprovalMode });
-  startupMark("embedded:config");
   config.decryptLegacyConnectorSecrets = options.decryptLegacyConnectorSecrets;
   const managedEngine = options.manageOpencode === true && !config.opencodeBaseUrl;
   if (managedEngine) await opencodeEngineIdentity(options.opencodeBin?.trim() || "opencode", options.opencodeCandidateBuild);
-  startupMark("embedded:engine-identity");
   config.agentSandboxEnabled = managedEngine && options.managedEngineSandbox !== false;
   config.engineProjectTrustRequired = managedEngine;
   config.engineConfigurationMode = "native-project";
@@ -170,15 +166,12 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   // connector imports can observe the current configuration.
   const startupWikis = new WikiStore(config);
   try { await startupWikis.list({ publish: false }); } finally { await startupWikis.close(); }
-  startupMark("embedded:wikis");
   const selectedWorkspaceId = await selectedEmbeddedWorkspaceId(config, options.opencodeDirectory);
-  startupMark("embedded:selected");
   // The selection can still name the old connected folder. Managed engines
   // always use registered engine homes, including configuration before spawn.
   if (managedEngine) for (const workspace of config.workspaces) workspace.directory = workspace.path;
   await bootstrapRuntimeOpencodeConfig(config);
   await prepareConnectorStorage(config);
-  startupMark("embedded:runtime-config+connectors");
   const storageMigrationPending = managedEngine && !config.readOnly && config.workspaces.some(workspace => !workspace.contentPath);
   config.projectStorageMigrating = storageMigrationPending;
   if (storageMigrationPending || managedEngine && await projectSessionMovesPending(config)) {
@@ -189,12 +182,9 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     await stopManagedOpencodeService({ configDirectory: orgPolicyEngineDir(config), stateDirectory: join(engineStorageDir(config), "engine-home", "state") });
   }
 
-  startupMark("embedded:migration-check");
   if (!config.readOnly) {
     await retireSharedLegacyReview(globalSkillsDir());
-    startupMark("embedded:retire-review");
     await ensureBundledWorkflows();
-    startupMark("embedded:bundled-workflows");
     // On demand, other projects check their files on first use (request
     // bootstrap or engine activation) instead of one after another here.
     for (const workspace of config.engineProjectsOnDemand ? config.workspaces.filter((item, index) => index === 0 || item.id === selectedWorkspaceId) : config.workspaces) {
@@ -207,7 +197,6 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
       });
     }
   }
-  startupMark("embedded:workspace-files");
   // Desktop connectors are shared by every workspace. Fold what earlier builds
   // stored per workspace or in files into the shared row before the engine
   // config file is built from it, so nothing already connected disappears.
@@ -220,7 +209,6 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     console.warn(`[embedded] connector import skipped: ${error instanceof Error ? error.message : String(error)}`);
     return { imported: [] as string[] };
   });
-  startupMark("embedded:connector-import");
   if (connectorImport.imported.length > 0) {
     console.log(`[embedded] moved connectors into the shared store: ${connectorImport.imported.join(", ")}`);
   }
@@ -228,7 +216,6 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   const server = await startServer(config, { modelDownloadFetch: options.modelDownloadFetch,
     ...(options.rawHttpNodeExecutable ? { rawHttpNodeExecutable: options.rawHttpNodeExecutable } : {}),
     ...(options.toolImageRasterRuntime ? { toolImageRasterRuntime: options.toolImageRasterRuntime } : {}), onListening: async (port) => {
-    startupMark("embedded:listening");
     const serverUrl = `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${port}`;
     options.onListening?.({ port, url: serverUrl });
     await projectStatePinned;
