@@ -74,7 +74,7 @@ import { permissionPatternMatches } from "./agent-sandbox/permissions.js";
 import { projectPermissionEffect, rememberedProjectFolderRules } from "./project-permission-approvals.js";
 import OpenAI from "openai";
 import type { RealtimeFunctionTool } from "openai/resources/realtime/realtime";
-import type { ApprovalRequest, Capabilities, ServerConfig, ServerRuntimeOptions, WorkspaceInfo, WorkspaceMetadata, Actor, ReloadReason, ReloadTrigger, TokenScope } from "./types.js";
+import type { ApprovalRequest, Capabilities, ServerConfig, ServerRuntimeOptions, WorkspaceInfo, WorkspaceMetadata, Actor, ReloadReason, ReloadTrigger, TokenScope, WordAddinConfig } from "./types.js";
 import { announceSyncChange, onSyncChange, syncEventStream } from "./app-sync-events.js";
 import { ApprovalService } from "./approvals.js";
 import { AgentSandboxService } from "./agent-sandbox/service.js";
@@ -819,6 +819,8 @@ function isSessionCommandProxyRequest(method: string, proxyPath: string) {
 export type StartedServer = ServeResult & {
   /** Bound port of the HTTPS Word add-in listener, when enabled and started. */
   wordAddinPort: number | null;
+  /** Host-only: start, move or stop the add-in listener without restarting the server; resolves to its bound port. */
+  setWordAddin: (wordAddin: WordAddinConfig) => Promise<number | null>;
   /** Host-only; never exposed through HTTP/configuration. */
   invalidateRawHttpTrust: () => void;
 };
@@ -1278,8 +1280,8 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   // the task pane talks to a single same-origin base URL. Word requires
   // HTTPS for task pane sources, hence the dedicated TLS listener.
   let wordAddinServer: ServeResult | null = null;
-  if (config.wordAddin?.enabled && officeTls) {
-    const tlsMaterial = officeTls;
+  const startWordAddinListener = async (wordAddin: WordAddinConfig, tlsMaterial: Awaited<ReturnType<typeof loadWordAddinTls>>) => {
+    let listener: ServeResult | null = null;
     if (!tlsMaterial.tls) {
       logger.log(
         "warn",
@@ -1292,9 +1294,9 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       // port sequence instead of an OS-assigned port, so the host can write
       // a stable port into the manifests (see loopback-ports.ts).
       const unavailable: number[] = [];
-      for (const port of loopbackPortCandidates("officeAddin", { current: config.wordAddin.port })) {
+      for (const port of loopbackPortCandidates("officeAddin", { current: wordAddin.port })) {
         try {
-          wordAddinServer = await serve({
+          listener = await serve({
             hostname: "127.0.0.1",
             port,
             fetch: serverOptions.fetch,
@@ -1309,25 +1311,37 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
           break;
         }
       }
-      if (wordAddinServer) {
+      if (listener) {
         if (unavailable.length) logger.log("warn", `Word add-in port(s) ${unavailable.join(", ")} in use, possibly by another user on this computer`);
         // Keep the manifest in sync with the actually bound port.
-        config.wordAddin = { ...config.wordAddin, port: wordAddinServer.port };
+        config.wordAddin = { ...wordAddin, port: listener.port };
         logger.log(
           "info",
-          `Word add-in listening on https://localhost:${wordAddinServer.port}${WORD_ADDIN_PATH_PREFIX}/ ` +
-            `(manifest: https://localhost:${wordAddinServer.port}${WORD_ADDIN_PATH_PREFIX}/manifest.xml, cert: ${tlsMaterial.certPath})`,
+          `Word add-in listening on https://localhost:${listener.port}${WORD_ADDIN_PATH_PREFIX}/ ` +
+            `(manifest: https://localhost:${listener.port}${WORD_ADDIN_PATH_PREFIX}/manifest.xml, cert: ${tlsMaterial.certPath})`,
         );
       } else if (unavailable.length) {
         logger.log("error", `Failed to start the Word add-in listener: ports ${unavailable.join(", ")} are all in use`);
       }
     }
-  }
+    return listener;
+  };
+  if (config.wordAddin?.enabled && officeTls) wordAddinServer = await startWordAddinListener(config.wordAddin, officeTls);
+  const setWordAddin = async (wordAddin: WordAddinConfig) => {
+    await wordAddinServer?.stop();
+    wordAddinServer = null;
+    config.wordAddin = wordAddin;
+    const tlsMaterial = wordAddin.enabled ? await loadWordAddinTls(wordAddin) : null;
+    officeConnection.setInstallationToken(tlsMaterial ? await loadOfficeConnectionToken(tlsMaterial.keyPath) : undefined);
+    if (tlsMaterial) wordAddinServer = await startWordAddinListener(wordAddin, tlsMaterial);
+    return wordAddinServer?.port ?? null;
+  };
 
   let originalImageCleanup: ReturnType<typeof startOriginalImageCleanup>;
   const startedServer = {
     ...server,
     wordAddinPort: wordAddinServer?.port ?? null,
+    setWordAddin,
     invalidateRawHttpTrust: () => rawHttpTransport?.rotate(),
     stop: async () => {
       for (const stop of backgroundStops.splice(0).reverse()) stop();
