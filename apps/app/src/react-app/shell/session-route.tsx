@@ -29,7 +29,7 @@ import { currentAssistantQuery, resolveAssistantChat, savedAssistantQuery, seedS
 import { useSessionInbox } from "./use-session-inbox";
 import { ScheduledTasksPage } from "../domains/scheduled-tasks/scheduled-tasks-page";
 import { CalendarView } from "../domains/calendar/calendar-view";
-import { sessionMainPage, workdayProjectForRoute, workspaceCalendarRoute } from "./workspace-routes";
+import { sessionMainPage, workdayProjectForRoute } from "./workspace-routes";
 import { projectErrorMessage } from "../domains/workspace/project-errors";
 /** @jsxImportSource react */
 import { useOrgPolicyForbids, useOrgPolicyStore } from "@/react-app/domains/connections/org-policy";
@@ -149,6 +149,7 @@ import { useLocal } from "@/react-app/kernel/local-provider";
 import { useChatModelPreferences } from "@/react-app/kernel/use-chat-model-preferences";
 import { useNotificationStore } from "@/react-app/kernel/notification-store";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { useCalendarReminderClaims } from "./use-calendar-reminder-claims";
 import { onSyncPoke, useSyncEvents } from "@/react-app/kernel/sync-events";
 import { SessionPage, type OpenSessionTab } from "@/react-app/domains/session/chat/session-page";
 import { AppHome } from "@/react-app/domains/session/home/app-home";
@@ -706,23 +707,7 @@ export function SessionRoute() {
   useSyncEvents(client);
   useHostApprovalSync(client, workspaces, selectedSessionId);
   useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadWorkspaceSessionsInBackground);
-  useEffect(() => {
-    if (!client || detached) return;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const { reminders } = await client.claimCalendarReminders();
-        if (cancelled) return;
-        for (const reminder of reminders) {
-          const target = workspaceCalendarRoute(reminder.projectId);
-          toast.info(`${reminder.title} · ${reminder.deadline.slice(0, 10)}`, { id: reminder.id, action: { label: t("calendar.title"), onClick: () => navigate(target) } });
-          void platform.notify(reminder.title, reminder.deadline.slice(0, 10), () => navigate(target));
-        }
-      } catch { /* Retry after a server restart or while disconnected. */ }
-    };
-    void poll(); const timer = window.setInterval(() => void poll(), 60000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [client?.baseUrl, detached, platform, navigate]);
+  useCalendarReminderClaims(client, detached, platform, navigate);
   useEffect(() => onSyncPoke((poke) => {
     if (poke.projects || poke.resync) {
       void getReactQueryClient().invalidateQueries({ queryKey: ["project-sync"] });

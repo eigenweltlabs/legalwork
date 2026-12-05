@@ -317,6 +317,7 @@ import {
 } from "./eigenwelt-intake.js";
 import { parseTaskConflictChoice, taskStore } from "./task-store.js";
 import { startTaskReminderTimer } from "./task-notifications.js";
+import { watchCalendarReminders } from "./calendar/reminder-watch.js";
 import { runTaskSync, scheduleTaskSync, signOutOfFirmTasks, startTaskSyncTimer } from "./task-sync.js";
 import {
   configureProjectSync,
@@ -1373,7 +1374,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     backgroundStarted = true;
     restartReloadWatchers();
     for (const start of [() => startTaskSyncTimer(config), () => startProjectSyncTimer(config), () => startSyncEvents(config),
-      () => startSandboxSettingsSync(config), () => startTaskReminderTimer(config)]) backgroundStops.push(start());
+      () => startSandboxSettingsSync(config), () => startTaskReminderTimer(config), () => watchCalendarReminders(config)]) backgroundStops.push(start());
     void scheduleOrgPolicySync(config, { force: true });
     void scheduleFirmHubSync(config, { force: true });
     wikiSync.start();
