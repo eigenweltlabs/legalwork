@@ -610,6 +610,12 @@ if (process.platform === "darwin") {
 }
 nativeTheme.on("updated", applyDockIcon);
 
+// Windows are throttled while hidden (backgroundThrottling). Chromium's native
+// occlusion tracking can report a maximised, foreground window as hidden and
+// stop painting it (seen on Windows Server VMs without a viewer); a minimised
+// window is reported hidden without it. Only minimising hides the window here.
+if (process.platform === "win32") app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+
 // Apply extra Chromium flags from ELECTRON_EXTRA_LAUNCH_ARGS.
 // Used in headless environments to pass e.g. --disable-gpu.
 const extraLaunchArgs = (process.env.ELECTRON_EXTRA_LAUNCH_ARGS ?? "").trim();
