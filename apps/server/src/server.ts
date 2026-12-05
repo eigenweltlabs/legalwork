@@ -5433,10 +5433,23 @@ function resolveWorkspaceMetadata(config: ServerConfig, id: string): WorkspaceIn
     throw new ApiError(404, "workspace_not_found", "Workspace not found");
   }
   const path = resolve(workspace.path);
-  if (!config.authorizedRoots.some(root => path === resolve(root) || path.startsWith(resolve(root) + sep))) {
+  if (!pathUnderAuthorizedRoot(config.authorizedRoots, path)) {
     throw new ApiError(403, "workspace_unauthorized", "Workspace is not authorized");
   }
   return { ...workspace, path };
+}
+
+// Called for every project on polled routes: look up the path's ancestors in
+// the resolved roots instead of resolving every root for every project.
+const resolvedAuthorizedRoots = new WeakMap<string[], { key: string; roots: Set<string> }>();
+function pathUnderAuthorizedRoot(roots: string[], path: string): boolean {
+  const key = `${roots.length}\0${roots[0] ?? ""}\0${roots.at(-1) ?? ""}`;
+  let cached = resolvedAuthorizedRoots.get(roots);
+  if (cached?.key !== key) { cached = { key, roots: new Set(roots.map(root => resolve(root))) }; resolvedAuthorizedRoots.set(roots, cached); }
+  for (let current = path; ; current = dirname(current)) {
+    if (cached.roots.has(current) && (current === path || dirname(current) !== current)) return true;
+    if (dirname(current) === current) return false;
+  }
 }
 
 async function resolveWorkspace(config: ServerConfig, id: string): Promise<WorkspaceInfo> {
