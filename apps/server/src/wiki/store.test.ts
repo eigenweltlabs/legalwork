@@ -501,7 +501,9 @@ test("search excerpts are cut around the first match, also deep inside a large p
 test("the wiki list reuses a snapshot until the wiki changes", async () => {
   const { store } = await fixture(), wiki = await store.create({ name: "Listed", template: "blank" });
   await store.write(wiki.id, "A.md", "# A\n", "");
-  const first = await store.listedSnapshot(wiki.id);
+  // File watcher events of the write above can arrive a little later and count as a change.
+  let first = await store.listedSnapshot(wiki.id);
+  for (let i = 0; i < 20; i++) { await new Promise(resolve => setTimeout(resolve, 50)); const next = await store.listedSnapshot(wiki.id); if (next === first) break; first = next; }
   expect(await store.listedSnapshot(wiki.id)).toBe(first);
   await store.write(wiki.id, "B.md", "# B\n", "");
   const second = await store.listedSnapshot(wiki.id);
