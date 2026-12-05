@@ -27,6 +27,7 @@ import { WorkspaceEntryMenu, WorkspaceUploadButton } from "./workspace-entry-men
 
 import { ArtifactIcon } from "../artifacts/artifact-icon";
 import { classifyOpenTarget } from "../artifacts/open-target";
+import { preloadFileEditors } from "../artifacts/file-editor-preload";
 import { projectFileDisplayName } from "../../workspace/project-note-title";
 import { writeWorkspaceFileDrag } from "@/app/lib/workspace-file-drag";
 import { t } from "@/i18n";
@@ -68,6 +69,7 @@ export function WorkspaceFilesPanel(props: WorkspaceFilesPanelProps) {
   const hasSelection = useHasFileSelection();
   const files = useProjectFiles();
   const project = props.client && props.workspaceId ? files?.identify(props.client, props.workspaceId, { path: "_", name: "_" }) : null;
+  React.useEffect(preloadFileEditors, []);
   const content = <WorkspaceFilesPanelContent key={`${props.client?.baseUrl}:${props.workspaceId}`} {...props} />;
   return hasSelection ? content : <FileSelectionProvider key={`${props.client?.baseUrl}:${props.workspaceId}`} scope={project?.projectId ?? ""} compact>{toolbar => <>{toolbar}{content}</>}</FileSelectionProvider>;
 }
