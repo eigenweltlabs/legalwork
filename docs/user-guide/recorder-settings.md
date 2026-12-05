@@ -7,7 +7,7 @@ Open **Settings > Recorder** in the desktop app. **Models** configures transcrip
 ## Models and language
 
 1. Open **Models** and choose the transcription language: **Auto**, **English** or **Deutsch**. This changes speech recognition, not the app's display language.
-2. For local transcription, choose a model tier and select **Download**. Wait for installation, then select **Use** if it is not already selected. The selection badge and installed state are separate: a selected download is not ready until it completes.
+2. For local transcription, choose a model tier and select **Download**. Wait for installation, then select **Use** if it is not already selected. The selection badge and installed state are separate: a selected download is not ready until it completes. The first local model download also fetches the speaker detection models (about 34 MB); a local recording started before they are present has no speaker labels, and later recordings have them.
 3. Return to Recorder and make a short recording. Play it back and inspect the transcript before recording a longer meeting.
 
 | Control or state | Meaning |
