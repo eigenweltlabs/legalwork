@@ -273,6 +273,7 @@ import {
 import {
   ensureFreshPlatformToken,
   onDataTargetChange,
+  onReconnected,
   readFreshEntitlementsView,
   revokeEigenweltConnection,
 } from "./eigenwelt-refresh.js";
@@ -298,7 +299,7 @@ import {
   type EigenweltHubItemDetail,
   type EigenweltHubKind,
 } from "./eigenwelt-hub.js";
-import { followFirmData, startSyncEvents } from "./eigenwelt-sync-events.js";
+import { followFirmData, startSyncEvents, wakeSyncEvents } from "./eigenwelt-sync-events.js";
 import { firmHubConnectorNames, firmHubSkills, onFirmHubChange, readFirmHubSkill, readFirmHubView, scheduleFirmHubSync, setFirmHubAdded, setFirmHubMemberKey } from "./firm-hub.js";
 import { appliedOrgPolicy, onOrgPolicyChange, readOrgPolicyView, releaseOrgPolicyKey, requireOrgPolicyAllows, requireOrgPolicyToolsUnmanaged, requireOrgPolicyUnmanaged, scheduleOrgPolicySync } from "./org-policy.js";
 import { orgPolicyEngineLayerIntact, orgPolicyPermissions, writeOrgPolicyEngineLayer } from "./org-policy-engine.js";
@@ -908,6 +909,12 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   const stopFollowingFirmData = onDataTargetChange((changed) => {
     if (backgroundStarted) followFirmData(changed);
   });
+  // Back online after an outage: the sync stream stops waiting out its backoff
+  // and connects now; its first poke (a resync) catches up projects, tasks,
+  // policy and hub. The model list follows with the app's next account read.
+  const stopReconnected = onReconnected((changed) => {
+    if (backgroundStarted) wakeSyncEvents(changed);
+  });
   const stopOrgPolicy = onOrgPolicyChange(config, (scopes) => {
     if (scopes.has("engine")) applyOrgPolicyToEngines(config);
     if (scopes.has("server")) scheduleBackOfficeSync(config);
@@ -1359,6 +1366,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       ocr.stop();
       stopOrgPolicy();
       stopFollowingFirmData();
+      stopReconnected();
       cancelScheduledBackOfficeSync(config);
       stopFirmHub();
       await wikiSync.stop();
@@ -3293,8 +3301,14 @@ function createRoutes(
     // so the plan/usage the desktop shows stays live. `?refresh=1` forces the
     // pull now (the post-checkout "waiting for your subscription" poll).
     const force = ctx.url.searchParams.get("refresh") === "1";
-    const view = await readFreshEntitlementsView(config, { force });
-    if (view.connected) {
+    // `?reconnect=1` (the user needs the platform) or `?reconnect=network` (the
+    // browser reports the network back): while offline, try at once (at most
+    // every 5 s) instead of at the next scheduled attempt.
+    const reconnectParam = ctx.url.searchParams.get("reconnect");
+    const reconnect = reconnectParam === "network" ? "network" : reconnectParam === "1" ? "user" : undefined;
+    const view = await readFreshEntitlementsView(config, { force, reconnect });
+    // Offline these would only fail again; the sync event stream catches up once the platform answers.
+    if (view.connected && !view.offline) {
       await syncEigenweltModels(force);
       // The app reads this right after a sign-in and every few minutes after:
       // a good moment to bring the tasks, and the firm's policy, up to date too.
