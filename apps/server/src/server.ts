@@ -1305,6 +1305,11 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
             fetch: serverOptions.fetch,
             idleTimeout: 120,
             tls: tlsMaterial.tls,
+            // One multiplexed connection for the task pane: its event
+            // streams and the tool relay's long poll would otherwise hold
+            // the webview's six HTTP/1.1 connections and queue every other
+            // request, a sent prompt included. Same handler, same checks.
+            http2: true,
             strictPort: true,
           });
           break;
