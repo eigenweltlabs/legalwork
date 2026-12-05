@@ -1088,7 +1088,7 @@ function watchFolder(config: ServerConfig, current: Map<string, FSWatcher>, id: 
   const tree = () => trees.get(key)?.get(id);
   try {
     const watcher = watch(path, { recursive: true }, (_event, name) => {
-      if (name === null || name === "") {
+      if (!name) {
         // The system could not say what changed (too many changes at once, say).
         tree()?.lost();
         scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true);
