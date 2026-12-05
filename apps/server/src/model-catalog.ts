@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -81,8 +81,18 @@ export class ModelCatalog {
     return providerModelsFromCatalog(providerId, await this.get(true));
   }
 
-  /** Seed the engine's first provider read before its background fetch starts. */
+  /** Seed the engine's first provider read before its background fetch starts.
+   * A saved catalog is used as it is, so a slow or missing network never delays
+   * the engine start; a stale one is refreshed in the background. */
   async engineCatalogPath(): Promise<string | undefined> {
+    await this.loaded;
+    const cached = this.cached;
+    if (cached) {
+      if (this.enabled && Date.now() - cached.fetchedAt >= REFRESH_MS) void this.get().catch(() => undefined);
+      const engineFile = await stat(this.engineFilePath).catch(() => undefined);
+      if (!engineFile || engineFile.mtimeMs < cached.fetchedAt) await this.saveEngineCatalog(cached.catalog).catch(() => undefined);
+      return this.engineFilePath;
+    }
     try {
       const catalog = await this.get();
       await this.saveEngineCatalog(catalog);

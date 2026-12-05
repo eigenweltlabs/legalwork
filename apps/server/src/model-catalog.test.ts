@@ -193,3 +193,20 @@ test("unavailable catalog leaves the engine free to use its bundled snapshot", a
   const catalog = new ModelCatalog(await directory(), async () => Response.json({}, { status: 503 }));
   expect(await catalog.engineCatalogPath()).toBeUndefined();
 });
+
+test("a stale saved catalog starts the engine at once and is refreshed in the background", async () => {
+  const root = await directory();
+  await writeFile(join(root, "model-catalog.json"), JSON.stringify({ fetchedAt: 0, catalog: registry }));
+  const updated = { anthropic: { models: { model: { ...registry.anthropic.models.model, name: "Updated" } } } };
+  let release = () => {};
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  const catalog = new ModelCatalog(root, async () => { requests++; await slow; return Response.json(updated); });
+  const path = await catalog.engineCatalogPath();
+  if (!path) throw new Error("Saved engine catalog was not prepared");
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual(registry);
+  expect(requests).toBe(1);
+  release();
+  expect(await catalog.get()).toEqual(updated);
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual(updated);
+});
