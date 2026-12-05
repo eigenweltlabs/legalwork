@@ -19,7 +19,8 @@ const dist = resolve(import.meta.dir, "..", "dist");
 const out = join(dist, "bundle");
 const hostEntries = ["embedded.js", "file-storage/oauth/vault.js", "browser-passwords.js", "support-ticket.js", "host-process.js"]
   .filter(file => existsSync(join(dist, file)));
-// Generated code strings (written into child processes or skill folders) mention import.meta.url as text.
+// Generated code strings (written into child processes or skill folders): data, mention import.meta.url and
+// require() as text, stay separate modules.
 const CODE_STRINGS = /^(core-skills|help-i18n\.generated|agent-sandbox\/(raw-http-node-code|web-worker-code)|tool-image-raster-code|calendar\/calculator-code)\.js$/;
 // Loaded only by the server, pure JavaScript, several hundred modules together.
 const BUNDLED_PACKAGES = new Set(["effect", "drizzle-orm", "@opencode/schema", "@opencode/client", "@opencode/plugin-browser"]);
@@ -53,6 +54,12 @@ const result = await Bun.build({
         if (args.path.startsWith("node:")) return { path: args.path, external: true };
         const name = args.path.startsWith("@") ? args.path.split("/").slice(0, 2).join("/") : args.path.split("/")[0]!;
         return BUNDLED_PACKAGES.has(name) ? undefined : { path: args.path, external: true };
+      });
+      // Generated code and skill files are data (megabytes of strings): they stay separate modules.
+      build.onResolve({ filter: /^\.\.?\// }, args => {
+        const target = resolve(dirname(args.importer), args.path);
+        const inDist = posix(relative(dist, target));
+        return !inDist.startsWith("..") && CODE_STRINGS.test(inDist) ? { path: posix(relative(out, target)), external: true } : undefined;
       });
       build.onResolve({ filter: /package\.json$/ }, args => {
         const target = resolve(dirname(args.importer), args.path);
