@@ -1840,6 +1840,41 @@ test("a paused worker holds its queued decodes until the scheduler releases it",
   assert.equal(messages.filter(message => message.type === "finalized" && message.streamId === "import").length, 1);
 });
 
+test("a paused worker holds incoming audio, and a drop after finalize skips the stream's queued decodes", async () => {
+  const messages = [];
+  /** @type {(event: { data: object }) => void} */
+  let onMessage = () => assert.fail("worker did not subscribe to messages");
+  let accepted = 0;
+  class Vad {
+    constructor() { this.segment = null; }
+    acceptWaveform() { accepted += 1; }
+    isDetected() { return false; }
+    isEmpty() { return !this.segment; }
+    front() { return this.segment; }
+    pop() { this.segment = null; }
+    flush() { this.segment = { start: 0, samples: new Float32Array(16_000) }; }
+  }
+  const source = await fsp.readFile(path.join(__dirname, "audio", "transcription-worker.cjs"), "utf8");
+  runInNewContext(source, {
+    Float32Array, Buffer, setTimeout, setInterval, clearInterval, performance,
+    require: name => name === "sherpa-onnx-node" ? { Vad } : {},
+    process: {
+      env: { LEGALWORK_TRANSCRIBER_FAKE_ASR: "1" }, on: () => {},
+      parentPort: { postMessage: message => messages.push(message), on: (_event, callback) => { onMessage = callback; } },
+    },
+  });
+  onMessage({ data: { type: "load", vadPath: "test-vad" } });
+  onMessage({ data: { type: "pace", paused: true } });
+  onMessage({ data: { type: "pcm", streamId: "a", buffer: new Float32Array(2048).buffer } });
+  assert.equal(accepted, 0, "no voice detection while paused");
+  onMessage({ data: { type: "pace", paused: false } });
+  assert.equal(accepted, 4, "held audio is processed on resume");
+  onMessage({ data: { type: "finalize", streamId: "a" } });
+  onMessage({ data: { type: "drop", streamId: "a" } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(messages.filter(message => message.type === "segment").length, 0, "the dropped stream's segment is not decoded");
+});
+
 /** Stands in for the server's scheduler (apps/server/src/background-work/scheduler.ts): the test sets the pace. */
 function fakeBackgroundWork() {
   const listeners = new Set();
