@@ -30,3 +30,19 @@
     ExecWait 'certutil -user -delstore Root "LegalWork Local CA"'
   ${endIf}
 !macroend
+
+; Is LegalWork still running? electron-builder's default check starts
+; PowerShell three times (two availability probes and a Get-CimInstance
+; process scan): 4-6 s of every install and update, and again in the
+; uninstaller an update runs. Use electron-builder's own check on its
+; tasklist path instead, the one it takes when PowerShell is unavailable:
+; same prompts, same waits, same kill and retry logic. It matches
+; LegalWork.exe processes of the current user by name rather than by
+; install folder, like that path always has.
+!include "getProcessInfo.nsh"
+Var pid
+!macro customCheckAppRunning
+  Var /GLOBAL IsPowerShellAvailable
+  StrCpy $IsPowerShellAvailable 1
+  !insertmacro _CHECK_APP_RUNNING
+!macroend
