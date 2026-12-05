@@ -103,6 +103,13 @@ async function openSqlite(path: string): Promise<Sqlite> {
 }
 
 /** Portable authored files live in the wiki. Registration, cache and durable history stay on this host. */
+/** Last full registry check per file that needed no change (see WikiStore.list). */
+const verifiedRegistries = new Map<string, { mtimeMs: number; size: number; context: string; items: WikiRegistration[] }>();
+/** What a registry check depends on besides the file: the projects and the authorized folders. */
+function registryContext(config: ServerConfig): string {
+  return JSON.stringify([config.workspaces.map(item => [item.id, item.path, item.directory ?? null, item.preset ?? null]), config.authorizedRoots]);
+}
+
 export class WikiStore {
   readonly path: string;
   readonly baseDir: string;
@@ -160,6 +167,13 @@ export class WikiStore {
   }
   async list(options: { publish?: boolean; registrationsOnly?: boolean } = {}): Promise<WikiRegistration[]> {
     try {
+      // Every project request checks the registry. When neither the file nor
+      // the project list changed since a full check that changed nothing, that
+      // check would read, parse and validate the same content again.
+      const before = await stat(this.path);
+      const known = verifiedRegistries.get(this.path);
+      const context = registryContext(this.config);
+      if (known && known.mtimeMs === before.mtimeMs && known.size === before.size && known.context === context) return structuredClone(known.items);
       const content = await readFile(this.path, "utf8");
       const { data, warning } = markdownData(content);
       if (warning) throw new Error(warning);
@@ -169,6 +183,7 @@ export class WikiStore {
       let changed = false;
       for (const wiki of items) changed = await this.registerWorkspace(wiki) || changed;
       if (changed && options.publish !== false) await publishRegisteredEngineProjects(this.config);
+      if (!changed) verifiedRegistries.set(this.path, { mtimeMs: before.mtimeMs, size: before.size, context, items: structuredClone(items) });
       return items;
     } catch (error) {
       if (missing(error)) return [];

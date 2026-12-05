@@ -102,16 +102,28 @@ export function workspaceEngineLocation(workspace: WorkspaceInfo): { directory: 
   return { directory: workspace.directory?.trim() || workspace.path };
 }
 
+/** Proven (project folder, session folder) pairs: the session itself is
+ * still read on every call, but the two realpath lookups and the project-rule
+ * comparison are not repeated for every request of a turn. */
+const OWNERSHIP_MS = 10_000;
+const provenOwnership = new Map<string, number>();
+
 /** A session ID alone is never proof that a caller can access its project. */
 export async function getWorkspaceEngineSession(client: OpenCodeClient, workspace: WorkspaceInfo, sessionID: string, signal?: AbortSignal): Promise<SessionInfo> {
   const session = await client.session.get({ sessionID }, { signal }).catch(error => { throw findApiError(error) ?? error; });
+  const projectDirectory = workspaceEngineLocation(workspace).directory;
+  const key = `${projectDirectory}\0${session.location.directory}`;
+  const now = Date.now();
+  if ((provenOwnership.get(key) ?? 0) > now) return session;
   const [expected, actual] = await Promise.all([
-    canonicalFilePath(workspaceEngineLocation(workspace).directory),
+    canonicalFilePath(projectDirectory),
     canonicalFilePath(session.location.directory),
   ]);
   // canonicalFilePath is realpath: a mapped drive and its UNC target can still
   // differ in case/separators/prefix. Compare with the shared project rule.
   if (expected !== actual && !await sameProjectDirectory(expected, actual)) throw new ApiError(404, "session_not_found", "This chat does not belong to the project.");
+  if (provenOwnership.size > 1_000) provenOwnership.clear();
+  provenOwnership.set(key, now + OWNERSHIP_MS);
   return session;
 }
 
