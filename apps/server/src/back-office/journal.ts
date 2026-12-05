@@ -142,6 +142,67 @@ function unseal(value: string, key: Buffer) {
   );
 }
 
+// `entityId` and `captured` (the entry was appended from a captured row
+// change, not a baseline or revocation) are known only with the content key.
+type AuthenticatedEntry = { digest: string; proof: BackOfficeAuditProof; revoked: boolean; entityId: string | null; captured: boolean | null };
+// Cache only public commitments. A changed proof, ciphertext, scope, row
+// identity or encryption key must pass full authentication again.
+const authenticatedEntries = new WeakMap<SqliteHandle, Map<string, AuthenticatedEntry>>();
+function authenticatedEntriesOf(db: SqliteHandle) {
+  let entries = authenticatedEntries.get(db);
+  if (!entries) authenticatedEntries.set(db, entries = new Map());
+  return entries;
+}
+function entryDigest(scope: string, keyHash: string | null, row: z.infer<typeof RowSchema>) {
+  return backOfficeAuditDigest(JSON.stringify([scope, keyHash, row.stream_id, row.sequence, row.event_id, row.proof, row.sealed]));
+}
+/** Signature, decryption and identity of one journal entry. */
+function authenticateEntry(scope: string, keyHash: string | null, key: Buffer | null, row: z.infer<typeof RowSchema>): AuthenticatedEntry {
+  const rawProof = JSON.parse(row.proof);
+  const entry = key ? verifyBackOfficeAuditEntry({ proof: rawProof, payload: unseal(row.sealed, key) }) : null;
+  const proof = entry?.proof ?? verifyBackOfficeAuditProof(rawProof);
+  if (proof.streamId !== row.stream_id || proof.sequence !== row.sequence || proof.eventId !== row.event_id ||
+      proof.scopeKey !== backOfficeAuditScopeKey(scope) || (entry && entry.payload.scope !== scope))
+    throw new Error("Back Office journal row identity differs from its signed proof.");
+  return {
+    digest: entryDigest(scope, keyHash, row), proof, revoked: entry?.payload.action === "cache.revoke",
+    entityId: entry?.payload.entityId ?? null,
+    captured: entry ? Boolean(auditedKind(entry.payload.entityType)) && !entry.payload.action.startsWith("baseline.") : null,
+  };
+}
+
+/**
+ * Authenticates the journal's entries (signatures and decryption, most of a
+ * full verification's time) in slices of a few milliseconds, so other requests
+ * are answered meanwhile. It verifies nothing less and nothing is accepted from
+ * it on its own: the store still runs the full verification before it can be
+ * used, and takes an entry checked here only while its row, scope and key are
+ * byte-for-byte unchanged (the same rule as for entries verified earlier in
+ * this process). A failure stops here; the full verification reports it.
+ */
+export async function authenticateBackOfficeJournalInSlices(db: SqliteHandle, storage: BackOfficeAuditStorage, sliceMs = 10) {
+  if (!db.get("SELECT name FROM sqlite_master WHERE type='table' AND name='bo_journal_entries'")) return;
+  const authenticated = authenticatedEntriesOf(db);
+  let sliceStart = performance.now();
+  try {
+    for (const stream of db.all("SELECT * FROM bo_journal_streams ORDER BY rowid").map(row => StreamSchema.parse(row))) {
+      const key = storage.key(stream.stream_id);
+      const keyHash = key ? backOfficeAuditDigest(key.toString("hex")) : null;
+      for (const row of db.all("SELECT * FROM bo_journal_entries WHERE stream_id=? ORDER BY sequence", [stream.stream_id]).map(row => RowSchema.parse(row))) {
+        const slot = row.stream_id + ":" + row.sequence;
+        if (authenticated.get(slot)?.digest !== entryDigest(stream.scope, keyHash, row))
+          authenticated.set(slot, authenticateEntry(stream.scope, keyHash, key, row));
+        if (performance.now() - sliceStart > sliceMs) {
+          await new Promise(resolve => setImmediate(resolve));
+          sliceStart = performance.now();
+        }
+      }
+    }
+  } catch {
+    // The full verification authenticates this entry again and reports why it failed.
+  }
+}
+
 export class BackOfficeJournal {
   private changed = new Set<string>();
   private eraseAfterCommit = new Set<string>();
@@ -152,15 +213,8 @@ export class BackOfficeJournal {
   private prospectiveHeads = new Map<string, BackOfficeAuditHead>();
   private admittedKeys = new Map<string, string | null>();
   private admittedHeads = new Map<string, BackOfficeAuditHead>();
-  // Cache only public commitments. A changed proof, ciphertext, scope, row
-  // identity or encryption key must pass full authentication again.
-  // `entityId` and `captured` (the entry was appended from a captured row
-  // change, not a baseline or revocation) are known only with the content key.
-  private readonly authenticated = new Map<string, { digest: string; proof: BackOfficeAuditProof; revoked: boolean; entityId: string | null; captured: boolean | null }>();
+  private readonly authenticated: Map<string, AuthenticatedEntry>;
   private readonly batchKeys = new Map<string, Buffer>();
-  private entryDigest(scope: string, keyHash: string | null, row: z.infer<typeof RowSchema>) {
-    return backOfficeAuditDigest(JSON.stringify([scope, keyHash, row.stream_id, row.sequence, row.event_id, row.proof, row.sealed]));
-  }
   private preparedStamp: string | null = null;
   // The last verified point: per stream its head, tail row and expected
   // business state; plus the capture counter. Later checks extend it.
@@ -178,6 +232,7 @@ export class BackOfficeJournal {
     private readonly db: SqliteHandle,
     readonly storage: BackOfficeAuditStorage,
   ) {
+    this.authenticated = authenticatedEntriesOf(db);
     const statements = [BACK_OFFICE_JOURNAL_TABLES, legacyGuards];
     for (const { table, kind, target } of auditedTables) {
       for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
@@ -549,20 +604,10 @@ export class BackOfficeJournal {
       const proofs: BackOfficeAuditProof[] = [];
       for (const row of rows) {
         const slot = row.stream_id + ":" + row.sequence;
-        const digest = this.entryDigest(stream.scope, keyHash, row);
+        const digest = entryDigest(stream.scope, keyHash, row);
         let memo = this.authenticated.get(slot);
         if (memo?.digest !== digest) {
-          const rawProof = JSON.parse(row.proof);
-          const entry = key ? verifyBackOfficeAuditEntry({ proof: rawProof, payload: unseal(row.sealed, key) }) : null;
-          const proof = entry?.proof ?? verifyBackOfficeAuditProof(rawProof);
-          if (proof.streamId !== row.stream_id || proof.sequence !== row.sequence || proof.eventId !== row.event_id ||
-              proof.scopeKey !== backOfficeAuditScopeKey(stream.scope) || (entry && entry.payload.scope !== stream.scope))
-            throw new Error("Back Office journal row identity differs from its signed proof.");
-          memo = {
-            digest, proof, revoked: entry?.payload.action === "cache.revoke",
-            entityId: entry?.payload.entityId ?? null,
-            captured: entry ? Boolean(auditedKind(entry.payload.entityType)) && !entry.payload.action.startsWith("baseline.") : null,
-          };
+          memo = authenticateEntry(stream.scope, keyHash, key, row);
           this.authenticated.set(slot, memo);
         }
         revoked = memo.revoked;
@@ -813,7 +858,7 @@ export class BackOfficeJournal {
       proof: JSON.stringify(entry.proof), sealed: seal(entry.payload, key) };
     this.db.run("INSERT INTO bo_journal_entries VALUES(?,?,?,?,?)", [row.stream_id, row.sequence, row.event_id, row.proof, row.sealed]);
     this.authenticated.set(row.stream_id + ":" + row.sequence, {
-      digest: this.entryDigest(stream.scope, this.admittedKeys.get(stream.stream_id)!, row),
+      digest: entryDigest(stream.scope, this.admittedKeys.get(stream.stream_id)!, row),
       proof: entry.proof, revoked: entry.payload.action === "cache.revoke",
       entityId: entry.payload.entityId, captured: projected && !entry.payload.action.startsWith("baseline."),
     });

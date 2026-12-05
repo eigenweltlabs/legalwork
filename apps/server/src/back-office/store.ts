@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { prepareTimeRecordClient, validateGenericTime } from "./timesheet-data.js";
 import { isTimeMemberSource, memberSource, timeMemberContactId, timeMemberUserId } from "./time-member-identity.js";
-import { BackOfficeJournal } from "./journal.js";
+import { authenticateBackOfficeJournalInSlices, BackOfficeJournal } from "./journal.js";
 import { backOfficeAuthorKey, backOfficePrincipalKey } from "./principal.js";
 import {
   openBackOfficeAuditStorage,
@@ -1812,13 +1812,13 @@ export function backOfficeStore(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='bo_journal_streams'",
           ) && db.get("SELECT stream_id FROM bo_journal_streams LIMIT 1"),
         );
-        store = new BackOfficeStore(
-          db,
-          await openBackOfficeAuditStorage(
-            join(dirname(path), "back-office-audit"),
-            existing,
-          ),
+        const storage = await openBackOfficeAuditStorage(
+          join(dirname(path), "back-office-audit"),
+          existing,
         );
+        // Most of the full verification below, in slices: other requests are answered meanwhile.
+        await authenticateBackOfficeJournalInSlices(db, storage);
+        store = new BackOfficeStore(db, storage);
         const { migrateLegacyFiles } = await import("./files.js");
         await migrateLegacyFiles(config, store);
         return store;
