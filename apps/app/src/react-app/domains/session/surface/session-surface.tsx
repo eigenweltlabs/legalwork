@@ -88,6 +88,7 @@ import {
 } from "@/app/lib/app-inspector";
 import { useControlAction, type LegalworkControlAction } from "@/react-app/shell/control/control-provider";
 import { ReactSessionComposer } from "./composer/composer";
+import { useEngineStarting } from "@/react-app/shell/engine-readiness";
 import { buildComposerDraft } from "./composer/composer-draft";
 import { hasUnfinishedTodos, TodoPanel } from "./todo-panel";
 import {
@@ -545,13 +546,16 @@ export function SessionSurface(props: SessionSurfaceProps) {
 
   const local = useLocal();
   const { config: shellConfig } = useShellConfig();
+  // While the engine starts its model list is empty; that is not a missing model.
+  const engineStarting = useEngineStarting();
+  const modelUnavailable = !engineStarting && Boolean(props.modelUnavailable);
   // No model connected at all (free tier retired): offer trial / BYO inline.
   const noModelNoticeVisible = !props.selectedModel.providerID;
   // The selection points at a provider that is no longer connected and
   // nothing else is; refined below once the trial state is known.
   const lockedOutCandidate =
     !noModelNoticeVisible &&
-    Boolean(props.modelUnavailable) &&
+    modelUnavailable &&
     (props.providerConnectedCount ?? 0) === 0;
   const eigenweltEntitlementsQuery = useEigenweltEntitlements({
     client: props.client,
@@ -617,7 +621,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const onboardingNeeded = Boolean(props.assistantOnboarding?.state.needed);
   const showOnboarding = props.assistantOnboarding && (onboardingNeeded || props.assistantOnboarding.state.sessionId === props.sessionId);
   const modelSendBlocked =
-    Boolean(props.modelUnavailable) ||
+    modelUnavailable ||
     noModelNoticeVisible ||
     subscriptionEndedNoticeVisible ||
     lockedOutNoticeVisible ||
@@ -952,7 +956,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
     currentSnapshot,
     cachedRendered: rendered,
   });
-  const sendBlocked=(onboardingNeeded && props.assistantOnboarding?.state.step === "avatar") || modelSendBlocked || snapshot?.historyProvenance?.undo?.status==="unresolved";
+  // The send button waits while the engine starts; typing stays possible and the draft is kept.
+  const sendBlocked=(onboardingNeeded && props.assistantOnboarding?.state.step === "avatar") || modelSendBlocked || engineStarting || snapshot?.historyProvenance?.undo?.status==="unresolved";
   const liveStatus = statusState ?? snapshot?.status ?? IDLE_STATUS;
   const activityRunning = sessionActivityStatus !== "idle" && sessionActivityStatus !== "error";
   const chatStreaming = sending || activityRunning || liveStatus.type === "busy" || liveStatus.type === "retry";
@@ -2212,7 +2217,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
         queuedCount={queuedDrafts.length}
         disabled={model.transitionState !== "idle" || sendBlocked || queueSaving}
         inputDisabled={model.transitionState !== "idle"}
-        modelUnavailable={Boolean(props.modelUnavailable)}
+        modelUnavailable={modelUnavailable}
+        engineStarting={engineStarting}
         modelUnavailableLabelHidden={lockedOutNoticeVisible}
         statusLabel={statusLabel(snapshot ?? undefined, chatStreaming)}
         modelPickerOpen={props.modelPickerOpen}

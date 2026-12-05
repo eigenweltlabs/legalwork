@@ -33,6 +33,9 @@ import { normalizeDirectoryPath } from "@/app/utils";
 import { t } from "@/i18n";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useBootState } from "./boot-state";
+import { whenEngineReady } from "./engine-readiness";
+import { buildStartupSnapshot, readStartupSnapshot, takeStartupIntent, writeStartupSnapshot } from "./startup-snapshot";
+import { useSessionManagementStore } from "../domains/session/sidebar/session-management-store";
 import { ensureDesktopLocalLegalworkConnection } from "./desktop-local-legalwork";
 import { resolveLegalworkConnection } from "./legalwork-connection";
 import {
@@ -58,7 +61,6 @@ import { isSessionIndexRoute, legacySessionRoute, wikiWorkspaceRoute, workspaceS
 import { loadFirstThenFew } from "./load-first-then-few";
 import { useSessionListDemand, wantedSessionListIds } from "./session-list-demand";
 import { useSessionInboxStore } from "../domains/session/sidebar/session-inbox-store";
-import { useSessionManagementStore } from "../domains/session/sidebar/session-management-store";
 import { workspaceServerId } from "@/app/lib/workspace-endpoint";
 
 
@@ -115,6 +117,26 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     () => (input.pageWorkspace?.id === selectedWorkspaceId ? input.pageWorkspace : undefined) ?? workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? (selectedWorkspaceId ? null : workspaces[0] ?? null),
     [selectedWorkspaceId, workspaces, input.pageWorkspace],
   );
+  // Keep the startup snapshot (last saved Home and sidebar) current. Only live
+  // data is saved; a project whose chats were not loaded keeps its saved chats.
+  useEffect(() => {
+    if (!isDesktopRuntime() || !hasLoadedServerWorkspaces) return;
+    const timer = window.setTimeout(() => {
+      const previous = readStartupSnapshot();
+      const sessions = Object.fromEntries(workspaces.map(workspace => [workspace.id,
+        liveSessionWorkspaceIdsRef.current.has(workspace.id) ? sessionsByWorkspaceId[workspace.id] ?? []
+          : (previous?.projects.find(project => project.id === workspace.id)?.chats ?? []).map(chat => ({ id: chat.id, title: chat.title, time: { updated: chat.updated } }))]));
+      writeStartupSnapshot(buildStartupSnapshot({
+        // Wikis are not listed with the projects in the sidebar, so the saved view leaves them out too.
+        workspaces: workspaces.filter(workspace => workspace.preset !== "wiki")
+          .map(workspace => ({ id: workspace.id, name: workspace.displayName?.trim() || workspace.name?.trim() || "", wiki: false })),
+        sessionsByWorkspaceId: sessions,
+        selectedWorkspaceId: selectedWorkspaceId || null,
+        pinnedIds: new Set(useSessionManagementStore.getState().pinnedIds),
+      }));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [hasLoadedServerWorkspaces, workspaces, sessionsByWorkspaceId, selectedWorkspaceId]);
   // Workspace-scoped API calls (sessions, events, activate, opencode/*) must
   // hit the worker that owns the workspace, not the user's local server. The
   // single source of truth for that routing is `resolveWorkspaceEndpoint`.
@@ -165,6 +187,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const launchActivatedWorkspaceIdsRef = useRef(new Set<string>());
   const reconnectAttemptedWorkspaceIdRef = useRef("");
   const backgroundSessionLoadInFlight = useRef<Map<string, number>>(new Map());
+  // Projects whose chat list came from the engine in this run (for the startup snapshot).
+  const liveSessionWorkspaceIdsRef = useRef(new Set<string>());
   const rememberPendingCreatedSession = useCallback((workspaceId: string, sessionId: string) => {
     const id = sessionId.trim();
     if (!workspaceId || !id) return;
@@ -275,6 +299,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
                 normalizeDirectoryPath(session?.directory ?? "") === workspaceRoot,
               )
             : fetchedItems;
+          liveSessionWorkspaceIdsRef.current.add(workspace.id);
           setSessionsByWorkspaceId((current) => {
             const nextItems = mergeFetchedSessionsWithPending(workspace.id, items, current[workspace.id] ?? []);
             const next = { ...current, [workspace.id]: nextItems };
@@ -332,6 +357,9 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         }
       };
 
+      // Chat lists come from the engine: while it starts, wait instead of
+      // spending the retries (the sidebar shows each project as loading).
+      await whenEngineReady();
       await loadFirstThenFew(workspaces, BACKGROUND_SESSION_LOADS, workspace => fetchOnce(workspace, 0));
     },
     [endpointForWorkspace, mergeFetchedSessionsWithPending],
@@ -480,6 +508,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           void nextEndpoint.client.activateWorkspace(nextEndpoint.workspaceId).catch(() => undefined);
         }
       }
+      // A project or chat clicked in the not-yet-live start screen opens now,
+      // if the live list still has the project.
+      const intent = takeStartupIntent();
+      if (intent && nextWorkspaces.some(workspace => workspace.id === intent.workspaceId)) {
+        if (intent.sessionId) navigateToWorkspaceSession(intent.workspaceId, intent.sessionId);
+        else navigate(workspaceSessionRoute(intent.workspaceId) + "?view=workspace");
+      }
       recordInspectorEvent("route.refresh.complete", {
         workspaces: nextWorkspaces.length,
         selectedWorkspaceId: nextWorkspaceId,
@@ -530,7 +565,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         markBootRouteReady();
       }
     }
-  }, [loadWorkspaceSessionsInBackground, markBootRouteReady, wantedSessionLists]);
+  }, [loadWorkspaceSessionsInBackground, markBootRouteReady, navigate, navigateToWorkspaceSession, wantedSessionLists]);
   const refreshRouteState = useMemo(() => createCoalescedRefresh(refreshOnce), [refreshOnce]);
   const reconnectRecovery = useMemo(() => createLocalReconnectRecovery(async () => {
     const workspace = workspacesRef.current.find(item => item.id === selectedWorkspaceId);

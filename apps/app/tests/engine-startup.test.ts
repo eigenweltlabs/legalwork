@@ -103,3 +103,33 @@ test("unmount cancels polling without opening the app", async () => {
   })).rejects.toThrow("unmounted");
   await expect(pauseStartupPoll(controller.signal)).rejects.toThrow("unmounted");
 });
+
+test("routes can open once the server answers while the engine is still starting", async () => {
+  let polls = 0;
+  const serverReady: string[] = [];
+  await waitForEngineReady({ signal: new AbortController().signal,
+    health: async () => ({ engine: { status: ++polls < 4 ? "starting" : "ready" } }),
+    onUpdating: () => {}, onServerReady: engine => { serverReady.push(`${engine}@${polls}`); }, pause: async () => {},
+  });
+  expect(serverReady).toEqual(["starting@1"]);
+  expect(polls).toBe(4);
+});
+
+test("a migration keeps routes closed: the server is not reported ready before it ends", async () => {
+  let polls = 0;
+  const serverReady: string[] = [];
+  await waitForEngineReady({ signal: new AbortController().signal,
+    health: async () => ({ engine: { status: ++polls < 3 ? "migrating" : polls < 5 ? "starting" : "ready" } }),
+    onUpdating: () => {}, onServerReady: engine => { serverReady.push(`${engine}@${polls}`); }, pause: async () => {},
+  });
+  expect(serverReady).toEqual(["starting@3"]);
+});
+
+test("an engine that is already ready reports the server ready once", async () => {
+  const serverReady: string[] = [];
+  await waitForEngineReady({ signal: new AbortController().signal,
+    health: async () => ({ engine: { status: "ready" } }),
+    onUpdating: () => {}, onServerReady: engine => { serverReady.push(engine); },
+  });
+  expect(serverReady).toEqual(["ready"]);
+});
