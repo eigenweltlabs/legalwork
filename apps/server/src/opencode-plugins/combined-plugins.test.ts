@@ -91,9 +91,11 @@ function recordingEngine(directory: string) {
     };
   } });
   const domains = new Map<string, unknown>();
+  // Like the engine: one location object for all plugins of a location load.
+  const location = { directory };
   const ctxFor = (options: Record<string, unknown>) => new Proxy({}, { get(_target, key) {
     if (key === "options") return options;
-    if (key === "location") return { directory };
+    if (key === "location") return location;
     if (typeof key !== "string") return undefined;
     if (!domains.has(key)) domains.set(key, domain(key));
     return domains.get(key);
@@ -178,4 +180,17 @@ test("a plugin that throws while starting is reported, its registrations are dis
   await stopAll();
   expect(registered).toEqual(["session.hook prompt", "dispose", "failed fixture.failing: fixture failure", "session.hook context"]);
   expect(combinedPluginFailures().at(-1)).toMatchObject({ id: "fixture.failing", message: "fixture failure" });
+});
+
+test("a guard repeated in two combined plugins starts once per location load, and again when the location loads again before the old load is disposed", async () => {
+  let starts = 0;
+  const guard: Plugin.Plugin = { id: "fixture.guard", async setup() { starts++; } };
+  const load = recordingEngine(join(root, "Reloaded"));
+  await start(load, combinedPlugin("fixture.first", [guard]));
+  await start(load, combinedPlugin("fixture.second", [guard]));
+  expect(starts).toBe(1);
+  // The engine creates a new location object when it loads the folder again.
+  await start(recordingEngine(join(root, "Reloaded")), combinedPlugin("fixture.first", [guard]));
+  expect(starts).toBe(2);
+  await stopAll();
 });
