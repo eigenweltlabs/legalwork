@@ -610,6 +610,8 @@ if (process.platform === "darwin") {
 }
 nativeTheme.on("updated", applyDockIcon);
 
+startupMark("main-module-loaded");
+
 // Apply extra Chromium flags from ELECTRON_EXTRA_LAUNCH_ARGS.
 // Used in headless environments to pass e.g. --disable-gpu.
 const extraLaunchArgs = (process.env.ELECTRON_EXTRA_LAUNCH_ARGS ?? "").trim();
@@ -2958,7 +2960,9 @@ async function handleDesktopInvoke(event, command, ...args) {
 }
 
 
-async function createMainWindow() {
+/** @param {{ showAtOnce?: boolean }} [options] Show the window on creation in the
+ * title bar's colour (Windows start-up) instead of after the renderer's first frame. */
+async function createMainWindow(options = {}) {
   if (mainWindow) return mainWindow;
 
   const preloadPath = path.join(__dirname, "preload.cjs");
@@ -2967,7 +2971,8 @@ async function createMainWindow() {
     width: 1180,
     height: 820,
     title: APP_NAME,
-    show: false,
+    show: options.showAtOnce === true,
+    ...(options.showAtOnce ? { backgroundColor: windowsTitleBarOverlay(nativeTheme.shouldUseDarkColors, false).color } : {}),
     ...windowAppearanceOptions(process.platform, nativeTheme.shouldUseDarkColors, nativeAppearanceMode === "blackout"),
     ...(APP_ICON_IMAGE && !APP_ICON_IMAGE.isEmpty() ? { icon: APP_ICON_IMAGE } : {}),
     webPreferences: {
@@ -3327,11 +3332,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    startupMark("app-ready");
     void workdayRecordings.flush();
     setInterval(() => { void workdayRecordings.flush(); }, 60_000).unref();
-    await prepareActaportMcpRuntime().catch(() => console.warn("Actaport MCP bundle unavailable. Rebuild LegalWork to enable Actaport."));
-    // Recreate the private token bridge before workspace engines reconnect saved MCP entries.
-    await getActaportConnection().environment();
     // Serve recording audio to <audio> elements. The element loads this URL
     // natively (no async JS between the click and play()), so first-play works
     // within the user gesture, and Range requests stream the file for seeking.
@@ -3399,15 +3402,13 @@ if (!app.requestSingleInstanceLock()) {
         // Login-item status is a convenience; never block startup on it.
       }
     }
-    const earlyWindow = startHiddenPending ? null : createMainWindow();
+    // On Windows the window is shown on creation, in the colour of its title bar,
+    // instead of after the renderer's first frame; the renderer paints into it.
+    const earlyWindow = startHiddenPending ? null : createMainWindow({ showAtOnce: process.platform === "win32" });
     if (earlyWindow) startupMark("window-created");
-    if (mainWindow && process.platform === "win32") {
-      // Show the window at once, in the colour of its title bar, instead of after
-      // the renderer's first frame; the renderer paints into it as it loads.
-      mainWindow.setBackgroundColor(windowsTitleBarOverlay(nativeTheme.shouldUseDarkColors, false).color);
-      mainWindow.show();
-      startupMark("window-shown");
-    }
+    await prepareActaportMcpRuntime().catch(() => console.warn("Actaport MCP bundle unavailable. Rebuild LegalWork to enable Actaport."));
+    // Recreate the private token bridge before workspace engines reconnect saved MCP entries.
+    await getActaportConnection().environment();
     // Importing the embedded server freezes this process for seconds. With the
     // window already open, start it once the renderer has loaded (or after 3 s),
     // so the first paint does not wait on that freeze. The renderer's own
