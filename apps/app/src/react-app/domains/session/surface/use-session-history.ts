@@ -4,7 +4,7 @@ import type { LegalworkServerClient, LegalworkSessionSnapshot } from "@/app/lib/
 import { resolvePagedForkBoundaryId } from "../sync/transcript-reconcile";
 import { snapshotToUIMessages } from "../sync/usechat-adapter";
 import { getSessionScrollState, useSessionScrollStore } from "./scroll-store";
-import { captureHistoryAnchor, restoreHistoryAnchor, nearbyHistoryBatches, historyBatchMessages, HISTORY_BATCH_SIZE, type HistoryAnchor, type HistoryBatch } from "./history-window";
+import { captureHistoryAnchor, restoreHistoryAnchor, nearbyHistoryBatches, historyBatchMessages, HISTORY_BATCH_COUNT, HISTORY_BATCH_SIZE, VIRTUAL_HISTORY_BATCH_COUNT, type HistoryAnchor, type HistoryBatch } from "./history-window";
 
 const ASSISTANT_DAYS_PER_LOAD = 7;
 const LOADING_PILL_DELAY_MS = 200;
@@ -13,13 +13,15 @@ function batchOf(snapshot: LegalworkSessionSnapshot, date?: string): HistoryBatc
   return { count: snapshot.messages.length, ...snapshot.historyPage, sessionId: snapshot.session.id, date, messages: snapshotToUIMessages(snapshot) };
 }
 
+const windowPages = (input: { virtual?: boolean }) => input.virtual ? VIRTUAL_HISTORY_BATCH_COUNT : HISTORY_BATCH_COUNT;
+
 function includesLatest(batches: HistoryBatch[], live: UIMessage[], sessionId: string) {
   const latest = live.at(-1);
   const tail = batches.at(-1);
   return Boolean(latest && tail?.sessionId === sessionId && tail.messages.some(message => message.id === latest.id));
 }
 
-/** The assistant window ends at today's live page: nothing newer exists, and live messages continue below it. */
+/** The window ends where the live messages start: they continue below it. */
 function reachesAssistantToday(batches: HistoryBatch[], live: UIMessage[], sessionId: string) {
   const tail = batches.at(-1);
   if (tail?.sessionId !== sessionId) return false;
@@ -36,6 +38,12 @@ export function useSessionHistory(input: {
   dailyHistory?: LegalworkServerClient["mainAssistantHistory"];
   /** Load earlier days up front so the transcript is scrollable as soon as it opens. */
   preload?: boolean;
+  /**
+   * The transcript renders only nearby rows and keeps the view in place
+   * itself when pages are added above. It keeps more pages, and live
+   * messages continue below loaded history instead of resetting it.
+   */
+  virtual?: boolean;
 }) {
   const scope = `${input.client.baseUrl}:${input.workspaceId}:${input.sessionId}`;
   const [state, setState] = useState<{ scope: string; batches: HistoryBatch[] } | null>(null);
@@ -66,8 +74,8 @@ export function useSessionHistory(input: {
     const container = input.containerRef.current;
     if (container) {
       adjusting.current = true;
-      anchor.current = captureHistoryAnchor(container, new Set(next.flatMap(batch => batch.messages.map(message => message.id))));
-      bottomOffset.current = prepended ? container.scrollHeight - container.scrollTop : null;
+      anchor.current = input.virtual ? null : captureHistoryAnchor(container, new Set(next.flatMap(batch => batch.messages.map(message => message.id))));
+      bottomOffset.current = prepended && !input.virtual ? container.scrollHeight - container.scrollTop : null;
       container.style.overflowAnchor = "none";
       // History loading above the live tail must not stop the view following it.
       following.current = Boolean(input.assistantDate) && reachesAssistantToday(next, input.live, input.sessionId) &&
@@ -114,7 +122,7 @@ export function useSessionHistory(input: {
     const existing = batches ?? [batchOf(input.snapshot, input.assistantDate)];
     // Native cursors can point past the end. The live tail already tells us
     // that this window contains the newest message, so no probe is needed.
-    if (direction === "newer" && includesLatest(existing, input.live, input.sessionId)) return;
+    if (direction === "newer" && (includesLatest(existing, input.live, input.sessionId) || (input.virtual && reachesAssistantToday(existing, input.live, input.sessionId)))) return;
     if (direction === "newer" && input.assistantDate && reachesAssistantToday(existing, input.live, input.sessionId)) return;
     const edge = direction === "older" ? existing[0] : existing.at(-1);
     if (!edge) return;
@@ -145,7 +153,7 @@ export function useSessionHistory(input: {
           if (stale()) return;
           const page = batchOf(result, date);
           if (page.count > 0) {
-            if (page.messages.length > 0) { replace(nearbyHistoryBatches(existing, page, direction), direction === "older"); return; }
+            if (page.messages.length > 0) { replace(nearbyHistoryBatches(existing, page, direction, windowPages(input)), direction === "older"); return; }
             cursor = direction === "older" ? page.olderCursor : page.newerCursor;
             if (cursor) continue;
           }
@@ -206,7 +214,7 @@ export function useSessionHistory(input: {
     const { input, batches, scope } = current.current;
     const container = input.containerRef.current;
     if (latestReady.current || !container || !input.snapshot?.historyPage) return;
-    const atLatest = batches && includesLatest(batches, input.live, input.sessionId);
+    const atLatest = batches && (includesLatest(batches, input.live, input.sessionId) || (input.virtual && reachesAssistantToday(batches, input.live, input.sessionId)));
     const atBottom = container.scrollHeight - container.clientHeight - container.scrollTop <= 8;
     // A regular chat returns to its live tail at the bottom. Assistant days
     // stay loaded as one continuous scroll.
@@ -256,7 +264,7 @@ export function useSessionHistory(input: {
         if (controller.signal.aborted || scope !== current.current.scope) return false;
         const page = batchOf(snapshot, input.assistantDate);
         if (page.count === 0) return false;
-        pages = nearbyHistoryBatches(pages, page, "older");
+        pages = nearbyHistoryBatches(pages, page, "older", windowPages(input));
       }
       replace(pages);
       return true;
@@ -285,10 +293,11 @@ export function useSessionHistory(input: {
 
   const messages = useMemo(() => {
     if (!batches) return input.live;
-    // Today's new messages keep arriving below loaded past days.
-    const liveTail = input.assistantDate && reachesAssistantToday(batches, input.live, input.sessionId) ? [{ count: input.live.length, messages: input.live }] : [];
+    // Today's new messages keep arriving below loaded past days, and a
+    // virtual chat's new messages below its loaded history.
+    const liveTail = (input.assistantDate || input.virtual) && reachesAssistantToday(batches, input.live, input.sessionId) ? [{ count: input.live.length, messages: input.live }] : [];
     return historyBatchMessages([...batches, ...liveTail], input.live);
-  }, [batches, input.live, input.assistantDate, input.sessionId]);
+  }, [batches, input.live, input.assistantDate, input.virtual, input.sessionId]);
   const sections = useMemo(() => {
     const sections: { sessionId: string; date?: string; messages: UIMessage[] }[] = [];
     for (const batch of batches ?? []) {

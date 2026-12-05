@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type RefObject, type UIEventHandler } from "react";
 
 import { getSessionScrollState, useSessionScrollStore, type SessionScrollState } from "./scroll-store";
+import { revealTranscriptMessage, TRANSCRIPT_TAIL_ATTRIBUTE, VIRTUAL_TRANSCRIPT_ATTRIBUTE } from "@/components/chat/virtual-transcript";
 
 function readScrollState(sessionId: string | null): SessionScrollState {
   return getSessionScrollState(useSessionScrollStore.getState().sessions, sessionId);
@@ -46,7 +47,11 @@ function messageIdForElement(element: HTMLElement) {
 }
 
 function latestMessageElement(container: HTMLElement) {
-  const messageEls = container.querySelectorAll("[data-message-id]");
+  // A virtual transcript renders only nearby rows: its latest message exists
+  // only while the last row is mounted.
+  const scope = container.querySelector(`[${VIRTUAL_TRANSCRIPT_ATTRIBUTE}]`) ? container.querySelector(`[${TRANSCRIPT_TAIL_ATTRIBUTE}]`) : container;
+  if (!scope) return null;
+  const messageEls = scope.querySelectorAll("[data-message-id]");
   for (let index = messageEls.length - 1; index >= 0; index -= 1) {
     const element = messageEls.item(index);
     if (element instanceof HTMLElement) return element;
@@ -314,7 +319,18 @@ export function useSessionScrollController(
     const container = options.containerRef.current;
     if (!container) return false;
     const target = messageElementById(container, messageId);
-    if (!target) return false;
+    if (!target) {
+      // Not rendered yet in a virtual transcript: bring its row into range,
+      // then align the message itself once it is mounted.
+      if (!revealTranscriptMessage(container, messageId)) return false;
+      setManualScroll(selectedSessionId, container.scrollTop, messageId);
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+        const next = options.containerRef.current;
+        const mounted = next ? messageElementById(next, messageId) : null;
+        mounted?.scrollIntoView({ behavior: "auto", block: "start" });
+      }));
+      return true;
+    }
     setManualScroll(selectedSessionId, container.scrollTop, messageId);
     target.scrollIntoView({ behavior, block: "start" });
     return true;
