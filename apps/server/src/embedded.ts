@@ -43,6 +43,7 @@ import type { ServerConfig, WordAddinConfig } from "./types.js";
 import { orgPolicyEngineDir } from "./org-policy-engine.js";
 import { createConfiguredManagedEngine, startManagedEngineLifecycle } from "./managed-engine-lifecycle.js";
 import { readSystemOneSettings } from "./systemone.js";
+import pkg from "../package.json" with { type: "json" };
 import { legacyMcpAuthPath } from "./legacy-mcp-credentials.js";
 import { opencodeEngineIdentity } from "@legalwork/opencode-release/candidate";
 import { ensureWikiAgentToken } from "./wiki/agent-access.js";
@@ -278,6 +279,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
           const engine = await createConfiguredManagedEngine(config, {
           bin: executablePath,
           candidateBuild: options.opencodeCandidateBuild,
+          binaryRecord: { path: join(engineStorageDir(config), "engine-binary-check.json"), appVersion: pkg.version },
           cwd: options.opencodeCwd || process.env.LEGALWORK_MANAGED_OPENCODE_CWD?.trim() || engineHome,
           beforeSpawn,
           ...(mode === "service" ? { service } : { parentLease: true }),
