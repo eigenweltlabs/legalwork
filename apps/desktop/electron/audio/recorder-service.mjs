@@ -1632,6 +1632,13 @@ export class RecorderService {
     return fs.existsSync(audioPath) ? audioPath : null;
   }
 
+  /** Bytes of a recording's saved audio file (same resolution as playback). */
+  async readRecordingAudio(recordingId) {
+    const filePath = this.recordingAudioFilePath(recordingId);
+    if (!filePath) throw new Error("The saved audio file was not found.");
+    return fsp.readFile(filePath);
+  }
+
   async deleteRecording(recordingId) {
     await this.cancelRecording(recordingId).catch(() => {});
     await fsp.rm(path.join(this.recordingsDir, recordingId), { recursive: true, force: true });

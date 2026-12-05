@@ -737,6 +737,8 @@ export type DesktopCommandMap = {
    * saved audio from resumeFromMs as PCM and calls audioImportFinish.
    */
   audioTranscriptionResume: { args: [recordingId: string]; result: { meta: AudioRecordingMeta; resumeFromMs: number } };
+  /** The saved audio file of a recording (to transcribe it again in the renderer). */
+  audioRecordingAudioRead: { args: [recordingId: string]; result: Uint8Array<ArrayBuffer> };
   audioImportSource: { args: [recordingId: string, buffer: ArrayBuffer]; result: { ok: boolean } };
   audioImportFinish: { args: [recordingId: string, durationMs: number]; result: AudioRecordingMeta };
   audioRecordingSaveToWorkspace: {

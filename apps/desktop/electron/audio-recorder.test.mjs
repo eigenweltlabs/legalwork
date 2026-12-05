@@ -480,6 +480,7 @@ test("closing the app mid-import reopens as incomplete, and resuming completes t
   await installFakeModel(reopened, "whisper-tiny");
   await reopened.startTranscriber({ modelId: "whisper-tiny", language: "en" });
   await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await reopened.readRecordingAudio(meta.id)).toString(), "wav-bytes", "the renderer decodes the saved file again");
   const { resumeFromMs } = await reopened.resumeTranscription(meta.id);
   assert.equal(resumeFromMs, 9_000);
   const worker = workers.at(-1);

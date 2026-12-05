@@ -43,6 +43,7 @@ import {
   audioImportSource,
   audioImportFinish,
   audioTranscriptionResume,
+  audioRecordingAudioRead,
   audioRecordingCancel,
   audioRecordingDelete,
   audioRecordingGet,
@@ -1737,9 +1738,7 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
       set({ importing: { fileName: recording.title, recordingId: recording.id, durationMs: recording.durationMs, transcribedMs: recording.transcribedMs }, error: null });
       try {
         await readyLocalTranscriber(get, set);
-        const response = await fetch(recordingAudioUrl(recording.id));
-        if (!response.ok) throw new Error(t("recorder.import_decode_failed"));
-        const { pcm, durationMs } = await decodeAudioFileToPcm16k(await response.blob());
+        const { pcm, durationMs } = await decodeAudioFileToPcm16k(new Blob([await audioRecordingAudioRead(recording.id)]));
         const { resumeFromMs } = await audioTranscriptionResume(recording.id);
         await transcribePcm(recording.id, pcm, resumeFromMs, durationMs, set);
       } catch (error) {

@@ -2653,6 +2653,9 @@ const desktopCommandHandlers = {
   "audioTranscriptionResume": async (event, ...args) => {
       return recorderService().resumeTranscription(String(args[0] ?? ""));
   },
+  "audioRecordingAudioRead": async (event, ...args) => {
+      return recorderService().readRecordingAudio(String(args[0] ?? ""));
+  },
   "audioRecordingSaveToWorkspace": async (event, ...args) => {
       return recorderService().saveToWorkspace(String(args[0] ?? ""), String(args[1] ?? ""));
   },
