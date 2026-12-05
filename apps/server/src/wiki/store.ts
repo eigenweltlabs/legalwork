@@ -741,7 +741,16 @@ export class WikiStore {
     // FTS5 snippet() walks every matching token of a page: seconds for a short prefix in a 2 MB page.
     // The excerpt is cut around the first match in the indexed text instead.
     const index = await this.index(id), excerpt = searchExcerpt(tokens);
-    return ranked.flatMap(hit => { const page = candidates.get(hit.path); return page ? [{ ...resolve(page), score: hit.score, excerpt: excerpt(index.get(hit.path)?.content ?? "") }] : []; });
+    // Up to 500 pages with links and excerpts: build them in slices so the window and other requests get turns.
+    const results: (WikiPage & { score: number; excerpt: string })[] = [];
+    for (let start = 0; start < ranked.length; start += 100) {
+      if (start) await new Promise(resolve => setImmediate(resolve));
+      for (const hit of ranked.slice(start, start + 100)) {
+        const page = candidates.get(hit.path);
+        if (page) results.push({ ...resolve(page), score: hit.score, excerpt: excerpt(index.get(hit.path)?.content ?? "") });
+      }
+    }
+    return results;
   }
   async read(id: string, path: string): Promise<WikiDocument> {
     wikiPath(path);
