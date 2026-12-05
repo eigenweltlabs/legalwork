@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Copy, Link2, MoreHorizontal, Pin } from "lucide-react";
 import type { ProjectFileSource } from "@legalwork/types/project-files";
 import { projectFileSourceKey, writeProjectFilesDrag } from "@/app/lib/project-file-drag";
@@ -23,6 +23,8 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
   const key = pin ? filePinKey(pin) : source ? projectFileSourceKey(source) : undefined;
   const { selection, element, selected } = useFileSelectionItem(key && onOpen ? { key, name, pin, source, file, open: onOpen } : null);
   const [transfer, setTransfer] = useState<"copy" | "link" | null>(null);
+  // An explicit label element: without one the checkbox looks for a <label> after every render (`element.labels`), per row.
+  const labelId = useId();
   const pins = useFilePins();
   const pinned = Boolean(pin && pins.some(item => filePinKey(item) === filePinKey(pin)));
   const fileActions: Action[] = [...(source ? [
@@ -57,7 +59,8 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
           writeWorkspaceFileMove(event.dataTransfer, { baseUrl: first.client.baseUrl, workspaceId: first.workspaceId, paths: files.map(file => file.path) });
         }
       }}>
-      {selection && key && onOpen && <Checkbox className="ml-2 mr-1" aria-label={t("project_browser.select_item", { name })} checked={selected} onCheckedChange={(_checked, details) => selection.toggle(key, details.event instanceof MouseEvent && details.event.shiftKey, element.current)} />}
+      {selection && key && onOpen && <span id={labelId} hidden>{t("project_browser.select_item", { name })}</span>}
+      {selection && key && onOpen && <Checkbox className="ml-2 mr-1" aria-labelledby={labelId} checked={selected} onCheckedChange={(_checked, details) => selection.toggle(key, details.event instanceof MouseEvent && details.event.shiftKey, element.current)} />}
       <div className="min-w-0 flex-1" onClickCapture={event => {
         if (selection && key && onOpen && (event.metaKey || event.ctrlKey || event.shiftKey || selection.ids.length)) {
           event.preventDefault(); event.stopPropagation(); selection.toggle(key, event.shiftKey, element.current);
