@@ -55,7 +55,7 @@ describe("Markdown wiki store", () => {
     const f = await fixture(); f.config.projectsDirectory = join(f.root, "homes");
     const created = await f.store.create({ name: "Legal Research", template: "blank" });
     // The next launch starts from the saved registry only (server.json has no entry for the wiki).
-    const restarted = { ...f.config, workspaces: [], authorizedRoots: [] };
+    const restarted: ServerConfig = { ...f.config, workspaces: [], authorizedRoots: [] };
     const store = new WikiStore(restarted); stores.push(store);
     await store.list({ publish: false });
     const workspace = restarted.workspaces.find(item => item.id === created.workspaceId);
