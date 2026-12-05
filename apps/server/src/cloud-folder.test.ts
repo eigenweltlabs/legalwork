@@ -1,9 +1,9 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { access, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import * as os from "node:os";
 import { join } from "node:path";
-import { configuredCloudRoots, isCloudFolder, isMacCloudFolder, isWithinCloudRoot, syncClientRoots } from "./cloud-folder.js";
+import { cloudProbeTtlMs, configuredCloudRoots, forgetCloudFolderAnswers, isCloudFolder, isMacCloudFolder, isWithinCloudRoot, rememberedCloudProbe, syncClientRoots } from "./cloud-folder.js";
 
 test("File Provider folders include their nested projects and fully local contents", () => {
   expect(isMacCloudFolder("/Users/test/Library/CloudStorage/OneDrive-Firm/Matters", "/Users/test")).toBe(true);
@@ -222,4 +222,36 @@ test.skipIf(!hasCloudStorage)("resolved links into File Provider folders are det
   const link = join(root, "shortcut");
   await symlink(cloudStorage, link);
   expect(await isCloudFolder(link)).toBe(true);
+});
+
+test("OS probe answers are shared while running, reused for a while and then asked again", async () => {
+  forgetCloudFolderAnswers();
+  let calls = 0;
+  let release = (_answer: boolean) => {};
+  const probe = () => { calls++; return new Promise<boolean>(done => { release = done; }); };
+  const together = [rememberedCloudProbe("c:\\cases\\a", probe), rememberedCloudProbe("c:\\cases\\a", probe)];
+  release(true);
+  expect(await Promise.all(together)).toEqual([true, true]);
+  expect(calls).toBe(1);
+  expect(await rememberedCloudProbe("c:\\cases\\a", async () => { calls++; return false; })).toBe(true);
+  expect(calls).toBe(1);
+  setSystemTime(new Date(Date.now() + cloudProbeTtlMs + 1));
+  try {
+    expect(await rememberedCloudProbe("c:\\cases\\a", async () => { calls++; return false; })).toBe(false);
+    expect(calls).toBe(2);
+  } finally { setSystemTime(); }
+  forgetCloudFolderAnswers();
+});
+
+test("probe failures are not remembered, and fresh or forgotten answers ask again", async () => {
+  forgetCloudFolderAnswers();
+  const failing = rememberedCloudProbe("c:\\cases\\b", async () => { throw new Error("helper failed"); });
+  await expect(failing).rejects.toThrow("helper failed");
+  expect(await rememberedCloudProbe("c:\\cases\\b", async () => false)).toBe(false);
+  // A remembered "no" never decides alone where sharing would be enabled.
+  expect(await rememberedCloudProbe("c:\\cases\\b", async () => true, true)).toBe(true);
+  expect(await rememberedCloudProbe("c:\\cases\\b", async () => false)).toBe(true);
+  forgetCloudFolderAnswers();
+  expect(await rememberedCloudProbe("c:\\cases\\b", async () => false)).toBe(false);
+  forgetCloudFolderAnswers();
 });
