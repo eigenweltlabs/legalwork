@@ -154,7 +154,7 @@ export function modelCatalogFor(config: ServerConfig) {
 
 // The catalog is several MB of JSON. Serialising it per request blocked the server's
 // event loop for 0.6 s in the lab; it changes at most once per refresh, so keep its bytes.
-const serializedCatalogs = new WeakMap<object, Uint8Array>();
+const serializedCatalogs = new WeakMap<object, Uint8Array<ArrayBuffer>>();
 function serializedCatalog(catalog: CatalogCache["catalog"]) {
   let body = serializedCatalogs.get(catalog);
   if (!body) serializedCatalogs.set(catalog, body = new TextEncoder().encode(JSON.stringify(catalog)));
