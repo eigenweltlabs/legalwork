@@ -200,7 +200,9 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     for (const workspace of config.engineProjectsOnDemand ? config.workspaces.filter((item, index) => index === 0 || item.id === selectedWorkspaceId) : config.workspaces) {
       // A disconnected cloud project must not prevent the shared server from
       // starting. Its requests retry initialization and return the real error.
-      await ensureWorkspaceFiles(workspace.path, workspace.preset ?? "starter", { skipCloudPin: managedEngine && !workspace.contentPath }).catch((error: unknown) => {
+      // Its Keep Downloaded request is already running (above); the server asks
+      // again for every project after listen, before background writers start.
+      await ensureWorkspaceFiles(workspace.path, workspace.preset ?? "starter", { skipCloudPin: true }).catch((error: unknown) => {
         console.warn(`[workspace-init] ${workspace.path}: ${error instanceof Error ? error.message : String(error)}`);
       });
     }
