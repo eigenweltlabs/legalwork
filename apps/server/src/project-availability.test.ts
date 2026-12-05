@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { keepProjectStateDownloaded, requestWindowsFolderPin } from "./project-availability.js";
+import { windowsNative } from "./windows-native/index.js";
 
 const exec = promisify(execFile);
 const roots: string[] = [];
@@ -45,7 +46,9 @@ test.skipIf(process.platform === "win32")("linked state folders are not pinned t
 test.skipIf(!["darwin", "win32"].includes(process.platform))("a project found outside every sync root is not probed again, nor is a managed home beside it", async () => {
   const parent = await mkdtemp(join(tmpdir(), "LegalWork-offline-parent-"));
   roots.push(parent);
-  const spawn = spyOn(childProcess, "execFile");
+  // macOS asks File Provider through helper processes; Windows asks the Cloud Files API directly.
+  const native = windowsNative();
+  const spawn = native ? spyOn(native, "isUnderCloudSyncRoot") : spyOn(childProcess, "execFile");
   try {
     const first = await fixture(parent);
     await keepProjectStateDownloaded(first);
@@ -69,7 +72,7 @@ test.skipIf(!["darwin", "win32"].includes(process.platform))("a project found ou
   } finally { spawn.mockRestore(); }
 }, 60_000);
 
-test.skipIf(process.platform !== "win32")("real Windows interop compiles and rejects a non-cloud folder, including literal shell characters", async () => {
+test.skipIf(process.platform !== "win32")("real Windows API rejects a non-cloud folder, including literal shell characters", async () => {
   const root = await fixture();
   const directory = join(root, "literal ' $() ü folder");
   await mkdir(directory);
