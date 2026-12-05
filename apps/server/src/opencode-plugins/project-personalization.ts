@@ -1,5 +1,4 @@
-import { listWorkspaces, serverToken, serverUrl } from "./office-plugin-shared.js";
-import { findProjectForDirectory } from "../workspace-path-match.js";
+import { findWorkspaceForDirectory, serverToken, serverUrl } from "./office-plugin-shared.js";
 
 /**
  * Read on every turn so edits apply to existing chats without disposing the
@@ -11,7 +10,7 @@ export async function projectPersonalizationPrompt(directory?: string): Promise<
   if (!url || !token || !directory) return "";
 
   try {
-    const workspace = await findProjectForDirectory(await listWorkspaces(), directory);
+    const workspace = await findWorkspaceForDirectory(directory);
     if (!workspace) return "";
 
     const response = await fetch(`${url}/workspace/${encodeURIComponent(workspace.id)}/personalization`, {
