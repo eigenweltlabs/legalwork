@@ -19,7 +19,7 @@ test("the server start signal fires when the renderer has loaded", async () => {
   const contents = new EventEmitter();
   let cleared = false;
   const signal = rendererLoadedOrTimeout(contents, 3000, () => 1, () => { cleared = true; });
-  contents.emit("did-finish-load");
+  contents.emit("dom-ready");
   assert.equal(await signal, "renderer-loaded");
   assert.equal(cleared, true);
 });
@@ -31,7 +31,7 @@ test("the server start signal does not wait longer than the cap", async () => {
   const signal = rendererLoadedOrTimeout(contents, 3000, (fn) => { fire = fn; return 1; }, () => {});
   fire();
   assert.equal(await signal, "timeout");
-  assert.equal(contents.listenerCount("did-finish-load"), 0);
+  assert.equal(contents.listenerCount("dom-ready"), 0);
 });
 
 test("startup marks are one line with the time since process start", () => {

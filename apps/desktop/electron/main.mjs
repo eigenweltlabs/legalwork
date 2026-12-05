@@ -3410,7 +3410,7 @@ if (!app.requestSingleInstanceLock()) {
     // Recreate the private token bridge before workspace engines reconnect saved MCP entries.
     await getActaportConnection().environment();
     // Importing the embedded server freezes this process for seconds. With the
-    // window already open, start it once the renderer has loaded (or after 3 s),
+    // window already open, start it once the renderer has run its bundle (or after 3 s),
     // so the first paint does not wait on that freeze. The renderer's own
     // runtimeBootstrap request starts it earlier when it comes first.
     const serverStartSignal = mainWindow ? rendererLoadedOrTimeout(mainWindow.webContents, 3_000) : Promise.resolve("no-window");

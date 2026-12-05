@@ -27,11 +27,12 @@ export function createStartupGate() {
 }
 
 /**
- * Resolves once the renderer has loaded its bundle ("renderer-loaded"), or
- * after `capMs` ("timeout"), whichever comes first. Importing the embedded
- * server blocks the main process for seconds; starting it after the renderer
- * has loaded keeps the window's first paint from waiting on that freeze.
- * @param {{ once(event: "did-finish-load", listener: () => void): unknown; removeListener(event: "did-finish-load", listener: () => void): unknown }} webContents
+ * Resolves once the renderer has run its bundle ("renderer-loaded", the
+ * document's DOMContentLoaded), or after `capMs` ("timeout"), whichever comes
+ * first. Importing the embedded server blocks the main process for seconds;
+ * starting it after the renderer has run keeps the window's first paint from
+ * waiting on that freeze.
+ * @param {{ once(event: "dom-ready", listener: () => void): unknown; removeListener(event: "dom-ready", listener: () => void): unknown }} webContents
  * @param {number} capMs
  * @param {(callback: () => void, ms: number) => unknown} [setTimer]
  * @param {(timer: unknown) => void} [clearTimer]
@@ -40,7 +41,7 @@ export function createStartupGate() {
 export function rendererLoadedOrTimeout(webContents, capMs, setTimer = (callback, ms) => setTimeout(callback, ms), clearTimer = (timer) => clearTimeout(/** @type {NodeJS.Timeout} */ (timer))) {
   return new Promise((resolve) => {
     const onLoad = () => { clearTimer(timer); resolve("renderer-loaded"); };
-    const timer = setTimer(() => { webContents.removeListener("did-finish-load", onLoad); resolve("timeout"); }, capMs);
-    webContents.once("did-finish-load", onLoad);
+    const timer = setTimer(() => { webContents.removeListener("dom-ready", onLoad); resolve("timeout"); }, capMs);
+    webContents.once("dom-ready", onLoad);
   });
 }
