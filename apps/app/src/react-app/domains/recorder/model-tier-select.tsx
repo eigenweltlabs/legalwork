@@ -83,6 +83,20 @@ export function PremiumUpgradeDialog(props: {
   );
 }
 
+/**
+ * Warn before offering a model this computer cannot run in real time, by the
+ * speed measured (or estimated from another model measured) on this machine.
+ */
+export function ModelSpeedWarning(props: { modelId: string }) {
+  const speed = useRecorderStore((state) => state.bootstrap?.device?.modelSpeeds?.[props.modelId]);
+  if (!speed || speed.realTimeFactor <= 1) return null;
+  return (
+    <div className="mt-1 text-xs text-warning">
+      {t(speed.measured ? "recorder.model_slow_measured" : "recorder.model_slow_estimated", { factor: speed.realTimeFactor.toFixed(1) })}
+    </div>
+  );
+}
+
 function TierRow(props: {
   tier: ModelTier;
   selected: boolean;
@@ -129,6 +143,7 @@ function TierRow(props: {
           ) : null}
         </div>
         <div className="mt-0.5 text-xs text-subtext">{tierTagline(tier.key)}</div>
+        <ModelSpeedWarning modelId={tier.modelId} />
       </div>
       <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-2xs text-subtext">
         {downloading ? (
