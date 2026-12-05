@@ -193,8 +193,18 @@ async function applyTracked(
   }
 }
 
-async function readDocument(args: Record<string, unknown>): Promise<unknown> {
+/**
+ * One page of the document text: `max_chars` characters from `offset`.
+ * `next_offset` is where the next page starts, null on the last page.
+ */
+export function documentTextPage(text: string, args: Record<string, unknown>) {
   const maxChars = Math.min(Math.max(numberArg(args, "max_chars") ?? DEFAULT_READ_CHARS, 1_000), 200_000);
+  const offset = Math.min(Math.max(Math.trunc(numberArg(args, "offset") ?? 0), 0), text.length);
+  const end = Math.min(offset + maxChars, text.length);
+  return { offset, next_offset: end < text.length ? end : null, truncated: end < text.length, text: text.slice(offset, end) };
+}
+
+async function readDocument(args: Record<string, unknown>): Promise<unknown> {
   return wordRun(async (context) => {
     const body = context.document.body;
     body.load("text");
@@ -202,10 +212,11 @@ async function readDocument(args: Record<string, unknown>): Promise<unknown> {
     if (trackingSupported) context.document.load("changeTrackingMode");
     await context.sync();
     const text = body.text ?? "";
+    const { text: pageText, ...page } = documentTextPage(text, args);
     return {
       documentUrl: getDocumentUrl(),
       totalChars: text.length,
-      truncated: text.length > maxChars,
+      ...page,
       changeTrackingMode: trackingSupported ? context.document.changeTrackingMode : "unsupported",
       editingSupported: true,
       trackedEditingSupported: trackingSupported,
@@ -216,7 +227,7 @@ async function readDocument(args: Record<string, unknown>): Promise<unknown> {
               "This Word version lacks WordApi 1.4: edits become redlines via synthesized revision markup " +
               `(author "${REVISION_AUTHOR}"), and comments are unavailable. ${wordApiDiagnostic()}`,
           }),
-      text: text.slice(0, maxChars),
+      text: pageText,
     };
   });
 }
