@@ -4,6 +4,7 @@ const { Arch } = require("electron-builder");
 const { pruneOcrRuntime } = require("./packaged-ocr.cjs");
 const { assertPackagedOpencodeSdk } = require("./packaged-opencode-sdk.cjs");
 const { shareWordAddinFiles } = require("./word-addin-shared.cjs");
+const { deferWordAddin } = require("./word-addin-on-demand.cjs");
 
 const sidecarBases = [
   "opencode",
@@ -71,6 +72,7 @@ async function afterPack(context) {
   const arch = typeof context.arch === "string" ? context.arch : Arch[context.arch];
   pruneOcrRuntime(resources, context.electronPlatformName, arch);
   shareWordAddinFiles(resources);
+  if (context.electronPlatformName === "win32") deferWordAddin({ resources, outDir: context.outDir, baseUrl: process.env.LEGALWORK_WORD_ADDIN_URL });
   const triple = targetTriple(context.electronPlatformName, arch);
   if (!triple) return;
 
