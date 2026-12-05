@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -17,7 +17,7 @@ import { SettingsSurface } from "./settings-route";
 import { t } from "@/i18n";
 import { MigrationProgressView } from "./migration-progress";
 import { StartupShell } from "./startup-shell";
-import { readStartupSnapshot } from "./startup-snapshot";
+import { readStartupSnapshot, takeOverStaticStartView } from "./startup-snapshot";
 
 function StartupSupportHelp() {
   const helpId = useId();
@@ -113,6 +113,8 @@ export function LoadingOverlay({ startup = { status: "ready" } }: { startup?: En
   // The last saved Home and sidebar, shown read-only until the live data is there.
   const snapshot = useMemo(() => isDesktopRuntime() ? readStartupSnapshot() : null, []);
   const shell = !error && !updating ? snapshot : null;
+  // Without the saved view (error, migration) the page's own start view goes at once.
+  useEffect(() => { if (!shell) takeOverStaticStartView(); }, [shell]);
 
   const openUpdates = () => {
     useUpdateCheckRequestStore.getState().requestUpdateCheck();

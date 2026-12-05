@@ -16,28 +16,51 @@ const MAX_PROJECTS = 200;
 
 export type StartupSnapshotChat = { id: string; title: string; updated: number };
 export type StartupSnapshotProject = { id: string; name: string; wiki: boolean; chats: StartupSnapshotChat[] };
-export type StartupSnapshot = { version: 1; savedAt: number; selectedProjectId: string | null; projects: StartupSnapshotProject[] };
+/** Texts of the start view in the language in use when it was saved, so the
+ * page can draw it before the app (and its translations) has loaded. */
+export type StartupSnapshotLabels = { pinned: string; projects: string; recent: string; status: string; projectFallback: string; navigation: string; opensWhenReady: string; opening: string };
+export type StartupSnapshot = {
+  version: 1; savedAt: number; selectedProjectId: string | null; projects: StartupSnapshotProject[];
+  pinnedIds?: string[]; labels?: StartupSnapshotLabels;
+};
 
 export type SnapshotSource = {
   workspaces: Array<{ id: string; name: string; wiki: boolean }>;
   sessionsByWorkspaceId: Record<string, Array<{ id: string; title?: string | null; parentID?: string | null; time: { updated: number } }>>;
   selectedWorkspaceId: string | null;
   pinnedIds: ReadonlySet<string>;
+  labels?: StartupSnapshotLabels;
+  /** Chat title as shown (generated titles replaced), stored so the page shows the same. */
+  displayTitle?: (title: string) => string;
 };
 
 export function buildStartupSnapshot(source: SnapshotSource, now = Date.now()): StartupSnapshot {
+  const title = source.displayTitle ?? ((value: string) => value);
+  const projects = source.workspaces.slice(0, MAX_PROJECTS).map(workspace => {
+    const roots = (source.sessionsByWorkspaceId[workspace.id] ?? []).filter(session => !session.parentID);
+    const newest = [...roots].sort((a, b) => b.time.updated - a.time.updated);
+    const chats = newest.filter((session, index) => index < MAX_CHATS_PER_PROJECT || source.pinnedIds.has(session.id));
+    return { id: workspace.id, name: workspace.name, wiki: workspace.wiki,
+      chats: chats.map(session => ({ id: session.id, title: title(session.title ?? ""), updated: session.time.updated })) };
+  });
+  const chatIds = new Set(projects.flatMap(project => project.chats.map(chat => chat.id)));
   return {
     version: 1,
     savedAt: now,
     selectedProjectId: source.selectedWorkspaceId || null,
-    projects: source.workspaces.slice(0, MAX_PROJECTS).map(workspace => {
-      const roots = (source.sessionsByWorkspaceId[workspace.id] ?? []).filter(session => !session.parentID);
-      const newest = [...roots].sort((a, b) => b.time.updated - a.time.updated);
-      const chats = newest.filter((session, index) => index < MAX_CHATS_PER_PROJECT || source.pinnedIds.has(session.id));
-      return { id: workspace.id, name: workspace.name, wiki: workspace.wiki,
-        chats: chats.map(session => ({ id: session.id, title: session.title ?? "", updated: session.time.updated })) };
-    }),
+    projects,
+    pinnedIds: [...source.pinnedIds].filter(id => chatIds.has(id)),
+    ...(source.labels ? { labels: source.labels } : {}),
   };
+}
+
+function parseLabels(value: unknown): StartupSnapshotLabels | undefined | null {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const { pinned, projects, recent, status, projectFallback, navigation, opensWhenReady, opening } = value;
+  if (typeof pinned !== "string" || typeof projects !== "string" || typeof recent !== "string" || typeof status !== "string"
+    || typeof projectFallback !== "string" || typeof navigation !== "string" || typeof opensWhenReady !== "string" || typeof opening !== "string") return null;
+  return { pinned, projects, recent, status, projectFallback, navigation, opensWhenReady, opening };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -66,7 +89,12 @@ export function parseStartupSnapshot(raw: string | null): StartupSnapshot | null
   if (value.selectedProjectId !== null && typeof value.selectedProjectId !== "string") return null;
   const projects = value.projects.map(parseProject);
   if (projects.some(project => project === null) || projects.length === 0) return null;
-  return { version: 1, savedAt: value.savedAt, selectedProjectId: value.selectedProjectId, projects: projects.filter(project => project !== null) };
+  const labels = parseLabels(value.labels);
+  if (labels === null) return null;
+  const pinnedIds = value.pinnedIds;
+  if (pinnedIds !== undefined && (!Array.isArray(pinnedIds) || pinnedIds.some(id => typeof id !== "string"))) return null;
+  return { version: 1, savedAt: value.savedAt, selectedProjectId: value.selectedProjectId, projects: projects.filter(project => project !== null),
+    ...(Array.isArray(pinnedIds) ? { pinnedIds: pinnedIds.filter(id => typeof id === "string") } : {}), ...(labels ? { labels } : {}) };
 }
 
 export function readStartupSnapshot(): StartupSnapshot | null {
@@ -103,6 +131,19 @@ export const useStartupIntentStore = create<{ intent: StartupIntent | null }>(()
 
 export function setStartupIntent(intent: StartupIntent) {
   useStartupIntentStore.setState({ intent });
+}
+
+/** The page's own start view (public/startup-view.js) is drawn before the app
+ * has loaded; the app replaces it once its start screen is on screen, taking
+ * over a click made there. */
+export const STATIC_START_VIEW_ID = "lw-startup-static";
+
+export function takeOverStaticStartView() {
+  const element = document.getElementById(STATIC_START_VIEW_ID);
+  if (!element) return;
+  const workspaceId = element.dataset.intentWorkspace;
+  if (workspaceId) setStartupIntent({ workspaceId, sessionId: element.dataset.intentSession || null });
+  element.remove();
 }
 
 export function takeStartupIntent(): StartupIntent | null {

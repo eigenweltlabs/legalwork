@@ -31,6 +31,7 @@ import {
 import type { WorkspaceConnectionState } from "@/app/types";
 import { normalizeDirectoryPath } from "@/app/utils";
 import { t } from "@/i18n";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useBootState } from "./boot-state";
 import { whenEngineReady } from "./engine-readiness";
@@ -117,6 +118,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     () => (input.pageWorkspace?.id === selectedWorkspaceId ? input.pageWorkspace : undefined) ?? workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? (selectedWorkspaceId ? null : workspaces[0] ?? null),
     [selectedWorkspaceId, workspaces, input.pageWorkspace],
   );
+  const pinnedIds = useStore(useSessionManagementStore, state => state.pinnedIds);
   // Keep the startup snapshot (last saved Home and sidebar) current. Only live
   // data is saved; a project whose chats were not loaded keeps its saved chats.
   useEffect(() => {
@@ -132,11 +134,15 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           .map(workspace => ({ id: workspace.id, name: workspace.displayName?.trim() || workspace.name?.trim() || "", wiki: false })),
         sessionsByWorkspaceId: sessions,
         selectedWorkspaceId: selectedWorkspaceId || null,
-        pinnedIds: new Set(useSessionManagementStore.getState().pinnedIds),
+        pinnedIds: new Set(pinnedIds),
+        displayTitle: title => getDisplaySessionTitle(title),
+        labels: { pinned: t("sidebar.pinned_sessions"), projects: t("projects.plural"), recent: t("sidebar.recent_sessions"),
+          status: t("startup.last_saved_state"), projectFallback: t("session.workspace_fallback"), navigation: t("sidebar.main_navigation"),
+          opensWhenReady: t("startup.opens_when_ready"), opening: t("startup.opening_project", { name: "{name}" }) },
       }));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [hasLoadedServerWorkspaces, workspaces, sessionsByWorkspaceId, selectedWorkspaceId]);
+  }, [hasLoadedServerWorkspaces, workspaces, sessionsByWorkspaceId, selectedWorkspaceId, pinnedIds]);
   // Workspace-scoped API calls (sessions, events, activate, opencode/*) must
   // hit the worker that owns the workspace, not the user's local server. The
   // single source of truth for that routing is `resolveWorkspaceEndpoint`.
