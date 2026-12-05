@@ -1,8 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join, relative, resolve, sep } from "node:path";
-import { COMBINED_PLUGIN_TREE } from "../src/opencode-plugins/plugin-implementation.ts";
+import { join, resolve } from "node:path";
 import { engineBuildMode, engineTargetsForBuild, prepareForBuild, stagePreparedEngineBuild } from "../../../packages/opencode-release/prepare.mjs";
 
 const bunRuntime = (globalThis as typeof globalThis & {
@@ -120,11 +119,7 @@ if (raster.status !== 0) process.exit(raster.status ?? 1);
 const plugins = spawnSync(process.execPath, [resolve("scripts", "build-opencode-plugins.ts")], { stdio: "inherit" });
 if (plugins.status !== 0) process.exit(plugins.status ?? 1);
 const pluginDirectory = resolve("dist", "opencode-plugins");
-// Plugin directories by name (their index.js); the combined plugin tree file by file (plugin-implementation.ts).
-const bundles = Object.fromEntries(readdirSync(pluginDirectory, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => entry.name === COMBINED_PLUGIN_TREE
-  ? readdirSync(join(pluginDirectory, entry.name), { recursive: true, withFileTypes: true }).filter(file => file.isFile() && file.name.endsWith(".js"))
-    .map(file => { const path = join(file.parentPath, file.name); return [`${COMBINED_PLUGIN_TREE}/${relative(join(pluginDirectory, entry.name), path).split(sep).join("/")}`, readFileSync(path, "utf8")]; })
-  : [[entry.name, readFileSync(join(pluginDirectory, entry.name, "index.js"), "utf8")]]));
+const bundles = Object.fromEntries(readdirSync(pluginDirectory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => [entry.name, readFileSync(join(pluginDirectory, entry.name, "index.js"), "utf8")]));
 mkdirSync(options.outdir, { recursive: true });
 const entrypoint = join(options.outdir, `.native-server-entry-${randomUUID()}.ts`);
 writeFileSync(entrypoint, `import {installEmbeddedNativePluginBundles} from ${JSON.stringify(resolve("src", "native-plugin-assets.ts"))};\ninstallEmbeddedNativePluginBundles(${JSON.stringify(bundles)});\nawait import(${JSON.stringify(resolve("src", "cli.ts"))});\n`);

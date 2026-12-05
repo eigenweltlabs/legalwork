@@ -13,7 +13,6 @@ import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { writeCachedEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
 import { engineProjectStatus, nativeEngineProjectRegistryPath } from "./engine-project.js";
 import { legalworkPluginPath } from "./legalwork-extensions-plugin-path.js";
-import { COMBINED_PLUGIN_TREE } from "./opencode-plugins/plugin-implementation.js";
 import {
   buildLegalworkRuntimeSettings,
   keepLegalworkRuntimeConfigFileFresh,
@@ -175,19 +174,18 @@ async function bundledSources(plugins: NativeConfig["plugins"]) {
   return Promise.all(pluginTargets(plugins).filter(isAbsolute).map(async target => ({ target, source: await readFile(join(target, "index.js"), "utf8") })));
 }
 
-/** The engine plugins that can run `name`: its own bundle and the combined plugins whose entry module includes it (plugin-implementation.ts). */
+/** The engine plugins that can run `name`: its own bundle and the combined bundles that include it (combined-plugins.ts). */
 async function engineBundlesOf(name: string) {
-  const bundles = [legalworkPluginPath(name)];
-  const tree = dirname(legalworkPluginPath(COMBINED_PLUGIN_TREE));
-  for (const entry of ["common", "sandbox", "mandatory", "mandatory-tail"]) {
-    const source = await readFile(join(import.meta.dir, "opencode-plugins", `legalwork-plugins-${entry}.ts`), "utf8");
-    if (source.includes(`"./${name}.js"`)) bundles.push(join(tree, entry, "index.js"));
+  const bundles = [name];
+  for (const combined of ["legalwork-plugins-common", "legalwork-plugins-sandbox", "legalwork-plugins-mandatory", "legalwork-plugins-mandatory-tail"]) {
+    const entry = await readFile(join(import.meta.dir, "opencode-plugins", `${combined}.ts`), "utf8");
+    if (entry.includes(`"./${name}.js"`)) bundles.push(combined);
   }
   return bundles;
 }
 
 async function expectBundle(sources: Awaited<ReturnType<typeof bundledSources>>, name: string) {
-  const originals = await Promise.all((await engineBundlesOf(name)).map(bundle => readFile(bundle, "utf8")));
+  const originals = await Promise.all((await engineBundlesOf(name)).map(bundle => readFile(legalworkPluginPath(bundle), "utf8")));
   expect(sources.some(plugin => originals.includes(plugin.source))).toBe(true);
 }
 

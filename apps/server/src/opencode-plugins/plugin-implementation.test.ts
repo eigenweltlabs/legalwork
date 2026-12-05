@@ -38,7 +38,7 @@ test("each project's import of the entry modules reuses one evaluation of the im
     expect(Reflect.get(globalThis, COUNTER)).toBe(1);
     // Another build (another hash) is evaluated on its own.
     await tree(join(root, "next"), `${hash}-next`);
-    await import(pathToFileURL(join(root, "next", "common", "index.js")).href);
+    await import(pathToFileURL(join(root, "next", "legalwork-plugins-common", "index.js")).href);
     expect(Reflect.get(globalThis, COUNTER)).toBe(2);
   } finally {
     Reflect.deleteProperty(globalThis, COUNTER);
@@ -50,11 +50,11 @@ test("a failed implementation import is retried by the next project instead of b
   const root = await mkdtemp(join(tmpdir(), "legalwork-plugin-implementation-failure-"));
   const hash = `failure${Date.now()}`;
   try {
-    await mkdir(join(root, "broken", "common"), { recursive: true });
-    await writeFile(join(root, "broken", "common", "index.js"), combinedPluginEntrySource("common", hash));
-    await expect(import(pathToFileURL(join(root, "broken", "common", "index.js")).href)).rejects.toThrow();
+    await mkdir(join(root, "broken", "legalwork-plugins-common"), { recursive: true });
+    await writeFile(join(root, "broken", "legalwork-plugins-common", "index.js"), combinedPluginEntrySource("legalwork-plugins-common", hash));
+    await expect(import(pathToFileURL(join(root, "broken", "legalwork-plugins-common", "index.js")).href)).rejects.toThrow();
     await tree(join(root, "fixed"), hash);
-    const module: { default: { id: string } } = await import(pathToFileURL(join(root, "fixed", "common", "index.js")).href);
+    const module: { default: { id: string } } = await import(pathToFileURL(join(root, "fixed", "legalwork-plugins-common", "index.js")).href);
     expect(module.default.id).toBe("fixture.common");
   } finally {
     Reflect.deleteProperty(globalThis, COUNTER);

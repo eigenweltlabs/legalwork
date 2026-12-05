@@ -11,21 +11,25 @@
  * plugin. A further project re-imports only the entry modules; every setup
  * still runs per project, exactly as before.
  *
- * Package layout (`opencode-plugins/legalwork-plugins/`, staged as one
- * content-addressed tree by legalwork-runtime-config.ts):
- *   implementation/index.js   the implementation (legalwork-plugins-implementation.ts) and its chunks
- *   <entry>/index.js          one generated entry module per configured engine plugin
+ * Every file is `opencode-plugins/<directory>/index.js` (the package's plugin
+ * filter); legalwork-runtime-config.ts stages all `legalwork-plugins-*`
+ * directories together as one content-addressed tree, so their relative
+ * imports resolve in the staged copy:
+ *   legalwork-plugins-implementation   the implementation (legalwork-plugins-implementation.ts)
+ *   legalwork-plugins-chunk-<hash>     its parts loaded on first use (dynamic imports)
+ *   legalwork-plugins-<entry>          one generated entry module per configured engine plugin
  */
-export const COMBINED_PLUGIN_TREE = "legalwork-plugins";
-export const COMBINED_PLUGIN_IMPLEMENTATION = "implementation";
+export const COMBINED_PLUGIN_PREFIX = "legalwork-plugins-";
+export const COMBINED_PLUGIN_IMPLEMENTATION = `${COMBINED_PLUGIN_PREFIX}implementation`;
+export const COMBINED_PLUGIN_CHUNK = `${COMBINED_PLUGIN_PREFIX}chunk-`;
 
 /** Engine plugin directory -> export of legalwork-plugins-implementation.ts. */
 export const COMBINED_PLUGIN_ENTRIES = {
-  common: "common",
-  sandbox: "sandbox",
-  mandatory: "mandatory",
-  "mandatory-tail": "mandatoryTail",
-  "original-capture": "originalCapture",
+  "legalwork-plugins-common": "common",
+  "legalwork-plugins-sandbox": "sandbox",
+  "legalwork-plugins-mandatory": "mandatory",
+  "legalwork-plugins-mandatory-tail": "mandatoryTail",
+  "legalwork-plugins-original-capture": "originalCapture",
 } as const;
 
 export type CombinedPluginEntry = keyof typeof COMBINED_PLUGIN_ENTRIES;
