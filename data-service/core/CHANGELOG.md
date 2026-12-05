@@ -1,0 +1,16 @@
+# Changelog: @teameigenweltlabs/data-service-core
+
+Every version is released from `dev` with the tag `data-service-core-v<version>` (data-service/RELEASING.md). A version with a migration needs the same change as a platform migration where the platform takes it (model-api `docs/data-service.md`, "Taking a new version").
+
+## 0.3.0 (not released)
+
+- **Back Office history of one record no longer reads the firm's whole chain.** A page of a record's or the model's history reads that record's revisions, those of the project links naming it and of the records it refers to, through a new index; it no longer loads every record of the firm. Exports and saved-view histories keep verifying the whole chain on every request. What is verified when: `docs/back-office-revisions.md`, "What a shared history read verifies".
+- **Migration** `0001_back_office_revision_entity_index.sql`: index `back_office_revision_entries_entity` on `(org_id, proof->>'entityKey', sequence)`. No new column, no backfill; going back to 0.2.0 or 0.1.0 needs no change (the older versions ignore the index). Platform: the same index as its own migration.
+
+## 0.2.0 (not released)
+
+- Sync v2 routes for projects and wikis: `POST …/sync/plan` and `POST …/sync/commit`, up to 500 files per request (legalwork#501). No migration.
+
+## 0.1.0
+
+- First release.
