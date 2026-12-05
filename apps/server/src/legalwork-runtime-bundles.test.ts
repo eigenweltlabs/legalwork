@@ -15,7 +15,8 @@ test("rebuilding settings never rewrites immutable plugin entries or publishes p
     await writeLegalworkRuntimeConfigFile(config, "matter");
     const bundles = join(root, "private", "bundled-plugins");
     const entries = (await readdir(bundles)).map(name => join(bundles, name, "index.js"));
-    expect(entries.length).toBeGreaterThan(20);
+    // Four combined engine plugins plus the separate Effect-based capture plugin (combined-plugins.ts).
+    expect(entries.length).toBeGreaterThanOrEqual(4);
     const before = await Promise.all(entries.map(path => stat(path)));
     await Promise.all([writeLegalworkRuntimeConfigFile(config, "matter"), writeLegalworkRuntimeConfigFile(config, "matter")]);
     const after = await Promise.all(entries.map(path => stat(path)));
