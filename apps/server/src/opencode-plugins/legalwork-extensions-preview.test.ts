@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { LegalWorkExtensionsPreview as NativeExtensions } from "./legalwork-extensions-preview.js";
-import { nativePluginTools, nativeToolBefore, nativeTestInvocation } from "./native-plugin-test-support.js";
+import { nativePluginTools, nativeToolBefore, nativeTestInvocation, systemWithGuides } from "./native-plugin-test-support.js";
 import type { OpenCodeContext } from "./office-plugin-shared.js";
 const plugins: Array<Awaited<ReturnType<typeof nativePluginTools>>> = [];
 async function LegalWorkExtensionsPreview(context: OpenCodeContext = {}) {
@@ -18,7 +18,7 @@ async function fixedSystem(plugin: Awaited<ReturnType<typeof LegalWorkExtensions
   const system: Array<{ type: "text"; text: string }> = [];
   const event = { sessionID, agent: "legalwork", system };
   await plugin.runtime.hook("session", "context", event);
-  return event.system.map(part => part.text).join("\n");
+  return systemWithGuides(event.system);
 }
 import { ALL_PROJECTS_TASK_AGENT, PROJECT_TASK_AGENT } from "../scheduled-tasks/access.js";
 

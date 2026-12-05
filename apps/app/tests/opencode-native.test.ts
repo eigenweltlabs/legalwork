@@ -523,3 +523,19 @@ test("tool reminders remain model-visible native content without corrupting rich
     reminder,
   );
 });
+
+test("a plugin guide on a chat's first tool result stays model-visible without corrupting rich JSON cards", () => {
+  const guide =
+    '<legalwork-guide topic="tasks">\nComplete task instructions.\n</legalwork-guide>';
+  const card = JSON.stringify({ ok: true, task: { id: "task_1", origin: "desktop" } });
+  const content = [
+    { type: "text", text: guide },
+    { type: "text", text: card },
+  ];
+  expect(
+    toolDisplayText(content, {
+      legalworkGuides: { tasks: "Complete task instructions." },
+    }),
+  ).toBe(card);
+  expect(toolDisplayText(content, {})).toBe(`${guide}\n${card}`);
+});
