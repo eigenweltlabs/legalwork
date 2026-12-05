@@ -46,6 +46,7 @@ let pasteError: string | null = null;
 let pasteCopiedOnly = false;
 let miniBarError = false;
 let transcript = "A dictated sentence.";
+const transcriberStarts: string[] = [];
 const capture: CaptureHandle = { readLevels: () => ({ microphone: 0.5 }), stop: async () => { captureStops += 1; } };
 let captureResult = Promise.resolve(capture);
 let stopResult = Promise.resolve(meta);
@@ -83,7 +84,7 @@ mock.module("../src/app/lib/desktop", () => ({
   audioRecordingStop: async () => { const result = await stopResult; if (!result.ephemeral) retainedRecordings = [result]; return result; },
   audioRecordingCancel: async () => { cancelled += 1; }, audioRecordingDelete: async () => { deleted += 1; return []; },
   audioRecordingGet: async () => ({ meta, segments: transcript ? [{ id: "s", text: transcript, startMs: 0, endMs: 1000, final: true }] : [] }),
-  audioTranscriberStart: async () => ({ state: "ready", modelId: "test-model", error: null }),
+  audioTranscriberStart: async (input: { modelId: string }) => { transcriberStarts.push(input.modelId); return { state: "ready", modelId: "test-model", error: null }; },
   audioRecordingsList: async () => retainedRecordings, audioCapturePermissions: async () => ({ platform: "darwin", packaged: false, microphone: "granted", systemAudio: "granted" }),
   audioMeetingGet: async () => meetingStatus,
   audioMeetingDetectionSet: async (enabled: boolean) => { meetingStatus = { ...meetingStatus, detectionEnabled: enabled }; return meetingStatus; },
@@ -116,7 +117,7 @@ beforeEach(async () => {
   pasteCopiedOnly = false;
   meterPackets.length = 0; captureCallbacks = null;
   meetingPackets.length = 0; meetingFeedback.length = 0; recordingInputs.length = 0;
-  retainedRecordings = []; meetingOpens = 0; liveShareStarts = [];
+  retainedRecordings = []; meetingOpens = 0; liveShareStarts = []; transcriberStarts.length = 0;
   transcript = "A dictated sentence.";
   captureResult = Promise.resolve(capture); stopResult = Promise.resolve(meta);
   bootstrapResult = () => Promise.resolve(bootstrap);
@@ -128,6 +129,19 @@ beforeEach(async () => {
   await store.getState().init();
 });
 afterEach(async () => { if (store.getState().recording) await store.getState().cancelRecording(); });
+
+test("opening the recorder loads no model; a loaded model follows a language change", async () => {
+  store.setState({ initialized: false });
+  await store.getState().init();
+  store.getState().setLanguage("de");
+  await delay(0);
+  expect(transcriberStarts).toEqual([]);
+  store.setState({ transcriber: { state: "ready", modelId: "test-model", error: null } });
+  store.getState().setLanguage("en");
+  await delay(0);
+  expect(transcriberStarts).toEqual(["test-model"]);
+  store.setState({ transcriber: { state: "idle", modelId: null, error: null } });
+});
 
 test("mini bar can be hidden and restored without stopping an active recording", async () => {
   await store.getState().startSystemDictation();

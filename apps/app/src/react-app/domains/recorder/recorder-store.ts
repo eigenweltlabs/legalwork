@@ -864,7 +864,6 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
         requiredPermissionKinds(get().sources),
       );
       if (needed.length) set({ permissionsNeeded: needed });
-      void get().prewarm();
       void get().ensureDiarizationReady();
       if (get().dictationState === "idle") void setDictationFeedback("idle").catch(() => {});
     },
@@ -1229,14 +1228,16 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
     },
 
     /**
-     * Load the selected model in the worker ahead of time so hitting Record
-     * starts transcribing immediately (large models take seconds to load).
+     * Models load on first use (Record, Import, dictation) and unload after an
+     * idle period. While a local model is already loaded, follow a model or
+     * language change so the next start does not wait for the switch.
      */
     prewarm: async () => {
       if (get().transcriptionSource === "cloud") return;
-      const { modelId, language, recording, bootstrap } = get();
-      if (recording) return;
-      const model = bootstrap?.models.find((entry) => entry.id === modelId);
+      const { modelId, language, recording, bootstrap, transcriber } = get();
+      if (recording || (transcriber.state !== "ready" && transcriber.state !== "loading")) return;
+      if (!bootstrap?.models.some((entry) => entry.id === transcriber.modelId)) return;
+      const model = bootstrap.models.find((entry) => entry.id === modelId);
       if (!model || model.state !== "installed") return;
       await audioTranscriberStart({ modelId, language }).catch(() => {});
     },
