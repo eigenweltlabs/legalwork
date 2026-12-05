@@ -32,6 +32,12 @@ export function workdayStreams(windowId: string, workspace: string | null, resou
 }
 
 /** A renderer observes its own focus. Busy sessions are independent of the selected project. */
+/** Samples held while the window is hidden are sent when it is shown, or once the oldest is 15 minutes old. */
+export function sendHeld(held: { start: number }[], now: number, hidden: boolean): boolean {
+  if (!hidden) return true;
+  return held.length > 0 && now - Math.min(...held.map(row => row.start)) >= 15 * 60_000;
+}
+
 export function useWorkdayActivity(
   client: LegalworkServerClient | null | undefined,
   profileId: string | null,
@@ -79,16 +85,12 @@ export function useWorkdayActivity(
       const observed = previous;
       last = now;
       previous = streams();
-      // A sleeping host cannot attest elapsed time while suspended.
-      if (now <= start || now - start > 90_000 || !observed.length) { release(); return; }
-      const rows = observed.map(row => ({ ...row, start, end: now }));
-      if (document.visibilityState === "hidden") {
-        held.push(...rows);
-        if (now - Math.min(...held.map(row => row.start)) >= 15 * 60_000) release();
-        return;
-      }
-      held.push(...rows);
-      release();
+      const hidden = document.visibilityState === "hidden";
+      // A sleeping host cannot attest elapsed time while suspended. A hidden window's timer is
+      // throttled and can come back after more than 90 s: what it held still waits for the window.
+      if (now <= start || now - start > 90_000 || !observed.length) { if (sendHeld(held, now, hidden)) release(); return; }
+      held.push(...observed.map(row => ({ ...row, start, end: now })));
+      if (sendHeld(held, now, hidden)) release();
     };
     // React layouts may replace a pane and its chat together in one commit.
     const layoutChange = () => queueMicrotask(() => {
