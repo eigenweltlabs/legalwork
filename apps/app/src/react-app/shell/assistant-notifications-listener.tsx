@@ -89,7 +89,7 @@ export function AssistantNotificationsListener() {
       finally {
         running = false;
         // While the server announces chat changes, read only when it does; poll only while the line is down.
-        if (!stopped && (pending || !useSyncEventsLive.getState().live)) { timer = setTimeout(() => void poll(), pending ? 0 : 5000); pending = false; }
+        if (!stopped && (pending || (!useSyncEventsLive.getState().live && document.visibilityState !== "hidden"))) { timer = setTimeout(() => void poll(), pending ? 0 : 5000); pending = false; }
       }
     };
     const unsubscribe = onSyncPoke(poke => {
@@ -100,8 +100,10 @@ export function AssistantNotificationsListener() {
       if (poke.resync || poke.projects || ours) void poll();
     });
     const unwatch = useSyncEventsLive.subscribe((state, previous) => { if (!state.live && previous.live) void poll(); });
+    const shown = () => { if (document.visibilityState !== "hidden" && !useSyncEventsLive.getState().live) void poll(); };
+    document.addEventListener("visibilitychange", shown);
     void poll();
-    return () => { stopped = true; clearTimeout(timer); unsubscribe(); unwatch(); };
+    return () => { stopped = true; clearTimeout(timer); unsubscribe(); unwatch(); document.removeEventListener("visibilitychange", shown); };
   }, [detached]);
   return null;
 }

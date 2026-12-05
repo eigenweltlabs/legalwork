@@ -387,14 +387,16 @@ export class DictationHud {
   /**
    * The clock changes through the server's stopwatch routes, which announce it
    * ("stopwatch"); while the main process hears those announcements the bar
-   * re-reads only then (plus a reconcile every 5 minutes). While the line is
-   * down it reads every 10 seconds as before.
+   * re-reads only then (and after every reconnect). While the line is down it
+   * reads every 10 seconds as before.
    */
   startStopwatchRefresh() {
     const stopwatch = this.stopwatch;
     if (!stopwatch) return;
     const every = (ms) => {
       clearInterval(this.stopwatchTimer);
+      this.stopwatchTimer = null;
+      if (!ms) return;
       this.stopwatchTimer = setInterval(() => void stopwatch.refresh(), ms);
       this.stopwatchTimer.unref();
     };
@@ -402,7 +404,7 @@ export class DictationHud {
     every(10_000);
     this.stopWatchingServer = this.actions.watchServer?.((poke) => {
       if (poke.stopwatch || poke.backOffice || poke.policy || poke.resync) void stopwatch.refresh();
-    }, (live) => every(live ? 5 * 60_000 : 10_000)) ?? null;
+    }, (live) => every(live ? 0 : 10_000)) ?? null;
   }
 
   stopStopwatchRefresh() {

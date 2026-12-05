@@ -39,11 +39,14 @@ export function useCalendarReminderClaims(client: LegalworkServerClient | null, 
       } catch { /* Retry after a server restart or while disconnected. */ }
       finally {
         running = false;
-        if (!cancelled) timer = setTimeout(() => void claim(), useSyncEventsLive.getState().live ? LIVE_RECONCILE_MS : OFFLINE_POLL_MS);
+        // A hidden window claims when the server announces a due reminder, and once when shown again.
+        if (!cancelled && document.visibilityState !== "hidden") timer = setTimeout(() => void claim(), useSyncEventsLive.getState().live ? LIVE_RECONCILE_MS : OFFLINE_POLL_MS);
       }
     };
     const unsubscribe = onSyncPoke(poke => { if (poke.reminders || poke.resync) void claim(); });
+    const shown = () => { if (document.visibilityState !== "hidden" && !running) void claim(); };
+    document.addEventListener("visibilitychange", shown);
     void claim();
-    return () => { cancelled = true; clearTimeout(timer); unsubscribe(); };
+    return () => { cancelled = true; clearTimeout(timer); unsubscribe(); document.removeEventListener("visibilitychange", shown); };
   }, [client?.baseUrl, detached]);
 }
