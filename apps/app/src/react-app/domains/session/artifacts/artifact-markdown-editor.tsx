@@ -95,9 +95,11 @@ function MarkdownToolbar({ rawMarkdown, showLink = true, allowDiff, literalHtml,
   const activeEditor = useCellValue(activeEditor$);
   const changeMode = usePublisher(viewMode$);
   const changeSource = usePublisher(markdown$);
-  // Lexing the whole document is once per typing pause, not once per key (it re-renders on every key).
+  // Lexing the whole document: when the options menu opens, and in Source view once per typing pause (for the
+  // note) — never while typing in rich text, where neither is shown.
   const [sourceRequired, setSourceRequired] = useState(false);
   useEffect(() => {
+    if (mode === "rich-text") return;
     const timer = setTimeout(() => setSourceRequired(requiresMarkdownSource(rawMarkdown(), literalHtml)), MARKDOWN_TYPING_PAUSE_MS);
     return () => clearTimeout(timer);
   });
