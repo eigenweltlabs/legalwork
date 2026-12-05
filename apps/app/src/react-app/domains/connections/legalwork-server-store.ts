@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { useSyncEventsLive } from "../../kernel/sync-events";
 
 import { t } from "../../../i18n";
 import type { StartupPreference, WorkspaceDisplay } from "../../../app/types";
@@ -91,6 +92,7 @@ export function createLegalworkServerStore(options: CreateLegalworkServerStoreOp
   let healthTimeoutId: number | null = null;
   let healthBusy = false;
   let healthDelayMs = 10_000;
+  let stopWatchingSyncLine: (() => void) | undefined;
   let consecutiveHealthFailures = 0;
   let visibilityChangeHandler: (() => void) | null = null;
   let snapshot: LegalworkServerStoreSnapshot;
@@ -371,7 +373,8 @@ export function createLegalworkServerStore(options: CreateLegalworkServerStoreOp
       const healthy = result.status === "connected" || result.status === "limited";
       if (healthy) {
         consecutiveHealthFailures = 0;
-        healthDelayMs = 10_000;
+        // An open sync events line already proves the server answers; it is checked again at once when the line drops.
+        healthDelayMs = useSyncEventsLive.getState().live ? 5 * 60_000 : 10_000;
       } else {
         consecutiveHealthFailures += 1;
         healthDelayMs = Math.min(healthDelayMs * 2, 60_000);
@@ -471,6 +474,10 @@ export function createLegalworkServerStore(options: CreateLegalworkServerStoreOp
     };
     refreshHostInfo();
     startInterval("hostInfo", refreshHostInfo, 10_000);
+    stopWatchingSyncLine?.();
+    stopWatchingSyncLine = useSyncEventsLive.subscribe((current, previous) => {
+      if (previous.live && !current.live) { healthDelayMs = 10_000; queueHealthCheck(0); }
+    });
 
     const refreshDiagnostics = () => {
       if (!options.documentVisible()) return;
@@ -586,6 +593,8 @@ export function createLegalworkServerStore(options: CreateLegalworkServerStoreOp
 
   const dispose = () => {
     disposed = true;
+    stopWatchingSyncLine?.();
+    stopWatchingSyncLine = undefined;
     started = false;
     clearHealthTimeout();
     if (visibilityChangeHandler && typeof window !== "undefined") {
