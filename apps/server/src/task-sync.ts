@@ -346,14 +346,16 @@ async function pullChanges(
       ...(pageCursor === undefined ? {} : { cursor: pageCursor }),
     });
     for (const remote of page.tasks) {
-      const before = announce ? store.getTask(remote.id) : null;
+      const known = store.getTask(remote.id);
+      const before = announce ? known : null;
       const after = store.applyRemoteTask(remote, orgId);
       const arrival = announce ? arrivalNotification(before, after, me) : null;
       // An assignment is one occasion per change, so a task reassigned back
       // to the member is announced again.
       if (arrival) noteArrival(store, after, arrival, arrival === "assigned" ? remote.updatedAt : "");
       if (newest === null || remote.updatedAt > newest) newest = remote.updatedAt;
-      pulled += 1;
+      // Every round lists the newest task again (the cursor stops just before it): only a change counts.
+      if (known === null || JSON.stringify(known) !== JSON.stringify(after)) pulled += 1;
     }
     for (const id of page.hidden) hiddenIds.add(id);
     pageCursor = page.nextCursor ?? undefined;
