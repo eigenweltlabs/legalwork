@@ -63,13 +63,24 @@ test("a migration failure stays blocked instead of loading projects", async () =
   })).rejects.toThrow("Engine startup failed");
 });
 
-test("a stopped server fails after bounded transport retries", async () => {
+test("a stopped server fails after bounded transport retries with back-off", async () => {
   let polls = 0;
+  const pauses: number[] = [];
   await expect(waitForEngineReady({ signal: new AbortController().signal,
     health: async () => { polls++; throw new Error("disconnected"); },
-    onUpdating: () => {}, pause: async () => {},
+    onUpdating: () => {}, pause: async (_signal, ms) => { pauses.push(ms ?? 0); },
   })).rejects.toThrow("disconnected");
-  expect(polls).toBe(3);
+  expect(polls).toBe(10);
+  expect(pauses).toEqual([500, 1000, 2000, 4000, 5000, 5000, 5000, 5000, 5000]);
+});
+
+test("a server that is silent for a while during start (busy machine) still opens", async () => {
+  let polls = 0;
+  await waitForEngineReady({ signal: new AbortController().signal,
+    health: async () => { polls++; if (polls <= 5) throw new Error("timeout after 3000ms"); return { engine: { status: "ready" } }; },
+    onUpdating: () => {}, pause: async () => {},
+  });
+  expect(polls).toBe(6);
 });
 
 test("successful migration polling resets transport retries", async () => {
