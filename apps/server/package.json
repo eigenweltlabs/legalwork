@@ -74,6 +74,7 @@
     "ical.js": "2.2.1",
     "image-size": "2.0.4",
     "jsonc-parser": "^3.2.1",
+    "koffi": "3.3.8",
     "minimatch": "^10.0.1",
     "node-diff3": "^3.2.1",
     "onnxruntime-node": "1.23.2",
