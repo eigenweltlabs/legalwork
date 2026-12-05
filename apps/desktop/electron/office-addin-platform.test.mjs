@@ -9,6 +9,7 @@ import {
   certSha1ThumbprintFromPem,
   isStoreOfficeExecutable,
   parseRegSzValue,
+  runTool,
 } from "./office-addin-platform.mjs";
 
 test("isStoreOfficeExecutable flags WindowsApps installs only", () => {
@@ -84,3 +85,14 @@ test(
     }
   },
 );
+
+test("runTool resolves exit code and output like spawnSync, without blocking", async () => {
+  const ok = await runTool(process.execPath, ["-e", "process.stdout.write('out')"], 10_000);
+  assert.deepEqual(ok, { status: 0, stdout: "out", stderr: "" });
+  const failed = await runTool(process.execPath, ["-e", "process.stderr.write('bad'); process.exit(3)"], 10_000);
+  assert.equal(failed.status, 3); assert.equal(failed.stderr, "bad");
+  const missing = await runTool("legalwork-no-such-tool", [], 10_000);
+  assert.equal(missing.status, null); assert.ok(missing.stderr.length > 0);
+  const slow = await runTool(process.execPath, ["-e", "setTimeout(() => {}, 10_000)"], 200);
+  assert.equal(slow.status, null);
+});

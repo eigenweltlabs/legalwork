@@ -671,7 +671,16 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     app,
     locateServerDist: locateServerDistDir,
     locatePaneDist: locatePaneDistDir,
-    requestServerRestart: () => withRuntimeLifecycle(() => legalworkServerRestart({})),
+    // Turns the add-in listener on/off in the running server; a restart would
+    // also restart the engine and interrupt running chats.
+    applyListenerState: () => withRuntimeLifecycle(async () => {
+      if (!inProcessServer) return legalworkServerRestart({});
+      const addin = await officeAddinManager.serverConfig();
+      const port = await inProcessServer.setWordAddin(addin
+        ? { enabled: true, port: addin.wordAddinPort ?? inProcessServer.config.wordAddin.port, certPath: addin.wordAddinCert, keyPath: addin.wordAddinKey, distPath: addin.wordAddinDist }
+        : { ...inProcessServer.config.wordAddin, enabled: false });
+      await officeAddinManager.syncListenerPort(port);
+    }),
     onTrustStoreChanged: () => inProcessServer?.invalidateRawHttpTrust(),
   });
 
