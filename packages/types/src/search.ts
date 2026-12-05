@@ -35,6 +35,8 @@ export type ContentSearchResponse = {
   limited?: boolean;
   skipped?: number;
   preparing?: number;
+  /** Documents (scanned PDFs, images) whose contents are not searchable until they are prepared. */
+  unprepared?: number;
   incomplete?: number;
   issues?: Array<{ path: string; reason: string }>;
   retryable?: boolean;

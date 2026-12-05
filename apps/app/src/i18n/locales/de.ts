@@ -1708,6 +1708,8 @@ const de = {
   "project_browser.searching": "Suche läuft…",
   "project_browser.search_failed": "Suche fehlgeschlagen",
   "project_browser.partial_search": "Die Ergebnisse sind möglicherweise unvollständig. Einige Dateien werden noch aufbereitet oder konnten nicht durchsucht werden.",
+  "project_browser.name_only": "{count} Dokumente wurden nur nach ihrem Namen durchsucht. Bereiten Sie sie vor, um auch ihren Inhalt zu durchsuchen.",
+  "project_browser.prepare_documents": "Dokumente vorbereiten",
 
   "calendar.scroll_days": "Scrollen Sie seitlich, um alle sieben Tage zu sehen.",
   "workspace.workbench": "Arbeitsbereich",
@@ -2502,6 +2504,7 @@ const de = {
   "content_search.partial": "Teilweise lesbar · Treffer können unvollständig sein",
   "content_search.pages": "Seiten {pages}",
   "content_search.preparing": "{count} Dateien werden vorbereitet…",
+  "content_search.name_only": "{count} Dokumente nur nach Namen",
   "content_search.passage": "Textstelle {current} von {total}",
   "content_search.previous_passage": "Vorherige Textstelle",
   "content_search.next_passage": "Nächste Textstelle",

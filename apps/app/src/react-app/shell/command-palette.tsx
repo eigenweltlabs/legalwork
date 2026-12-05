@@ -47,6 +47,7 @@ export function CommandPalette(props: {
   const [scope, setScope] = useState("__all__");
   const [revision, setRevision] = useState(0);
   const [preparing, setPreparing] = useState(0);
+  const [unprepared, setUnprepared] = useState(0);
   const filterState = useProjectFilterStore();
   const syncStates = useProjectSyncStore(state => state.states);
   const savedDefaults = useProjectDefaultsStore(defaultProjectFields);
@@ -78,7 +79,7 @@ export function CommandPalette(props: {
   useEffect(() => {
     const key = JSON.stringify([trimmed, filter, eligibleIds, scope]);
     if (previousSearch.current !== key) { previousSearch.current = key; resultsByJob.current.clear(); setResults([]); }
-    setLimited(false); setPending(0); setPreparing(0); setResultQuery(trimmed);
+    setLimited(false); setPending(0); setPreparing(0); setUnprepared(0); setResultQuery(trimmed);
     if (!props.open || trimmed.length === 1 || (trimmed.length < 2 && filter !== "tasks" && filter !== "all") || filter === "projects") return;
     const controller = new AbortController();
     const jobs: Array<{ workspace: SearchWorkspace; kind: "sessions" | "tasks" | "files" }> = [];
@@ -100,6 +101,7 @@ export function CommandPalette(props: {
           setResults([...resultsByJob.current.values()].flat());
           if (response.limited) setLimited(true);
           if (response.preparing) setPreparing(current => current + (response.preparing ?? 0));
+          if (response.unprepared) setUnprepared(current => current + (response.unprepared ?? 0));
         } catch {
           // Keep showing matches from the other search sources.
         } finally {
@@ -190,7 +192,7 @@ export function CommandPalette(props: {
         </CommandPanel>
         <CommandFooter>
           <span className="search-shortcut">{t("content_search.open_shortcut", { shortcut: isMacPlatform() ? "⌘ K" : "Ctrl + K" })}</span>
-          <span aria-live="polite" className="search-footer-status">{(pending || preparing) ? <><Loader2 className="size-3 animate-spin" />{preparing ? t("content_search.preparing", { count: preparing }) : t("content_search.searching")}</> : limited || visible.length < items.length ? t("content_search.refine") : (trimmed || filter === "tasks") ? t("content_search.results", { count: visible.length }) : null}</span>
+          <span aria-live="polite" className="search-footer-status">{(pending || preparing) ? <><Loader2 className="size-3 animate-spin" />{preparing ? t("content_search.preparing", { count: preparing }) : t("content_search.searching")}</> : limited || visible.length < items.length ? t("content_search.refine") : (trimmed || filter === "tasks") ? `${t("content_search.results", { count: visible.length })}${unprepared ? ` · ${t("content_search.name_only", { count: unprepared })}` : ""}` : null}</span>
           <span className="search-key-help">{t("content_search.keys")}</span>
         </CommandFooter>
         </div>
