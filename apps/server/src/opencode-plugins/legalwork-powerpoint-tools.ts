@@ -101,7 +101,7 @@ const runCodeArgs = z.object({
 
 /** The active presentation as reported to the model: LegalWork's viewer first, then a Microsoft PowerPoint pane. */
 async function readPresentationState(sessionID: string, directory?: string, step?: object): Promise<string | null> {
-  const snapshot = await taskDocumentSnapshot(sessionID);
+  const snapshot = await taskDocumentSnapshot(sessionID, step);
   const surface = inAppDocumentSurface(snapshot, sessionID);
   if (surface?.format === "pptx") {
     return `## Active presentation: LegalWork's PPTX viewer
