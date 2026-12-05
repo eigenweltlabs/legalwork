@@ -81,7 +81,8 @@ export function eigenweltEntitlementsQueryOptions(input: {
     // Force a platform refresh: a valid 15-minute access token must not keep
     // serving the previous subscription after the gateway revokes access.
     refetchOnWindowFocus: true,
-    refetchInterval: (query) => query.state.data?.reconnecting ? 15_000 : 5 * 60_000,
+    // Offline, the server waits between refresh attempts anyway; look again each minute.
+    refetchInterval: (query) => query.state.data?.offline ? 60_000 : query.state.data?.reconnecting ? 15_000 : 5 * 60_000,
     queryFn: async (): Promise<EigenweltEntitlementsView> => {
       if (!input.client || !input.workspaceId) {
         return { entitlements: null, account: null, platformURL: null, connected: false };
