@@ -2094,21 +2094,6 @@ const desktopCommandHandlers = {
       app.exit(0);
       return undefined;
   },
-  "orchestratorStartDetached": async (event, ...args) => {
-      return runtimeManager.orchestratorStartDetached(args[0] ?? {});
-  },
-  "sandboxDoctor": async (event, ...args) => {
-      return runtimeManager.sandboxDoctor();
-  },
-  "sandboxStop": async (event, ...args) => {
-      return runtimeManager.sandboxStop(String(args[0] ?? "").trim());
-  },
-  "sandboxCleanupLegalworkContainers": async (event, ...args) => {
-      return runtimeManager.sandboxCleanupLegalworkContainers();
-  },
-  "sandboxDebugProbe": async (event, ...args) => {
-      return runtimeManager.sandboxDebugProbe();
-  },
   "legalworkServerInfo": async (event, ...args) => {
       return runtimeManager.legalworkServerInfo();
   },

@@ -131,9 +131,6 @@ mac:
         - opencode
         - opencode-aarch64-apple-darwin
         - opencode-x86_64-apple-darwin
-        - legalwork-orchestrator
-        - legalwork-orchestrator-aarch64-apple-darwin
-        - legalwork-orchestrator-x86_64-apple-darwin
         - versions.json
         - versions.json-aarch64-apple-darwin
         - versions.json-x86_64-apple-darwin
@@ -158,9 +155,6 @@ linux:
         - opencode
         - opencode-aarch64-unknown-linux-gnu
         - opencode-x86_64-unknown-linux-gnu
-        - legalwork-orchestrator
-        - legalwork-orchestrator-aarch64-unknown-linux-gnu
-        - legalwork-orchestrator-x86_64-unknown-linux-gnu
         - versions.json
         - versions.json-aarch64-unknown-linux-gnu
         - versions.json-x86_64-unknown-linux-gnu
@@ -179,8 +173,6 @@ win:
         - msvcp140_1.dll
         - vcruntime140.dll
         - vcruntime140_1.dll
-    # No orchestrator on Windows: nothing in the app starts it except the
-    # developer-mode Docker sandbox probe (Settings > Debug), 231 MB.
     - from: resources/sidecars
       to: sidecars
       filter:

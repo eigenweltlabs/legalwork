@@ -78,8 +78,8 @@ for (const kind of ["official", "derivative"]) test(`normal afterPack preserves 
   for (const [platform, arch, triple] of matrix) for (const architecture of [arch, Arch[arch]]) {
     await fixture(platform, arch, kind, async ({ resources, engineDirectory, selection, afterPack, context }) => {
       const directory = join(resources, "sidecars"), suffix = platform === "win32" ? ".exe" : "";
-      const bases = (kind === "official" ? ["opencode", "legalwork-orchestrator"] : ["legalwork-orchestrator"])
-        .filter((base) => !(platform === "win32" && base === "legalwork-orchestrator"));
+      // The orchestrator is no longer shipped: a leftover build must be pruned.
+      const bases = kind === "official" ? ["opencode"] : [];
       const expected = [];
       for (const base of ["opencode", "legalwork-orchestrator"]) {
         const target = `${base}-${triple}${suffix}`, alias = `${base}${suffix}`;
@@ -134,10 +134,8 @@ for (const arch of ["x64", "arm64"]) test(`Azure packaging preserves pinned Wind
     const engine = join(engineDirectory, "opencode.exe");
     const original = await readFile(engine);
     const triple = matrix.find(([platform, targetArch]) => platform === "win32" && targetArch === arch)[2];
-    const orchestrator = join(resources, "sidecars", `legalwork-orchestrator-${triple}.exe`);
-    await writeFile(orchestrator, "orchestrator fixture");
     await writeFile(join(resources, "sidecars", `versions.json-${triple}`), "{}");
-    const files = [engine, orchestrator, join(resources, "node", "node.exe")];
+    const files = [engine, join(resources, "node", "node.exe")];
     for (const file of files) await transform(file)?.afterCopyTransformer(file);
     await afterPack({ ...context, arch: Arch[arch] });
     assert.deepEqual(await readFile(engine), original, "The independently pinned engine cannot be re-signed during packaging");
