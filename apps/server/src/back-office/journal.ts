@@ -154,36 +154,63 @@ function authenticateEntry(scope: string, keyHash: string | null, key: Buffer | 
   return { digest: entryDigest(scope, keyHash, row), proof, revoked: entry?.payload.action === "cache.revoke" };
 }
 
+export type AuthenticatedJournalEntry = AuthenticatedEntry & { slot: string };
+
+/** Signature, decryption and identity of every journal entry. Throws on the first entry that fails. */
+export function authenticateJournalEntries(db: SqliteHandle, keyOf: (streamId: string) => Buffer | null): AuthenticatedJournalEntry[] {
+  if (!db.get("SELECT name FROM sqlite_master WHERE type='table' AND name='bo_journal_entries'")) return [];
+  const entries: AuthenticatedJournalEntry[] = [];
+  for (const stream of db.all("SELECT * FROM bo_journal_streams ORDER BY rowid").map(row => StreamSchema.parse(row))) {
+    const key = keyOf(stream.stream_id);
+    const keyHash = key ? backOfficeAuditDigest(key.toString("hex")) : null;
+    for (const row of db.all("SELECT * FROM bo_journal_entries WHERE stream_id=? ORDER BY sequence", [stream.stream_id]).map(row => RowSchema.parse(row)))
+      entries.push({ slot: row.stream_id + ":" + row.sequence, ...authenticateEntry(stream.scope, keyHash, key, row) });
+  }
+  return entries;
+}
+
+const WorkerResultSchema = z.object({ entries: z.array(z.object({
+  slot: z.string(), digest: z.string(), proof: BackOfficeAuditProofSchema, revoked: z.boolean(),
+}).strict()) }).strict();
+
 /**
  * Authenticates the journal's entries (signatures and decryption, most of a
- * full verification's time) in slices of a few milliseconds, so other requests
- * are answered meanwhile. It verifies nothing less and nothing is accepted from
- * it on its own: the store still runs the full verification before it can be
- * used, and takes an entry checked here only while its row, scope and key are
- * byte-for-byte unchanged (the same rule as for entries verified earlier in
- * this process). A failure stops here; the full verification reports it.
+ * full verification's time) in a worker thread, so the server keeps answering.
+ * The worker opens the database read-only and reads the stream keys from the
+ * audit directory itself; keys and decrypted payloads stay in its memory, and
+ * only the public result per entry (its digest, signed proof and whether it
+ * revokes access) comes back. Nothing is accepted from it on its own: the store
+ * still runs the full verification before it can be used, and takes an entry
+ * checked here only while its row, scope and key are byte-for-byte unchanged
+ * (the same rule as for entries verified earlier in this process). A failed,
+ * crashed or late worker adds nothing; the full verification then checks every
+ * entry itself, as before.
  */
-export async function authenticateBackOfficeJournalInSlices(db: SqliteHandle, storage: BackOfficeAuditStorage, sliceMs = 10) {
+export async function authenticateBackOfficeJournalInWorker(db: SqliteHandle, database: string, auditDirectory: string, timeoutMs = 60_000) {
   if (!db.get("SELECT name FROM sqlite_master WHERE type='table' AND name='bo_journal_entries'")) return;
-  const authenticated = authenticatedEntriesOf(db);
-  let sliceStart = performance.now();
-  try {
-    for (const stream of db.all("SELECT * FROM bo_journal_streams ORDER BY rowid").map(row => StreamSchema.parse(row))) {
-      const key = storage.key(stream.stream_id);
-      const keyHash = key ? backOfficeAuditDigest(key.toString("hex")) : null;
-      for (const row of db.all("SELECT * FROM bo_journal_entries WHERE stream_id=? ORDER BY sequence", [stream.stream_id]).map(row => RowSchema.parse(row))) {
-        const slot = row.stream_id + ":" + row.sequence;
-        if (authenticated.get(slot)?.digest !== entryDigest(stream.scope, keyHash, row))
-          authenticated.set(slot, authenticateEntry(stream.scope, keyHash, key, row));
-        if (performance.now() - sliceStart > sliceMs) {
-          await new Promise(resolve => setImmediate(resolve));
-          sliceStart = performance.now();
-        }
-      }
+  const { Worker } = await import("node:worker_threads");
+  const script = new URL(import.meta.url.endsWith(".ts") ? "./journal-worker.ts" : "./journal-worker.js", import.meta.url);
+  const result = await new Promise<unknown>(resolve => {
+    let worker: InstanceType<typeof Worker>;
+    try {
+      worker = new Worker(script, { workerData: { database, auditDirectory } });
+    } catch (error) {
+      console.warn("[back-office] history check worker unavailable; checking on the main thread.", error);
+      return resolve(null);
     }
-  } catch {
-    // The full verification authenticates this entry again and reports why it failed.
-  }
+    const timer = setTimeout(() => { void worker.terminate(); resolve(null); }, timeoutMs);
+    worker.once("message", message => { clearTimeout(timer); resolve(message); void worker.terminate(); });
+    worker.once("error", error => {
+      clearTimeout(timer);
+      console.warn("[back-office] history check worker failed; checking on the main thread.", error);
+      resolve(null);
+    });
+    worker.once("exit", () => { clearTimeout(timer); resolve(null); });
+  });
+  const parsed = WorkerResultSchema.safeParse(result);
+  if (!parsed.success) return;
+  const authenticated = authenticatedEntriesOf(db);
+  for (const { slot, ...entry } of parsed.data.entries) authenticated.set(slot, entry);
 }
 
 export class BackOfficeJournal {

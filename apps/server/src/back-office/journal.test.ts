@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { BackOfficeStore } from "./store.js";
-import { authenticateBackOfficeJournalInSlices } from "./journal.js";
+import { authenticateBackOfficeJournalInWorker } from "./journal.js";
 import { openSqlite } from "../runtime-db.js";
 import {
   openBackOfficeAuditStorage,
@@ -685,25 +685,25 @@ async function persistedJournal(records: number) {
   for (let index = 0; index < records; index++)
     store.saveRecord("local", owner, { objectId: "people", revision: 0, values: { name: `PERF-${index}` } });
   store.close();
-  return { db: await openSqlite(path), storage: await openBackOfficeAuditStorage(directory, true) };
+  return { db: await openSqlite(path), storage: await openBackOfficeAuditStorage(directory, true), path, directory };
 }
 
-test("journal entries are authenticated in slices that let other work run, and the store still verifies in full", async () => {
-  const { db, storage } = await persistedJournal(60);
+test("journal entries are authenticated in a worker while the main thread keeps running, and the store still verifies in full", async () => {
+  const { db, storage, path, directory } = await persistedJournal(60);
   let ticks = 0, running = true;
-  const tick = () => { ticks++; if (running) setImmediate(tick); };
-  setImmediate(tick);
-  await authenticateBackOfficeJournalInSlices(db, storage, 0);
+  const tick = () => { ticks++; if (running) setTimeout(tick, 1); };
+  setTimeout(tick, 1);
+  await authenticateBackOfficeJournalInWorker(db, path, directory);
   running = false;
-  expect(ticks).toBeGreaterThan(10);
+  expect(ticks).toBeGreaterThan(5);
   const store = new BackOfficeStore(db, storage);
   stores.push(store);
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
 
-test("an entry changed after it was authenticated in slices is rejected when the store opens", async () => {
-  const { db, storage } = await persistedJournal(3);
-  await authenticateBackOfficeJournalInSlices(db, storage);
+test("an entry changed after the worker authenticated it is rejected when the store opens", async () => {
+  const { db, storage, path, directory } = await persistedJournal(3);
+  await authenticateBackOfficeJournalInWorker(db, path, directory);
   const guard = String(db.get("SELECT sql FROM sqlite_schema WHERE name='bo_journal_entries_no_update'")?.sql);
   db.exec("DROP TRIGGER bo_journal_entries_no_update");
   db.run("UPDATE bo_journal_entries SET sealed='{}' WHERE rowid=(SELECT max(rowid) FROM bo_journal_entries)");
@@ -715,16 +715,25 @@ test("an entry changed after it was authenticated in slices is rejected when the
   }
 });
 
-test("a tampered entry stops the sliced pass without accepting it, and the store reports it", async () => {
-  const { db, storage } = await persistedJournal(3);
+test("a tampered entry fails the worker without accepting anything, and the store reports it", async () => {
+  const { db, storage, path, directory } = await persistedJournal(3);
   const guard = String(db.get("SELECT sql FROM sqlite_schema WHERE name='bo_journal_entries_no_update'")?.sql);
   db.exec("DROP TRIGGER bo_journal_entries_no_update");
   db.run("UPDATE bo_journal_entries SET sealed='{}' WHERE rowid=(SELECT min(rowid) FROM bo_journal_entries)");
   db.exec(guard);
-  await authenticateBackOfficeJournalInSlices(db, storage);
+  await authenticateBackOfficeJournalInWorker(db, path, directory);
   try {
     expect(() => new BackOfficeStore(db, storage)).toThrow();
   } finally {
     db.close();
   }
+});
+
+test("a worker that cannot read the history adds nothing and the store verifies every entry itself", async () => {
+  const { db, storage, path } = await persistedJournal(3);
+  await authenticateBackOfficeJournalInWorker(db, path, join(path, "missing-audit-directory"));
+  await authenticateBackOfficeJournalInWorker(db, join(path, "missing.sqlite"), join(path, "missing-audit-directory"));
+  const store = new BackOfficeStore(db, storage);
+  stores.push(store);
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
