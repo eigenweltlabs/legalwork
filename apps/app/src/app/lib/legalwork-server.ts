@@ -1831,7 +1831,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     uploadWikiAsset: (id: string, path: string, data: ArrayBuffer) => requestJson<{ path: string }>(baseUrl, `/wikis/${encodeURIComponent(id)}/asset`, { token, hostToken, method: "POST", body: { path, dataBase64: arrayBufferToBase64(data) }, timeoutMs: timeouts.binary }),
     downloadWikiAsset: (id: string, path: string) => requestBinary(baseUrl, `/wikis/${encodeURIComponent(id)}/asset?path=${encodeURIComponent(path)}`, { token, hostToken, timeoutMs: timeouts.binary }),
     syncWiki: (id: string) => requestJson<WikiSyncStatus>(baseUrl, `/wikis/${encodeURIComponent(id)}/sync`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
-    searchWiki: (id: string, query: string, type?: string) => requestJson<{ items: WikiPage[] }>(baseUrl, `/wikis/${encodeURIComponent(id)}/search?q=${encodeURIComponent(query)}${type ? `&type=${encodeURIComponent(type)}` : ""}`, { token, hostToken }),
+    searchWiki: (id: string, query: string, type?: string, signal?: AbortSignal) => requestJson<{ items: WikiPage[] }>(baseUrl, `/wikis/${encodeURIComponent(id)}/search?q=${encodeURIComponent(query)}${type ? `&type=${encodeURIComponent(type)}` : ""}`, { token, hostToken, signal }),
     health: () =>
       requestJson<{ ok: boolean; version: string; uptimeMs: number; engine?: { status: "starting" | "migrating" | "ready" | "error" } }>(baseUrl, "/health", { token, hostToken, timeoutMs: timeouts.health }),
     migrationProgress: () => requestJson<MigrationProgressResponse>(baseUrl, "/migration/progress", { token, hostToken, timeoutMs: timeouts.health }),

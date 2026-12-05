@@ -13,7 +13,8 @@ import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { ApiError } from "../errors.js";
 import { publishRegisteredEngineProjects } from "../project-engine-registration.js";
 import { workspaceIdForPath } from "../workspaces.js";
-import { markdownData, markdownWithData, parseWikiPage, resolveWikiLinks } from "./markdown.js";
+import { WikiSearchReader } from "./search-reader.js";
+import { markdownData, markdownWithData, parseWikiPage, resolveWikiLinks, wikiLinkResolver } from "./markdown.js";
 import { createWikiStarterFiles } from "./templates.js";
 import { legalResearchWikiFiles } from "./legal-research-template.js";
 import { wikiSuggestionContent } from "./suggestion-schema.js";
@@ -103,6 +104,29 @@ async function openSqlite(path: string): Promise<Sqlite> {
 }
 
 /** Portable authored files live in the wiki. Registration, cache and durable history stay on this host. */
+const WIKI_SEARCH_LIMIT = 500;
+const rankedHitSchema = z.object({ rowid: z.number(), path: z.string(), score: z.number() });
+/** Like FTS5 snippet(): about 48 words around the first match of any search term, " … " where text was cut. */
+export function searchExcerpt(tokens: string[]) {
+  const word = "[\\p{L}\\p{N}_]", escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const patterns = tokens.map(token => token.startsWith('"')
+    ? token.slice(1, -1).match(/[\p{L}\p{N}_]+/gu)?.map(escape).join(`${word.replace("[", "[^")}+`) ?? ""
+    : escape(token)).filter(Boolean);
+  const match = patterns.length ? new RegExp(`(?<!${word})(?:${patterns.join("|")})`, "iu") : null;
+  return (text: string) => {
+    const at = match ? Math.max(0, text.search(match)) : 0;
+    const words = /\S+/g, recent: number[] = [];
+    let skipped = 0, after = 0, end = text.length;
+    // Ten words before the match lie well within the 2,000 characters before it.
+    words.lastIndex = Math.max(0, at - 2000); if (words.lastIndex) skipped = 1;
+    for (let found = words.exec(text); found; found = words.exec(text)) {
+      if (found.index < at) { recent.push(found.index); if (recent.length > 10) { recent.shift(); skipped++; } continue; }
+      if (++after > 38) { end = found.index; break; }
+    }
+    const start = skipped ? recent[0] ?? at : 0;
+    return `${start > 0 ? " … " : ""}${text.slice(start, end).trim()}${end < text.length ? " … " : ""}`;
+  };
+}
 export class WikiStore {
   readonly path: string;
   readonly baseDir: string;
@@ -123,7 +147,7 @@ export class WikiStore {
       const databasePath = join(this.baseDir, "wiki-state.sqlite");
       const db = await openSqlite(databasePath);
       await chmod(databasePath, 0o600);
-      db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+      db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-32768;
         CREATE TABLE IF NOT EXISTS wiki_pages (wiki TEXT NOT NULL,path TEXT NOT NULL,content TEXT NOT NULL,revision TEXT NOT NULL,mtime REAL NOT NULL,ctime REAL NOT NULL,size INTEGER NOT NULL,updatedAt REAL NOT NULL,warning TEXT, PRIMARY KEY(wiki,path));
         CREATE VIRTUAL TABLE IF NOT EXISTS wiki_search USING fts5(wiki UNINDEXED,path UNINDEXED,title,body);
         CREATE TABLE IF NOT EXISTS wiki_history (id TEXT PRIMARY KEY,wiki TEXT NOT NULL,path TEXT NOT NULL,createdAt REAL NOT NULL,action TEXT NOT NULL,size INTEGER NOT NULL,content TEXT NOT NULL,revision TEXT NOT NULL);
@@ -578,7 +602,11 @@ export class WikiStore {
     return inventory;
   }
   /** Graph polling refreshes changed files, not full rich snapshots. Explicit snapshots still reconcile. */
-  async graph(id: string, since?: string, revisionOnly = false): Promise<WikiGraphResponse> {
+  /**
+   * `periodic: false`: with a working file watcher, apply the changes it reported but skip the timed full rescan; the wiki
+   * pane's revision poll keeps doing that. Search and the wiki list use it so they never wait for a rescan.
+   */
+  async graph(id: string, since?: string, revisionOnly = false, { periodic = true }: { periodic?: boolean } = {}): Promise<WikiGraphResponse> {
     return serial(`${this.path}:${id}`, async () => {
       const wiki = await this.get(id);
       await this.safeRoot(wiki.root);
@@ -602,7 +630,7 @@ export class WikiStore {
       const configuration = JSON.stringify(wiki);
       if (state.configuration !== configuration) { state.configuration = configuration; state.contentRevision = randomUUID(); }
       const scanInterval = state.watcher ? 60_000 : 5_000;
-      if (state.reconcile || Date.now() - state.lastScan >= scanInterval) {
+      if (state.reconcile || ((periodic || !state.watcher) && Date.now() - state.lastScan >= scanInterval)) {
         state.reconcile = false;
         state.changed.clear();
         try { await this.refresh(id); state.lastScan = Date.now(); }
@@ -661,21 +689,72 @@ export class WikiStore {
     await this.graph(id, undefined, true);
     return [...(await this.index(id)).values()].map(row => row.page);
   }
-  async search(id: string, query: string, type?: string, match: "all" | "any" = "all") {
+  /**
+   * The wiki list only needs each wiki's summary. Reuse the last snapshot while the wiki's content
+   * revision (file watcher and periodic reconcile, see graph()), its registration and its project are
+   * unchanged, instead of walking every file of every wiki on each list request.
+   */
+  async listedSnapshot(id: string): Promise<WikiSnapshot> {
+    const key = async () => {
+      const wiki = await this.get(id), revision = await this.graph(id, undefined, true, { periodic: false });
+      return JSON.stringify([revision.kind === "unchanged" ? revision.revision : null, wiki, this.config.workspaces.find(item => item.id === wiki.workspaceId) ?? null, this.config.readOnly]);
+    };
+    const before = await key(), cached = this.listedSnapshots.get(id);
+    if (cached?.key === before) return cached.snapshot;
     const snapshot = await this.snapshot(id);
-    if (!query.trim()) return snapshot.pages.filter((page) => !type || page.type === type);
+    this.listedSnapshots.set(id, { key: await key(), snapshot });
+    return snapshot;
+  }
+  private readonly listedSnapshots = new Map<string, { key: string; snapshot: WikiSnapshot }>();
+  /**
+   * Full-text search over the index kept by graph() (watcher + periodic reconcile), not a fresh
+   * snapshot. SQLite ranks the hits and stops at the result limit; excerpts are cut only for the
+   * returned pages, which is where most of the time went with short prefixes in large wikis.
+   */
+  /** Indexed pages and a link resolver for them, rebuilt only when the wiki's content revision changes. */
+  private async searchablePages(id: string) {
+    const graph = await this.graph(id, undefined, true, { periodic: false }), revision = graph.kind === "unchanged" ? graph.revision : null;
+    const cached = this.searchable.get(id);
+    if (cached && revision && cached.revision === revision) return cached;
+    const pages = [...(await this.index(id)).values()].map(row => row.page), entry = { revision, pages, resolve: wikiLinkResolver(pages) };
+    this.searchable.set(id, entry);
+    return entry;
+  }
+  private searchReader: WikiSearchReader | undefined;
+  /** Ranking runs in a worker thread; if that is unavailable, on the main connection as before. */
+  private async searchRows(db: Sqlite, sql: string, params: string[]) {
+    this.searchReader ??= new WikiSearchReader(join(this.baseDir, "wiki-state.sqlite"), (query, values) => db.all(query, values.map(String)));
+    try { return await this.searchReader.all(sql, params); }
+    catch { return db.all(sql, params); }
+  }
+  private readonly searchable = new Map<string, { revision: string | null; pages: WikiPage[]; resolve: (page: WikiPage) => WikiPage }>();
+  async search(id: string, query: string, type?: string, match: "all" | "any" = "all") {
+    const { pages: indexed, resolve } = await this.searchablePages(id);
+    if (!query.trim()) return indexed.filter((page) => !type || page.type === type).map(resolve);
     // Quoted phrases stay together; other words match prefixes. Never execute raw FTS syntax.
     const tokens = query.match(/"[^"]+"|[\p{L}\p{N}_]+/gu)?.slice(0, 30) ?? [];
     const terms = tokens.map(term => term.startsWith('"') ? `"${term.slice(1, -1).replace(/"/g, '""')}"` : `"${term}"*`).join(match === "any" ? " OR " : " AND ");
     if (!terms) return [];
     const db = await this.db();
-    const pages = new Map(snapshot.pages.filter(page => !type || page.type === type).map(page => [page.path, page]));
-    return db.all("SELECT path, bm25(wiki_search, 0, 0, 8, 1) AS score, snippet(wiki_search, 3, '', '', ' … ', 48) AS excerpt FROM wiki_search WHERE wiki=? AND wiki_search MATCH ? ORDER BY score", [id, terms])
-      .flatMap(row => {
-        const hit = z.object({ path: z.string(), score: z.number(), excerpt: z.string() }).parse(row);
-        const page = pages.get(hit.path);
-        return page ? [{ ...page, score: hit.score, excerpt: hit.excerpt }] : [];
-      }).slice(0, 500);
+    const candidates = new Map(indexed.filter(page => !type || page.type === type).map(page => [page.path, page]));
+    // Over-fetch a little: the search table can hold a page the index no longer has.
+    const ranked = (await this.searchRows(db, `SELECT rowid, path, bm25(wiki_search, 0, 0, 8, 1) AS score FROM wiki_search WHERE wiki=? AND wiki_search MATCH ? ORDER BY score${type ? "" : ` LIMIT ${WIKI_SEARCH_LIMIT * 2}`}`, [id, terms]))
+      .map(row => rankedHitSchema.parse(row))
+      .filter(hit => candidates.has(hit.path)).slice(0, WIKI_SEARCH_LIMIT);
+    if (!ranked.length) return [];
+    // FTS5 snippet() walks every matching token of a page: seconds for a short prefix in a 2 MB page.
+    // The excerpt is cut around the first match in the indexed text instead.
+    const index = await this.index(id), excerpt = searchExcerpt(tokens);
+    // Up to 500 pages with links and excerpts: build them in slices so the window and other requests get turns.
+    const results: (WikiPage & { score: number; excerpt: string })[] = [];
+    for (let start = 0; start < ranked.length; start += 100) {
+      if (start) await new Promise(resolve => setImmediate(resolve));
+      for (const hit of ranked.slice(start, start + 100)) {
+        const page = candidates.get(hit.path);
+        if (page) results.push({ ...resolve(page), score: hit.score, excerpt: excerpt(index.get(hit.path)?.content ?? "") });
+      }
+    }
+    return results;
   }
   async read(id: string, path: string): Promise<WikiDocument> {
     wikiPath(path);
