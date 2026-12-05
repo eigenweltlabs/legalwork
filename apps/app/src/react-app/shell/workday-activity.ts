@@ -95,7 +95,8 @@ export function useWorkdayActivity(
       sample();
     };
     previous = streams();
-    const timer = window.setInterval(sample, 30_000);
+    // Every 60 s (the server joins samples up to 90 s apart); focus, blur, input after a pause and layout changes sample at once.
+    const timer = window.setInterval(sample, 60_000);
     window.addEventListener("focus", focus);
     window.addEventListener("blur", sample);
     document.addEventListener("visibilitychange", sample);

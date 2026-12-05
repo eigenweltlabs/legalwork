@@ -1,5 +1,6 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 
 type AssistantClient = Pick<LegalworkServerClient, "baseUrl" | "mainAssistantCurrent">;
 
@@ -22,7 +23,9 @@ export function savedAssistantQuery(client: LegalworkServerClient | null) {
     queryKey: ["main-assistant-profile", client?.baseUrl],
     enabled: Boolean(client),
     retry: false,
-    refetchInterval: 30_000,
+    // Re-read when projects change or the sync line reconnects (kernel/sync-events.ts), not on a timer.
+    staleTime: Infinity,
+    refetchInterval: () => useSyncEventsLive.getState().live ? false : 30_000,
     queryFn: () => {
       if (!client) throw new Error("Server unavailable");
       return client.mainAssistantProfile();

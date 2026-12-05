@@ -3,7 +3,7 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import type { RouteWorkspace } from "./route-workspaces";
 import { workspaceServerId } from "@/app/lib/workspace-endpoint";
 import { startRequestPolling } from "@/app/lib/request-poller";
-import { onSyncPoke } from "@/react-app/kernel/sync-events";
+import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { useSessionInboxStore } from "../domains/session/sidebar/session-inbox-store";
 import type { SessionInboxEntry } from "@legalwork/types/scheduled-tasks";
 import { useSessionActivityStore } from "../domains/session/status/session-activity-store";
@@ -50,7 +50,9 @@ export function useSessionInbox(client: LegalworkServerClient | null, workspaces
       ));
       if (fullRefresh) lastFullRefresh = Date.now();
       if (targets.length) await latest.current.reload(targets);
-    }, { intervalMs: 5000, pauseWhenHidden: false });
+    // The server announces every chat run change ("sessions"); while that line is live a slow
+    // reconcile covers what it cannot see (another device's chats arriving through sync).
+    }, { intervalMs: () => useSyncEventsLive.getState().live ? 5 * 60_000 : 5000, pauseWhenHidden: false, pauseTimerWhenHidden: true });
     const unsubscribe = onSyncPoke(poke => { if (poke.sessions || poke.resync) poller.wake(); });
     const wake = () => poller.wake();
     window.addEventListener("focus", wake);
