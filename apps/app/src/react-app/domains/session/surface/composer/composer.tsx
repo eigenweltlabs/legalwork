@@ -35,6 +35,7 @@ import { FusionModelMultiSelect } from "@/components/fusion-model-multi-select";
 import { ModelBehaviorSelect } from "@/components/model-behavior-select";
 import { ModelSelect } from "@/components/model-select";
 import { ComposerSendButton, ComposerSurface } from "./composer-surface";
+import { OwDotTicker } from "@/react-app/shell/dot-ticker";
 import { LexicalPromptEditor, type LexicalPromptEditorHandle } from "./editor";
 import { listRunningAppsForMention } from "./app-mentions";
 import { createPluginComposerMention, encodeComposerMentionValue, type ComposerMentionKind } from "./mention-encoding";
@@ -73,6 +74,8 @@ type ComposerProps = {
   disabled: boolean;
   inputDisabled?: boolean;
   modelUnavailable?: boolean;
+  /** The AI engine is still starting: typing works, the send button waits. */
+  engineStarting?: boolean;
   /** The notice above the composer already explains the dead selection. */
   modelUnavailableLabelHidden?: boolean;
   statusLabel: string;
@@ -1237,6 +1240,11 @@ export function ReactSessionComposer(props: ComposerProps) {
                   >
                     {props.realtimeVoiceActive ? <X size={16} /> : <AudioLines size={17} />}
                   </button>
+                ) : null}
+                {props.engineStarting ? (
+                  <span className="flex items-center gap-1.5 self-center pr-1 text-[12px] font-medium text-gray-10" role="status" data-engine-starting="true">
+                    <OwDotTicker size="sm" />{t("composer.engine_starting")}
+                  </span>
                 ) : null}
                 {props.busy ? (
                   <>

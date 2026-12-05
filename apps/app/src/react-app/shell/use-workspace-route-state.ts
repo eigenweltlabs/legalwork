@@ -33,6 +33,7 @@ import { normalizeDirectoryPath } from "@/app/utils";
 import { t } from "@/i18n";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useBootState } from "./boot-state";
+import { whenEngineReady } from "./engine-readiness";
 import { ensureDesktopLocalLegalworkConnection } from "./desktop-local-legalwork";
 import { resolveLegalworkConnection } from "./legalwork-connection";
 import {
@@ -314,6 +315,9 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         }
       };
 
+      // Chat lists come from the engine: while it starts, wait instead of
+      // spending the retries (the sidebar shows each project as loading).
+      await whenEngineReady();
       await Promise.all(workspaces.map((workspace) => fetchOnce(workspace, 0)));
     },
     [endpointForWorkspace, mergeFetchedSessionsWithPending],

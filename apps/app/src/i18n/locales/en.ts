@@ -4037,6 +4037,7 @@ export default {
   "composer.queued_attachments_only": "{count} attachment(s)",
   "composer.queued_count": "{count} queued",
   "composer.escape_to_stop": "Hit Escape again to stop the agent",
+  "composer.engine_starting": "AI is starting – you can send in a moment",
   "composer.skill_source": "Skill",
   "composer.stop": "Stop",
   "composer.tools_label": "Workflows, skills and integrations",
