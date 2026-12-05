@@ -1,6 +1,6 @@
 import { watch, type FSWatcher } from "node:fs";
 import { resolve, sep } from "node:path";
-import { LiveSubscriptionRequestSchema, type LiveSubscription, type SyncScope } from "@legalwork/types/sync-events";
+import { LiveSubscriptionRequestSchema, type LiveSubscription, type SyncScope } from "./sync-events.js";
 
 import { announceSyncChange, isSyncStreamOpen, onSyncStreamClosed } from "./app-sync-events.js";
 import { ApiError } from "./errors.js";

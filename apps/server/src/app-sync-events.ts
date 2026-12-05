@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { syncScopeFlag, type SyncPoke, type SyncScope } from "@legalwork/types/sync-events";
+import { syncScopeFlag, type SyncPoke, type SyncScope } from "./sync-events.js";
 
 import type { ServerConfig } from "./types.js";
 
