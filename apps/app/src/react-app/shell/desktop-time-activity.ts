@@ -1,4 +1,5 @@
 import { useWorkdayRoute, useWorkdayActivity } from "./workday-activity";
+import { useBackgroundWorkFlags } from "./background-work";
 import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { useEffect, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -46,10 +47,16 @@ export function DesktopTimeActivityListener() {
   });
   useWorkdayActivity(client, profileId, profile.refetch, route.workspace, runs);
   useDesktopTimeActivity(native ? client : null, profile.data);
+  // Desktop activity is sampled every 15 s also while LegalWork is in the background: keep this window running.
+  const capturing = Boolean(native && client && profile.data?.enabled && profile.data.desktopActivity);
+  useEffect(() => {
+    useBackgroundWorkFlags.getState().set("desktop-activity", capturing);
+    return () => useBackgroundWorkFlags.getState().set("desktop-activity", false);
+  }, [capturing]);
   return null;
 }
 
-/** LegalWork windows keep renderer timers active in the background. Sample once per profile across windows. */
+/** Sample once per profile across windows; the window keeps running in the background while this is on (background-work.ts). */
 export function useDesktopTimeActivity(client: LegalworkServerClient | null | undefined, profile: Profile | undefined) {
   const cache = useQueryClient();
   const profileId = profile?.enabled && profile.desktopActivity ? profile.profileId : undefined;

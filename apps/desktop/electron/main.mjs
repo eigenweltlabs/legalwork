@@ -1810,7 +1810,7 @@ async function openAppWindow(event, route, title = "") {
     ...windowAppearanceOptions(process.platform, nativeTheme.shouldUseDarkColors, nativeAppearanceMode === "blackout"),
     ...(APP_ICON_IMAGE && !APP_ICON_IMAGE.isEmpty() ? { icon: APP_ICON_IMAGE } : {}),
     webPreferences: {
-      backgroundThrottling: false,
+      backgroundThrottling: true,
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
@@ -2967,9 +2967,11 @@ async function createMainWindow() {
     ...windowAppearanceOptions(process.platform, nativeTheme.shouldUseDarkColors, nativeAppearanceMode === "blackout"),
     ...(APP_ICON_IMAGE && !APP_ICON_IMAGE.isEmpty() ? { icon: APP_ICON_IMAGE } : {}),
     webPreferences: {
-      // The renderer owns session dispatch + event streams; keep it running
-      // while hidden/minimized so background tasks are not interrupted.
-      backgroundThrottling: false,
+      // A hidden or minimised window is throttled and its page learns it is
+      // hidden, so screens stop their reads. While the page has work that must
+      // go on in the background (a chat runs, a recording, desktop activity
+      // capture) it asks to keep running (legalwork:window:keepRunningInBackground).
+      backgroundThrottling: true,
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
@@ -3158,6 +3160,14 @@ for (const [channel, method] of Object.entries({
   workdayDesktopStatus: workdayDesktop.status, requestWorkdayDesktopPermission: workdayDesktop.requestPermission,
   sampleWorkdayDesktopActivity: workdayDesktop.sample,
 })) ipcMain.handle("legalwork:system:" + channel, event => { requireWorkdayMainFrame(event); return method(); });
+// A window whose page has background work (a running chat, a recording,
+// desktop activity capture) is not throttled while hidden; otherwise it is,
+// and the page pauses its reads until it is shown again.
+ipcMain.handle("legalwork:window:keepRunningInBackground", (event, keep) => {
+  if (typeof keep !== "boolean" || !event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isAppUrl(event.sender.getURL())) return false;
+  event.sender.setBackgroundThrottling(!keep);
+  return true;
+});
 ipcMain.handle("legalwork:system:microphoneStatus", async () => {
   if (process.platform !== "darwin") return { platform: process.platform, status: "not-mac" };
   return { platform: process.platform, status: systemPreferences.getMediaAccessStatus("microphone") };

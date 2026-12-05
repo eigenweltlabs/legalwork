@@ -97,6 +97,7 @@ contextBridge.exposeInMainWorld("__LEGALWORK_ELECTRON__", {
     workdayDesktopStatus() { return ipcRenderer.invoke("legalwork:system:workdayDesktopStatus"); },
     requestWorkdayDesktopPermission() { return ipcRenderer.invoke("legalwork:system:requestWorkdayDesktopPermission"); },
     sampleWorkdayDesktopActivity() { return ipcRenderer.invoke("legalwork:system:sampleWorkdayDesktopActivity"); },
+    keepRunningInBackground(keep) { return ipcRenderer.invoke("legalwork:window:keepRunningInBackground", keep === true); },
     getArchitectureInfo() {
       return ipcRenderer.invoke("legalwork:system:architecture");
     },
