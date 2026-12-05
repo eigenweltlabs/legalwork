@@ -152,6 +152,33 @@ export async function unresolvedDocumentFonts(buffer: ArrayBuffer): Promise<stri
     .sort((a, b) => a.localeCompare(b));
 }
 
+/** The editor measures text in Calibri where a document names no font. */
+const EDITOR_DEFAULT_FONT = "Calibri";
+
+/**
+ * Load the bundled faces (office-fonts.css) of the families a document uses
+ * before the editor mounts. A face that finishes loading after the first
+ * layout makes the editor lay the whole document out again, which costs
+ * seconds for a long document. Bounded, so a slow or broken face never holds
+ * up opening; installed fonts need no loading and are skipped.
+ */
+export async function preloadDocumentFonts(buffer: ArrayBuffer, timeoutMs = 1500): Promise<void> {
+  if (typeof document === "undefined" || !document.fonts) return;
+  const load = async () => {
+    const families = await documentFontFamilies(buffer).catch(() => new Set<string>());
+    families.add(EDITOR_DEFAULT_FONT);
+    const faces: Promise<unknown>[] = [];
+    document.fonts.forEach((face) => {
+      if (face.status === "unloaded" && families.has(face.family.replace(/^["']|["']$/g, ""))) faces.push(face.load().catch(() => null));
+    });
+    await Promise.all(faces);
+    await document.fonts.ready;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([load().catch(() => {}), new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+  clearTimeout(timer);
+}
+
 /**
  * Fetch these families from Google Fonts, once, with the lookup re-enabled for
  * the duration. The flag is page-global and defaults to off, so it is restored
