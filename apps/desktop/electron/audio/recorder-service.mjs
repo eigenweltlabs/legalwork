@@ -119,6 +119,8 @@ export class RecorderService {
     this.idleUnloadMs = options.idleUnloadMs ?? 5 * 60_000;
     /** @type {ReturnType<typeof setTimeout> | null} */
     this.idleUnloadTimer = null;
+    /** Recordings between stopRecording and their saved transcript. */
+    this.stoppingRecordings = 0;
     this.resolveWorkerPath =
       options.resolveWorkerPath ?? (() => path.join(__dirname, "transcription-worker.cjs"));
     // Injectable so unit tests run without electron.
@@ -587,7 +589,9 @@ export class RecorderService {
     if (!this.worker || isCloudTranscriptionModel(this.loadedModel?.modelId)) return;
     this.idleUnloadTimer = setTimeout(() => {
       this.idleUnloadTimer = null;
-      if (this.activeRecordings.size || this.backgroundRecordings.size) this.armIdleUnload();
+      // A recording being stopped has left activeRecordings but may still wait
+      // for its last segments; its stop re-arms the countdown when it ends.
+      if (this.activeRecordings.size || this.backgroundRecordings.size || this.stoppingRecordings) this.armIdleUnload();
       else this.stopTranscriber();
     }, this.idleUnloadMs);
     this.idleUnloadTimer.unref?.();
@@ -1020,6 +1024,7 @@ export class RecorderService {
   async stopRecording(recordingId) {
     const recording = this.activeRecordings.get(recordingId);
     if (!recording) throw new Error(`Unknown recording: ${recordingId}`);
+    this.stoppingRecordings += 1;
     try {
       recording.finishing ??= this.finishRecording(recordingId, recording);
       return await recording.finishing;
@@ -1029,6 +1034,7 @@ export class RecorderService {
       this.forgetRecordingStreams(recordingId);
       throw error;
     } finally {
+      this.stoppingRecordings -= 1;
       this.powerSessions.release(`recording:${recordingId}`);
       this.armIdleUnload();
     }
