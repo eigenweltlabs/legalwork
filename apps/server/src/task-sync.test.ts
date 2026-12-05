@@ -524,12 +524,15 @@ describe("task-sync", () => {
     await connect(config);
     const quiet = fakePlatform();
     expect(await heard(config, () => runTaskSync(config, { platform: quiet.platform }))).not.toContain("tasks");
-    const busy = fakePlatform({
-      pages: [{ tasks: [{ ...remoteTask({ id: "44444444-4444-4444-8444-444444444444" }), notes: [], submission: null }], nextCursor: null, hidden: [] }],
-    });
+    const page = { tasks: [{ ...remoteTask({ id: "44444444-4444-4444-8444-444444444444" }), notes: [], submission: null }], nextCursor: null, hidden: [] };
+    const busy = fakePlatform({ pages: [page] });
     expect(await heard(config, () => runTaskSync(config, { platform: busy.platform }))).toContain('"tasks":true');
-    // The next round lists the same (newest) task again, unchanged: nothing to announce.
-    expect(await heard(config, () => runTaskSync(config, { platform: busy.platform }))).not.toContain("tasks");
+    // The next round lists the same (newest) task again, unchanged, later: nothing to announce.
+    const again = fakePlatform({ pages: [page] });
+    expect(await heard(config, () => runTaskSync(config, { platform: again.platform }))).not.toContain("tasks");
+    // A hidden id this machine does not hold (or no longer holds) changes nothing either.
+    const unknown = fakePlatform({ pages: [{ tasks: [], nextCursor: null, hidden: ["55555555-5555-4555-8555-555555555555"] }] });
+    expect(await heard(config, () => runTaskSync(config, { platform: unknown.platform }))).not.toContain("tasks");
   });
 });
 

@@ -321,6 +321,11 @@ function justBefore(iso: string): string {
   return Number.isFinite(ms) ? new Date(ms - 1).toISOString() : iso;
 }
 
+/** A task as stored, apart from when it was last synced: every pull refreshes that time, even for an unchanged task. */
+function storedState(task: Task): string {
+  return JSON.stringify({ ...task, sync: { ...task.sync, syncedAt: null } });
+}
+
 async function pullChanges(
   platform: TaskSyncPlatform,
   client: IntakeClient,
@@ -355,17 +360,21 @@ async function pullChanges(
       if (arrival) noteArrival(store, after, arrival, arrival === "assigned" ? remote.updatedAt : "");
       if (newest === null || remote.updatedAt > newest) newest = remote.updatedAt;
       // Every round lists the newest task again (the cursor stops just before it): only a change counts.
-      if (known === null || JSON.stringify(known) !== JSON.stringify(after)) pulled += 1;
+      if (known === null || storedState(known) !== storedState(after)) pulled += 1;
     }
     for (const id of page.hidden) hiddenIds.add(id);
     pageCursor = page.nextCursor ?? undefined;
   } while (pageCursor !== undefined);
 
+  let hidden = 0;
   for (const id of hiddenIds) {
     // A task this machine took back from the firm (or never gave it) is its own.
-    if (store.getTask(id)?.sync.orgId) await store.removeTask(id);
+    // Only a task that leaves counts: the platform may name the same hidden ids again.
+    if (!store.getTask(id)?.sync.orgId) continue;
+    await store.removeTask(id);
+    hidden += 1;
   }
-  return { pulled, hidden: hiddenIds.size, cursor: newest === null ? since : justBefore(newest) };
+  return { pulled, hidden, cursor: newest === null ? since : justBefore(newest) };
 }
 
 const rounds = new Map<string, { promise: Promise<TaskSyncResult>; controller: AbortController; uploadOnly: boolean }>();
