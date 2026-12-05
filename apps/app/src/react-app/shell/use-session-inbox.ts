@@ -43,7 +43,9 @@ export function useSessionInbox(client: LegalworkServerClient | null, workspaces
       // full list downloads every thirty seconds to discover removed chats.
       for (const entry of previous) if (!ids.has(entry.sessionId)) changed.add(entry.workspaceId);
       previous = sessions;
-      const fullRefresh = Date.now() - lastFullRefresh >= 5 * 60_000;
+      // Every project's list is reloaded now and then to catch what the inbox cannot show; while the
+      // server announces chat changes that is every 30 minutes, otherwise every 5.
+      const fullRefresh = Date.now() - lastFullRefresh >= (useSyncEventsLive.getState().live ? 30 : 5) * 60_000;
       const targets = latest.current.workspaces.filter(workspace => (
         fullRefresh || changed.has(workspaceServerId(workspace)) ||
         inboxNeedsRefresh(sessions.filter(entry => entry.workspaceId === workspaceServerId(workspace)), latest.current.listed[workspace.id] ?? [])
