@@ -17,11 +17,15 @@ export function coreManifest(files: readonly { path: string; content: string }[]
     files: Object.fromEntries(files.map(file => [file.path, digest(file.content)])),
   };
 }
-export const CURRENT_CORE_MANIFEST = coreManifest(CORE_OPENCODE_FILES);
+let coreManifestCache: CoreManifest | undefined;
+/** Hashing the bundled core files (5 MB) waits for the first use, not the server import. */
+export function currentCoreManifest() {
+  return coreManifestCache ??= coreManifest(CORE_OPENCODE_FILES);
+}
 
 /** Immutable private receipts let later releases recognize their unchanged
  * predecessors without downloading old bundles or rewriting project copies. */
-export async function rememberCoreManifest(root: string, manifest = CURRENT_CORE_MANIFEST) {
+export async function rememberCoreManifest(root: string, manifest = currentCoreManifest()) {
   const directory = join(root, "manifests");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await writeFile(join(directory, `${manifest.bundle}.json`), JSON.stringify(manifest), { flag: "wx", mode: 0o600 })
@@ -38,7 +42,7 @@ async function originalManifest(project: string, library: string): Promise<CoreM
     if (!info.isFile() || info.isSymbolicLink() || info.size > 100 || info.size > 0 && info.blocks === 0) return;
     const bundle = (await readFile(path, "utf8")).trim();
     if (!/^[a-f0-9]{40}$/.test(bundle)) return;
-    if (bundle === CURRENT_CORE_MANIFEST.bundle) return CURRENT_CORE_MANIFEST;
+    if (bundle === currentCoreManifest().bundle) return currentCoreManifest();
     if (LEGACY_CORE_MANIFESTS[bundle]) return LEGACY_CORE_MANIFESTS[bundle];
     const manifestPath = join(library, "manifests", `${bundle}.json`), stat = await lstat(manifestPath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 64 * 1024) return;

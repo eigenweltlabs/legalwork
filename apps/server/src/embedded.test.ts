@@ -8,6 +8,8 @@ import { startServer } from "./server.js";
 import type { ServerConfig } from "./types.js";
 import { grantWikiAgentSession } from "./wiki/agent-access.js";
 import * as managedOpencode from "./managed-opencode.js";
+import * as projectAvailability from "./project-availability.js";
+import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { verifiedTestEngine } from "./opencode-candidate.test-support.js";
 
@@ -129,6 +131,55 @@ test.each(["first", "last", "only"])("an unavailable cloud project does not bloc
   expect(failure.message).toContain(`Folder: ${cloud}\n`);
   unavailable = false;
   expect((await fetch(`${server.url}/workspace/${cloudId}/project`, { headers })).status).toBe(200);
+}, 30_000);
+
+test("the server answers while Keep Downloaded is still requested; the engine starts only after it", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "embedded-pin-order-")));
+  await writeFile(join(root, "model-catalog-settings.json"), JSON.stringify({ onlineUpdatesEnabled: false }));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const previous = { ...process.env };
+  cleanup.push(async () => {
+    for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
+    Object.assign(process.env, previous);
+  });
+  for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "LEGALWORK_RUNTIME_DB", "LEGALWORK_TOKEN_STORE", "LEGALWORK_STORAGE_STORE"])
+    process.env[key] = join(root, key);
+  delete process.env.LEGALWORK_OPENCODE_BASE_URL;
+  delete process.env.OPENCODE_DB;
+  const workspace = join(root, "workspace");
+  await mkdir(workspace);
+  const sdk = join(root, "sdk"); await mkdir(sdk);
+  await writeFile(join(sdk, "package.json"), JSON.stringify({ opencode: { version: "2.1.4", runtime: "released-cli", providedModules: ["@opencode/plugin", "effect"] } }));
+  const spawned = join(root, "engine-spawned");
+  const { bin, candidateBuild } = await verifiedTestEngine(root, version => `${engine(version)}\nawait Bun.write(${JSON.stringify(spawned)}, "1");\n`);
+  const options = {
+    host: "127.0.0.1", port: 0, workspaces: [workspace],
+    configPath: join(root, "server.json"), logRequests: false,
+    projectsDirectory: join(root, "projects"),
+    token: "test-client", hostToken: "test-host", manageOpencode: true, opencodeBin: bin, opencodeCandidateBuild: candidateBuild, opencodeSdkDirectory: sdk,
+  };
+  // The first start registers the project with its own home; the second is a normal launch.
+  await (await startEmbeddedServer(options)).stop();
+  await rm(spawned, { force: true });
+  let release = () => {};
+  const pinned = new Promise<void>(resolve => { release = resolve; });
+  const pin = spyOn(projectAvailability, "keepProjectStateDownloaded").mockImplementation(() => pinned);
+  cleanup.push(async () => { pin.mockRestore(); });
+  let listening: (url: string) => void = () => {};
+  const listened = new Promise<string>(resolve => { listening = resolve; });
+  const started = startEmbeddedServer({ ...options, onListening: ({ url }) => listening(url) });
+  cleanup.push(async () => { release(); await (await started).stop(); });
+  const url = await listened;
+  expect(pin).toHaveBeenCalled();
+  expect((await fetch(`${url}/health`)).status).toBe(200);
+  expect((await fetch(`${url}/workspaces`, { headers: { Authorization: "Bearer test-client" } })).status).toBe(200);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(existsSync(spawned)).toBe(false);
+  release();
+  const server = await started;
+  expect(server.managedOpencodeStatus()?.running).toBe(true);
+  for (let attempt = 0; attempt < 100 && !existsSync(spawned); attempt++) await new Promise(resolve => setTimeout(resolve, 50));
+  expect(existsSync(spawned)).toBe(true);
 }, 30_000);
 
 test("managed agent authenticates wiki and storage tools after the preferred server port is occupied", async () => {
