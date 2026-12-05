@@ -26,6 +26,21 @@ These checks detect an older database restored against a newer retained head. A 
 
 A broken history remains blocked for inspection and restoration from a verified backup. Existing signed exports can still be verified through the standalone verification endpoint without opening the damaged Back Office store. No automatic repair, evidence deletion or whole-app restore is performed.
 
+## What a shared history read verifies
+
+This is the platform's and a firm data service's side (`data-service/core`, `back-office/revision-history.ts`). Every shared Back Office request, a history read included, runs under the firm's revision lock.
+
+**Until data-service-core 0.2.0**, every history page verified the firm's whole chain from its root: both Ed25519 signatures of every entry, every decrypted payload against its proof, every state transition, and the projection of every Back Office row against its signed state. It also loaded and parsed every record of the firm. The cost grew with the firm's records and its whole history (about 2.9 s on the platform for a firm with 915 records).
+
+**From 0.3.0**, a page of one record's history (or the model's) reads only that part of the chain:
+
+- **Chain, per worker.** The chain is the one every Back Office write already relies on: a worker verifies it from its root the first time it serves the firm (every signature, payload, transition), then only the entries added since. For older entries it compares, in SQL, a hash over the tuple version (`xmin:ctid`) of every entry up to its checkpoint; any update, deletion or re-insertion of an entry changes it and the worker verifies the whole chain from its root again. A new worker, a database restart or a new database instance starts from the root.
+- **Projection, per request.** As before, every request checks the projection of every Back Office row against the signed states (cached per tuple version, so unchanged rows cost a lookup).
+- **The entries shown, per request.** The record's own entries, the project links that name it as their matter, and the own entries of every record its states refer to through `matter` or a relation value, are read through the index `back_office_revision_entries_entity` (the entity key the signed proof already carries). Each one is decrypted and its payload checked against its signed proof again; per entity they must replay from an empty state to that entity's verified commitment, so an entry missing from the index read fails the request; the tuple-version hash is checked again after reading.
+- **Exports and saved-view histories** still verify the whole chain from its root on every request.
+
+**The gap.** Between two root verifications on the same worker, an entry is trusted when its tuple version is unchanged. Changing an entry's content without changing its tuple version needs write access to PostgreSQL's data files themselves (not through SQL); such a change would be found by the next root verification (a new worker, a restart, an export) but not by a history page in between. Through SQL, including a superuser with triggers off, any change to an entry or a row is detected on the next request, as before. A page also no longer re-checks the signatures of entries it does not show; their tampering through SQL is detected through the tuple-version hash and fails the page.
+
 ## Permissions and synchronization
 
 History and exports apply both historical and current permissions, including financial/private fields, related matters and project visibility. Model administration alone does not grant financial access. Original payloads are disclosed only when the complete original is authorized; filtered displays never masquerade as original signed payloads. Stable event cursors support pagination. Shared history always checks current platform permissions and never falls back to stale device history when the platform is old, unavailable or denies access.

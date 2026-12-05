@@ -33,3 +33,12 @@ it("passes a policy change to the firm's machines only, and ignores kinds it doe
   expect(firm).toEqual(["resync", "policy", "projects", "wikis", "hub"]);
   expect(other).toEqual(["resync"]);
 });
+
+it("passes the desktop state's kinds: models, entitlements, settings and storage", async () => {
+  const firm: PokeKind[] = [];
+  subscribeToSyncPokes("org_state", (kind) => firm.push(kind));
+  await vi.waitFor(() => expect(firm).toEqual(["resync"]));
+  for (const kind of ["models", "entitlements", "settings", "storage", "desktopState"])
+    pg.clients[0].emit("notification", { channel: "eigenwelt_sync", payload: JSON.stringify({ org: "org_state", kind }) });
+  expect(firm).toEqual(["resync", "models", "entitlements", "settings", "storage"]);
+});
