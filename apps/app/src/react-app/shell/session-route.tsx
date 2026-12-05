@@ -707,7 +707,8 @@ export function SessionRoute() {
   useHostApprovalSync(client, workspaces, selectedSessionId);
   useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadWorkspaceSessionsInBackground);
   useEffect(() => {
-    if (!client || detached) return;
+    // The desktop app, which runs whenever the Office pane does, claims and shows reminders.
+    if (!client || detached || isOfficeAddinRuntime()) return;
     let cancelled = false;
     const poll = async () => {
       try {

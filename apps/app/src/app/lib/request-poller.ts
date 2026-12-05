@@ -1,3 +1,5 @@
+import { isOfficeAddinRuntime } from "./runtime-env";
+
 type PollOptions = {
   intervalMs: number | (() => number | false);
   maxBackoffMs?: number;
@@ -17,7 +19,9 @@ export function startRequestPolling(run: (signal: AbortSignal) => Promise<unknow
     return () => clearTimeout(timer);
   });
   const hidden = () => options.pauseWhenHidden !== false && typeof document !== "undefined" && document.visibilityState === "hidden";
-  const interval = () => typeof options.intervalMs === "function" ? options.intervalMs() : options.intervalMs;
+  // The Office pane runs a poll only when woken (a server event, focus,
+  // becoming visible) or to retry a failure: no timers while it sits idle.
+  const interval = () => isOfficeAddinRuntime() ? false : typeof options.intervalMs === "function" ? options.intervalMs() : options.intervalMs;
 
   const wake = () => {
     if (controller.signal.aborted) return;

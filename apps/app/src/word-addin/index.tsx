@@ -57,21 +57,26 @@ function applyAnalyticsIdentity(data: { analyticsDistinctId?: unknown; analytics
   setAnalyticsConsentOverride(data.analyticsEnabled === true);
 }
 
-// Re-read the identity every minute so a desktop consent change reaches an
-// already-open pane.
-const ANALYTICS_IDENTITY_POLL_MS = 60_000;
+// Re-read the identity whenever the pane is used again (at most once a
+// minute) so a desktop consent change reaches an already-open pane without a
+// timer running while it sits idle.
+const ANALYTICS_IDENTITY_MIN_AGE_MS = 60_000;
+let analyticsIdentityReadAt = 0;
 let analyticsIdentityPollStarted = false;
 function startAnalyticsIdentityPoll() {
   if (analyticsIdentityPollStarted) return;
   analyticsIdentityPollStarted = true;
-  setInterval(() => {
+  analyticsIdentityReadAt = Date.now();
+  window.addEventListener("focus", () => {
+    if (Date.now() - analyticsIdentityReadAt < ANALYTICS_IDENTITY_MIN_AGE_MS) return;
+    analyticsIdentityReadAt = Date.now();
     void fetch("/word-addin/bootstrap", { cache: "no-store" })
       .then((response) => (response.ok ? (response.json() as Promise<Record<string, unknown>>) : null))
       .then((data) => {
         if (data) applyAnalyticsIdentity(data);
       })
       .catch(() => undefined);
-  }, ANALYTICS_IDENTITY_POLL_MS);
+  });
 }
 
 /**
