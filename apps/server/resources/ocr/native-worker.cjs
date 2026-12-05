@@ -2,6 +2,10 @@
 // The host supplies model paths. Native libraries and the OCR pipeline ship with the application, never downloaded here.
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
+const { availableParallelism } = require("node:os");
+
+// At most 2 compute threads, and 2 cores left for the window, chats and the engine (1 thread on 2 cores).
+const threads = Math.min(2, Math.max(1, availableParallelism() - 2));
 const { createCanvas, loadImage } = require("@napi-rs/canvas");
 const ort = require("onnxruntime-node");
 const { PaddleOcrService, normalizeInputToRgb } = require("paddleocr");
@@ -24,7 +28,7 @@ async function load() {
   dictionary.push(" ");
   return PaddleOcrService.createInstance({
     ort: { Tensor: ort.Tensor, InferenceSession: { create: buffer => ort.InferenceSession.create(buffer, {
-      executionProviders: ["cpu"], intraOpNumThreads: 4, interOpNumThreads: 1,
+      executionProviders: ["cpu"], intraOpNumThreads: threads, interOpNumThreads: 1,
     }) } },
     modelPreset: "PP-OCRv6_small",
     detection: { modelBuffer: modelBuffer(manifest.det), maxSideLength: 960, limitType: "max" },
