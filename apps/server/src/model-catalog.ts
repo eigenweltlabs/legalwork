@@ -152,8 +152,17 @@ export function modelCatalogFor(config: ServerConfig) {
   return catalog;
 }
 
+// The catalog is several MB of JSON. Serialising it per request blocked the server's
+// event loop for 0.6 s in the lab; it changes at most once per refresh, so keep its bytes.
+const serializedCatalogs = new WeakMap<object, Uint8Array>();
+function serializedCatalog(catalog: CatalogCache["catalog"]) {
+  let body = serializedCatalogs.get(catalog);
+  if (!body) serializedCatalogs.set(catalog, body = new TextEncoder().encode(JSON.stringify(catalog)));
+  return body;
+}
+
 export async function modelCatalogResponse(catalog: ModelCatalog) {
-  try { return Response.json(await catalog.get(), { headers: { "Cache-Control": "no-store" } }); }
+  try { return new Response(serializedCatalog(await catalog.get()), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }); }
   catch { return Response.json({ error: "model catalog unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } }); }
 }
 
