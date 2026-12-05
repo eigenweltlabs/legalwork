@@ -272,6 +272,8 @@ export type EigenweltEntitlementsView = {
   connected: boolean;
   /** Temporary refresh failure; the saved account remains connected. */
   reconnecting?: boolean;
+  /** The platform could not be reached: the plan shown is the last known one. */
+  offline?: boolean;
   /**
    * Fingerprint of the model list the server currently serves (admins turn
    * models on and off on the platform); null when not connected. Only the
