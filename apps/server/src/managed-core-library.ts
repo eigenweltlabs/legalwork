@@ -8,10 +8,11 @@ import { Schema } from "effect";
 import { ensureCoreOpencodeFiles } from "./workspace-init.js";
 import type { ServerConfig } from "./types.js";
 import { rememberCoreManifest } from "./core-bundle.js";
+import { CORE_LIBRARY_FOLDER } from "./skill-index.js";
 
 export function managedCoreLibraryRoot(config: ServerConfig) {
   // A project shared by the desktop and CLI must reference the same skill files.
-  return join(runtimeStorageDir(config), "capability-library");
+  return join(runtimeStorageDir(config), CORE_LIBRARY_FOLDER);
 }
 
 /** App-owned bundled files have one private home. Project and personal files

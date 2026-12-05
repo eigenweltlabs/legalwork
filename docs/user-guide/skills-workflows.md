@@ -13,7 +13,7 @@ Open **Workflows** in the main sidebar. Use its **Workflows**, **Review prompts*
 ## Create and edit
 
 1. Open **Workflows**, choose the local library and create a workflow.
-2. In **Details**, enter its name and description. Explain when it should be used, for example: "Review an incoming NDA against our mutual NDA playbook."
+2. In **Details**, enter its name and description. Explain when it should be used, for example: "Review an incoming NDA against our mutual NDA playbook." To decide whether a skill or workflow fits, a chat sees only its name and about the first 100 characters of the description, so put the deciding words first. The full instructions load when it is used.
 3. In **Instructions**, describe the inputs, steps, evidence requirements and output. A useful sequence is: read the attached agreement and playbook, identify deviations, cite clauses, and save an issues list. State what the assistant should ask when facts are missing.
 4. In **Files**, attach reusable templates, playbooks and examples. Keep matter-specific agreements in the project or run's inputs unless deliberately making them reusable.
 5. Select **Create** or **Save**. Resolve validation errors and the unsaved-changes prompt before leaving. Test the workflow on a representative document and inspect the result.

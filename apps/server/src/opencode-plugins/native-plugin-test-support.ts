@@ -1,5 +1,8 @@
 import type { Plugin } from "@opencode/plugin";
 import type { Info, ToolContext, ToolEditor } from "@opencode/plugin/promise/tool";
+import type { SkillEditor } from "@opencode/plugin/promise/skill";
+import type { Skill } from "@opencode/schema/skill";
+import type { Types } from "effect";
 import type { OpenCodeContext } from "./office-plugin-shared.js";
 import type { NativePermissionRule } from "../agent-sandbox/permissions.js";
 
@@ -15,6 +18,21 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
   const permissions: unknown[] = [];
   const interrupts: string[] = [];
   let models: Array<{ id: string; providerID: string; capabilities: { input: string[] } }> = [];
+  // Like the engine's State: every read rebuilds from the loaded skills by applying each transform in order.
+  let skills: Skill.Info[] = [];
+  const skillTransforms: Array<(editor: SkillEditor) => void> = [];
+  const listSkills = () => {
+    const current = new Map<string, Types.DeepMutable<Skill.Info>>(skills.map(skill => [skill.id, { ...skill }]));
+    const skillEditor: SkillEditor = {
+      list: () => [...current.values()],
+      get: id => current.get(id),
+      add: skill => { current.set(skill.id, { ...skill }); },
+      update: (id, update) => { const skill = current.get(id); if (skill) update(skill); },
+      remove: id => { current.delete(id); },
+    };
+    for (const transform of skillTransforms) transform(skillEditor);
+    return [...current.values()];
+  };
   const synthetics: Array<{ sessionID: string; text: string; metadata?: unknown }> = [];
   const prompts: Array<{ sessionID: string; text: string; metadata?: unknown }> = [];
   const streams = new Set<ReadableStreamDefaultController<unknown>>();
@@ -66,6 +84,13 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
         if (!(input.resources.length === 1 && input.resources[0] === "*")) await permissionHandler?.({ permission: input.action, patterns: [...input.resources], always: input.save ? [...input.save] : [], metadata: input.metadata ?? {} });
       } };
       if (property === "model") return { list: async () => ({ data: models }) };
+      if (property === "skill") return {
+        list: async () => ({ location: { directory }, data: listSkills() }),
+        transform: async (callback: (editor: SkillEditor) => void) => {
+          skillTransforms.push(callback);
+          return { dispose: async () => { skillTransforms.splice(skillTransforms.indexOf(callback), 1); } };
+        },
+      };
       if (property === "mcp") return { list: async (input: unknown) => {
         mcpRequests.push(input);
         if (mcpFailure) throw mcpFailure;
@@ -92,6 +117,8 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
   return {
     ctx, tools, histories, sessions, permissions, interrupts, synthetics, prompts, mcpRequests,
     models: (next: typeof models) => { models = next; },
+    skills: (next: Skill.Info[]) => { skills = next; },
+    listSkills,
     failSynthetic: (error: unknown) => { syntheticFailure = error; },
     mcp: (statuses: Record<string, { status: string }>) => { mcpStatuses = statuses; },
     failMcp: (error: unknown) => { mcpFailure = error; },
