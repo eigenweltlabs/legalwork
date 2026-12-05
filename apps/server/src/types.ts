@@ -172,6 +172,9 @@ export interface ServerConfig {
   engineProjectTrustRequired?: boolean;
   /** Host-owned source policy. Managed engines ignore project/ancestor native discovery. */
   engineConfigurationMode?: "managed" | "native-project";
+  /** Host-owned: publish a project's engine configuration on its first use instead of
+   * every project's on each start and global change. Unpublished projects stay unadmitted. */
+  engineProjectsOnDemand?: boolean;
   managedEngineStorageDirectory?: string;
   /** Host-owned history identity and current owned connection; never client configuration. */
   managedImageAffinity?: (workspace: WorkspaceInfo) => import("./managed-image-affinity.js").ManagedImageAffinity | undefined;

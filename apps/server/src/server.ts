@@ -235,7 +235,9 @@ import {
   readEngineEigenweltProvider,
   writeLegalworkRuntimeConfigFile,
   publishRuntimeConfigChanges,
+  activeEngineProjects,
 } from "./legalwork-runtime-config.js";
+import { awaitRegisteredEngineProjects } from "./project-engine-registration.js";
 import { discoverProviderModels } from "./provider-model-discovery.js";
 import { createCustomProviderModelRefresh, providerBaseURL, readModelRefreshSettings, readStoredProviderApiKey } from "./custom-provider-model-refresh.js";
 import { runtimeEngineConfiguration, upgradeRuntimeConfigRecord } from "./runtime-config-upgrade.js";
@@ -1405,7 +1407,10 @@ export async function proxyOpencodeRequest(input: NativeProxyInput) {
   const method = input.request.method.toUpperCase();
   const stopping = method === "POST" && /^\/session\/[^/]+\/interrupt$/.test(path);
   const passive = method === "GET" && (path === "/info" || path === "/event");
-  if (input.workspace && !stopping && !passive) await assertEngineProjectReady(input.config, input.workspace);
+  if (input.workspace && !stopping && !passive) {
+    if (!(method === "GET" && /^\/session(?:\/[^/]+\/message)?$/.test(path))) await awaitRegisteredEngineProjects(input.config, input.workspace);
+    await assertEngineProjectReady(input.config, input.workspace);
+  }
   const control = path.match(/^\/experimental\/mcp\/([^/]+)\/(connect|disconnect)$/);
   if (control && method === "POST") return mcpRecovery(input.config).mutate(control[1], () => forwardOpencodeRequest(input));
   const oauth = path.match(/^\/integration\/([^/]+)\/connect\/oauth(?:\/([^/]+)(\/complete)?)?$/);
@@ -1990,7 +1995,7 @@ function createRoutes(
     if (primary) {
       await writeLegalworkRuntimeConfigFile(config, primary.id);
       idleWorkspaceReloads = idleWorkspaceReloads.then(async () => {
-        for (const workspace of config.workspaces) {
+        for (const workspace of activeEngineProjects(config)) {
 
           try {
             if (!(await workspaceEngineBusy(config, workspace))) await reloadOpencodeEngine(config, workspace);
@@ -2448,7 +2453,8 @@ function createRoutes(
     const affected = global ? config.workspaces : [workspace];
     for (const target of affected) {
       for (const reason of ["skills", "agents", "commands", "mcp"] satisfies Array<"skills" | "agents" | "commands" | "mcp">) emitReloadEvent(ctx.reloadEvents, target, reason);
-      await syncRuntimeMcpToOpencodeEngine(config, target).catch(() => undefined);
+      // Projects not yet published read the new definitions on first use.
+      if (activeEngineProjects(config).includes(target)) await syncRuntimeMcpToOpencodeEngine(config, target).catch(() => undefined);
     }
     return jsonResponse({ item: imported, preview: plan.preview });
   });
@@ -5427,10 +5433,23 @@ function resolveWorkspaceMetadata(config: ServerConfig, id: string): WorkspaceIn
     throw new ApiError(404, "workspace_not_found", "Workspace not found");
   }
   const path = resolve(workspace.path);
-  if (!config.authorizedRoots.some(root => path === resolve(root) || path.startsWith(resolve(root) + sep))) {
+  if (!pathUnderAuthorizedRoot(config.authorizedRoots, path)) {
     throw new ApiError(403, "workspace_unauthorized", "Workspace is not authorized");
   }
   return { ...workspace, path };
+}
+
+// Called for every project on polled routes: look up the path's ancestors in
+// the resolved roots instead of resolving every root for every project.
+const resolvedAuthorizedRoots = new WeakMap<string[], { key: string; roots: Set<string> }>();
+function pathUnderAuthorizedRoot(roots: string[], path: string): boolean {
+  const key = `${roots.length}\0${roots[0] ?? ""}\0${roots.at(-1) ?? ""}`;
+  let cached = resolvedAuthorizedRoots.get(roots);
+  if (cached?.key !== key) { cached = { key, roots: new Set(roots.map(root => resolve(root))) }; resolvedAuthorizedRoots.set(roots, cached); }
+  for (let current = path; ; current = dirname(current)) {
+    if (cached.roots.has(current) && (current === path || dirname(current) !== current)) return true;
+    if (dirname(current) === current) return false;
+  }
 }
 
 async function resolveWorkspace(config: ServerConfig, id: string): Promise<WorkspaceInfo> {
@@ -5782,7 +5801,7 @@ function applyOrgPolicyToEngines(config: ServerConfig): void {
   const primary = config.workspaces?.[0]?.id;
   const state = orgPolicyReloads.get(config) ?? { pending: new Set<string>(), attempts: 0, timer: null };
   orgPolicyReloads.set(config, state);
-  for (const workspace of config.workspaces) state.pending.add(workspace.id);
+  for (const workspace of activeEngineProjects(config)) state.pending.add(workspace.id);
   state.attempts = 0;
   const run = () => {
     state.timer = null;
@@ -5881,8 +5900,10 @@ function parseMcpScope(value: unknown): McpScope {
   throw new ApiError(400, "invalid_payload", 'scope must be "global" or "workspace"');
 }
 
+// Only projects whose engine configuration is published: the others load the
+// current shared settings when they are first used.
 function otherLocalWorkspaces(config: ServerConfig, origin: WorkspaceInfo): WorkspaceInfo[] {
-  return config.workspaces.filter((workspace) => workspace.id !== origin.id);
+  return activeEngineProjects(config).filter((workspace) => workspace.id !== origin.id);
 }
 
 // Local workspaces share one managed engine, so a shared connector is
