@@ -25,6 +25,7 @@ import { PendingStatus } from "./pending-status";
 import { JevSearchCard } from "./review/jev-search-card";
 import { ReviewToolCard, ReviewToolGroup } from "./review/review-card";
 import { SubagentToolRows } from "./subagent-tool-row";
+import { VirtualTranscript } from "./virtual-transcript";
 "use memo";
 
 
@@ -1056,6 +1057,8 @@ interface SessionMessageListProps {
   /** Active text generation, computed before complete-bubble buffering. */
   assistantTyping?: boolean
   retryStatus?: RetryStatus | null
+  /** The transcript's scroll container. When given, only rows near the viewport are rendered. */
+  scrollRef?: React.RefObject<HTMLDivElement | null>
 }
 
 type PlainTextMessageListProps = {
@@ -1079,8 +1082,14 @@ export function MessageList(props: SessionMessageListProps | PlainTextMessageLis
   return <SessionMessageList {...props} />;
 }
 
-function SessionMessageList({ showWelcome = true, welcomeVariant, eigenweltPlan = null, messages: rawMessages, status, assistantTyping, retryStatus, renderUsageLimit }: SessionMessageListProps) {
-  const { assistantChat, showThinking } = useMessageList();
+type MessageListItem = ReturnType<typeof groupMessages>[number]
+const itemMessages = (item: MessageListItem) => isMessageGroup(item) ? item.messages.map(entry => entry.message) : [item.message]
+const itemKey = (item: MessageListItem) => (isMessageGroup(item) ? item.messages[0]?.message.id : item.message.id) ?? "empty-assistant-group"
+const itemMessageIds = (item: MessageListItem) => itemMessages(item).map(message => message.id)
+const estimateItemSize = (item: MessageListItem) => isMessageGroup(item) ? 320 : 96
+
+function SessionMessageList({ showWelcome = true, welcomeVariant, eigenweltPlan = null, messages: rawMessages, status, assistantTyping, retryStatus, renderUsageLimit, scrollRef }: SessionMessageListProps) {
+  const { assistantChat, showThinking, sessionId } = useMessageList();
   const messages = React.useMemo(() => assistantChat ? assistantChatMessages(rawMessages) : rawMessages, [assistantChat, rawMessages]);
   const reactions = React.useMemo(() => assistantChat ? assistantReactions(rawMessages) : new Map<string, string>(), [assistantChat, rawMessages]);
   useViewGenerations(messages, status);
@@ -1109,6 +1118,37 @@ function SessionMessageList({ showWelcome = true, welcomeVariant, eigenweltPlan 
     return lastItem && isMessageGroup(lastItem) && hasToolRunTail(lastItem.messages, showThinking);
   }, [lastItem, showThinking]);
 
+  const renderItem = (item: MessageListItem) => {
+    if (isMessageGroup(item)) {
+      return (
+        <MessageGroup
+          key={itemKey(item)}
+          items={item.messages}
+          lastMessageIndex={item === lastItem ? messages.length - 1 : -1}
+          promptId={promptIds.get(item)}
+          isStreaming={isStreaming}
+          showTyping={showAssistantTyping && item === lastItem}
+        />
+      )
+    }
+
+    const isLastMessage = item.index === messages.length - 1
+    const isLastStep =
+      !messages[item.index + 1] || messages[item.index + 1].role !== item.message.role
+
+    return (
+      <div key={item.message.id}>
+        <MessageComponent
+          message={item.message}
+          reaction={reactions.get(item.message.id)}
+          isLastMessage={isLastMessage}
+          isStreaming={isLastMessage && isStreaming}
+          isLastStep={isLastStep}
+        />
+      </div>
+    )
+  }
+
   return (
     <UsageLimitRendererContext.Provider value={renderUsageLimit ?? null}>
     <EigenweltBudgetPlanContext.Provider value={eigenweltPlan}>
@@ -1116,37 +1156,11 @@ function SessionMessageList({ showWelcome = true, welcomeVariant, eigenweltPlan 
     <div className={messageListClass}>
       {showWelcome && messages.length === 0 && <SessionWelcome variant={welcomeVariant} />}
 
-      {items.map((item) => {
-        if (isMessageGroup(item)) {
-          const key = item.messages[0]?.message.id ?? "empty-assistant-group"
-          return (
-            <MessageGroup
-              key={key}
-              items={item.messages}
-              lastMessageIndex={item === lastItem ? messages.length - 1 : -1}
-              promptId={promptIds.get(item)}
-              isStreaming={isStreaming}
-              showTyping={showAssistantTyping && item === lastItem}
-            />
-          )
-        }
+      {scrollRef ? (
+        <VirtualTranscript items={items} scrollRef={scrollRef} sessionId={sessionId} itemKey={itemKey}
+          messageIds={itemMessageIds} estimateSize={estimateItemSize} renderItem={renderItem} />
+      ) : items.map(renderItem)}
 
-        const isLastMessage = item.index === messages.length - 1
-        const isLastStep =
-          !messages[item.index + 1] || messages[item.index + 1].role !== item.message.role
-
-        return (
-          <div key={item.message.id}>
-            <MessageComponent
-              message={item.message}
-              reaction={reactions.get(item.message.id)}
-              isLastMessage={isLastMessage}
-              isStreaming={isLastMessage && isStreaming}
-              isLastStep={isLastStep}
-            />
-          </div>
-        )
-      })}
 
       {assistantChat ? (showAssistantTyping && <AssistantTypingBubble key="assistant-typing" />) : status === "streaming" && !hasActivityTail && <LoadingMessage activeTool={activeTool} />}
       {retryStatus ? <Message className="not-prose flex w-full min-w-0"><RetryStatusCard status={retryStatus} /></Message> : null}
