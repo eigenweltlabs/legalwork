@@ -243,7 +243,7 @@ export function registerWikiRoutes(options: Options): WikiStore {
     const items: WikiVault[] = [];
     for (const wiki of await store.list()) if (visible(ctx, wiki)) {
       try { await options.ensureWikiReadable?.(ctx, wiki); } catch { continue; }
-      try { items.push(await vault(ctx, await store.snapshot(wiki.id))); }
+      try { items.push(await vault(ctx, await store.listedSnapshot(wiki.id))); }
       catch (error) {
         // A disconnected local folder must not hide the other wikis or prevent reconnecting it.
         const status = options.getSyncStatus ? await options.getSyncStatus(wiki.id) : { state: "error", lastSyncedAt: null, error: error instanceof Error ? error.message : "Wiki folder unavailable.", conflicts: [] };
