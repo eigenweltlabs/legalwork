@@ -22,7 +22,7 @@ export function preloadFileEditors() {
   const queue = [loadTextEditor, loadSpreadsheetEditor, loadMarkdownPanel];
   const next = () => {
     const load = queue.shift();
-    if (load) requestIdleCallback(() => { void load().then(next, next); }, { timeout: 10_000 });
+    if (load) requestIdleCallback(() => { void load().then(next, next); }, { timeout: 1_000 });
   };
   next();
 }
