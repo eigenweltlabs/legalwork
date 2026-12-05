@@ -136,6 +136,12 @@ export async function registerGuidance(ctx: Plugin.Context, entries: Guidance[])
     const fresh = due.filter(entry => !content.some(part => part.type === "text" && guideTextInHistoryText(part.text, entry.topic)));
     for (const entry of due) markGuidanceDelivered(event.sessionID, entry.topic);
     if (!fresh.length) return;
-    event.result = { ...event.result, content: [...fresh.map(entry => ({ type: "text" as const, text: guidanceBlock(entry) })), ...content] };
+    // The metadata attests the added blocks, so the window shows (and parses
+    // result cards from) the tool's own output only, as for app-state reminders.
+    const previous: unknown = event.result.metadata?.legalworkGuides;
+    const guides = previous && typeof previous === "object" && !Array.isArray(previous) ? Object.fromEntries(Object.entries(previous)) : {};
+    event.result = { ...event.result,
+      content: [...fresh.map(entry => ({ type: "text" as const, text: guidanceBlock(entry) })), ...content],
+      metadata: { ...event.result.metadata, legalworkGuides: { ...guides, ...Object.fromEntries(fresh.map(entry => [entry.topic, entry.text])) } } };
   }
 }
