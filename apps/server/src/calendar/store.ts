@@ -19,6 +19,10 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 type WriteLinks = (db: SqliteHandle, id: string) => void;
 export class CalendarStore {
   private constructor(private db: SqliteHandle) {}
+  private readonly parsedForReminders = new Map<string, { data: string; item: CalendarItem }>();
+  // Every change of stored entries goes through this class: bumped on each one, it tells cached lists apart.
+  private generation = 0;
+  private readonly withReminders = new Map<string, { generation: number; items: CalendarItem[] }>();
   static async open(path: string) {
     await mkdir(dirname(path), { recursive: true });
     const db = await openSqlite(path);
@@ -39,6 +43,28 @@ export class CalendarStore {
   }
   list(projectId: string, deleted = false): CalendarItem[] {
     return this.db.all("SELECT data FROM calendar_items WHERE project_id = ?", [projectId]).map(row => CalendarItemSchema.parse(JSON.parse(String(row.data)))).filter(item => deleted || !item.deletedAt);
+  }
+  /**
+   * Active entries that have reminders: the only ones the reminder claim can act on (imported entries have none).
+   * The claim runs every minute over all projects, so the text test skips entries without reminders before
+   * parsing; the list is kept until any entry changes, parsed entries until their stored text changes. Callers must not modify the result.
+   */
+  listWithReminders(projectId: string): readonly CalendarItem[] {
+    const cached = this.withReminders.get(projectId);
+    if (cached?.generation === this.generation) return cached.items;
+    const items: CalendarItem[] = [];
+    for (const row of this.db.all(`SELECT id, data FROM calendar_items WHERE project_id = ? AND instr(data, '"reminders":[]') = 0`, [projectId])) {
+      const id = String(row.id), data = String(row.data), parsed = this.parsedForReminders.get(id);
+      let item = parsed?.data === data ? parsed.item : null;
+      if (!item) {
+        item = CalendarItemSchema.parse(JSON.parse(data));
+        if (this.parsedForReminders.size >= 10000) this.parsedForReminders.clear();
+        this.parsedForReminders.set(id, { data, item });
+      }
+      if (item.status === "active" && !item.deletedAt && item.reminders.length) items.push(item);
+    }
+    this.withReminders.set(projectId, { generation: this.generation, items });
+    return items;
   }
   get(projectId: string, id: string): CalendarItem {
     const row = this.db.get("SELECT data FROM calendar_items WHERE project_id = ? AND id = ?", [projectId, id]);
@@ -79,6 +105,7 @@ export class CalendarStore {
       const current = old ? CalendarItemSchema.parse(JSON.parse(String(old.data))) : null;
       if (expected !== undefined && current?.revision !== expected) throw new ApiError(409, "calendar_conflict", "This deadline changed. Review the current entry before saving.", { current });
       if (current && (current.uid !== item.uid || current.projectId !== item.projectId)) throw new ApiError(409, "calendar_identity", "Calendar identity cannot change.");
+      this.generation++;
       this.db.run(`INSERT INTO calendar_items (id, project_id, uid, data, remote_revision, dirty, replica) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET data = excluded.data, remote_revision = CASE WHEN ? IS NULL THEN calendar_items.remote_revision ELSE excluded.remote_revision END,
         dirty = excluded.dirty, replica = CASE WHEN ? IS NULL THEN calendar_items.replica ELSE excluded.replica END`,
@@ -294,6 +321,7 @@ export class CalendarStore {
   withdraw(projectId: string, keepLocal: boolean) {
     if (keepLocal) this.db.run("UPDATE calendar_items SET replica = 0, remote_revision = 0, dirty = 1 WHERE project_id = ?", [projectId]);
     else this.db.run("DELETE FROM calendar_items WHERE project_id = ? AND replica = 1", [projectId]);
+    this.generation++;
   }
   createFeed(projectId: string | null) {
     const token = `${randomUUID()}${randomUUID()}`;
@@ -316,7 +344,14 @@ export class CalendarStore {
   removeSubscription(account: string, workspaceId: string | null) {
     this.db.run("DELETE FROM calendar_subscriptions WHERE account = ? AND scope = ?", [account, workspaceId ?? ""]);
   }
-  enqueueReminder(key: string, data: unknown) { this.db.run("INSERT INTO calendar_reminders (key, data) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data WHERE delivered = 0", [key, JSON.stringify(data)]); }
+  enqueueReminder(key: string, data: unknown) { this.enqueueReminders([{ key, data }]); }
+  /** One write for a whole claim, and none for a reminder that is already queued unchanged. */
+  enqueueReminders(reminders: { key: string; data: unknown }[]) {
+    if (!reminders.length) return;
+    // One statement for all of them: preparing a statement per reminder cost more than writing it.
+    this.db.run(`INSERT INTO calendar_reminders (key, data) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?) WHERE true
+      ON CONFLICT(key) DO UPDATE SET data = excluded.data WHERE delivered = 0 AND data <> excluded.data`, [JSON.stringify(reminders.map(({ key, data }) => [key, JSON.stringify(data)]))]);
+  }
   claimReminders(allowedProjects?: Set<string>, userId: string | null = null) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
