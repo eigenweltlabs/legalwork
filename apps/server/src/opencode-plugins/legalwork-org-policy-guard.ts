@@ -73,6 +73,9 @@ export const LegalWorkOrgPolicyGuard = Plugin.define({ id: "legalwork.org-policy
     const guard = await readGuard(), connector = blockedConnector(guard, event.tool);
     if (connector) throw refusal(guard.orgName, 'the connector "' + connector + '"');
   });
+  // The model request of this prompt needs the policy ~0.1 s later: refresh it
+  // now, in parallel with the other prompt hooks, instead of in series then.
+  await ctx.session.hook("prompt", () => { void readGuard().catch(() => {}); });
   await ctx.session.hook("model.request", async event => {
     const guard = await readGuard();
     if (guard.allowedProviders && !guard.allowedProviders.includes(event.model.providerID)) throw refusal(guard.orgName, 'the AI provider "' + event.model.providerID + '"');

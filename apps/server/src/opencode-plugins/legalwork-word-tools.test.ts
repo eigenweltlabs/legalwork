@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import LegalWorkWordTools, { isOpenWordFilePipelineCall } from "./legalwork-word-tools.js";
-import { nativePluginTestRuntime } from "./native-plugin-test-support.js";
+import { nativePluginTestRuntime, systemWithGuides } from "./native-plugin-test-support.js";
 
 const OPEN_DOCUMENT = "/Users/lawyer/Matter/NDA Example.docx";
 
@@ -20,7 +20,7 @@ async function modelContext(runtime: Awaited<ReturnType<typeof wordRuntime>>) {
   await runtime.hook("session", "context", system);
   const start = runtime.prompts.length;
   await runtime.hook("session", "prompt", { sessionID: "ses_word", messageID: "msg_test", prompt: { text: "Edit the document" }, delivery: "steer" });
-  return { system: system.system.map(part => part.text).join("\n"), reminder: runtime.prompts.slice(start).map(message => message.text).join("\n") };
+  return { system: systemWithGuides(system.system), reminder: runtime.prompts.slice(start).map(message => message.text).join("\n") };
 }
 
 function contentText(content: unknown): string {

@@ -1,4 +1,4 @@
-import { registerPrimaryContext } from "./native-review-worker.js";
+import { registerGuidance } from "./plugin-guidance.js";
 import { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 
@@ -147,16 +147,15 @@ export default Plugin.define({
   async setup(ctx) {
     const cleanup = await registerAppStateReminders(ctx, {
       topic: "word-pane",
-      read: async (_sessionID, directory) => {
-        const pane = await officePaneIfKnown("word", directory);
+      read: async (_sessionID, directory, step) => {
+        const pane = await officePaneIfKnown("word", directory, step);
         if (pane === undefined) return null;
         return pane ? wordModeInstruction(pane.documentUrl) : "";
       },
       cleared: "The LegalWork pane in Microsoft Word is no longer connected. Earlier Word reminders no longer apply; word_* tools are unavailable until the user opens the pane again.",
     });
-    await registerPrimaryContext(ctx, (event) => {
-      event.system.push({ type: "text", text: WORD_TOOLS_INSTRUCTION });
-    });
+    await registerGuidance(ctx, [{ topic: "word", text: WORD_TOOLS_INSTRUCTION, tools: tool => tool.startsWith("word_") || tool.startsWith("inapp_docx_"),
+      summary: "Word: try inapp_docx_read_document first for an open document; otherwise word_* tools via the Word pane (tracked changes)." }]);
     await ctx.tool.hook("execute.before", async (event) => {
       if (!["shell", "legalwork_shell", "subagent"].includes(event.tool)) return;
       if (!event.input || typeof event.input !== "object" || Array.isArray(event.input)) return;
