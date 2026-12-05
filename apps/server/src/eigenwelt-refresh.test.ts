@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { parseEigenweltEntitlements } from "./eigenwelt-auth.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import {
-  ensureFreshPlatformToken, onReconnected, readFreshEntitlementsView, reconnectNow, revokeEigenweltConnection,
+  ensureFreshPlatformToken, onReconnected, readFreshEntitlementsView, reconnectNow, reconnectWaitingProfiles,
+  revokeEigenweltConnection,
 } from "./eigenwelt-refresh.js";
+import { wakeSyncEvents } from "./eigenwelt-sync-events.js";
 import { notePlatformAnswer } from "./platform-answer-timeout.js";
 import { Database } from "bun:sqlite";
 import { dirname } from "node:path";
@@ -564,5 +566,46 @@ describe("reconnecting at once when the network is back", () => {
       }
       expect(p.calls()).toBe(3);
     } finally { clock.mockRestore(); }
+  });
+
+  test("an open chat stream survives the network-back triggers, a forced refresh and the reconnect", async () => {
+    const { config, platform: p } = await offlineFirm();
+    // Stands in for a running chat answer: a response streamed in small pieces, as the engine's event stream is.
+    let closedByClient = false;
+    const chat: Server = createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const tick = setInterval(() => res.write("data: {\"delta\":\"x\"}\n\n"), 20);
+      req.on("close", () => { clearInterval(tick); closedByClient = true; });
+    });
+    await new Promise<void>((resolve) => chat.listen(0, "127.0.0.1", () => resolve()));
+    cleanups.push(() => { chat.closeAllConnections(); return new Promise<void>((resolve) => chat.close(() => resolve())); });
+    const address = chat.address();
+    if (!address || typeof address === "string") throw new Error("chat failed to bind");
+    const response = await fetch(`http://127.0.0.1:${address.port}/event`);
+    const reader = response.body!.getReader();
+    let chunks = 0;
+    let failed: unknown = null;
+    const reading = (async () => {
+      try { for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) chunks++; }
+      catch (error) { failed = error; }
+    })();
+    await Bun.sleep(100);
+
+    p.set("up");
+    reconnectWaitingProfiles("network");
+    void reconnectNow(config, "network");
+    notePlatformAnswer(`${p.url}/api/hub/items`);
+    wakeSyncEvents(config);
+    await readFreshEntitlementsView(config, { force: true, reconnect: true });
+    await readFreshEntitlementsView(config, { force: true });
+    const before = chunks;
+    await Bun.sleep(200);
+
+    expect((await readFreshEntitlementsView(config)).offline).toBeUndefined();
+    expect(failed).toBeNull();
+    expect(closedByClient).toBe(false);
+    expect(chunks).toBeGreaterThan(before);
+    await reader.cancel();
+    await reading;
   });
 });
