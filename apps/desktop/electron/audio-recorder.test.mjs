@@ -179,6 +179,7 @@ class FakeWorker extends EventEmitter {
   constructor() {
     super();
     this.messages = [];
+    this.killed = false;
   }
 
   postMessage(message) {
@@ -356,7 +357,9 @@ test("a local model is unloaded after the idle period, never while a recording r
   const userDataDir = await tempDir("lw-recorder-idle-");
   const workers = [];
   const statuses = [];
-  const service = new RecorderService({ userDataDir, idleUnloadMs: 40, forkWorker: () => {
+  // Generous margins around the idle period: a loaded CI runner must not decide this test.
+  const idleUnloadMs = 400;
+  const service = new RecorderService({ userDataDir, idleUnloadMs, forkWorker: () => {
     const worker = new FakeWorker();
     worker.killed = false;
     worker.kill = () => { worker.killed = true; };
@@ -369,13 +372,15 @@ test("a local model is unloaded after the idle period, never while a recording r
     assert.equal(workers.length, 0, "constructing the service starts no worker");
     await service.startTranscriber({ modelId: "whisper-tiny", language: "auto" });
     const meta = await service.startRecording({ modelId: "whisper-tiny", sources: ["microphone"] });
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await new Promise((resolve) => setTimeout(resolve, idleUnloadMs * 3));
     assert.equal(workers[0].killed, false, "an active recording keeps the model loaded");
     await service.stopRecording(meta.id);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const stoppedAt = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, idleUnloadMs / 4));
     assert.equal(workers[0].killed, false, "the countdown restarts when the recording ends");
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    while (!workers[0].killed && Date.now() - stoppedAt < idleUnloadMs * 10) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal(workers[0].killed, true);
+    assert.ok(Date.now() - stoppedAt >= idleUnloadMs - 20, "unloaded only after a full idle period");
     assert.equal(service.worker, null);
     assert.equal(service.transcriberStatus.state, "idle");
     assert.equal(statuses.at(-1), "idle");
