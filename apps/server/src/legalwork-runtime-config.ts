@@ -34,6 +34,7 @@ import { modelCatalogFor } from "./model-catalog.js";
  */
 import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { writeGeneratedConfigFile } from "./generated-config-file.js";
+import { ensureWorkspaceFiles } from "./workspace-init.js";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { listGlobalSkills, listSkills } from "./skills.js";
@@ -182,9 +183,29 @@ LegalWork can preview, edit, and download standard artifacts when you create or 
 - After starting, end the turn with at most one short sentence in the user's language, such as "Review started." or "Prüfung gestartet." Never refer to the card as above or below; its placement can change. Do not narrate setup, enumerate columns or settings, add a Markdown table, or offer follow-up work. Report real blockers briefly.
 - When asked for results, call \`legalwork_review_results\` with the known review ID directly. Default overview gives full-scope counts/distributions; use answers for document-specific findings and evidence for exact sources and probabilities. Use its server-side filters, search and typed comparisons. Do not invent a revision or offset: continue with only the review ID and returned cursor. Respect coverage and read free-text answers before summarizing them. Never read internal result/tool-output files or run shell commands to retrieve review findings. Once the requested information is available, answer concisely and stop.`;
 
+// A verified copy is reused while neither the source nor the copy changed on
+// disk, so a publication does not re-read and re-hash every bundle per project.
+const verifiedPluginCopies = new Map<string, { source: string; copy: string; directory: string }>();
+const fileIdentity = (path: string) => {
+  try { const info = statSync(path); return `${info.size}:${info.mtimeMs}:${info.ino}`; }
+  catch { return undefined; }
+};
+
 // Native configured plugins are directories. The released host resolves their
 // entrypoints and supplies its own plugin/effect runtime on every platform.
 async function bundledPluginSpec(absolutePath: string, config?: ServerConfig): Promise<string> {
+  if (!config || !absolutePath.endsWith(".js")) return dirname(absolutePath);
+  const key = JSON.stringify([runtimeStorageDir(config), absolutePath]);
+  const known = verifiedPluginCopies.get(key);
+  const source = fileIdentity(absolutePath);
+  if (known && source && known.source === source && known.copy === fileIdentity(join(known.directory, basename(absolutePath)))) return known.directory;
+  const directory = await verifiedBundledPluginCopy(absolutePath, config);
+  const copy = fileIdentity(join(directory, basename(absolutePath)));
+  if (source && copy) verifiedPluginCopies.set(key, { source, copy, directory });
+  return directory;
+}
+
+async function verifiedBundledPluginCopy(absolutePath: string, config?: ServerConfig): Promise<string> {
   if (config && absolutePath.endsWith(".js")) {
     // Bundled plugins are standalone. Give changed code a new physical path:
     // the engine can retain imported modules across workspace disposal, even
@@ -481,6 +502,51 @@ const publishedSettings = new WeakMap<ServerConfig, {
   systemOne: Awaited<ReturnType<typeof readSystemOneSettings>> | null;
 }>();
 
+// Projects published by this process (on demand mode only). Every other
+// registered project is absent from the admission registry and the settings
+// file, so the engine refuses to run anything there until it is published.
+const activatedProjects = new WeakMap<ServerConfig, Map<string, Promise<void>>>();
+function activationsFor(config: ServerConfig) {
+  let activations = activatedProjects.get(config);
+  if (!activations) { activations = new Map(); activatedProjects.set(config, activations); }
+  return activations;
+}
+function trackActivation(config: ServerConfig, workspaceId: string, publication: Promise<unknown>) {
+  const activations = activationsFor(config);
+  const tracked = publication.then(() => undefined);
+  activations.set(workspaceId, tracked);
+  // A failed publication stays unadmitted and is retried on the next use.
+  tracked.then(() => config.onEngineProjectActivated?.(workspaceId), () => { if (activations.get(workspaceId) === tracked) activations.delete(workspaceId); });
+}
+
+/** Registered projects whose engine configuration this process keeps published. */
+export function activeEngineProjects(config: ServerConfig): WorkspaceInfo[] {
+  if (!config.engineProjectsOnDemand) return config.workspaces;
+  const activations = activationsFor(config);
+  return config.workspaces.filter(workspace => activations.has(workspace.id));
+}
+
+/** Publish one project's engine configuration before its first use. Unchanged
+ * projects cost one settings build; nothing is written for them. */
+export async function activateEngineProject(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
+  if (!config.engineProjectsOnDemand || !config.workspaces.some(item => item.id === workspace.id)) return;
+  const pending = activationsFor(config).get(workspace.id);
+  if (pending) return pending;
+  // Startup skips the support-file check of unused projects; do it before the engine loads one.
+  await ensureWorkspaceFiles(workspace.path, workspace.preset ?? "starter", { skipCloudPin: Boolean(config.projectsDirectory && !workspace.contentPath) }).catch((error: unknown) => {
+    console.warn(`[workspace-init] ${workspace.path}: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  // A scoped publication extends the shared settings of this process. Without
+  // them (first start, or after a failed write) rebuild the active set instead.
+  if (publishedSettings.get(config)?.path === legalworkRuntimeConfigFilePath(config)) {
+    await writeLegalworkRuntimeConfigFile(config, workspace.id, workspace);
+    return;
+  }
+  const full = writeLegalworkRuntimeConfigFile(config, config.workspaces[0]!.id);
+  trackActivation(config, workspace.id, full);
+  await full;
+}
+
 // Coalesce consecutive full rebuilds. A scoped update keeps its own place in
 // the queue so concurrent creates cannot replace each other's registry entry.
 function queueRuntimePublication(path: string, job: () => Promise<void>, scoped: boolean) {
@@ -506,7 +572,10 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
   const path = legalworkRuntimeConfigFilePath(config);
   const job = async () => {
     await mkdir(engineStorageDir(config), { recursive: true });
-    const registered = target ? [target] : config.workspaces;
+    // On demand, a full rebuild covers only the projects already in use. The
+    // others are dropped from settings and admission and publish on first use.
+    const registered = target ? [target] : config.engineProjectsOnDemand
+      ? activeEngineProjects(config) : config.workspaces;
     const last = publishedSettings.get(config);
     const previous = target && last?.path === path ? last : undefined;
     publishedSettings.delete(config); // A retry must read the last durable publication after a partial write.
@@ -591,7 +660,12 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
     await writeGeneratedConfigFile(join(orgPolicyEngineDir(config), "runtime-config.revision"), createHash("sha256").update(content).update(settingsContent).digest("hex"));
     publishedSettings.set(config, published);
   };
-  await queueRuntimePublication(path, job, !!target);
+  const publication = queueRuntimePublication(path, job, !!target);
+  if (config.engineProjectsOnDemand) {
+    const activated = target?.id ?? workspaceId;
+    if (target || (config.workspaces.some(workspace => workspace.id === activated) && !activationsFor(config).has(activated))) trackActivation(config, activated, publication);
+  }
+  await publication;
   return path;
 }
 
@@ -633,9 +707,14 @@ export function keepLegalworkRuntimeConfigFileFresh(config: ServerConfig, worksp
       && ![GLOBAL_TOOL_PERMISSIONS_ID, GLOBAL_PERSONALIZATION_ID, GLOBAL_MCP_ID].includes(writtenWorkspaceId)) return;
     const path = legalworkRuntimeConfigFilePath(config);
     if (deferredRuntimePublications.has(path) || deferredRuntimePublications.has(JSON.stringify([path, writtenWorkspaceId]))) return;
+    // On demand, a project's own write republishes only that project, and an
+    // unpublished project reads its current settings on first use.
+    const project = config.engineProjectsOnDemand && writtenWorkspaceId !== workspaceId
+      ? config.workspaces.find(workspace => workspace.id === writtenWorkspaceId) : undefined;
+    if (project && !activeEngineProjects(config).includes(project)) return;
     // Each engine owns its generated files and process policy even when two
     // LegalWork instances observe the same shared settings database.
-    pending = writeLegalworkRuntimeConfigFile(config, workspaceId).then(() => undefined, () => undefined);
+    pending = (project ? writeLegalworkRuntimeConfigFile(config, project.id, project) : writeLegalworkRuntimeConfigFile(config, workspaceId)).then(() => undefined, () => undefined);
   });
   return async () => { unsubscribe(); await pending; };
 }
