@@ -8,7 +8,8 @@ import { basename, isAbsolute, join } from "node:path";
 import { z } from "zod";
 
 import { buildSkillMarkdown, resolveSkillName } from "../skill-tool-content.js";
-import { isCoreLibrarySkill, renderSkillIndex } from "../skill-index.js";
+import { indexableSkill, renderSkillIndex } from "../skill-index.js";
+import type { SkillEditor } from "@opencode/plugin/promise/skill";
 import { registerAppStateReminders } from "./native-app-state-reminders.js";
 
 import { resolveWorkspaceId, serverToken, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
@@ -172,18 +173,31 @@ const loaded = new Map<string, Map<string, z.infer<typeof packageEntry>>>();
 // conversation once as a compact index (skill-index.ts); the skill tool loads
 // them unchanged. The system prompt stays fixed.
 const indexed = new Set<string>();
-await ctx.skill.transform(editor => {
+const hide = (editor: SkillEditor) => {
   indexed.clear();
   for (const skill of editor.list()) {
-    if (skill.autoinvoke === false || skill.description === undefined || isCoreLibrarySkill(skill.path)) continue;
+    if (!indexableSkill(skill)) continue;
     indexed.add(skill.id);
     editor.update(skill.id, item => { item.autoinvoke = false; });
   }
-});
-const cleanup = await registerAppStateReminders(ctx, {
+};
+let hiding = await ctx.skill.transform(hide);
+// Transforms apply in registration order, and the engine registers the
+// configured skill folders only after scanning them. Re-register last whenever
+// a later source left a skill listed; this runs at admission, before the model call.
+let reordering: Promise<void> | undefined;
+const hideLast = () => reordering ??= (async () => {
+  if (!(await ctx.skill.list()).data.some(indexableSkill)) return;
+  await hiding.dispose();
+  hiding = await ctx.skill.transform(hide);
+})().finally(() => { reordering = undefined; });
+const stopReminders = await registerAppStateReminders(ctx, {
   topic: "skills",
-  read: async () => renderSkillIndex((await ctx.skill.list()).data.flatMap(skill =>
-    indexed.has(skill.id) && skill.description !== undefined ? [{ id: skill.id, description: skill.description }] : [])),
+  read: async () => {
+    await hideLast();
+    return renderSkillIndex((await ctx.skill.list()).data.flatMap(skill =>
+      indexed.has(skill.id) && skill.description !== undefined ? [{ id: skill.id, description: skill.description }] : []));
+  },
   cleared: "No further skills are installed. Earlier skill lists no longer apply.",
 });
 function sessionKey(workspace: string, context: OpenCodeContext) {
@@ -346,5 +360,5 @@ async execute(_rawArgs: unknown, context: OpenCodeContext) {
         }
       }}));
 });
-return cleanup;
+return async () => { stopReminders(); await hiding.dispose(); };
 }});

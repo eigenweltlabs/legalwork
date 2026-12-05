@@ -15,10 +15,15 @@ export const CORE_LIBRARY_FOLDER = "capability-library";
 export const SKILL_SUMMARY_CHARS = 100;
 
 export const SKILL_INDEX_HEADER =
-  "Installed skills, one per line as `ID: summary` (summaries are shortened). When a task matches one, load it with the skill tool by its ID before you start.";
+  "Installed skills, one per line as `ID: summary` (summaries are shortened). When a task matches one, load it with the skill tool by its ID before you start. These skills are available even if an earlier notice listed their IDs as no longer available.";
 
 export function isCoreLibrarySkill(path: string): boolean {
   return path.replaceAll("\\", "/").includes(`/${CORE_LIBRARY_FOLDER}/`);
+}
+
+/** A skill the engine would list for the model, outside the bundled core library. */
+export function indexableSkill(skill: { autoinvoke?: boolean; description?: string; path: string }): boolean {
+  return skill.autoinvoke !== false && skill.description !== undefined && !isCoreLibrarySkill(skill.path);
 }
 
 /** The description on one line, cut at a word boundary to at most SKILL_SUMMARY_CHARS. */

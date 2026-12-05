@@ -94,6 +94,19 @@ describe("installed skills in the conversation", () => {
     expect(runtime.prompts[2]?.text).toContain("deadline-check: Compute a court deadline.");
   });
 
+  test("skills from a source registered after the plugin are indexed before the model call", async () => {
+    const runtime = nativePluginTestRuntime();
+    runtimes.push(runtime);
+    await runtime.start(LegalWorkSkillTools);
+    // Like the engine's configured skill folders: scanned, then registered after plugin setup.
+    await runtime.ctx.skill.transform(editor => { for (const item of INSTALLED) editor.add(item); });
+    expect(runtime.listSkills().find(item => item.id === "nda-review")?.autoinvoke).toBeUndefined();
+    await turn(runtime);
+    expect(runtime.listSkills().find(item => item.id === "nda-review")?.autoinvoke).toBe(false);
+    expect(runtime.prompts[0]?.text).toContain("nda-review: ");
+    expect(runtime.prompts[0]?.text).not.toContain("legal-research");
+  });
+
   test("a new chat gets the index again", async () => {
     const runtime = await started();
     await turn(runtime, "ses_1");
