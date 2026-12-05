@@ -81,7 +81,14 @@ export type FileSyncOptions = {
    * file at a time through `remote`.
    */
   batch?: BatchRemote | null;
+  /** The folder's files as change tracking keeps them (project-local-tree.ts); without it the folder is walked. */
+  localFiles?: () => Promise<Iterable<LocalEntry>>;
+  /** The sha256 of a file (from a cache, in a worker); without it read here. */
+  hash?: (file: LocalEntry) => Promise<string>;
 };
+
+/** A file of the project folder: project-relative path (`/`, NFC), where it is, size and modification time. */
+export type LocalEntry = { path: string; abs: string; size: number; mtimeMs: number };
 
 /** One upload of a batch: the file as it was read, and the version it replaces (null: none). */
 export type BatchPut = {
@@ -162,9 +169,11 @@ export function fileKey(path: string): string {
   return path.toLowerCase();
 }
 
-type LocalFile = { path: string; abs: string; size: number; mtimeMs: number };
+type LocalFile = LocalEntry;
 
 const MAX_LOCAL_FILES = 50_000;
+/** Files hashed at once (in workers, when the caller hashes there). */
+const HASH_CONCURRENCY = 4;
 /** What a document is sent as; the platform keeps it with the file. */
 const CONTENT_TYPE = "application/octet-stream";
 
@@ -185,36 +194,52 @@ export async function eachLimited<T>(items: T[], limit: number, work: (item: T) 
   if (failures.length > 0) throw failures[0];
 }
 
-async function scanLocal(root: string, includes: (path: string) => boolean) {
-  const files = new Map<string, LocalFile>();
-  const clashes: string[] = [];
-  const unsyncable: string[] = [];
-  const folders = [root];
+/**
+ * Every file below `folder` (project-relative to `root`), without what is
+ * never synced (`syncExcluded`) and without following links: a link out of
+ * the folder must not sync what it points at.
+ */
+export async function walkLocal(root: string, folder = root, accept: (path: string) => boolean = () => true): Promise<LocalEntry[]> {
+  const entries: LocalEntry[] = [];
+  const folders = [folder];
   while (folders.length > 0) {
-    const folder = folders.pop() ?? root;
-    for (const item of await readdir(folder, { withFileTypes: true })) {
+    const current = folders.pop() ?? folder;
+    for (const item of await readdir(current, { withFileTypes: true })) {
       if (syncExcluded(item.name)) continue;
-      const abs = join(folder, item.name);
-      // Links are never followed: a link out of the folder must not sync what it points at.
+      const abs = join(current, item.name);
       if (item.isDirectory()) folders.push(abs);
       if (!item.isFile()) continue;
       const path = relative(root, abs).split(sep).join("/").normalize("NFC");
-      if (!includes(path)) continue;
-      // A name another system cannot hold (a colon, say) stays here, and says so.
-      if (!safeRemotePath(path)) {
-        unsyncable.push(path);
-        continue;
-      }
-      const key = fileKey(path);
-      if (files.has(key)) {
-        clashes.push(path);
-        continue;
-      }
+      if (!accept(path)) continue;
       const info = await stat(abs);
-      files.set(key, { path, abs, size: info.size, mtimeMs: info.mtimeMs });
-      if (files.size > MAX_LOCAL_FILES) {
+      entries.push({ path, abs, size: info.size, mtimeMs: info.mtimeMs });
+      if (entries.length > MAX_LOCAL_FILES) {
         throw new ApiError(413, "project_too_many_files", `A synced project holds at most ${MAX_LOCAL_FILES} files.`);
       }
+    }
+  }
+  return entries;
+}
+
+function scanLocal(entries: Iterable<LocalEntry>, includes: (path: string) => boolean) {
+  const files = new Map<string, LocalFile>();
+  const clashes: string[] = [];
+  const unsyncable: string[] = [];
+  for (const { path, abs, size, mtimeMs } of entries) {
+    if (!includes(path)) continue;
+    // A name another system cannot hold (a colon, say) stays here, and says so.
+    if (!safeRemotePath(path)) {
+      unsyncable.push(path);
+      continue;
+    }
+    const key = fileKey(path);
+    if (files.has(key)) {
+      clashes.push(path);
+      continue;
+    }
+    files.set(key, { path, abs, size, mtimeMs });
+    if (files.size > MAX_LOCAL_FILES) {
+      throw new ApiError(413, "project_too_many_files", `A synced project holds at most ${MAX_LOCAL_FILES} files.`);
     }
   }
   return { files, clashes, unsyncable };
@@ -326,7 +351,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
   // One folder per round, so nothing moved to the trash replaces an earlier copy.
   const trashDir = join(stateRoot, ".legalwork", "sync-trash", now().toISOString().replace(/[:.]/g, "-"));
 
-  const { files: local, clashes, unsyncable } = await scanLocal(root, includes);
+  const { files: local, clashes, unsyncable } = scanLocal(options.localFiles ? await options.localFiles() : await walkLocal(root, root, includes), includes);
   for (const path of clashes) result.skipped.push({ path, reason: "name_clash" });
   for (const path of unsyncable) result.skipped.push({ path, reason: "failed", detail: "unsupported file name" });
 
@@ -363,6 +388,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
   const localVersion = new Map<string, string>();
   const busy = new Set<string>();
   const settledBefore = now().getTime() - settleMs;
+  const toHash: [string, LocalFile][] = [];
   for (const [key, file] of local) {
     const known = bases.get(key);
     if (known && known.size === file.size && known.mtimeMs === file.mtimeMs) {
@@ -374,13 +400,19 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
       result.waiting = true;
       continue;
     }
+    toHash.push([key, file]);
+  }
+  const hash = options.hash ?? ((file: LocalFile) => hashFile(file.abs));
+  await eachLimited(toHash, HASH_CONCURRENCY, async ([key, file]) => {
+    options.signal?.throwIfAborted();
     try {
-      localVersion.set(key, await hashFile(file.abs));
+      localVersion.set(key, await hash(file));
     } catch (error) {
+      options.signal?.throwIfAborted();
       busy.add(key);
       result.skipped.push({ path: file.path, reason: "failed", detail: messageOf(error) });
     }
-  }
+  });
 
   const keys = new Set([...local.keys(), ...remoteFiles.keys(), ...bases.keys()]);
   const plan: { key: string; action: Action; localSha: string | null }[] = [];
@@ -632,7 +664,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     const abs = join(root, ...copyPath.split("/"));
     try {
       const info = await stat(abs);
-      const sha256 = await hashFile(abs);
+      const sha256 = await hash({ path: copyPath, abs, size: info.size, mtimeMs: info.mtimeMs });
       if (options.batch) {
         copies.push({ key: fileKey(copyPath), path: copyPath, abs, sha256, size: info.size, mtimeMs: info.mtimeMs, contentType: CONTENT_TYPE, ifMatch: null });
         continue;
