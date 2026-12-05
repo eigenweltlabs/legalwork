@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isNativeReviewWorker } from "./native-review-worker.js";
 import { nativeTool, nativeToolSignal } from "./native-tool.js";
 import { serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
-import { sharedRead } from "./shared-engine-cache.js";
+import { sharedRead } from "../shared-engine-cache.js";
 
 const diagnostics = "legalwork_support_diagnostics";
 /** How long a positive ticket-availability answer is reused for one chat. */

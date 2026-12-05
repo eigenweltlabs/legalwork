@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir, platform } from "node:os";
 import { randomUUID } from "node:crypto";
-import { sharedEventRead } from "./opencode-plugins/shared-engine-cache.js";
+import { sharedEventRead } from "./shared-engine-cache.js";
 
 // ── UI control bridge discovery ──
 

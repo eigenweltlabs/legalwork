@@ -1,5 +1,5 @@
 import { isReviewWorkerSession } from "./native-review-worker.js";
-import { sharedEventRead } from "./shared-engine-cache.js";
+import { sharedEventRead } from "../shared-engine-cache.js";
 import type { Plugin } from "@opencode/plugin";
 import type { Result } from "@opencode/plugin/promise/tool";
 

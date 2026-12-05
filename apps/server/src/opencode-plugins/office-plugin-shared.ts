@@ -11,7 +11,7 @@
 import { realpath } from "node:fs/promises";
 import { z } from "zod";
 import { findProjectForDirectory } from "../workspace-path-match.js";
-import { sharedEventRead, sharedRead } from "./shared-engine-cache.js";
+import { sharedEventRead, sharedRead } from "../shared-engine-cache.js";
 
 export type OpenCodeContext = {
   agent?: string;
