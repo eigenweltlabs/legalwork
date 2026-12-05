@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { constants, setPriority } from "node:os";
 import { OcrError } from "./types.js";
 
 type Command = {
@@ -10,20 +11,42 @@ type Command = {
   unavailable: string; failed: string;
 };
 
+/** Model workers compete with the window, chats and the engine for the same cores: run them below normal
+ * priority (Windows: below-normal priority class, inherited by their own children). */
+export function lowerPriority(child: ChildProcess) {
+  if (child.pid === undefined) return;
+  try { setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* The process already exited. */ }
+}
+
+// Local model requests (OCR, layout) run one at a time across all workers of this server.
+let turn: Promise<unknown> = Promise.resolve();
+const shared = new Map<string, WorkerProcess>();
+
+/** One worker per command for the whole server, so its model stays loaded between jobs and requests
+ * until it has been idle. Callers do not close it; cancelling a request still restarts it. */
+export function sharedWorker(command: Command) {
+  const key = JSON.stringify([command.executable, command.args]);
+  let worker = shared.get(key);
+  if (!worker) {
+    worker = new WorkerProcess(command);
+    shared.set(key, worker);
+  }
+  return worker;
+}
+
 /** A worker that keeps its model loaded between requests: one JSON request per stdin line, one JSON reply
  * ({ id, result } or { id, error }) per stdout line. Requests run one at a time. Cancelling a request kills
  * the process, so the next request starts a fresh one; an idle process exits on its own. */
 export class WorkerProcess {
   private child?: ChildProcess;
-  private queue: Promise<unknown> = Promise.resolve();
   private idle?: ReturnType<typeof setTimeout>;
   private next = 0;
 
   constructor(private readonly command: Command, private readonly idleMs = 120_000) {}
 
   request(payload: object, signal: AbortSignal): Promise<unknown> {
-    const run = this.queue.then(() => this.send(payload, signal));
-    this.queue = run.catch(() => undefined);
+    const run = turn.then(() => this.send(payload, signal));
+    turn = run.catch(() => undefined);
     return run;
   }
 
@@ -41,6 +64,7 @@ export class WorkerProcess {
     const forget = () => { if (this.child === child) this.child = undefined; };
     child.on("exit", forget);
     child.on("error", forget);
+    lowerPriority(child);
     this.child = child;
     return child;
   }
