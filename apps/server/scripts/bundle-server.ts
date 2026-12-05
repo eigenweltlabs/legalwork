@@ -14,10 +14,11 @@
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { z } from "zod";
 
 const dist = resolve(import.meta.dir, "..", "dist");
 const out = join(dist, "bundle");
-const hostEntries = ["embedded.js", "file-storage/oauth/vault.js", "browser-passwords.js", "support-ticket.js", "host-process.js"]
+const hostEntries = ["embedded.js", "file-storage/oauth/vault.js", "browser-passwords.js", "support-ticket.js", "host-process.js", "back-office/journal-worker.js"]
   .filter(file => existsSync(join(dist, "..", "src", file.replace(/\.js$/, ".ts"))));
 // Generated code strings (written into child processes or skill folders): data, mention import.meta.url and
 // require() as text, stay separate modules.
@@ -92,5 +93,27 @@ for (const file of hostEntries) {
   const shim = posix(relative(dirname(join(dist, file)), join(out, name)));
   writeFileSync(join(dist, file), `// Re-exports the bundled server (scripts/bundle-server.ts).\nexport * from "${shim.startsWith(".") ? shim : "./" + shim}";\n`);
 }
+// Source maps keep names and positions but not a second copy of every source (21 MB -> 4 MB): a crash
+// stack maps to the original dist file and line, which the same commit's build has.
+for (const name of readdirSync(out).filter(name => name.endsWith(".js.map"))) {
+  const map = z.object({ sourcesContent: z.array(z.string().nullable()).optional() }).passthrough().parse(JSON.parse(readFileSync(join(out, name), "utf8")));
+  delete map.sourcesContent;
+  writeFileSync(join(out, name), JSON.stringify(map));
+}
+// What the desktop package needs from dist: the bundle (with its source maps), the host entries' re-exports and
+// the data modules the bundle imports, with their own relative imports. electron-build.mjs ships only these.
+const shipped = new Set<string>();
+const queue = [...hostEntries, ...readdirSync(out).map(name => `bundle/${name}`)];
+while (queue.length) {
+  const file = queue.pop()!;
+  if (shipped.has(file) || !existsSync(join(dist, file))) continue;
+  shipped.add(file);
+  if (!file.endsWith(".js")) continue;
+  for (const match of readFileSync(join(dist, file), "utf8").matchAll(/(?:\bfrom|\bimport)\s*\(?\s*["'](\.\.?\/[^"']+)["']/g)) {
+    const target = posix(relative(dist, resolve(dirname(join(dist, file)), match[1]!)));
+    if (!target.startsWith("..")) queue.push(target);
+  }
+}
+writeFileSync(join(out, "package-files.json"), JSON.stringify([...shipped, "bundle/package-files.json"].sort(), null, 1) + "\n");
 const files = readdirSync(out).filter(name => name.endsWith(".js"));
 console.log(`bundled ${hostEntries.length} host entries into ${files.length} files in ${posix(relative(process.cwd(), out))}; import.meta.url rewritten in ${rewrite.size} modules; ${pathToFileURL(out).href}`);
