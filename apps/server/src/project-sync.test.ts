@@ -7,6 +7,7 @@ import * as os from "node:os";
 import { join } from "node:path";
 import type { ProjectField, ProjectSyncSettings } from "@legalwork/types/workspace";
 
+import { onSyncChange } from "./app-sync-events.js";
 import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import type { RemoteFileIndex } from "./eigenwelt-project-storage.js";
 import type { BatchOutcome, BatchRemote } from "./project-file-sync.js";
@@ -1584,5 +1585,29 @@ describe("project sync rounds", () => {
     const status = await projectSyncStatus(owner.config, akte);
     expect(status.conflicts).toHaveLength(1);
     expect(await read(akte, status.conflicts[0].copyPath)).toBe("Anna");
+  });
+});
+
+describe("what the app hears", () => {
+  test("a round that changed nothing tells the app nothing", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await write(akte, "a.txt", "A");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    let announced = 0;
+    const stop = onSyncChange(owner.config, (change) => { if (change === "projects") announced += 1; });
+    try {
+      await runProjectSync(owner.config, { platform });
+      await runProjectSync(owner.config, { platform });
+      announced = 0;
+      await runProjectSync(owner.config, { platform });
+      await runProjectSync(owner.config, { platform });
+      expect(announced).toBe(0);
+      const { platform: elsewhere } = fakeFirm();
+      // A round that fails says so.
+      await runProjectSync(owner.config, { platform: { ...elsewhere, listProjects: async () => { throw new ApiError(503, "intake_unreachable", "down"); } } });
+      expect(announced).toBe(1);
+    } finally { stop(); }
   });
 });
