@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { ChildProcess, execFile } from "node:child_process";
+import { EventEmitter } from "node:events";
 import path from "node:path";
-import { PassThrough } from "node:stream";
 import test from "node:test";
 import { MeetingMonitor, meetingCandidate } from "./audio/meeting-monitor.mjs";
-import { WindowsMeetingProbe, WINDOWS_MEETING_SCRIPT, windowsMeetingProcesses } from "./audio/windows-meeting-probe.mjs";
+import { WindowsMeetingProbe, windowsMeetingProcesses } from "./audio/windows-meeting-probe.mjs";
 
 const zoom = { executable: "Zoom.exe", inputActive: true, documents: [] };
 const chrome = (url, title = "") => ({ executable: "chrome.exe", inputActive: true, documents: [{ title, url }] });
@@ -38,65 +37,56 @@ test("Windows browser provider names require meeting metadata; microphone-only a
 });
 
 function fixture(t, options = {}) {
-  const children = [], commands = [], packets = [];
+  const children = [], packets = [];
   let time = 0;
   const probe = new WindowsMeetingProbe({
     startupTimeoutMs: 100, pollTimeoutMs: 100, retryDelayMs: 1000, now: () => time, ...options,
-    spawn(file, args, spawnOptions) {
-      const child = new ChildProcess();
-      const output = new PassThrough();
-      child.stdin = new PassThrough(); child.stdout = output; child.stderr = new PassThrough();
+    createWorker() {
       let kills = 0;
-      child.kill = () => { kills++; queueMicrotask(() => child.emit("exit", 0, null)); return true; };
-      child.stdin.on("data", value => packets.push(value.toString()));
-      children.push({ child, ready: () => output.write("ready\r\n"), result: value => output.write(JSON.stringify(value) + "\n"), kills: () => kills });
-      commands.push({ file, args, options: spawnOptions });
+      const child = Object.assign(new EventEmitter(), {
+        postMessage: value => { packets.push(value); },
+        terminate: async () => { kills++; queueMicrotask(() => child.emit("exit", 1)); return 1; },
+      });
+      children.push({ child, ready: () => child.emit("message", "ready"), result: value => child.emit("message", value), kills: () => kills });
       return child;
     },
   });
   t.after(() => probe.dispose());
-  return { probe, children, commands, packets, advance: ms => { time += ms; } };
+  return { probe, children, packets, advance: ms => { time += ms; } };
 }
 
-test("one hidden helper handles repeated and concurrent polls without recompiling", async t => {
+test("one worker handles repeated and concurrent polls without a helper process", async t => {
   const f = fixture(t);
   const first = f.probe.poll();
   assert.equal(f.probe.poll(), first);
   assert.equal(f.children.length, 1);
-  assert.deepEqual(f.packets, [], "wait for compilation readiness before requesting metadata");
-  assert.ok(f.commands[0].file.endsWith("\\WindowsPowerShell\\v1.0\\powershell.exe"));
-  assert.equal(f.commands[0].options.windowsHide, true);
-  assert.ok(f.commands[0].args.includes("-Mta"));
-  assert.ok(!f.commands[0].args.includes("Bypass"), "do not weaken PowerShell policy");
+  assert.deepEqual(f.packets, [], "wait for COM readiness before requesting metadata");
   f.children[0].ready();
-  assert.deepEqual(f.packets, ["poll\n"]);
+  assert.deepEqual(f.packets, ["poll"]);
   f.children[0].result({ supported: true, processes: [zoom] });
   assert.equal(meetingCandidate((await first).processes)?.app, "Zoom");
   const second = f.probe.poll();
   f.children[0].result({ supported: true, processes: [] });
   assert.deepEqual(await second, { supported: true, processes: [] });
   assert.equal(f.children.length, 1);
-  assert.deepEqual(f.packets, ["poll\n", "poll\n"]);
+  assert.deepEqual(f.packets, ["poll", "poll"]);
 });
 
-test("chunked UTF-8 and CRLF metadata is assembled before matching a browser call", async t => {
+test("browser documents from the worker are matched as before", async t => {
   const f = fixture(t);
   const poll = f.probe.poll();
-  const output = "ready\r\n" + JSON.stringify({ supported: true, processes: [chrome("", "Meet – abc-defg-hij")] }) + "\r\n";
-  const bytes = Buffer.from(output);
-  const split = bytes.indexOf(Buffer.from("–")) + 1;
-  f.children[0].child.stdout.write(bytes.subarray(0, split));
-  f.children[0].child.stdout.write(bytes.subarray(split));
+  f.children[0].ready();
+  f.children[0].result({ supported: true, processes: [chrome("", "Meet – abc-defg-hij")] });
   assert.equal(meetingCandidate((await poll).processes)?.app, "Google Meet");
 });
 
 test("a dead or blocked helper settles the poll, backs off, and can recover", async t => {
   const f = fixture(t);
   const poll = f.probe.poll();
-  f.children[0].child.emit("error", new Error("PowerShell unavailable"));
+  f.children[0].child.emit("error", new Error("Koffi unavailable"));
   assert.deepEqual(await poll, empty);
   assert.deepEqual(await f.probe.poll(), empty);
-  assert.equal(f.children.length, 1, "do not spawn a compiler every three seconds after failure");
+  assert.equal(f.children.length, 1, "do not restart the worker every three seconds after failure");
   f.advance(1000);
   const recovered = f.probe.poll();
   f.children[1].ready(); f.children[1].result({ supported: true, processes: [zoom] });
@@ -114,10 +104,10 @@ test("startup and UI Automation stalls time out and release their helper", async
   assert.equal(f.children[1].kills(), 1);
 });
 
-test("malformed or oversized replies cannot inject a detected call", async t => {
-  for (const output of ['not-json\n', '{"supported":true,"processes":{}}\n', 'x'.repeat(128 * 1024 + 1)]) {
+test("malformed replies cannot inject a detected call", async t => {
+  for (const output of ["not-an-object", { supported: true, processes: {} }, { processes: [zoom] }, null]) {
     const f = fixture(t);
-    const poll = f.probe.poll(); f.children[0].ready(); f.children[0].child.stdout.write(output);
+    const poll = f.probe.poll(); f.children[0].ready(); f.children[0].result(output);
     assert.deepEqual(await poll, empty);
     assert.equal(f.children[0].kills(), 1);
   }
@@ -129,7 +119,7 @@ test("stopping settles in-flight work and stale exits cannot stop a new helper",
   f.probe.dispose();
   assert.deepEqual(await cancelled, empty);
   const next = f.probe.poll();
-  f.children[0].ready(); f.children[0].child.emit("exit", 1, null);
+  f.children[0].ready(); f.children[0].child.emit("exit", 1);
   await Promise.resolve();
   f.children[1].ready(); f.children[1].result({ supported: true, processes: [zoom] });
   assert.equal((await next).supported, true);
@@ -142,7 +132,7 @@ test("Windows metadata uses the shared prompt, dismissal, disable, and suspend l
   let time = 0;
   const monitor = new MeetingMonitor({ app: { getPath: () => "." }, platform: "win32", now: () => time, onChange() {}, onStart: title => starts.push(title) });
   assert.ok(monitor.windowsProbe instanceof WindowsMeetingProbe);
-  // Exercise the Windows factory while replacing only its child process transport.
+  // Exercise the Windows factory while replacing only its worker transport.
   monitor.windowsProbe = f.probe;
   t.after(() => monitor.dispose());
   const first = monitor.poll(); f.children[0].ready(); f.children[0].result({ supported: true, processes: [zoom] }); await first;
@@ -169,23 +159,13 @@ test("Windows metadata uses the shared prompt, dismissal, disable, and suspend l
   await monitor.poll(); assert.equal(f.children.length, 2);
 });
 
-test("production Windows helper compiles and queries Core Audio without capturing", { skip: process.platform !== "win32", timeout: 30000 }, async () => {
-  const executable = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const output = await new Promise((resolve, reject) => {
-    const child = execFile(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Mta", "-Command", WINDOWS_MEETING_SCRIPT], { windowsHide: true, timeout: 25000, maxBuffer: 128 * 1024 }, (error, stdout, stderr) => {
-      if (error) reject(new Error(`Windows meeting helper failed: ${stderr || error.message}`));
-      else resolve(stdout);
-    });
-    child.stdin.end("poll\n");
-  });
-  const lines = String(output).trim().split(/\r?\n/);
-  assert.equal(lines[0], "ready", "compile the exact helper shipped with the app");
-  assert.equal(lines.length, 2);
-  const result = JSON.parse(lines[1]);
-  assert.equal(typeof result.supported, "boolean");
-  assert.ok(Array.isArray(result.processes));
-  for (const process of result.processes) {
-    assert.equal(process.inputActive, true);
-    assert.ok(windowsMeetingProcesses([process]).length === 1);
-  }
+test("production Windows worker queries Core Audio without capturing", { skip: process.platform !== "win32", timeout: 30000 }, async t => {
+  const probe = new WindowsMeetingProbe({ startupTimeoutMs: 20000, pollTimeoutMs: 10000 });
+  t.after(() => probe.dispose());
+  const first = await probe.poll();
+  assert.equal(first.supported, true, "the shipped worker loads the Windows API layer and COM");
+  assert.ok(Array.isArray(first.processes));
+  const second = await probe.poll();
+  assert.equal(second.supported, true, "the worker is reused for the next poll");
+  assert.equal(probe.child !== null, true);
 });

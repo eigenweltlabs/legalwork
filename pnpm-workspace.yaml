@@ -45,6 +45,9 @@ allowBuilds:
   msgpackr-extract: false
   ssh2: false
   better-sqlite3: true
+  # Windows API calls (apps/server/src/windows-native): the prebuilt binary
+  # comes from the @koromix/koffi-<platform> package; never compile it here.
+  koffi: false
   core-js: false
   electron: true
   esbuild: true

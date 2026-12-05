@@ -29,6 +29,7 @@ export function changeScope(paths) {
     if (file.startsWith('apps/server/')) {
       enable('server', 'desktop', 'windows_drafts', 'alpha');
       if (/core-skills|\/skills\//.test(file)) enable('docs');
+      if (/windows-native|cloud-folder|project-availability/.test(file)) enable('windows_meetings');
       continue;
     }
     if (file.startsWith('apps/desktop/')) {

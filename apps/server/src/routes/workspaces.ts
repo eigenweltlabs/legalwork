@@ -15,6 +15,7 @@ import { inheritWorkspaceOpencodeConnection } from "../opencode-connection.js";
 import type { ProjectField } from "@legalwork/types/workspace";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { commitRegisteredEngineProjects } from "../project-engine-registration.js";
+import { forgetCloudFolderAnswers } from "../cloud-folder.js";
 import { ensureDir, exists, shortId } from "../utils.js";
 import { ensureWorkspaceFiles } from "../workspace-init.js";
 import { workspaceIdForPath } from "../workspaces.js";
@@ -142,6 +143,8 @@ export async function registerLocalProject(
 ): Promise<{ workspace: WorkspaceInfo; persisted: boolean }> {
   if (config.projectStorageMigrating) throw new ApiError(503, "project_storage_migrating", "Project storage is being upgraded. Retry when startup finishes.");
   const workspacePath = await canonicalFilePath(resolve(input.folderPath));
+  // A newly chosen or re-added folder may sit under a sync root set up since the last check.
+  forgetCloudFolderAnswers();
   await assertProjectFolderIndependent(workspacePath, await new WikiStore(config).list({ registrationsOnly: true }));
   await ensureDir(workspacePath);
   await prepareManagedCoreLibrary(config);
@@ -159,7 +162,7 @@ export async function registerLocalProject(
   };
   if (existing?.contentPath) workspace = { ...workspace, path: existing.path, contentPath: existing.contentPath, previousPath: existing.previousPath };
   else if (config.projectsDirectory) workspace = await recoverLocalProject(config, workspace) ?? await prepareLocalProject(config, workspace);
-  await ensureWorkspaceFiles(workspace.path, input.preset);
+  await ensureWorkspaceFiles(workspace.path, input.preset, { managedHome: Boolean(workspace.contentPath) });
   if (input.projectFields) await initializeProjectFields(workspace.path, input.projectFields);
   const previous = config.workspaces.find(entry => entry.id === workspace.id);
   if (previous && (previous.workspaceType !== workspace.workspaceType || (previous.directory || previous.path) !== workspace.path)) revokeWikiProjectEverywhere(config, workspace.id);
@@ -198,6 +201,7 @@ export async function unregisterWorkspace(config: ServerConfig, workspace: Works
   revokeWikiProjectEverywhere(config, workspace.id);
   config.workspaces = config.workspaces.filter((entry) => entry.id !== workspace.id);
   const deleted = before !== config.workspaces.length;
+  if (deleted) forgetCloudFolderAnswers();
   if (deleted && workspace.workspaceType === "local") {
     // Only remove exact matches; authorizedRoots can contain broader entries.
     config.authorizedRoots = config.authorizedRoots.filter((root) => resolve(root) !== resolve(workspace.path));

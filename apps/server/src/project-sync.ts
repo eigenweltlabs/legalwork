@@ -1151,7 +1151,8 @@ export async function saveProjectSyncSettings(
   if (orgId === null) {
     throw new ApiError(409, "project_sync_not_connected", "Sign in with Eigenwelt to sync this project with your firm.");
   }
-  if (settings.scope.documents && await isCloudFolder(workspaceContentPath(workspace))) {
+  // Ask the OS again: a remembered "no" must never be what turns document sharing on.
+  if (settings.scope.documents && await isCloudFolder(workspaceContentPath(workspace), { fresh: true })) {
     throw new ApiError(409, "project_sync_cloud_folder", "File sharing cannot be enabled for cloud folders. Link a Cloud Folder instead.");
   }
   const store = await projectSyncStore(config);
