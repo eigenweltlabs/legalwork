@@ -18,7 +18,7 @@ import { pathToFileURL } from "node:url";
 const dist = resolve(import.meta.dir, "..", "dist");
 const out = join(dist, "bundle");
 const hostEntries = ["embedded.js", "file-storage/oauth/vault.js", "browser-passwords.js", "support-ticket.js", "host-process.js"]
-  .filter(file => existsSync(join(dist, file)));
+  .filter(file => existsSync(join(dist, "..", "src", file.replace(/\.js$/, ".ts"))));
 // Generated code strings (written into child processes or skill folders): data, mention import.meta.url and
 // require() as text, stay separate modules.
 const CODE_STRINGS = /^(core-skills|help-i18n\.generated|agent-sandbox\/(raw-http-node-code|web-worker-code)|tool-image-raster-code|calendar\/calculator-code)\.js$/;
