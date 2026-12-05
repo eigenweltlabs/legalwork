@@ -64,7 +64,7 @@ import { createOpenComputerUseIntegration } from "./open-computer-use.mjs";
 import { assistantRecorderLibrary } from "./audio/assistant-recorder.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
 import { windowAppearanceOptions, windowsTitleBarOverlay } from "./window-chrome.mjs";
-import { createStartupGate, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
+import { createStartupGate, keepStorageFlushed, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
 import { createHttpRequests } from "./http-requests.mjs";
 import { createEventStreams } from "./event-streams.mjs";
 import { BROWSER_PRELOAD_CHANNELS, createBrowserPanel } from "./browser-panel.mjs";
@@ -3404,6 +3404,9 @@ if (!app.requestSingleInstanceLock()) {
     }
     // On Windows the window is shown on creation, in the colour of its title bar,
     // instead of after the renderer's first frame; the renderer paints into it.
+    // The saved start view (renderer localStorage) must survive an app that is ended from outside.
+    const flushStorage = keepStorageFlushed(session.defaultSession, 30_000);
+    app.on("before-quit", flushStorage);
     const earlyWindow = startHiddenPending ? null : createMainWindow({ showAtOnce: process.platform === "win32" });
     if (earlyWindow) startupMark("window-created");
     await prepareActaportMcpRuntime().catch(() => console.warn("Actaport MCP bundle unavailable. Rebuild LegalWork to enable Actaport."));
@@ -3476,7 +3479,10 @@ if (!app.requestSingleInstanceLock()) {
     void serverStartSignal.then((reason) => {
       startupMark(`server-start:${runtimeBootstrapPromise ? "renderer-request" : reason}`);
       return ensureRuntimeBootstrap();
-    }).then(() => startupMark("runtime-ready"));
+    }).then(() => {
+      startupMark("runtime-ready");
+      flushStorage();
+    });
     await systemDictation.initialize();
     // The first meeting probe starts a PowerShell helper (up to 8 s on a busy
     // machine). The window does not need its answer; its status arrives through onChange.

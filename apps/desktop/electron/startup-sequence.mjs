@@ -45,3 +45,18 @@ export function rendererLoadedOrTimeout(webContents, capMs, setTimer = (callback
     webContents.once("dom-ready", onLoad);
   });
 }
+
+/**
+ * Chromium writes localStorage to disk lazily and loses the last writes when
+ * the app is ended from outside (shutdown, task manager, crash). The saved
+ * start view lives there, so it is written out regularly and before quitting.
+ * @param {{ flushStorageData(): void }} session
+ * @param {number} intervalMs
+ * @param {(callback: () => void, ms: number) => void} [repeat]
+ * @returns {() => void} flush now
+ */
+export function keepStorageFlushed(session, intervalMs, repeat = (callback, ms) => { setInterval(callback, ms).unref(); }) {
+  const flush = () => { try { session.flushStorageData(); } catch { /* best effort */ } };
+  repeat(flush, intervalMs);
+  return flush;
+}
