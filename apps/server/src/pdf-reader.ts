@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { backgroundWork } from "./background-work/scheduler.js";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { extractPdfText, openDocument } from "./document-preparation/render.js";
@@ -81,7 +82,10 @@ export class PdfReader {
     if (required.length > 100) throw new ApiError(400, "pdf_ocr_pages", "OCR was not started: at most 100 pages can be recognized per call. Select fewer source pages with pages, or use text=true without ocr for embedded text. offset/limit only paginate returned text and do not reduce OCR work.");
     // Serialize OCR across reads. A cancelled request must not release the slot
     // while an earlier operation still owns the model process.
-    const operation = this.pending.catch(() => undefined).then(async () => {
+    // A read is awaited by its caller (an agent's tool in a chat turn): a background-work job that starts at once and
+    // holds other heavy work back until it is done.
+    const operation = this.pending.catch(() => undefined).then(() => backgroundWork().run({ kind: "ocr", origin: "interactive", label: "Read PDF", signal }, async job => {
+      job.progress(0, required.length);
       signal.throwIfAborted();
       let service: OcrService | undefined;
       let document: Awaited<ReturnType<typeof openDocument>> | undefined;
@@ -107,6 +111,7 @@ export class PdfReader {
             if (!recognized?.text.trim() || recognized.truncated) throw new Error(recognized?.truncated ? "OCR output was truncated." : "OCR returned no readable text.");
             page.text = recognized.text; page.extraction = "ocr";
             this.remember(key, page.text);
+            job.progress(required.indexOf(page) + 1);
           } catch (error) {
             signal.throwIfAborted();
             page.error = error instanceof Error ? error.message : "Could not recognize this page.";
@@ -118,7 +123,7 @@ export class PdfReader {
         signal.throwIfAborted();
         for (const page of required) page.error ??= error instanceof Error ? error.message : "OCR is unavailable. Check Settings → AI Providers.";
       } finally { try { await document?.close(); } finally { service?.close(); } }
-    });
+    }));
     this.pending = operation;
     await operation;
     signal.throwIfAborted();

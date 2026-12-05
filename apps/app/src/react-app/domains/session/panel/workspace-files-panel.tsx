@@ -357,7 +357,7 @@ function WorkspaceFilesPanelContent({
                 </WorkspaceEntryMenu>;
               })}
               {!search.data?.items.length && <PanelEmptyState icon={<Search />} title={t("project_browser.no_matches")} description={t("project_browser.try_search")} />}
-              {(search.data?.limited || search.data?.skipped || search.data?.preparing || search.data?.incomplete) ? <p role="status" className="p-3 text-xs text-muted-foreground">{search.data?.preparing ? t("content_search.preparing", { count: search.data.preparing }) : t("project_browser.partial_search")}</p> : null}
+              {(search.data?.limited || search.data?.skipped || search.data?.preparing || search.data?.incomplete) ? <p role="status" className="p-3 text-xs text-muted-foreground">{search.data?.preparing ? `${t("content_search.preparing", { count: search.data.preparing })}${search.data.preparingHeld ? ` ${search.data.preparingHeld.state === "paused" ? t("content_search.preparing_paused") : search.data.preparingHeld.waitingFor ? t("content_search.preparing_waiting_for", { name: search.data.preparingHeld.waitingFor }) : t("content_search.preparing_waiting")}` : ""}` : t("project_browser.partial_search")}</p> : null}
               {search.data?.unprepared ? <div role="status" className="flex items-center justify-between gap-2 p-3 text-xs text-muted-foreground"><span>{t("project_browser.name_only", { count: search.data.unprepared })}</span><Button variant="outline" size="sm" onClick={() => setPrepare(true)}>{t("project_browser.prepare_documents")}</Button></div> : null}
             </>}
           </div> : isLoading ? (

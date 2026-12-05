@@ -17,7 +17,8 @@
  *   in : { type: "load", model, vadPath, language, numThreads }
  *   in : { type: "pcm", streamId, buffer: ArrayBuffer }   // Float32 samples
  *   in : { type: "finalize", streamId }                   // flush + close stream
- *   in : { type: "drop", streamId }                       // discard stream state
+ *   in : { type: "drop", streamId }                       // discard stream state and its queued decodes
+ *   in : { type: "pace", paused }                          // hold queued decodes (an import yields to the user)
  *   out: { type: "ready" } | { type: "load-error", error }
  *   out: { type: "partial" | "segment", streamId, text, startMs, endMs }
  *        (segment also: decodeMs, audioMs — decode wall time and decoded audio, for speed measurement)
@@ -103,6 +104,7 @@ class StreamState {
     this.samplesSincePartial = 0;
     this.partialGeneration = 0;
     this.partialPending = false;
+    this.dropped = false; // set by "drop": its queued decodes are skipped
     // Rolling raw-audio ring for onset/tail padding (see PREROLL_SAMPLES).
     this.ring = new Float32Array(RING_SAMPLES);
     this.ringHead = 0;
@@ -221,6 +223,34 @@ async function handleLoad(message) {
 
 let pendingDecodes = 0;
 let heartbeat = null;
+// While paused (the app's background-work scheduler holds an import back), queued decodes wait (the one running
+// finishes) and incoming audio and finalize requests are held in order, so not even voice detection runs.
+// Heartbeats continue, so the service knows the worker is alive.
+let paceGate = null;
+let releasePace = null;
+/** @type {object[]} */
+let held = [];
+let heldHeartbeat = null;
+
+function setPaused(paused) {
+  if (paused && !paceGate) {
+    paceGate = new Promise((resolve) => { releasePace = resolve; });
+    heldHeartbeat = setInterval(() => { if (held.length) send({ type: "busy" }); }, 10_000);
+    heldHeartbeat.unref?.();
+  } else if (!paused && paceGate) {
+    releasePace();
+    paceGate = null;
+    releasePace = null;
+    clearInterval(heldHeartbeat);
+    heldHeartbeat = null;
+    const replay = held;
+    held = [];
+    for (const message of replay) handleMessage(message);
+  }
+}
+
+// Streams whose finalize is queued; a drop must still reach their queued decodes.
+const finalizing = new Map();
 
 /**
  * Serialize decodes — one at a time keeps CPU predictable during calls. While
@@ -233,7 +263,11 @@ function enqueueDecode(task) {
     heartbeat = setInterval(() => send({ type: "busy" }), 10_000);
     heartbeat.unref?.();
   }
-  decodeQueue = decodeQueue.then(task, task).finally(() => {
+  const gated = async () => {
+    while (paceGate) await paceGate;
+    return task();
+  };
+  decodeQueue = decodeQueue.then(gated, gated).finally(() => {
     pendingDecodes -= 1;
     if (pendingDecodes === 0) {
       clearInterval(heartbeat);
@@ -293,7 +327,7 @@ function drainVadSegments(state) {
     );
     const samples = padded.length >= speech.length ? padded : speech;
     void enqueueDecode(async () => {
-      if (!recognizer) return;
+      if (!recognizer || state.dropped) return;
       try {
         const decodeStarted = performance.now();
         const text = await decodeSamples(samples);
@@ -339,7 +373,7 @@ function maybeEmitPartial(state) {
   state.partialPending = true;
   void enqueueDecode(async () => {
     try {
-      if (!recognizer || generation !== state.partialGeneration) return;
+      if (!recognizer || state.dropped || generation !== state.partialGeneration) return;
       const text = await decodeSamples(samples);
       if (text && generation === state.partialGeneration) {
         send({ type: "partial", streamId: state.streamId, text, startMs, endMs });
@@ -399,6 +433,7 @@ function handleFinalize(message) {
   const state = streams.get(message.streamId);
   if (state) {
     streams.delete(message.streamId);
+    finalizing.set(message.streamId, state);
     try {
       // The capture flush may end between VAD windows. Preserve every real
       // sample, padding only the last window with silence before VAD flush.
@@ -413,6 +448,7 @@ function handleFinalize(message) {
   }
   // Keep speaker state alive until all queued speech segments have finished.
   void enqueueDecode(async () => {
+    if (finalizing.get(message.streamId) === state) finalizing.delete(message.streamId);
     liveSpeakers.delete(message.streamId);
     send({ type: "finalized", streamId: message.streamId });
   });
@@ -421,6 +457,14 @@ function handleFinalize(message) {
 port.on("message", (event) => {
   const message = event.data;
   if (!message || typeof message !== "object") return;
+  if (paceGate && (message.type === "pcm" || message.type === "finalize")) {
+    held.push(message);
+    return;
+  }
+  handleMessage(message);
+});
+
+function handleMessage(message) {
   switch (message.type) {
     case "load":
       void handleLoad(message);
@@ -435,16 +479,22 @@ port.on("message", (event) => {
       handleFinalize(message);
       break;
     case "drop": {
+      for (const dropped of [streams.get(message.streamId), finalizing.get(message.streamId)]) if (dropped) dropped.dropped = true;
+      finalizing.delete(message.streamId);
+      held = held.filter((item) => item.streamId !== message.streamId);
       streams.delete(message.streamId);
       liveSpeakers.delete(message.streamId);
       break;
     }
+    case "pace":
+      setPaused(message.paused === true);
+      break;
     case "stop":
       process.exit(0);
       break;
     default:
       break;
   }
-});
+}
 
 send({ type: "booted" });

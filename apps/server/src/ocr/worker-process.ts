@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants, setPriority } from "node:os";
 import { OcrError } from "./types.js";
+import { backgroundBudgets } from "../background-work/budgets.js";
+import { backgroundWork, type BackgroundJob } from "../background-work/scheduler.js";
 
 type Command = {
   /** Absolute executable and script paths; no shell commands or user-controlled arguments. */
@@ -36,16 +38,24 @@ export function sharedWorker(command: Command) {
 
 /** A worker that keeps its model loaded between requests: one JSON request per stdin line, one JSON reply
  * ({ id, result } or { id, error }) per stdout line. Requests run one at a time. Cancelling a request kills
- * the process, so the next request starts a fresh one; an idle process exits on its own. */
+ * the process, so the next request starts a fresh one; an idle process exits on its own.
+ *
+ * Every request belongs to a background-work job: the caller's current job, or else one of its own for the work
+ * of a running chat turn. The job's checkpoint comes before the request queues, and the process runs at the
+ * job's priority while it serves the request. Thread count and idle time come from `backgroundBudgets.ocr`. */
 export class WorkerProcess {
   private child?: ChildProcess;
   private idle?: ReturnType<typeof setTimeout>;
   private next = 0;
 
-  constructor(private readonly command: Command, private readonly idleMs = 120_000) {}
+  constructor(private readonly command: Command, private readonly idleMs = backgroundBudgets.ocr.workerIdleMs) {}
 
-  request(payload: object, signal: AbortSignal): Promise<unknown> {
-    const run = turn.then(() => this.send(payload, signal));
+  async request(payload: object, signal: AbortSignal): Promise<unknown> {
+    const work = backgroundWork(), job = work.current();
+    if (!job) return work.run({ kind: "ocr", origin: "interactive", label: "OCR", signal }, () => this.request(payload, signal));
+    // Held back here, before the queue, so a paused job never blocks the request of work that may run.
+    await job.checkpoint(signal);
+    const run = turn.then(() => this.send(payload, signal, job));
     turn = run.catch(() => undefined);
     return run;
   }
@@ -57,7 +67,8 @@ export class WorkerProcess {
   }
 
   private start() {
-    const child = spawn(this.command.executable, this.command.args, { env: this.command.env, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(this.command.executable, this.command.args, {
+      env: { ...this.command.env, LEGALWORK_OCR_THREADS: String(backgroundBudgets.ocr.threads) }, stdio: ["pipe", "pipe", "ignore"] });
     // Never forward stderr: it may contain document text, paths, or runtime environment details.
     child.stdin?.on("error", () => { /* The exit handler reports a worker that died. */ });
     child.stdout?.setEncoding("utf8");
@@ -69,10 +80,11 @@ export class WorkerProcess {
     return child;
   }
 
-  private send(payload: object, signal: AbortSignal) {
+  private send(payload: object, signal: AbortSignal, job: BackgroundJob) {
     signal.throwIfAborted();
     clearTimeout(this.idle);
     const id = ++this.next, child = this.child ?? this.start();
+    const unbind = job.bindProcess(child.pid);
     return new Promise<unknown>((resolve, reject) => {
       let parts: string[] = [], size = 0;
       const finish = (error?: unknown, value?: unknown, restart = true) => {
@@ -110,6 +122,7 @@ export class WorkerProcess {
       signal.addEventListener("abort", abort, { once: true });
       child.stdin?.write(`${JSON.stringify({ ...payload, id })}\n`);
     }).finally(() => {
+      unbind();
       if (!this.child) return;
       this.idle = setTimeout(() => this.close(), this.idleMs);
       this.idle.unref();

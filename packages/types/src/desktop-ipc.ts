@@ -741,6 +741,8 @@ export type DesktopCommandMap = {
   audioRecordingAudioRead: { args: [recordingId: string]; result: Uint8Array<ArrayBuffer> };
   audioImportSource: { args: [recordingId: string, buffer: ArrayBuffer]; result: { ok: boolean } };
   audioImportFinish: { args: [recordingId: string, durationMs: number]; result: AudioRecordingMeta };
+  /** Stop an import or resumed transcript early; what is transcribed is saved as incomplete and can be resumed. */
+  audioImportStop: { args: [recordingId: string]; result: boolean };
   audioRecordingSaveToWorkspace: {
     args: [recordingId: string, workspacePath: string];
     result: AudioSaveToWorkspaceResult;

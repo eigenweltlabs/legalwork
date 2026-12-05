@@ -68,7 +68,7 @@ export async function presentCalculation(store: CalendarStore, workspace: Worksp
     if (!verified?.regions.length && preparation && !reference.preparationPath) {
       let prepared = evidence.get(source.path);
       if (!prepared) {
-        prepared = await prepareReviewEvidence({ workspace: workspace.path, contentPath: workspaceContentPath(workspace), path: source.path, preparation, signal, force: false, onProgress: async () => {} });
+        prepared = await prepareReviewEvidence({ workspace: workspace.path, contentPath: workspaceContentPath(workspace), path: source.path, preparation, signal, force: false, origin: "interactive", onProgress: async () => {} });
         evidence.set(source.path, prepared);
       }
       if (prepared.hash !== hash) throw new ApiError(409, "calculation_source_changed", "The source changed during preparation. Present a fresh calculation.");

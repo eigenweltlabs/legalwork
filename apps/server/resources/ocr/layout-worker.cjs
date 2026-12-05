@@ -2,10 +2,9 @@
 // The host prepares a pinned model; inference is offline.
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
-const { availableParallelism } = require("node:os");
 
-// At most 2 compute threads, and 2 cores left for the window, chats and the engine (1 thread on 2 cores).
-const threads = Math.min(2, Math.max(1, availableParallelism() - 2));
+// Compute threads: set by the server from its background-work budget (apps/server/src/background-work/budgets.ts).
+const threads = Math.max(1, Math.floor(Number(process.env.LEGALWORK_OCR_THREADS)) || 1);
 const { createCanvas, loadImage } = require("@napi-rs/canvas");
 const { imageSize } = require("image-size");
 const ort = require("onnxruntime-node");

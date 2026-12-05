@@ -39,6 +39,7 @@ import { MeetingMonitor } from "./audio/meeting-monitor.mjs";
 import { DictationMicrophones } from "./audio/dictation-microphones.mjs";
 import { createWorkdayRecordingReporter } from "./workday-recordings.mjs";
 import { RecorderService } from "./audio/recorder-service.mjs";
+import { watchUserInput } from "./background-work.mjs";
 import { requestRecorderServer } from "./audio/recorder-server-request.mjs";
 import { SystemDictationService } from "./audio/system-dictation.mjs";
 import { SystemKeyMonitor, resolveKeyMonitorPath } from "./audio/system-key-monitor.mjs";
@@ -699,6 +700,9 @@ const appAudioTap = new AppAudioTap({
 // in flight (recording, import, dictation transcribe+paste) — never while
 // merely armed for the hotkey.
 const powerSessions = new PowerSessions({ powerSaveBlocker });
+
+// Keys, clicks and scrolls in the app's windows hold heavy background work back (background-work.mjs).
+watchUserInput(app);
 
 const workdayRecordings = createWorkdayRecordingReporter({
   directory: path.join(app.getPath("userData"), "workday-recording-outbox"),
@@ -2608,6 +2612,9 @@ const desktopCommandHandlers = {
   },
   "audioImportFinish": async (event, ...args) => {
       return recorderService().importFileFinish(String(args[0] ?? ""), Number(args[1]) || 0);
+  },
+  "audioImportStop": async (event, ...args) => {
+      return recorderService().stopImport(String(args[0] ?? ""));
   },
   "audioTranscriptionResume": async (event, ...args) => {
       return recorderService().resumeTranscription(String(args[0] ?? ""));
