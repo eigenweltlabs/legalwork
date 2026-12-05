@@ -6,6 +6,7 @@ import { ApiError } from "../errors.js";
 import {
   addConnection,
   allowConnectionDeletions,
+  chooseConnectionFolder,
   copyToLegalStorage,
   makeMain,
   projectAccessGaps,
@@ -59,6 +60,8 @@ export function registerProjectFolderV2Routes(options: {
   changing("POST", `${base}/:connectionId/copy-to-legal-storage`, async (ctx, workspace) =>
     copyToLegalStorage(config, workspace, ctx.params.connectionId, await body(ctx, z.object({ parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict())));
   changing("POST", `${base}/:connectionId/allow-deletions`, (ctx, workspace) => allowConnectionDeletions(config, workspace, ctx.params.connectionId));
+  changing("POST", `${base}/:connectionId/here`, async (ctx, workspace) =>
+    chooseConnectionFolder(config, workspace, ctx.params.connectionId, (await body(ctx, z.object({ path: z.string().min(1).max(4096) }).strict())).path));
   addRoute(routes, "POST", `${base}/sync`, "client", async (ctx) => {
     await syncProjectMirrors(config, await resolveWorkspace(config, ctx.params.id));
     return jsonResponse({ ok: true });

@@ -19,6 +19,7 @@ const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
 const { ProjectShareButton } = await import("../../src/react-app/domains/workspace/project-sync");
+const { MissingDriveFolder } = await import("../../src/react-app/domains/workspace/project-folder-connections");
 const { t } = await import("../../src/i18n");
 
 // Anna's project, shared with Ben: a folder in Tresorit, one in LegalStorage Ben can't open, and one only on her computer.
@@ -84,6 +85,21 @@ try {
   await act(async () => notes[0].click());
   await settle();
   assert.ok(text().includes(t("project_folders.access_unchecked")));
+
+  // On Ben's computer, a shared Nextcloud folder that isn't where Anna has it: one found elsewhere is offered.
+  const chosen: string[] = [];
+  const missing: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "cloud", name: "Acme", shared: true, state: "missing", location: ["Mandate", "Acme"], found: "/Users/ben/Nextcloud/Acme",
+    remote: { id: crypto.randomUUID(), connectionId: "legalwork:shared-folder", connectionName: "Nextcloud", connectionFingerprint: "a".repeat(64), folder: { path: "Mandate/Acme", name: "Acme" } } };
+  const bens = { ...client, chooseProjectFolderHere: async (_workspaceId: string, _id: string, path: string) => { chosen.push(path); return { folders: [{ ...missing, state: "ready" as const, localPath: path }] }; } };
+  await act(async () => root.render(<QueryClientProvider client={cache}><MissingDriveFolder client={bens} workspaceId="workspace-1" folder={missing} /></QueryClientProvider>));
+  assert.ok(text().includes(t("project_folders.here_found", { path: "/Users/ben/Nextcloud/Acme" })));
+  const use = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === t("folders.use_folder"));
+  assert.ok(use);
+  await act(async () => use.click());
+  await settle();
+  assert.deepEqual(chosen, ["/Users/ben/Nextcloud/Acme"]);
+  await act(async () => root.render(<QueryClientProvider client={cache}><MissingDriveFolder client={bens} workspaceId="workspace-1" folder={{ ...missing, state: "ready" }} /></QueryClientProvider>));
+  assert.ok(!text().includes(t("folders.use_folder")), "Nothing to do once it is here");
   console.log("Project share folders flow passed");
 } finally {
   await act(async () => root.unmount());

@@ -209,6 +209,24 @@ export async function findSharedFolder(folder: ProjectSharedFolder, places?: Pla
   return undefined;
 }
 
+/**
+ * A folder at a shorter end of a cloud reference's path in this computer's
+ * folders of the same service: one shared on its own sits at the top of a
+ * colleague's Nextcloud, say. Only to offer: it may be another of that name.
+ */
+export async function likelySharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<string | undefined> {
+  if (folder.kind !== "cloud") return undefined;
+  const wanted = segments(folder.path);
+  const roots = (places ?? await sharedPlaces()).clouds.filter((cloud) => cloud.service.toLowerCase() === folder.service.toLowerCase());
+  for (let start = 1; start < wanted.length; start++) {
+    for (const { root } of roots) {
+      const candidate = join(root, ...wanted.slice(start));
+      if (await stat(candidate).then((info) => info.isDirectory(), () => false)) return candidate;
+    }
+  }
+  return undefined;
+}
+
 /** LegalWork data an older app kept inside the folder. Such a folder is never taken over unasked: registering it would copy that data. */
 export async function holdsProjectData(path: string): Promise<boolean> {
   const names = [".opencode", ".legalwork", ".opencode.legalwork-migrated", ".legalwork.legalwork-migrated"];

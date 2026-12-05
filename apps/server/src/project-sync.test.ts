@@ -25,7 +25,7 @@ import * as legalStorageClient from "./legal-storage/client.js";
 import * as legalStorageMirrors from "./legal-storage/mirrors.js";
 import * as cloudMirrors from "./legal-storage/cloud-mirrors.js";
 import { buildLegalworkRuntimeSettings } from "./legalwork-runtime-config.js";
-import { addConnection, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, setConnectionShared, settleProjects } from "./project-connections.js";
+import { addConnection, chooseConnectionFolder, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, setConnectionShared, settleProjects } from "./project-connections.js";
 import { syncExcluded } from "./project-file-sync.js";
 import { readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
 import * as eigenweltProjects from "./eigenwelt-projects.js";
@@ -2406,5 +2406,43 @@ describe("projects with folder connections (layout 2)", () => {
     await runProjectSync(member.config, { platform });
     expect((await readProjectDetails(copy.path)).folders).toEqual([]);
     expect((await readProjectDetails(akte.path)).folders?.map((folder) => [folder.name, folder.shared])).toEqual([["Acme", false], ["Unterlagen", false]]);
+  });
+
+  test("a colleague's folder in a sync app found elsewhere there is offered; one chosen by hand must be that folder and stays this computer's", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const drives = await realpath(await mkdtemp(join(tmpdir(), "legalwork-drive-")));
+    cleanups.push(() => rm(drives, { recursive: true, force: true }));
+    const roots = [{ service: "Nextcloud", root: join(drives, "Nextcloud-anna") }, { service: "Nextcloud", root: join(drives, "Nextcloud-ben") }];
+    const annas = join(roots[0].root, "Mandate", "Acme");
+    // Shared with Ben on its own, Nextcloud puts the folder at the top of his.
+    const bens = join(roots[1].root, "Acme");
+    const other = join(roots[1].root, "Other");
+    const outside = join(member.dir, "Acme");
+    for (const path of [annas, bens, other, outside]) await mkdir(path, { recursive: true });
+    const cloud = spyOn(cloudFolders, "isCloudFolder").mockImplementation(async (path) => resolve(path).startsWith(drives));
+    const listed = spyOn(cloudFolders, "cloudRoots").mockResolvedValue([roots[0]]);
+    cleanups.push(async () => { cloud.mockRestore(); listed.mockRestore(); });
+    const akte = await layoutTwoProject(owner.config, "Akte", [{ kind: "local", path: annas }]);
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+
+    listed.mockResolvedValue([roots[1]]);
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    const [missing] = (await projectFolderStatuses(member.config, registered(member.config, copy.id))).folders;
+    expect(missing).toMatchObject({ kind: "cloud", name: "Acme", state: "missing", found: bens });
+    expect(missing.localPath).toBeUndefined();
+    for (const wrong of [other, outside]) {
+      await expect(chooseConnectionFolder(member.config, registered(member.config, copy.id), missing.id, wrong)).rejects.toMatchObject({ code: "project_shared_folder_mismatch" });
+    }
+    await chooseConnectionFolder(member.config, registered(member.config, copy.id), missing.id, bens);
+    expect((await projectFolderStatuses(member.config, registered(member.config, copy.id))).folders).toMatchObject([{ state: "ready", localPath: bens }]);
+    // The next round keeps Ben's choice; the firm never hears where his folder is.
+    await runProjectSync(member.config, { platform });
+    expect((await readProjectDetails(copy.path)).folders?.[0]).toMatchObject({ kind: "cloud", path: bens });
+    const [stored] = projects.values();
+    expect(JSON.stringify([...stored.connections.values()])).not.toContain("Nextcloud-ben");
   });
 });

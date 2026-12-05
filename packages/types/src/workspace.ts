@@ -164,6 +164,8 @@ export type ProjectFolderStatus = ProjectFolder & {
   error?: string;
   /** legal-storage: deletions made here held back (many at once) until the user allows them (`.../allow-deletions`). */
   heldDeletions?: number;
+  /** A colleague's folder on a drive, missing where they have it: a folder elsewhere here that may be it, to confirm (`.../here`). */
+  found?: string;
 };
 
 /** For the Share dialog: who of the project's people cannot open a shared Legal storage folder. */

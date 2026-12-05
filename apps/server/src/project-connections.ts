@@ -18,7 +18,8 @@ import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { noteConnectionChanges } from "./project-sync.js";
-import { driveReference, findSharedFolder, isSharedFolderRemote, sharedFolderOf } from "./shared-folders.js";
+import { driveReference, findSharedFolder, isSharedFolderRemote, likelySharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
+import { folderLocation } from "./folder-location.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
@@ -34,7 +35,7 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 /** Builds a cloud connection's reference, as linking a remote folder does (routes/project-folders.ts). */
 export type CloudReference = (workspace: WorkspaceInfo, connectionId: string, path: string) => Promise<ProjectRemoteFolder>;
-type Resolved = Pick<ProjectFolderStatus, "state" | "localPath" | "readOnly" | "error" | "heldDeletions">;
+type Resolved = Pick<ProjectFolderStatus, "state" | "localPath" | "readOnly" | "error" | "heldDeletions" | "found">;
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms).unref?.());
 const notFound = () => new ApiError(404, "project_folder_not_found", "This folder is no longer connected to the project.");
@@ -100,25 +101,34 @@ async function cloudMirrorOf(config: ServerConfig, remote: ProjectRemoteFolder) 
   return Promise.race([asked.catch(() => offline), pause(2_000).then(() => offline)]);
 }
 
-/** Where this computer has a colleague's folder on a network drive or in a sync app, asked at most every 30 s. */
-const drivesFound = new Map<string, { at: number; path: string | undefined }>();
-async function foundHere(remote: ProjectRemoteFolder): Promise<string | undefined> {
+/**
+ * Where this computer has a colleague's folder on a network drive or in a
+ * sync app (`at`), or else a folder that may be it (`maybe`), asked at most
+ * every 30 s.
+ */
+type Found = { at?: string; maybe?: string };
+const drivesFound = new Map<string, { at: number; found: Found }>();
+async function foundHere(remote: ProjectRemoteFolder): Promise<Found> {
   const reference = sharedFolderOf(remote);
-  if (!reference) return undefined;
+  if (!reference) return {};
   const key = JSON.stringify(reference);
   const known = drivesFound.get(key);
-  if (known && Date.now() - known.at < 30_000) return known.path;
-  const path = await findSharedFolder(reference).catch(() => undefined);
-  drivesFound.set(key, { at: Date.now(), path });
-  return path;
+  if (known && Date.now() - known.at < 30_000) return known.found;
+  const at = await findSharedFolder(reference).catch(() => undefined);
+  const maybe = at ? undefined : await likelySharedFolder(reference).catch(() => undefined);
+  const found = { ...(at ? { at } : {}), ...(maybe ? { maybe } : {}) };
+  drivesFound.set(key, { at: Date.now(), found });
+  return found;
 }
 
 async function resolveConnection(config: ServerConfig, folder: ProjectFolder): Promise<Resolved> {
   if (folder.kind === "local") return folder.path && await isDirectory(folder.path) ? { state: "ready", localPath: folder.path } : { state: "missing" };
-  // A colleague's folder on a network drive or in a sync app opens where this computer has it: their drive's, never a mirror.
+  // A colleague's folder on a network drive or in a sync app opens where this computer has it, their drive's, never a mirror:
+  // the folder chosen here, else at its place; one that may be it elsewhere is only offered.
   if (folder.kind === "cloud" && isSharedFolderRemote(folder.remote)) {
+    if (folder.path && await isDirectory(folder.path)) return { state: "ready", localPath: folder.path };
     const found = await foundHere(folder.remote);
-    return found ? { state: "ready", localPath: found } : { state: "missing" };
+    return found.at ? { state: "ready", localPath: found.at } : { state: "missing", ...(found.maybe ? { found: found.maybe } : {}) };
   }
   if (folder.kind === "cloud" && folder.remote) {
     const mirror = await cloudMirrorOf(config, folder.remote);
@@ -362,6 +372,22 @@ export async function setConnectionShared(config: ServerConfig, workspace: Works
   if (member && !shared) await removedHere(workspace, id);
   return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, shared } : entry),
     shared ? { put: [id] } : { remove: member ? [] : [id] });
+}
+
+/**
+ * A colleague's folder on a network drive or in a sync app, on this computer:
+ * the folder the user chose or confirmed, kept here only. It must be that
+ * folder, by where it is in the drive or the sync app.
+ */
+export async function chooseConnectionFolder(config: ServerConfig, workspace: WorkspaceInfo, id: string, input: string): Promise<WorkspaceInfo> {
+  const folder = (await layoutTwo(workspace))?.folders?.find((entry) => entry.id === id);
+  const reference = folder?.kind === "cloud" ? sharedFolderOf(folder.remote) : undefined;
+  if (!reference) throw notFound();
+  const path = await canonicalFilePath(input.trim()).catch(() => "");
+  if (!isAbsolute(path) || !(await isDirectory(path))) throw new ApiError(400, "project_folder_unavailable", "Choose an existing folder on this computer.");
+  if (!sameSharedFolder(reference, await folderLocation(path)))
+    throw new ApiError(400, "project_shared_folder_mismatch", `This is another folder. Choose ${sharedAddress(reference)} on this computer.`);
+  return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, path } : entry));
 }
 
 /** The user confirmed the many deletions a Legal storage folder's mirror held back: they go to the firm's trash now. */

@@ -2,7 +2,9 @@ import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, AlertTriangle, CloudOff, Eye, Info, Loader2, Trash2 } from "lucide-react";
 import type { StorageRoot } from "@legalwork/types/file-storage";
-import type { ProjectFolderStatus } from "@legalwork/types/workspace";
+import { SHARED_FOLDER_CONNECTION, type ProjectFolderStatus } from "@legalwork/types/workspace";
+import { pickDirectory } from "@/app/lib/desktop";
+import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -89,6 +91,27 @@ export function InfoNote({ label, children, inRow = false }: { label: string; ch
     </PopoverTrigger>
     <PopoverContent side="top" className="w-64 p-3 text-xs leading-relaxed" onClick={stop}>{children}</PopoverContent>
   </Popover>;
+}
+
+/**
+ * Under a colleague's folder on a network drive or in a sync app that this
+ * computer doesn't have where they do: Use this folder for one found elsewhere
+ * here that may be it, or Choose folder… The choice stays on this computer.
+ */
+export function MissingDriveFolder(props: { client: LegalworkServerClient; workspaceId: string; folder: ProjectFolderStatus; className?: string }) {
+  const { change, busy } = useChangeProjectFolders(props.client, props.workspaceId);
+  const { folder } = props;
+  if (folder.state !== "missing" || folder.kind !== "cloud" || folder.remote?.connectionId !== SHARED_FOLDER_CONNECTION) return null;
+  const use = (path: string) => void change(() => props.client.chooseProjectFolderHere(props.workspaceId, folder.id, path), t("project_folders.here_connected", { name: folder.name }));
+  const choose = async () => {
+    const picked = await pickDirectory({ title: t("project_folders.here_choose_title", { name: folder.name }) });
+    if (typeof picked === "string" && picked) use(picked);
+  };
+  return <div className={cn("flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-muted-foreground", props.className)}>
+    <span className="min-w-0 flex-1 truncate" title={folder.found}>{folder.found ? t("project_folders.here_found", { path: folder.found }) : t("project_folders.here_missing")}</span>
+    {folder.found ? <Button variant="outline" size="xs" className="shrink-0" disabled={busy} onClick={() => use(folder.found ?? "")}>{t("folders.use_folder")}</Button> : null}
+    {isDesktopRuntime() ? <Button variant={folder.found ? "ghost" : "outline"} size="xs" className="shrink-0" disabled={busy} onClick={() => void choose()}>{t("project_folders.here_choose")}</Button> : null}
+  </div>;
 }
 
 /** On a folder whose access LegalWork can't see (on a drive or in connected storage, not LegalStorage): to make sure the project's people can open it. */
