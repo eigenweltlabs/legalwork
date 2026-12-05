@@ -118,6 +118,12 @@ async function readyLocalTranscriber(get: () => RecorderState, set: RecorderSet)
 }
 
 /** Stream PCM from fromMs on and wait until the transcript is saved (complete or incomplete). */
+/** Latest scheduler state of an import, kept for the moment the import's recording id becomes known. */
+let lastImportWait: { recordingId: string; wait: NonNullable<NonNullable<RecorderState["importing"]>["wait"]> } | null = null;
+function importWaitFor(recordingId: string) {
+  return lastImportWait?.recordingId === recordingId ? { wait: lastImportWait.wait } : {};
+}
+
 async function transcribePcm(recordingId: string, pcm: Float32Array, fromMs: number, durationMs: number, set: RecorderSet) {
   const audio = window.__LEGALWORK_ELECTRON__?.audio;
   for (let offset = Math.floor((fromMs / 1000) * 16000); offset < pcm.length; offset += IMPORT_PCM_CHUNK) {
@@ -656,6 +662,8 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
         break;
       }
       case "transcription-wait": {
+        // The first wait state arrives before audioImportStart returns the recording id.
+        lastImportWait = { recordingId: event.recordingId, wait: { state: event.state, ...(event.waitingFor ? { waitingFor: event.waitingFor } : {}) } };
         if (state.importing?.recordingId === event.recordingId) {
           set({ importing: { ...state.importing, wait: { state: event.state, ...(event.waitingFor ? { waitingFor: event.waitingFor } : {}) } } });
         }
@@ -1736,7 +1744,7 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
 
         const meta = await audioImportStart({ title: file.name, fileName: file.name, language, modelId, durationMs });
         recordingId = meta.id;
-        set({ importing: { fileName: file.name, recordingId: meta.id, durationMs, transcribedMs: 0 } });
+        set({ importing: { fileName: file.name, recordingId: meta.id, durationMs, transcribedMs: 0, ...importWaitFor(meta.id) } });
         await audioImportSource(meta.id, await file.arrayBuffer());
         await transcribePcm(meta.id, pcm, 0, durationMs, set);
       } catch (error) {
@@ -1762,6 +1770,8 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
         await readyLocalTranscriber(get, set);
         const { pcm, durationMs } = await decodeAudioFileToPcm16k(new Blob([await audioRecordingAudioRead(recording.id)]));
         const { resumeFromMs } = await audioTranscriptionResume(recording.id);
+        const resumed = get().importing;
+        if (resumed?.recordingId === recording.id && !resumed.wait) set({ importing: { ...resumed, ...importWaitFor(recording.id) } });
         await transcribePcm(recording.id, pcm, resumeFromMs, durationMs, set);
       } catch (error) {
         set({ error: error instanceof Error ? error.message : String(error) });
