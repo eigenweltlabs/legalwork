@@ -101,7 +101,7 @@ To change one chat, open the **shield icon** in the top-right corner of the conv
 
 If the chat's protection status cannot be checked, the shield remains available without adding an error above the conversation. Open its menu and choose **Check again** to retry. Until the check succeeds, protection choices are unavailable. If saved settings need recovery, follow the instructions in the menu or open **Settings > Tool Permissions**.
 
-If the app reports that sandboxing is unavailable, commands remain blocked while sandboxing is on. This indicates a runtime problem, not a missing network permission.
+If the app reports that sandboxing is unavailable, commands remain blocked while sandboxing is on. This indicates a runtime problem, not a missing network permission. Some LegalWork installations download the protected environment (about 340 MB) the first time a command or a deadline calculation needs it, and again after an update that changes it; until the download has finished and passed its integrity check, those commands and calculations wait, and without an internet connection they fail.
 
 Sandbox settings refresh when the connected server reports a change, including changes from another window, synced preferences and firm policy. Reconnecting refreshes the current state. Use **Check again** in **Settings > Tool Permissions** to request a manual refresh.
 
