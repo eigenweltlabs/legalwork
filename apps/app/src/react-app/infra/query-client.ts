@@ -4,18 +4,9 @@ type QueryClientGlobal = typeof globalThis & {
   __owReactQueryClient?: QueryClient;
 };
 
-// Configured once per client and module load (a dev hot update loads the
-// module again and repairs the shared client once). This runs on every cache
-// write; repeating the defaults and the full-cache scan below per call cost
-// streaming chats a whole-cache pass per token batch.
-const configured = new WeakSet<QueryClient>();
-
 export function getReactQueryClient(): QueryClient {
   const target = globalThis as QueryClientGlobal;
-  const existing = target.__owReactQueryClient;
-  if (existing && configured.has(existing)) return existing;
-  const queryClient = existing ?? new QueryClient();
-  configured.add(queryClient);
+  const queryClient = target.__owReactQueryClient ?? new QueryClient();
 
   for (const queryKey of [
     ["react-session-transcript"],
