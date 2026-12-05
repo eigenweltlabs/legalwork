@@ -136,6 +136,14 @@ describe("reminder claim horizon", () => {
     expect(db.listWithReminders("project").map(item => item.id)).toEqual([reminded.id]);
     expect(db.list("project").map(item => item.id)).toContain(silent.id);
   });
+  test("queued reminders are written once per claim and stay delivered", async () => {
+    const db = await store();
+    db.enqueueReminders([{ key: "a", data: { title: "A" } }, { key: "b", data: { title: "B" } }]);
+    expect(db.claimReminders().map(r => r.title)).toEqual(["A", "B"]);
+    db.enqueueReminders([{ key: "a", data: { title: "A" } }, { key: "c", data: { title: "C" } }]);
+    db.enqueueReminders([{ key: "c", data: { title: "C again" } }]);
+    expect(db.claimReminders().map(r => r.title)).toEqual(["C again"]);
+  });
   test("covers the longest reminder lead time, not a year", () => {
     const item = { reminders: [30, 1440], provenance: { kind: "manual" }, ical: "RRULE:FREQ=DAILY" } as Parameters<typeof reminderHorizon>[0];
     expect(reminderHorizon(item, "2026-12-05")).toBe("2026-12-09");

@@ -99,7 +99,7 @@ export function reminderHorizon(item: CalendarItem, today: string) {
 }
 /** Catch up on reminders missed while the local runtime was closed. Idempotent per occurrence. */
 export async function collectCalendarReminders(config: ServerConfig, now = Date.now()) {
-  const store = await calendarStore(config), today = new Date(now).toISOString().slice(0, 10);
+  const store = await calendarStore(config), today = new Date(now).toISOString().slice(0, 10), due: { key: string; data: unknown }[] = [];
   for (const workspace of config.workspaces) {
     if (!(await calendarVisible(config, workspace))) continue;
     for (const item of store.listWithReminders(workspace.id)) {
@@ -109,9 +109,10 @@ export async function collectCalendarReminders(config: ServerConfig, now = Date.
           const at = instant - minutes * 60000;
           if (at > now || at < now - 30 * 86400000) continue;
           const key = `${occurrence.id}:${minutes}:${occurrence.start}`;
-          store.enqueueReminder(key, { id: key, itemId: item.id, projectId: workspace.id, title: item.title, deadline: occurrence.start, kind: item.kind, dueAt: new Date(at).toISOString() });
+          due.push({ key, data: { id: key, itemId: item.id, projectId: workspace.id, title: item.title, deadline: occurrence.start, kind: item.kind, dueAt: new Date(at).toISOString() } });
         }
       }
     }
   }
+  store.enqueueReminders(due);
 }
