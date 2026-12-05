@@ -5299,6 +5299,7 @@ export default {
   "account.reconnecting_description": "Your account is saved. We’ll reconnect automatically.",
   "account.offline": "Offline",
   "account.offline_description": "You’re still signed in. Eigenwelt can’t be reached, so your plan and usage are the last known values. LegalWork reconnects automatically when you’re back online.",
+  "account.offline_try_again": "Try again",
   "account.connected_title": "Eigenwelt account",
   "account.signed_in": "Signed in",
   "support.title": "Help",

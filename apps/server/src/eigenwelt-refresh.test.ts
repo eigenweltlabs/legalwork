@@ -6,7 +6,12 @@ import { join } from "node:path";
 
 import { parseEigenweltEntitlements } from "./eigenwelt-auth.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
-import { ensureFreshPlatformToken, readFreshEntitlementsView, revokeEigenweltConnection } from "./eigenwelt-refresh.js";
+import {
+  ensureFreshPlatformToken, onReconnected, readFreshEntitlementsView, reconnectNow, reconnectWaitingProfiles,
+  revokeEigenweltConnection,
+} from "./eigenwelt-refresh.js";
+import { wakeSyncEvents } from "./eigenwelt-sync-events.js";
+import { notePlatformAnswer } from "./platform-answer-timeout.js";
 import { Database } from "bun:sqlite";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -432,3 +437,199 @@ describe("refresh back-off while the platform cannot be reached", () => {
     expect(view.offline).toBeUndefined();
   });
 });
+
+describe("reconnecting at once when the network is back", () => {
+  /** A platform that is unreachable (the connection is dropped), answers 503, or works. */
+  async function platform(dropAfterMs = 0): Promise<{ url: string; calls: () => number; set: (mode: "down" | "error" | "up") => void }> {
+    let calls = 0;
+    let mode: "down" | "error" | "up" = "down";
+    const server: Server = createServer((req, res) => {
+      req.resume();
+      if (req.method !== "POST" || req.url !== "/api/desktop/refresh") { res.writeHead(404).end(); return; }
+      calls++;
+      if (mode === "down") { setTimeout(() => req.socket.destroy(), dropAfterMs); return; }
+      const ok = mode === "up";
+      res.writeHead(ok ? 200 : 503, { "Content-Type": "application/json" }).end(JSON.stringify(ok
+        ? { platformToken: "rotated-access", refreshToken: "rotated-refresh", accessTokenExpiresAt: Date.now() + 900_000 }
+        : { code: "unavailable" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    cleanups.push(() => { server.closeAllConnections(); return new Promise<void>((resolve) => server.close(() => resolve())); });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("platform failed to bind");
+    return { url: `http://127.0.0.1:${address.port}`, calls: () => calls, set: (next) => { mode = next; } };
+  }
+
+  async function offlineFirm() {
+    const config = await signedInFirm();
+    const p = await platform();
+    process.env.EIGENWELT_PLATFORM_URL = p.url;
+    expect(await readFreshEntitlementsView(config)).toMatchObject({ connected: true, offline: true });
+    expect(p.calls()).toBe(1);
+    return { config, platform: p };
+  }
+
+  test("nothing happens while connected: no extra request", async () => {
+    const config = await signedInFirm();
+    const p = await platform();
+    p.set("up");
+    process.env.EIGENWELT_PLATFORM_URL = p.url;
+    await ensureFreshPlatformToken(config);
+    expect(p.calls()).toBe(1);
+    expect(reconnectNow(config, "network")).toBeNull();
+    expect(reconnectNow(config, "user")).toBeNull();
+    expect(p.calls()).toBe(1);
+  });
+
+  test("the operating system reports the network: the waiting profile reconnects now and catches up", async () => {
+    const { config, platform: p } = await offlineFirm();
+    const caughtUp: string[] = [];
+    cleanups.push(onReconnected((changed) => caughtUp.push(changed.configPath ?? "")));
+    p.set("up");
+    // Well inside the 10 s wait. (The desktop calls `reconnectWaitingProfiles`, which does this for every waiting profile.)
+    void reconnectNow(config, "network");
+    for (let waited = 0; !caughtUp.includes(config.configPath ?? "") && waited < 3_000; waited += 20) await Bun.sleep(20);
+    expect(caughtUp).toContain(config.configPath ?? "");
+    const view = await readFreshEntitlementsView(config);
+    expect(view.offline).toBeUndefined();
+    expect(view.reconnecting).toBeUndefined();
+    expect((await readEigenweltConnection(config)).platformToken).toBe("rotated-access");
+  });
+
+  test("an answer from the same platform ends the wait; another host's answer or a platform error does not", async () => {
+    const { config, platform: p } = await offlineFirm();
+    // The firm's own data service in the office answers: says nothing about the internet.
+    notePlatformAnswer("https://daten.kanzlei.test/api/tasks");
+    await Bun.sleep(100);
+    expect(p.calls()).toBe(1);
+    p.set("up");
+    notePlatformAnswer(`${p.url}/api/hub/items`);
+    for (let waited = 0; p.calls() < 2 && waited < 3_000; waited += 20) await Bun.sleep(20);
+    await Bun.sleep(100);
+    expect(p.calls()).toBe(2);
+    expect((await readFreshEntitlementsView(config)).offline).toBeUndefined();
+
+    // A platform that answers with errors is not asked again on every other answer.
+    const failing = await signedInFirm();
+    const q = await platform();
+    q.set("error");
+    process.env.EIGENWELT_PLATFORM_URL = q.url;
+    expect((await readFreshEntitlementsView(failing)).reconnecting).toBe(true);
+    notePlatformAnswer(`${q.url}/api/hub/items`);
+    await Bun.sleep(100);
+    expect(q.calls()).toBe(1);
+  });
+
+  test("the user asks (account opened, Try again, message sent): one attempt now, no second refresh", async () => {
+    const { config, platform: p } = await offlineFirm();
+    p.set("up");
+    const view = await readFreshEntitlementsView(config, { force: true, reconnect: "user" });
+    expect(view).toMatchObject({ connected: true });
+    expect(view.offline).toBeUndefined();
+    expect(p.calls()).toBe(2);
+  });
+
+  test("clicking cannot bring back the storm: at most one attempt per 5 s, and the schedule still doubles", async () => {
+    const { config, platform: p } = await offlineFirm();
+    const start = Date.now();
+    let now = start;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const attemptsAt: number[] = [];
+      // A click every 250 ms for 20 s, and the app's own reads in between.
+      for (let tick = 1; tick <= 80; tick++) {
+        now = start + tick * 250;
+        const before = p.calls();
+        await (reconnectNow(config, "user") ?? readFreshEntitlementsView(config, { force: true }));
+        if (p.calls() > before) attemptsAt.push((now - start) / 1000);
+      }
+      expect(attemptsAt).toEqual([0.25, 5.25, 10.25, 15.25]);
+      // Still offline, still signed in.
+      expect(await readFreshEntitlementsView(config)).toMatchObject({ connected: true, offline: true });
+      // Back online: the next allowed attempt succeeds and clears any attempt put off to later.
+      p.set("up");
+      now = start + 25_000;
+      await reconnectNow(config, "user");
+      expect((await readFreshEntitlementsView(config)).offline).toBeUndefined();
+    } finally { clock.mockRestore(); }
+  });
+
+  test("without any signal the scheduled back-off stays: at most 3 attempts in the first minute", async () => {
+    const { config, platform: p } = await offlineFirm();
+    const start = Date.now();
+    let now = start;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      for (let second = 1; second <= 59; second++) {
+        now = start + second * 1_000;
+        await readFreshEntitlementsView(config, { force: true });
+      }
+      expect(p.calls()).toBe(3);
+    } finally { clock.mockRestore(); }
+  });
+
+  test("an open chat stream survives the network-back triggers, a forced refresh and the reconnect", async () => {
+    const { config, platform: p } = await offlineFirm();
+    // Stands in for a running chat answer: a response streamed in small pieces, as the engine's event stream is.
+    let closedByClient = false;
+    const chat: Server = createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const tick = setInterval(() => res.write("data: {\"delta\":\"x\"}\n\n"), 20);
+      req.on("close", () => { clearInterval(tick); closedByClient = true; });
+    });
+    await new Promise<void>((resolve) => chat.listen(0, "127.0.0.1", () => resolve()));
+    cleanups.push(() => { chat.closeAllConnections(); return new Promise<void>((resolve) => chat.close(() => resolve())); });
+    const address = chat.address();
+    if (!address || typeof address === "string") throw new Error("chat failed to bind");
+    const response = await fetch(`http://127.0.0.1:${address.port}/event`);
+    const reader = response.body!.getReader();
+    let chunks = 0;
+    let failed: unknown = null;
+    const reading = (async () => {
+      try { for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) chunks++; }
+      catch (error) { failed = error; }
+    })();
+    await Bun.sleep(100);
+
+    p.set("up");
+    reconnectWaitingProfiles("network");
+    void reconnectNow(config, "network");
+    notePlatformAnswer(`${p.url}/api/hub/items`);
+    wakeSyncEvents(config);
+    await readFreshEntitlementsView(config, { force: true, reconnect: "user" });
+    await readFreshEntitlementsView(config, { force: true });
+    const before = chunks;
+    await Bun.sleep(200);
+
+    expect((await readFreshEntitlementsView(config)).offline).toBeUndefined();
+    expect(failed).toBeNull();
+    expect(closedByClient).toBe(false);
+    expect(chunks).toBeGreaterThan(before);
+    await reader.cancel();
+    await reading;
+  });
+
+  test("a request that meets an attempt started just before the network came back gets its own attempt", async () => {
+    const config = await signedInFirm();
+    // Each failing attempt takes 150 ms here, like a connection that is still being set up.
+    const p = await platform(150);
+    process.env.EIGENWELT_PLATFORM_URL = p.url;
+    await readFreshEntitlementsView(config);
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => start + 10_001 + (performance.now() % 1));
+    try {
+      // The scheduled attempt starts while the network is still down...
+      const scheduled = ensureFreshPlatformToken(config);
+      for (let waited = 0; p.calls() < 2 && waited < 2_000; waited += 5) await Bun.sleep(5);
+      // ...the network comes back and the signal arrives while it is running.
+      p.set("up");
+      const signal = reconnectNow(config, "network");
+      expect(signal).not.toBeNull();
+      await scheduled;
+      await signal;
+      expect(p.calls()).toBe(3);
+      expect((await readFreshEntitlementsView(config)).offline).toBeUndefined();
+    } finally { clock.mockRestore(); }
+  });
+});
+
