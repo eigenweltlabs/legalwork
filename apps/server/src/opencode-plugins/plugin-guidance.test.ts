@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { nativePluginTestRuntime, nativeTestInvocation } from "./native-plugin-test-support.js";
 import { GUIDANCE_SUMMARY_BUDGET, guidanceText, registerGuidance } from "./plugin-guidance.js";
 import { Plugin } from "@opencode/plugin";
+import { z } from "zod";
+import { toolDisplayText } from "../native-shared-values.js";
 
 /** Plugins that add fixed instructions to every primary chat request. */
 const PLUGINS = ["legalwork-extensions-preview", "legalwork-wiki-tools", "legalwork-capabilities-knowledge", "legalwork-project-tools",
@@ -54,6 +56,10 @@ test("the first result of an area's tool in a chat carries the complete instruct
   await runtime.hook("tool", "execute.after", first);
   expect(JSON.stringify(first.result)).toContain('<legalwork-guide topic=\\"fixture-area\\">');
   expect(JSON.stringify(first.result)).toContain("tool output");
+  // Attested, so the window hides the guide and still parses the tool's own output.
+  expect(first.result).toMatchObject({ metadata: { legalworkGuides: { "fixture-area": "Complete fixture instructions." } } });
+  expect(toolDisplayText(z.array(z.object({ type: z.string(), text: z.string().optional() })).parse(Reflect.get(first.result, "content")),
+    z.record(z.string(), z.unknown()).parse(Reflect.get(first.result, "metadata")))).toBe("tool output");
   const second = call("ses_direct", "fixture_read", "call_2");
   await runtime.hook("tool", "execute.after", second);
   expect(second.result).toEqual({ content: "tool output" });

@@ -67,7 +67,10 @@ test.skipIf(!binary)("real native engine preserves scheduled project scope, full
     const primary = tools.includes("execute");
     if (primary) modelRequests.push({
       tools, definitions: JSON.stringify(input.tools),
-      results: input.input.filter(item => item.type === "function_call_output").map(item => String(item.output)),
+      // A chat's first result of an area's tools also carries that area's guide as a separate part (plugin-guidance.ts).
+      results: input.input.filter(item => item.type === "function_call_output").map(item => typeof item.output === "string" ? item.output
+        : z.array(z.object({ type: z.string(), text: z.string().optional() }).passthrough()).parse(item.output)
+          .flatMap(part => part.text !== undefined && !part.text.startsWith("<legalwork-guide topic=") ? [part.text] : []).join("\n")),
       system: [input.instructions, ...input.input.filter(item => item.role === "system" || item.role === "developer").map(item => JSON.stringify(item.content))].filter(Boolean).join("\n"),
       users: input.input.filter(item => item.role === "user").map(item => JSON.stringify(item.content)),
     });
