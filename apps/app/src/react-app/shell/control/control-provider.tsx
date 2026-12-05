@@ -143,6 +143,10 @@ declare global {
 
 const CONTROL_API_VERSION = 1;
 const LegalworkControlContext = createContext<LegalworkControlContextValue | null>(null);
+type ControlRegistry = Pick<LegalworkControlContextValue, "registerAction" | "registerOpenFiles" | "registerSurface">;
+/** The register functions never change: components that only register actions do not
+ * re-render when an action, the route or the open files change (that re-rendered the app shell). */
+const ControlRegistryContext = createContext<ControlRegistry | null>(null);
 const SPOTLIGHT_TIMING_MS = Object.freeze({
   missingTarget: 80,
   scrollIntoView: 180,
@@ -438,6 +442,8 @@ export function LegalworkControlProvider({ children }: { children: ReactNode }) 
     busyActionIdRef.current = busyActionId;
   }, [busyActionId]);
 
+  const registry = useMemo<ControlRegistry>(() => ({ registerAction, registerOpenFiles, registerSurface }), [registerAction, registerOpenFiles, registerSurface]);
+
   useEffect(() => {
     const next = snapshot();
     listenersRef.current.forEach((listener) => listener(next));
@@ -445,7 +451,7 @@ export function LegalworkControlProvider({ children }: { children: ReactNode }) 
 
   return (
     <LegalworkControlContext.Provider value={value}>
-      {children}
+      <ControlRegistryContext value={registry}>{children}</ControlRegistryContext>
       <ControlModeSpotlight spotlight={spotlight} />
     </LegalworkControlContext.Provider>
   );
@@ -465,7 +471,7 @@ export function ControlActionScope({ active, children }: { active: boolean; chil
 export function useControlScope() { return use(ControlActionScopeContext); }
 
 export function useControlAction(action: LegalworkControlAction | null | false | undefined) {
-  const control = useLegalworkControl();
+  const control = use(ControlRegistryContext);
   const active = use(ControlActionScopeContext);
   const registerAction = active ? control?.registerAction : undefined;
   const latestActionRef = useRef<LegalworkControlAction | null>(action || null);
@@ -479,7 +485,7 @@ export function useControlAction(action: LegalworkControlAction | null | false |
 }
 
 export function useControlSurface(surface: LegalworkControlSurface | null | false | undefined) {
-  const control = useLegalworkControl();
+  const control = use(ControlRegistryContext);
   const active = use(ControlActionScopeContext);
   const registerSurface = active ? control?.registerSurface : undefined;
   const sessionIds = useDocumentControlSessions(surface ? surface.sessionId : "");
@@ -497,7 +503,7 @@ export function useControlSurface(surface: LegalworkControlSurface | null | fals
  * latest closure for that id is always used, and removed ids are unregistered.
  */
 export function useControlActions(actions: readonly LegalworkControlAction[]) {
-  const control = useLegalworkControl();
+  const control = use(ControlRegistryContext);
   const active = use(ControlActionScopeContext);
   const registerAction = active ? control?.registerAction : undefined;
 
@@ -660,7 +666,7 @@ export function LegalworkRouteControlActions() {
 }
 
 export function useControlOpenFiles(files: LegalworkOpenFile[]) {
-  const control = use(LegalworkControlContext);
+  const control = use(ControlRegistryContext);
   const register = control?.registerOpenFiles;
   const sessionIds = useDocumentControlSessions(files[0]?.sessionId ?? "");
   useEffect(() => register?.(files.map(file => ({ ...file, sessionIds }))), [register, files, sessionIds]);
