@@ -47,6 +47,7 @@ import { createWorkdayDesktopCollector, desktopActivityOwner, macWorkdayAccessib
 import { createWindowsForegroundReader } from "./workday-windows-foreground.mjs";
 import { AppTray } from "./tray.mjs";
 import { pinWindowsProcessQoS } from "./windows-qos.mjs";
+import { loadWindowsNative } from "./windows-native.mjs";
 import { registerMigrationIpc } from "./migration.mjs";
 import { createRuntimeManager, resolveLegalworkServerConfigPath } from "./runtime.mjs";
 import { architectureInfo, findArchitectureDownload, normalizeRuntimeArch, resolveSystemArch as nativeSystemArch } from "./architecture.mjs";
@@ -201,76 +202,6 @@ const RELEASE_DOWNLOAD_BASE_URL = ELECTRON_UPDATER_FEEDS.stable;
 const RELEASE_DOWNLOAD_FALLBACK_BASE_URL = ELECTRON_UPDATER_FALLBACK_FEEDS.stable;
 const RELEASE_PAGE_URL = "https://github.com/eigenweltlabs/legalwork/releases/latest";
 
-const WINDOWS_PASTE_SCRIPT = `
-$source = @'
-using System;
-using System.Runtime.InteropServices;
-
-public static class LegalWorkPaste {
-  [StructLayout(LayoutKind.Sequential)]
-  private struct INPUT {
-    public uint type;
-    public InputUnion data;
-  }
-
-  // MOUSEINPUT is the widest member of the real Win32 union and is what gives
-  // INPUT its size (40 bytes on x64, 28 on x86). Declaring only KEYBDINPUT
-  // marshals INPUT to 32 bytes, and SendInput rejects a cbSize that doesn't
-  // match its own sizeof(INPUT) with ERROR_INVALID_PARAMETER — returning 0
-  // events sent, so the paste silently fails on every 64-bit Windows machine.
-  // It is never written to; it exists purely to size the union correctly.
-  [StructLayout(LayoutKind.Explicit)]
-  private struct InputUnion {
-    [FieldOffset(0)] public MOUSEINPUT mouse;
-    [FieldOffset(0)] public KEYBDINPUT keyboard;
-  }
-
-  [StructLayout(LayoutKind.Sequential)]
-  private struct MOUSEINPUT {
-    public int dx;
-    public int dy;
-    public uint mouseData;
-    public uint flags;
-    public uint time;
-    public UIntPtr extraInfo;
-  }
-
-  [StructLayout(LayoutKind.Sequential)]
-  private struct KEYBDINPUT {
-    public ushort virtualKey;
-    public ushort scanCode;
-    public uint flags;
-    public uint time;
-    public UIntPtr extraInfo;
-  }
-
-  [DllImport("user32.dll", SetLastError = true)]
-  private static extern uint SendInput(uint count, INPUT[] inputs, int size);
-
-  private static INPUT Key(ushort virtualKey, uint flags) {
-    return new INPUT {
-      type = 1,
-      data = new InputUnion {
-        keyboard = new KEYBDINPUT { virtualKey = virtualKey, flags = flags }
-      }
-    };
-  }
-
-  public static bool Paste() {
-    INPUT[] inputs = {
-      Key(0x11, 0),
-      Key(0x56, 0),
-      Key(0x56, 2),
-      Key(0x11, 2)
-    };
-    return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == (uint)inputs.Length;
-  }
-}
-'@
-Add-Type -TypeDefinition $source -ErrorAction Stop
-if (-not [LegalWorkPaste]::Paste()) { exit 2 }
-`;
-
 /** @returns {Promise<boolean>} */
 function runChildProcess(executable, args, notInsertedCode = null) {
   return new Promise((resolve, reject) => {
@@ -309,12 +240,11 @@ async function runSystemPasteCommand(platform) {
     ]);
   }
   if (platform === "windows") {
-    return runChildProcess("powershell.exe", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      WINDOWS_PASTE_SCRIPT,
-    ]);
+    // SendInput through the Windows API: no PowerShell or C# compiler per paste.
+    const native = await loadWindowsNative();
+    if (!native) throw new Error("Windows keyboard input is unavailable.");
+    if (!native.sendPasteShortcut()) throw new Error("Windows did not accept the paste keystroke.");
+    return true;
   }
   return Promise.reject(new Error("Automatic paste is not available on this platform."));
 }

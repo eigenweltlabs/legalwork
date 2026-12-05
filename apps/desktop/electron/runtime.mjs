@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
 
+import { locateEmbeddedServerPath } from "./embedded-server-path.mjs";
 import { createOfficeAddinManager } from "./office-addin-manager.mjs";
 import { createHostApprovalHandler } from "./host-approvals.mjs";
 import { renderRisHtmlPdf } from "./ris-pdf.mjs";
@@ -27,20 +28,6 @@ function locateServerDistDir() {
     ...(process.resourcesPath ? [path.resolve(process.resourcesPath, "server", "dist")] : []),
   ];
   return candidates.find((dir) => existsSync(path.join(dir, "word-addin.js"))) ?? null;
-}
-
-function locateEmbeddedServerPath() {
-  const devPath = path.resolve(__runtimeDir, "..", "..", "server", "dist", "embedded.js");
-  const packagedPaths = [
-    path.resolve(__runtimeDir, "..", "server", "dist", "embedded.js"),
-    ...(process.resourcesPath ? [path.resolve(process.resourcesPath, "server", "dist", "embedded.js")] : []),
-  ];
-  const candidates = process.env.LEGALWORK_DEV_MODE === "1"
-    ? [devPath, ...packagedPaths]
-    : [...packagedPaths, devPath];
-  const embeddedPath = candidates.find((candidate) => existsSync(candidate));
-  if (!embeddedPath) throw new Error(`Cannot find LegalWork embedded server bundle. Checked: ${candidates.join(", ")}`);
-  return embeddedPath;
 }
 
 /** Directory holding the built Office task pane bundle (taskpane.html). */
