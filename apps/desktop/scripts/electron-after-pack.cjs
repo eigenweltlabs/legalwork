@@ -99,7 +99,10 @@ async function afterPack(context) {
   const executableSuffix = isWindows ? ".exe" : "";
   const keep = new Set();
 
-  for (const base of sidecarBases.filter(base => opencodeEngineSelection.kind !== "derivative" || base !== "opencode")) {
+  const shipped = sidecarBases.filter(base => (opencodeEngineSelection.kind !== "derivative" || base !== "opencode")
+    // Windows ships no orchestrator (electron-builder.yml).
+    && !(isWindows && base === "legalwork-orchestrator"));
+  for (const base of shipped) {
     const aliasName = `${base}${executableSuffix}`;
     const targetName = `${base}-${triple}${executableSuffix}`;
     if (isWindows && base === "legalwork-orchestrator") {

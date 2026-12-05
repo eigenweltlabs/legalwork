@@ -78,7 +78,8 @@ for (const kind of ["official", "derivative"]) test(`normal afterPack preserves 
   for (const [platform, arch, triple] of matrix) for (const architecture of [arch, Arch[arch]]) {
     await fixture(platform, arch, kind, async ({ resources, engineDirectory, selection, afterPack, context }) => {
       const directory = join(resources, "sidecars"), suffix = platform === "win32" ? ".exe" : "";
-      const bases = kind === "official" ? ["opencode", "legalwork-orchestrator"] : ["legalwork-orchestrator"];
+      const bases = (kind === "official" ? ["opencode", "legalwork-orchestrator"] : ["legalwork-orchestrator"])
+        .filter((base) => !(platform === "win32" && base === "legalwork-orchestrator"));
       const expected = [];
       // Windows resolves the target-named orchestrator first; no second copy.
       const targetOnly = (base) => platform === "win32" && base === "legalwork-orchestrator";

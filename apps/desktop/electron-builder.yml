@@ -205,15 +205,14 @@ win:
         - msvcp140_1.dll
         - vcruntime140.dll
         - vcruntime140_1.dll
+    # No orchestrator on Windows: nothing in the app starts it except the
+    # developer-mode Docker sandbox probe (Settings > Debug), 231 MB.
     - from: resources/sidecars
       to: sidecars
       filter:
         - opencode.exe
         - opencode-aarch64-pc-windows-msvc.exe
         - opencode-x86_64-pc-windows-msvc.exe
-        - legalwork-orchestrator.exe
-        - legalwork-orchestrator-aarch64-pc-windows-msvc.exe
-        - legalwork-orchestrator-x86_64-pc-windows-msvc.exe
         - versions.json
         - versions.json-aarch64-pc-windows-msvc
         - versions.json-x86_64-pc-windows-msvc
