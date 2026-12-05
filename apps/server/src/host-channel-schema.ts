@@ -60,6 +60,8 @@ export const channelMessage: z.ZodType<ChannelMessage> = z.union([
 export const serverCallInputs: { [K in keyof ServerCalls]: z.ZodType<ServerCalls[K]["input"]> } = {
   view: z.tuple([]),
   invalidateRawHttpTrust: z.tuple([]),
+  setWordAddin: z.tuple([z.object({ enabled: z.boolean(), port: z.number().int(), certPath: z.string().optional(), keyPath: z.string().optional(), distPath: z.string().optional() })]),
+  networkMayBeBack: z.tuple([]),
   stop: z.tuple([]),
   startupSupport: z.tuple([z.boolean()]),
   vaultReady: z.tuple([]),
