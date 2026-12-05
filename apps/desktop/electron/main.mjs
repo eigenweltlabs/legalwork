@@ -65,6 +65,7 @@ import { createOpenComputerUseIntegration } from "./open-computer-use.mjs";
 import { assistantRecorderLibrary } from "./audio/assistant-recorder.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
 import { windowAppearanceOptions, windowsTitleBarOverlay } from "./window-chrome.mjs";
+import { createStartupGate, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
 import { createHttpRequests } from "./http-requests.mjs";
 import { createEventStreams } from "./event-streams.mjs";
 import { BROWSER_PRELOAD_CHANNELS, createBrowserPanel } from "./browser-panel.mjs";
@@ -609,6 +610,8 @@ if (process.platform === "darwin") {
   }
 }
 nativeTheme.on("updated", applyDockIcon);
+
+startupMark("main-module-loaded");
 
 // Apply extra Chromium flags from ELECTRON_EXTRA_LAUNCH_ARGS.
 // Used in headless environments to pass e.g. --disable-gpu.
@@ -1206,6 +1209,8 @@ async function collectDetailedSupportLogs(days, signal) {
 
 const supportTicketConfirmations = createSupportTicketConfirmations();
 
+// Read once: the runtime manager and the start sequence in whenReady must agree on it.
+const serverProcessHostMode = serverProcessMode({ userDataDirectory: app.getPath("userData") });
 const runtimeManager = createRuntimeManager({
   app,
   // Chromium networking follows the system/PAC proxy and enterprise certificates.
@@ -1264,7 +1269,7 @@ const runtimeManager = createRuntimeManager({
   // stops/restarts are filtered out inside the runtime manager.
   onSidecarExit: (detail) => relayAppError("sidecar_exit", { name: "Error" }, "sidecar", detail?.exitCode ?? null),
   // The server runs in its own process unless LEGALWORK_SERVER_PROCESS=in-process (server-process-host.mjs).
-  serverProcess: serverProcessMode({ userDataDirectory: app.getPath("userData") }) === "utility" ? createServerProcessHost({
+  serverProcess: serverProcessHostMode === "utility" ? createServerProcessHost({
     fork: (modulePath) => {
       const child = utilityProcess.fork(modulePath, [], {
         serviceName: "legalwork-server",
@@ -2961,7 +2966,12 @@ const desktopCommandHandlers = {
   },
 };
 
+// The window is created before main-process initialization has finished;
+// desktop commands wait for it so they see the same state as before.
+const mainInitialized = createStartupGate();
+
 async function handleDesktopInvoke(event, command, ...args) {
+  await mainInitialized.opened;
   const handler = desktopCommandHandlers[command];
   if (!handler) {
     throw new Error(`Electron desktop bridge method is not implemented yet: ${command}`);
@@ -2975,7 +2985,9 @@ async function handleDesktopInvoke(event, command, ...args) {
 }
 
 
-async function createMainWindow() {
+/** @param {{ showAtOnce?: boolean }} [options] Show the window on creation in the
+ * title bar's colour (Windows start-up) instead of after the renderer's first frame. */
+async function createMainWindow(options = {}) {
   if (mainWindow) return mainWindow;
 
   const preloadPath = path.join(__dirname, "preload.cjs");
@@ -2984,7 +2996,8 @@ async function createMainWindow() {
     width: 1180,
     height: 820,
     title: APP_NAME,
-    show: false,
+    show: options.showAtOnce === true,
+    ...(options.showAtOnce ? { backgroundColor: windowsTitleBarOverlay(nativeTheme.shouldUseDarkColors, false).color } : {}),
     ...windowAppearanceOptions(process.platform, nativeTheme.shouldUseDarkColors, nativeAppearanceMode === "blackout"),
     ...(APP_ICON_IMAGE && !APP_ICON_IMAGE.isEmpty() ? { icon: APP_ICON_IMAGE } : {}),
     webPreferences: {
@@ -3014,6 +3027,7 @@ async function createMainWindow() {
   }
 
   mainWindow.once("ready-to-show", () => {
+    startupMark("window-ready-to-show");
     if (isDevMode) {
       mainWindow?.setTitle(APP_NAME);
     }
@@ -3343,11 +3357,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    startupMark("app-ready");
     void workdayRecordings.flush();
     setInterval(() => { void workdayRecordings.flush(); }, 60_000).unref();
-    await prepareActaportMcpRuntime().catch(() => console.warn("Actaport MCP bundle unavailable. Rebuild LegalWork to enable Actaport."));
-    // Recreate the private token bridge before workspace engines reconnect saved MCP entries.
-    await getActaportConnection().environment();
     // Serve recording audio to <audio> elements. The element loads this URL
     // natively (no async JS between the click and play()), so first-play works
     // within the user gesture, and Range requests stream the file for seeking.
@@ -3403,6 +3415,33 @@ if (!app.requestSingleInstanceLock()) {
     pinWindowsProcessQoS([process.pid]);
     installMediaPermissionHandlers(session, () => mainWindow, { isLoopbackCaptureArmed });
     applicationMenu.install();
+    startupMark("main-ready");
+
+    // Window first: the renderer loads its bundle and paints while the rest of
+    // start-up runs. A launch into the background (login item) keeps the old order.
+    queueDeepLinks(forwardedDeepLinks(process.argv));
+    if (process.platform === "darwin" && !startHiddenPending) {
+      try {
+        startHiddenPending = app.getLoginItemSettings().wasOpenedAtLogin === true;
+      } catch {
+        // Login-item status is a convenience; never block startup on it.
+      }
+    }
+    // On Windows the window is shown on creation, in the colour of its title bar,
+    // instead of after the renderer's first frame; the renderer paints into it.
+    const earlyWindow = startHiddenPending ? null : createMainWindow({ showAtOnce: process.platform === "win32" });
+    if (earlyWindow) startupMark("window-created");
+    await prepareActaportMcpRuntime().catch(() => console.warn("Actaport MCP bundle unavailable. Rebuild LegalWork to enable Actaport."));
+    // Recreate the private token bridge before workspace engines reconnect saved MCP entries.
+    await getActaportConnection().environment();
+    // In-process mode: importing the embedded server freezes this process for
+    // seconds. With the window already open, start it once the renderer has run
+    // its bundle (or after 3 s), so the first paint does not wait on that freeze.
+    // The renderer's own runtimeBootstrap request starts it earlier when it comes
+    // first. Server-process mode: the import runs in its own process and cannot
+    // freeze this one, so the server starts at once, in parallel with the window.
+    const serverStartSignal = serverProcessHostMode === "utility" ? Promise.resolve("server-process")
+      : mainWindow ? rendererLoadedOrTimeout(mainWindow.webContents, 3_000) : Promise.resolve("no-window");
     await runtimeManager.prepareFreshRuntime().catch(() => undefined);
 
     // Use Tauri's existing workspace state file as canonical so rollback and
@@ -3462,18 +3501,14 @@ if (!app.requestSingleInstanceLock()) {
     await uiControlServer.start().catch((error) => {
       console.warn("[ui-control] failed to start", error);
     });
-    runtimeBootstrapPromise = bootRuntimeForSelectedWorkspace().catch(describeRuntimeBootFailure);
-
-    queueDeepLinks(forwardedDeepLinks(process.argv));
-    if (process.platform === "darwin" && !startHiddenPending) {
-      try {
-        startHiddenPending = app.getLoginItemSettings().wasOpenedAtLogin === true;
-      } catch {
-        // Login-item status is a convenience; never block startup on it.
-      }
-    }
+    void serverStartSignal.then((reason) => {
+      startupMark(`server-start:${runtimeBootstrapPromise ? "renderer-request" : reason}`);
+      return ensureRuntimeBootstrap();
+    }).then(() => startupMark("runtime-ready"));
     await systemDictation.initialize();
-    await meetingMonitor.initialize();
+    // The first meeting probe starts a PowerShell helper (up to 8 s on a busy
+    // machine). The window does not need its answer; its status arrives through onChange.
+    void meetingMonitor.initialize().catch((error) => console.warn("[meeting-monitor] initialize failed", error));
     syncBackgroundPresence();
 
     // Suspend/resume/lock sequencing: stop work immediately on suspend (the
@@ -3509,8 +3544,10 @@ if (!app.requestSingleInstanceLock()) {
       },
     });
     powerLifecycle.start();
+    mainInitialized.open();
+    startupMark("main-initialized");
 
-    const win = await createMainWindow();
+    const win = await (earlyWindow ?? createMainWindow());
     win.webContents.on("did-finish-load", () => {
       flushPendingDeepLinks();
     });

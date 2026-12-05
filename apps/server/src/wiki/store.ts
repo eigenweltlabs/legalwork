@@ -20,6 +20,7 @@ import { wikiSuggestionContent } from "./suggestion-schema.js";
 import { WikiGraphIndex } from "./graph.js";
 import { patchWikiProperties, type WikiPropertiesPatch } from "./properties.js";
 import { assertWikiFoldersIndependent, canonicalFolderPath } from "./workspace-safety.js";
+import { canonicalFilePath } from "../file-write-lock.js";
 import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProject, projectHome, recoverLocalProject } from "../project-storage.js";
 
 export const WIKI_MAX_PAGE_BYTES = 2 * 1024 * 1024;
@@ -148,7 +149,11 @@ export class WikiStore {
     if (this.config.projectsDirectory && !workspace.contentPath) {
       const recovered = await recoverLocalProject(this.config, workspace);
       if (recovered && recovered.contentPath !== wiki.root) throw new ApiError(409, "wiki_workspace_mismatch", "This wiki's saved engine home belongs to another content folder.");
-      workspace = recovered ?? (migrate ? await prepareLocalProject(this.config, workspace) : workspace);
+      // A wiki created in its own project home ("<home>/files") has nothing to
+      // move: register it as local at once, so the next launch does not run
+      // the legacy project storage migration for it.
+      const ownHome = !recovered && resolve(workspace.path) === join(await canonicalFilePath(projectHome(this.config, workspace.id)), "files");
+      workspace = recovered ?? (migrate || ownHome ? await prepareLocalProject(this.config, workspace) : workspace);
     }
     if (workspace !== existing) {
       this.config.workspaces = [...this.config.workspaces.filter(item => item.id !== wiki.workspaceId), workspace];
