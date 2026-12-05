@@ -11,6 +11,7 @@
 import { realpath } from "node:fs/promises";
 import { z } from "zod";
 import { findProjectForDirectory } from "../workspace-path-match.js";
+import { sharedEventRead, sharedRead } from "./shared-engine-cache.js";
 
 export type OpenCodeContext = {
   agent?: string;
@@ -69,25 +70,22 @@ export async function sessionFileWorkspace(context: OpenCodeContext) {
 const workspaceListSchema = z.object({ items: z.array(z.object({ id: z.string(), path: z.string(), contentPath: z.string().nullable().optional(), previousPath: z.string().nullable().optional() })) });
 type ToolWorkspace = z.infer<typeof workspaceListSchema>["items"][number];
 
-// Keyed by server URL: the cached ids belong to one server, so an engine
-// pointed at a different LegalWork server must not read the previous one's.
-let workspaceCache: { at: number; url: string; items: ToolWorkspace[] } | null = null;
+/** A session-scoped answer is shared only by the reads of one prompt or tool result. */
+const SESSION_WORKSPACE_CACHE_MS = 1_500;
 
 export async function listWorkspaces(context?: OpenCodeContext): Promise<ToolWorkspace[]> {
   const url = serverUrl();
   const headers = await workspaceToolHeaders(context);
   const sessionScoped = Boolean(headers["x-legalwork-wiki-agent-token"]);
-  if (!sessionScoped && workspaceCache && workspaceCache.url === url && Date.now() - workspaceCache.at < WORKSPACE_CACHE_MS) {
-    return workspaceCache.items;
-  }
-  const response = await fetch(`${url}/workspaces`, {
-    headers,
-    signal: context?.abort ? AbortSignal.any([context.abort, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000),
+  // Keyed by server URL and the exact credentials: the cached ids belong to
+  // one server and one caller scope. Shared by every plugin bundle.
+  const key = `workspaces:${url}\0${JSON.stringify(headers)}`;
+  // An aborted caller must not fail the other bundles waiting on the same read.
+  return sharedRead(key, sessionScoped ? SESSION_WORKSPACE_CACHE_MS : WORKSPACE_CACHE_MS, async () => {
+    const response = await fetch(`${url}/workspaces`, { headers, signal: AbortSignal.timeout(8_000) });
+    if (!response.ok) throw new Error(`Workspace lookup failed: HTTP ${response.status}`);
+    return workspaceListSchema.parse(await response.json()).items;
   });
-  if (!response.ok) throw new Error(`Workspace lookup failed: HTTP ${response.status}`);
-  const { items } = workspaceListSchema.parse(await response.json());
-  if (!sessionScoped) workspaceCache = { at: Date.now(), url, items };
-  return items;
 }
 
 export async function resolveWorkspaceInfo(context: OpenCodeContext, options: { requireDirectory?: boolean } = {}): Promise<ToolWorkspace> {
@@ -168,9 +166,16 @@ const paneStatusCache = new Map<string, { at: number; status: OfficePaneStatus }
  * and tool result (with a short cache) so a reminder switches the agent to
  * document-first behavior as soon as the user opens a pane in an Office host.
  */
-export async function officePaneStatus(directory?: string): Promise<OfficePaneStatus> {
+export async function officePaneStatus(directory?: string, step?: object): Promise<OfficePaneStatus> {
   const normalizedDirectory = directory?.trim() ?? "";
   const cacheKey = `${serverUrl()}\0${serverToken()}\0${normalizedDirectory}`;
+  // Word, Excel and PowerPoint ask the same question for the same prompt or
+  // tool result (`step` is that hook event): one answer serves all three bundles.
+  if (step) return sharedEventRead(step, `office-pane:${cacheKey}`, () => readOfficePaneStatus(cacheKey, normalizedDirectory));
+  return readOfficePaneStatus(cacheKey, normalizedDirectory);
+}
+
+async function readOfficePaneStatus(cacheKey: string, normalizedDirectory: string): Promise<OfficePaneStatus> {
   const cached = paneStatusCache.get(cacheKey);
   // A disconnected result can become stale as soon as an Office pane starts
   // polling. Cache only positive detection so a just-opened pane is visible to
@@ -229,8 +234,8 @@ export async function officePaneForHost(host: string, directory?: string): Promi
 }
 
 /** The connected pane for a host, null without one, undefined when the server could not be asked. */
-export async function officePaneIfKnown(host: string, directory?: string): Promise<OfficePaneInfo | null | undefined> {
-  const status = await officePaneStatus(directory);
+export async function officePaneIfKnown(host: string, directory?: string, step?: object): Promise<OfficePaneInfo | null | undefined> {
+  const status = await officePaneStatus(directory, step);
   return status.failed ? undefined : status.hosts.find((entry) => entry.host === host) ?? null;
 }
 

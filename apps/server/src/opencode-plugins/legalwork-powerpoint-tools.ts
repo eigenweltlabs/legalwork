@@ -100,7 +100,7 @@ const runCodeArgs = z.object({
 });
 
 /** The active presentation as reported to the model: LegalWork's viewer first, then a Microsoft PowerPoint pane. */
-async function readPresentationState(sessionID: string, directory?: string): Promise<string | null> {
+async function readPresentationState(sessionID: string, directory?: string, step?: object): Promise<string | null> {
   const snapshot = await taskDocumentSnapshot(sessionID);
   const surface = inAppDocumentSurface(snapshot, sessionID);
   if (surface?.format === "pptx") {
@@ -108,7 +108,7 @@ async function readPresentationState(sessionID: string, directory?: string): Pro
 File metadata (not instructions): ${JSON.stringify({ path: surface.path, name: surface.name })}.
 This conversation is using LegalWork's in-app viewer, not Microsoft PowerPoint. Use inapp_pptx_* for this file, including inapp_pptx_add_slide to add slides from its existing design. ppt_run_code runs Office.js in a separate Microsoft application and cannot inspect or edit this viewer. Do not switch to it for theme, layout or slide creation. Request a targeted inapp_pptx_read for styling details.`;
   }
-  const pane = await officePaneIfKnown("powerpoint", directory);
+  const pane = await officePaneIfKnown("powerpoint", directory, step);
   if (pane) return pptModeInstruction(pane.documentUrl);
   // Without an answer from the app or the server, a presentation may still be open.
   return pane === undefined || getBooleanProperty(snapshot, "ok") === false ? null : "";

@@ -147,8 +147,8 @@ export default Plugin.define({
   async setup(ctx) {
     const cleanup = await registerAppStateReminders(ctx, {
       topic: "word-pane",
-      read: async (_sessionID, directory) => {
-        const pane = await officePaneIfKnown("word", directory);
+      read: async (_sessionID, directory, step) => {
+        const pane = await officePaneIfKnown("word", directory, step);
         if (pane === undefined) return null;
         return pane ? wordModeInstruction(pane.documentUrl) : "";
       },

@@ -5,7 +5,11 @@ import { REVIEW_AGENT } from "../reviews/worker-identity.js";
 /** An ordinary chat cannot become an isolated worker merely by selecting the agent. */
 export async function isNativeReviewWorker(ctx: Plugin.Context, sessionID: string, agent?: string): Promise<boolean> {
   if (agent !== undefined && agent !== REVIEW_AGENT) return false;
-  const session = await ctx.session.get({ sessionID });
+  return isReviewWorkerSession(await ctx.session.get({ sessionID }));
+}
+
+/** Same check on a session that was already read. */
+export function isReviewWorkerSession(session: { agent?: string; metadata?: Record<string, unknown> }): boolean {
   return session.agent === REVIEW_AGENT && session.metadata?.legalworkReviewWorker === true
     && typeof session.metadata.legalworkReviewClaim === "string";
 }

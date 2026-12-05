@@ -1,4 +1,5 @@
-import { isNativeReviewWorker } from "./native-review-worker.js";
+import { isReviewWorkerSession } from "./native-review-worker.js";
+import { sharedEventRead } from "./shared-engine-cache.js";
 import type { Plugin } from "@opencode/plugin";
 import type { Result } from "@opencode/plugin/promise/tool";
 
@@ -7,7 +8,8 @@ type History = Awaited<ReturnType<Plugin.Context["session"]["context"]>>;
 type ReminderOptions = {
   topic: string;
   /** Empty means cleared; null means unknown, so previously reported state remains current. */
-  read: (sessionID: string, directory: string) => Promise<string | null>;
+  /** `step` is the hook event (one prompt or one tool result); reads that every topic makes may share it. */
+  read: (sessionID: string, directory: string, step: object) => Promise<string | null>;
   cleared: string;
   /** Clocks are snapshots at admission; tool results must replay that snapshot unchanged. */
   toolResults?: boolean;
@@ -63,18 +65,20 @@ export async function registerAppStateReminders(ctx: Plugin.Context, options: Re
     finally { if (queues.get(sessionID) === settled) queues.delete(sessionID); }
   }
 
-  async function changed(sessionID: string, publish: (text: string, state: string) => Promise<void>, admission = false) {
+  async function changed(sessionID: string, step: object, publish: (text: string, state: string) => Promise<void>, admission = false) {
     await serial(sessionID, async () => {
-      if (await isNativeReviewWorker(ctx, sessionID)) return;
-      const session = await ctx.session.get({ sessionID });
+      // Every topic (one per plugin bundle) needs the same session and history
+      // for the same prompt or tool result: read them once for all of them.
+      const session = await sharedEventRead(step, `reminders:session:${sessionID}`, () => ctx.session.get({ sessionID }));
+      if (isReviewWorkerSession(session)) return;
       if (admission || !reported.has(sessionID)) {
         // Read active history after restarts and reverts; never rewrite an older message.
-        const history = await ctx.session.context({ sessionID }).catch(() => []);
+        const history = await sharedEventRead(step, `reminders:history:${sessionID}`, () => ctx.session.context({ sessionID })).catch(() => []);
         const last = reset.has(sessionID) ? null : latestState(history, options.topic);
         reported.set(sessionID, last === options.cleared ? "" : last ?? "");
         reset.delete(sessionID);
       }
-      const state = await options.read(sessionID, session.location.directory);
+      const state = await options.read(sessionID, session.location.directory, step);
       if (state === null || state === reported.get(sessionID)) return;
       await publish(reminder(options.topic, state || options.cleared), state);
       // A prompt draft is not admitted yet. Reload durable state on the next prompt,
@@ -85,7 +89,7 @@ export async function registerAppStateReminders(ctx: Plugin.Context, options: Re
   }
 
   await ctx.session.hook("prompt", async (event) => {
-    await changed(event.sessionID, async (text, state) => {
+    await changed(event.sessionID, event, async (text, state) => {
       const metadata = event.metadata ?? {};
       const previous: unknown = metadata.legalworkPrompt;
       const visible: unknown = previous && typeof previous === "object" ? Reflect.get(previous, "visibleText") : undefined;
@@ -119,7 +123,7 @@ export async function registerAppStateReminders(ctx: Plugin.Context, options: Re
       return;
     }
     if (event.status !== "completed") return;
-    await changed(event.sessionID, async (text, state) => {
+    await changed(event.sessionID, event, async (text, state) => {
       const content: Exclude<Result["content"], string | undefined> = typeof event.result.content === "string" ? [{ type: "text", text: event.result.content }]
         : event.result.content ?? [];
       const previous: unknown = event.result.metadata?.legalworkSystemReminders;
