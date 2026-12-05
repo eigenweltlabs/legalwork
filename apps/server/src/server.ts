@@ -894,6 +894,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   // Register change handlers now; background writers start after engine and
   // project-storage initialization have completed.
   configureProjectSync(config, { onWorkspacesChanged: () => restartReloadWatchers() });
+  config.onEngineProjectActivated = () => restartReloadWatchers();
   // The firm moved its data to its own data service, or a token was refused:
   // refresh now (at most once a minute) for the current address and tokens,
   // instead of when the platform token runs out.

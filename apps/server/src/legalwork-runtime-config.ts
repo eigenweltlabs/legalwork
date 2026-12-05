@@ -516,7 +516,7 @@ function trackActivation(config: ServerConfig, workspaceId: string, publication:
   const tracked = publication.then(() => undefined);
   activations.set(workspaceId, tracked);
   // A failed publication stays unadmitted and is retried on the next use.
-  tracked.catch(() => { if (activations.get(workspaceId) === tracked) activations.delete(workspaceId); });
+  tracked.then(() => config.onEngineProjectActivated?.(workspaceId), () => { if (activations.get(workspaceId) === tracked) activations.delete(workspaceId); });
 }
 
 /** Registered projects whose engine configuration this process keeps published. */

@@ -175,6 +175,8 @@ export interface ServerConfig {
   /** Host-owned: publish a project's engine configuration on its first use instead of
    * every project's on each start and global change. Unpublished projects stay unadmitted. */
   engineProjectsOnDemand?: boolean;
+  /** Called after a project's engine configuration was first published in this process. */
+  onEngineProjectActivated?: (workspaceId: string) => void;
   managedEngineStorageDirectory?: string;
   /** Host-owned history identity and current owned connection; never client configuration. */
   managedImageAffinity?: (workspace: WorkspaceInfo) => import("./managed-image-affinity.js").ManagedImageAffinity | undefined;
