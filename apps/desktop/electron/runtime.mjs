@@ -1726,8 +1726,10 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     if (!safeProjectDir) {
       throw new Error("projectDir is required");
     }
+    startupMark("runtime:engine-start");
     const requestedBinary = resolveOpencodeBinary(options.opencodeBinPath);
     await opencodeEngineIdentity(requestedBinary.path, opencodeCandidateBuild);
+    startupMark("runtime:engine-identity");
 
     // Reuse a healthy server instead of tearing it down. During boot the
     // main process kicks off bootRuntimeForSelectedWorkspace while renderer
@@ -1753,6 +1755,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     // The engine runs in an app-owned directory. Project files are initialized
     // by the server so an unavailable selected project cannot block app boot.
     await prepareFreshRuntime();
+    startupMark("runtime:fresh-runtime");
 
     const workspacePaths = [safeProjectDir, ...((options.workspacePaths ?? []).filter(Boolean))].filter(
       (value, index, list) => list.indexOf(value) === index,
