@@ -146,7 +146,7 @@ const delay = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(
  * @param {{
  *   fork: (modulePath: string) => ServerChild,
  *   entryPath: string,
- *   logsDirectory: string,
+ *   logsDirectory: () => string,
  *   onStateChange?: (state: { mode: "utility", state: ServerProcessState, pid: number | null, restarts: number, lastExitCode: number | null }) => void,
  *   restartDelaysMs?: number[],
  *   maxCrashes?: number,
@@ -274,7 +274,7 @@ export function createServerProcessHost(host) {
           // A start that failed is reported by launch(); only a running server counts as a crash here.
           if (running && !stopping) crashed();
         });
-        current.postMessage({ type: "boot", serverDistDirectory: lifecycle.serverDistDirectory, logsDirectory: host.logsDirectory });
+        current.postMessage({ type: "boot", serverDistDirectory: lifecycle.serverDistDirectory, logsDirectory: host.logsDirectory() });
         current.postMessage({ type: "start", options: launchOptions });
         report();
       });
@@ -344,14 +344,17 @@ export function createServerProcessHost(host) {
             locks.set(key, run);
             try { return await run; } finally { if (locks.get(key) === run) locks.delete(key); }
           };
+          return { vault, lock };
+        },
+        /** Saved browser passwords live in the vault; reads go through the server process. */
+        async browserPasswords() {
           const { BrowserPasswordStore } = await import(pathToFileURL(path.join(lifecycle.serverDistDirectory, "browser-passwords.js")).href);
-          const matcher = new BrowserPasswordStore(vault);
-          const browserPasswords = {
+          const matcher = new BrowserPasswordStore(null);
+          return {
             list: (/** @type {string | undefined} */ origin) => callServer("browserPasswordsList", origin),
             get: (/** @type {string} */ id) => callServer("browserPasswordsGet", id),
             matchesEntryWebsite: (saved, current) => matcher.matchesEntryWebsite(saved, current),
           };
-          return { vault, lock, browserPasswords };
         },
         async stop() {
           stopping = true;

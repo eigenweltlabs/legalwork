@@ -732,7 +732,7 @@ process.on("unhandledRejection", (reason) => {
 const browserPanel = createBrowserPanel({
   nativeImage,
   app, BaseWindow, WebContentsView, clipboard, session,
-  loadBrowserPasswords: async () => (await runtimeManager.credentialVault()).browserPasswords,
+  loadBrowserPasswords: () => runtimeManager.browserPasswords(),
   resolveEngine: () => runtimeManager.engineInfo(),
   resolveLegalworkServer: () => runtimeManager.legalworkServerInfo(),
   authorizeBrowserAutomation: async (context) => requireBrowserNetwork(context, await runtimeManager.legalworkServerInfo()),
@@ -1265,14 +1265,25 @@ const runtimeManager = createRuntimeManager({
   onSidecarExit: (detail) => relayAppError("sidecar_exit", { name: "Error" }, "sidecar", detail?.exitCode ?? null),
   // The server runs in its own process unless LEGALWORK_SERVER_PROCESS=in-process (server-process-host.mjs).
   serverProcess: serverProcessMode({ userDataDirectory: app.getPath("userData") }) === "utility" ? createServerProcessHost({
-    fork: (modulePath) => utilityProcess.fork(modulePath, [], {
-      serviceName: "legalwork-server",
-      // Model downloads follow the window's network settings (proxy, enterprise certificates).
-      session: session.defaultSession,
-      stdio: "inherit",
-    }),
+    fork: (modulePath) => {
+      const child = utilityProcess.fork(modulePath, [], {
+        serviceName: "legalwork-server",
+        // Model downloads follow the window's network settings (proxy, enterprise certificates).
+        session: session.defaultSession,
+        // "inherit" does not reach a redirected stdout on Windows; keep the access log where it was.
+        stdio: "pipe",
+        // Development only: an inspector for the server process, under the same gate as the window's
+        // remote debugging (configureRemoteDebugging never enables it in packaged builds).
+        ...(app.commandLine.hasSwitch("remote-debugging-port") && /^\d{4,5}$/.test(process.env.LEGALWORK_SERVER_PROCESS_INSPECT ?? "")
+          ? { execArgv: [`--inspect=127.0.0.1:${process.env.LEGALWORK_SERVER_PROCESS_INSPECT}`] } : {}),
+      });
+      child.stdout?.pipe(process.stdout);
+      child.stderr?.pipe(process.stderr);
+      return child;
+    },
     entryPath: path.join(__dirname, "server-process.mjs"),
-    logsDirectory: app.getPath("logs"),
+    // Resolved at the first start: the logs path is not available before the app is ready.
+    logsDirectory: () => app.getPath("logs"),
   }) : null,
 });
 

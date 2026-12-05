@@ -36,7 +36,7 @@ function harness(options = {}) {
       return child;
     },
     entryPath: "/app/electron/server-process.mjs",
-    logsDirectory: "/logs",
+    logsDirectory: () => "/logs",
     restartDelaysMs: [1, 1, 1],
     maxCrashes: options.maxCrashes ?? 5,
     stopTimeoutMs: 50,
@@ -213,7 +213,8 @@ test("vault access goes through the server process; schemas are applied in main"
       const answers = { vaultGetEntry: { token: "t" }, vaultSetEntry: true, vaultReady: null, browserPasswordsList: [{ id: "p" }] };
       setImmediate(() => child.reply("result", { id: message.id, ok: true, value: answers[message.kind] }));
     });
-    const { vault, lock, browserPasswords } = await handle.credentialVault();
+    const { vault, lock } = await handle.credentialVault();
+    const browserPasswords = await handle.browserPasswords();
     const schema = { parse: (value) => ({ ...value, parsed: true }) };
     await vault.ready();
     assert.deepEqual(await vault.getEntry("k", schema), { token: "t", parsed: true });

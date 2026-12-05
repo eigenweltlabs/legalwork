@@ -1349,7 +1349,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     return server.configView ? server.configView() : server.config;
   }
 
-  /** In server-process mode, host capabilities that read the vault wait for the server to be up. */
+  /** In server-process mode, support data comes from the server process once it is up. */
   async function startedServer() {
     for (let waited = 0; !inProcessServer && waited < 60_000; waited += 250) await new Promise((resolve) => setTimeout(resolve, 250));
     if (!inProcessServer) throw new Error("The LegalWork server is still starting.");
@@ -1370,15 +1370,25 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function credentialVault() {
-    if (serverProcess) return (await startedServer()).credentialVault();
+    // While a server process runs it owns every vault write. Before it exists
+    // (Actaport prepares its bridge during start-up) nothing else writes, so
+    // main reads the vault directly as in in-process mode.
+    if (serverProcess && inProcessServer) return inProcessServer.credentialVault();
     // Match the local server's profile, environment overrides, module instance and write lock.
     const env = await buildChildEnv({});
     Object.assign(process.env, env);
     const directory = path.dirname(locateEmbeddedServerPath());
     const { OAuthVault, oauthVaultPath, vaultLock } = await import(pathToFileURL(path.join(directory, "file-storage/oauth/vault.js")).href);
-    const { BrowserPasswordStore } = await import(pathToFileURL(path.join(directory, "browser-passwords.js")).href);
     const vault = new OAuthVault(oauthVaultPath({ configPath: resolveLegalworkServerConfigPath(env) }));
-    return { vault, lock: vaultLock, browserPasswords: new BrowserPasswordStore(vault) };
+    return { vault, lock: vaultLock };
+  }
+
+  /** Saved browser passwords; loaded on first use, not with the vault Actaport needs at start-up. */
+  async function browserPasswords() {
+    if (serverProcess && inProcessServer) return inProcessServer.browserPasswords();
+    const { vault } = await credentialVault();
+    const { BrowserPasswordStore } = await import(pathToFileURL(path.join(path.dirname(locateEmbeddedServerPath()), "browser-passwords.js")).href);
+    return new BrowserPasswordStore(vault);
   }
 
   /** @param {boolean} includeContact */
@@ -2357,6 +2367,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     engineInstall,
     legalworkServerInfo,
     credentialVault,
+    browserPasswords,
     legalworkServerRestart: (options) => withRuntimeLifecycle(() => legalworkServerRestart(options)),
     officeAddinStatus: () => officeAddinManager.status(),
     officeAddinInstall: (appId) => officeAddinManager.install(appId),
