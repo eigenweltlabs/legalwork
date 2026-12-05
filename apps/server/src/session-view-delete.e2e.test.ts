@@ -6,7 +6,7 @@ import { z } from "zod";
 import { ViewPreviewSchema, ViewRecordSchema, type ViewPreview } from "@legalwork/types/views";
 import { withSessionExecution } from "./session-execution-gate.js";
 import { grantWikiAgentSession, ensureWikiAgentToken } from "./wiki/agent-access.js";
-import { nativePluginTools, systemWithGuides } from "./opencode-plugins/native-plugin-test-support.js";
+import { nativePluginTools } from "./opencode-plugins/native-plugin-test-support.js";
 import wikiTools from "./opencode-plugins/legalwork-wiki-tools.js";
 import { startServer } from "./server.js";
 import type { ServerConfig } from "./types.js";
@@ -181,7 +181,7 @@ test("chat preview edits use the stored transcript, retain bindings and enforce 
   expect(JSON.parse(await tool.view_chat_previews.execute({ preview_id: "call1" })).datasets).toEqual(["existing"]);
   const context = { sessionID: "chat", system: [] };
   await runtime.hook("session", "context", context);
-  const instructions = systemWithGuides(z.array(z.object({ text: z.string() })).parse(context.system));
+  const instructions = z.array(z.object({ text: z.string() })).parse(context.system).map(part => part.text).join("\n");
   expect(instructions).toContain("view_catalog");
   expect(instructions).not.toMatch(/parameterOrder|componentSchemas|square brackets|Card\(title/);
   const catalog = JSON.parse(await tool.view_catalog.execute({ component: "Card" }));

@@ -13,7 +13,6 @@ import { nativeMcpEngine } from "../native-mcp-engine.test-support.js";
 import { buildNativePluginFixture } from "./native-plugin-build.test-support.js";
 import { nativeChatResponse } from "./native-domain-engine.test-support.js";
 import { receiveRequestFile } from "../file-upload.js";
-import { toolDisplayText } from "../native-shared-values.js";
 import { PDF_MAX_BYTES } from "../pdf-read-schema.js";
 
 const binary = process.env.LEGALWORK_TEST_OPENCODE_BIN;
@@ -171,8 +170,7 @@ export default Plugin.define({id:'pdf-fixture',async setup(ctx){
       if (!scenario.ocr) expect(ocrPages).toHaveLength(previousOcr);
       if (scenario.file === "scan.pdf" && !scenario.ocr) {
         const output = z.object({ pages_without_embedded_text: z.array(z.number()), complete: z.boolean(), ocr_requested: z.boolean() })
-          // The chat's first storage result also carries the storage guide (attested in metadata, hidden from the window).
-          .parse(JSON.parse(toolDisplayText(tool.state.content, tool.state.metadata)));
+          .parse(JSON.parse(tool.state.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n")));
         expect(output).toMatchObject({ pages_without_embedded_text: [2], complete: false, ocr_requested: false });
       }
       // Verify what the next model request actually receives, including the absence of implicit PDF bytes.

@@ -84,9 +84,7 @@ test.skipIf(!binary)("compiled original-image hooks link real Code Mode observat
       if(scenario==="recover"&&round===1){
         // The controlled model reads selectors from actual tool output, never hidden DB IDs.
         const candidates:unknown[]=[];
-        // The chat's first result of an area's tools starts with that area's guide (plugin-guidance.ts); the model reads past it.
-        const withoutGuides=(text:string)=>text.replace(/^(?:<legalwork-guide topic="[^"]+">\n[\s\S]*?\n<\/legalwork-guide>\n?)+/,"");
-        const visit=(value:unknown):void=>{if(typeof value==="string"){try{visit(JSON.parse(withoutGuides(value)));}catch{}}else if(Array.isArray(value))for(const item of value)visit(item);else if(value&&typeof value==="object"){const parsed=toolImageOriginalPage.shape.images.element.safeParse(value);if(parsed.success)candidates.push(parsed.data);for(const item of Object.values(value))visit(item);}};
+        const visit=(value:unknown):void=>{if(typeof value==="string"){try{visit(JSON.parse(value));}catch{}}else if(Array.isArray(value))for(const item of value)visit(item);else if(value&&typeof value==="object"){const parsed=toolImageOriginalPage.shape.images.element.safeParse(value);if(parsed.success)candidates.push(parsed.data);for(const item of Object.values(value))visit(item);}};
         for(const message of parsed.messages)if(message.role==="tool")visit(message.content);
         const unique=new Map<string,z.infer<typeof toolImageOriginalPage.shape.images.element>>();for(const value of candidates){const image=toolImageOriginalPage.shape.images.element.parse(value);unique.set(image.reference.id,image);}
         const images=[...unique.values()].sort((a,b)=>a.source.captureOrdinal-b.source.captureOrdinal);modelReferences=images;

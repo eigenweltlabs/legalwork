@@ -1,5 +1,4 @@
 import { Plugin } from "@opencode/plugin";
-import { registerGuidance } from "./plugin-guidance.js";
 import { Error as ToolError } from "@opencode/plugin/promise/tool";
 import { z } from "zod";
 import { webFetchArgs, webSearchArgs } from "../agent-sandbox/web.js";
@@ -7,6 +6,7 @@ import { resolveWorkspaceId, serverUrl, workspaceToolHeaders } from "./office-pl
 import { isBrowserTool, requireBrowserNetwork } from "./browser-network-policy.js";
 import { nativeTool, nativeToolSignal } from "./native-tool.js";
 import { registerAppStateReminders } from "./native-app-state-reminders.js";
+import { registerPrimaryContext } from "./native-review-worker.js";
 import { nativeHostExecutionActions } from "../agent-sandbox/engine-policy.js";
 import { rawHttpInputSchema, rawHttpOutputSchema, rawHttpToolName } from "../agent-sandbox/raw-http-schema.js";
 import { usageLimitDetailsSchema } from "../provider-usage-limit.js";
@@ -50,8 +50,7 @@ export const LegalWorkSandbox = Plugin.define({
         } catch { return null; }
       },
     });
-    await registerGuidance(ctx, [{ topic: "shell", text: guidance, tools: tool => tool === "legalwork_shell" || tool === "legalwork_webfetch" || tool === "legalwork_websearch",
-      summary: "Commands: legalwork_shell; web pages: legalwork_webfetch; web search: legalwork_websearch." }]);
+    await registerPrimaryContext(ctx, event => { event.system.push({ type: "text", text: guidance }); });
     // Commands expand shell interpolation outside the tool catalog. Guard the
     // native shell domain as well, before it can create any host process.
     await ctx.shell.hook("create.before", () => { throw new Error("Use legalwork_shell for command execution."); });

@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin";
-import { registerGuidance } from "./plugin-guidance.js";
 import { nativeTool } from "./native-tool.js";
+import { registerPrimaryContext } from "./native-review-worker.js";
 import { resolveWorkspaceId, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 import { historyImageListInput, historyImageMetadata, historyImagePage, historyImagePayload, historyImageReference } from "../session-history-image-schema.js";
 
@@ -27,8 +27,7 @@ async function request(context: OpenCodeContext, targetSessionID: string, action
 }
 
 export default Plugin.define({ id: "legalwork.history-images", async setup(ctx) {
-  const hook = await registerGuidance(ctx, [{ topic: "history-images", text: guidance, tools: tool => tool.startsWith("legalwork_history_image_"),
-    summary: "Earlier chat images: legalwork_history_image_list/read." }]);
+  const hook = await registerPrimaryContext(ctx, event => { event.system.push({ type: "text", text: guidance }); });
   const tools = await ctx.tool.transform(editor => {
     editor.add(nativeTool(ctx, {
       name: "legalwork_history_image_list", permission: "domain", schema: historyImageListInput, outputSchema: historyImagePage,

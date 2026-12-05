@@ -1,5 +1,5 @@
 import { resolveWorkspaceFile } from "../project-storage-paths.js";
-import { registerGuidance } from "./plugin-guidance.js";
+import { registerPrimaryContext } from "./native-review-worker.js";
 import { Plugin } from "@opencode/plugin";
 import { nativeTool, nativeToolSignal } from "./native-tool.js";
 import { constants, createReadStream } from "node:fs";
@@ -178,8 +178,7 @@ export default Plugin.define({
   async setup(ctx) {
     const pdf = pdfReading();
     await pdf.register(ctx);
-    await registerGuidance(ctx, [{ topic: "storage", text: RULES, tools: tool => tool.startsWith("storage_"),
-      summary: "Connected file storage (Drive, OneDrive, SharePoint): storage_* tools, starting with storage_list_connections. Matter questions search linked folders or storage, not previous chats." }]);
+    await registerPrimaryContext(ctx, event => { event.system.push({ type: "text", text: RULES }); });
     await ctx.tool.transform(editor => {
       editor.add(defineTool(ctx, "storage_list_connections", "List the enabled file storage connections in this task's workspace, including IDs, names, provider types and write access. Does not scan the connected storage.",
         z.object({}),

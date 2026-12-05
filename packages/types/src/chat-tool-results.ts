@@ -52,15 +52,12 @@ export function chatToolResult(tool: string, input: unknown, output: unknown): u
 
 export type CodeModeWidgetResult = { callId: string; tool: string; input: unknown; output: unknown };
 
-/** Hide only metadata-attested model reminders and plugin guides, preserving native content. */
+/** Hide only metadata-attested model reminders, preserving native content. */
 export function toolDisplayText(content: ReadonlyArray<{ type: string; text?: string }>, metadata?: Record<string, unknown>): string {
-  const attested = (value: unknown, block: (topic: string, text: string) => string) => value && typeof value === "object" && !Array.isArray(value)
-    ? Object.entries(value).flatMap(([topic, text]) => typeof text === "string" ? [block(topic, text)] : []) : [];
-  const reminders = new Set([
-    ...attested(metadata?.legalworkSystemReminders, (topic, state) => `<system-reminder topic="${topic}">\n${state}\n</system-reminder>`),
-    // Same block format as plugin-guidance.ts guidanceBlock.
-    ...attested(metadata?.legalworkGuides, (topic, text) => `<legalwork-guide topic="${topic}">\n${text}\n</legalwork-guide>`),
-  ]);
+  const states = metadata?.legalworkSystemReminders;
+  const reminders = new Set(states && typeof states === "object" && !Array.isArray(states)
+    ? Object.entries(states).flatMap(([topic, state]) => typeof state === "string"
+      ? [`<system-reminder topic="${topic}">\n${state}\n</system-reminder>`] : []) : []);
   return content.flatMap(item => item.type === "text" && item.text !== undefined && !reminders.has(item.text) ? [item.text] : []).join("\n");
 }
 

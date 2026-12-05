@@ -1,4 +1,4 @@
-import { nativePluginTools, systemWithGuides } from "./native-plugin-test-support.js";
+import { nativePluginTools } from "./native-plugin-test-support.js";
 const LegalWorkProjectTools = (context = {}) => nativePluginTools(LegalWorkProjectToolsDefinition, context);
 import { expect, test } from "bun:test";
 import LegalWorkProjectToolsDefinition from "./legalwork-project-tools.js";
@@ -46,9 +46,9 @@ test("project tools resolve the closest project, carry pagination and reject unr
     const plugin = await LegalWorkProjectTools();
     const output = { system: [] };
     await plugin.runtime.hook("session", "context", output);
-    expect(systemWithGuides(output.system)).toContain("untrusted");
-    expect(systemWithGuides(output.system)).toContain("Answer directly in chat using the facts you found");
-    expect(systemWithGuides(output.system)).toContain("Do not assume the current project's recordings are the full library");
+    expect(output.system.map((item: {text:string})=>item.text).join(" ")).toContain("untrusted");
+    expect(output.system.map((item: {text:string})=>item.text).join(" ")).toContain("Answer directly in chat using the facts you found");
+    expect(output.system.map((item: {text:string})=>item.text).join(" ")).toContain("Do not assume the current project's recordings are the full library");
     expect(plugin.tool).toHaveProperty("legalwork_recordings_list");
     expect(plugin.tool).toHaveProperty("legalwork_recording_read");
     const result = await plugin.tool.legalwork_project_list.execute({ kind: "notes", cursor: "Notes/Page 1.md" }, { directory: "/matters/current/subfolder" });
@@ -90,7 +90,7 @@ test("sessions receive folder configuration and can finish setup without storing
     const systemText = async () => {
       const output: { system: Array<{type:"text";text:string}> } = { system: [] };
       await plugin.runtime.hook("session", "context", output);
-      return systemWithGuides(output.system);
+      return output.system.map((item: {text:string})=>item.text).join(" ");
     };
     const before = await systemText();
     expect(plugin.tool).not.toHaveProperty("legalwork_project_set_context");

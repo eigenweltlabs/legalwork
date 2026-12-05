@@ -6,7 +6,7 @@ import type { ServerConfig } from "../types.js";
 import { WikiStore } from "./store.js";
 import { startServer } from "../server.js";
 import { ensureWikiAgentToken, grantWikiAgentSession } from "./agent-access.js";
-import { nativePluginTools, systemWithGuides } from "../opencode-plugins/native-plugin-test-support.js";
+import { nativePluginTools } from "../opencode-plugins/native-plugin-test-support.js";
 import WikiTools from "../opencode-plugins/legalwork-wiki-tools.js";
 import { legalResearchCaptureGuidance } from "../legal-research-guidance.js";
 import { CORE_OPENCODE_FILES } from "../core-skills.js";
@@ -180,7 +180,7 @@ test("default wiki is owner-provisioned and requested legal findings stage until
     try {
       const prompt: { system: Array<{ type: "text"; text: string }> } = { system: [] };
       await plugin.runtime.hook("session", "context", prompt);
-      expect(systemWithGuides(prompt.system)).toContain(legalResearchCaptureGuidance);
+      expect(prompt.system.some(part => part.text.includes(legalResearchCaptureGuidance))).toBe(true);
       expect(CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legal-research/SKILL.md")?.content).toContain(legalResearchCaptureGuidance);
       expect(legalResearchCaptureGuidance).toContain("user explicitly asks");
       expect(legalResearchCaptureGuidance).toContain("do not automatically download every source");

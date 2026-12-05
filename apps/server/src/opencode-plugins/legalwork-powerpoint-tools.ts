@@ -1,4 +1,4 @@
-import { registerGuidance } from "./plugin-guidance.js";
+import { registerPrimaryContext } from "./native-review-worker.js";
 import { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { getBooleanProperty, inAppDocumentSurface, taskDocumentSnapshot } from "../inapp-document-bridge.js";
@@ -122,8 +122,9 @@ export default Plugin.define({
       read: readPresentationState,
       cleared: "No presentation is active any more, neither in LegalWork's viewer nor in Microsoft PowerPoint. Earlier PowerPoint reminders no longer apply.",
     });
-    await registerGuidance(ctx, [{ topic: "powerpoint", text: PPT_TOOLS_INSTRUCTION, tools: tool => tool.startsWith("ppt_"),
-      summary: "PowerPoint: ppt_* tools only when a reminder says the pane is connected; otherwise inapp_pptx_* tools." }]);
+    await registerPrimaryContext(ctx, (event) => {
+      event.system.push({ type: "text", text: PPT_TOOLS_INSTRUCTION });
+    });
     await ctx.tool.transform((editor) => {
       editor.add(nativeTool(ctx, {
         name: "ppt_read_presentation",

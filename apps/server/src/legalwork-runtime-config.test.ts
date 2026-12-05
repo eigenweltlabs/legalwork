@@ -1,5 +1,4 @@
 import { permissionAction } from "./agent-sandbox/permissions.js";
-import { REVIEW_ROUTING_GUIDANCE } from "./review-routing.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as systemOne from "./systemone.js";
 import { Config } from "@opencode/schema/config";
@@ -350,10 +349,8 @@ describe("legalwork runtime config files", () => {
       { action: "legalwork_ui_list_actions", resource: "*", effect: "deny" },
       { action: "legalwork_ui_snapshot", resource: "*", effect: "deny" },
     ]) });
-    // Review routing is part of the reviews guide, not of every request.
-    expect(parsed.agents?.legalwork?.system).not.toContain("start-tabular-review");
-    expect(REVIEW_ROUTING_GUIDANCE).toContain("start-tabular-review");
-    expect(REVIEW_ROUTING_GUIDANCE).toContain("at most one short sentence");
+    expect(parsed.agents?.legalwork?.system).toContain("start-tabular-review");
+    expect(parsed.agents?.legalwork?.system).toContain("at most one short sentence");
     expect(parsed.agents?.reviewer?.model).toMatchObject({ providerID: "opencode", model: "big-pickle" });
 
     const common = await readConfigurationFile(legalworkRuntimeConfigFilePath(config));

@@ -8,14 +8,8 @@ import { registerBoundedProviderRetries } from "./bounded-provider-retries.js";
  */
 
 import { Plugin } from "@opencode/plugin";
-import { z } from "zod";
-import { nativeTool } from "./native-tool.js";
-import { GUIDE_TOOL, guidanceBlock, guidanceText, guidanceTopics, markGuidanceDelivered, registerGuidance } from "./plugin-guidance.js";
 import { registerAppStateReminders } from "./native-app-state-reminders.js";
 import { projectPersonalizationPrompt } from "./project-personalization.js";
-
-/** Explains the [guide:<topic>] lines that plugins put into the system prompt (see plugin-guidance.ts). */
-const GUIDE_CONVENTION = "[guide:<topic>] lines summarize areas. Before first working in one in this chat, call legalwork_guide with its topic and follow the full instructions.";
 
 const LEGALWORK_CAPABILITIES_KNOWLEDGE = `You are running inside LegalWork, a local-first desktop app for agentic legal work.
 
@@ -116,27 +110,9 @@ export default Plugin.define({
       cleared: "The project personalisation was removed. Earlier project personalisation reminders no longer apply; use the global writing preferences again.",
     });
     await registerPrimaryContext(ctx, (event) => {
-      event.system.push({ type: "text", text: GUIDE_CONVENTION });
+      event.system.push({ type: "text", text: LEGALWORK_CAPABILITIES_KNOWLEDGE });
     });
-    await registerGuidance(ctx, [{ topic: "legalwork", text: LEGALWORK_CAPABILITIES_KNOWLEDGE,
-      summary: "You run inside LegalWork, a desktop app for legal work. How-to questions about LegalWork: load the legalwork-help skill." }]);
-    const guide = await ctx.tool.transform(editor => editor.add(nativeTool(ctx, {
-      name: GUIDE_TOOL,
-      description: "Return LegalWork's complete instructions for one or more [guide:<topic>] areas of the system prompt. Read them before first working in an area in this chat.",
-      schema: z.object({ topics: z.array(z.string().min(1).max(60)).min(1).max(10) }),
-      async execute(input, context) {
-        const found = input.topics.flatMap(topic => {
-          const text = guidanceText(topic);
-          return text === undefined ? [] : [{ topic: topic.trim().toLowerCase(), text }];
-        });
-        for (const entry of found) if (context.sessionID) markGuidanceDelivered(context.sessionID, entry.topic);
-        const unknown = input.topics.filter(topic => guidanceText(topic) === undefined);
-        const known = guidanceTopics().map(entry => entry.topic).join(", ");
-        return [...found.map(guidanceBlock), ...unknown.length ? [`Unknown topic: ${unknown.join(", ")}. Known topics: ${known}.`] : []].join("\n\n");
-      },
-    })));
-    const disposeGuide = () => guide.dispose();
     await registerBoundedProviderRetries(ctx);
-    return async () => { await disposeGuide(); await cleanup(); };
+    return cleanup;
   },
 });

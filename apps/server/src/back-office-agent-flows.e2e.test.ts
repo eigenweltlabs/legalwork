@@ -9,7 +9,7 @@ import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { nativeAssistantFixture } from "./assistant-engine.test-support.js";
 import { BackOfficeModelSchema, BackOfficeRecordSchema } from "./back-office/schema.js";
 import { defaultProjectTemplates, projectFieldsSchema } from "./project-schema.js";
-import { nativePluginTools, systemWithGuides } from "./opencode-plugins/native-plugin-test-support.js";
+import { nativePluginTools } from "./opencode-plugins/native-plugin-test-support.js";
 import ProjectPlugin from "./opencode-plugins/legalwork-project-tools.js";
 import AssistantPlugin from "./opencode-plugins/legalwork-assistant-tools.js";
 
@@ -133,7 +133,7 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     await expect(assistant.runtime.hook("tool", "execute.before", { sessionID: "ses_test", tool: "legalwork_project_set_metadata", input: { projectId: second.activeId } })).rejects.toThrow("403");
     const instruction = { sessionID: "ses_test", system: [] };
     await crm.runtime.hook("session", "context", instruction);
-    const text = systemWithGuides(z.array(z.object({ text: z.string() })).parse(instruction.system));
+    const text = z.array(z.object({ text: z.string() })).parse(instruction.system).map(part => part.text).join("\n");
     expect(text).toContain("structured CRM and metadata data store");
     expect(text).toContain("reuse matching accessible records");
     expect(text).toContain("Never create projectLinks");

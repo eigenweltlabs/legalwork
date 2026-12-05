@@ -1,4 +1,4 @@
-import { nativePluginTools, systemWithGuides } from "./native-plugin-test-support.js";
+import { nativePluginTools } from "./native-plugin-test-support.js";
 import { nativeToolBefore } from "./native-plugin-test-support.js";
 const LegalWorkReviewTools = (context = {}) => nativePluginTools(LegalWorkReviewToolsDefinition, context);
 import { afterAll, beforeEach, expect, test } from "bun:test";
@@ -226,7 +226,7 @@ test("launch rejects changed sets or missing context before creating, and retain
 test("old model/row tools are removed and the agent is instructed to read enforced settings", async () => {
   expect(Object.keys(plugin.tool)).not.toContain("tabular_review_row"); expect(Object.keys(plugin.tool)).not.toContain("tabular_review_models");
   const output: { system: Array<{type:"text";text:string}>; tools: Record<string, unknown> } = { system: [], tools: {} }; await plugin.runtime.hook("session","context",output);
-  expect(systemWithGuides(output.system)).toContain("BEFORE proposing"); expect(systemWithGuides(output.system)).toContain("No free-text");
+  expect(output.system.map((item:{text:string})=>item.text).join(" ")).toContain("BEFORE proposing"); expect(output.system.map((item:{text:string})=>item.text).join(" ")).toContain("No free-text");
 });
 test("review tools are scoped to the exact or closest registered project, never a sibling", async () => {
   expect(JSON.parse(await plugin.tool.legalwork_review_settings.execute({}, { directory: "/project/nested/docs" })).ok).toBe(true);
@@ -294,9 +294,9 @@ test("result queries forward filters through the project-scoped read-only endpoi
 
 test("agents can discuss saved JEV results without rerunning, and result tools retain scope and validation", async () => {
   const output: { system: Array<{type:"text";text:string}>; tools: Record<string, unknown> } = { system: [], tools: {} }; await plugin.runtime.hook("session","context",output);
-  expect(systemWithGuides(output.system)).toContain("not discussion of already-saved results");
-  expect(systemWithGuides(output.system)).toContain("Never start, recreate or rerun a review merely to read its results");
-  expect(systemWithGuides(output.system)).toContain("usableAnswer=true");
+  expect(output.system.map((item:{text:string})=>item.text).join(" ")).toContain("not discussion of already-saved results");
+  expect(output.system.map((item:{text:string})=>item.text).join(" ")).toContain("Never start, recreate or rerun a review merely to read its results");
+  expect(output.system.map((item:{text:string})=>item.text).join(" ")).toContain("usableAnswer=true");
   expect(JSON.parse(await plugin.tool.legalwork_review_results.execute({ reviewId: id }, { directory: "/project-elsewhere" })).ok).toBe(false);
   calls.length = 0;
   await expect(plugin.tool.legalwork_review_results.execute({ reviewId: id, limit: 500 }, context)).rejects.toThrow();
@@ -339,10 +339,10 @@ test("bounded folder hints let the model select a named subfolder without a disc
   const scoped = await LegalWorkReviewTools(context);
   const output: { system: Array<{type:"text";text:string}>; tools: Record<string, unknown> } = { system: [], tools: {} };
   await scoped.runtime.hook("session","context",output);
-  expect(systemWithGuides(output.system)).toContain("ONE job");
-  expect(systemWithGuides(output.system)).toContain("not the project root");
+  expect(output.system.map((item:{text:string})=>item.text).join(" ")).toContain("ONE job");
+  expect(output.system.map((item:{text:string})=>item.text).join(" ")).toContain("not the project root");
   // The listing changes as folders appear, so it arrives as a reminder, not in the system prompt.
-  expect(systemWithGuides(output.system)).not.toContain("Available top-level project folders");
+  expect(output.system.map((item:{text:string})=>item.text).join(" ")).not.toContain("Available top-level project folders");
   const message={sessionID:"ses_review",messageID:"msg_test",prompt:{text:""}};
   await scoped.runtime.hook("session","prompt",message);
   const hints=message.prompt.text;
@@ -365,7 +365,7 @@ test("agents can wait for multiple reviews in their project without model or exe
   expect(JSON.parse(await plugin.tool.legalwork_review_wait.execute(input, { directory: "/project-elsewhere" })).ok).toBe(false);
   expect(reviewCalls()).toHaveLength(0);
   const output: { system: Array<{type:"text";text:string}>; tools: Record<string, unknown> } = { system: [], tools: {} }; await plugin.runtime.hook("session","context",output);
-  expect(systemWithGuides(output.system)).toContain("start all requested reviews and use legalwork_review_wait");
+  expect(output.system.map((item:{text:string})=>item.text).join(" ")).toContain("start all requested reviews and use legalwork_review_wait");
 });
 
 test("native library output accurately describes full definitions and compact summaries", async () => {

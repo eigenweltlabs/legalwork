@@ -1,8 +1,8 @@
 import { Plugin } from "@opencode/plugin";
-import { registerGuidance } from "./plugin-guidance.js";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { nativeTool } from "./native-tool.js";
+import { registerPrimaryContext } from "./native-review-worker.js";
 import { resolveWorkspaceId, resolveWorkspaceInfo, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 import { canonicalFilePath } from "../file-write-lock.js";
 import { originalImageExportLocation } from "../tool-image-original-path.js";
@@ -35,8 +35,7 @@ function fileContent(uri: string, mime: string, name: string) {
 }
 
 export default Plugin.define({ id: "legalwork.tool-image-originals", async setup(ctx) {
-  const hook = await registerGuidance(ctx, [{ topic: "tool-images", text: guidance, tools: tool => tool.startsWith("legalwork_tool_image_original_"),
-    summary: "Original tool image bytes: legalwork_tool_image_original_list/read." }]);
+  const hook = await registerPrimaryContext(ctx, event => { event.system.push({ type: "text", text: guidance }); });
   const registration = await ctx.tool.transform(editor => {
     editor.add(nativeTool(ctx, { name: "legalwork_tool_image_original_list", permission: "domain", schema: toolImageOriginalListInput, outputSchema: toolImageOriginalPage,
       description: "Discover metadata for exact pre-normalization tool-image originals after their native source call commits. Only this chat and verified current same-project ancestors are available. Follow nextCursor even on empty pages;100 records per page is not a total limit. Header dimensions are labelled expectations, not a fresh decode.",

@@ -1,4 +1,4 @@
-import { nativePluginTools, systemWithGuides } from "./native-plugin-test-support.js";
+import { nativePluginTools } from "./native-plugin-test-support.js";
 const LegalWorkSkillTools = (context = {}) => nativePluginTools(LegalWorkSkillToolsDefinition, context);
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import LegalWorkSkillToolsDefinition from "./legalwork-skill-tools.js";
@@ -160,8 +160,8 @@ describe("SKILL.md content", () => {
     const plugin = await LegalWorkSkillTools();
     const guidance: { system: Array<{type:"text";text:string}> } = { system: [] };
     await plugin.runtime.hook("session", "context", guidance);
-    expect(systemWithGuides(guidance.system)).toContain("author-review-prompts");
-    expect(systemWithGuides(guidance.system)).toContain("legalwork_review_library_save");
+    expect(guidance.system.map((item: {text:string})=>item.text).join(" ")).toContain("author-review-prompts");
+    expect(guidance.system.map((item: {text:string})=>item.text).join(" ")).toContain("legalwork_review_library_save");
   });
 });
 
@@ -247,9 +247,9 @@ describe("system prompt", () => {
     const plugin = await LegalWorkSkillTools();
     const output: { system: Array<{type:"text";text:string}> } = { system: [] };
     await plugin.runtime.hook("session", "context", output);
-    expect(systemWithGuides(output.system)).toContain("legalwork_skill_create");
-    expect(systemWithGuides(output.system)).toContain("Both kinds can be loaded automatically");
-    expect(systemWithGuides(output.system)).toContain("kind=workflow, lesson=");
+    expect(output.system.map((item: {text:string})=>item.text).join("\n")).toContain("legalwork_skill_create");
+    expect(output.system.map((item: {text:string})=>item.text).join("\n")).toContain("Both kinds can be loaded automatically");
+    expect(output.system.map((item: {text:string})=>item.text).join("\n")).toContain("kind=workflow, lesson=");
   });
 });
 
@@ -266,7 +266,7 @@ test("configured skill resources are used without speculative template reconfirm
   try {
     const context: { system: Array<{ type: "text"; text: string }> } = { system: [] };
     await plugin.runtime.hook("session", "context", context);
-    const guidance = systemWithGuides(context.system);
+    const guidance = context.system.map(item => item.text).join("\n");
     expect(guidance).toContain("load and use its configured resources, templates and defaults");
     expect(guidance).toContain("Do not ask the user to reconfirm the firm name");
     expect(guidance).toContain("an approval the skill or tool explicitly requires");
