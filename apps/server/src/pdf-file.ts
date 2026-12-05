@@ -1,7 +1,7 @@
 import { readSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
-import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
+import type { WrappedPdfiumModule } from "@embedpdf/pdfium";
 import { nativeCanvas, pdfAsset } from "./document-preparation/lazy-assets.js";
 import type { RenderedDocument } from "./document-preparation/render.js";
 import { ApiError } from "./errors.js";
@@ -24,6 +24,7 @@ export class PdfFile {
 
   static async open(handle: FileHandle, size: number, signal: AbortSignal) {
     signal.throwIfAborted();
+    const { init } = await import("@embedpdf/pdfium");
     const engine = await init({ wasmBinary: await pdfAsset("pdfium.wasm") });
     engine.PDFiumExt_Init();
     const runtime = engine.pdfium, access = runtime.wasmExports.malloc(12);
