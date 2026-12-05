@@ -6,7 +6,7 @@ import { localEngineSchema } from "./settings.js";
 import type { LocalEngineSettings } from "./settings.js";
 import { pageInput, readBlocks, type VlAnswer, type VlRequest } from "./vl-blocks.js";
 import { LlamaServer, readers } from "./llama.js";
-import { WorkerProcess } from "./worker-process.js";
+import { lowerPriority, sharedWorker, type WorkerProcess } from "./worker-process.js";
 
 export type LocalOcrRuntime = {
   /** Absolute executable and script paths; no shell commands or user-controlled arguments. */
@@ -42,6 +42,7 @@ function runWorker(executable: string, args: string[], env: NodeJS.ProcessEnv, i
         reject(new OcrError(missing ? "runtime-unavailable" : "local-failed", missing ? unavailable : failed));
       } else resolve(stdout);
     });
+    lowerPriority(child);
     child.stdin?.on("error", () => { /* execFile reports worker exit/cancellation. */ });
     child.stdin?.end(input);
   });
@@ -60,7 +61,7 @@ export function createLocalOcrEngine(input: LocalEngineSettings, runtime: LocalO
   let native: WorkerProcess | undefined, quality = reader;
   const nativeWorker = () => {
     if (!runtime.native) throw new OcrError("runtime-unavailable", unavailable);
-    return native ??= new WorkerProcess({
+    return native ??= sharedWorker({
       executable: runtime.native.executable, args: [runtime.native.workerPath, "--model", "pp-ocrv6-small", "--model-dir", runtime.modelDirectory],
       env: { ...workerEnvironment(), NODE_PATH: runtime.native.moduleDirectory, BUN_BE_BUN: "1" }, maxReply: OCR_MAX_RESPONSE_BYTES, unavailable, failed,
     });
@@ -108,6 +109,7 @@ export function createLocalOcrEngine(input: LocalEngineSettings, runtime: LocalO
       try { return contentSchema.parse(await readBlocks({ ...page, blocks: page.blocks }, lines, read)); }
       catch (error) { throw error instanceof OcrError ? error : new OcrError("local-failed", failed); }
     },
-    close() { native?.close(); quality?.close(); },
+    // The shared OCR worker stays loaded for the next job and exits when idle.
+    close() { quality?.close(); },
   };
 }
