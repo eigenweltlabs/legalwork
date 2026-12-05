@@ -47,6 +47,11 @@ export type AudioModelCatalogEntry = {
    * model is offered but flagged so the user can confirm before installing.
    */
   requiresFastDevice?: boolean;
+  /**
+   * Compute per second of audio relative to whisper-tiny on the same CPU. Used
+   * to estimate a model's speed from another model measured on this machine.
+   */
+  relativeCost?: number;
 };
 
 /**
@@ -65,6 +70,13 @@ export type AudioDeviceProfile = {
   fastDevice: boolean;
   /** The model id the app suggests for this machine (a free tier). */
   recommendedModelId: string;
+  /**
+   * Seconds of processing per second of audio on this machine, per model id:
+   * measured from earlier transcriptions here, or estimated from a measured
+   * model. Above 1 the model cannot keep up with live speech. Absent until
+   * any local model has transcribed enough speech on this machine.
+   */
+  modelSpeeds?: Record<string, { realTimeFactor: number; measured: boolean }>;
 };
 
 export type AudioModelInstallState = "not-installed" | "downloading" | "installed" | "error";

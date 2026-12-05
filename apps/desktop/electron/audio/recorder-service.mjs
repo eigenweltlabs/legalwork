@@ -152,6 +152,14 @@ export class RecorderService {
         return worker;
       });
 
+    // Measured decode speed per local model on this machine (see modelSpeeds).
+    this.speedPath = path.join(this.modelsDir, "speed.json");
+    this.speedDevice = `${os.cpus()[0]?.model ?? "cpu"}|${os.cpus().length}`;
+    /** @type {Record<string, { audioMs: number, decodeMs: number }>} */
+    this.speedSamples = readSpeedSamples(this.speedPath, this.speedDevice);
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this.speedWriteTimer = null;
+
     this.modelManager = new AudioModelManager({
       modelsDir: this.modelsDir,
       emitEvent: (event) => this.broadcast(event),
@@ -431,15 +439,69 @@ export class RecorderService {
     const totalMemoryGb = os.totalmem() / 1024 ** 3;
     const logicalCores = os.cpus().length || 1;
     const appleSilicon = process.platform === "darwin" && process.arch === "arm64";
-    const strong = appleSilicon || (totalMemoryGb >= 8 && logicalCores >= 4);
     const fastDevice = appleSilicon || (totalMemoryGb >= 16 && logicalCores >= 8);
+    const modelSpeeds = this.modelSpeeds();
+    // Recommend Basic only where it keeps up with speech with room to spare,
+    // measured on this machine. Until anything is measured, only on a fast
+    // device: RAM and core count alone said "Basic" to 4-core PCs where it
+    // runs slower than real time.
+    const smallSpeed = modelSpeeds["whisper-small"]?.realTimeFactor;
+    const recommendSmall = smallSpeed === undefined ? fastDevice : smallSpeed <= MAX_RECOMMENDED_REALTIME_FACTOR;
     return {
       totalMemoryGb: Math.round(totalMemoryGb * 10) / 10,
       logicalCores,
       appleSilicon,
       fastDevice,
-      recommendedModelId: strong ? "whisper-small" : "whisper-tiny",
+      recommendedModelId: recommendSmall ? "whisper-small" : "whisper-tiny",
+      modelSpeeds,
     };
+  }
+
+  /**
+   * Real-time factor (processing seconds per audio second) per model: measured
+   * from this machine's own transcriptions once a model has decoded enough
+   * speech, otherwise estimated from the best-measured model and the catalog's
+   * relative cost.
+   * @returns {Record<string, { realTimeFactor: number, measured: boolean }>}
+   */
+  modelSpeeds() {
+    const measured = Object.entries(this.speedSamples)
+      .filter(([id, sample]) => findAudioModel(id) && sample.audioMs >= MIN_SPEED_SAMPLE_MS);
+    if (!measured.length) return {};
+    const [referenceId, reference] = measured.reduce((best, entry) => entry[1].audioMs > best[1].audioMs ? entry : best);
+    const referenceCost = findAudioModel(referenceId)?.relativeCost;
+    /** @type {Record<string, { realTimeFactor: number, measured: boolean }>} */
+    const speeds = {};
+    for (const entry of this.modelManager.listModelStates()) {
+      const own = this.speedSamples[entry.id];
+      if (own && own.audioMs >= MIN_SPEED_SAMPLE_MS) {
+        speeds[entry.id] = { realTimeFactor: round2(own.decodeMs / own.audioMs), measured: true };
+      } else if (referenceCost && entry.relativeCost) {
+        speeds[entry.id] = { realTimeFactor: round2((reference.decodeMs / reference.audioMs) * entry.relativeCost / referenceCost), measured: false };
+      }
+    }
+    return speeds;
+  }
+
+  recordDecodeSpeed(modelId, decodeMs, audioMs) {
+    if (!findAudioModel(modelId) || !(decodeMs >= 0) || !(audioMs > 0)) return;
+    const sample = this.speedSamples[modelId] ??= { audioMs: 0, decodeMs: 0 };
+    sample.audioMs += audioMs;
+    sample.decodeMs += decodeMs;
+    // Keep the newest ~30 minutes of speech in weight, so a new computer
+    // state (or an update) shows up without forgetting everything at once.
+    if (sample.audioMs > 30 * 60_000) {
+      sample.audioMs /= 2;
+      sample.decodeMs /= 2;
+    }
+    if (this.speedWriteTimer) return;
+    this.speedWriteTimer = setTimeout(() => {
+      this.speedWriteTimer = null;
+      void fsp.mkdir(this.modelsDir, { recursive: true })
+        .then(() => fsp.writeFile(this.speedPath, JSON.stringify({ device: this.speedDevice, models: this.speedSamples })))
+        .catch(() => {});
+    }, 5_000);
+    this.speedWriteTimer.unref?.();
   }
 
   bootstrap() {
@@ -641,6 +703,9 @@ export class RecorderService {
       }
       case "partial":
       case "segment": {
+        if (message.type === "segment" && !isCloudTranscriptionModel(this.loadedModel?.modelId)) {
+          this.recordDecodeSpeed(this.loadedModel?.modelId, message.decodeMs, message.audioMs);
+        }
         // A resumed transcript continues at offsetMs of the same audio; the new
         // worker counts from zero and restarts its segment ids.
         const offsetMs = recording?.offsetMs ?? 0;
@@ -1811,6 +1876,14 @@ export class RecorderService {
   }
 
   dispose() {
+    if (this.speedWriteTimer) {
+      clearTimeout(this.speedWriteTimer);
+      this.speedWriteTimer = null;
+      try {
+        fs.mkdirSync(this.modelsDir, { recursive: true });
+        fs.writeFileSync(this.speedPath, JSON.stringify({ device: this.speedDevice, models: this.speedSamples }));
+      } catch { /* measurements are a cache */ }
+    }
     for (const job of this.summaryJobs.values()) job.controller.abort();
     this.stopWorker();
     for (const [id, recording] of this.backgroundRecordings) {
@@ -1839,6 +1912,31 @@ export class RecorderService {
 export function canResumeTranscription(meta) {
   return meta.status === "incomplete" && meta.transcriptionSource !== "cloud" && !meta.ephemeral
     && Boolean(meta.audioPath) && !meta.sourceAudioPaths;
+}
+
+/** Speech decoded before a model's own measurement is trusted (~10 sentences). */
+const MIN_SPEED_SAMPLE_MS = 30_000;
+/** Recommend a model only if it needs at most half the audio's length. */
+const MAX_RECOMMENDED_REALTIME_FACTOR = 0.5;
+
+function round2(value) {
+  return Math.round(value * 100) / 100;
+}
+
+/** Cached measurements; ignored when they were taken on another CPU. */
+function readSpeedSamples(speedPath, device) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(speedPath, "utf8"));
+    if (saved?.device !== device || !saved.models || typeof saved.models !== "object") return {};
+    /** @type {Record<string, { audioMs: number, decodeMs: number }>} */
+    const samples = {};
+    for (const [id, sample] of Object.entries(saved.models)) {
+      if (Number.isFinite(sample?.audioMs) && Number.isFinite(sample?.decodeMs)) samples[id] = { audioMs: sample.audioMs, decodeMs: sample.decodeMs };
+    }
+    return samples;
+  } catch {
+    return {};
+  }
 }
 
 async function finishStream(stream) {

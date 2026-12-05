@@ -32,7 +32,7 @@ test("worker finalization preserves audio ending between VAD windows", async () 
   }
   const source = await fsp.readFile(path.join(__dirname, "audio", "transcription-worker.cjs"), "utf8");
   runInNewContext(source, {
-    Float32Array, Buffer, setTimeout, setInterval, clearInterval,
+    Float32Array, Buffer, setTimeout, setInterval, clearInterval, performance,
     require: name => name === "sherpa-onnx-node" ? { Vad } : {},
     process: {
       env: { LEGALWORK_TRANSCRIBER_FAKE_ASR: "1" }, on: () => {},
@@ -595,6 +595,46 @@ test("device profile exposes the fast-device flag that gates the heaviest model"
   assert.ok(!recommended.requiresFastDevice, "never auto-recommend a fast-device-gated model");
   service.dispose();
   await fsp.rm(userDataDir, { recursive: true, force: true });
+});
+
+test("model speeds and the recommendation follow decode speed measured on this machine", async () => {
+  const userDataDir = await tempDir("lw-recorder-speed-");
+  const service = new RecorderService({ userDataDir, forkWorker: () => new FakeWorker() });
+  service.broadcast = () => {};
+  try {
+    assert.deepEqual(service.deviceProfile().modelSpeeds, {}, "nothing measured yet");
+    await installFakeModel(service, "whisper-tiny");
+    await service.startTranscriber({ modelId: "whisper-tiny", language: "auto" });
+    // 40 s of speech decoded at 0.25 s per second (like Super small on a 4-vCPU VM).
+    for (let index = 0; index < 8; index += 1) {
+      service.handleWorkerMessage({ type: "segment", streamId: "s", id: `seg-${index}`, text: "x", startMs: 0, endMs: 5000, decodeMs: 1250, audioMs: 5000 });
+    }
+    const profile = service.deviceProfile();
+    assert.deepEqual(profile.modelSpeeds["whisper-tiny"], { realTimeFactor: 0.25, measured: true });
+    assert.deepEqual(profile.modelSpeeds["whisper-small"], { realTimeFactor: 1.48, measured: false });
+    assert.equal(profile.modelSpeeds["whisper-large-v3"].realTimeFactor, 10.25);
+    assert.equal(profile.recommendedModelId, "whisper-tiny", "Basic is not recommended where it is slower than real time");
+
+    // Basic measured fast enough here → recommended.
+    service.handleWorkerMessage({ type: "segment", streamId: "s", id: "x", text: "x", startMs: 0, endMs: 1, decodeMs: 0, audioMs: 1 });
+    service.speedSamples["whisper-small"] = { audioMs: 60_000, decodeMs: 24_000 };
+    assert.equal(service.deviceProfile().modelSpeeds["whisper-small"].measured, true);
+    assert.equal(service.deviceProfile().recommendedModelId, "whisper-small");
+    service.dispose();
+
+    // Cached across restarts on the same CPU, ignored on another one.
+    const reopened = new RecorderService({ userDataDir, forkWorker: () => new FakeWorker() });
+    assert.equal(reopened.deviceProfile().modelSpeeds["whisper-tiny"].measured, true);
+    reopened.dispose();
+    const saved = JSON.parse(await fsp.readFile(path.join(userDataDir, "stt-models", "speed.json"), "utf8"));
+    await fsp.writeFile(path.join(userDataDir, "stt-models", "speed.json"), JSON.stringify({ ...saved, device: "other cpu|2" }));
+    const moved = new RecorderService({ userDataDir, forkWorker: () => new FakeWorker() });
+    assert.deepEqual(moved.deviceProfile().modelSpeeds, {});
+    moved.dispose();
+  } finally {
+    service.dispose();
+    await fsp.rm(userDataDir, { recursive: true, force: true });
+  }
 });
 
 test("recorder service surfaces missing model as error", async () => {

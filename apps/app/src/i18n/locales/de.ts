@@ -6240,6 +6240,8 @@ const de = {
   "premium_upsell.checkout_link": "Checkout-Link",
   "premium_upsell.copy_link": "Link kopieren",
   "premium_upsell.open_again": "Erneut öffnen",
+  "recorder.model_slow_measured": "Auf diesem Computer langsamer als Echtzeit: Es braucht etwa das {factor}-Fache der Audiolänge (hier gemessen). Live-Transkripte hängen hinterher, und Importe dauern länger als die Aufnahme.",
+  "recorder.model_slow_estimated": "Auf diesem Computer vermutlich langsamer als Echtzeit: etwa das {factor}-Fache der Audiolänge (geschätzt anhand eines hier gemessenen Modells). Live-Transkripte würden hinterherhängen, und Importe dauern länger als die Aufnahme.",
   "recorder.tier_device_badge": "Leistungsstarker Rechner",
   "recorder.tier_device_title": "Erfordert einen leistungsstarken Rechner",
   "recorder.tier_device_hint":
