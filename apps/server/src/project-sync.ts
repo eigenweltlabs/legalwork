@@ -169,6 +169,8 @@ const trees = new Map<string, Map<string, LocalTree>>();
 const pushOnly = new Map<string, boolean>();
 /** Rounds in a row that left something to retry. */
 const retries = new Map<string, number>();
+/** What the app last heard about the projects' sync, to tell it only of a change. */
+const announced = new Map<string, string>();
 
 /** The firm's pokes reach this computer (or stopped reaching it): the timer steps back (or in again). */
 export function setProjectSyncPoked(config: ServerConfig, live: boolean): void {
@@ -802,6 +804,7 @@ async function syncDocuments(
         tree.rememberHash(file, sha256);
         return sha256;
       },
+      onWrite: (path, after) => tree.wrote(path, after),
       settleMs: SETTLE_MS,
       root,
       stateRoot: workspace.path,
@@ -1007,8 +1010,19 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
       scheduleProjectSync(config, delay, !followUp.stale);
     } else retries.delete(key);
   }
-  // What the round changed (states, files, conflicts) shows in the app now.
-  announceSyncChange(config, "projects");
+  // What the round changed (states, files, conflicts) shows in the app now; a round that changed nothing says nothing.
+  const seen = JSON.stringify([
+    store.links(orgId).map((link) => [link.workspaceId, link.state, link.confirmed, link.role, link.lastError, link.report, link.settings, store.conflicts(link.projectId)]),
+    roundStates.get(key)?.error ?? null,
+    roundStates.get(key)?.offline ?? false,
+    revisions.get(key) ?? 0,
+    [...(contentRevisions.get(key) ?? [])],
+    [...(removedWorkspaces.get(key) ?? [])],
+  ]);
+  if (announced.get(key) !== seen) {
+    announced.set(key, seen);
+    announceSyncChange(config, "projects");
+  }
   return result;
 }
 
@@ -1064,7 +1078,8 @@ function refreshWatchers(config: ServerConfig, links: ProjectLink[]): void {
 
 /**
  * Watch one folder of a synced project (`id`: its workspace, or
- * `<workspace>:support`). A change starts a round that pushes it.
+ * `<workspace>:support`). A change starts a round that pushes it, unless it
+ * is one sync made itself (a download, a move, a file put into the trash).
  */
 function watchFolder(config: ServerConfig, current: Map<string, FSWatcher>, id: string, path: string): void {
   const key = keyOf(config);
@@ -1080,8 +1095,10 @@ function watchFolder(config: ServerConfig, current: Map<string, FSWatcher>, id: 
       // Sync's own bookkeeping and hidden files are not changes to carry; reviews are.
       const parts = name.split(/[\\/]/);
       if (parts[0] && !syncExcluded(parts[0])) {
-        tree()?.changed(name);
-        scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true);
+        const folder = tree();
+        folder?.changed(name);
+        if (!folder) scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true);
+        else void folder.ownWrite(name).then((own) => { if (!own) scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true); });
       } else if (parts.slice(0, 3).join("/") === ".opencode/legalwork/reviews") scheduleProjectSync(config, REVIEW_DEBOUNCE_MS);
     });
     watcher.on("error", () => {

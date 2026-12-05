@@ -1,10 +1,12 @@
-import { lstat } from "node:fs/promises";
+import { lstat, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { syncExcluded, walkLocal, type LocalEntry } from "./project-file-sync.js";
 
 /** Walked whole at least this often, should the watcher have missed something. */
 const FULL_WALK_MS = 10 * 60_000;
+/** How long a write sync made itself is recognised when the watcher reports it. */
+const OWN_WRITE_MS = 10_000;
 
 type Stamp = { size: number; mtimeMs: number };
 
@@ -16,7 +18,9 @@ type Stamp = { size: number; mtimeMs: number };
  * anew), and every ten minutes as a safety net.
  *
  * It also keeps each file's hash while its size and time stay the same (a
- * file is read once, not once per round).
+ * file is read once, not once per round), and what sync itself just wrote
+ * here: the watcher reports those writes too, and they are not changes to
+ * send back.
  */
 export class LocalTree {
   private files = new Map<string, LocalEntry>();
@@ -24,6 +28,7 @@ export class LocalTree {
   private dirty = new Set<string>();
   private whole = true;
   private walkedAt = 0;
+  private own = new Map<string, { after: Stamp | null; until: number }>();
 
   constructor(readonly root: string) {}
 
@@ -85,5 +90,33 @@ export class LocalTree {
 
   rememberHash(file: LocalEntry, sha256: string): void {
     this.hashes.set(file.path, { size: file.size, mtimeMs: file.mtimeMs, sha256 });
+  }
+
+  /** Sync itself wrote, moved or removed this file here (null: it is gone now). */
+  wrote(path: string, after: Stamp | null): void {
+    const now = Date.now();
+    if (this.own.size > 1_000) for (const [key, entry] of this.own) if (entry.until < now) this.own.delete(key);
+    this.own.set(path, { after: after && { size: after.size, mtimeMs: after.mtimeMs }, until: now + OWN_WRITE_MS });
+  }
+
+  /**
+   * Whether what the watcher reported is only sync's own write: the file is
+   * exactly as sync left it, or a folder sync made or emptied for its files.
+   */
+  async ownWrite(name: string): Promise<boolean> {
+    const raw = name.split(/[\\/]/).filter(Boolean).join("/");
+    const path = raw.normalize("NFC");
+    const now = Date.now();
+    const own = this.own.get(path);
+    const info = await stat(join(this.root, ...raw.split("/"))).catch(() => null);
+    if (own && own.until >= now) {
+      if (own.after === null) return info === null;
+      return info !== null && info.isFile() && info.size === own.after.size && info.mtimeMs === own.after.mtimeMs;
+    }
+    // A folder sync made or emptied along with its files.
+    if (info !== null && !info.isDirectory()) return false;
+    const prefix = `${path}/`;
+    for (const [key, entry] of this.own) if (entry.until >= now && key.startsWith(prefix)) return true;
+    return false;
   }
 }

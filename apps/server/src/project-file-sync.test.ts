@@ -491,3 +491,69 @@ describe("syncProjectFiles with change tracking", () => {
     expect(s.remote.text("unseen.txt")).toBeUndefined();
   });
 });
+
+describe("syncProjectFiles receiving", () => {
+  test("a file moved at the firm is moved here, not fetched again", async () => {
+    const s = await setup();
+    await s.write("Alt/Brief.txt", "Inhalt");
+    await run(s);
+    s.remote.files.delete("alt/brief.txt");
+    s.remote.put("Neu/Brief.txt", "Inhalt");
+    let downloads = 0;
+    const download = s.remote.adapter.download;
+    s.remote.adapter.download = async (...args) => {
+      downloads += 1;
+      return download(...args);
+    };
+    const writes: [string, boolean][] = [];
+
+    const result = await run(s, { onWrite: (path, after) => writes.push([path, after !== null]) });
+
+    expect(downloads).toBe(0);
+    expect(await s.read("Neu/Brief.txt")).toBe("Inhalt");
+    expect(await s.read("Alt/Brief.txt")).toBeNull();
+    expect([...s.base.map.keys()]).toEqual(["neu/brief.txt"]);
+    expect(result).toMatchObject({ downloaded: 1, removedLocal: 1 });
+    expect(writes).toEqual([["Alt/Brief.txt", false], ["Neu/Brief.txt", true]]);
+  });
+
+  test("downloads run side by side and each is reported as this round's own write", async () => {
+    const s = await setup();
+    for (let i = 0; i < 20; i++) s.remote.put(`Akte/${i}.txt`, `Text ${i}`);
+    let running = 0;
+    let most = 0;
+    const download = s.remote.adapter.download;
+    s.remote.adapter.download = async (...args) => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      try { return await download(...args); } finally { running -= 1; }
+    };
+    const writes: string[] = [];
+
+    const result = await run(s, { onWrite: (path) => writes.push(path) });
+
+    expect(result.downloaded).toBe(20);
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(8);
+    expect(writes.sort()).toEqual(Array.from({ length: 20 }, (_, i) => `Akte/${i}.txt`).sort());
+  });
+
+  test("a busy remote (429) ends this round's transfers without failing the round; a later round takes them", async () => {
+    const s = await setup();
+    for (let i = 0; i < 10; i++) s.remote.put(`Akte/${i}.txt`, `Text ${i}`);
+    let calls = 0;
+    const download = s.remote.adapter.download;
+    s.remote.adapter.download = async (...args) => {
+      calls += 1;
+      if (calls === 3) throw new ApiError(429, "intake_rate_limited", "Too many requests");
+      return download(...args);
+    };
+    const first = await run(s);
+    expect(first.waiting).toBe(true);
+    expect(calls).toBeLessThan(10);
+    expect(first.downloaded + first.pending).toBe(10);
+    const second = await run(s);
+    expect(first.downloaded + second.downloaded).toBe(10);
+    expect(second.waiting).toBe(false);
+  });
+});

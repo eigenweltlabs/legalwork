@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -76,6 +76,23 @@ describe("LocalTree", () => {
     tree.rememberHash(entry, "hash-a");
     expect(tree.knownHash(entry)).toBe("hash-a");
     expect(tree.knownHash({ ...entry, mtimeMs: entry.mtimeMs + 1 })).toBeUndefined();
+  });
+
+  test("recognises sync's own writes, and only while the file is as sync left it", async () => {
+    const { root, write } = await folder();
+    const tree = new LocalTree(root);
+    await write("Neu/arrived.txt", "from the firm");
+    tree.wrote("Neu/arrived.txt", await stat(join(root, "Neu/arrived.txt")));
+    expect(await tree.ownWrite("Neu/arrived.txt")).toBe(true);
+    // The folder sync made for it.
+    expect(await tree.ownWrite("Neu")).toBe(true);
+    await write("Neu/arrived.txt", "edited right after");
+    expect(await tree.ownWrite("Neu/arrived.txt")).toBe(false);
+    tree.wrote("gone.txt", null);
+    expect(await tree.ownWrite("gone.txt")).toBe(true);
+    await write("gone.txt", "back");
+    expect(await tree.ownWrite("gone.txt")).toBe(false);
+    expect(await tree.ownWrite("other.txt")).toBe(false);
   });
 });
 
