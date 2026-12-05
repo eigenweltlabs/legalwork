@@ -12,7 +12,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { scopesOf } from "@legalwork/types/sync-events";
 import { useLiveWatch } from "@/react-app/kernel/live-subscriptions";
-import { onSyncPoke } from "@/react-app/kernel/sync-events";
+import { onSyncPoke, refetchWhileShown } from "@/react-app/kernel/sync-events";
 import { ArrowUpRight, BookOpen, Check, ChevronDown, History, Loader2, LockKeyhole, Plus, RefreshCw, Settings2, Users, X } from "lucide-react";
 import type { WikiAsset, WikiEntryOperation, WikiPage, WikiSnapshot, WikiVault } from "@legalwork/types/wiki";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -133,8 +133,9 @@ function WikiContentPane(props: WikiPaneProps) {
     return onSyncPoke(poke => {
       const wikis = scopesOf(poke, "wiki");
       if (poke.resync || (wikis !== null && (wikis.length === 0 || wikis.some(scope => scope.wikiId === wikiId)))) {
-        void queryClient.invalidateQueries({ queryKey: ["wiki-revision", props.serverUrl, wikiId] });
-        void queryClient.invalidateQueries({ queryKey: ["wiki-graph", props.serverUrl, wikiId] });
+        const refetchType = refetchWhileShown();
+        void queryClient.invalidateQueries({ queryKey: ["wiki-revision", props.serverUrl, wikiId], refetchType });
+        void queryClient.invalidateQueries({ queryKey: ["wiki-graph", props.serverUrl, wikiId], refetchType });
       }
     });
   }, [queryClient, props.serverUrl, wikiId]);

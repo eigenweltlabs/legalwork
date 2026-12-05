@@ -6,7 +6,7 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { scopesOf } from "@legalwork/types/sync-events";
 import { useLiveWatch } from "@/react-app/kernel/live-subscriptions";
-import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
+import { onSyncPoke, refetchWhileShown, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { AlertCircle, Pin, ChevronRight, Eye, EyeOff, PanelRightClose, RotateCw, Search, X } from "lucide-react";
 
@@ -130,8 +130,10 @@ function WorkspaceFilesPanelContent({
       const files = scopesOf(poke, "files");
       const shown = files !== null && (files.length === 0 || files.some(scope => scope.workspaceId === workspaceId && (scope.path === undefined || scope.path === path || parentFolder(scope.path) === path)));
       // Reconnected: one catch-up read of what is shown.
-      if (poke.resync || shown) void cache.invalidateQueries({ queryKey: ["workspace-files", workspaceId, path] });
-      if (poke.resync || poke.views || shown) void cache.invalidateQueries({ queryKey: ["workspace-view-files", client?.baseUrl, workspaceId] });
+      // Hidden window: read once when it is shown again, not on every change.
+      const refetchType = refetchWhileShown();
+      if (poke.resync || shown) void cache.invalidateQueries({ queryKey: ["workspace-files", workspaceId, path], refetchType });
+      if (poke.resync || poke.views || shown) void cache.invalidateQueries({ queryKey: ["workspace-view-files", client?.baseUrl, workspaceId], refetchType });
     });
   }, [active, workspaceId, path, client?.baseUrl]);
 

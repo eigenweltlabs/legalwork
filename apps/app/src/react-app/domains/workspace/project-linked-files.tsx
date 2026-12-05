@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { scopesOf } from "@legalwork/types/sync-events";
-import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
+import { onSyncPoke, refetchWhileShown, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2, Pencil, Unlink } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -35,7 +35,7 @@ export function ProjectLinkedFiles({ client, workspaceId, projectId, folder, que
     return onSyncPoke(poke => {
       const files = scopesOf(poke, "files");
       if (poke.resync || poke.projects || (files !== null && (files.length === 0 || files.some(scope => scope.workspaceId === workspaceId && scope.path === undefined))))
-        void cache.invalidateQueries({ queryKey: ["project-file-links", client.baseUrl, workspaceId] });
+        void cache.invalidateQueries({ queryKey: ["project-file-links", client.baseUrl, workspaceId], refetchType: refetchWhileShown() });
     });
   }, [active, cache, client.baseUrl, workspaceId]);
   const pinned = (link: ProjectFileLink) => pins.some(pin => pin.workspaceId === workspaceId && pin.source === "project-link" && pin.path === link.id);
