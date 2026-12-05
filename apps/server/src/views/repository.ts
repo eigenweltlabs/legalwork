@@ -5,7 +5,8 @@ import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "no
 import { join } from "node:path";
 import { z } from "zod";
 import type { ViewInput, ViewOwner, ViewRecord, ViewSummary, ViewIssue } from "@legalwork/types/views";
-import { isBackOfficeQuery, StoredViewSchema, ViewInputSchema, isLocalOpenUIProgram } from "./schema.js";
+import { isBackOfficeQuery, StoredViewSchema, ViewInputSchema } from "./schema.js";
+import { isLocalOpenUIProgram } from "./openui.js";
 import { ApiError } from "../errors.js";
 import { withFileWriteLock } from "../file-write-lock.js";
 import { importProjectFile, projectFileParent } from "../project-file-links.js";
