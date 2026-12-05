@@ -3,6 +3,8 @@ import { writeLegalworkRuntimeConfigFile } from "./legalwork-runtime-config.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 const publications = new WeakMap<ServerConfig, Promise<void>>();
+/** The last publication failed: the next admission publishes this project again. */
+const failedPublications = new WeakMap<ServerConfig, { workspace?: WorkspaceInfo }>();
 
 /** Initial engine startup builds the registry. Later project mutations must
  * publish their native configuration before their first task can be admitted. */
@@ -26,16 +28,28 @@ export function commitRegisteredEngineProjects<T>(config: ServerConfig, save: ()
   })();
   const pending = operation.then(() => {});
   publications.set(config, pending);
-  void pending.then(() => { if (publications.get(config) === pending) publications.delete(config); }, () => {});
+  void pending.then(() => {
+    if (publications.get(config) !== pending) return;
+    publications.delete(config); failedPublications.delete(config);
+  }, (error: unknown) => {
+    console.warn(`[project-engine] publication failed${workspace ? ` for ${workspace.id}` : ""}: ${error instanceof Error && error.cause instanceof Error ? error.cause.message : String(error)}`);
+    if (publications.get(config) !== pending) return;
+    publications.delete(config); failedPublications.set(config, { workspace });
+  });
   return operation;
 }
 
 export const publishRegisteredEngineProjects = (config: ServerConfig) => commitRegisteredEngineProjects(config, async () => {});
 
+/** Admission waits for a running publication. A failed one is not remembered as
+ * a permanent error: the next admission retries it, so one failure does not
+ * block every later request until a project is saved again. */
 export async function awaitRegisteredEngineProjects(config: ServerConfig): Promise<void> {
   let pending: Promise<void> | undefined;
   while (pending !== publications.get(config)) {
     pending = publications.get(config);
     await pending;
   }
+  const failed = failedPublications.get(config);
+  if (failed) await commitRegisteredEngineProjects(config, async () => {}, failed.workspace);
 }
