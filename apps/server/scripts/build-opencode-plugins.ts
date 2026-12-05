@@ -1,6 +1,8 @@
-import { mkdir, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { COMBINED_PLUGIN_ENTRIES, COMBINED_PLUGIN_IMPLEMENTATION, COMBINED_PLUGIN_TREE, combinedPluginEntrySource, type CombinedPluginEntry } from "../src/opencode-plugins/plugin-implementation.js";
 
 const server = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const pluginNames = [
@@ -11,21 +13,35 @@ export const pluginNames = [
   "legalwork-skill-tools", "legalwork-storage-tools", "legalwork-task-tools", "legalwork-calendar-tools", "legalwork-support-tools",
   "legalwork-assistant-tools", "legalwork-draft-tools", "legalwork-scheduled-task-tools", "legalwork-project-tools", "legalwork-tool-output", "legalwork-tool-recovery",
   "legalwork-review-tools", "legalwork-org-policy-guard", "legalwork-wiki-tools",
-  // Combined engine plugins the server configures (combined-plugins.ts).
-  "legalwork-plugins-common", "legalwork-plugins-sandbox", "legalwork-plugins-mandatory", "legalwork-plugins-mandatory-tail",
 ];
 const output = join(server, "dist", "opencode-plugins");
+const external = ["@opencode/plugin", "@opencode/plugin/*", "effect", "effect/*"];
 // tsc's loose modules and retired plugins must never survive an incremental build.
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 for (const name of pluginNames) {
   const build = await Bun.build({
     entrypoints: [join(server, "src", "opencode-plugins", `${name}.ts`)],
-    outdir: join(output, name), naming: "index.js", target: "node", format: "esm",
-    // The engine parses the combined bundles again for every project.
-    minify: name.startsWith("legalwork-plugins-"),
-    external: ["@opencode/plugin", "@opencode/plugin/*", "effect", "effect/*"],
+    outdir: join(output, name), naming: "index.js", target: "node", format: "esm", external,
   });
   if (!build.success) throw new AggregateError(build.logs, `Could not build native plugin ${name}`);
 }
-console.log(`Built ${pluginNames.length} native plugin directories; the released engine supplies @opencode/plugin and effect.`);
+
+// Combined engine plugins (plugin-implementation.ts): one shared implementation,
+// minified because the engine parses it, plus one small entry module per plugin.
+const tree = join(output, COMBINED_PLUGIN_TREE);
+const implementation = join(tree, COMBINED_PLUGIN_IMPLEMENTATION);
+const build = await Bun.build({
+  entrypoints: [join(server, "src", "opencode-plugins", "legalwork-plugins-implementation.ts")],
+  outdir: implementation, naming: { entry: "index.js", chunk: "[name]-[hash].js" }, target: "node", format: "esm",
+  splitting: true, minify: true, external,
+});
+if (!build.success) throw new AggregateError(build.logs, "Could not build the combined plugin implementation");
+const hash = createHash("sha256");
+for (const file of (await readdir(implementation)).sort()) hash.update(file).update("\0").update(await readFile(join(implementation, file))).update("\0");
+const implementationHash = hash.digest("hex").slice(0, 32);
+for (const entry of Object.keys(COMBINED_PLUGIN_ENTRIES) as CombinedPluginEntry[]) {
+  await mkdir(join(tree, entry), { recursive: true });
+  await writeFile(join(tree, entry, "index.js"), combinedPluginEntrySource(entry, implementationHash));
+}
+console.log(`Built ${pluginNames.length} native plugin directories and ${Object.keys(COMBINED_PLUGIN_ENTRIES).length} combined plugins; the released engine supplies @opencode/plugin and effect.`);
