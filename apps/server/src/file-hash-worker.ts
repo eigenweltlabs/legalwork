@@ -8,7 +8,9 @@ import { hashFile } from "./project-file-sync.js";
  * window's main process too): a few workers, each reading with one reused
  * buffer, so hashing a large project neither stalls requests nor allocates a
  * fresh read buffer per block. Workers start on demand and end after a quiet
- * minute. Where a worker cannot start, the file is hashed here as before.
+ * minute. Where a worker cannot start, the file is hashed here as before; so
+ * it is under bun (the stand-alone server and the test runner), whose worker
+ * threads did not answer reliably inside the isolated test workers.
  */
 
 // Plain CommonJS, run with `eval`: nothing to resolve inside the app archive.
@@ -45,7 +47,7 @@ type Slot = { worker: Worker; job: Job | null; idle: ReturnType<typeof setTimeou
 const slots: Slot[] = [];
 const queue: Job[] = [];
 let nextId = 0;
-let unavailable = false;
+let unavailable = typeof process.versions.bun === "string";
 
 function finish(slot: Slot, message: unknown): void {
   const job = slot.job;

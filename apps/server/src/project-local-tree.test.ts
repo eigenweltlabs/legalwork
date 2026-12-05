@@ -97,7 +97,7 @@ describe("LocalTree", () => {
 });
 
 describe("hashInWorker", () => {
-  test("hashes like the server does, in a worker, also many files at once", async () => {
+  test("hashes like the server does, also many files at once", async () => {
     const { root, write } = await folder();
     const texts = Array.from({ length: 12 }, (_, i) => `file ${i} `.repeat(1000 * (i + 1)));
     await Promise.all(texts.map((text, i) => write(`${i}.txt`, text)));
