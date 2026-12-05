@@ -75,6 +75,40 @@ export type FileSyncOptions = {
   now?: () => Date;
   /** False when folder policy blocks this file scan. */
   enabled?: boolean;
+  /**
+   * The remote's batch protocol, when it has one: a round's uploads and
+   * deletions then go to it together (see project-sync-v2.ts) instead of one
+   * file at a time through `remote`.
+   */
+  batch?: BatchRemote | null;
+};
+
+/** One upload of a batch: the file as it was read, and the version it replaces (null: none). */
+export type BatchPut = {
+  key: string;
+  path: string;
+  abs: string;
+  sha256: string;
+  size: number;
+  mtimeMs: number;
+  contentType: string;
+  ifMatch: string | null;
+};
+export type BatchDelete = { key: string; path: string; ifMatch: string };
+/**
+ * What became of one file of a batch: synced (the remote holds this content
+ * now), deleted, a conflict (the remote moved on: settled by the next
+ * reconcile, as a refused write is), to be tried again in the next round, or
+ * refused for good.
+ */
+export type BatchOutcome =
+  | { status: "synced" }
+  | { status: "deleted" }
+  | { status: "conflict" }
+  | { status: "retry"; detail: string }
+  | { status: "rejected"; tooLarge: boolean; detail: string };
+export type BatchRemote = {
+  apply(puts: BatchPut[], deletes: BatchDelete[]): Promise<Map<string, BatchOutcome>>;
 };
 
 export type FileSyncConflict = { path: string; copyPath: string };
@@ -95,6 +129,8 @@ export type FileSyncResult = {
   stale: boolean;
   /** Local changes still not uploaded (held, skipped, still being written, stale). */
   pending: number;
+  /** Files still being written, or to be sent again: a round soon takes them. */
+  waiting: boolean;
 };
 
 /**
@@ -129,6 +165,25 @@ export function fileKey(path: string): string {
 type LocalFile = { path: string; abs: string; size: number; mtimeMs: number };
 
 const MAX_LOCAL_FILES = 50_000;
+/** What a document is sent as; the platform keeps it with the file. */
+const CONTENT_TYPE = "application/octet-stream";
+
+/** Run `work` on every item, at most `limit` at once; the first failure stops it after the running ones end. */
+export async function eachLimited<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const failures: unknown[] = [];
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (failures.length === 0 && next < items.length) {
+      const item = items[next++];
+      try {
+        await work(item);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+  }));
+  if (failures.length > 0) throw failures[0];
+}
 
 async function scanLocal(root: string, includes: (path: string) => boolean) {
   const files = new Map<string, LocalFile>();
@@ -260,6 +315,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     heldDeletions: 0,
     stale: false,
     pending: 0,
+    waiting: false,
   };
 
   if (options.enabled === false) return result;
@@ -315,6 +371,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     }
     if (file.mtimeMs > settledBefore) {
       busy.add(key);
+      result.waiting = true;
       continue;
     }
     try {
@@ -338,7 +395,9 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     if (action !== "none") plan.push({ key, action, localSha });
   }
 
-  const deletions = plan.filter((step) => step.action === "delete-remote").length;
+  // A file moved here is a deletion and an upload of the same content: a rename, not a loss.
+  const uploadedContent = new Set(plan.flatMap((step) => (step.action === "upload" && step.localSha ? [step.localSha] : [])));
+  const deletions = plan.filter((step) => step.action === "delete-remote" && !uploadedContent.has(bases.get(step.key)?.sha256 ?? "")).length;
   const holdDeletions = !options.allowDeletions && deletions > Math.max(10, Math.floor(bases.size / 2));
   if (holdDeletions) result.heldDeletions = deletions;
 
@@ -435,91 +494,150 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     }
   };
 
-  for (const { key, action, localSha } of plan) {
-    options.signal?.throwIfAborted();
+  // With a batch protocol, uploads and remote deletions are collected and go together after the loop.
+  const batchPuts: BatchPut[] = [];
+  const batchDeletes: BatchDelete[] = [];
+  type Step = (typeof plan)[number];
+  const pathOf = (key: string) => local.get(key)?.path ?? remoteFiles.get(key)?.path ?? bases.get(key)?.path ?? key;
+
+  const run = async ({ key, action, localSha }: Step): Promise<void> => {
     const file = local.get(key) ?? null;
     const remoteFile = remoteFiles.get(key) ?? null;
     const known = bases.get(key) ?? null;
-    const path = file?.path ?? remoteFile?.path ?? known?.path ?? key;
-    try {
-      switch (action) {
-        case "adopt":
-          if (file && localSha) {
-            base.put(key, { path: file.path, sha256: localSha, size: file.size, mtimeMs: file.mtimeMs });
-            await rememberText(key, file.path, file.abs, localSha);
-          }
-          break;
-        case "forget":
-          base.drop(key);
-          break;
-        case "upload": {
-          if (!file || !localSha) break;
-          if (file.size > maxFileBytes) {
-            result.skipped.push({ path, reason: "too_large" });
-            result.pending += 1;
-            break;
-          }
-          const version = remoteFile?.version;
-          await remote.upload(file.path, file.abs, "application/octet-stream", version === undefined ? { createOnly: true } : { version });
+    const path = pathOf(key);
+    switch (action) {
+      case "adopt":
+        if (file && localSha) {
           base.put(key, { path: file.path, sha256: localSha, size: file.size, mtimeMs: file.mtimeMs });
           await rememberText(key, file.path, file.abs, localSha);
-          result.uploaded += 1;
+        }
+        break;
+      case "forget":
+        base.drop(key);
+        break;
+      case "upload": {
+        if (!file || !localSha) break;
+        if (file.size > maxFileBytes) {
+          result.skipped.push({ path, reason: "too_large" });
+          result.pending += 1;
           break;
         }
-        case "download":
-          await placeDownload(key, file?.path ?? path, file);
-          break;
-        case "delete-remote":
-          if (holdDeletions || !known) {
-            result.pending += 1;
-            break;
-          }
-          if (!remote.deleteFile) throw new ApiError(400, "storage_delete_unsupported", "This storage cannot delete files.");
-          await remote.deleteFile(known.path, { version: known.sha256 });
-          base.drop(key);
-          result.removedRemote += 1;
-          break;
-        case "delete-local": {
-          if (!file) break;
-          const trashed = join(trashDir, ...file.path.split("/"));
-          await mkdir(dirname(trashed), { recursive: true });
-          await moveFileAcrossVolumes(file.abs, trashed);
-          await removeEmptyFolders(file.abs);
-          base.drop(key);
-          result.removedLocal += 1;
+        const version = remoteFile?.version;
+        if (options.batch) {
+          batchPuts.push({ key, path: file.path, abs: file.abs, sha256: localSha, size: file.size, mtimeMs: file.mtimeMs, contentType: CONTENT_TYPE, ifMatch: version ?? null });
           break;
         }
-        case "conflict": {
-          if (!file || !remoteFile) break;
-          if (await mergeBoth(key, file, remoteFile)) break;
-          const copyPath = conflictCopyPath(file.path, label, now(), (candidate) => takenPaths.has(fileKey(candidate)));
-          takenPaths.add(fileKey(copyPath));
-          await moveFileAcrossVolumes(file.abs, join(root, ...copyPath.split("/")));
-          await placeDownload(key, file.path, null);
-          result.conflicts.push({ path: file.path, copyPath });
-          extraUploads.push(copyPath);
-          break;
-        }
-        case "none":
-          break;
+        await remote.upload(file.path, file.abs, CONTENT_TYPE, version === undefined ? { createOnly: true } : { version });
+        base.put(key, { path: file.path, sha256: localSha, size: file.size, mtimeMs: file.mtimeMs });
+        await rememberText(key, file.path, file.abs, localSha);
+        result.uploaded += 1;
+        break;
       }
+      case "download":
+        await placeDownload(key, file?.path ?? path, file);
+        break;
+      case "delete-remote":
+        if (holdDeletions || !known) {
+          result.pending += 1;
+          break;
+        }
+        if (options.batch) {
+          batchDeletes.push({ key, path: known.path, ifMatch: known.sha256 });
+          break;
+        }
+        if (!remote.deleteFile) throw new ApiError(400, "storage_delete_unsupported", "This storage cannot delete files.");
+        await remote.deleteFile(known.path, { version: known.sha256 });
+        base.drop(key);
+        result.removedRemote += 1;
+        break;
+      case "delete-local": {
+        if (!file) break;
+        const trashed = join(trashDir, ...file.path.split("/"));
+        await mkdir(dirname(trashed), { recursive: true });
+        await moveFileAcrossVolumes(file.abs, trashed);
+        await removeEmptyFolders(file.abs);
+        base.drop(key);
+        result.removedLocal += 1;
+        break;
+      }
+      case "conflict": {
+        if (!file || !remoteFile) break;
+        if (await mergeBoth(key, file, remoteFile)) break;
+        const copyPath = conflictCopyPath(file.path, label, now(), (candidate) => takenPaths.has(fileKey(candidate)));
+        takenPaths.add(fileKey(copyPath));
+        await moveFileAcrossVolumes(file.abs, join(root, ...copyPath.split("/")));
+        await placeDownload(key, file.path, null);
+        result.conflicts.push({ path: file.path, copyPath });
+        extraUploads.push(copyPath);
+        break;
+      }
+      case "none":
+        break;
+    }
+  };
+
+  /** One step of the plan: a failure of this file alone is noted, anything else stops the round. */
+  const attempt = async (step: Step): Promise<void> => {
+    options.signal?.throwIfAborted();
+    try {
+      await run(step);
     } catch (error) {
       options.signal?.throwIfAborted();
       if (!fileLevel(error)) throw error;
       if (isStale(error)) result.stale = true;
-      else result.skipped.push({ path, reason: error instanceof ApiError && error.status === 413 ? "too_large" : "failed", detail: messageOf(error) });
-      if (action === "upload" || action === "delete-remote" || action === "conflict") result.pending += 1;
+      else result.skipped.push({ path: pathOf(step.key), reason: error instanceof ApiError && error.status === 413 ? "too_large" : "failed", detail: messageOf(error) });
+      if (step.action === "upload" || step.action === "delete-remote" || step.action === "conflict") result.pending += 1;
     }
+  };
+
+  /** What the batch did with each file: as a write of the first version would have ended. */
+  const settleBatch = async (puts: BatchPut[], deletes: BatchDelete[], outcomes: Map<string, BatchOutcome>): Promise<void> => {
+    const refused = (path: string, outcome: BatchOutcome | undefined) => {
+      result.pending += 1;
+      if (outcome?.status === "conflict") result.stale = true;
+      else if (outcome?.status === "rejected") result.skipped.push({ path, reason: outcome.tooLarge ? "too_large" : "failed", detail: outcome.detail });
+      else result.waiting = true;
+    };
+    for (const put of puts) {
+      const outcome = outcomes.get(put.key);
+      if (outcome?.status !== "synced") {
+        refused(put.path, outcome);
+        continue;
+      }
+      base.put(put.key, { path: put.path, sha256: put.sha256, size: put.size, mtimeMs: put.mtimeMs });
+      await rememberText(put.key, put.path, put.abs, put.sha256);
+      result.uploaded += 1;
+    }
+    for (const entry of deletes) {
+      const outcome = outcomes.get(entry.key);
+      if (outcome?.status !== "deleted") {
+        refused(entry.path, outcome);
+        continue;
+      }
+      base.drop(entry.key);
+      result.removedRemote += 1;
+    }
+  };
+
+  for (const step of plan) await attempt(step);
+  if (options.batch && (batchPuts.length > 0 || batchDeletes.length > 0)) {
+    options.signal?.throwIfAborted();
+    await settleBatch(batchPuts, batchDeletes, await options.batch.apply(batchPuts, batchDeletes));
   }
 
   // This computer's side of each conflict, as a new file under its own name.
+  const copies: BatchPut[] = [];
   for (const copyPath of extraUploads) {
     options.signal?.throwIfAborted();
     const abs = join(root, ...copyPath.split("/"));
     try {
       const info = await stat(abs);
       const sha256 = await hashFile(abs);
-      await remote.upload(copyPath, abs, "application/octet-stream", { createOnly: true });
+      if (options.batch) {
+        copies.push({ key: fileKey(copyPath), path: copyPath, abs, sha256, size: info.size, mtimeMs: info.mtimeMs, contentType: CONTENT_TYPE, ifMatch: null });
+        continue;
+      }
+      await remote.upload(copyPath, abs, CONTENT_TYPE, { createOnly: true });
       base.put(fileKey(copyPath), { path: copyPath, sha256, size: info.size, mtimeMs: info.mtimeMs });
       result.uploaded += 1;
     } catch (error) {
@@ -528,6 +646,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
       if (isStale(error)) result.stale = true;
     }
   }
+  if (options.batch && copies.length > 0) await settleBatch(copies, [], await options.batch.apply(copies, []));
 
   await rm(workDir, { recursive: true, force: true });
   return result;
