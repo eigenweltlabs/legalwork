@@ -527,6 +527,7 @@ export function SessionRoute() {
     refreshRouteState,
     reconnect,
     loadWorkspaceSessionsInBackground,
+    loadShownSessionLists,
     rememberPendingCreatedSession,
     handleRuntimeSessionLoaded,
     handleRuntimeSessionUpdated,
@@ -706,7 +707,7 @@ export function SessionRoute() {
   // The server says when projects or tasks changed here: what shows them re-reads.
   useSyncEvents(client);
   useHostApprovalSync(client, workspaces, selectedSessionId);
-  useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadWorkspaceSessionsInBackground);
+  useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadShownSessionLists);
   // Reminder toasts navigate with the current router state; reading it here keeps route changes
   // from restarting the claim below (each restart claimed at once, on every navigation).
   const showCalendarReminders = useEffectEvent((reminders: { id: string; projectId: string; title: string; deadline: string }[]) => {

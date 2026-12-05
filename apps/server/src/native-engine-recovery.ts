@@ -8,6 +8,7 @@ import { assertSessionHistoryRecoveryReady } from "./session-history-undo.js";
 import { assertLegacySessionPermissionsRecoveryReady } from "./session-history-permissions.js";
 import { openSqliteReadonly } from "./managed-opencode-db.js";
 import type { ServerConfig } from "./types.js";
+import { activateEngineProject } from "./legalwork-runtime-config.js";
 
 const session = z.object({ id: z.string(), directory: z.string() });
 const recovery = z.discriminatedUnion("kind", [
@@ -58,6 +59,8 @@ export async function assertNativeEngineRecoveryProjectsReady(config: ServerConf
     const actual = await canonicalFilePath(directory);
     const selected = roots.filter(root => { const suffix = relative(root.directory, actual); return suffix !== ".." && !suffix.startsWith("../") && !suffix.startsWith("..\\") && !isAbsolute(suffix); }).sort((a, b) => b.directory.length - a.directory.length)[0];
     if (!selected) throw new ApiError(409, "engine_recovery_approval_required", "A saved OpenCode job belongs to a folder that is no longer registered. Reopen that project in LegalWork before restarting automation. Its history and queued work are preserved.", { directory: actual });
+    // Resumed work runs only in a published project; publish it before the engine resumes it.
+    await activateEngineProject(config, selected.workspace);
     await assertEngineProjectReady(config, selected.workspace);
   }
   await assertSessionHistoryRecoveryReady(config, recovered.sessions.map(session => session.id));
