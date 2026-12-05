@@ -9,6 +9,8 @@ export type EngineReadiness = "starting" | "ready" | "error";
 export const useEngineReadinessStore = create<{ status: EngineReadiness }>(() => ({ status: "ready" }));
 
 export function setEngineReadiness(status: EngineReadiness) {
+  // Readable from outside (support, start-up measurements).
+  if (typeof document !== "undefined") document.documentElement.dataset.engine = status;
   if (useEngineReadinessStore.getState().status !== status) useEngineReadinessStore.setState({ status });
 }
 
