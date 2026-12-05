@@ -11,7 +11,7 @@
 import { realpath } from "node:fs/promises";
 import { z } from "zod";
 import { findProjectForDirectory } from "../workspace-path-match.js";
-import { sharedEventRead, sharedRead } from "../shared-engine-cache.js";
+import { forgetSharedReads, sharedEventRead, sharedRead } from "../shared-engine-cache.js";
 
 export type OpenCodeContext = {
   agent?: string;
@@ -76,7 +76,7 @@ async function fetchWorkspaces(url: string, headers: Record<string, string>, sig
   return workspaceListSchema.parse(await response.json()).items;
 }
 
-export async function listWorkspaces(context?: OpenCodeContext): Promise<ToolWorkspace[]> {
+export async function listWorkspaces(context?: OpenCodeContext, options: { fresh?: boolean } = {}): Promise<ToolWorkspace[]> {
   const url = serverUrl();
   const headers = await workspaceToolHeaders(context);
   // A session-scoped answer follows the session's current grant: never cached.
@@ -86,18 +86,31 @@ export async function listWorkspaces(context?: OpenCodeContext): Promise<ToolWor
   // Keyed by server URL: the cached ids belong to one server, so an engine
   // pointed at a different LegalWork server must not read the previous one's.
   // Shared by every plugin bundle; an aborted caller must not fail the others.
-  return sharedRead(`workspaces:${url}\0${serverToken()}`, WORKSPACE_CACHE_MS, () => fetchWorkspaces(url, headers, AbortSignal.timeout(8_000)));
+  const key = `workspaces:${url}\0${serverToken()}`;
+  if (options.fresh) forgetSharedReads(key);
+  return sharedRead(key, WORKSPACE_CACHE_MS, () => fetchWorkspaces(url, headers, AbortSignal.timeout(8_000)));
+}
+
+/**
+ * The project of a working directory. The shared list is reused by every
+ * project of the engine process, so a project registered after it was read
+ * (its first chat loads the engine location right away) is looked up once
+ * more in a fresh list before the directory counts as unregistered.
+ */
+export async function findWorkspaceForDirectory(directory: string, context?: OpenCodeContext): Promise<ToolWorkspace | undefined> {
+  const match = await findProjectForDirectory(await listWorkspaces(context), directory);
+  return match ?? await findProjectForDirectory(await listWorkspaces(context, { fresh: true }), directory) ?? undefined;
 }
 
 export async function resolveWorkspaceInfo(context: OpenCodeContext, options: { requireDirectory?: boolean } = {}): Promise<ToolWorkspace> {
   const directory = context.directory?.trim() ?? "";
-  const items = await listWorkspaces(context);
   if (directory) {
     // Mapped drives (P:\…) and their UNC form (\\server\share\…) are the same
     // project; a lexical relative() check treats them as unrelated folders.
-    const match = await findProjectForDirectory(items, directory);
+    const match = await findWorkspaceForDirectory(directory, context);
     if (match) return match;
   }
+  const items = await listWorkspaces(context);
   if (!options.requireDirectory && items.length === 1) return items[0]!;
   throw new Error(
     directory
@@ -192,9 +205,8 @@ async function readOfficePaneStatus(cacheKey: string, normalizedDirectory: strin
     const url = serverUrl();
     const token = serverToken();
     if (url && token) {
-      const items = await listWorkspaces();
-      const match = normalizedDirectory ? await findProjectForDirectory(items, normalizedDirectory) : undefined;
-      const candidates = normalizedDirectory ? (match ? [match] : []) : items.slice(0, 5);
+      const match = normalizedDirectory ? await findWorkspaceForDirectory(normalizedDirectory) : undefined;
+      const candidates = normalizedDirectory ? (match ? [match] : []) : (await listWorkspaces()).slice(0, 5);
       for (const item of candidates) {
         const response = await fetch(
           `${url}/workspace/${encodeURIComponent(item.id)}/office-tools/status`,
