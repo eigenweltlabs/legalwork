@@ -171,9 +171,16 @@ test("prepares a plain engine catalog before startup and keeps it current after 
   expect(relay.catalogPath).toBe(join(root, "model-catalog-engine.json"));
   if (!relay.catalogPath) throw new Error("Engine catalog was not prepared");
   expect(JSON.parse(await readFile(relay.catalogPath, "utf8"))).toEqual(registry);
+  for (let i = 0; i < 2; i++) {
+    const served = await fetch(`${relay.url}/api.json`);
+    expect(served.headers.get("content-type")).toBe("application/json");
+    expect(await served.json()).toEqual(registry);
+  }
   current = { anthropic: { models: { model: { ...registry.anthropic.models.model, name: "New model" } } } };
   await modelCatalogFor(config).get(true);
   expect(JSON.parse(await readFile(relay.catalogPath, "utf8"))).toEqual(current);
+  // The relay serves the refreshed catalog, not the bytes kept for the previous one.
+  expect(await (await fetch(`${relay.url}/api.json`)).json()).toEqual(current);
 });
 
 test("prepares the saved engine catalog while opted out without making a request", async () => {
