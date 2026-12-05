@@ -2,7 +2,7 @@ import { workspaceContentPath } from "./project-storage.js";
 import { resolveWorkspaceFile, type WorkspaceRoots } from "./project-storage-paths.js";
 import { existsSync, type Stats } from "node:fs";
 import { setImmediate } from "node:timers/promises";
-import { opendir, realpath, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
 import {
   matchesSearch,
@@ -151,7 +151,7 @@ const SKIP_DIRECTORIES = new Set([
 /** Reading these needs OCR or page rendering: only on an explicit request to prepare them. */
 const PREPARED_ONLY = new Set([".pdf", ".png", ".jpg", ".jpeg", ".webp"]);
 const INLINE_BYTES = 2 * 1024 * 1024;
-const INLINE_BUDGET_MS = 1500;
+const INLINE_BUDGET_MS = 500;
 const INDEX_TTL_MS = 5_000;
 const INDEX_LIMIT = 200_000;
 
@@ -170,9 +170,8 @@ async function fileIndex(root: string, signal: AbortSignal) {
   const index: FileIndex = { files: [], skipped: 0, limited: false, at: 0 };
   async function visit(directory: string): Promise<void> {
     signal.throwIfAborted();
-    const entries = await opendir(directory);
-    for await (const entry of entries) {
-      signal.throwIfAborted();
+    // One call per folder: far fewer round trips than iterating a directory handle entry by entry.
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
       // Links (including Windows junctions) are never followed, so every path stays inside the project.
       if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
