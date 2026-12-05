@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { useSessionManagementStore } from "../domains/session/sidebar/session-management-store";
 import { OwDotTicker } from "./dot-ticker";
-import { setStartupIntent, useStartupIntentStore, type StartupSnapshot, type StartupSnapshotProject } from "./startup-snapshot";
+import { setStartupIntent, takeOverStaticStartView, useStartupIntentStore, type StartupSnapshot, type StartupSnapshotProject } from "./startup-snapshot";
 
 type ChatRow = { project: StartupSnapshotProject; id: string; title: string; updated: number };
 
@@ -19,13 +19,16 @@ type ChatRow = { project: StartupSnapshotProject; id: string; title: string; upd
  */
 export function StartupShell({ snapshot }: { snapshot: StartupSnapshot }) {
   const intent = useStartupIntentStore(state => state.intent);
-  const pinnedIds = useSessionManagementStore(state => state.pinnedIds);
+  const storedPinnedIds = useSessionManagementStore(state => state.pinnedIds);
+  // The same pinned list the page's own start view drew, so the takeover does not move anything.
+  const pinnedIds = snapshot.pinnedIds ?? storedPinnedIds;
   const chats: ChatRow[] = snapshot.projects.flatMap(project => project.chats.map(chat => ({ project, ...chat })));
   const pinned = pinnedIds.flatMap(id => chats.find(chat => chat.id === id) ?? []);
   const recent = chats.filter(chat => !pinnedIds.includes(chat.id)).sort((a, b) => b.updated - a.updated).slice(0, 8);
   const pending = intent && snapshot.projects.find(project => project.id === intent.workspaceId);
   // Start-up measurements read when the saved view was first on screen.
-  useEffect(() => { requestAnimationFrame(() => performance.mark("legalwork:startup-shell")); }, []);
+  // The page's own start view is replaced one frame after this one is on screen.
+  useEffect(() => { requestAnimationFrame(() => { performance.mark("legalwork:startup-shell"); requestAnimationFrame(takeOverStaticStartView); }); }, []);
 
   const chatRow = (chat: ChatRow) => {
     const waiting = intent?.sessionId === chat.id;
