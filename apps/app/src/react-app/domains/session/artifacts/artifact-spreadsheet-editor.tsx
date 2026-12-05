@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
-import { type RefObject, useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Loader2, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -23,14 +24,32 @@ type ArtifactSpreadsheetEditorProps = {
   onSave: (payload: Data) => void | Promise<void>;
 };
 
-function cloneRows(rows: SpreadsheetRows): SpreadsheetRows {
-  return rows.map((row) => [...row]);
-}
+/** One cell: the h-8 input plus the row's bottom border. */
+const ROW_HEIGHT = 33;
+const MIN_COLUMN_WIDTH = 120;
 
 function normalizeShape(rows: SpreadsheetRows): SpreadsheetRows {
-  const width = Math.max(1, ...rows.map((row) => row.length));
+  const width = rows.reduce((widest, row) => Math.max(widest, row.length), 1);
 
-  return rows.map((row) => Array.from({ length: width }, (_, index) => row[index] ?? ""));
+  return rows.map((row) => row.length === width ? row : Array.from({ length: width }, (_, index) => row[index] ?? ""));
+}
+
+/** Rows are never changed in place: an edit copies only its row, so unchanged rows are compared by reference. */
+export function sameSpreadsheetRows(left: SpreadsheetRows, right: SpreadsheetRows): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  return left.every((row, index) => {
+    const other = right[index];
+    return row === other || (other !== undefined && row.length === other.length && row.every((cell, column) => cell === other[column]));
+  });
+}
+
+export function withCell(rows: SpreadsheetRows, rowIndex: number, columnIndex: number, value: string): SpreadsheetRows {
+  const next = rows.slice();
+  const row = [...(rows[rowIndex] ?? [])];
+  row[columnIndex] = value;
+  next[rowIndex] = row;
+  return next;
 }
 
 interface UseSpreadsheetProps {
@@ -40,17 +59,25 @@ interface UseSpreadsheetProps {
 }
 
 function useSpreadsheet({ name, content, onSave }: UseSpreadsheetProps) {
-  const { data, error, isLoading } = useQuery({
-    queryKey: ["artifact-spreadsheet", name, content] as const,
-    queryFn: async () => normalizeShape(await parseSpreadsheet({ name, content })),
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
-    staleTime: Infinity,
-  });
+  // Parsed once per file content; the content is not part of a query key, which would hash the whole file on every render.
+  const [parsed, setParsed] = useState<{ source: Data["data"]; rows?: SpreadsheetRows; error?: unknown }>({ source: content.data });
+  useEffect(() => {
+    let current = true;
+    parseSpreadsheet({ name, content }).then(
+      (data) => { if (current) setParsed({ source: content.data, rows: normalizeShape(data) }); },
+      (error: unknown) => { if (current) setParsed({ source: content.data, error }); },
+    );
+    return () => { current = false; };
+    // A new object with the same text is the same file: keyed on the text, not the object.
+  }, [name, content.kind, content.data]);
+  const fresh = parsed.source === content.data;
+  const data = fresh ? parsed.rows : undefined;
+  const error = fresh ? parsed.error : undefined;
+  const isLoading = !data && !error;
 
   const [rows, setRows] = useState<SpreadsheetRows>([[""]]);
   const [baseRows, setBaseRows] = useState<SpreadsheetRows>([[""]]);
-  const isDirty = useMemo(() => JSON.stringify(rows) !== JSON.stringify(baseRows), [baseRows, rows]);
+  const isDirty = !sameSpreadsheetRows(rows, baseRows);
 
   useEffect(() => {
     if (!data) {
@@ -58,36 +85,68 @@ function useSpreadsheet({ name, content, onSave }: UseSpreadsheetProps) {
     }
 
     setRows(data);
-    setBaseRows(cloneRows(data));
+    setBaseRows(data);
   }, [data]);
 
   const { mutate: save, mutateAsync: saveAsync, isPending: isSaving } = useMutation({
     mutationFn: async () => {
-      const serialized = await serializeSpreadsheet(name, rows);
-
-      await onSave(serialized);
+      const saved = rows;
+      await onSave(await serializeSpreadsheet(name, saved));
+      return saved;
     },
-    onSuccess: () => {
-      setBaseRows(cloneRows(rows));
+    onSuccess: (saved) => {
+      setBaseRows(saved);
     },
   });
 
-  const updateCell = (rowIndex: number, columnIndex: number, value: string) => {
-    setRows((current) => {
-      const next = cloneRows(current);
-
-      next[rowIndex] = [...(next[rowIndex] ?? [])];
-      next[rowIndex][columnIndex] = value;
-
-      return normalizeShape(next);
-    });
-  };
-
+  const updateCell = (rowIndex: number, columnIndex: number, value: string) => setRows((current) => withCell(current, rowIndex, columnIndex, value));
   const addRow = () => setRows((current) => [...current, Array.from({ length: Math.max(1, current[0]?.length ?? 1) }, () => "")]);
   const addColumn = () => setRows((current) => current.map((row) => [...row, ""]));
-  const discard = () => setRows(cloneRows(baseRows));
+  const discard = () => setRows(baseRows);
 
   return { rows, error, isLoading, updateCell, addRow, addColumn, discard, isDirty, save, saveAsync, isSaving };
+}
+
+/** Only the cells in view are mounted: a CSV of 10,000 rows renders the same few hundred inputs as one of 30. */
+function SpreadsheetGrid({ rows, readOnly, disabled, onChange }: { rows: SpreadsheetRows; readOnly?: boolean; disabled: boolean; onChange: (row: number, column: number, value: string) => void }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [viewWidth, setViewWidth] = useState(0);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setViewWidth(element.clientWidth));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const columns = rows[0]?.length ?? 1;
+  // Few columns share the panel's width, as the table did; many scroll sideways.
+  const columnWidth = Math.max(MIN_COLUMN_WIDTH, Math.floor(viewWidth / columns));
+  const rowVirtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: () => ROW_HEIGHT, overscan: 4 });
+  const columnVirtualizer = useVirtualizer({ horizontal: true, count: columns, getScrollElement: () => scrollRef.current, estimateSize: () => columnWidth, overscan: 1 });
+  useLayoutEffect(() => { columnVirtualizer.measure(); }, [columnVirtualizer, columnWidth]);
+  const visibleColumns = columnVirtualizer.getVirtualItems();
+
+  return (
+    <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
+      <div role="grid" aria-rowcount={rows.length} aria-colcount={columns} className="relative text-xs" style={{ height: rowVirtualizer.getTotalSize(), width: columnVirtualizer.getTotalSize() }}>
+        {rowVirtualizer.getVirtualItems().map((row) => (
+          <div key={row.key} role="row" aria-rowindex={row.index + 1} className="absolute left-0 top-0 w-full border-b border-border" style={{ height: ROW_HEIGHT, transform: `translateY(${row.start}px)` }}>
+            {visibleColumns.map((column) => (
+              <div key={column.key} role="gridcell" aria-colindex={column.index + 1} className={cn("absolute top-0 h-8", column.index > 0 && "border-l border-border")} style={{ left: column.start, width: column.size }}>
+                <input
+                  className="h-8 w-full bg-transparent px-2 text-foreground outline-none focus:bg-muted/50"
+                  readOnly={readOnly}
+                  disabled={disabled}
+                  value={rows[row.index]?.[column.index] ?? ""}
+                  onChange={(event) => onChange(row.index, column.index, event.target.value)}
+                />
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function ArtifactSpreadsheetEditor(props: ArtifactSpreadsheetEditorProps) {
@@ -131,27 +190,7 @@ export function ArtifactSpreadsheetEditor(props: ArtifactSpreadsheetEditorProps)
         <Button variant="ghost" size="xs" onClick={discard} disabled={!isDirty || saving}>Discard</Button>
         {!props.hideSave && <Button variant="default" size="xs" onClick={() => save()} disabled={!isDirty || saving}>{saving ? "Saving" : "Save"}</Button>}
       </div>}
-      <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-collapse text-xs">
-          <tbody>
-            {rows.map((row, rowIndex) => (
-              <tr key={rowIndex}>
-                {row.map((cell, columnIndex) => (
-                  <td key={columnIndex} className="border-b not-first:border-l border-border p-0 align-top">
-                    <input
-                      className="h-8 w-full min-w-[120px] bg-transparent px-2 text-foreground outline-none focus:bg-muted/50"
-                      readOnly={props.readOnly}
-                      disabled={saving}
-                      value={cell}
-                      onChange={(event) => updateCell(rowIndex, columnIndex, event.target.value)}
-                    />
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <SpreadsheetGrid rows={rows} readOnly={props.readOnly} disabled={saving} onChange={updateCell} />
     </div>
   );
 }
