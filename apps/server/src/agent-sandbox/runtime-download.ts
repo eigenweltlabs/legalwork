@@ -12,7 +12,7 @@ import { downloadModelAsset, type ModelDownloadFetch } from "../ocr/models.js";
  * manifest.json still pins the SHA-256 of every file; this file only says
  * where the files are and how large each one is.
  */
-export const RUNTIME_DOWNLOAD_FILE = "download.json";
+export const RUNTIME_DOWNLOAD_FILE = "download.json"; // measurement build B
 
 const downloadPlanSchema = z.object({
   version: z.literal(1),
