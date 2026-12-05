@@ -13,11 +13,16 @@ import { databaseTls } from "../db/tls.ts";
 import { Client, type Notification } from "pg";
 import { z } from "zod";
 
-export type PokeKind = "backOffice" | "projects" | "wikis" | "tasks" | "policy" | "hub" | "resync";
+/** What changed. `models`, `entitlements`, `settings` and `storage` name parts of the platform's
+ * desktop state (GET /api/desktop/state): `models` and `entitlements` come from the platform's own
+ * tables (its migration 0064), `settings` and `storage` from desktop_settings and
+ * org_storage_connections (migrations/0002). */
+const KINDS = ["backOffice", "projects", "wikis", "tasks", "policy", "hub", "models", "entitlements", "settings", "storage"] as const;
+export type PokeKind = (typeof KINDS)[number] | "resync";
 type Subscriber = { orgId: string; poke: (kind: PokeKind) => void };
 
 const subscribers = new Set<Subscriber>();
-const PayloadSchema = z.object({ org: z.string(), kind: z.enum(["backOffice", "projects", "wikis", "tasks", "policy", "hub"]) });
+const PayloadSchema = z.object({ org: z.string(), kind: z.enum(KINDS) });
 /** Back off this long before listening again after the connection dropped. */
 const RELISTEN_MS = 2_000;
 
