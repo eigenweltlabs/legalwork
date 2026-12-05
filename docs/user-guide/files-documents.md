@@ -8,6 +8,8 @@ In a project chat, type **@** followed by part of a filename or folder path to f
 
 Give an exact filename or attach the document when several copies exist. "This document" should mean the document actually open beside the chat. Check that the assistant is working on that version. Save pending edits before switching to a conflicting copy or accepting a discard prompt.
 
+To search a project's files, type in the search box of the project's file sidebar, or press `Cmd/Ctrl+K` and choose **Local files**. Search finds every file by name. It also searches the text of text files and Office documents. Scanned PDFs, other PDFs and images are searched by name only until you prepare them: in the file sidebar, select **Prepare documents** below the results. Preparing reads these documents, with text recognition where needed, one after another in the background. While the sidebar stays open, their contents become searchable as they finish. Searching never starts this preparation on its own.
+
 File cards in chat show the filename without its folder path. Select a card to open the referenced file.
 
 To reuse an attached document in another chat, copy the message and paste it into the message box. LegalWork keeps its source project and original filename, including spaces and special characters, and checks the file again when you send.

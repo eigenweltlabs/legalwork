@@ -2238,7 +2238,7 @@ export function SessionRoute() {
     server: endpointForWorkspace(workspace)?.baseUrl ?? workspace.id,
   })), [sidebarWorkspaces, endpointForWorkspace]);
 
-  const searchContents = useCallback(async (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean }) => {
+  const searchContents = useCallback(async (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean; prepare?: boolean }) => {
     const workspace = workspaces.find(item => item.id === workspaceId);
     const endpoint = workspace ? endpointForWorkspace(workspace) : null;
     if (!endpoint) throw new Error("Project is unavailable.");

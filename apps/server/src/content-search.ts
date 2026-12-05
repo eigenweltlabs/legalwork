@@ -1,8 +1,8 @@
 import { workspaceContentPath } from "./project-storage.js";
 import { resolveWorkspaceFile, type WorkspaceRoots } from "./project-storage-paths.js";
-import { existsSync } from "node:fs";
+import { existsSync, type Stats } from "node:fs";
 import { setImmediate } from "node:timers/promises";
-import { opendir, realpath, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
 import {
   matchesSearch,
@@ -24,7 +24,6 @@ import {
 } from "./corpus/extract.js";
 import { documentMatches } from "./corpus/passages.js";
 import type { DocumentPreparation } from "./document-preparation/service.js";
-import { within } from "./reviews/storage.js";
 
 const RESULT_LIMIT = 60;
 
@@ -129,8 +128,9 @@ export async function searchSessionContents(
   }
 }
 
-// Background preparation survives a changed query. Only two files per server
-// are prepared at once; polling reuses both these results and the OCR disk cache.
+// A search never starts OCR. Text files and Office documents are read during the search
+// (no worker process) within a time budget; scanned PDFs and images are searched by name
+// until the user asks to prepare them. Prepared and read texts are cached per server.
 type FileEntry = {
   revision: string;
   value?: CorpusText;
@@ -148,12 +148,64 @@ const SKIP_DIRECTORIES = new Set([
   "coverage",
   "__pycache__",
 ]);
+/** Reading these needs OCR or page rendering: only on an explicit request to prepare them. */
+const PREPARED_ONLY = new Set([".pdf", ".png", ".jpg", ".jpeg", ".webp"]);
+const INLINE_BYTES = 2 * 1024 * 1024;
+const INLINE_BUDGET_MS = 500;
+const INDEX_TTL_MS = 5_000;
+const INDEX_LIMIT = 200_000;
+
+type FileIndex = {
+  files: string[];
+  skipped: number;
+  limited: boolean;
+  at: number;
+};
+const indexes = new Map<string, FileIndex>();
+
+/** File names of a project, walked once and reused while someone types. */
+async function fileIndex(root: string, signal: AbortSignal) {
+  const cached = indexes.get(root);
+  if (cached && Date.now() - cached.at < INDEX_TTL_MS) return cached;
+  const index: FileIndex = { files: [], skipped: 0, limited: false, at: 0 };
+  async function visit(directory: string): Promise<void> {
+    signal.throwIfAborted();
+    // One call per folder: far fewer round trips than iterating a directory handle entry by entry.
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      // Links (including Windows junctions) are never followed, so every path stays inside the project.
+      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRECTORIES.has(entry.name))
+          await visit(path).catch((error) => {
+            if (signal.aborted) throw error;
+            index.skipped++;
+          });
+      } else if (entry.isFile()) {
+        if (index.files.length >= INDEX_LIMIT) index.limited = true;
+        else index.files.push(relative(root, path).split("\\").join("/"));
+      }
+      if (index.limited) break;
+    }
+  }
+  await visit(root);
+  index.at = Date.now();
+  indexes.delete(root);
+  indexes.set(root, index);
+  for (const key of indexes.keys()) {
+    if (indexes.size <= 32) break;
+    indexes.delete(key);
+  }
+  return index;
+}
+
 function documentEntry(
   preparation: DocumentPreparation,
   workspace: WorkspaceRoots,
   path: string,
   revision: string,
   retry: boolean,
+  prepare: boolean,
 ) {
   let cache = caches.get(preparation);
   if (!cache) {
@@ -168,21 +220,11 @@ function documentEntry(
       prior.retryRequested = true;
     if (prior.pending || !prior.retryRequested) return prior;
   }
+  // Only an explicit request (prepare or retry) queues text preparation.
+  if (!prepare && !(prior?.revision === revision && prior.retryRequested)) return;
   if ([...cache.values()].filter((entry) => entry.pending).length >= 2) return;
-  let characters = [...cache.values()].reduce(
-    (total, entry) => total + (entry.value?.text.length ?? 0),
-    0,
-  );
-  for (const [id, entry] of [...cache.entries()].sort(
-    (a, b) => a[1].touched - b[1].touched,
-  )) {
-    if (cache.size < 2000 && characters <= 24_000_000) break;
-    if (entry.pending) continue;
-    cache.delete(id);
-    characters -= entry.value?.text.length ?? 0;
-  }
   const entry: FileEntry = { revision, pending: true, touched: Date.now() };
-  cache.set(key, entry);
+  remember(cache, key, entry);
   void extractCorpusText(
     workspace,
     path,
@@ -209,66 +251,102 @@ function documentEntry(
   return entry;
 }
 
+function remember(cache: Map<string, FileEntry>, key: string, entry: FileEntry) {
+  let characters = [...cache.values()].reduce(
+    (total, item) => total + (item.value?.text.length ?? 0),
+    0,
+  );
+  for (const [id, item] of [...cache.entries()].sort(
+    (a, b) => a[1].touched - b[1].touched,
+  )) {
+    if (cache.size < 2000 && characters <= 24_000_000) break;
+    if (item.pending) continue;
+    cache.delete(id);
+    characters -= item.value?.text.length ?? 0;
+  }
+  cache.set(key, entry);
+}
+
+/** Text files and Office documents need no worker: read them now. */
+async function readInline(
+  preparation: DocumentPreparation,
+  workspace: WorkspaceRoots,
+  path: string,
+  revision: string,
+  signal: AbortSignal,
+) {
+  let cache = caches.get(preparation);
+  if (!cache) {
+    cache = new Map();
+    caches.set(preparation, cache);
+  }
+  const entry: FileEntry = { revision, pending: false, touched: Date.now() };
+  try {
+    entry.value = await extractCorpusText(workspace, path, preparation, signal);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    entry.error = error instanceof Error ? error.message : "Could not read this file.";
+  }
+  remember(cache, resolveWorkspaceFile(workspace, path).path, entry);
+  return entry;
+}
+
 export async function searchFileContents(
   workspace: WorkspaceInfo,
   query: string,
   signal: AbortSignal,
   preparation: DocumentPreparation,
-  retry = false,
+  options: { prepare?: boolean; retry?: boolean } = {},
 ): Promise<ContentSearchResponse> {
+  const retry = options.retry === true, prepare = retry || options.prepare === true;
   const root = await realpath(workspaceContentPath(workspace));
+  const index = await fileIndex(root, signal);
+  const statOf = (path: string) => stat(join(root, path));
+  const cache = caches.get(preparation);
   const items: ContentSearchResult[] = [],
     issues: Array<{ path: string; reason: string }> = [];
-  let visited = 0,
-    skipped = 0,
+  let skipped = index.skipped,
     incomplete = 0,
     preparing = 0,
-    limited = false;
-  const deadline = Date.now() + 2500;
+    unprepared = 0;
+  const inlineUntil = Date.now() + INLINE_BUDGET_MS;
   const issue = (path: string, reason: string) => {
     if (issues.length < 20) issues.push({ path, reason });
   };
-  async function visit(directory: string): Promise<void> {
-    signal.throwIfAborted();
-    const entries = await opendir(directory);
-    for await (const entry of entries) {
+  for (const [position, relativePath] of index.files.entries()) {
+    if (position % 256 === 0) {
+      await setImmediate();
       signal.throwIfAborted();
-      if (++visited > 20_000 || Date.now() > deadline) {
-        limited = true;
-        break;
-      }
-      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRECTORIES.has(entry.name))
-          await visit(path).catch((error) => {
-            if (signal.aborted) throw error;
-            skipped++;
-          });
-        if (limited) break;
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      const relativePath = relative(root, path).split("\\").join("/");
-      try {
-        const canonicalPath = await realpath(path);
-        if (!within(root, canonicalPath)) continue;
-        const info = await stat(canonicalPath);
-        const nameMatch = matchesSearch(relativePath, query);
-        let source: CorpusText | undefined;
-        if (CORPUS_EXTENSIONS.has(extname(path).toLowerCase())) {
+    }
+    const extension = extname(relativePath).toLowerCase();
+    const nameMatch = matchesSearch(relativePath, query);
+    try {
+      let info: Stats | undefined, source: CorpusText | undefined;
+      if (!CORPUS_EXTENSIONS.has(extension)) {
+        skipped++;
+        issue(
+          relativePath,
+          "Content search is unavailable for this file type. Its name is still searchable.",
+        );
+      } else {
+        const known = cache?.has(resolveWorkspaceFile(workspace, relativePath).path);
+        const inline = !PREPARED_ONLY.has(extension) && Date.now() < inlineUntil;
+        if (!known && !prepare && !inline) unprepared++;
+        else {
+          info = await statOf(relativePath);
+          const revision = `${info.mtimeMs}:${info.ctimeMs}:${info.size}`;
           if (info.size > 64 * 1024 * 1024) {
             skipped++;
             issue(relativePath, "File exceeds the 64 MiB preparation limit.");
           } else {
-            const document = documentEntry(
-              preparation,
-              workspace,
-              relativePath,
-              `${info.mtimeMs}:${info.ctimeMs}:${info.size}`,
-              retry,
-            );
-            if (!document || document.pending) preparing++;
+            const readNow = inline && info.size <= INLINE_BYTES;
+            let document = documentEntry(preparation, workspace, relativePath, revision, retry, prepare && !readNow);
+            if (!document && readNow)
+              document = await readInline(preparation, workspace, relativePath, revision, signal);
+            if (!document) {
+              if (prepare) preparing++;
+              else unprepared++;
+            } else if (document.pending) preparing++;
             else if (document.error) {
               skipped++;
               issue(relativePath, document.error);
@@ -283,46 +361,43 @@ export async function searchFileContents(
               }
             }
           }
-        } else {
-          skipped++;
-          issue(
-            relativePath,
-            "Content search is unavailable for this file type. Its name is still searchable.",
-          );
         }
-        const matches = source
-          ? documentMatches(source, relativePath, query)
-          : { sources: [], sourcesLimited: false };
-        if (!nameMatch && !matches.sources.length) continue;
-        items.push({
-          kind: "files",
-          id: relativePath,
-          workspaceId: workspace.id,
-          path: relativePath,
-          title: basename(path),
-          excerpt: matches.sources[0]?.quote ?? relativePath,
-          updatedAt: info.mtimeMs,
-          ...matches,
-          incomplete: source ? !source.complete : undefined,
-        });
-      } catch (error) {
-        if (signal.aborted) throw error;
-        skipped++;
-        issue(
-          relativePath,
-          error instanceof Error ? error.message : "Could not read this file.",
-        );
       }
+      const matches = source
+        ? documentMatches(source, relativePath, query)
+        : { sources: [], sourcesLimited: false };
+      if (!nameMatch && !matches.sources.length) continue;
+      info ??= await statOf(relativePath);
+      items.push({
+        kind: "files",
+        id: relativePath,
+        workspaceId: workspace.id,
+        path: relativePath,
+        title: basename(relativePath),
+        excerpt: matches.sources[0]?.quote ?? relativePath,
+        updatedAt: info.mtimeMs,
+        ...matches,
+        incomplete: source ? !source.complete : undefined,
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // Removed since the file list was read.
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+      skipped++;
+      issue(
+        relativePath,
+        error instanceof Error ? error.message : "Could not read this file.",
+      );
     }
   }
-  await visit(root);
   return {
     items: items.slice(0, RESULT_LIMIT),
-    limited: limited || items.length > RESULT_LIMIT,
+    limited: index.limited || items.length > RESULT_LIMIT,
     skipped,
     preparing,
+    unprepared,
     incomplete,
     issues,
-    retryable: incomplete > 0 || skipped > 0,
+    retryable: incomplete > 0 || skipped > 0 || unprepared > 0,
   };
 }

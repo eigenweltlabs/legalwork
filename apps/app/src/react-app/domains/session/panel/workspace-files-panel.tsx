@@ -89,16 +89,20 @@ function WorkspaceFilesPanelContent({
   const [showHidden, setShowHidden] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [searchQuery, setSearchQuery] = React.useState("");
+  // Documents are prepared for content search only when the user asks for it.
+  const [prepare, setPrepare] = React.useState(false);
   React.useEffect(() => {
-    const timer = setTimeout(() => setSearchQuery(query.trim()), 250);
+    // Search once typing pauses; a superseded search is cancelled through its signal.
+    const timer = setTimeout(() => { setSearchQuery(query.trim()); setPrepare(false); }, 400);
     return () => clearTimeout(timer);
   }, [query]);
   const searching = searchable && Boolean(query.trim());
   const search = useQuery({
-    queryKey: ["project-file-search", workspaceId, searchQuery, client?.baseUrl],
-    queryFn: ({ signal }) => client!.searchContents(workspaceId!, "files", searchQuery, signal),
+    queryKey: ["project-file-search", workspaceId, searchQuery, prepare, client?.baseUrl],
+    queryFn: ({ signal }) => client!.searchContents(workspaceId!, "files", searchQuery, signal, { prepare }),
     enabled: Boolean(searchable && active && client && workspaceId && searchQuery),
     staleTime: 15_000,
+    refetchInterval: current => prepare && current.state.data?.preparing ? 2_000 : false,
   });
 
 
@@ -292,7 +296,7 @@ function WorkspaceFilesPanelContent({
             {pins.map(pin => renderEntry({ kind: "file", name: pin.name, path: pin.path }, true))}
           </section>}
           {searching ? <div>
-            {query.trim() !== searchQuery || search.isFetching ? <p role="status" className="p-3 text-sm text-muted-foreground">{t("project_browser.searching")}</p> : search.error ? <PanelEmptyState icon={<AlertCircle />} title={t("project_browser.search_failed")} description={projectErrorMessage(search.error)}><Button variant="outline" size="sm" onClick={() => void search.refetch()}>{t("workspace_files.try_again")}</Button></PanelEmptyState> : <>
+            {query.trim() !== searchQuery || search.isLoading ? <p role="status" className="p-3 text-sm text-muted-foreground">{t("project_browser.searching")}</p> : search.error ? <PanelEmptyState icon={<AlertCircle />} title={t("project_browser.search_failed")} description={projectErrorMessage(search.error)}><Button variant="outline" size="sm" onClick={() => void search.refetch()}>{t("workspace_files.try_again")}</Button></PanelEmptyState> : <>
               {search.data?.items.filter(item => item.path).map(item => {
                 const filePath = item.path!;
                 const view = viewFiles.get(filePath);
@@ -305,7 +309,8 @@ function WorkspaceFilesPanelContent({
                 </WorkspaceEntryMenu>;
               })}
               {!search.data?.items.length && <PanelEmptyState icon={<Search />} title={t("project_browser.no_matches")} description={t("project_browser.try_search")} />}
-              {(search.data?.limited || search.data?.skipped || search.data?.preparing || search.data?.incomplete) ? <p role="status" className="p-3 text-xs text-muted-foreground">{t("project_browser.partial_search")}</p> : null}
+              {(search.data?.limited || search.data?.skipped || search.data?.preparing || search.data?.incomplete) ? <p role="status" className="p-3 text-xs text-muted-foreground">{search.data?.preparing ? t("content_search.preparing", { count: search.data.preparing }) : t("project_browser.partial_search")}</p> : null}
+              {search.data?.unprepared ? <div role="status" className="flex items-center justify-between gap-2 p-3 text-xs text-muted-foreground"><span>{t("project_browser.name_only", { count: search.data.unprepared })}</span><Button variant="outline" size="sm" onClick={() => setPrepare(true)}>{t("project_browser.prepare_documents")}</Button></div> : null}
             </>}
           </div> : isLoading ? (
             <div className="space-y-0.5">

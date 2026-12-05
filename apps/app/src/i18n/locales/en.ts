@@ -1699,6 +1699,8 @@ export default {
   "project_browser.searching": "Searching…",
   "project_browser.search_failed": "Search failed",
   "project_browser.partial_search": "These results may be incomplete. Some files are still being prepared or could not be searched.",
+  "project_browser.name_only": "{count} documents were searched by name only. Prepare them to search their contents too.",
+  "project_browser.prepare_documents": "Prepare documents",
 
   "calendar.scroll_days": "Scroll sideways to see all seven days.",
   "workspace.workbench": "Workspace",
@@ -2499,6 +2501,7 @@ export default {
   "content_search.partial": "Partly readable · matches may be incomplete",
   "content_search.pages": "Pages {pages}",
   "content_search.preparing": "Preparing {count} files…",
+  "content_search.name_only": "{count} documents by name only",
   "content_search.passage": "Passage {current} of {total}",
   "content_search.previous_passage": "Previous passage",
   "content_search.next_passage": "Next passage",
