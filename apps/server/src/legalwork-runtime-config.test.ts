@@ -174,19 +174,9 @@ async function bundledSources(plugins: NativeConfig["plugins"]) {
   return Promise.all(pluginTargets(plugins).filter(isAbsolute).map(async target => ({ target, source: await readFile(join(target, "index.js"), "utf8") })));
 }
 
-/** The engine plugins that can run `name`: its own bundle and the combined bundles that include it (combined-plugins.ts). */
-async function engineBundlesOf(name: string) {
-  const bundles = [name];
-  for (const combined of ["legalwork-plugins-common", "legalwork-plugins-sandbox", "legalwork-plugins-mandatory", "legalwork-plugins-mandatory-tail"]) {
-    const entry = await readFile(join(import.meta.dir, "opencode-plugins", `${combined}.ts`), "utf8");
-    if (entry.includes(`"./${name}.js"`)) bundles.push(combined);
-  }
-  return bundles;
-}
-
 async function expectBundle(sources: Awaited<ReturnType<typeof bundledSources>>, name: string) {
-  const originals = await Promise.all((await engineBundlesOf(name)).map(bundle => readFile(legalworkPluginPath(bundle), "utf8")));
-  expect(sources.some(plugin => originals.includes(plugin.source))).toBe(true);
+  const original = await readFile(legalworkPluginPath(name), "utf8");
+  expect(sources.some(plugin => plugin.source === original)).toBe(true);
 }
 
 function watch(config: ServerConfig) {
@@ -413,9 +403,7 @@ describe("legalwork runtime config files", () => {
     process.env.LEGALWORK_RUNTIME_DB = join(state, "runtime.sqlite");
     await writeLegalworkRuntimeConfigFile(config, "ws_1");
     const mandatory = await readConfigurationFile(mandatoryRuntimeConfigFilePath(config));
-    // Plugin options are nested per plugin inside the combined engine plugins.
-    const paths = mandatory.plugins?.flatMap(plugin => typeof plugin === "string" ? [] : [plugin.options, ...(Array.isArray(plugin.options?.plugins) ? plugin.options.plugins.map((inner: { options?: Record<string, unknown> }) => inner.options) : [])])
-      .flatMap(options => typeof options?.azureCatalogPath === "string" ? [options.azureCatalogPath] : []);
+    const paths = mandatory.plugins?.flatMap(plugin => typeof plugin !== "string" && typeof plugin.options?.azureCatalogPath === "string" ? [plugin.options.azureCatalogPath] : []);
     expect(paths).toEqual([join(dirname(config.configPath), "model-catalog-engine.json")]);
   });
 
