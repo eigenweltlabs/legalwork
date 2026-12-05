@@ -54,6 +54,8 @@ Configuration changes can require an engine reload. Use the reload prompt when o
 
 Open **Settings > Updates** to see the current version, release channel and last check. Use the available check, download and install/restart controls. Background checking and automatic-download preferences are separate. A check reporting an error or unsupported runtime does not mean the app is up to date. Active work can block or warn before restart. Browser/development/package-manager environments may not support the same updater as an installed desktop build.
 
+While LegalWork starts, the window shows your projects, pinned chats and recent chats as they were when you last used the app, with the note **Starting LegalWork. This is your last saved view; it turns live in a moment. What you click opens as soon as it is ready.** Nothing can be changed there yet. Select a project or chat to open it as soon as LegalWork is ready; it shows **Opens when ready** until then. If that project no longer exists, Home opens instead. The first start after installing, or after the saved view could not be read, shows the plain startup screen.
+
 After Home opens, the AI can need a few more seconds to start. The composer then shows **AI is starting. You can send in a moment.** You can already type your message; the send button becomes available when the AI is ready.
 
 If the desktop app is stuck on its startup or migration screen, click **Check for updates** in the bottom-right corner. It opens the Updates controls before the workspace finishes loading. The controls stay open if startup finishes while you are using them. During an active migration, keep LegalWork open until it finishes.

@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -16,6 +16,8 @@ import { OwDotTicker } from "./dot-ticker";
 import { SettingsSurface } from "./settings-route";
 import { t } from "@/i18n";
 import { MigrationProgressView } from "./migration-progress";
+import { StartupShell } from "./startup-shell";
+import { readStartupSnapshot } from "./startup-snapshot";
 
 function StartupSupportHelp() {
   const helpId = useId();
@@ -108,6 +110,9 @@ export function LoadingOverlay({ startup = { status: "ready" } }: { startup?: En
   const migration = startup.status === "updating" ? startup.progress : undefined;
   const preparingMessage = phase === "ready" || phase === "idle" ? t("boot.preparing_workspace") : message || t("boot.preparing_workspace");
   const [updatesOpen, setUpdatesOpen] = useState(false);
+  // The last saved Home and sidebar, shown read-only until the live data is there.
+  const snapshot = useMemo(() => isDesktopRuntime() ? readStartupSnapshot() : null, []);
+  const shell = !error && !updating ? snapshot : null;
 
   const openUpdates = () => {
     useUpdateCheckRequestStore.getState().requestUpdateCheck();
@@ -128,11 +133,14 @@ export function LoadingOverlay({ startup = { status: "ready" } }: { startup?: En
       aria-busy={!fading && !error}
       role="status"
     >
-      <div className="m-auto flex w-full max-w-[320px] flex-col items-center gap-4 px-6 py-8 text-center">
+      {shell && <StartupShell snapshot={shell} />}
+      <div className={shell ? "contents" : "m-auto flex w-full max-w-[320px] flex-col items-center gap-4 px-6 py-8 text-center"}>
+        {!shell && <>
         <OwDotTicker size="md" />
         <div className="text-[12px] leading-5 text-dls-secondary">
           {error ? t("boot.error") : updating ? t(migration ? "boot.migration_title" : "boot.updating") : preparingMessage}
         </div>
+        </>}
         {updating ? migration ? <MigrationProgressView progress={migration} /> : <div className="text-[12px] leading-5 text-dls-secondary">{t("boot.updating_detail")}</div> : null}
         {error ? (
           <div className="flex flex-col items-center gap-3 text-[12px] leading-5 text-red-11">

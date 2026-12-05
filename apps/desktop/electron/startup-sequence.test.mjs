@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 
-import { createStartupGate, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
+import { createStartupGate, keepStorageFlushed, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
 
 test("the startup gate holds waiters until it opens", async () => {
   const gate = createStartupGate();
@@ -38,4 +38,15 @@ test("startup marks are one line with the time since process start", () => {
   const lines = [];
   startupMark("window-created", (line) => lines.push(line));
   assert.match(lines[0], /^\[startup\] window-created \d+ms at \d{13}$/);
+});
+
+test("storage is written out on a timer and on demand, and a failing flush is ignored", () => {
+  let flushes = 0;
+  /** @type {() => void} */
+  let tick = () => {};
+  const flush = keepStorageFlushed({ flushStorageData: () => { flushes++; if (flushes === 2) throw new Error("gone"); } }, 30000, (fn) => { tick = fn; });
+  tick();
+  flush();
+  tick();
+  assert.equal(flushes, 3);
 });
