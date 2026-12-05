@@ -154,6 +154,19 @@ export function durableWrite(
   }
 }
 
+/** A stream's history key from the audit directory, or null when it has none. Reads only. */
+export function readBackOfficeStreamKey(directory: string, streamId: string): Buffer | null {
+  const keyPath = join(directory, `${z.string().uuid().parse(streamId)}.key.json`);
+  if (!existsSync(keyPath)) return null;
+  return Buffer.from(
+    z
+      .object({ key: z.string().regex(/^[a-f0-9]{64}$/) })
+      .strict()
+      .parse(JSON.parse(readFileSync(keyPath, "utf8"))).key,
+    "hex",
+  );
+}
+
 export function fileBackOfficeAuditStorage(
   directory: string,
   existingHistory: boolean,
@@ -200,18 +213,7 @@ export function fileBackOfficeAuditStorage(
     acquire: () => {},
     release: () => {},
     retain: () => () => {},
-    key: (id) => {
-      const keyPath = path(id, "key");
-      if (!existsSync(keyPath)) return null;
-      const key = Buffer.from(
-        z
-          .object({ key: z.string().regex(/^[a-f0-9]{64}$/) })
-          .strict()
-          .parse(JSON.parse(readFileSync(keyPath, "utf8"))).key,
-        "hex",
-      );
-      return key;
-    },
+    key: (id) => readBackOfficeStreamKey(directory, id),
     createKey: (id) => {
       const keyPath = path(id, "key");
       if (existsSync(keyPath))
