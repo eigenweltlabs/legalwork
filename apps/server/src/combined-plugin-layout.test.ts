@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { COMBINED_PLUGIN_ENTRIES, COMBINED_PLUGIN_IMPLEMENTATION, combinedPluginEntrySource, type CombinedPluginEntry } from "./combined-plugin-layout.js";
+import { COMBINED_PLUGIN_ENTRIES, COMBINED_PLUGIN_IMPLEMENTATION, COMBINED_PLUGIN_IMPLEMENTATION_FROM_ENTRY, combinedPluginEntrySource, type CombinedPluginEntry } from "./combined-plugin-layout.js";
 
 const COUNTER = "__legalworkImplementationFixtureEvaluations";
 
@@ -56,6 +56,35 @@ test("a failed implementation import is retried by the next project instead of b
     await tree(join(root, "fixed"), hash);
     const module: { default: { id: string } } = await import(pathToFileURL(join(root, "fixed", "legalwork-plugins-common", "index.js")).href);
     expect(module.default.id).toBe("fixture.common");
+  } finally {
+    Reflect.deleteProperty(globalThis, COUNTER);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// The engine finds the files it watches for a local plugin by scanning string-literal
+// imports with Bun's transpiler, and parses every file it reaches, for every project.
+const scannedImports = (source: string) => new Bun.Transpiler({ loader: "js", target: "bun" }).scan(source).imports.map(item => item.path);
+
+test("the engine's import scan of an entry module does not reach the implementation", () => {
+  const source = combinedPluginEntrySource("legalwork-plugins-common", "fixture");
+  expect(scannedImports(source)).toEqual([]);
+  expect(source).not.toContain(`import("${COMBINED_PLUGIN_IMPLEMENTATION_FROM_ENTRY}")`);
+  expect(source).toContain(`new URL(${JSON.stringify(COMBINED_PLUGIN_IMPLEMENTATION_FROM_ENTRY)}, import.meta.url)`);
+});
+
+test("entry modules load the implementation next to them under a path with spaces and non-ASCII characters", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legalwork plugin Prüfung ß 日本 "));
+  const hash = `spaces${Date.now()}`;
+  try {
+    const copy = join(root, "Mandant Müller & Söhne #1 %20");
+    await tree(copy, hash);
+    expect(await readFile(join(copy, "legalwork-plugins-sandbox", "index.js"), "utf8")).toBe(combinedPluginEntrySource("legalwork-plugins-sandbox", hash));
+    for (const [entry, name] of Object.entries(COMBINED_PLUGIN_ENTRIES)) {
+      const module: { default: { id: string } } = await import(pathToFileURL(join(copy, entry, "index.js")).href);
+      expect(module.default.id).toBe(`fixture.${name}`);
+    }
+    expect(Reflect.get(globalThis, COUNTER)).toBe(1);
   } finally {
     Reflect.deleteProperty(globalThis, COUNTER);
     await rm(root, { recursive: true, force: true });

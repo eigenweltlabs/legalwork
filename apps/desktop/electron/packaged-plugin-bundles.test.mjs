@@ -74,6 +74,16 @@ test("native plugin host modules and their subpaths remain external in nested en
   assert.deepEqual(findUnresolvableImports(dir), [{ file: join("native", "index.js"), imports: ["zod"] }]);
 });
 
+// The combined entry modules import their implementation through a computed URL;
+// the check walks every packaged file, so the implementation is still checked.
+test("an implementation imported through a computed URL is still checked", () => {
+  const dir = fixture({});
+  for (const name of ["legalwork-plugins-common", "legalwork-plugins-implementation"]) mkdirSync(join(dir, name));
+  writeFileSync(join(dir, "legalwork-plugins-common", "index.js"), 'export default (await import(new URL("../legalwork-plugins-implementation/index.js", import.meta.url).href)).common;\n');
+  writeFileSync(join(dir, "legalwork-plugins-implementation", "index.js"), 'import { z } from "zod";\nexport const common = { id: "common", setup() {} };\n');
+  assert.deepEqual(findUnresolvableImports(dir), [{ file: join("legalwork-plugins-implementation", "index.js"), imports: ["zod"] }]);
+});
+
 // A developer's complete dependency tree can hide missing optional peers in
 // the normal packaged app. Load the real transport with Redis unavailable.
 function browserHttpImport(specifier) {
