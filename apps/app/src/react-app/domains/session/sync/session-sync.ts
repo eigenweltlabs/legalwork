@@ -467,6 +467,9 @@ function retainSession(
   );
 }
 
+/** How long an unused workspace sync keeps its engine stream before closing it. */
+const SYNC_RELEASE_GRACE_MS = 2_000;
+
 function disposeWorkspaceSync(key: string, entry: SyncEntry) {
   if (entry.refs > 0) return;
   if (entry.disposeTimer) {
@@ -1842,8 +1845,14 @@ function releaseWorkspaceSessionSync(input: SyncOptions) {
     existing.sessionStatusListeners.delete(input.onSessionStatus);
   existing.refs -= 1;
   if (existing.refs > 0) return;
-  if (existing.retainedSessionTimers.size === 0) {
-    disposeWorkspaceSync(key, existing);
+  if (existing.retainedSessionTimers.size === 0 && !existing.disposeTimer) {
+    // A consumer that re-runs its effect (new props after a session-list
+    // reload) releases and re-acquires in the same tick: keep the engine
+    // stream open across that instead of closing and re-opening it.
+    existing.disposeTimer = setTimeout(() => {
+      existing.disposeTimer = null;
+      disposeWorkspaceSync(key, existing);
+    }, SYNC_RELEASE_GRACE_MS);
   }
 }
 
