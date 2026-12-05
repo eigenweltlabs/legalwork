@@ -588,7 +588,7 @@ export function RecorderPane(props: {
               <div className="truncate text-sm font-medium text-ink">
                 {t("recorder.import_transcribing")} {importing.fileName}
               </div>
-              <div className="text-xs text-subtext">{t("recorder.import_transcribing_hint")}</div>
+              <div className="text-xs text-subtext">{t(store.transcriber.state === "loading" ? "recorder.loading_model" : "recorder.import_transcribing_hint")}</div>
             </div>
           </SectionCard>
         ) : null}
