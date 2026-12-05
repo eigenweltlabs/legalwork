@@ -1,4 +1,5 @@
 import { registerReviewWorker } from "./review-worker.js";
+import { REVIEW_ROUTING_GUIDANCE } from "../review-routing.js";
 import { registerGuidance } from "./plugin-guidance.js";
 import { ReviewToolCardSchema } from "@legalwork/types/reviews";
 import { Plugin } from "@opencode/plugin";
@@ -191,7 +192,7 @@ const args=z.record(z.string(),z.unknown()).parse(event.input);
   });
 await registerGuidance(ctx,[{topic:"reviews",tools:tool=>tool.startsWith("legalwork_review_")||tool.startsWith("legalwork_jev_"),
   summary:"Tabular reviews: load the start-tabular-review skill and use legalwork_review_* tools, reading legalwork_review_settings first. A quick question such as which files in a folder contain X is legalwork_jev_corpus_question on the narrowest named folder, not a review. Results: legalwork_review_results.",
-  text:[
+  text:[REVIEW_ROUTING_GUIDANCE,
       "For creating or updating reusable review prompts or sets, load the bundled author-review-prompts skill and save structured entries with legalwork_review_library_save. Use kind=prompt for one question and kind=set for an ordered collection. They appear in Workflows > Tabular Review Prompts, not as executable workflows. Never create workflow-tabular-* skills for new review prompts. Existing workflows remain callable under their original names.",
       "For a tabular review request, load the bundled start-tabular-review skill. It starts a native saved review; it is not a user workflow. Do not load PDF/Word reading skills just because the review includes those files.",
       "A quick question such as Which contracts in this folder contain X? is semantic file search, not tabular review. If legalwork_jev_corpus_question is exposed, call it directly with the folder and a question about ONE document, applied independently to EACH member: Does this document contain X? Do not first call review settings, review lists, prompt libraries or extension discovery. Filter the returned file results and open only relevant sources. To inspect a qualified file without loading it all, reuse the query jobId with evidencePath and evidenceChunk from its source references; page through evidenceOffset if needed. The returned context preserves pages and OCR regions and runs no new inference. Never call hidden tools. If the provider fails, report the blocker briefly; do not automatically read the entire corpus as a fallback.",
