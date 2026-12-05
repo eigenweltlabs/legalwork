@@ -28,6 +28,7 @@ import {
   keepLegalworkRuntimeConfigFileFresh,
   legalworkRuntimeConfigFilePath,
   writeLegalworkRuntimeConfigFile,
+  systemOneCorpusSearchEnabled,
   legalworkMandatoryRuntimeConfigContent,
 } from "./legalwork-runtime-config.js";
 import { globalOpenCodeConfigPath } from "./mcp.js";
@@ -41,6 +42,7 @@ import type { ServeResult } from "./serve-node.js";
 import type { ServerConfig, WordAddinConfig } from "./types.js";
 import { orgPolicyEngineDir } from "./org-policy-engine.js";
 import { createConfiguredManagedEngine, startManagedEngineLifecycle } from "./managed-engine-lifecycle.js";
+import { readSystemOneSettings } from "./systemone.js";
 import { legacyMcpAuthPath } from "./legacy-mcp-credentials.js";
 import { opencodeEngineIdentity } from "@legalwork/opencode-release/candidate";
 import { ensureWikiAgentToken } from "./wiki/agent-access.js";
@@ -215,6 +217,12 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     console.log(`[embedded] moved connectors into the shared store: ${connectorImport.imported.join(", ")}`);
   }
 
+  // The first model list waits for this instead of failing while the engine starts.
+  let engineStarted = () => {}, engineFailed = () => {};
+  if (!config.opencodeBaseUrl && options.manageOpencode) {
+    config.managedEngineStartup = new Promise<void>((resolve, reject) => { engineStarted = resolve; engineFailed = () => reject(new Error("engine_start_failed")); });
+    config.managedEngineStartup.catch(() => {});
+  }
   const server = await startServer(config, { modelDownloadFetch: options.modelDownloadFetch,
     ...(options.rawHttpNodeExecutable ? { rawHttpNodeExecutable: options.rawHttpNodeExecutable } : {}),
     ...(options.toolImageRasterRuntime ? { toolImageRasterRuntime: options.toolImageRasterRuntime } : {}), onListening: async (port) => {
@@ -227,7 +235,12 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
         // Server-managed config file: the engine re-reads it from disk on every
         // instance rebuild, and keepLegalworkRuntimeConfigFileFresh rewrites it
         // on every runtime-DB write — so disposes always pick up current state.
-        const runtimeConfigPath = await writeLegalworkRuntimeConfigFile(config, workspace.id);
+        // SystemOne's settings come from the platform (up to a few seconds):
+        // start the engine without them and republish once they allow its tool.
+        const runtimeConfigPath = await writeLegalworkRuntimeConfigFile(config, workspace.id, undefined, { deferSystemOne: true });
+        void readSystemOneSettings(config)
+          .then(settings => systemOneCorpusSearchEnabled(settings) && !stopped ? writeLegalworkRuntimeConfigFile(config, workspace.id) : undefined)
+          .catch(() => undefined);
         stopConfigRefresh = keepLegalworkRuntimeConfigFileFresh(config, workspace.id);
         const cwd = options.opencodeCwd
           || process.env.LEGALWORK_MANAGED_OPENCODE_CWD?.trim()
@@ -308,8 +321,10 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
 
       }
     }
+    engineStarted();
     await completeProjectMigrationProgress(config);
   } }).catch(async (error: unknown) => {
+    engineFailed();
     if (config.migrationProgress) updateMigrationProgress(config, { status: "error" });
     stopped = true;
     await stopConfigRefresh?.();
