@@ -13,7 +13,7 @@ import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { ApiError } from "../errors.js";
 import { publishRegisteredEngineProjects } from "../project-engine-registration.js";
 import { workspaceIdForPath } from "../workspaces.js";
-import { markdownData, markdownWithData, parseWikiPage, resolveWikiLinks } from "./markdown.js";
+import { markdownData, markdownWithData, parseWikiPage, resolveWikiLinks, wikiLinkResolver } from "./markdown.js";
 import { createWikiStarterFiles } from "./templates.js";
 import { legalResearchWikiFiles } from "./legal-research-template.js";
 import { wikiSuggestionContent } from "./suggestion-schema.js";
@@ -104,6 +104,7 @@ async function openSqlite(path: string): Promise<Sqlite> {
 
 /** Portable authored files live in the wiki. Registration, cache and durable history stay on this host. */
 const WIKI_SEARCH_LIMIT = 500;
+const rankedHitSchema = z.object({ rowid: z.number(), path: z.string(), score: z.number() });
 /** Like FTS5 snippet(): about 48 words around the first match of any search term, " … " where text was cut. */
 export function searchExcerpt(tokens: string[]) {
   const word = "[\\p{L}\\p{N}_]", escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -145,7 +146,7 @@ export class WikiStore {
       const databasePath = join(this.baseDir, "wiki-state.sqlite");
       const db = await openSqlite(databasePath);
       await chmod(databasePath, 0o600);
-      db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+      db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-32768;
         CREATE TABLE IF NOT EXISTS wiki_pages (wiki TEXT NOT NULL,path TEXT NOT NULL,content TEXT NOT NULL,revision TEXT NOT NULL,mtime REAL NOT NULL,ctime REAL NOT NULL,size INTEGER NOT NULL,updatedAt REAL NOT NULL,warning TEXT, PRIMARY KEY(wiki,path));
         CREATE VIRTUAL TABLE IF NOT EXISTS wiki_search USING fts5(wiki UNINDEXED,path UNINDEXED,title,body);
         CREATE TABLE IF NOT EXISTS wiki_history (id TEXT PRIMARY KEY,wiki TEXT NOT NULL,path TEXT NOT NULL,createdAt REAL NOT NULL,action TEXT NOT NULL,size INTEGER NOT NULL,content TEXT NOT NULL,revision TEXT NOT NULL);
@@ -705,9 +706,19 @@ export class WikiStore {
    * snapshot. SQLite ranks the hits and stops at the result limit; excerpts are cut only for the
    * returned pages, which is where most of the time went with short prefixes in large wikis.
    */
+  /** Indexed pages and a link resolver for them, rebuilt only when the wiki's content revision changes. */
+  private async searchablePages(id: string) {
+    const graph = await this.graph(id, undefined, true), revision = graph.kind === "unchanged" ? graph.revision : null;
+    const cached = this.searchable.get(id);
+    if (cached && revision && cached.revision === revision) return cached;
+    const pages = [...(await this.index(id)).values()].map(row => row.page), entry = { revision, pages, resolve: wikiLinkResolver(pages) };
+    this.searchable.set(id, entry);
+    return entry;
+  }
+  private readonly searchable = new Map<string, { revision: string | null; pages: WikiPage[]; resolve: (page: WikiPage) => WikiPage }>();
   async search(id: string, query: string, type?: string, match: "all" | "any" = "all") {
-    const indexed = await this.indexedPages(id);
-    if (!query.trim()) return resolveWikiLinks(indexed).filter((page) => !type || page.type === type);
+    const { pages: indexed, resolve } = await this.searchablePages(id);
+    if (!query.trim()) return indexed.filter((page) => !type || page.type === type).map(resolve);
     // Quoted phrases stay together; other words match prefixes. Never execute raw FTS syntax.
     const tokens = query.match(/"[^"]+"|[\p{L}\p{N}_]+/gu)?.slice(0, 30) ?? [];
     const terms = tokens.map(term => term.startsWith('"') ? `"${term.slice(1, -1).replace(/"/g, '""')}"` : `"${term}"*`).join(match === "any" ? " OR " : " AND ");
@@ -716,14 +727,13 @@ export class WikiStore {
     const candidates = new Map(indexed.filter(page => !type || page.type === type).map(page => [page.path, page]));
     // Over-fetch a little: the search table can hold a page the index no longer has.
     const ranked = db.all(`SELECT rowid, path, bm25(wiki_search, 0, 0, 8, 1) AS score FROM wiki_search WHERE wiki=? AND wiki_search MATCH ? ORDER BY score${type ? "" : ` LIMIT ${WIKI_SEARCH_LIMIT * 2}`}`, [id, terms])
-      .map(row => z.object({ rowid: z.number(), path: z.string(), score: z.number() }).parse(row))
+      .map(row => rankedHitSchema.parse(row))
       .filter(hit => candidates.has(hit.path)).slice(0, WIKI_SEARCH_LIMIT);
     if (!ranked.length) return [];
     // FTS5 snippet() walks every matching token of a page: seconds for a short prefix in a 2 MB page.
     // The excerpt is cut around the first match in the indexed text instead.
     const index = await this.index(id), excerpt = searchExcerpt(tokens);
-    const pages = new Map(resolveWikiLinks(indexed, new Set(ranked.map(hit => hit.path))).map(page => [page.path, page]));
-    return ranked.flatMap(hit => { const page = pages.get(hit.path); return page ? [{ ...page, score: hit.score, excerpt: excerpt(index.get(hit.path)?.content ?? "") }] : []; });
+    return ranked.flatMap(hit => { const page = candidates.get(hit.path); return page ? [{ ...resolve(page), score: hit.score, excerpt: excerpt(index.get(hit.path)?.content ?? "") }] : []; });
   }
   async read(id: string, path: string): Promise<WikiDocument> {
     wikiPath(path);
