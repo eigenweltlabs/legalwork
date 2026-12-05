@@ -121,7 +121,9 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         liveSessionWorkspaceIdsRef.current.has(workspace.id) ? sessionsByWorkspaceId[workspace.id] ?? []
           : (previous?.projects.find(project => project.id === workspace.id)?.chats ?? []).map(chat => ({ id: chat.id, title: chat.title, time: { updated: chat.updated } }))]));
       writeStartupSnapshot(buildStartupSnapshot({
-        workspaces: workspaces.map(workspace => ({ id: workspace.id, name: workspace.displayName?.trim() || workspace.name?.trim() || "", wiki: workspace.preset === "wiki" })),
+        // Wikis are not listed with the projects in the sidebar, so the saved view leaves them out too.
+        workspaces: workspaces.filter(workspace => workspace.preset !== "wiki")
+          .map(workspace => ({ id: workspace.id, name: workspace.displayName?.trim() || workspace.name?.trim() || "", wiki: false })),
         sessionsByWorkspaceId: sessions,
         selectedWorkspaceId: selectedWorkspaceId || null,
         pinnedIds: new Set(useSessionManagementStore.getState().pinnedIds),
