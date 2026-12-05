@@ -121,9 +121,9 @@ export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
 };
 
 /** Pushes this long after a local change, so a burst is one round; a little longer than a file needs to settle. */
-const CHANGE_DEBOUNCE_MS = 600;
+const CHANGE_DEBOUNCE_MS = 450;
 /** A file changed more recently than this is still being written: it waits for the next round. */
-const SETTLE_MS = 500;
+const SETTLE_MS = 400;
 /** After a round left something to retry (a refused write, a file still being written): the next one this soon, backing off while it repeats. */
 const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
 /** The same after a review changed: a running review writes after every answer. */
