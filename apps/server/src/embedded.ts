@@ -35,7 +35,7 @@ import { importConnectorsIntoSharedRow } from "./mcp-shared-store.js";
 import { prepareManagedOpencodeDependencies } from "./managed-opencode-dependencies.js";
 import { prepareManagedOpencodeEngineDb } from "./managed-opencode-db.js";
 import { refreshEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
-import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
+import { ensureFreshPlatformToken, reconnectWaitingProfiles } from "./eigenwelt-refresh.js";
 import { startModelCatalogRelay } from "./model-catalog.js";
 import type { ServeResult } from "./serve-node.js";
 import type { ServerConfig } from "./types.js";
@@ -101,6 +101,8 @@ export type EmbeddedServerHandle = {
   stop: () => Promise<void>;
   /** Host-only notification after a successful explicit OS trust change. */
   invalidateRawHttpTrust: () => void;
+  /** Host-only: the operating system reports a network connection again (or the computer woke up). */
+  networkMayBeBack: () => void;
 };
 
 async function selectedEmbeddedWorkspaceId(config: ServerConfig, directory: string | undefined): Promise<string | null> {
@@ -311,6 +313,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     config,
     selectedWorkspaceId,
     invalidateRawHttpTrust: () => server.invalidateRawHttpTrust(),
+    networkMayBeBack: () => reconnectWaitingProfiles("network"),
     get managedOpencodeExecution() { return managed.engine?.execution ?? null; },
     managedOpencodeStatus: () => managed.engine
       ? { running: managed.engine.running(), pid: managed.engine.pid }
