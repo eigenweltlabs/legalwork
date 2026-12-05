@@ -3693,6 +3693,8 @@ const de = {
   "office_addins.status_disabled": "Nicht installiert.",
   "office_addins.install": "Installieren",
   "office_addins.installing": "Wird installiert…",
+  "office_addins.installing_hint": "Wenn macOS nach Ihrem Passwort fragt, geben Sie es ein, um die Installation abzuschließen. Sie können LegalWork währenddessen weiter verwenden.",
+  "office_addins.installing_hint_windows": "Wenn Windows eine Sicherheitswarnung anzeigt, bestätigen Sie sie, um die Installation abzuschließen. Sie können LegalWork währenddessen weiter verwenden.",
   "office_addins.uninstall": "Deinstallieren",
   "office_addins.uninstalling": "Wird entfernt…",
   "office_addins.open_app": "{app} öffnen",

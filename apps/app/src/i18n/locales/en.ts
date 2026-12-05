@@ -3689,6 +3689,8 @@ export default {
   "office_addins.status_disabled": "Not installed.",
   "office_addins.install": "Install",
   "office_addins.installing": "Installing…",
+  "office_addins.installing_hint": "If macOS asks for your password, enter it to finish. You can keep using LegalWork meanwhile.",
+  "office_addins.installing_hint_windows": "If Windows shows a security warning, confirm it to finish. You can keep using LegalWork meanwhile.",
   "office_addins.uninstall": "Uninstall",
   "office_addins.uninstalling": "Uninstalling…",
   "office_addins.open_app": "Open {app}",
