@@ -548,7 +548,10 @@ export const backOfficeRevisionEntries = pgTable("back_office_revision_entries",
   sequence: bigint("sequence", { mode: "number" }).notNull(), eventId: uuid("event_id").notNull().unique(),
   pendingId: bigint("pending_id", { mode: "number" }).unique(), proof: jsonb("proof").notNull(), sealed: jsonb("sealed").notNull(),
   authorizationBody: text("authorization_body").notNull(), authorizationTag: text("authorization_tag").notNull(),
-}, table => [primaryKey({ columns: [table.orgId, table.sequence] }), check("back_office_revision_sequence_positive", sql`${table.sequence} > 0`), ...rowSecurityPolicies("back_office_revision_entries")]).enableRLS();
+}, table => [primaryKey({ columns: [table.orgId, table.sequence] }), check("back_office_revision_sequence_positive", sql`${table.sequence} > 0`),
+  // One entity's revisions (migrations/0001_back_office_revision_entity_index.sql).
+  index("back_office_revision_entries_entity").on(table.orgId, sql`(${table.proof}->>'entityKey')`, table.sequence),
+  ...rowSecurityPolicies("back_office_revision_entries")]).enableRLS();
 
 export const backOfficeRevisionPending = pgTable("back_office_revision_pending", {
   id: bigserial("id", { mode: "number" }).primaryKey(), orgId: text("org_id").notNull(),
