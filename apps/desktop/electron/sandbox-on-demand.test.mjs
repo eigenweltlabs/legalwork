@@ -49,9 +49,9 @@ test("without a hosting location the runtime ships as before", async () => {
 });
 
 test("a file that differs from its pin, an unlisted file or a plain-HTTP host stops the build", async () => {
-  for (const [extra, baseUrl, message] of [
-    [{}, "http://downloads.example.test/sandbox", /must be https/],
-    [{ "stray.dll": Buffer.from("x") }, "https://downloads.example.test/sandbox", /outside the manifest: stray.dll/],
+  for (const { extra, baseUrl, message } of [
+    { extra: {}, baseUrl: "http://downloads.example.test/sandbox", message: /must be https/ },
+    { extra: { "stray.dll": Buffer.from("x") }, baseUrl: "https://downloads.example.test/sandbox", message: /outside the manifest: stray.dll/ },
   ]) {
     const fixture = await packaged(content, extra);
     try {
