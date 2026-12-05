@@ -89,6 +89,7 @@ export async function calendarExport(config: ServerConfig, workspace: WorkspaceI
  * (plus a calculated deadline's shift from its day to its cutoff and a margin for time zones). Later
  * occurrences cannot be due yet, so expanding them up to a year ahead only cost time.
  */
+const maxDay = (a: string, b: string) => a > b ? a : b;
 export function reminderHorizon(item: CalendarItem, today: string) {
   const lead = Math.ceil(Math.max(...item.reminders) / 1440);
   const calculation = item.provenance.kind === "calculated" ? item.provenance.calculation : null;
@@ -98,12 +99,21 @@ export function reminderHorizon(item: CalendarItem, today: string) {
   return addDays(today, Math.min(366, horizon));
 }
 /** Catch up on reminders missed while the local runtime was closed. Idempotent per occurrence. */
+// When each entry was last scanned for due reminders, with the stored text it was scanned from. Queuing is
+// idempotent, so a later claim only has to look at reminders that became due since then (with a margin),
+// not at the whole 30-day catch-up window again. Lost on restart: the first claim catches up fully.
+const reminderScans = new Map<string, { ical: string; reminders: string; at: number }>();
 export async function collectCalendarReminders(config: ServerConfig, now = Date.now()) {
   const store = await calendarStore(config), today = new Date(now).toISOString().slice(0, 10), due: { key: string; data: unknown }[] = [];
+  const scans: [string, { ical: string; reminders: string; at: number }][] = [];
   for (const workspace of config.workspaces) {
     if (!(await calendarVisible(config, workspace))) continue;
     for (const item of store.listWithReminders(workspace.id)) {
-      for (const occurrence of occurrences(item, workspace.name || workspace.id, addDays(today, -30), reminderHorizon(item, today))) {
+      const scan = reminderScans.get(item.id), reminders = item.reminders.join(",");
+      // A calculated deadline fires at its cutoff, which can lie days away from its date: always the full window.
+      const scanned = scan && scan.ical === item.ical && scan.reminders === reminders && item.provenance.kind !== "calculated" && scan.at <= now ? scan.at : null;
+      const from = scanned === null ? addDays(today, -30) : maxDay(addDays(today, -30), addDays(new Date(scanned).toISOString().slice(0, 10), -2));
+      for (const occurrence of occurrences(item, workspace.name || workspace.id, from, reminderHorizon(item, today))) {
         const instant = Date.parse(reminderInstant(occurrence.start, occurrence.timeZone, occurrence.recurring, item.provenance.kind === "calculated" ? item.provenance.calculation : undefined));
         for (const minutes of item.reminders) {
           const at = instant - minutes * 60000;
@@ -112,7 +122,10 @@ export async function collectCalendarReminders(config: ServerConfig, now = Date.
           due.push({ key, data: { id: key, itemId: item.id, projectId: workspace.id, title: item.title, deadline: occurrence.start, kind: item.kind, dueAt: new Date(at).toISOString() } });
         }
       }
+      scans.push([item.id, { ical: item.ical, reminders, at: now }]);
     }
   }
   store.enqueueReminders(due);
+  if (reminderScans.size + scans.length > 20000) reminderScans.clear();
+  for (const [id, scan] of scans) reminderScans.set(id, scan);
 }

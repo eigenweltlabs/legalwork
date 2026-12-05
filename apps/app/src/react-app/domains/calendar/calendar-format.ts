@@ -63,9 +63,9 @@ export function occursOnDay(item: CalendarOccurrence, day: string) {
   if (day < start) return false;
   const itemEnd = item.end;
   if (!itemEnd || itemEnd <= item.start) return day === start;
-  const end = item.allDay ? item.end.slice(0, 10) : zonedDay(item.end, item.timeZone);
-  const midnight = item.allDay || (item.end.length === 19 ? item.end.slice(11) === "00:00:00" :
-    rememberCalendarValue(`clock|${item.timeZone}|${item.end}`, () => calendarFormatter("en-GB", { timeZone: item.timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(itemEnd))) === "00:00:00");
+  const end = item.allDay ? itemEnd.slice(0, 10) : zonedDay(itemEnd, item.timeZone);
+  const midnight = item.allDay || (itemEnd.length === 19 ? itemEnd.slice(11) === "00:00:00" :
+    rememberCalendarValue(`clock|${item.timeZone}|${itemEnd}`, () => calendarFormatter("en-GB", { timeZone: item.timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(itemEnd))) === "00:00:00");
   return day < end || (!midnight && day === end) || day === start;
 }
 
@@ -75,8 +75,11 @@ export function occursInRange(item: CalendarOccurrence, from: string, to: string
 }
 
 export function formatCalendarDay(value: string, options: Intl.DateTimeFormatOptions = { day: "numeric", month: "short" }) {
-  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString(currentLocale(), options);
+  const locale = currentLocale();
+  return rememberCalendarValue(`date|${locale}|${JSON.stringify(options)}|${value.slice(0, 10)}`, () => {
+    const [year, month, day] = value.slice(0, 10).split("-").map(Number);
+    return calendarFormatter(locale, options).format(new Date(year, month - 1, day));
+  });
 }
 
 export function occurrenceTime(item: CalendarOccurrence) {
