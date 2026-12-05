@@ -14,13 +14,8 @@ export function createNativeBrowserHost(options) {
   const extensionChannels = new Map();
   let loading;
   let disposed = false;
-  const timer = setInterval(() => {
-    for (const entry of entries.values()) {
-      if (entry.checking || entry.closed) continue;
-      entry.checking = true;
-      void authorize(entry.context).catch(() => close(entry)).finally(() => { entry.checking = false; });
-    }
-  }, 1000);
+  // Commands and captures authorize themselves; this loop only revokes a running task's browser promptly.
+  const timer = setInterval(() => reauthorizeActiveEntries(entries.values(), authorize, close), 1000);
   timer.unref();
 
   const key = (owner, context) => `${owner.id}:${context.connectionId || "local"}:${context.workspaceId}:${context.sessionId}`;
@@ -111,7 +106,10 @@ export function createNativeBrowserHost(options) {
     if (context.connectionId && connections.get(context.connectionId)?.owner !== owner) throw new Error("This server connection belongs to another app window.");
     const entryKey = key(owner, context), previous = entries.get(entryKey);
     if (previous?.replaced && !context.takeControl) throw new Error("This chat's browser is controlled by another app window. Reopen the chat to take control explicitly.");
-    if (previous && !previous.closed) { await previous.ready; return previous; }
+    if (previous && !previous.closed) {
+      if (typeof context.taskActive === "boolean") previous.active = context.taskActive;
+      await previous.ready; return previous;
+    }
     if (context.connectionId && !connections.get(context.connectionId)?.local) {
       const connection = connections.get(context.connectionId);
       if (!connection || connection.owner !== owner) throw new Error("This server connection belongs to another app window.");
@@ -121,7 +119,7 @@ export function createNativeBrowserHost(options) {
       mkdirSync(downloadDirectory, { recursive: true, mode: 0o700 });
       const server = `legalwork-server-${createHash("sha256").update(JSON.stringify([connection.baseUrl, context.workspaceId, context.sessionId])).digest("hex")}`;
       endpoints.set(server, { id: server, url: endpoint, headers: { Authorization: `Bearer ${connection.token}` }, local: false });
-      const entry = { owner, context: { ...context, directory: session.location.directory, remote: true }, downloadDirectory, binding: randomUUID(), closed: false, replaced: false, checking: false, ready: Promise.resolve() };
+      const entry = { owner, context: { ...context, directory: session.location.directory, remote: true }, downloadDirectory, binding: randomUUID(), closed: false, replaced: false, checking: false, active: context.taskActive === true, ready: Promise.resolve() };
       entries.set(entryKey, entry);
       entry.ready = getPane().then(pane => pane.register(owner.id, entry.binding, { server, session: context.sessionId }));
       try { await entry.ready; return entry; }
@@ -144,7 +142,7 @@ export function createNativeBrowserHost(options) {
     const downloadDirectory = await options.resolveDownloadDirectory(verified, owner.webContents.getURL());
     const server = "legalwork-local-engine";
     endpoints.set(server, { id: server, url: engine.baseUrl, headers, local: true });
-    const entry = { owner, context: verified, engineDirectory, downloadDirectory, binding: randomUUID(), closed: false, replaced: false, checking: false, ready: Promise.resolve() };
+    const entry = { owner, context: verified, engineDirectory, downloadDirectory, binding: randomUUID(), closed: false, replaced: false, checking: false, active: context.taskActive === true, ready: Promise.resolve() };
     entries.set(entryKey, entry);
     entry.ready = getPane().then(pane => pane.register(owner.id, entry.binding, { server, session: context.sessionId }));
     try { await entry.ready; return entry; }
@@ -171,6 +169,10 @@ export function createNativeBrowserHost(options) {
   }
   return {
     attach, authorize,
+    /** The chat's task ended: keep the browser attached for follow-ups, but stop re-checking it. */
+    release(owner, sessionId) {
+      for (const entry of entries.values()) if (entry.owner === owner && entry.context.sessionId === sessionId) entry.active = false;
+    },
     releaseExtension(owner, context, tabID) {
       const entry = entries.get(key(owner, context));
       const channel = entry && extensionChannels.get(`${entry.binding}:${tabID}`); channel?.abort.abort();
@@ -252,6 +254,15 @@ export function createNativeBrowserHost(options) {
     async destroy(owner) { for (const entry of [...entries.values()]) if (!owner || entry.owner === owner) await close(entry); for (const [id, connection] of connections) if (!owner || connection.owner === owner) connections.delete(id); },
     async dispose() { disposed = true; clearInterval(timer); await Promise.all([...entries.values()].map(close)); connections.clear(); endpoints.clear(); if (loading) await (await loading).dispose(); },
   };
+}
+
+/** Re-check only chats whose task is running; idle attachments are authorized again when a command or capture uses them. */
+export function reauthorizeActiveEntries(entries, authorize, close) {
+  for (const entry of entries) {
+    if (!entry.active || entry.checking || entry.closed) continue;
+    entry.checking = true;
+    void authorize(entry.context).catch(() => close(entry)).finally(() => { entry.checking = false; });
+  }
 }
 
 /** Recheck the exact owner and queue lifetime after asynchronous permission checks. */

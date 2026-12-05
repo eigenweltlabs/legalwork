@@ -846,6 +846,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const transcriptState = useSharedQueryState<UIMessage[]>(transcriptQueryKey, EMPTY_TRANSCRIPT);
   // SSE can miss the initial busy event (especially after a workspace switch).
   // Reconcile the visible session with the engine, independently of transcript snapshots.
+  // Background tabs rely on the event stream and the session inbox instead of one poll each.
   const statusQuery = useQuery<SessionStatus>({
     queryKey: statusQueryKey,
     queryFn: async () => {
@@ -863,7 +864,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
       useSessionActivityStore.getState().setRunStatus(props.workspaceId, props.sessionId, status);
       return status;
     },
-    refetchInterval: 2_000,
+    refetchInterval: props.active === false ? false : 2_000,
     refetchOnWindowFocus: "always",
   });
   const statusState = statusQuery.data ?? currentSnapshot?.status ?? IDLE_STATUS;

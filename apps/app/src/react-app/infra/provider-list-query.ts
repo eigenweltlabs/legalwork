@@ -279,6 +279,37 @@ export async function observeProviderCatalog(client: Client, refresh: () => Prom
   }
 }
 
+type CatalogConsumer = { client: Client; refresh: () => Promise<void> };
+type CatalogObserver = { consumers: Map<symbol, CatalogConsumer>; owner: CatalogConsumer; controller: AbortController };
+const catalogObservers = new Map<string, CatalogObserver>();
+
+/** One engine event subscription per catalog: every open chat of a project shares it instead of opening its own. */
+export function shareProviderCatalogObserver(key: string, client: Client, refresh: () => Promise<void>,
+  observe: typeof observeProviderCatalog = observeProviderCatalog) {
+  const id = Symbol(key), consumer = { client, refresh };
+  const start = (observer: CatalogObserver, owner: CatalogConsumer) => {
+    observer.owner = owner;
+    observer.controller = new AbortController();
+    void observe(owner.client, () => observer.owner.refresh(), observer.controller.signal);
+  };
+  let observer = catalogObservers.get(key);
+  if (!observer) {
+    observer = { consumers: new Map(), owner: consumer, controller: new AbortController() };
+    catalogObservers.set(key, observer);
+    start(observer, consumer);
+  }
+  observer.consumers.set(id, consumer);
+  const shared = observer;
+  return () => {
+    if (!shared.consumers.delete(id) || shared.owner !== consumer) return;
+    // The subscription's own chat went away: hand it to a remaining chat, or end it.
+    shared.controller.abort();
+    const next = shared.consumers.values().next().value;
+    if (next) start(shared, next);
+    else catalogObservers.delete(key);
+  };
+}
+
 export function useProviderListQuery(input: {
   client: Client | null;
   baseUrl?: string | null;
@@ -289,12 +320,10 @@ export function useProviderListQuery(input: {
   useEffect(() => {
     const client = input.client;
     if (!client || input.enabled === false) return;
-    const controller = new AbortController();
     const queryKey = providerListQueryKey(input);
-    void observeProviderCatalog(client, async () => {
+    return shareProviderCatalogObserver(JSON.stringify(queryKey), client, async () => {
       await queryClient.invalidateQueries({ queryKey, exact: true });
-    }, controller.signal);
-    return () => controller.abort();
+    });
   }, [input.client, input.baseUrl, input.directory, input.enabled, queryClient]);
   return useQuery({
     queryKey: providerListQueryKey(input),
