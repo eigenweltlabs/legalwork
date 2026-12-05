@@ -51,6 +51,17 @@ describe("Markdown wiki store", () => {
     const fresh = f.config.workspaces.find(item => item.id === created.workspaceId)!;
     expect(created.root).toBe(join(fresh.path, "files"));
   });
+  test("a wiki created in its own project home is local again after a restart, with nothing left to migrate", async () => {
+    const f = await fixture(); f.config.projectsDirectory = join(f.root, "homes");
+    const created = await f.store.create({ name: "Legal Research", template: "blank" });
+    // The next launch starts from the saved registry only (server.json has no entry for the wiki).
+    const restarted = { ...f.config, workspaces: [], authorizedRoots: [] };
+    const store = new WikiStore(restarted); stores.push(store);
+    await store.list({ publish: false });
+    const workspace = restarted.workspaces.find(item => item.id === created.workspaceId);
+    expect(workspace).toMatchObject({ path: join(f.config.projectsDirectory, created.workspaceId), contentPath: created.root });
+    expect(restarted.workspaces.some(item => !item.contentPath)).toBe(false);
+  });
   test("contributions flatten legacy paths, resolve collisions without overwrites and recover completed publication", async () => {
     const { store } = await fixture(), wiki = await store.create({ name: "Research", template: "blank" });
     const assets = [{ path: "Sources/old-draft/a.pdf", data: Buffer.from("A") }, { path: "Sources/old-draft/b.pdf", data: Buffer.from("B") }];
