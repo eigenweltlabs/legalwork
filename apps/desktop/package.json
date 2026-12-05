@@ -1,7 +1,7 @@
 {
   "name": "@legalwork/desktop",
   "private": true,
-  "version": "0.3.90",
+  "version": "0.3.92",
   "description": "LegalWork desktop shell",
   "author": {
     "name": "LegalWork",
