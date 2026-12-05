@@ -1460,12 +1460,28 @@ export async function proxyOpencodeRequest(input: NativeProxyInput) {
     }
   }
   const sessionID = nativeProxySessionID(path);
+  if (method === "GET" && path === "/model") {
+    const answered = () => startupModelList(input.config).resolve();
+    return forwardOpencodeRequest(input).finally(answered);
+  }
   return method === "POST" && sessionID && /\/(?:prompt|command|shell|compact|synthetic|fork)$/.test(path)
     ? withSessionExecution(input.config, sessionID, () => forwardOpencodeRequest(input))
     : forwardOpencodeRequest(input);
 }
 
 const ENGINE_STARTUP_WAIT_MS = 60_000;
+const TIMEKEEPING_STARTUP_DEFER_MS = 30_000;
+/** Settles when the first model list of this process was answered: until then a message cannot be sent. */
+const startupModelLists = new WeakMap<ServerConfig, { promise: Promise<void>; resolve: () => void }>();
+function startupModelList(config: ServerConfig) {
+  let list = startupModelLists.get(config);
+  if (!list) {
+    let resolve = () => {};
+    list = { promise: new Promise<void>(done => { resolve = done; }), resolve: () => resolve() };
+    startupModelLists.set(config, list);
+  }
+  return list;
+}
 function waitAtMost(promise: Promise<void>, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([promise, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
@@ -2058,9 +2074,10 @@ function createRoutes(
     if (ctx.agentAccess || !["localhost","127.0.0.1","::1","[::1]"].includes(config.host)) throw new ApiError(403,"private_activity","Open your local desktop.");
     if (method === "GET") {
       // The first read opens the Back Office store, whose journal check blocks
-      // this process for 1.5-1.9 s on a 4-vCPU Windows VM. At app start, let
-      // the engine start first: that work decides when a message can be sent.
-      await config.managedEngineStartup?.catch(() => undefined);
+      // this process for 1.5-1.9 s on a 4-vCPU Windows VM. At app start, let the
+      // engine start and load the first project (its plugins call this server)
+      // before that: those decide when a message can be sent.
+      if (config.managedEngineStartup) await waitAtMost(startupModelList(config).promise, TIMEKEEPING_STARTUP_DEFER_MS);
       const profile = await currentActivityProfile(config);
       const { profileId, path, principal, user, scope } = profile;
       if (ctx.url.searchParams.has("date")) {
