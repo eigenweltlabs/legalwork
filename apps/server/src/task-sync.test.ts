@@ -528,6 +528,8 @@ describe("task-sync", () => {
       pages: [{ tasks: [{ ...remoteTask({ id: "44444444-4444-4444-8444-444444444444" }), notes: [], submission: null }], nextCursor: null, hidden: [] }],
     });
     expect(await heard(config, () => runTaskSync(config, { platform: busy.platform }))).toContain('"tasks":true');
+    // The next round lists the same (newest) task again, unchanged: nothing to announce.
+    expect(await heard(config, () => runTaskSync(config, { platform: busy.platform }))).not.toContain("tasks");
   });
 });
 
