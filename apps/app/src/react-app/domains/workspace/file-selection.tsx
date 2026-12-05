@@ -33,11 +33,18 @@ export function FileSelectionProvider({ children, scope, compact = false }: { ch
   const [deleteErrors, setDeleteErrors] = useState<string[]>([]);
   const [rows, setRows] = useState<RegisteredFile[]>([]);
   const [collections, setCollections] = useState<Record<string, FileSelectionItem[]>>({});
+  const collected = useRef(new Map<string, Set<string>>());
   const registerCollection = useCallback((id: string, items: FileSelectionItem[]) => {
+    collected.current.set(id, new Set(items.map(item => item.key)));
     setCollections(current => ({ ...current, [id]: items }));
-    return () => setCollections(current => { const next = { ...current }; delete next[id]; return next; });
+    return () => {
+      collected.current.delete(id);
+      setCollections(current => { const next = { ...current }; delete next[id]; return next; });
+    };
   }, []);
   const register = useCallback((entry: RegisteredFile) => {
+    // A row of a virtual list is in its collection already: scrolling it into view changes no selection state.
+    if ([...collected.current.values()].some(keys => keys.has(entry.key))) return () => {};
     setRows(current => [...current, entry]);
     return () => setRows(current => current.filter(row => row !== entry));
   }, []);
