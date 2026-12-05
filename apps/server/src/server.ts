@@ -73,7 +73,6 @@ import { mergePrivateProviderEdits, mergeNativeFields, mergeProviderModelSelecti
 import { mergeNativeToolPermissionRules, nativeToolPermissionUpdatesSchema, type NativePermissionRule } from "./native-permission-edit.js";
 import { permissionPatternMatches } from "./agent-sandbox/permissions.js";
 import { projectPermissionEffect, rememberedProjectFolderRules } from "./project-permission-approvals.js";
-import OpenAI from "openai";
 import type { RealtimeFunctionTool } from "openai/resources/realtime/realtime";
 import type { ApprovalRequest, Capabilities, ServerConfig, ServerRuntimeOptions, WorkspaceInfo, WorkspaceMetadata, Actor, ReloadReason, ReloadTrigger, TokenScope } from "./types.js";
 import { announceSyncChange, onSyncChange, syncEventStream } from "./app-sync-events.js";
@@ -644,6 +643,8 @@ async function createOpenAiRealtimeVoiceCall(config: ServerConfig, env: EnvServi
   }
   const sessionContext = readStringField(input, "sessionContext").slice(-LEGALWORK_VOICE_SESSION_CONTEXT_MAX_CHARS);
   let response: Response;
+  // The OpenAI SDK (175 modules) loads with the first Voice Mode call.
+  const { default: OpenAI } = await import("openai");
   try {
     const openai = new OpenAI({ apiKey, fetch: globalThis.fetch });
     response = await openai.realtime.calls.create({
