@@ -234,6 +234,8 @@ function documentEntry(
       retry:
         retry ||
         (prior?.revision === revision && prior.retryRequested === true),
+      // The user asked to prepare these documents; nobody's chat waits for them.
+      origin: "user",
     },
   )
     .then(
