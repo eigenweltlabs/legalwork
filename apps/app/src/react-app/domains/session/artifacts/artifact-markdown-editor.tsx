@@ -1,5 +1,5 @@
 import { viewMarkdownPlugin } from "../../views/view-markdown-plugin";
-import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactElement, type ReactNode } from "react";
 import { getResolvedThemeMode, subscribeToTheme } from "@/app/theme";
 import { createPortal } from "react-dom";
 import {
@@ -23,7 +23,8 @@ import { markdownBlocksPlugin } from "./markdown-block-controls";
 import { preservedFrontmatterPlugin } from "./markdown-frontmatter-plugin";
 import { documentFingerprint, literalHtmlSyntax, requiresMarkdownSource } from "./markdown-document-sync";
 import { preserveMarkdownFrontmatter } from "./markdown-block-model";
-import { $getNearestNodeFromDOMNode, getNearestEditorFromDOMNode } from "lexical";
+import { createTypingReporter } from "./markdown-typing-reporter";
+import { $getNearestNodeFromDOMNode, getNearestEditorFromDOMNode, type EditorState } from "lexical";
 
 // Lexical renders app-specific schemes as about:blank. Read the original link
 // from its document state and route clicks through the host, without weakening
@@ -79,16 +80,29 @@ type Props = {
   externalFrontmatter?: boolean;
   /** Reattach page content managed outside the rich-text body. Source stays complete. */
   serializeRichText?: (previous: string, body: string) => string;
+  /** With a flush handle the document is exported once per typing pause instead of on every key; the owner calls
+   * `flushRef.current()` before it reads what was typed (save, close, dirty checks). Without one every edit is reported at once. */
+  flushRef?: MutableRefObject<(() => void) | null>;
 };
+
+/** A pause in typing: the document is exported (and checked for source-only syntax) after this long without an edit. */
+export const MARKDOWN_TYPING_PAUSE_MS = 300;
 
 function MarkdownToolbar({ rawMarkdown, showLink = true, allowDiff, literalHtml, menuItems }: { rawMarkdown: () => string; showLink?: boolean; allowDiff: boolean; literalHtml: boolean; menuItems?: ReactNode }) {
   const mode = useCellValue(viewMode$);
   const readOnly = useCellValue(readOnly$);
   const editLink = usePublisher(openLinkEditDialog$);
   const activeEditor = useCellValue(activeEditor$);
-  const sourceRequired = requiresMarkdownSource(rawMarkdown(), literalHtml);
   const changeMode = usePublisher(viewMode$);
   const changeSource = usePublisher(markdown$);
+  // Lexing the whole document: when the options menu opens, and in Source view once per typing pause (for the
+  // note) — never while typing in rich text, where neither is shown.
+  const [sourceRequired, setSourceRequired] = useState(false);
+  useEffect(() => {
+    if (mode === "rich-text") return;
+    const timer = setTimeout(() => setSourceRequired(requiresMarkdownSource(rawMarkdown(), literalHtml)), MARKDOWN_TYPING_PAUSE_MS);
+    return () => clearTimeout(timer);
+  });
   const selectMode = (next: ViewMode) => {
     const raw = rawMarkdown();
     changeMode(next);
@@ -97,7 +111,7 @@ function MarkdownToolbar({ rawMarkdown, showLink = true, allowDiff, literalHtml,
   return <div className="lw-markdown-tools">
     {showLink && mode === "rich-text" && !readOnly && <Button size="icon-sm" variant="ghost" aria-label={t("markdown.toolbar.link")} title={t("markdown.toolbar.link")} onMouseDown={event => event.preventDefault()} onClick={() => activeEditor?.focus(() => editLink(), { defaultSelection: "rootEnd" })}><Link /></Button>}
     {mode !== "rich-text" && sourceRequired && <span className="lw-source-note" role="status">{t("markdown.blocks.source_required")}</span>}
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={open => { if (open) setSourceRequired(requiresMarkdownSource(rawMarkdown(), literalHtml)); }}>
       <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label={t("markdown.page.options")} />}><Ellipsis /></DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem disabled={sourceRequired} onClick={() => selectMode("rich-text")}><FileText />{t("markdown.toolbar.richText")}</DropdownMenuItem>
@@ -109,24 +123,28 @@ function MarkdownToolbar({ rawMarkdown, showLink = true, allowDiff, literalHtml,
   </div>;
 }
 
-export function ArtifactMarkdownEditor({ value, baseline, readOnly = false, onChange, imageUpload, imagePreview, extensions, viewModeRequest, linkSuggestions, LinkDialog, toolbarTarget, toolbarMenuItems, onOpenLink, openLinkOnClick, suppressHtmlProcessing = false, allowDiff = true, externalFrontmatter = false, serializeRichText }: Props) {
+export function ArtifactMarkdownEditor({ value, baseline, readOnly = false, onChange, imageUpload, imagePreview, extensions, viewModeRequest, linkSuggestions, LinkDialog, toolbarTarget, toolbarMenuItems, onOpenLink, openLinkOnClick, suppressHtmlProcessing = false, allowDiff = true, externalFrontmatter = false, serializeRichText, flushRef }: Props) {
   const theme = useSyncExternalStore(subscribeToTheme, getResolvedThemeMode, getResolvedThemeMode);
   const openLink = useRef(onOpenLink);
   openLink.current = onOpenLink;
   const editor = useRef<MDXEditorMethods>(null);
   const initial = useRef(value);
-  const initialMode = useRef<ViewMode>(viewModeRequest?.mode === "diff" ? "diff" : requiresMarkdownSource(value, suppressHtmlProcessing) ? "source" : viewModeRequest?.mode ?? "rich-text");
+  const [firstMode] = useState<ViewMode>(() => viewModeRequest?.mode === "diff" ? "diff" : requiresMarkdownSource(value, suppressHtmlProcessing) ? "source" : viewModeRequest?.mode ?? "rich-text");
+  const initialMode = useRef(firstMode);
   const lastValue = useRef(value);
   const syncSource = useRef<((value: string, previous: string) => void) | null>(null);
   const lastViewRequest = useRef(viewModeRequest);
   const mode = useRef<ViewMode>(initialMode.current);
-  const currentProps = useRef({ onChange, externalFrontmatter, serializeRichText });
-  currentProps.current = { onChange, externalFrontmatter, serializeRichText };
+  const currentProps = useRef({ onChange, externalFrontmatter, serializeRichText, deferred: Boolean(flushRef) });
+  currentProps.current = { onChange, externalFrontmatter, serializeRichText, deferred: Boolean(flushRef) };
+  /** Export the rich-text edits not yet reported (a no-op when there are none). */
+  const flushEdits = useRef<() => void>(() => {});
   const publish = (next: string) => {
     if (next === lastValue.current) return;
     lastValue.current = next;
     currentProps.current.onChange(next);
   };
+  const rawMarkdown = () => { flushEdits.current(); return lastValue.current; };
   const sourceExtensions = useMemo(() => [...markdownCodeTheme, EditorView.updateListener.of(update => {
     // The upstream SourceEditor reports focus/selection transactions as changes.
     // Only an actual source document edit may replace the canonical raw file.
@@ -146,22 +164,31 @@ export function ArtifactMarkdownEditor({ value, baseline, readOnly = false, onCh
         }
       };
       let fingerprint: string | null = null;
-      realm.pub(createRootEditorSubscription$, root => root.registerUpdateListener(({ editorState, dirtyElements, dirtyLeaves }) => {
-        if (!dirtyElements.size && !dirtyLeaves.size) return;
-        const nextFingerprint = documentFingerprint(editorState.toJSON());
+      const reporter = createTypingReporter<{ state: EditorState; typed: boolean }>({ delay: MARKDOWN_TYPING_PAUSE_MS, report: edit => {
+        // Serialising and exporting the whole document costs time in proportion to its size: once per pause.
+        const nextFingerprint = documentFingerprint(edit.state.toJSON());
         const changed = fingerprint !== null && fingerprint !== nextFingerprint;
         fingerprint = nextFingerprint;
-        if (changed && !realm.getValue(muteChange$) && !realm.getValue(markdownProcessingError$)) {
+        if (changed && edit.typed) {
           const markdown = realm.getValue(markdown$);
           const preserved = currentProps.current.externalFrontmatter ? preserveMarkdownFrontmatter(lastValue.current, markdown) : markdown;
           publish(currentProps.current.serializeRichText?.(lastValue.current, preserved) ?? preserved);
         }
+      } });
+      const report = reporter.flush;
+      flushEdits.current = report;
+      realm.pub(createRootEditorSubscription$, root => root.registerUpdateListener(({ editorState, dirtyElements, dirtyLeaves }) => {
+        if (!dirtyElements.size && !dirtyLeaves.size) return;
+        const typed = !realm.getValue(muteChange$) && !realm.getValue(markdownProcessingError$);
+        // An edit waits for the typing pause; a loaded or replaced text is taken at once.
+        reporter.edited({ state: editorState, typed }, typed && currentProps.current.deferred);
         // SourceEditor initializes from markdown$, not markdownSourceEditorValue$.
         // Nested table editors can serialize on blur, after a view switch. Restore
         // the exact source after that flush even when there was no document edit.
         if (mode.current !== "rich-text") realm.pub(markdown$, lastValue.current);
       }));
       realm.sub(viewMode$, value => {
+        report();
         mode.current = value;
         if (value === "rich-text" && requiresMarkdownSource(lastValue.current, suppressHtmlProcessing)) { realm.pub(viewMode$, "source"); return; }
         if (value !== "rich-text") realm.pub(markdown$, lastValue.current);
@@ -191,9 +218,17 @@ export function ArtifactMarkdownEditor({ value, baseline, readOnly = false, onCh
     markdownShortcutPlugin(),
     markdownBlocksPlugin(),
     toolbarPlugin({ toolbarContents: () => toolbarTarget === undefined
-      ? <MarkdownToolbar rawMarkdown={() => lastValue.current} allowDiff={allowDiff} literalHtml={suppressHtmlProcessing} menuItems={toolbarMenuItems} />
-      : toolbarTarget ? createPortal(<MarkdownToolbar rawMarkdown={() => lastValue.current} showLink={false} allowDiff={allowDiff} literalHtml={suppressHtmlProcessing} menuItems={toolbarMenuItems} />, toolbarTarget) : null }),
+      ? <MarkdownToolbar rawMarkdown={rawMarkdown} allowDiff={allowDiff} literalHtml={suppressHtmlProcessing} menuItems={toolbarMenuItems} />
+      : toolbarTarget ? createPortal(<MarkdownToolbar rawMarkdown={rawMarkdown} showLink={false} allowDiff={allowDiff} literalHtml={suppressHtmlProcessing} menuItems={toolbarMenuItems} />, toolbarTarget) : null }),
   ], [baseline, sourceExtensions, imageUpload, imagePreview, extensions, requestedViewPlugin, viewModeRequest, linkSuggestions, LinkDialog, toolbarTarget, toolbarMenuItems, onOpenLink, openLinkOnClick, externalFrontmatter, readOnly, allowDiff, suppressHtmlProcessing]);
+
+  useEffect(() => {
+    if (!flushRef) return;
+    flushRef.current = () => flushEdits.current();
+    return () => { flushRef.current = null; };
+  }, [flushRef]);
+  // Closing the editor reports what was typed since the last pause.
+  useEffect(() => () => flushEdits.current(), []);
 
   useEffect(() => {
     if (value === lastValue.current) return;
@@ -203,7 +238,7 @@ export function ArtifactMarkdownEditor({ value, baseline, readOnly = false, onCh
     syncSource.current?.(value, previous);
   }, [value]);
 
-  return <MDXEditor
+  return <div className="contents" onBlur={() => flushEdits.current()}><MDXEditor
     ref={editor}
     translation={(key, defaultValue, interpolations) => {
       const translationKey = `markdown.${key}`;
@@ -218,5 +253,5 @@ export function ArtifactMarkdownEditor({ value, baseline, readOnly = false, onCh
     suppressHtmlProcessing={suppressHtmlProcessing}
     plugins={plugins}
     placeholder={t("artifact.start_writing")}
-  />;
+  /></div>;
 }
