@@ -9,7 +9,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 import { z } from "zod";
 import { isBackOfficeQuery, ViewInputSchema, ViewOwnerSchema, ViewRecordSchema, ViewPreviewSchema, WikiDataQuerySchema, WikiDataResultSchema, WikiFieldsSchema, type ViewOwner, type ViewInput, type ViewPreview } from "@legalwork/types/views";
-import { wikiPropertiesPatchSchema } from "../wiki/properties.js";
+import { wikiPropertiesPatchSchema } from "../wiki/properties-schema.js";
 import { WIKI_SELECTION_GUIDANCE } from "../wiki/synthesis.js";
 import { legalResearchCaptureGuidance } from "../legal-research-guidance.js";
 import { ApiError } from "../errors.js";
