@@ -1465,6 +1465,12 @@ export async function proxyOpencodeRequest(input: NativeProxyInput) {
     : forwardOpencodeRequest(input);
 }
 
+const ENGINE_STARTUP_WAIT_MS = 60_000;
+function waitAtMost(promise: Promise<void>, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([promise, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
+}
+
 async function forwardOpencodeRequest(input: NativeProxyInput) {
   const workspace = input.workspace;
   if (!workspace) throw new ApiError(404, "workspace_not_found", "Project not found.");
@@ -1473,7 +1479,14 @@ async function forwardOpencodeRequest(input: NativeProxyInput) {
   const method = input.request.method.toUpperCase();
   assertOpencodeProxyAllowed(actor, method, path);
   if (!["GET", "HEAD"].includes(method)) ensureWritable(input.config);
-  const connection = resolveWorkspaceOpencodeConnection(input.config, workspace);
+  let connection = resolveWorkspaceOpencodeConnection(input.config, workspace);
+  // The model list is what the app waits for before a message can be sent:
+  // while the engine starts, answer it once the engine is up instead of with
+  // a 503 the app would retry only later. Other reads still fail fast.
+  if (!connection.baseUrl && method === "GET" && path === "/model" && input.config.managedEngineStartup) {
+    await waitAtMost(input.config.managedEngineStartup, ENGINE_STARTUP_WAIT_MS).catch(() => undefined);
+    connection = resolveWorkspaceOpencodeConnection(input.config, workspace);
+  }
   if (!connection.baseUrl) throw new ApiError(503, "opencode_unavailable", "The agent engine is not available.");
   const client = createEngineClient(input.config, workspace);
   const wikis = await new WikiStore(input.config).list();
