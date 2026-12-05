@@ -16,8 +16,7 @@ import { reviewExportData } from "./review-export.js";
 import { ReportEvidenceIndexSchema, ReportEvidenceSchema, ReportTemplateFieldsSchema, reportClassText, reportDraftData, reportPacketFiles, reportSourceText, reviewReportData } from "../reviews/report-data.js";
 import { ReviewLibraryEntrySchema, reviewLibraryKind } from "@legalwork/types/reviews";
 import { CreateReviewSchema, EditReviewSchema, QueryReviewResultsSchema, RunReviewSchema, SaveReviewLibrarySchema, SavedReviewSchema, WaitReviewsSchema } from "../reviews/schema.js";
-import { listWorkspaces, resolveWorkspaceId, serverToken, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
-import { findProjectForDirectory } from "../workspace-path-match.js";
+import { findWorkspaceForDirectory, resolveWorkspaceId, serverToken, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 
 const id = z.string().uuid();
 const settingsArgs = z.strictObject({ reviewId: id.optional() });
@@ -80,7 +79,7 @@ function creationId(context: OpenCodeContext, input: z.infer<typeof createArgs>)
 
 async function call(context: OpenCodeContext, path: string, method = "GET", body?: unknown, resource: "reviews" | "project" | "files" = "reviews", timeoutMs = 60_000) {
   if (!serverUrl() || !serverToken() || !context.directory) throw new Error("A connected project is required.");
-  const workspace = await findProjectForDirectory(await listWorkspaces(), context.directory);
+  const workspace = await findWorkspaceForDirectory(context.directory);
   if (!workspace) throw new Error("This session is not in a registered project.");
   // Corpus queries carry this chat's identity so the server can verify outside-folder approvals.
   const auth = path === "/corpus/query" ? await workspaceToolHeaders(context) : { Authorization: `Bearer ${serverToken()}` };
