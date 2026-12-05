@@ -197,6 +197,8 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   const connectorImport = await importConnectorsIntoSharedRow(config, {
     runtimeConfigFile: legalworkRuntimeConfigFilePath(config),
     globalOpencodeConfigFile: globalOpenCodeConfigPath(),
+    // On demand, other projects fold in their own connectors on first use.
+    ...(config.engineProjectsOnDemand ? { workspaces: config.workspaces.slice(0, 1) } : {}),
   }).catch((error: unknown) => {
     console.warn(`[embedded] connector import skipped: ${error instanceof Error ? error.message : String(error)}`);
     return { imported: [] as string[] };

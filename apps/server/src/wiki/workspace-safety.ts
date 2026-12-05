@@ -23,14 +23,13 @@ function overlapError(): ApiError {
 export async function assertWikiFoldersIndependent(wikis: WikiRegistration[], workspaces: WorkspaceInfo[]): Promise<void> {
   if (wikis.length === 0) return;
   const wikiWorkspaceIds = new Set(wikis.map((wiki) => wiki.workspaceId));
-  const projectRoots: string[] = [];
-  for (const workspace of workspaces) {
-    if (workspace.workspaceType !== "local" || !workspace.path || (workspace.preset === "wiki" && wikiWorkspaceIds.has(workspace.id))) continue;
-    // Checked on every project request: reuse recent answers instead of two
-    // filesystem lookups per registered project per request.
-    projectRoots.push(await cachedCanonicalPath("folder", workspace.path, canonicalFolderPath));
-    if (workspace.contentPath) projectRoots.push(await cachedCanonicalPath("folder", workspace.contentPath, canonicalFolderPath));
-  }
+  // Checked on every project request: reuse recent answers instead of two
+  // filesystem lookups per registered project per request, and resolve the
+  // uncached ones concurrently rather than one after another.
+  const projectRoots = await Promise.all(workspaces
+    .filter(workspace => workspace.workspaceType === "local" && workspace.path && !(workspace.preset === "wiki" && wikiWorkspaceIds.has(workspace.id)))
+    .flatMap(workspace => [workspace.path, ...(workspace.contentPath ? [workspace.contentPath] : [])])
+    .map(path => cachedCanonicalPath("folder", path, canonicalFolderPath)));
   for (const wiki of wikis) {
     const root = await cachedCanonicalPath("folder", wiki.root, canonicalFolderPath);
     if (projectRoots.some((project) => overlaps(root, project))) throw overlapError();

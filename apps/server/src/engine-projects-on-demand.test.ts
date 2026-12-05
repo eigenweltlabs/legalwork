@@ -117,3 +117,41 @@ test("first use also runs the project's support-file check that start no longer 
   expect((await stat(join(config.workspaces[1]!.path, ".opencode"))).isDirectory()).toBe(true);
   expect(await admitted(config, 1)).toBe(true);
 });
+
+test("a project's legacy connector row is folded into the shared row on its first use, not at start", async () => {
+  const { root, config } = await fixture(3);
+  const previousXdg = process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME = join(root, "xdg");
+  cleanups.push(async () => { if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousXdg; });
+  const { writeRuntimeOpencodeConfig: write, readGlobalMcpMap, readRuntimeOpencodeConfig } = await import("./runtime-opencode-config-store.js");
+  const { importConnectorsIntoSharedRow } = await import("./mcp-shared-store.js");
+  const { legalworkRuntimeConfigFilePath } = await import("./legalwork-runtime-config.js");
+  const { globalOpenCodeConfigPath } = await import("./mcp.js");
+  const legacy = { type: "remote" as const, url: "https://legacy.example/mcp", disabled: false, oauth: {} };
+  await write(config, "ws_2", current => ({ ...current, mcp: { servers: { legacy } } }));
+  // Start: only the primary project's sources are imported.
+  await importConnectorsIntoSharedRow(config, { runtimeConfigFile: legalworkRuntimeConfigFilePath(config), globalOpencodeConfigFile: globalOpenCodeConfigPath(), workspaces: config.workspaces.slice(0, 1) });
+  expect((await readGlobalMcpMap(config)).legacy).toBeUndefined();
+  await writeLegalworkRuntimeConfigFile(config, "ws_0");
+  await activateEngineProject(config, config.workspaces[2]!);
+  expect((await readGlobalMcpMap(config)).legacy).toMatchObject({ url: "https://legacy.example/mcp" });
+  expect((await readRuntimeOpencodeConfig(config, "ws_2")).mcp?.servers?.legacy).toBeUndefined();
+});
+
+test("completed storage migrations are remembered in one file instead of re-reading every receipt", async () => {
+  const { root, config } = await fixture(2);
+  const { projectSessionMovesPending } = await import("./project-storage-sessions.js");
+  const { writeFile, rm: remove } = await import("node:fs/promises");
+  for (const workspace of config.workspaces) {
+    workspace.previousPath = join(root, `old-${workspace.id}`);
+    await writeFile(join(workspace.path, ".project-storage-migration.json"), JSON.stringify({ version: 1, id: workspace.id, source: workspace.previousPath, fingerprints: {}, complete: true, referencesComplete: true }));
+  }
+  expect(await projectSessionMovesPending(config)).toBe(false);
+  // The receipts are not read again once recorded as complete.
+  for (const workspace of config.workspaces) await remove(join(workspace.path, ".project-storage-migration.json"));
+  expect(await projectSessionMovesPending(config)).toBe(false);
+  // A project whose migration is not complete is still found.
+  const extra = join(root, "project-new"); await mkdir(extra);
+  config.workspaces.push({ id: "ws_new", name: "New", path: extra, preset: "starter", workspaceType: "local", previousPath: join(root, "old-new") });
+  await writeFile(join(extra, ".project-storage-migration.json"), JSON.stringify({ version: 1, id: "ws_new", source: join(root, "old-new"), fingerprints: {}, complete: false }));
+  expect(await projectSessionMovesPending(config)).toBe(true);
+});
