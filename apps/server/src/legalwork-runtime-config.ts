@@ -9,7 +9,8 @@ import { runtimeEngineConfiguration } from "./runtime-config-upgrade.js";
 import { permissionAction, permissionPatternMatches } from "./agent-sandbox/permissions.js";
 import { engineStorageDir, legalworkRuntimeConfigFilePath } from "./engine-storage.js";
 import { runtimeDbPath } from "./runtime-db.js";
-import { embeddedNativePluginBundle } from "./native-plugin-assets.js";
+import { embeddedNativePluginBundle, embeddedNativePluginBundles } from "./native-plugin-assets.js";
+import { COMBINED_PLUGIN_IMPLEMENTATION, COMBINED_PLUGIN_PREFIX, type CombinedPluginEntry } from "./combined-plugin-layout.js";
 import { resolveCapabilityLibrary } from "./capability-library.js";
 import { managedSettingsFileSchema, type ManagedSettingsFile } from "./managed-engine-settings.js";
 import { connectedConfigurationPath, connectedMcpServer, relocatedSupportReference, relocatedProviderFiles } from "./connected-project-config.js";
@@ -32,7 +33,7 @@ import { modelCatalogFor } from "./model-catalog.js";
  * runtime-DB write — unlike the previous OPENCODE_CONFIG_CONTENT env var,
  * which was frozen at spawn and reverted MCP state on each dispose.
  */
-import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { writeGeneratedConfigFile } from "./generated-config-file.js";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -153,28 +154,63 @@ async function bundledPluginSpec(absolutePath: string, config?: ServerConfig): P
     });
     const hash = createHash("sha256").update(content).digest("hex");
     const directory = join(runtimeStorageDir(config), "bundled-plugins", hash);
-    const destination = join(directory, basename(absolutePath));
-    await mkdir(directory, { recursive: true });
-    const existing = await readFile(destination).catch(error => {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-      throw error;
-    });
-    if (existing !== undefined) {
-      if (!existing.equals(content)) throw new Error("An immutable LegalWork plugin bundle was changed outside the application.");
-      return dirname(destination);
-    }
-    const temporary = `${destination}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, content, { mode: 0o600 });
-      try { await link(temporary, destination); }
-      catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-        if (!(await readFile(destination)).equals(content)) throw new Error("An immutable LegalWork plugin bundle was changed outside the application.");
-      }
-    } finally { await rm(temporary, { force: true }); }
-    return dirname(destination);
+    await stageImmutableFile(join(directory, basename(absolutePath)), content);
+    return directory;
   }
   return dirname(absolutePath);
+}
+
+/** Write a content-addressed plugin file once; an existing copy must be unchanged. */
+async function stageImmutableFile(destination: string, content: Buffer) {
+  await mkdir(dirname(destination), { recursive: true });
+  const existing = await readFile(destination).catch(error => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (existing !== undefined) {
+    if (!existing.equals(content)) throw new Error("An immutable LegalWork plugin bundle was changed outside the application.");
+    return;
+  }
+  const temporary = `${destination}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, content, { mode: 0o600 });
+    try { await link(temporary, destination); }
+    catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      if (!(await readFile(destination)).equals(content)) throw new Error("An immutable LegalWork plugin bundle was changed outside the application.");
+    }
+  } finally { await rm(temporary, { force: true }); }
+}
+
+/**
+ * The combined engine plugins (combined-plugin-layout.ts):
+ * their entry modules, shared implementation and first-use chunks are staged
+ * together as one content-addressed tree, so their relative imports resolve
+ * in the staged copy too.
+ */
+async function combinedPluginSpecs(config?: ServerConfig): Promise<Record<CombinedPluginEntry, string>> {
+  const source = dirname(dirname(legalworkPluginPath(COMBINED_PLUGIN_IMPLEMENTATION)));
+  let root = source;
+  if (config) {
+    const files = await readdir(source, { withFileTypes: true })
+      .then(entries => Promise.all(entries.filter(entry => entry.isDirectory() && entry.name.startsWith(COMBINED_PLUGIN_PREFIX))
+        .map(async entry => ({ name: entry.name, content: await readFile(join(source, entry.name, "index.js")) }))))
+      .catch(error => {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+        const embedded = embeddedNativePluginBundles(COMBINED_PLUGIN_PREFIX);
+        if (!embedded.length) throw error;
+        return embedded.map(file => ({ name: file.name, content: Buffer.from(file.content) }));
+      });
+    files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    const hash = createHash("sha256");
+    for (const file of files) hash.update(file.name).update("\0").update(createHash("sha256").update(file.content).digest("hex")).update("\0");
+    root = join(runtimeStorageDir(config), "bundled-plugins", hash.digest("hex"));
+    for (const file of files) await stageImmutableFile(join(root, file.name, "index.js"), file.content);
+  }
+  const at = (entry: CombinedPluginEntry) => join(root, entry);
+  return { "legalwork-plugins-common": at("legalwork-plugins-common"), "legalwork-plugins-sandbox": at("legalwork-plugins-sandbox"),
+    "legalwork-plugins-mandatory": at("legalwork-plugins-mandatory"), "legalwork-plugins-mandatory-tail": at("legalwork-plugins-mandatory-tail"),
+    "legalwork-plugins-original-capture": at("legalwork-plugins-original-capture") };
 }
 
 // Application defaults precede the selected project's native rules.
@@ -193,6 +229,7 @@ export async function buildLegalworkRuntimeSettings(
   systemOneSettings?: Awaited<ReturnType<typeof readSystemOneSettings>> | null,
 ) {
   const runtimeConfig = await memberRuntimeConfig(config, workspaceId);
+  const combined = await combinedPluginSpecs(config);
   const personalization = config
     ? await readGlobalPersonalizationSettings(config)
     : null;
@@ -312,10 +349,10 @@ export async function buildLegalworkRuntimeSettings(
     commands: { ...core.commands, ...runtimeConfig.commands },
     plugins: (await Promise.all([
       // The 24 shared LegalWork plugins as one engine plugin (combined-plugins.ts).
-      bundledPluginSpec(legalworkPluginPath("legalwork-plugins-common"), config),
+      combined["legalwork-plugins-common"],
       // The member's own plugins, unless the firm allows none.
       ...(config && (await appliedOrgPolicy(config, "plugins.allowCustom"))?.value === false ? [] : runtimePluginList(runtimeConfig).map(plugin => !workspace ? plugin : typeof plugin === "string" ? relocatedSupportReference(workspace, plugin) : { ...plugin, package: relocatedSupportReference(workspace, plugin.package) })),
-      ...(config?.agentSandboxEnabled ? [bundledPluginSpec(legalworkPluginPath("legalwork-plugins-sandbox"), config)] : []),
+      ...(config?.agentSandboxEnabled ? [combined["legalwork-plugins-sandbox"]] : []),
     ])).filter((item, index, list) => list.indexOf(item) === index),
     policies,
     mcp: { ...runtimeConfig.mcp, servers },
@@ -496,16 +533,17 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
     // Process-owned plugins as combined engine plugins, in the order they had as
     // separate plugins; the Effect-based image capture plugin stays separate.
     // Guards repeated from the shared document start once (combined-plugins.ts).
+    const combined = await combinedPluginSpecs(config);
     const mandatoryPlugins = [
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-plugins-mandatory"), config), options: { plugins: [
+      { package: combined["legalwork-plugins-mandatory"], options: { plugins: [
         { id: "legalwork.costs", options: { settingsPath, directory: join(runtimeStorageDir(config), "gateway-costs") } },
         { id: "legalwork.project-admission", options: { registryPath: nativeEngineProjectRegistryPath(config), protectedHostExecution: config.agentSandboxEnabled === true } },
         { id: "legalwork.product-scope" },
         { id: "legalwork.content-digest" },
         { id: "legalwork.history-images" },
       ] } },
-      await bundledPluginSpec(legalworkPluginPath("legalwork-tool-image-original-capture"), config),
-      { package: await bundledPluginSpec(legalworkPluginPath("legalwork-plugins-mandatory-tail"), config), options: { plugins: [
+      combined["legalwork-plugins-original-capture"],
+      { package: combined["legalwork-plugins-mandatory-tail"], options: { plugins: [
         { id: "legalwork.tool-image-originals" },
         { id: "legalwork.managed-config", options: { settingsPath, agentDefinitions: true } },
         { id: "legalwork.model-catalog", options: { connectionProviders: await orgChatProviderTemplates(config), azureCatalogPath: modelCatalogFor(config).engineFilePath } },
