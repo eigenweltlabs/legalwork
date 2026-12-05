@@ -463,7 +463,7 @@ test("model speeds and the recommendation follow decode speed measured on this m
     }
     const profile = service.deviceProfile();
     assert.deepEqual(profile.modelSpeeds["whisper-tiny"], { realTimeFactor: 0.25, measured: true });
-    assert.deepEqual(profile.modelSpeeds["whisper-small"], { realTimeFactor: 1.3, measured: false });
+    assert.deepEqual(profile.modelSpeeds["whisper-small"], { realTimeFactor: 1.48, measured: false });
     assert.equal(profile.modelSpeeds["whisper-large-v3"].realTimeFactor, 10.25);
     assert.equal(profile.recommendedModelId, "whisper-tiny", "Basic is not recommended where it is slower than real time");
 

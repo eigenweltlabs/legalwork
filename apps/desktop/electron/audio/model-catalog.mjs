@@ -30,9 +30,9 @@ function whisperFiles(name) {
  * friendly names). The middle "standard" and "premium" models are both far
  * more accurate than Whisper Base/Turbo on CPU for German legal audio, so the
  * old Base/Turbo entries were dropped. `plan: "premium"` marks a gated tier;
- * `relativeCost` is the measured compute per audio second relative to
- * whisper-tiny (4-vCPU Xeon, int8, 2 threads: real-time factor 0.20 / 1.05 /
- * 0.28 / 8.3); it only scales a speed measured on the user's own machine.
+ * `relativeCost` is the measured decode time per audio second relative to
+ * whisper-tiny (4-vCPU Xeon, int8, 2 threads: real-time factor 0.19 / 1.13 /
+ * 0.28 / about 8); it only scales a speed measured on the user's own machine.
  * `requiresFastDevice` additionally holds the heaviest model back to capable
  * machines.
  *
@@ -53,7 +53,7 @@ export const AUDIO_MODEL_CATALOG = [
   },
   {
     id: "whisper-small",
-    relativeCost: 5.2,
+    relativeCost: 5.9,
     label: "Basic",
     description: "Balanced accuracy.",
     kind: "whisper",
@@ -65,7 +65,7 @@ export const AUDIO_MODEL_CATALOG = [
   },
   {
     id: "parakeet-tdt-0.6b-v3",
-    relativeCost: 1.4,
+    relativeCost: 1.5,
     label: "Premium",
     description:
       "Best accuracy and real-time fast, on device. English and German with automatic punctuation.",
