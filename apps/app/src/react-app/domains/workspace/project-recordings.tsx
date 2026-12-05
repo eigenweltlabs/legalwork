@@ -13,6 +13,8 @@ import { RecordingRow } from "../recorder/recorder-pane";
 import { recordingTranscriptTab } from "../recorder/recording-transcript-tabs";
 import { useProjectItemDrag } from "../session/panel/panel-tab-destination";
 import { useRecorderStore } from "../recorder/recorder-store";
+import { ConfirmModal } from "@/react-app/design-system/modals/confirm-modal";
+import { useProjectSyncStore } from "./project-sync-store";
 
 export function ProjectRecordings(props: {
   projectId: string;
@@ -29,6 +31,9 @@ export function ProjectRecordings(props: {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  // In a shared project, removing a recording may take it from everyone: ask first.
+  const shared = useProjectSyncStore((state) => state.shared[props.projectId] === true);
+  const [removing, setRemoving] = useState<AudioRecordingMeta | null>(null);
   const desktop = isElectronRuntime();
   const linked = recordings.filter((item) => item.id !== active?.id && item.projectIds?.includes(props.projectId));
   const available = recordings.filter((item) => item.status !== "recording" && !item.projectIds?.includes(props.projectId) && item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
@@ -76,7 +81,7 @@ export function ProjectRecordings(props: {
         <ContextMenuItem disabled={finalizing} onClick={stop}><Square />{t("recorder.stop_recording")}</ContextMenuItem>
       </ContextMenuContent>
       </ContextMenu> : null}
-      {linked.map((recording) => <RecordingRow key={recording.id} recording={recording} workspaceTargets={[]} busy={pendingId !== null} onUnlink={() => { void setLink(recording.id, false); }} onOpen={() => props.onOpenRecording(recording)} onKeepOpen={() => props.onKeepRecordingOpen(recording)} onDragRecording={startDrag ? data => startDrag(data, recordingTranscriptTab(recording)) : undefined} />)}
+      {linked.map((recording) => <RecordingRow key={recording.id} recording={recording} workspaceTargets={[]} busy={pendingId !== null} onUnlink={() => { if (shared) setRemoving(recording); else void setLink(recording.id, false); }} onOpen={() => props.onOpenRecording(recording)} onKeepOpen={() => props.onKeepRecordingOpen(recording)} onDragRecording={startDrag ? data => startDrag(data, recordingTranscriptTab(recording)) : undefined} />)}
       {!linked.length && !active?.projectIds?.includes(props.projectId) ? <Surface className="flex min-h-24 items-center gap-3 rounded-xl border-border/60 px-4 py-4 text-xs leading-5 text-muted-foreground shadow-none">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60"><FileAudio className="size-4" /></span>
         <p>{loading ? t("projects.loading") : desktop ? t("recorder.project_empty") : t("recorder.desktop_required_body")}</p>
@@ -106,5 +111,8 @@ export function ProjectRecordings(props: {
         </div>
       </DialogContent>
     </Dialog>
+    <ConfirmModal open={removing !== null} variant="danger" title={t("recorder.unlink_shared_title", { title: removing?.title ?? "" })} message={t("recorder.unlink_shared_body")}
+      confirmLabel={t("recorder.unlink_project")} cancelLabel={t("common.cancel")} pending={pendingId !== null}
+      onCancel={() => setRemoving(null)} onConfirm={() => { const recording = removing; if (recording) void setLink(recording.id, false).then(() => setRemoving(null)); }} />
   </>;
 }

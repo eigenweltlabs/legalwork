@@ -2445,4 +2445,48 @@ describe("projects with folder connections (layout 2)", () => {
     const [stored] = projects.values();
     expect(JSON.stringify([...stored.connections.values()])).not.toContain("Nextcloud-ben");
   });
+
+  test("a project's recordings go as its own through the firm, never through a folder, only while Recordings is on", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    // Each computer's recorder: Anna's hands over her finished recording; Ben's takes in what arrived.
+    const calls: { who: string; folder: string; known: string[]; by: string | null; there: string[] }[] = [];
+    const recorder = (who: string, own: string[]) => ({
+      status: () => ({ enabled: false }), setLiveTranscript: () => ({ enabled: false }),
+      shareProjectRecordings: async (_projectId: string, folder: string, known: string[], by: string | null) => {
+        for (const id of own) {
+          await mkdir(join(folder, id), { recursive: true });
+          await writeFile(join(folder, id, "recording.json"), JSON.stringify({ title: "Kickoff", sharedBy: by }));
+          await writeFile(join(folder, id, "audio.webm"), "audio");
+          const past = new Date(Date.now() - 60_000);
+          for (const file of ["recording.json", "audio.webm"]) await utimes(join(folder, id, file), past, past);
+        }
+        const there = await readdir(folder).catch(() => []);
+        calls.push({ who, folder, known, by, there });
+        return there;
+      },
+    });
+    Object.assign(owner.config, { recorder: recorder("anna", ["rec_kickoff"]) });
+    Object.assign(member.config, { recorder: recorder("ben", []) });
+    const akte = await layoutTwoProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId], scope: { ...ALL, recordings: false } }));
+    await runProjectSync(owner.config, { platform });
+    expect(calls).toEqual([]);
+
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId], scope: { ...ALL, recordings: true } }));
+    await runProjectSync(owner.config, { platform });
+    const [stored] = projects.values();
+    expect(stored.record.scope).toMatchObject({ recordings: true, documents: false });
+    expect([...stored.files.values()].map((file) => file.path).sort()).toEqual(["recordings/rec_kickoff/audio.webm", "recordings/rec_kickoff/recording.json"]);
+    expect(calls.find((call) => call.who === "anna")).toMatchObject({ folder: join(akte.path, "recordings"), by: "Anna" });
+
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    expect(await readFile(join(copy.path, "recordings", "rec_kickoff", "audio.webm"), "utf8")).toBe("audio");
+    expect(calls.filter((call) => call.who === "ben").at(-1)).toMatchObject({ folder: join(copy.path, "recordings"), there: ["rec_kickoff"] });
+    expect([...(await projectSyncStore(member.config)).exportedRecordings((await projectSyncStore(member.config)).linkByWorkspace(copy.id)?.projectId ?? "")]).toEqual(["rec_kickoff"]);
+    // Nothing of it went into a folder of the project.
+    expect(await stat(join(workspaceContentPath(registered(member.config, copy.id)), "recordings")).catch(() => null)).toBeNull();
+  });
 });

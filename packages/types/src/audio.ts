@@ -256,6 +256,8 @@ export type AudioRecordingMeta = {
   speakerNames?: Record<string, string>;
   /** Explicit project associations; global recordings may remain unassigned. */
   projectIds?: string[];
+  /** A recording a colleague shared through a project: who shared it. */
+  sharedBy?: string;
   /** Completed workspace transcript copies kept in sync with this recording. */
   workspaceTranscriptPaths?: string[];
 };

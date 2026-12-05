@@ -189,8 +189,14 @@ Hidden files, `~$*` and `.DS_Store` are skipped.
 The project's Share dialog: people (Everyone in your firm / members) as on
 `origin/dev`, and "What is shared" as there: first **Folder connections**
 (each with its switch, on by default: colleagues get the connection, never a
-copy or new access), then reviews, notes, calendar, tasks and details (no
-documents row: the connections replace it; no recordings). Always in sight
+copy or new access), then reviews, notes, recordings, calendar, tasks and
+details (no documents row: the connections replace it). Recordings are the
+project's, never a folder's: the recorder keeps finished linked recordings in
+step with `<project home>/recordings/<id>/` (files plus `recording.json`,
+never paths), which syncs with the firm's project file storage
+(`project_files`, scope `recordings`); a colleague's recorder takes them in
+as the project's, marked `sharedBy`. One gone from either side leaves the
+other (a computer's own recording only leaves the project). Always in sight
 below it: each folder only on this computer, which cannot be shared, with
 **Copy into Legal storage…**, and who can't open an included Legal storage
 folder. A local folder in a sync app's

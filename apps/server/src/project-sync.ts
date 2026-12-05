@@ -49,7 +49,7 @@ import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { syncCalendarSubscriptions } from "./calendar/subscriptions.js";
 import { ApiError } from "./errors.js";
 import type { StorageAdapter } from "./file-storage/common.js";
-import { fileKey, hashFile, moveToSyncTrash, syncExcluded, syncProjectFiles, type BatchRemote, type LocalEntry } from "./project-file-sync.js";
+import { fileKey, hashFile, moveToSyncTrash, syncExcluded, syncProjectFiles, type BatchRemote, type FileSyncResult, type LocalEntry } from "./project-file-sync.js";
 import { LocalTree } from "./project-local-tree.js";
 import { projectSyncV2, projectSyncV2Limits } from "./project-sync-v2.js";
 import { pendingReviewChanges, reviewDocumentKeys, syncProjectReviews } from "./project-review-sync.js";
@@ -64,6 +64,7 @@ import {
 } from "./project-store.js";
 import {
   projectSyncStore,
+  recordingsBase,
   type FieldChange,
   type ProjectLink,
   type ProjectSyncOp,
@@ -141,11 +142,11 @@ export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
 };
 
 /**
- * A layout 2 project has no folder of documents, nor recordings of its own:
- * its folders go as connections, each with its own switch. Its notes,
- * reviews, tasks, calendar and details go as its owner chooses.
+ * A layout 2 project has no folder of documents: its folders go as
+ * connections, each with its own switch. Its notes, reviews, recordings,
+ * tasks, calendar and details go as its owner chooses.
  */
-const layoutTwoScope = (scope: ProjectSyncScope): ProjectSyncScope => ({ ...scope, documents: false, recordings: false });
+const layoutTwoScope = (scope: ProjectSyncScope): ProjectSyncScope => ({ ...scope, documents: false });
 const LAYOUT_TWO_SCOPE = layoutTwoScope(DEFAULT_PROJECT_SCOPE);
 /** A layout 2 project's notes, in its own folder. */
 const isNote = (path: string) => /^[^/]+\.md$/i.test(path);
@@ -925,6 +926,36 @@ async function exportRecordings(config: ServerConfig, store: ProjectSyncStore, l
   }
 }
 
+/**
+ * A layout 2 project's recordings: the recorder's own, in step with a copy in
+ * the project's folder (`recordings/<id>/`) that syncs with the firm's
+ * project storage. The recorder hands over what is finished, takes in what
+ * arrived, and lets go of what left elsewhere.
+ */
+async function syncRecordings(
+  config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, store: ProjectSyncStore, link: ProjectLink,
+  workspace: WorkspaceInfo, runner: { name: string | null }, uploadOnly: boolean,
+): Promise<FileSyncResult | null> {
+  const share = config.recorder?.shareProjectRecordings;
+  if (!share) return null;
+  const folder = join(workspace.path, "recordings");
+  const inStep = async () => store.setSharedRecordings(link.projectId, await share(link.workspaceId, folder, [...store.exportedRecordings(link.projectId)], runner.name));
+  await inStep();
+  const result = await syncProjectFiles({
+    root: workspace.path,
+    remote: platform.storage(client, link.projectId, store.remoteIndex(link.projectId)),
+    base: store.fileBase(recordingsBase(link.projectId)),
+    includes: (path) => /^recordings\//i.test(path),
+    reconcile: !uploadOnly,
+    signal: client.signal,
+    allowDeletions: link.allowDeletions,
+    label: runner.name ?? "LegalWork",
+    maxFileBytes: PROJECT_MAX_FILE_BYTES,
+  });
+  if (!uploadOnly) await inStep();
+  return result;
+}
+
 async function syncDocuments(
   config: ServerConfig,
   platform: ProjectSyncPlatform,
@@ -952,7 +983,7 @@ async function syncDocuments(
   }
   // Items are listed whole each round: nothing says when they changed.
   const reconcile = !uploadOnly && (items || link.filesReconciledAt === null || link.filesReconciledAt !== link.remoteUpdatedAt);
-  if (scope.recordings) await exportRecordings(config, store, link, workspaceContentPath(workspace));
+  if (scope.recordings && !items) await exportRecordings(config, store, link, workspaceContentPath(workspace));
   if (!scope.reviews) store.clearReviewBase(link.projectId);
   let rewound = false;
   const index: RemoteFileIndex = { ...store.remoteIndex(link.projectId), rewound: () => { rewound = true; } };
@@ -1024,8 +1055,11 @@ async function syncDocuments(
       label,
       maxFileBytes: PROJECT_MAX_FILE_BYTES,
     });
-    for (const conflict of files.conflicts) store.addConflict(link.projectId, conflict.path, conflict.copyPath);
-    const arrivedHere = files.downloaded + files.removedLocal + files.conflicts.length + (reviews ? reviews.downloaded + reviews.removedLocal : 0);
+    // A layout 2 project's recordings go as its own, through the firm's project storage: never through a folder.
+    const recordings = items && scope.recordings ? await syncRecordings(config, platform, client, store, link, workspace, runner, uploadOnly) : null;
+    for (const conflict of [...files.conflicts, ...recordings?.conflicts ?? []]) store.addConflict(link.projectId, conflict.path, conflict.copyPath);
+    const arrivedHere = files.downloaded + files.removedLocal + files.conflicts.length + (reviews ? reviews.downloaded + reviews.removedLocal : 0)
+      + (recordings ? recordings.downloaded + recordings.removedLocal : 0);
     if (arrivedHere > 0) {
       const counts = contentRevisions.get(keyOf(config)) ?? new Map<string, number>();
       counts.set(link.workspaceId, (counts.get(link.workspaceId) ?? 0) + 1);
@@ -1047,9 +1081,9 @@ async function syncDocuments(
       lastSyncAt: Date.now(),
       lastError: null,
       report: {
-        pending: files.pending + (reviews?.pending ?? 0),
-        skipped: files.skipped.map(({ path, reason }) => ({ path, reason })),
-        heldDeletions: files.heldDeletions,
+        pending: files.pending + (reviews?.pending ?? 0) + (recordings?.pending ?? 0),
+        skipped: [...files.skipped, ...recordings?.skipped ?? []].map(({ path, reason }) => ({ path, reason })),
+        heldDeletions: files.heldDeletions + (recordings?.heldDeletions ?? 0),
       },
     });
     if (moved(reviews)) scheduleProjectSync(config);

@@ -605,8 +605,8 @@ function ProjectShareDialog(props: {
   };
 
   const lastSync = formatTaskDateTime(data?.lastSyncAt);
-  // A project with folder connections shares them, each with its own switch, instead of documents; it has no recordings of its own.
-  const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents" && row.key !== "recordings") : SCOPE_ROWS;
+  // A project with folder connections shares them, each with its own switch, instead of documents.
+  const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents") : SCOPE_ROWS;
   // A folder only on this computer has no connection to share: it shows apart, always, with Copy into LegalStorage.
   const connected = (folders ?? []).filter((folder) => !onlyHere(legalStorage.drives, folder));
   const included = connected.filter(sharedNow).length;

@@ -318,6 +318,9 @@ function toLink(row: Row): ProjectLink {
   };
 }
 
+/** Where a layout 2 project's recordings keep what both sides last agreed, apart from its notes'. */
+export const recordingsBase = (projectId: string) => `${projectId}#recordings`;
+
 export class ProjectSyncStore {
   private constructor(private readonly db: SqliteHandle) {}
 
@@ -406,8 +409,10 @@ export class ProjectSyncStore {
   removeLink(workspaceId: string): void {
     const link = this.linkByWorkspace(workspaceId);
     if (!link) { this.releaseCopy(workspaceId); return; }
-    this.db.run("DELETE FROM project_file_base WHERE project_id = ?", [link.projectId]);
-    this.db.run("DELETE FROM project_file_base_text WHERE project_id = ?", [link.projectId]);
+    for (const id of [link.projectId, recordingsBase(link.projectId)]) {
+      this.db.run("DELETE FROM project_file_base WHERE project_id = ?", [id]);
+      this.db.run("DELETE FROM project_file_base_text WHERE project_id = ?", [id]);
+    }
     this.db.run("DELETE FROM project_review_base WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_remote_files WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_remote_seq WHERE project_id = ?", [link.projectId]);
@@ -635,6 +640,19 @@ export class ProjectSyncStore {
         .all("SELECT recording_id FROM project_recording_exports WHERE project_id = ?", [projectId])
         .map((row) => text(row.recording_id)),
     );
+  }
+
+  /** A layout 2 project's recordings shared now (the recorder's step in project sync), in place of those before. */
+  setSharedRecordings(projectId: string, recordingIds: string[], now: number = Date.now()): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.run("DELETE FROM project_recording_exports WHERE project_id = ?", [projectId]);
+      for (const id of recordingIds) this.db.run("INSERT OR IGNORE INTO project_recording_exports (project_id, recording_id, exported_at) VALUES (?, ?, ?)", [projectId, id, now]);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   markRecordingExported(projectId: string, recordingId: string, now: number = Date.now()): void {
