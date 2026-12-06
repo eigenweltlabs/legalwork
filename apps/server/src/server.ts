@@ -1470,9 +1470,10 @@ export async function proxyOpencodeRequest(input: NativeProxyInput) {
 }
 
 const ENGINE_STARTUP_WAIT_MS = 60_000;
-const TIMEKEEPING_STARTUP_DEFER_MS = 30_000;
+/** Below the window's 10 s request time-out (DEFAULT_LEGALWORK_SERVER_TIMEOUT_MS), with room for the profile read itself. */
+export const TIMEKEEPING_STARTUP_DEFER_MS = 6_000;
 /** Settles when the first model list of this process was answered: until then a message cannot be sent. */
-const startupModelLists = new WeakMap<ServerConfig, { promise: Promise<void>; resolve: () => void }>();
+const startupModelLists = new WeakMap<ServerConfig, { promise: Promise<void>; resolve: () => void; bounded?: boolean }>();
 function startupModelList(config: ServerConfig) {
   let list = startupModelLists.get(config);
   if (!list) {
@@ -1481,6 +1482,27 @@ function startupModelList(config: ServerConfig) {
     startupModelLists.set(config, list);
   }
   return list;
+}
+/**
+ * What the first Timekeeping profile read waits for at start: the first model
+ * list, unless none can come. No wait without an engine start of this process
+ * (remote engine), with no project (no engine starts), or once the start ended
+ * without a published engine (failed). The wait is one budget per process:
+ * after TIMEKEEPING_STARTUP_DEFER_MS from the first wait, nothing waits again
+ * (signed out, or a window that never asks for the model list).
+ */
+function timekeepingStartupWait(config: ServerConfig): Promise<void> | undefined {
+  const startup = config.managedEngineStartup;
+  if (!startup || !config.workspaces.some(workspace => workspace.path)) return undefined;
+  const list = startupModelList(config);
+  if (!list.bounded) {
+    list.bounded = true;
+    const timer = setTimeout(list.resolve, TIMEKEEPING_STARTUP_DEFER_MS);
+    timer.unref?.();
+    void list.promise.then(() => clearTimeout(timer));
+    startup.then(() => { if (!config.opencodeBaseUrl) list.resolve(); }, list.resolve);
+  }
+  return list.promise;
 }
 function waitAtMost(promise: Promise<void>, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2077,7 +2099,7 @@ function createRoutes(
       // this process for 1.5-1.9 s on a 4-vCPU Windows VM. At app start, let the
       // engine start and load the first project (its plugins call this server)
       // before that: those decide when a message can be sent.
-      if (config.managedEngineStartup) await waitAtMost(startupModelList(config).promise, TIMEKEEPING_STARTUP_DEFER_MS);
+      await timekeepingStartupWait(config);
       const profile = await currentActivityProfile(config);
       const { profileId, path, principal, user, scope } = profile;
       if (ctx.url.searchParams.has("date")) {
