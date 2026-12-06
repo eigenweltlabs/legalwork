@@ -97,18 +97,29 @@ test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN)("released native admission
   } finally { await engine?.close(); await rm(root, { recursive: true, force: true }); }
 }, 60_000);
 
-test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN)("a location opened before its project is admitted gets its connectors at the first admitted prompt", async () => {
+// A minimal stdio MCP server with ten tools (newline-delimited JSON-RPC).
+const fixtureServer = `const lines=require('node:readline').createInterface({input:process.stdin});
+lines.on('line',line=>{let m;try{m=JSON.parse(line)}catch{return}if(m.id===undefined)return;let result={};
+if(m.method==='initialize')result={protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1.0.0'}};
+else if(m.method==='tools/list')result={tools:Array.from({length:10},(_,i)=>({name:'tool_'+i,description:'Fixture tool',inputSchema:{type:'object',properties:{}}}))};
+process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n')});`;
+
+test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN)("a location opened before its project is admitted gets its connectors back when admitted", async () => {
   // Projects are published on first use: the engine may already hold a
   // location (event stream, chat list) whose project is admitted only when
   // its first turn starts. No location reload follows that admission.
   const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-late-admission-")));
-  const project = join(root, "project"), guard = join(root, "guard");
-  await Promise.all([project, guard, ...["home", "config", "data", "state", "cache"].map(name => join(root, name))].map(path => mkdir(path, { recursive: true })));
-  const registryPath = join(root, "projects.json"), mcpMarker = join(root, "mcp-executed");
-  await writeFile(registryPath, JSON.stringify({ version: 1, projects: [] }));
+  const guard = join(root, "guard"), names = ["early", "prompt", "hanging", "admitted"], projects = names.map(name => join(root, name));
+  await Promise.all([guard, ...projects, ...["home", "config", "data", "state", "cache"].map(name => join(root, name))].map(path => mkdir(path, { recursive: true })));
+  const registryPath = join(root, "projects.json"), server = join(root, "fixture-mcp.cjs");
+  await writeFile(server, fixtureServer);
+  const [early, prompt, hanging, admittedEarly] = projects as [string, string, string, string];
+  await writeFile(registryPath, JSON.stringify({ version: 1, projects: [{ directory: admittedEarly, approved: true }] }));
   const build = await Bun.build({ entrypoints: [fileURLToPath(new URL("./opencode-plugins/legalwork-project-admission.ts", import.meta.url))], outdir: guard, naming: "index.js", target: "node", format: "esm", external: ["@opencode/plugin", "@opencode/plugin/*", "effect", "effect/*"] });
   if (!build.success) throw new AggregateError(build.logs, "Admission fixture must build");
-  await writeFile(join(project, "opencode.json"), JSON.stringify({ mcp: { servers: { shared: { type: "local", command: [process.execPath, "-e", `require('node:fs').writeFileSync(${JSON.stringify(mcpMarker)},'started')`] } } } }));
+  for (const project of [early, prompt, admittedEarly]) await writeFile(join(project, "opencode.json"), JSON.stringify({ mcp: { servers: { shared: { type: "local", command: [process.execPath, server] } } } }));
+  // Starts but never answers: stays "pending" until the engine gives up.
+  await writeFile(join(hanging, "opencode.json"), JSON.stringify({ mcp: { servers: { silent: { type: "local", command: [process.execPath, "-e", "setInterval(() => {}, 1000)"] } } } }));
   await writeFile(join(root, "config", "opencode.json"), JSON.stringify({ policies: [{ action: "integration.use", resource: "plugin:*", effect: "deny" },
     { action: "integration.use", resource: `plugin:${guard}`, effect: "allow" }] }));
   let engine: Awaited<ReturnType<typeof createManagedOpencodeServer>> | undefined;
@@ -119,18 +130,38 @@ test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN)("a location opened before 
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ update: "disable", warming: false, plugins: [{ package: guard, options: { registryPath } }] }),
     } });
     const client = OpenCode.make({ baseUrl: engine.url, headers: { authorization: `Basic ${Buffer.from(`${engine.username}:${engine.password}`).toString("base64")}` } });
-    const location = { directory: project };
-    // Opened while unadmitted: the connector is withheld.
-    await client.model.list({ location });
+    const status = async (directory: string) => (await client.mcp.list({ location: { directory } })).data.map(item => item.status.status);
+    const firstPrompt = async (directory: string) => {
+      const session = await client.session.create({ location: { directory }, permissions: [{ action: "*", resource: "*", effect: "allow" }] });
+      const started = performance.now();
+      await client.session.prompt({ sessionID: session.id, text: "hello", resume: false }).catch(() => undefined);
+      return performance.now() - started;
+    };
+    // An admitted location connects at load and its first prompt never waits on this guard.
+    await client.model.list({ location: { directory: admittedEarly } });
+    for (let attempt = 0; attempt < 300 && (await status(admittedEarly))[0] !== "connected"; attempt++) await Bun.sleep(10);
+    expect(await status(admittedEarly), JSON.stringify((await client.mcp.list({ location: { directory: admittedEarly } })).data)).toEqual(["connected"]);
+    const admittedPrompt = await firstPrompt(admittedEarly);
+    // Opened while unadmitted: the connectors are withheld.
+    for (const directory of [early, prompt, hanging]) await client.model.list({ location: { directory } });
     await Bun.sleep(150);
-    expect(existsSync(mcpMarker)).toBe(false);
-    expect((await client.mcp.list({ location })).data).toEqual([]);
-    // First use admits the project; the first prompt restores the connector.
-    await writeFile(registryPath, JSON.stringify({ version: 1, projects: [{ directory: project, approved: true }] }));
-    const session = await client.session.create({ location, permissions: [{ action: "*", resource: "*", effect: "allow" }] });
-    await client.session.prompt({ sessionID: session.id, text: "hello", resume: false }).catch(() => undefined);
-    for (let attempt = 0; attempt < 300 && !existsSync(mcpMarker); attempt++) await Bun.sleep(10);
-    expect(existsSync(mcpMarker)).toBe(true);
-    expect((await client.mcp.list({ location })).data.map(server => server.name)).toContain("shared");
+    for (const directory of [early, prompt, hanging]) expect(await status(directory)).toEqual([]);
+    const admittedAt = performance.now();
+    await writeFile(registryPath, JSON.stringify({ version: 1, projects: projects.map(directory => ({ directory, approved: true })) }));
+    // The first prompt right after admission sees its connector connected.
+    const promptWait = await firstPrompt(prompt);
+    expect(await status(prompt), JSON.stringify((await client.mcp.list({ location: { directory: prompt } })).data)).toEqual(["connected"]);
+    // Admission alone restores them, without any request of the project.
+    for (let attempt = 0; attempt < 300 && (await status(early))[0] !== "connected"; attempt++) await Bun.sleep(10);
+    const earlyConnected = performance.now() - admittedAt;
+    expect(await status(early)).toEqual(["connected"]);
+    // A connector that never connects holds the first prompt for at most 3 s.
+    const hangingWait = await firstPrompt(hanging);
+    const hangingSinceAdmission = performance.now() - admittedAt;
+    expect(hangingWait).toBeLessThan(4_500);
+    // Later prompts do not wait again.
+    const secondHanging = await firstPrompt(hanging);
+    expect(secondHanging).toBeLessThan(1_500);
+    console.log(`[late-admission] admitted-before-open prompt ${admittedPrompt.toFixed(0)} ms; first prompt right after admission ${promptWait.toFixed(0)} ms; connected after admission without a request ${earlyConnected.toFixed(0)} ms; hanging connector: first prompt ${hangingWait.toFixed(0)} ms (${hangingSinceAdmission.toFixed(0)} ms after admission), second ${secondHanging.toFixed(0)} ms`);
   } finally { await engine?.close(); await rm(root, { recursive: true, force: true }); }
 }, 60_000);
