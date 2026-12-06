@@ -99,7 +99,7 @@ mock.module("../src/app/lib/desktop", () => ({
   audioSystemDictationGet: async () => status, audioSystemDictationOpenSettings: noop, audioSystemDictationReadiness: noop,
   audioSystemDictationRepairPermission: noop, audioSystemDictationRequestPermission: noop, audioSystemDictationSetEnabled: noop,
   audioSystemDictationSetAppearance: noop, audioSystemDictationSetShortcut: noop, audioSystemDictationSetShortcutCapture: noop,
-  audioLiveTranscriptStart: async (root: string) => { liveShareStarts.push(root); return { ok: true, fileName: "live-call-transcript.md" }; }, audioLiveTranscriptStop: noop, audioImportStart: noop, audioImportSource: noop, audioImportFinish: noop, audioTranscriptionResume: noop, audioRecordingAudioRead: noop,
+  audioLiveTranscriptStart: async (root: string) => { liveShareStarts.push(root); return { ok: true, fileName: "live-call-transcript.md" }; }, audioLiveTranscriptStop: noop, audioImportStart: noop, audioImportStop: noop, audioImportSource: noop, audioImportFinish: noop, audioTranscriptionResume: noop, audioRecordingAudioRead: noop,
   audioRecordingRename: noop, audioRecordingSaveToWorkspace: noop, desktopBridge: {},
 }));
 const { useRecorderStore: store, isCloudAvailabilityError, isTranscriptionReady } = await import("../src/react-app/domains/recorder/recorder-store");
