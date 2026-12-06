@@ -315,6 +315,13 @@ export function useSessionScrollController(
     [scrollToBottom],
   );
 
+  // The user's own message: a view at the end follows it and its answer. A
+  // reader scrolled up keeps the place and the loaded history; "Jump to
+  // latest" stays and leads to the new message.
+  const followOwnSend = useCallback(() => {
+    if (isStickyBottom(selectedSessionId)) scrollToBottom("auto");
+  }, [scrollToBottom, selectedSessionId]);
+
   const jumpToMessage = useCallback((messageId: string, behavior: ScrollBehavior = "auto") => {
     const container = options.containerRef.current;
     if (!container) return false;
@@ -470,6 +477,7 @@ export function useSessionScrollController(
     markScrollGesture,
     scrollToBottom,
     jumpToLatest,
+    followOwnSend,
     jumpToStartOfMessage,
     jumpToMessage,
   };
