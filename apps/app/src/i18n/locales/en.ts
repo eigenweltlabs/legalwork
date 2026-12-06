@@ -6459,6 +6459,7 @@ export default {
   "recorder.transcript_incomplete": "Transcript incomplete: {transcribed} of {total}",
   "recorder.transcript_incomplete_detail": "This transcript is incomplete: it covers {transcribed} of {total}. Select Resume transcription in Recorder to transcribe the rest.",
   "recorder.transcript_incomplete_saved": "Transcription stopped early. The transcript was saved as incomplete ({transcribed} of {total}); select Resume transcription to finish it.",
+  "recorder.transcript_incomplete_memory": "Transcription stopped at {transcribed} of {total}: the selected model needs more memory than this computer has free. Choose a smaller model in Recorder, then select Resume transcription to transcribe the rest.",
   "recorder.resume_transcription": "Resume transcription",
   "recorder.import_transcribing_hint": "Decoding and transcribing on-device — long files can take a moment.",
   "recorder.import_no_model": "Install a transcription model first (Settings → Recorder).",

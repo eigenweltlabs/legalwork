@@ -20,6 +20,8 @@ Imports share the computer with the rest of LegalWork. Only one heavy background
 
 If the transcription engine stops, or LegalWork is closed before a local transcript is finished, the recording is saved as **Transcript incomplete** with how far it reaches; it is never shown as a finished transcript. Select **Resume transcription** in the recording's row to transcribe the rest with the selected model. Resume is available for imported files and for recordings saved as one audio file; a recording with separate microphone and system-audio files keeps what was transcribed.
 
+If the selected model needs more memory than the computer has free (for example **Maximum** on a computer with 8 GB of memory), parts of the audio cannot be transcribed. The recording is then also saved as **Transcript incomplete**, with a note that the model needs more memory. Choose a smaller model in Recorder, then select **Resume transcription**: it continues where the text stops, with the model now selected.
+
 **Save to workspace** or the project-linking action makes the recording/transcript available in the selected project. Check the destination rather than assuming every global recording belongs to the current matter. Rename recordings to make them findable. Deleting a recording is distinct from deleting a downloaded model.
 
 In the transcript panel, select a transcript segment to inspect it alongside playback and use **Copy transcript** when needed. Speaker detection runs automatically; speaker labels can be provisional until processing finishes. After recording, use **Speaker settings** to rename people or assign segments correctly; reassigning all of a speaker's segments affects every segment with that label. A detected speaker number is not proof of a person's identity.

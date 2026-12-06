@@ -1116,12 +1116,18 @@ function applyEvent(
       });
       if (entry.deletedSessionIds.has(id)) return;
       const view = projectMessage(id, native);
+      // The snapshot's status is from its own (older) read. The read of a
+      // step's message often answers after the turn's idle event; seeding the
+      // window with the old busy status then started the run again, and the
+      // idle snapshot that follows cannot end a run this window marks active.
+      const status = cache.getQueryData<SessionStatus>(statusKey(workspaceId, id));
       cache.setQueryData<LegalworkSessionSnapshot>(
         snapshotKey(workspaceId, id),
         (current) =>
           current
             ? {
                 ...current,
+                ...(status ? { status } : {}),
                 messages: recentMessages([
                   ...current.messages.filter(
                     (message) => message.info.id !== messageID,
@@ -1941,6 +1947,15 @@ export function seedTodoState(
   queryClient.setQueryData(key, todos);
 }
 
+/**
+ * Activity records whose run only a snapshot's busy status started, with no
+ * event or status read since (any of those replaces the record). A snapshot
+ * read before the turn's idle event can answer after it; the idle snapshot
+ * that follows must then end that run. A run an event or a read started stays
+ * protected from older idle snapshots.
+ */
+const runsFromSnapshots = new WeakSet<object>();
+
 export function seedSessionState(
   workspaceId: string,
   snapshot: LegalworkSessionSnapshot,
@@ -1951,6 +1966,9 @@ export function seedSessionState(
   const incoming = snapshotToUIMessages(snapshot);
   const existing = queryClient.getQueryData<UIMessage[]>(key);
 
+  const activityRecord = () =>
+    useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId]?.[snapshot.session.id];
+  const before = activityRecord();
   useSessionActivityStore
     .getState()
     .seedSessionRun(
@@ -1959,6 +1977,12 @@ export function seedSessionState(
       snapshot.status,
       assistantOutputAfterLatestUser(incoming),
     );
+  const after = activityRecord();
+  if (after?.runActive && isLiveStatus(snapshot.status)) {
+    if (!before?.runActive || runsFromSnapshots.has(before)) runsFromSnapshots.add(after);
+  } else if (after?.runActive && before && runsFromSnapshots.has(before)) {
+    useSessionActivityStore.getState().setRunStatus(workspaceId, snapshot.session.id, snapshot.status);
+  }
 
   // The snapshot's revert cursor is authoritative: messages at/after it are
   // reverted server-side, so the cache must not keep them alive (a later
