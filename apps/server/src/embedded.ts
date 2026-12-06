@@ -32,7 +32,7 @@ import {
   legalworkMandatoryRuntimeConfigContent,
 } from "./legalwork-runtime-config.js";
 import { globalOpenCodeConfigPath } from "./mcp.js";
-import { importConnectorsIntoSharedRow } from "./mcp-shared-store.js";
+import { importConnectorsAtStart } from "./mcp-shared-store.js";
 import { prepareManagedOpencodeDependencies } from "./managed-opencode-dependencies.js";
 import { prepareManagedOpencodeEngineDb } from "./managed-opencode-db.js";
 import { refreshEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
@@ -207,11 +207,11 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   // Desktop connectors are shared by every workspace. Fold what earlier builds
   // stored per workspace or in files into the shared row before the engine
   // config file is built from it, so nothing already connected disappears.
-  const connectorImport = await importConnectorsIntoSharedRow(config, {
+  // On demand, every project is folded once per profile; afterwards only the
+  // primary one at start, the others on their first use.
+  const connectorImport = await importConnectorsAtStart(config, {
     runtimeConfigFile: legalworkRuntimeConfigFilePath(config),
     globalOpencodeConfigFile: globalOpenCodeConfigPath(),
-    // On demand, other projects fold in their own connectors on first use.
-    ...(config.engineProjectsOnDemand ? { workspaces: config.workspaces.slice(0, 1) } : {}),
   }).catch((error: unknown) => {
     console.warn(`[embedded] connector import skipped: ${error instanceof Error ? error.message : String(error)}`);
     return { imported: [] as string[] };
