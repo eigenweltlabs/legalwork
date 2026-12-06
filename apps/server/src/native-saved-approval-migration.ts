@@ -51,7 +51,23 @@ async function finish(prepared: SavedNativeApprovalMigration) {
 
 
 type Snapshot = { columns: string[]; rows: Array<Record<string, unknown>>; projects: Array<Record<string, unknown>>; directories: Array<Record<string, unknown>> };
+// SQLite's primary result codes SQLITE_BUSY (5) and SQLITE_IOERR (10), from bun:sqlite (errno) or node:sqlite (errcode).
+const transientSqliteError = (error: unknown) => {
+  const code = error instanceof Error && "errno" in error ? error.errno : error instanceof Error && "errcode" in error ? error.errcode : undefined;
+  return typeof code === "number" && [5, 10].includes(code & 0xff);
+};
+// On Windows an engine that was just stopped can still map the database's -shm file for a moment; opening the
+// database then fails with SQLITE_IOERR_TRUNCATE. Retry such transient errors for a few seconds.
 async function snapshot(path: string): Promise<Snapshot> {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await readSnapshot(path); }
+    catch (error) {
+      if (attempt === 10 || !transientSqliteError(error)) throw error;
+      await new Promise(resolve => setTimeout(resolve, attempt * 100));
+    }
+  }
+}
+async function readSnapshot(path: string): Promise<Snapshot> {
   const db = await openSqliteReadonly(path);
   try {
     const tables = new Set(db.all("SELECT name FROM sqlite_master WHERE type='table'").map(row => row.name));
