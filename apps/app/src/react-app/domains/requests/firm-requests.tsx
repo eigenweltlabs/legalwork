@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Building2, Server, ArrowDownUp, UserRound } from "lucide-react";
-import { RequestsInboxView, RequestPerson, serverLabels } from "./requests-view";
+import { RequestsInboxView, serverLabels } from "./requests-view";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import {
   firmQueryScope,
@@ -19,6 +19,7 @@ import { FilterSelect } from "@/components/filter-select";
 import { useTaskMembers } from "../tasks/tasks-queries";
 import { PageLoading, PageLoadingSpinner } from "@/components/page";
 import { t } from "@/i18n";
+import { RequestAssignee } from "./request-assignee";
 import { RequestDetailView } from "./request-detail";
 
 export function FirmRequestsPage({
@@ -136,6 +137,7 @@ function RequestsWorkspace(connection: RequestConnection & {workspaceId: string;
         {...connection}
         server={server}
         id={id}
+        members={members ?? []}
         chatOnLoad={params.get("action")==="chat" ? ()=>{change({action:""},true);startChat(server,id);} : undefined}
         back={target()} onBack={embedded ? () => change({server:"",request:""}) : undefined} visible={connection.visible}
       />
@@ -155,7 +157,7 @@ function RequestsWorkspace(connection: RequestConnection & {workspaceId: string;
     onPage={n=>{const value=n>number ? data?.nextCursor : data?.previousCursor;if(n===0||value)change({page:String(n),cursor:value||""});}}
     feedback={result.isError ? <p role="alert" className="text-sm text-destructive">{t("requests.failed")}</p> : result.isPending ? <PageLoading><PageLoadingSpinner/></PageLoading> : null}
     link={row=><Link to={target(row)} onClick={embedded ? e=>{e.preventDefault();change({server:row.server,request:row.id});}:undefined}>{row.subject}</Link>}
-    assignee={row=><RequestAssignee id={row.assignee} account={account} members={members}/>} onChat={startChat}
+    assignee={row=><RequestAssignee connection={connection} server={row.server} request={row} members={members ?? []}/>} onChat={startChat}
     filters={<><FilterSelect icon={Server} label={t("requests.server_filter")} disabled={!page || Boolean(result.error)} value={serverFilter || "__all__"} active={Boolean(serverFilter)}
             options={[{value:"__all__",label:t("requests.all_servers")}, ...serverOptions]}
             onChange={value => filter({serverFilter:value === "__all__" ? "" : value})} />
@@ -170,10 +172,4 @@ function RequestsWorkspace(connection: RequestConnection & {workspaceId: string;
             onChange={value => filter({sort:value === "subject" || value === "status" ? value : "createdAt", direction:value==="desc"?"desc":"asc"})} />
 </>}/>
   </main>;
-}
-function RequestAssignee({id,account,members}: {id?: string|null;account:EigenweltAccountIdentity;members?:{userId:string;name:string|null;email:string|null}[]}) {
-  const member = id ? members?.find(m => m.userId === id) : undefined;
-  const self = Boolean(id && id === account.userId);
-  const name = self ? account.userName || account.userEmail : member?.name || member?.email;
-  return <RequestPerson assigned={Boolean(id)} name={name} label={self ? t("tasks.assignee_you") : name || t(id ? "requests.assigned" : "requests.unassigned")} />;
 }

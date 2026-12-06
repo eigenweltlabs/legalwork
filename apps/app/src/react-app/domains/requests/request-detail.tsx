@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import type { LegalworkTaskMember } from "@/app/lib/legalwork-server";
+import { RequestAssignee } from "./request-assignee";
 import { RequestHeading, RequestSections } from "./requests-view";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -65,9 +67,9 @@ function Pager({
 export function RequestDetailView({
   server,
   id,
-  back, onBack, chatOnLoad, visible = true,
+  back, onBack, chatOnLoad, visible = true, members,
   ...connection
-}: RequestConnection & { server: string; id: string; back: To; onBack?: () => void; chatOnLoad?: () => void; visible?: boolean }) {
+}: RequestConnection & { members: LegalworkTaskMember[]; server: string; id: string; back: To; onBack?: () => void; chatOnLoad?: () => void; visible?: boolean }) {
   const { client, account, startChat } = connection;
   const [messagePages, setMessagePages] = useState<string[]>([]),
     [filePages, setFilePages] = useState<string[]>([]);
@@ -192,6 +194,10 @@ export function RequestDetailView({
           <>
             <RequestHeading attribution={<p><span>{t("requests.client")}: {detail.clientName || t(detail.client ? "requests.name_unavailable":"requests.no_client")}</span><span>{t("requests.submitted_by")}: {detail.submitterName || t(detail.submitter ? "requests.name_unavailable":"requests.guest")}</span></p>} title={detail.subject} server={server} status={detail.status} statusLabel={t(statusLabels[detail.status])}
                 createdAt={detail.createdAt} onChat={()=>startChat(server,id)} chat={t("requests.chat")} />
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium">{t("requests.assignee")}</span>
+              <RequestAssignee connection={connection} server={server} request={detail} members={members} />
+            </div>
             <RequestSections fields={detail.fields} question={detail.question} answer={answer} labels={{submission:t("requests.submission"),files:t("requests.files"),conversation:t("requests.conversation")}}
             status={<form
               className="flex flex-wrap items-center gap-3"

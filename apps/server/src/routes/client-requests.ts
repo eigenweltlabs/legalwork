@@ -230,7 +230,10 @@ export function registerClientRequests(
         const schema =
           method === "POST"
             ? requestReply
-            : z.strictObject({ status: requestStatus });
+            : z.union([
+                z.strictObject({ status: requestStatus }),
+                z.strictObject({ assignee: z.string().min(1).max(160).nullable() }),
+              ]);
         const body =
           method === "GET"
             ? undefined

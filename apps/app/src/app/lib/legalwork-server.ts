@@ -1778,6 +1778,8 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       requestJson<import("@legalwork/types/client-requests").RequestAttachment>(baseUrl, requestPath(server, id) + "/files/" + encodeURIComponent(file) + "?" + scope, { token, hostToken, timeoutMs: timeouts.binary }),
     replyToClientRequest: (scope: URLSearchParams, server: string, id: string, text: string, idempotencyKey: string) =>
       requestJson(baseUrl, requestPath(server, id) + "/replies?" + scope, { token, hostToken, method: "POST", body: { text, idempotencyKey } }),
+    setClientRequestAssignee: (scope: URLSearchParams, server: string, id: string, assignee: string | null) =>
+      requestJson(baseUrl, requestPath(server, id) + "?" + scope, { token, hostToken, method: "PATCH", body: { assignee } }),
     setClientRequestStatus: (scope: URLSearchParams, server: string, id: string, status: import("@legalwork/types/client-requests").RequestStatus) =>
       requestJson(baseUrl, requestPath(server, id) + "?" + scope, { token, hostToken, method: "PATCH", body: { status } }),
     wikiContributions: (wikiId: string) => requestJson<{ items: WikiContribution[]; unavailableProjects: string[] }>(baseUrl, `/wikis/${encodeURIComponent(wikiId)}/suggestions`, { token, hostToken }),

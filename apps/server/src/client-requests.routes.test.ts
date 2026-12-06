@@ -26,6 +26,7 @@ test("firm activation automatically connects each workspace and keeps host and e
   const config = backOfficeTestConfig(root, { workspaces });
   const credentials: string[] = [];
   let enabled = true;
+  const assignmentWrites: unknown[] = [];
   const portal = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -44,6 +45,13 @@ test("firm activation automatically connects each workspace and keeps host and e
               result: { tools: [] },
             }),
           );
+      }
+      if (url.pathname === "/api/v1/desktop/requests/firm/00000000-0000-4000-8000-000000000001" && request.method === "PATCH") {
+        if (request.headers.get("authorization") !== "Bearer tools-only") return new Response(null, { status: 403 });
+        return request.json().then(body => {
+          assignmentWrites.push(body);
+          return Response.json({ ok: true });
+        });
       }
       if (
         url.pathname !== "/api/v1/desktop/requests" ||
@@ -173,6 +181,14 @@ test("firm activation automatically connects each workspace and keeps host and e
       "Bearer desktop",
       "Bearer tools-only",
     ]);
+    const requestUrl = new URL("/client-requests/firm/" + page.requests[0].id + "?org=firm&user=lawyer", url);
+    const patch = (body: object) => fetch(requestUrl, {
+      method: "PATCH", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    expect((await patch({ assignee: "colleague" })).status).toBe(200);
+    expect((await patch({ assignee: null })).status).toBe(200);
+    expect((await patch({ assignee: "" })).status).toBe(400);
+    expect(assignmentWrites).toEqual([{ assignee: "colleague" }, { assignee: null }]);
     enabled = false;
     expect((await discover(first.headers.Authorization)).status).toBe(403);
     expect((await fetch(url, { headers })).status).toBe(403);
