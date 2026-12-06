@@ -15,9 +15,20 @@ export const LegalWorkProjectAdmission = Plugin.define({
     if (typeof registryPath !== "string") throw new Error("LegalWork project admission registry is required.");
     const allowed = () => nativeEngineLocationApproved(registryPath, ctx.location.directory).catch(() => false);
     const assert = async () => { if (!await allowed()) throw new Error(diagnostic); };
+    // A location the engine opened before LegalWork published it (projects are
+    // published on first use) starts without its connectors. Nothing reloads
+    // them when the project is admitted later, so the first admitted prompt does.
+    let withheld = false, restoring: Promise<void> | undefined;
     await ctx.mcp.transform(editor => {
-      if (!nativeEngineLocationApprovedSync(registryPath, ctx.location.directory)) for (const [name] of editor.list()) editor.remove(name);
+      withheld = !nativeEngineLocationApprovedSync(registryPath, ctx.location.directory);
+      if (withheld) for (const [name] of editor.list()) editor.remove(name);
     });
+    const admit = async () => {
+      await assert();
+      if (!withheld) return;
+      restoring ??= ctx.mcp.reload().then(() => ctx.mcp.list()).then(() => undefined).finally(() => { restoring = undefined; });
+      await restoring;
+    };
     await ctx.permission.hook("evaluate", async event => {
       if (await allowed()) return;
       event.effect = "deny"; event.message = diagnostic;
@@ -34,8 +45,8 @@ export const LegalWorkProjectAdmission = Plugin.define({
       if (ctx.options.protectedHostExecution === true) throw new Error("Use legalwork_shell for command execution.");
       return assert();
     });
-    await ctx.session.hook("prompt", assert);
-    await ctx.session.hook("model.request", assert);
+    await ctx.session.hook("prompt", admit);
+    await ctx.session.hook("model.request", admit);
   },
 });
 export default LegalWorkProjectAdmission;
