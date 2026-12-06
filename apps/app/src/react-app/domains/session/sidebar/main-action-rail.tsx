@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, type ReactNode } from "react";
+import { useRequestsAvailable } from "../../requests/requests-access";
 import { Settings } from "lucide-react";
 import { toast } from "sonner";
 import { desktopBridge } from "@/app/lib/desktop";
@@ -40,6 +41,10 @@ const WINDOW_PAGES = {
   navTasks: "tasks", navRecorder: "recorder", navWikis: "wikis", navEvaluations: "evals",
 } satisfies Record<ShellWindowNavKey, Parameters<typeof desktopBridge.openAppWindow>[0]["page"]>;
 
+function opensInNewWindow(key: ShellNavKey): key is ShellWindowNavKey {
+  return Object.hasOwn(WINDOW_PAGES, key);
+}
+
 function openNavWindow(key: ShellWindowNavKey) {
   void desktopBridge.openAppWindow({ page: WINDOW_PAGES[key] }).catch(() => {
     toast.error(t("projects.open_in_new_window_failed"));
@@ -56,6 +61,7 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
   children: ReactNode;
 }) {
   const { config } = useShellConfig();
+  const requestsAvailable = useRequestsAvailable(client, workspaceId);
   const tracking = useQuery(timeTrackingProfile(client));
   const navigate = useNavigate();
   const location = useLocation();
@@ -73,8 +79,9 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
     execute: openSettings,
   }), [openSettings]);
   useControlAction(settingsAction);
-  const navigation: Partial<Record<ShellNavKey, MainRailAction>> = {
+  const navigation: Record<ShellNavKey, MainRailAction> = {
     ...actions,
+    navRequests: { onClick: () => navigate("/requests"), active: location.pathname === "/requests", available: requestsAvailable },
     navBackOffice: { onClick: () => navigate("/back-office/matters"), active: location.pathname.startsWith("/back-office") && !timePage(location.pathname) },
     navTimeTracking: { onClick: () => navigate("/time"), active: Boolean(timePage(location.pathname)), available: tracking.data?.enabled !== false },
   };
@@ -87,7 +94,7 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
     <nav aria-label={t("sidebar.main_actions")} className="flex w-[var(--lw-window-left-rail-width)] shrink-0 flex-col items-center gap-1.5 px-1 py-2 mac:titlebar-no-drag">
       {config.navOrder.map(key => {
         const action = navigation[key];
-        if (!action || !config[key] || action.available === false || firmOff[key]) return null;
+        if (!config[key] || action.available === false || firmOff[key]) return null;
         const Icon = key === "navAssistant" ? null : SIDEBAR_ITEMS[key].icon;
         const assistant = key === "navAssistant" ? actions.navAssistant : undefined;
         const label = assistant?.profile?.name ?? t(SIDEBAR_ITEMS[key].label);
@@ -96,7 +103,7 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
             <TooltipTrigger render={<Button variant="ghost" size="icon"
               className={cn(RAIL_BUTTON_CLASS, action.active && RAIL_BUTTON_ACTIVE_CLASS)}
               aria-label={label} aria-pressed={assistant ? undefined : Boolean(action.active)} aria-current={assistant?.active ? "page" : undefined}
-              disabled={action.disabled} onClick={action.onClick} onDoubleClick={!isElectronRuntime() || key === "navAssistant" || key === "navBackOffice" || key === "navTimeTracking" ? undefined : () => openNavWindow(key)} />}>
+              disabled={action.disabled} onClick={action.onClick} onDoubleClick={isElectronRuntime() && opensInNewWindow(key) ? () => openNavWindow(key) : undefined} />}>
               {Icon ? <Icon className="size-[18px]" strokeWidth={1.6} /> : <AssistantAvatar icon={assistant?.profile?.icon} />}
               {assistant?.unread && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-green-9" role="img" aria-label={t("assistant.unread_activity")} title={t("assistant.unread_activity")} />}
               {key === "navTasks" && unreadTasks > 0 && !action.active && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />}

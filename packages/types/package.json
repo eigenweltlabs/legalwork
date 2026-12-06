@@ -46,6 +46,7 @@
     "./corpus": "./src/corpus.ts",
     "./search": "./src/search.ts",
     "./sync-events": "./src/sync-events.ts",
+    "./client-requests": "./src/client-requests.ts",
     "./calendar": "./src/calendar.ts",
     "./calendar-event-draft": "./src/calendar-event-draft.ts",
     "./email-draft": "./src/email-draft.ts",

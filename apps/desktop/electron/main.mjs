@@ -1980,6 +1980,10 @@ const desktopCommandHandlers = {
       const bundlePath = await collectSupportLogsAndReveal();
       return { path: bundlePath };
   },
+  "startupRequestsAccount": async (event) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isAppUrl(event.senderFrame.url)) return null;
+    return runtimeManager.startupRequestsAccount();
+  },
   "startupSupport": async (event, includeContact) => {
     if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isAppUrl(event.sender.getURL()))
       throw new Error("Startup support is available only in the LegalWork window.");
