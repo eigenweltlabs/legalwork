@@ -509,13 +509,13 @@ try {
   assert.ok(addPerson);
   await act(async () => addPerson.click());
   const participant = document.querySelector(".bo-time-participant");
-  const personSelect = participant?.querySelector("select");
+  const personSelect = participant?.querySelector<HTMLButtonElement>('[role="combobox"]');
   assert.ok(personSelect);
-  await act(async () => {
-    personSelect.value = "ben";
-    personSelect.dispatchEvent(new window.Event("change", { bubbles: true }));
-  });
-  const extra = participant!.querySelectorAll("input");
+  await act(async () => personSelect.click());
+  const ben = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.trim().startsWith("Ben"));
+  assert.ok(ben);
+  await act(async () => { ben.dispatchEvent(new window.PointerEvent("pointerdown", { pointerType: "touch", bubbles: true })); ben.click(); });
+  const extra = participant!.querySelectorAll('input:not([aria-hidden="true"])');
   await input(extra[0], "10");
   await input(extra[1], "5");
   await key(cell("new", "charge"), "Tab");

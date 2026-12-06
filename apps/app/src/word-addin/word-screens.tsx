@@ -221,7 +221,7 @@ export function WordWorkspacesScreen() {
               <button
                 type="button"
                 disabled={createWorkspace.isPending}
-                className="group flex w-full items-center gap-2.5 rounded-2xl border border-dls-border bg-dls-surface p-2.5 text-left transition-all duration-150 hover:bg-dls-hover hover:shadow-[0_2px_12px_-4px_rgba(0,0,0,0.06)] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.16)] disabled:cursor-not-allowed disabled:opacity-60"
+                className="group flex w-full items-center gap-2.5 rounded-2xl border border-dls-border bg-dls-surface p-2.5 text-left transition-[background-color,box-shadow] duration-[var(--lw-duration-fast)] hover:bg-dls-hover hover:shadow-[0_2px_12px_-4px_rgba(0,0,0,0.06)] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.16)] disabled:cursor-not-allowed disabled:opacity-60"
                 onClick={() =>
                   createWorkspace.mutate({ folderPath: fileFolder, name: folderNameFromPath(fileFolder) })
                 }
@@ -266,7 +266,7 @@ export function WordWorkspacesScreen() {
               <button
                 type="button"
                 disabled={picking || createWorkspace.isPending}
-                className="group flex w-full items-center gap-2.5 rounded-2xl border border-dashed border-dls-border bg-dls-hover p-2.5 text-left transition-all duration-150 hover:border-[rgba(var(--dls-accent-rgb),0.35)] hover:bg-dls-surface focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.16)] disabled:cursor-not-allowed disabled:opacity-60"
+                className="group flex w-full items-center gap-2.5 rounded-2xl border border-dashed border-dls-border bg-dls-hover p-2.5 text-left transition-[border-color,background-color] duration-[var(--lw-duration-fast)] hover:border-[rgba(var(--dls-accent-rgb),0.35)] hover:bg-dls-surface focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.16)] disabled:cursor-not-allowed disabled:opacity-60"
                 onClick={() => void pickFolder()}
               >
                 <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-surface text-dls-secondary transition-colors group-hover:text-dls-accent">

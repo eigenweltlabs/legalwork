@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 
 export const segmentedTrackClass = "flex w-fit max-w-full flex-wrap gap-0.5 rounded-full bg-dls-hover p-1";
 export const segmentedItemClass =
-  "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30 [&_svg]:shrink-0";
+  "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-[var(--lw-duration-base)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30 [&_svg]:shrink-0";
 export const segmentedActiveClass = "bg-dls-surface text-dls-text shadow-[0_1px_2px_rgba(8,23,79,0.08)]";
 export const segmentedInactiveClass = "text-dls-secondary hover:text-dls-text";
 

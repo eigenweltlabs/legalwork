@@ -390,7 +390,7 @@ select:disabled {
   padding: 0.625rem 1.15rem;
   font-size: 13px;
   font-weight: 500;
-  transition: background-color 150ms var(--lw-ease-standard), color 150ms, transform 150ms, opacity 150ms;
+  transition: background-color var(--lw-duration-fast) var(--lw-ease-standard), color var(--lw-duration-fast) var(--lw-ease-standard), transform var(--lw-duration-fast) var(--lw-ease-standard), opacity var(--lw-duration-fast) var(--lw-ease-standard);
 }
 .ow-button-primary {
   background: var(--lw-primary);

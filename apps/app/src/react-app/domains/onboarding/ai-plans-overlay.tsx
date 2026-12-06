@@ -919,7 +919,7 @@ export function AiPlansOverlay(props: AiPlansOverlayProps) {
           : "bg-background/35 backdrop-blur-[14px] dark:bg-background/70",
         // Over a working app the screen fades in. In onboarding it follows
         // an opaque step, and a fade would show the bare app first.
-        props.mode === "gate" && "duration-300 animate-in fade-in-0",
+        props.mode === "gate" && "lw-fade-enter",
       )}
     >
       {/* The window stays draggable by its top edge while the screen covers

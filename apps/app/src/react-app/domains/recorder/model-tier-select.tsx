@@ -220,7 +220,7 @@ export function ModelTierSelect(props: { disabled?: boolean; className?: string 
             </Button>
           }
         />
-        <DropdownMenuContent align="start" className="w-80 max-w-[calc(100vw-2rem)] rounded-2xl p-1.5">
+        <DropdownMenuContent align="start" className="w-80 max-w-[calc(100vw-2rem)]">
           <div className="px-2 pb-1 pt-1 text-2xs font-semibold uppercase tracking-wide text-tertiary">
             {t("recorder.model_select_label")}
           </div>

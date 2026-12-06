@@ -6,6 +6,7 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { currentLocale, t } from "@/i18n";
 import { BrowserPasswordForm } from "../session/modals/browser-password-form";
 import { CoverBackButton, CoverSkipButton, OnboardingCover, StepDots } from "./onboarding-cover";
@@ -106,13 +107,17 @@ export function ResearchDatabasesStep(props: ResearchDatabasesProps) {
     </> : <>
       <div className="space-y-2">
         <label htmlFor={`${id}-country`} className="text-sm font-medium">{t("research.country")}</label>
-        <select id={`${id}-country`} value={country} className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm" onChange={event => {
-          const value = event.currentTarget.value; setCountry(value); props.onCountryChange(value); setSearch(""); setSelected([]); setCustom(false); setError("");
+        <Select value={country} items={[{ value: "", label: t("research.choose_country") }, ...countries.map(value => ({ value, label: names.of(value) ?? value })), { value: "OTHER", label: t("research.other_country") }]} onValueChange={value => {
+          if (value === null) return;
+          setCountry(value); props.onCountryChange(value); setSearch(""); setSelected([]); setCustom(false); setError("");
         }}>
-          <option value="">{t("research.choose_country")}</option>
-          {countries.map(value => <option key={value} value={value}>{names.of(value)}</option>)}
-          <option value="OTHER">{t("research.other_country")}</option>
-        </select>
+          <SelectTrigger id={`${id}-country`} className="h-11 w-full data-[size=default]:h-11"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">{t("research.choose_country")}</SelectItem>
+            {countries.map(value => <SelectItem key={value} value={value}>{names.of(value)}</SelectItem>)}
+            <SelectItem value="OTHER">{t("research.other_country")}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
       {!available ? <p role="status" className="text-sm text-muted-foreground">{t("research.unavailable")}</p> : null}
       {country && available ? <>

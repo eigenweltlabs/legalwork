@@ -227,7 +227,7 @@ function DictationReadinessSetup(props: {
           ) : null}
         </div>
         {props.requesting === kind ? (
-          <p className="mt-2.5 flex items-center gap-1.5 text-xs text-subtext animate-in fade-in-0">
+          <p className="mt-2.5 flex items-center gap-1.5 text-xs text-subtext lw-fade-enter">
             <Loader2 className="size-3 animate-spin text-brand" />
             {t("recorder.dictation_step_waiting_prompt")}
           </p>

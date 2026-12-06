@@ -6,6 +6,7 @@ import { Search, SlidersHorizontal, X } from "lucide-react";
 import type { WikiGraphData, WikiPage } from "@legalwork/types/wiki";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/i18n";
 import { wikiGraph } from "./wiki-model";
 import { applyWikiGraphResponse, defaultGraphFilter, filterWikiGraph, indexWikiGraph, type WikiGraphFilter } from "./wiki-graph-data";
@@ -96,8 +97,8 @@ function WikiGraphWorkspace(props: Props & { storageKey: string }) {
     <div className="wiki-graph-body">
       {settings ? <div className="wiki-graph-settings">
         <input value={filter.query} placeholder={t("wiki.graph_filter_pages")} aria-label={t("wiki.graph_filter_pages")} onChange={(event) => updateFilter({ query: event.target.value })} />
-        <select value={filter.type} aria-label={t("wiki.graph_all_types")} onChange={(event) => updateFilter({ type: event.target.value })}><option value="">{t("wiki.graph_all_types")}</option>{types.map((type) => <option key={type} value={type}>{type}</option>)}</select>
-        <select value={filter.folder} aria-label={t("wiki.graph_all_folders")} onChange={(event) => updateFilter({ folder: event.target.value })}><option value="">{t("wiki.graph_all_folders")}</option>{folders.map((folder) => <option key={folder} value={folder}>{folder}</option>)}</select>
+        <Select value={filter.type} items={[{ value: "", label: t("wiki.graph_all_types") }, ...types.map((type) => ({ value: type, label: type }))]} onValueChange={(value) => { if (value !== null) updateFilter({ type: value }); }}><SelectTrigger size="sm" className="w-full text-xs" aria-label={t("wiki.graph_all_types")}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="">{t("wiki.graph_all_types")}</SelectItem>{types.map((type) => <SelectItem key={type} value={type}>{type}</SelectItem>)}</SelectContent></Select>
+        <Select value={filter.folder} items={[{ value: "", label: t("wiki.graph_all_folders") }, ...folders.map((folder) => ({ value: folder, label: folder }))]} onValueChange={(value) => { if (value !== null) updateFilter({ folder: value }); }}><SelectTrigger size="sm" className="w-full text-xs" aria-label={t("wiki.graph_all_folders")}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="">{t("wiki.graph_all_folders")}</SelectItem>{folders.map((folder) => <SelectItem key={folder} value={folder}>{folder}</SelectItem>)}</SelectContent></Select>
         <WikiGraphPropertyFilters fields={propertyFields} conditions={filter.conditions} mode={filter.conditionMode} onChange={conditions => updateFilter({ conditions })} onModeChange={conditionMode => updateFilter({ conditionMode })} />
         <label><input type="checkbox" checked={filter.local} disabled={!props.focus} onChange={(event) => updateFilter({ local: event.target.checked })} />{t("wiki.graph_local")}</label>
         {filter.local && props.focus ? <label className="wiki-graph-depth">{t("wiki.graph_depth")}<input type="range" min="1" max="5" value={filter.depth} onChange={(event) => updateFilter({ depth: Number(event.target.value) })} /><span>{filter.depth}</span></label> : null}

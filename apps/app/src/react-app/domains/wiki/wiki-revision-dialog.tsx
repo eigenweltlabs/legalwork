@@ -6,6 +6,7 @@ import type { WikiRevision } from "@legalwork/types/wiki";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Loader2, RotateCcw } from "lucide-react";
 import { t } from "@/i18n";
 
@@ -20,6 +21,7 @@ export function WikiRevisionDialog({ client, wikiId, revision, writable, onClose
   const [error, setError] = useState("");
   const version = useQuery({ queryKey: ["wiki-version", client.baseUrl, wikiId, revision.path, revision.id], queryFn: () => client.wikiRevision(wikiId, revision.path, revision.id) });
   const versions = useQuery({ queryKey: ["wiki-history", client.baseUrl, wikiId, revision.path], queryFn: () => client.wikiHistory(wikiId, revision.path) });
+  const compareTargets = [{ value: "current", label: t("wiki.current_version") }, ...(versions.data?.items.filter(item => item.id !== revision.id).map(item => ({ value: item.id, label: `${new Date(item.createdAt).toLocaleString()} · ${item.action === "delete" ? t("wiki.revision_delete") : item.action === "restore" ? t("wiki.revision_restore") : t("wiki.revision_write")}` })) ?? [])];
   const current = useQuery({ queryKey: ["wiki-version-current", client.baseUrl, wikiId, revision.path, revision.id], staleTime: Infinity, gcTime: 0,
     queryFn: async () => {
       try { return await client.readWikiPage(wikiId, revision.path); }
@@ -44,12 +46,12 @@ export function WikiRevisionDialog({ client, wikiId, revision, writable, onClose
       <Button size="sm" aria-pressed={!compare} variant={!compare ? "secondary" : "ghost"} onClick={() => setCompare(false)}>{t("wiki.version_content")}</Button>
       <Button size="sm" aria-pressed={compare} variant={compare ? "secondary" : "ghost"} onClick={() => setCompare(true)}>{t("wiki.compare_versions")}</Button>
       {compare && version.data && comparisonReady && <WikiContentStats before={before} after={after} />}
-      {compare && <label className="flex min-w-0 items-center gap-2 text-sm">{t("wiki.compare_with")}<select className="h-9 min-w-0 max-w-full rounded-md border bg-background px-2" value={target} onChange={event => setTarget(event.target.value)}>
-        <option value="current">{t("wiki.current_version")}</option>
-        {versions.data?.items.filter(item => item.id !== revision.id).map(item => <option key={item.id} value={item.id}>{new Date(item.createdAt).toLocaleString()} · {item.action === "delete" ? t("wiki.revision_delete") : item.action === "restore" ? t("wiki.revision_restore") : t("wiki.revision_write")}</option>)}
-      </select></label>}
+      {compare && <label className="flex min-w-0 items-center gap-2 text-sm">{t("wiki.compare_with")}<Select value={target} items={compareTargets} onValueChange={value => { if (value !== null) setTarget(value); }}>
+        <SelectTrigger className="min-w-0 max-w-full" aria-label={t("wiki.compare_with")}><SelectValue /></SelectTrigger>
+        <SelectContent>{compareTargets.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
+      </Select></label>}
     </div>
-    {!compare && version.data?.content.includes("legalwork-view") && <label className="flex flex-wrap items-center gap-2 text-sm">{t("wiki.embedded_dashboards")}<select className="h-9 min-w-0 max-w-full rounded-md border bg-background px-2" value={currentViews ? "current" : "historical"} onChange={event => setCurrentViews(event.target.value === "current")}><option value="historical">{t("wiki.views_at_revision")}</option><option value="current">{t("wiki.views_current")}</option></select></label>}
+    {!compare && version.data?.content.includes("legalwork-view") && <label className="flex flex-wrap items-center gap-2 text-sm">{t("wiki.embedded_dashboards")}<Select value={currentViews ? "current" : "historical"} items={[{ value: "historical", label: t("wiki.views_at_revision") }, { value: "current", label: t("wiki.views_current") }]} onValueChange={value => setCurrentViews(value === "current")}><SelectTrigger className="min-w-0 max-w-full" aria-label={t("wiki.embedded_dashboards")}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="historical">{t("wiki.views_at_revision")}</SelectItem><SelectItem value="current">{t("wiki.views_current")}</SelectItem></SelectContent></Select></label>}
     {compare && comparison.data && "deleted" in comparison.data && <p className="text-xs text-muted-foreground">{t("wiki.current_deleted")}</p>}
     {(revision.action === "delete" || compare && comparisonRevision?.action === "delete") && <p className="text-xs text-muted-foreground">{t(compare ? "wiki.deleted_version_diff" : "wiki.deleted_version_preview")}</p>}
     {failure && <p role="alert" className="text-sm text-destructive">{failure}<Button size="sm" variant="ghost" onClick={() => { setError(""); void version.refetch(); void current.refetch(); if (compare) void versions.refetch(); if (compare && target !== "current") void historical.refetch(); }}>{t("wiki.retry")}</Button></p>}

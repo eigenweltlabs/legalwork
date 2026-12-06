@@ -4,9 +4,10 @@ import { FileText, Loader2, Search } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { wikiError, wikiSelectClass } from "./wiki-dialogs";
+import { wikiError } from "./wiki-dialogs";
 import { wikiPanelTab, type WikiPanelTab } from "./wiki-tabs";
 
 export function WikiPagePicker(props: {
@@ -29,9 +30,10 @@ export function WikiPagePicker(props: {
     <DialogContent className="flex max-h-[80vh] flex-col gap-3 sm:max-w-xl">
       <DialogHeader><DialogTitle>{t("wiki.open_page")}</DialogTitle></DialogHeader>
       {list.data?.items.length ? <>
-        <select aria-label={t("wiki.select_wiki")} className={wikiSelectClass} value={wikiId} onChange={event => { setSelection(event.target.value); setLimit(100); }}>
-          {list.data.items.map(wiki => <option key={wiki.id} value={wiki.id}>{wiki.name}</option>)}
-        </select>
+        <Select value={wikiId} items={list.data.items.map(wiki => ({ value: wiki.id, label: wiki.name }))} onValueChange={value => { if (value !== null) { setSelection(value); setLimit(100); } }}>
+          <SelectTrigger className="w-full" aria-label={t("wiki.select_wiki")}><SelectValue /></SelectTrigger>
+          <SelectContent>{list.data.items.map(wiki => <SelectItem key={wiki.id} value={wiki.id}>{wiki.name}</SelectItem>)}</SelectContent>
+        </Select>
         <div className="relative"><Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input autoFocus className="pl-9" aria-label={t("wiki.search")} placeholder={t("wiki.search")} value={search} onChange={event => { setSearch(event.target.value); setLimit(100); }} /></div>
       </> : null}
       <div className="min-h-0 overflow-y-auto" aria-label={t("wiki.files")}>

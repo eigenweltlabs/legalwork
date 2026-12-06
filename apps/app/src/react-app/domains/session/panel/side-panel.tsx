@@ -340,7 +340,7 @@ function TabDropZone({ pane, dragging, edge = false, splitBlocked = false, inset
           data-viewer-drop-overlay
           data-document-drop-edge={over.split ?? "center"}
           className={cn(
-            "pointer-events-none absolute z-40 flex items-center justify-center rounded-xl border border-primary/30 bg-primary/10 p-3 text-center text-xs font-medium text-primary shadow-[inset_0_0_0_1px_hsl(var(--background)/0.6),0_8px_28px_-16px_hsl(var(--foreground)/0.25)] transition-[top,right,bottom,left] duration-150 ease-out motion-reduce:transition-none",
+            "pointer-events-none absolute z-40 flex items-center justify-center rounded-xl border border-primary/30 bg-primary/10 p-3 text-center text-xs font-medium text-primary shadow-[inset_0_0_0_1px_hsl(var(--background)/0.6),0_8px_28px_-16px_hsl(var(--foreground)/0.25)] transition-[top,right,bottom,left] duration-[var(--lw-duration-fast)] ease-[var(--lw-ease-out)] motion-reduce:transition-none",
             over.split && splitBlocked && "border-border bg-muted/60 text-muted-foreground",
           )}
           style={{

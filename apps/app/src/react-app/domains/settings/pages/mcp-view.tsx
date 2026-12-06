@@ -439,7 +439,7 @@ export function McpView(props: McpViewProps) {
   }
 
   return (
-    <section className={`space-y-6 w-full animate-in fade-in duration-300${libraryLayout ? "" : " max-w-5xl"}`}>
+    <section className={`space-y-6 w-full lw-fade-enter${libraryLayout ? "" : " max-w-5xl"}`}>
       <div className="space-y-5 empty:hidden">
         <IntegrationLibraryHeader title={t("extensions.connectors_label")} description={t("integrations.connectors_description")} leadingActions={showLocal ? <Button variant="outline" size="sm" disabled={props.busy} onClick={() => setDirectoryOpen(true)}>{t("mcp.browse_directory")}</Button> : undefined} actions={showLocal ? <>
           {!managedAdd ? <IntegrationAddMenu disabled={props.busy} actions={[
