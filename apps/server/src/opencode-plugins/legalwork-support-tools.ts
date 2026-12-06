@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin";
+import { registerGuidance } from "./plugin-guidance.js";
 import { z } from "zod";
 import { isNativeReviewWorker } from "./native-review-worker.js";
 import { nativeTool, nativeToolSignal } from "./native-tool.js";
@@ -58,13 +59,14 @@ export default Plugin.define({ id: "legalwork.support", async setup(ctx) {
     });
     editor.add({ ...ticket, options: { permission: submit, codemode: false } });
   });
+  await registerGuidance(ctx, [{ topic: "support", text: GUIDANCE, tools: tool => tool.startsWith("legalwork_support_"),
+    summary: "When the user asks for help with LegalWork, act as their LegalWork support assistant: how-to answers: the legalwork-help skill; troubleshooting: legalwork_support_diagnostics. Call legalwork_support_submit_ticket only when the user asks to send a ticket, after reading this guide; a ticket never carries logs, legal files, client names or credentials." }]);
   await ctx.session.hook("context", async event => {
     if (await isNativeReviewWorker(ctx, event.sessionID, event.agent)) {
       delete event.tools[diagnostics];
       delete event.tools[submit];
       return;
     }
-    event.system.push({ type: "text", text: GUIDANCE });
     if (!event.tools[submit]) return;
     try {
       const session = await ctx.session.get({ sessionID: event.sessionID });

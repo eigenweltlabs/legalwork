@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { LegalWorkSandbox } from "./legalwork-sandbox.js";
-import { nativePluginTestRuntime, nativeTestInvocation } from "./native-plugin-test-support.js";
+import { nativePluginTestRuntime, nativeTestInvocation, systemWithGuides } from "./native-plugin-test-support.js";
 
 test("native sandbox removes host tools, guards shell creation and preserves managed execution output and cancellation", async () => {
   const directory = "/matter/native-sandbox";
@@ -80,7 +80,7 @@ test("native sandbox removes host tools, guards shell creation and preserves man
     expect(runtime.prompts[0]?.text).toContain("Sandboxing is on");
     expect(runtime.prompts[1]?.text).toContain("Sandboxing is off");
     expect(runtime.prompts[1]?.text).toContain("Wiki chats cannot run commands while sandboxing is off");
-    expect(JSON.stringify(first.system)).toContain("Wiki chats require protected execution");
+    expect(systemWithGuides(first.system)).toContain("Wiki chats require protected execution");
     expect(JSON.stringify(first.system)).not.toContain("Sandboxing is on");
     blockExecution = true;
     const controller = new AbortController();
