@@ -95,7 +95,7 @@ const WORKFLOWS_PER_PAGE = 8;
 const pageTitleClass = "text-[34px] font-medium leading-[1.04] tracking-[-0.035em] text-dls-text";
 const sectionTitleClass = "text-[15px] font-medium tracking-[-0.2px] text-dls-text";
 const panelCardClass =
-  "rounded-[20px] border border-dls-border bg-dls-surface p-5 transition-all hover:border-dls-border hover:shadow-[0_2px_12px_-4px_rgba(0,0,0,0.06)]";
+  "rounded-[20px] border border-dls-border bg-dls-surface p-5 transition-[border-color,box-shadow] duration-[var(--lw-duration-fast)] hover:border-dls-border hover:shadow-[0_2px_12px_-4px_rgba(0,0,0,0.06)]";
 
 // Card styles for the Skills / Workflows index — soft-bordered tiles in a
 // 2-column grid, mono type tags, hover-revealed actions. (Eigenwelt design language.)
@@ -637,12 +637,12 @@ export function SkillsView(props: SkillsViewProps) {
                     type="button"
                     onClick={() => void generateFromTemplates()}
                     disabled={props.busy || !props.canUseDesktopTools || templateRunActive}
-                    className="group relative inline-flex items-center justify-center gap-1.5 overflow-hidden rounded-full border border-white/30 bg-dls-accent px-4 py-2 text-[13px] font-medium tracking-[-0.01em] text-[var(--dls-accent-fg)] shadow-[inset_0_0_8px_4px_rgba(255,255,255,0.18),0_8px_20px_-8px_rgba(var(--dls-accent-rgb),0.7)] transition-all duration-200 hover:-translate-y-px hover:bg-[var(--dls-accent-hover)] hover:shadow-[inset_0_0_8px_4px_rgba(255,255,255,0.22),0_12px_26px_-8px_rgba(var(--dls-accent-rgb),0.8)] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.3)] active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none disabled:hover:translate-y-0"
+                    className="group relative inline-flex items-center justify-center gap-1.5 overflow-hidden rounded-full border border-white/30 bg-dls-accent px-4 py-2 text-[13px] font-medium tracking-[-0.01em] text-[var(--dls-accent-fg)] shadow-[inset_0_0_8px_4px_rgba(255,255,255,0.18),0_8px_20px_-8px_rgba(var(--dls-accent-rgb),0.7)] transition-[translate,background-color,box-shadow] duration-[var(--lw-duration-base)] hover:-translate-y-px hover:bg-[var(--dls-accent-hover)] hover:shadow-[inset_0_0_8px_4px_rgba(255,255,255,0.22),0_12px_26px_-8px_rgba(var(--dls-accent-rgb),0.8)] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.3)] active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none disabled:hover:translate-y-0"
                     title={t("skills.template_workflow_hint")}
                   >
                     <span
                       aria-hidden
-                      className="pointer-events-none absolute inset-0 -translate-x-[110%] bg-gradient-to-r from-transparent via-white/30 to-transparent transition-transform duration-700 ease-out group-hover:translate-x-[110%]"
+                      className="pointer-events-none absolute inset-0 -translate-x-[110%] bg-gradient-to-r from-transparent via-white/30 to-transparent transition-transform duration-700 ease-[var(--lw-ease-out)] group-hover:translate-x-[110%]"
                     />
                     {templateRunActive ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
                     {t("skills.generate_from_templates")}
@@ -761,7 +761,7 @@ export function SkillsView(props: SkillsViewProps) {
                         key={skill.path}
                         type="button"
                         onClick={() => setFirmSkill(skill)}
-                        className="flex flex-col rounded-[16px] border border-dls-border bg-dls-surface p-3.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[rgba(var(--dls-accent-rgb),0.3)] hover:shadow-[0_14px_34px_-18px_rgba(8,23,79,0.3)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(var(--dls-accent-rgb),0.25)]"
+                        className="flex flex-col rounded-[16px] border border-dls-border bg-dls-surface p-3.5 text-left transition-[translate,border-color,box-shadow] duration-[var(--lw-duration-base)] hover:-translate-y-0.5 hover:border-[rgba(var(--dls-accent-rgb),0.3)] hover:shadow-[0_14px_34px_-18px_rgba(8,23,79,0.3)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(var(--dls-accent-rgb),0.25)]"
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-[9px] border border-dls-border bg-dls-hover text-dls-accent">
@@ -785,7 +785,7 @@ export function SkillsView(props: SkillsViewProps) {
                       tabIndex={0}
                       onClick={() => void openSkill(skill)}
                       onKeyDown={(event) => handleSkillCardKeyDown(event, skill)}
-                      className="group relative flex cursor-pointer flex-col overflow-hidden rounded-[16px] border border-dls-border bg-dls-surface p-3.5 transition-all duration-200 hover:-translate-y-0.5 hover:border-[rgba(var(--dls-accent-rgb),0.3)] hover:shadow-[0_14px_34px_-18px_rgba(8,23,79,0.3)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(var(--dls-accent-rgb),0.25)]"
+                      className="group relative flex cursor-pointer flex-col overflow-hidden rounded-[16px] border border-dls-border bg-dls-surface p-3.5 transition-[translate,border-color,box-shadow] duration-[var(--lw-duration-base)] hover:-translate-y-0.5 hover:border-[rgba(var(--dls-accent-rgb),0.3)] hover:shadow-[0_14px_34px_-18px_rgba(8,23,79,0.3)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(var(--dls-accent-rgb),0.25)]"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex min-w-0 items-center gap-2">

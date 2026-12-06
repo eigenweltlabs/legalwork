@@ -2,6 +2,7 @@ import { productTypeKeys } from "./timesheet-labels";
 import { useState } from "react";
 import { workProductTypes, type TimesheetState } from "@legalwork/types/timesheet";
 import { currentLocale, t } from "@/i18n";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useBillingAction, type BillingProps } from "./billing-components";
 
 type Product = TimesheetState["products"][number];
@@ -27,20 +28,26 @@ export function BillingProductDetails({
       )}
       <label>
         {t("back_office.billing.product_type")}
-        <select
+        <Select
           disabled={!state.canManage || pending}
           value={kind ?? "document"}
-          onChange={(e) => {
-            const next = workProductTypes.find((value) => value === e.target.value);
+          items={workProductTypes.map((value) => ({ value, label: t(productTypeKeys[value]) }))}
+          onValueChange={(selected) => {
+            const next = workProductTypes.find((value) => value === selected);
             if (next) setKind(next);
           }}
         >
-          {workProductTypes.map((value) => (
-            <option key={value} value={value}>
-              {t(productTypeKeys[value])}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger size="sm" aria-label={t("back_office.billing.product_type")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start">
+            {workProductTypes.map((value) => (
+              <SelectItem key={value} value={value}>
+                {t(productTypeKeys[value])}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </label>
       <label>
         {t("back_office.billing.product_reference")}

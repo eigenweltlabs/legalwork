@@ -41,6 +41,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -525,31 +526,35 @@ export function StorageConnectionDialog({
           {kind === "smb" && (
             <div className="space-y-2">
               <FieldLabel htmlFor="storage-encryption">{t("storage.encryption")}</FieldLabel>
-              <select
-                id="storage-encryption"
-                className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+              <Select
                 value={values.encryption}
-                onChange={(event) => change("encryption", event.target.value)}
+                items={[{ value: "if-offered", label: t("storage.encryption_available") }, { value: "required", label: t("storage.encryption_required") }]}
+                onValueChange={(value) => { if (value !== null) change("encryption", value); }}
               >
-                <option value="if-offered">{t("storage.encryption_available")}</option>
-                <option value="required">{t("storage.encryption_required")}</option>
-              </select>
+                <SelectTrigger id="storage-encryption" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="if-offered">{t("storage.encryption_available")}</SelectItem>
+                  <SelectItem value="required">{t("storage.encryption_required")}</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           )}
           {kind === "ftp" && (
             <Field>
               <FieldLabel htmlFor="storage-security">{t("storage.security")}</FieldLabel>
-              <select
-                id="storage-security"
-                className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+              <Select
                 value={values.security}
-                onChange={(event) => change("security", event.target.value)}
+                items={[{ value: "tls", label: t("storage.explicit_tls") }, { value: "implicit", label: t("storage.implicit_tls") }, { value: "none", label: t("storage.plain_ftp") }]}
+                onValueChange={(value) => { if (value !== null) change("security", value); }}
                 disabled={Boolean(busy)}
               >
-                <option value="tls">{t("storage.explicit_tls")}</option>
-                <option value="implicit">{t("storage.implicit_tls")}</option>
-                <option value="none">{t("storage.plain_ftp")}</option>
-              </select>
+                <SelectTrigger id="storage-security"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="tls">{t("storage.explicit_tls")}</SelectItem>
+                  <SelectItem value="implicit">{t("storage.implicit_tls")}</SelectItem>
+                  <SelectItem value="none">{t("storage.plain_ftp")}</SelectItem>
+                </SelectContent>
+              </Select>
             </Field>
           )}
           {storageSecretFields(kind).length > 0 && (

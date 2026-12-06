@@ -688,7 +688,7 @@ const UserMessage = React.memo(
                 {files.map(file => <AssistantSharedFileCard key={file.path} file={{ path: file.path, title: file.name, filename: file.name, description: t("assistant.shared_with_project") }} />)}
                 <MessageActions
                   className={cn(
-                    "flex items-center gap-0 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100",
+                    "flex items-center gap-0 opacity-0 transition-opacity duration-[var(--lw-duration-fast)] group-hover:opacity-100 focus-within:opacity-100",
                     assistantChat && "pointer-events-none absolute right-0 -bottom-4 z-10 group-hover:pointer-events-auto focus-within:pointer-events-auto"
                   )}
                 >
@@ -990,7 +990,7 @@ function MessageGroup({
         <PromptCostRow messageIds={items.map(item => item.message.id)}
           promptId={messages.slice(0, items[0]?.index ?? 0).findLast(message => message.role === "user")?.id} busy={isLiveGroup}
           className={cn(
-          "flex min-w-0 flex-wrap items-center gap-2 transition-opacity duration-150",
+          "flex min-w-0 flex-wrap items-center gap-2 transition-opacity duration-[var(--lw-duration-fast)]",
           !showCosts && "opacity-0 group-hover/message-group:opacity-100 focus-within:opacity-100",
           assistantChat && !showCosts
             ? "pointer-events-none absolute left-0 -bottom-4 z-10 group-hover/message-group:pointer-events-auto focus-within:pointer-events-auto"

@@ -1453,7 +1453,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                               ) : (
                                 <span className="flex items-center gap-0.5 text-[12px] font-medium text-dls-secondary transition-colors group-hover:text-dls-text">
                                   {t("providers.connect_action")}
-                                  <ChevronRight size={14} className="-ml-2 opacity-0 transition-all duration-200 group-hover:ml-0 group-hover:opacity-100" />
+                                  <ChevronRight size={14} className="-ml-2 opacity-0 transition-[margin,opacity] duration-[var(--lw-duration-base)] group-hover:ml-0 group-hover:opacity-100" />
                                 </span>
                               )}
                             </div>

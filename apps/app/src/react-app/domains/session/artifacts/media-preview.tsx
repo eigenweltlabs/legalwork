@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Headphones, Maximize, Minimize, Pause, Play, Volume2, VolumeX } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/i18n";
 
 function timeLabel(seconds: number) {
@@ -121,11 +122,14 @@ export function MediaPreview({ kind, src, title }: { kind: "audio" | "video"; sr
                   media.current.muted = false;
                 }} className="h-4 w-16 cursor-pointer accent-primary" />
               </div>
-              <select aria-label={t("media.playback_speed")} value={rate} onChange={(event) => {
-                if (media.current) media.current.playbackRate = Number(event.target.value);
-              }} className="h-8 rounded-md border border-border bg-background px-1 text-xs">
-                {[0.5, 0.75, 1, 1.25, 1.5, 2].map((speed) => <option key={speed} value={speed}>{speed}×</option>)}
-              </select>
+              <Select value={rate} items={[0.5, 0.75, 1, 1.25, 1.5, 2].map((speed) => ({ value: speed, label: `${speed}×` }))} onValueChange={(speed) => {
+                if (media.current && speed !== null) media.current.playbackRate = speed;
+              }}>
+                <SelectTrigger size="sm" aria-label={t("media.playback_speed")} className="px-2 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent side="top" align="end" className="min-w-20">
+                  {[0.5, 0.75, 1, 1.25, 1.5, 2].map((speed) => <SelectItem key={speed} value={speed}>{speed}×</SelectItem>)}
+                </SelectContent>
+              </Select>
             </div>
           </div>
         </div>

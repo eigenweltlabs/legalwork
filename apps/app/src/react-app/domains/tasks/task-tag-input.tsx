@@ -112,13 +112,13 @@ export function TaskTagInput(props: {
         )}
       </div>
       {dropdownOpen ? (
-        <div className="absolute inset-x-0 top-full z-30 mt-1 max-h-52 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md">
+        <div className="lw-popover lw-fade-enter absolute inset-x-0 top-full z-30 mt-1 max-h-52 overflow-y-auto rounded-[var(--lw-radius-xl)] border border-border bg-[var(--lw-glass-strong)] p-1 text-popover-foreground">
           {items.map((item, index) => (
             <button
               key={`${item.kind}:${item.value}`}
               type="button"
               className={cn(
-                "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted",
+                "flex w-full items-center gap-2 rounded-[var(--lw-radius-lg)] px-2 py-1.5 text-left text-[13px] transition-colors duration-[var(--lw-duration-fast)] hover:bg-muted",
                 index === highlight && "bg-muted",
               )}
               onMouseEnter={() => setHighlight(index)}

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -20,7 +21,6 @@ import { wikiNewPagePath } from "./wiki-model";
 import { joinedTeamWikiIds, wikiSharingError, wikiSharingInput, wikiSharingValid } from "./wiki-sharing";
 
 export type WikiWorkspaceOption = { id: string; displayNameResolved: string };
-export const wikiSelectClass = "h-9 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 export const wikiError = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function DialogError({ message }: { message: string | null }) {
@@ -39,9 +39,10 @@ function AudienceFields(props: { team: WikiTeamOverview; value: WikiSharingInput
   const members = props.team.members.filter((member) => member.userId !== props.team.userId && `${member.name ?? ""} ${member.email ?? ""}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
   return <div className="space-y-3">
     <label className="grid gap-2 text-sm font-medium">{t("wiki.audience")}
-      <select className={wikiSelectClass} value={props.value.access} disabled={props.disabled} onChange={(event) => props.onChange({ ...props.value, access: event.target.value === "members" ? "members" : "org" })}>
-        <option value="org">{t("wiki.everyone_in_firm")}</option><option value="members">{t("wiki.selected_members")}</option>
-      </select>
+      <Select value={props.value.access} disabled={props.disabled} items={[{ value: "org", label: t("wiki.everyone_in_firm") }, { value: "members", label: t("wiki.selected_members") }]} onValueChange={(value) => { if (value === "org" || value === "members") props.onChange({ ...props.value, access: value }); }}>
+        <SelectTrigger className="w-full" aria-label={t("wiki.audience")}><SelectValue /></SelectTrigger>
+        <SelectContent><SelectItem value="org">{t("wiki.everyone_in_firm")}</SelectItem><SelectItem value="members">{t("wiki.selected_members")}</SelectItem></SelectContent>
+      </Select>
     </label>
     {props.value.access === "members" ? <div className="overflow-hidden rounded-xl border">
       {props.team.members.length > 10 ? <div className="border-b p-2"><Input className="h-8 text-xs" aria-label={t("wiki.search_members")} placeholder={t("wiki.search_members")} value={search} onChange={(event) => { setSearch(event.target.value); setLimit(50); }} /></div> : null}
@@ -110,7 +111,7 @@ export function CreateWikiDialog(props: { client: LegalworkServerClient; serverU
                 </div>
               </fieldset>
               {shared ? <div className="space-y-4"><TeamNotice loading={team.isLoading} error={team.error} team={team.data} retry={() => void team.refetch()} />{team.data ? <AudienceFields team={team.data} value={sharing} onChange={setSharing} disabled={busy} /> : null}</div> : null}
-              <label className="grid gap-2 text-sm font-medium">{t("wiki.starter")}<select className={wikiSelectClass} value={template} disabled={busy} onChange={(event) => { const value = event.target.value; if (value === "firm" || value === "blank" || value === "legal-research") setTemplate(value); }}><option value="firm">{t("wiki.firm_starter")}</option><option value="legal-research">{t("wiki.research_starter")}</option><option value="blank">{t("wiki.blank_starter")}</option></select></label>
+              <label className="grid gap-2 text-sm font-medium">{t("wiki.starter")}<Select value={template} disabled={busy} items={[{ value: "firm", label: t("wiki.firm_starter") }, { value: "legal-research", label: t("wiki.research_starter") }, { value: "blank", label: t("wiki.blank_starter") }]} onValueChange={(value) => { if (value === "firm" || value === "blank" || value === "legal-research") setTemplate(value); }}><SelectTrigger className="w-full font-normal" aria-label={t("wiki.starter")}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="firm">{t("wiki.firm_starter")}</SelectItem><SelectItem value="legal-research">{t("wiki.research_starter")}</SelectItem><SelectItem value="blank">{t("wiki.blank_starter")}</SelectItem></SelectContent></Select></label>
               {template === "legal-research" ? <p className="text-xs leading-relaxed text-muted-foreground">{t("wiki.research_starter_hint")}</p> : null}
             </TabsContent>
             <TabsContent value="join" keepMounted className="space-y-4">
@@ -217,7 +218,7 @@ export function NewWikiPageDialog(props: { pages: WikiPage[]; initialPath?: stri
         <DialogHeader className="wiki-dialog-header shrink-0 px-6 pb-4 pt-6 pr-12"><DialogTitle>{t("wiki.new_page")}</DialogTitle><DialogDescription>{t("wiki.new_page_hint")}</DialogDescription></DialogHeader>
         <div className="wiki-dialog-body max-h-[65vh] space-y-5 overflow-y-auto px-6 pb-6 pt-2">
           <label className="grid gap-2 text-sm font-medium">{t("wiki.page_title")}<Input autoFocus required value={title} disabled={busy} onChange={(event) => setTitle(event.target.value)} placeholder={t("wiki.page_title_placeholder")} /></label>
-          {templates.length ? <label className="grid gap-2 text-sm font-medium">{t("wiki.template")}<select className={wikiSelectClass} value={template} disabled={busy} onChange={(event) => setTemplate(event.target.value)}><option value="">{t("wiki.no_template")}</option>{templates.map((page) => <option key={page.path} value={page.path}>{page.title}</option>)}</select></label> : null}
+          {templates.length ? <label className="grid gap-2 text-sm font-medium">{t("wiki.template")}<Select value={template} disabled={busy} items={[{ value: "", label: t("wiki.no_template") }, ...templates.map((page) => ({ value: page.path, label: page.title }))]} onValueChange={(value) => { if (value !== null) setTemplate(value); }}><SelectTrigger className="w-full font-normal" aria-label={t("wiki.template")}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="">{t("wiki.no_template")}</SelectItem>{templates.map((page) => <SelectItem key={page.path} value={page.path}>{page.title}</SelectItem>)}</SelectContent></Select></label> : null}
           <details className="group border-t pt-4" open={initialSeparator >= 0 ? true : undefined}><summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground"><FolderOpen size={14} />{t("wiki.page_folder")}<ChevronDown size={14} className="ml-auto transition-transform group-open:rotate-180" /></summary><div className="space-y-2 pt-3"><Input aria-label={t("wiki.page_folder")} value={folder} disabled={busy} onChange={(event) => setFolder(event.target.value)} placeholder={t("wiki.page_folder_placeholder")} />{title.trim() ? <p className="break-all font-mono text-xs text-muted-foreground">{/\.md$/i.test(path) ? path : `${path}.md`}</p> : null}</div></details>
           <DialogError message={error} />
         </div>

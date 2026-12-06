@@ -1068,7 +1068,7 @@ function WorkspaceSidebarGroup({
                   ctx.toggleWorkspaceExpanded(workspace.id);
                 }}
               >
-                <ChevronRight className={cn("size-4 transition-transform duration-200 text-muted-foreground group-hover/expand-collapse-button:text-foreground", isExpanded && "rotate-90")} />
+                <ChevronRight className={cn("size-4 transition-transform duration-[var(--lw-duration-base)] text-muted-foreground group-hover/expand-collapse-button:text-foreground", isExpanded && "rotate-90")} />
               </Button>
             </div>
 
@@ -1155,7 +1155,7 @@ function SessionGroupSeparator({ label, count, expanded, unread = false, onToggl
         className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         aria-expanded={expanded}
       >
-        <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none", expanded && "rotate-90")} />
+        <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-[var(--lw-duration-base)] motion-reduce:transition-none", expanded && "rotate-90")} />
         <span
           className="min-w-0 flex-1 cursor-grab touch-none truncate text-[11px] font-medium text-muted-foreground active:cursor-grabbing"
           data-workspace-drag-handle
@@ -1570,7 +1570,7 @@ function SessionMenuItem({
                 </span>
                 <SessionInboxIndicators unread={unread} status={sessionActivityStatus} isStreaming={isSessionStreaming} isActive={isSessionActive} />
                 <span className="flex items-center justify-center size-6 absolute right-2 top-1/2 -translate-y-1/2">
-                  <ChevronRight className="size-4 text-muted-foreground transition-transform duration-200 group-data-open/session-collapsible:rotate-90 hover:text-foreground" />
+                  <ChevronRight className="size-4 text-muted-foreground transition-transform duration-[var(--lw-duration-base)] group-data-open/session-collapsible:rotate-90 hover:text-foreground" />
                 </span>
               </SidebarMenuSubButton>
             }
@@ -1664,7 +1664,7 @@ function ArchivedSessionsSection({
               {t("session_management.archived_label")}
             </span>
             <span className="text-[10px] tabular-nums text-muted-foreground/70">{sessions.length}</span>
-            <ChevronRight className="ml-auto size-3.5 text-muted-foreground transition-transform duration-200 group-data-open/archived:rotate-90" />
+            <ChevronRight className="ml-auto size-3.5 text-muted-foreground transition-transform duration-[var(--lw-duration-base)] group-data-open/archived:rotate-90" />
           </button>
         }
       />
