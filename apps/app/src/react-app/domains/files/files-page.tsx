@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { rememberFilesLocation } from "./files-location";
 import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Link2, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -49,8 +48,6 @@ const noControlSessions: readonly string[] = [];
 export function FilesPage({ client, workspaceId }: { client: LegalworkServerClient | null; workspaceId: string | null }) {
   const queries = useQueryClient();
   const [params, setParams] = useSearchParams();
-  // Kept for the next visit: the sidebar's Files comes back here.
-  useEffect(() => rememberFilesLocation(params.toString()), [params]);
   const rootId = params.get("root");
   const path = params.get("path") ?? "";
   const [query, setQuery] = useState("");
