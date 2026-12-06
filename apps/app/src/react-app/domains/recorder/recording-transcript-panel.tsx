@@ -11,7 +11,7 @@ import { PanelEmptyState } from "@/react-app/design-system/panel-chrome";
 import { type RecordingPanelTab, usePanelTabStore } from "../session/panel/panel-tab-store";
 import { ArtifactFrame } from "../session/artifacts/artifact-frame";
 import { MarkdownBlock } from "../session/surface/markdown";
-import { useRecorderStore } from "./recorder-store";
+import { formatClock, useRecorderStore } from "./recorder-store";
 import { recordingTime, transcriptTurns } from "./recording-transcript";
 import { RecordingSpeakers, SpeakerAssignment, SPEAKER_COLORS } from "./recording-speakers";
 import "./recording-transcript-panel.css";
@@ -193,7 +193,8 @@ export function RecordingTranscript({ recordingId, title, onTitleChange }: {
             </span> : null}
           </div>
           {reconnecting ? <p className="mt-2 text-sm text-warning" role="status">{t("recorder.transcription_reconnecting")}</p> : null}
-          {!liveRecording && meta?.error ? <p className="mt-2 text-sm text-warning" role="status">{meta.error}</p> : null}
+          {!liveRecording && meta?.status === "incomplete" ? <p className="mt-2 text-sm text-warning" role="status">{t(meta.incompleteReason === "decode-failed" ? "recorder.transcript_incomplete_memory" : "recorder.transcript_incomplete_detail", { transcribed: formatClock(meta.transcribedMs ?? 0), total: formatClock(meta.durationMs) })}</p>
+            : !liveRecording && meta?.error ? <p className="mt-2 text-sm text-warning" role="status">{meta.error}</p> : null}
           {meta?.speakerError ? <p className="mt-2 text-sm text-muted-foreground" role="status">{meta.speakerError}</p> : null}
           {meta?.summaryProcessing && !meta.speakerProcessing ? <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-3.5 animate-spin" />{t("recorder.meeting_notes_processing")}</p> : null}
           {meta?.summaryError ? <p className="mt-2 text-sm text-warning" role="alert">{meta.summaryError}</p> : null}

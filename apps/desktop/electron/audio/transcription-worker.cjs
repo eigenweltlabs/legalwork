@@ -21,6 +21,8 @@
  *   out: { type: "ready" } | { type: "load-error", error }
  *   out: { type: "partial" | "segment", streamId, text, startMs, endMs }
  *   out: { type: "finalized", streamId }
+ *   out: { type: "decode-error", streamId, startMs, endMs, error } // a speech segment could not be decoded
+ *   out: { type: "busy" }                                 // heartbeat while decodes are queued
  */
 
 "use strict";
@@ -50,6 +52,12 @@ const port = process.parentPort ?? {
 
 let sherpa = null;
 let recognizer = null;
+// Multilingual Whisper names a language in every result it decodes. sherpa-onnx
+// catches a failed decode (e.g. "bad allocation" when the model does not fit in
+// memory), logs "Return an empty result" and returns a result with neither text
+// nor language, which is how a failure is told apart from silence. Turned off
+// for a model that decodes text without naming a language (English-only).
+let resultNamesLanguage = false;
 let vadConfig = null;
 let decodeQueue = Promise.resolve();
 /** @type {Map<string, StreamState>} */
@@ -208,6 +216,7 @@ async function handleLoad(message) {
     } else {
       const config = configureRecognizer(message.model, message.language, message.numThreads ?? 2);
       recognizer = await sherpa.OfflineRecognizer.createAsync(config);
+      resultNamesLanguage = message.model.kind === "whisper";
     }
     streams.clear();
     send({ type: "ready" });
@@ -217,9 +226,27 @@ async function handleLoad(message) {
   }
 }
 
-/** Serialize decodes — one at a time keeps CPU predictable during calls. */
+let pendingDecodes = 0;
+let heartbeat = null;
+
+/**
+ * Serialize decodes — one at a time keeps CPU predictable during calls. While
+ * work is queued, a heartbeat tells the service the worker is alive even when
+ * one slow decode takes minutes, so it can wait without a fixed deadline.
+ */
 function enqueueDecode(task) {
-  decodeQueue = decodeQueue.then(task, task);
+  pendingDecodes += 1;
+  if (!heartbeat) {
+    heartbeat = setInterval(() => send({ type: "busy" }), 10_000);
+    heartbeat.unref?.();
+  }
+  decodeQueue = decodeQueue.then(task, task).finally(() => {
+    pendingDecodes -= 1;
+    if (pendingDecodes === 0) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+  });
   return decodeQueue;
 }
 
@@ -230,7 +257,12 @@ async function decodeSamples(samples) {
   const stream = recognizer.createStream();
   stream.acceptWaveform({ samples, sampleRate: SAMPLE_RATE });
   const result = await recognizer.decodeAsync(stream);
-  return typeof result?.text === "string" ? result.text.trim() : "";
+  const text = typeof result?.text === "string" ? result.text.trim() : "";
+  if (resultNamesLanguage && !result?.lang) {
+    if (text) resultNamesLanguage = false;
+    else throw new Error("The speech model returned no result for this audio (decode failed).");
+  }
+  return text;
 }
 
 function concatChunks(chunks, totalLength) {
@@ -293,7 +325,9 @@ function drainVadSegments(state) {
           send({ type: "partial-clear", streamId: state.streamId, endMs });
         }
       } catch (error) {
-        send({ type: "decode-error", streamId: state.streamId, error: String(error) });
+        // This audio is not in the transcript: the service counts it as lost.
+        send({ type: "decode-error", streamId: state.streamId, startMs, endMs, error: error instanceof Error ? error.message : String(error) });
+        send({ type: "partial-clear", streamId: state.streamId, endMs });
       }
     });
   }
