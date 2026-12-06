@@ -177,6 +177,27 @@ export function embeddedOpencodeConnection(config, workspaceId) {
   };
 }
 
+/**
+ * The managed engine serves every project with one URL and one login. When the
+ * project the server was started for is no longer registered (removed on the
+ * server, still selected in the app's own list), use that shared connection;
+ * it carries no project, so the current project directory stays as it is.
+ */
+export function managedEngineConnection(config, workspaceId, managedStatus) {
+  const selected = embeddedOpencodeConnection(config, workspaceId);
+  if (selected || !managedStatus) return selected;
+  const baseUrl = config.opencodeBaseUrl?.trim();
+  if (!baseUrl) return null;
+  const url = new URL(baseUrl);
+  return {
+    baseUrl,
+    hostname: url.hostname,
+    port: Number(url.port) || null,
+    opencodeUsername: config.opencodeUsername?.trim() || null,
+    opencodePassword: config.opencodePassword?.trim() || null,
+  };
+}
+
 // Env overrides that point OpenCode at an app-owned directory tree rooted at
 // `root`, used as a fallback when the user's standard config/data locations
 // (e.g. ~/.config/opencode) are not writable. Mirrors the dev-mode layout.
@@ -1345,7 +1366,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     if (inProcessServer) {
       // Recovery can replace the engine and rotate its credentials. Read the
       // current host-owned config each time; never recover secrets over HTTP.
-      const connection = embeddedOpencodeConnection(inProcessServer.config, embeddedWorkspaceId);
+      const connection = managedEngineConnection(inProcessServer.config, embeddedWorkspaceId, inProcessServer.managedOpencodeStatus?.());
       Object.assign(engineState, connection ?? {
         baseUrl: null, hostname: null, port: null, opencodeUsername: null, opencodePassword: null,
       });
