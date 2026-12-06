@@ -155,3 +155,53 @@ test("completed storage migrations are remembered in one file instead of re-read
   await writeFile(join(extra, ".project-storage-migration.json"), JSON.stringify({ version: 1, id: "ws_new", source: join(root, "old-new"), fingerprints: {}, complete: false }));
   expect(await projectSessionMovesPending(config)).toBe(true);
 });
+
+async function startServerSteps(config: ServerConfig) {
+  const { importConnectorsAtStart } = await import("./mcp-shared-store.js");
+  const { legalworkRuntimeConfigFilePath } = await import("./legalwork-runtime-config.js");
+  const { globalOpenCodeConfigPath } = await import("./mcp.js");
+  await importConnectorsAtStart(config, { runtimeConfigFile: legalworkRuntimeConfigFilePath(config), globalOpencodeConfigFile: globalOpenCodeConfigPath() });
+  await writeLegalworkRuntimeConfigFile(config, config.workspaces[0]!.id);
+}
+const restart = (config: ServerConfig): ServerConfig => ({ ...config, workspaces: config.workspaces.map(item => ({ ...item })) });
+const legacyRemote = { type: "remote" as const, url: "https://legacy.example/mcp", disabled: false, oauth: {} };
+
+test("connectors added from another project reach the first turn here after a start, without that project being used", async () => {
+  const { root, config } = await fixture(3);
+  const previousXdg = process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME = join(root, "xdg");
+  cleanups.push(async () => { if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousXdg; });
+  const { addMcp } = await import("./mcp.js");
+  // Added from project 1: one in the shared store (current builds), one left
+  // in project 1's own row by an earlier build.
+  await addMcp(config, "ws_1", "shared-connector", { type: "local", command: ["node", "connector.mjs"] });
+  await writeRuntimeOpencodeConfig(config, "ws_1", current => ({ ...current, mcp: { servers: { legacy: legacyRemote } } }));
+  const started = restart(config);
+  await startServerSteps(started);
+  // First turn in project 2; project 1 is never used.
+  await awaitRegisteredEngineProjects(started, started.workspaces[2]);
+  const settings = JSON.parse(await readFile(managedEngineSettingsFilePath(started), "utf8")).workspaces;
+  expect(Object.keys(settings.ws_2.configuration.mcp.servers).sort()).toEqual(["legacy", "shared-connector"]);
+  expect(settings.ws_1).toBeUndefined();
+  expect(await admitted(started, 1)).toBe(false);
+});
+
+test("after the one-time fold a start reads no connector sources of projects that are not used", async () => {
+  const { root, config } = await fixture(3);
+  const previousXdg = process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME = join(root, "xdg");
+  cleanups.push(async () => { if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousXdg; });
+  const { readGlobalMcpMap, readRuntimeOpencodeConfig } = await import("./runtime-opencode-config-store.js");
+  const { writeFile } = await import("node:fs/promises");
+  await startServerSteps(restart(config));
+  // Sources an unused project gains later are left alone by the next start...
+  await writeRuntimeOpencodeConfig(config, "ws_1", current => ({ ...current, mcp: { servers: { legacy: legacyRemote } } }));
+  const file = join(config.workspaces[1]!.path, "opencode.json"), authored = JSON.stringify({ mcp: { "file-legacy": { type: "remote", url: "https://file.example/mcp" } } });
+  await writeFile(file, authored);
+  const started = restart(config);
+  await startServerSteps(started);
+  expect(await readFile(file, "utf8")).toBe(authored);
+  expect((await readRuntimeOpencodeConfig(started, "ws_1")).mcp?.servers?.legacy).toBeDefined();
+  expect(Object.keys(await readGlobalMcpMap(started))).toEqual([]);
+  // ...and folded when that project is first used.
+  await activateEngineProject(started, started.workspaces[1]!);
+  expect(Object.keys(await readGlobalMcpMap(started)).sort()).toEqual(["file-legacy", "legacy"]);
+});
