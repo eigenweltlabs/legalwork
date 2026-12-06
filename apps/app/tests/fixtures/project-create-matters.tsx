@@ -56,7 +56,7 @@ const client = {
   storageRoots: async () => ({ roots: [{ id: "firm", name: "Legal storage", kind: "firm" as const, writable: true },
     { id: "disk:nextcloud", name: "Nextcloud", kind: "disk" as const, service: "Nextcloud", writable: true, localPath: "/Users/test/Nextcloud" }] }),
   storageChildren: async (_workspaceId: string, id: string, path: string) => id === "disk:nextcloud"
-    ? { entries: path ? [] : [{ path: "Akten", name: "Akten", kind: "folder" as const, size: null, modifiedAt: null }], folder: {} }
+    ? { entries: path ? [] : [{ path: "Akten", name: "Akten", kind: "folder" as const, size: null, modifiedAt: null }, { path: "Vollmacht.pdf", name: "Vollmacht.pdf", kind: "file" as const, size: 10, modifiedAt: null }], folder: {} }
     : ({ entries: [...(path ? [] : [{ path: "Clients", name: "Clients", kind: "folder" as const, size: null, modifiedAt: null, id: clientsFolderId }]), ...madeFolders.get(path) ?? []], folder: { permission: "manager" as const } }),
   createStorageFolder: async (_workspaceId: string, _id: string, path: string) => {
     const parent = path.split("/").slice(0, -1).join("/");
@@ -346,6 +346,9 @@ try {
   assert.ok(nextcloud, "The folder dialog offers the Nextcloud folder");
   await act(async () => nextcloud.click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  // Files show what is there, greyed: only a folder can be chosen.
+  const file = [...document.querySelectorAll("[aria-disabled=true]")].find(item => item.textContent === "Vollmacht.pdf");
+  assert.ok(file && !file.closest("button"), "A file shows but can't be chosen");
   await act(async () => button("Akten").click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   await act(async () => button(t("folders.use_named", { name: "Akten" })).click());

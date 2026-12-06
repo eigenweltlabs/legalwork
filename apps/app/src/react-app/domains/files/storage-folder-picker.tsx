@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
+import { classifyOpenTarget } from "../session/artifacts/open-target";
+import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 
 /** A folder opened on the way down: its path in the storage, its name, and its id (Legal storage: the folder's id at the firm). */
 export type FolderCrumb = { path: string; name: string; id?: string };
@@ -49,7 +51,10 @@ export function StorageFolderPicker(props: {
   const { trail } = props;
   const children = useStorageFolder(props.client, props.workspaceId, props.storageId, trail.at(-1)?.path ?? "");
   const here = children.data?.pages[0]?.folder;
-  const folders = (children.data?.pages ?? []).flatMap((page) => page.entries).filter((entry) => entry.kind === "folder");
+  const entries = (children.data?.pages ?? []).flatMap((page) => page.entries);
+  const folders = entries.filter((entry) => entry.kind === "folder");
+  // Files show what a folder holds, greyed, as in the computer's own folder window: only a folder can be chosen.
+  const files = entries.filter((entry) => entry.kind === "file");
   const label = [props.name, ...trail.map((crumb) => crumb.name)].join(" › ");
   const back = trail.length ? () => props.onChange(trail.slice(0, -1)) : props.onLeave;
   // The folder clicked leaves the page as the next one opens: focus stays in the list.
@@ -93,7 +98,11 @@ export function StorageFolderPicker(props: {
               {select && <Button type="button" variant="ghost" size="icon-sm" className="mr-1 shrink-0 text-muted-foreground" aria-label={t("folders.open_named", { name: entry.name })} onClick={open}><ChevronRight /></Button>}
             </div>;
           })}
-          {!folders.length && !here?.limited && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_empty")}</p>}
+          {files.map((entry) => <div key={entry.path} aria-disabled="true" className="flex min-h-10 items-center gap-3 rounded-lg px-3 py-1.5 text-sm text-muted-foreground opacity-60">
+            <ArtifactIcon type={classifyOpenTarget(entry.name, "file")} className="size-5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+          </div>)}
+          {!folders.length && !files.length && !here?.limited && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_empty")}</p>}
           {children.hasNextPage && <div className="p-2 text-center"><Button type="button" variant="ghost" size="sm" disabled={children.isFetchingNextPage} onClick={() => void children.fetchNextPage()}>{t("files.load_more")}</Button></div>}
         </>}
     </div>

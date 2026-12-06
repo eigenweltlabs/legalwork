@@ -26,6 +26,8 @@ To add a folder, choose **Add folder…**, and for each further one **Add anothe
 2. Or select a sync folder or network drive on this computer, such as Nextcloud, OneDrive or iCloud Drive, or a connected storage, such as SharePoint or Google Drive, and choose a folder the same way. **New folder** works there too.
 3. Or select **Choose a folder on this computer…** and pick any folder, including folders on network drives and in cloud sync folders.
 
+Files in a folder show greyed below its folders, so you can tell which folder you are in. Only a folder can be chosen.
+
 On a computer without LegalStorage or connected storage, **Add folder…** opens your computer's own folder window straight away.
 
 Each folder shows where it is. With several folders, the first is marked **Main**: new files go there. Remove a folder with its ×. Finish with **Create project**. If the main folder in LegalStorage is linked to a client or matter, the project's **Matter** and **Client** are filled in from it unless you chose them yourself.
