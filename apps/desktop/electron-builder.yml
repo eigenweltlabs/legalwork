@@ -101,6 +101,7 @@ asarUnpack:
   - node_modules/.pnpm/@koromix+koffi*/**
   - node_modules/@koromix/koffi-*/**
 npmRebuild: false
+beforePack: scripts/electron-before-pack.cjs
 afterPack: scripts/electron-after-pack.cjs
 afterSign: scripts/electron-after-sign.cjs
 # Fallback electron-updater feed target (LegalWork's GitHub releases) and
