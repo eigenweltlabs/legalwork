@@ -131,7 +131,9 @@ async function transcribePcm(recordingId: string, pcm: Float32Array, fromMs: num
     audio?.sendPcm?.(recordingId, slice.buffer);
   }
   const finalMeta = await audioImportFinish(recordingId, durationMs);
-  set({ error: finalMeta.status === "incomplete" ? t("recorder.transcript_incomplete_saved", { transcribed: formatClock(finalMeta.transcribedMs ?? 0), total: formatClock(finalMeta.durationMs) }) : null });
+  const progress = { transcribed: formatClock(finalMeta.transcribedMs ?? 0), total: formatClock(finalMeta.durationMs) };
+  set({ error: finalMeta.status !== "incomplete" ? null
+    : t(finalMeta.incompleteReason === "decode-failed" ? "recorder.transcript_incomplete_memory" : "recorder.transcript_incomplete_saved", progress) });
 }
 
 /** Same rule as the main process: one saved local audio file to transcribe again. */

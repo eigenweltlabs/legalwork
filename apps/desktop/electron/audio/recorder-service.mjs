@@ -159,6 +159,7 @@ export class RecorderService {
           stream?.on("data", (text) => {
             for (const line of String(text).split("\n")) {
               if (line.trim()) console.warn(`[transcriber] ${line}`);
+              this.noteTranscriberLog(line);
             }
           });
         }
@@ -219,6 +220,9 @@ export class RecorderService {
      *   backgroundJob?: import("../background-work.mjs").BackgroundJob | null,
      *   backgroundWork?: import("../background-work.mjs").BackgroundWork,
      *   unsubscribeBackgroundWork?: () => void,
+     *   decodeFailures?: number,
+     *   decodeFailedFromMs?: number,
+     *   loggedDecodeFailures?: number,
      *   abandonFinalize?: (() => void) | null,
      *   diarize?: boolean,
      *   cloudSpeakers?: Map<string, { ids: Map<number, number>, turns: { startMs: number, endMs: number, speaker: number | null }[], words: { text?: string, startMs: number, endMs: number, speaker: number | null }[], endMs: number }>,
@@ -901,6 +905,15 @@ export class RecorderService {
         this.broadcast({ type: "recording-error", recordingId: streamId, error: message.error });
         break;
       }
+      case "decode-error": {
+        console.warn(`[recorder] Could not transcribe ${message.streamId} ${message.startMs ?? "?"}-${message.endMs ?? "?"} ms: ${message.error}`);
+        if (!recording) break;
+        recording.decodeFailures = (recording.decodeFailures ?? 0) + 1;
+        if (Number.isFinite(message.startMs)) {
+          recording.decodeFailedFromMs = Math.min(recording.decodeFailedFromMs ?? Infinity, message.startMs + (recording.offsetMs ?? 0));
+        }
+        break;
+      }
       case "partial-clear": {
         const partial = recording?.cloudPartials?.get(message.streamId);
         if (partial && partial.endMs <= message.endMs) recording.cloudPartials.delete(message.streamId);
@@ -1178,6 +1191,9 @@ export class RecorderService {
         else if (!await this.waitForFinalized(recording, streamIds)) {
           this.markIncomplete(recording, "Transcription stopped before the end of the recording.");
           this.dropRecordingStreams(recordingId);
+        } else if (this.decodeFailed(recording, stoppedAt - recording.startedAt)) {
+          recording.meta.durationMs = stoppedAt - recording.startedAt;
+          this.markDecodeFailed(recording);
         }
       } else await new Promise((resolve) => {
         // A very short dictation can finish while the cloud connection is still opening.
@@ -1255,6 +1271,7 @@ export class RecorderService {
       this.speakerJobs.set(recordingId, job);
     }
     this.activeRecordings.delete(recordingId);
+    if (meta.incompleteReason === "decode-failed") this.releaseFailedTranscriber();
     if (meta.status === "complete" && (meta.sizeBytes > 0 || meta.segmentCount > 0) && recording.workday) {
       const { owner, title, projectId } = recording.workday;
       await this.workdayRecordings?.complete(owner, { id: recordingId, title, projectId, startedAt: recording.startedAt, stoppedAt })
@@ -1519,18 +1536,21 @@ export class RecorderService {
     const lastEnd = segments.length ? segments[segments.length - 1].endMs : 0;
     meta.durationMs = Math.max(Number(durationMs) || 0, meta.durationMs, lastEnd);
     meta.sizeBytes = recording.sizeBytes;
-    meta.segmentCount = segments.length;
     if (!complete) this.markIncomplete(recording, recording.stopRequested ? "Transcription was stopped." : "Transcription stopped before the end of the file.");
+    else if (this.decodeFailed(recording, meta.durationMs)) this.markDecodeFailed(recording);
     else if (meta.status === "recording") {
       meta.status = "complete";
       delete meta.transcribedMs;
+      delete meta.incompleteReason;
       meta.error = null;
     }
+    meta.segmentCount = segments.length;
     meta.transcriptPath = path.join(meta.folderPath, "transcript.json");
 
     await finishStream(recording.transcriptStream);
     await writeTranscriptFiles(meta, segments);
     await writeMeta(meta.folderPath, meta);
+    if (meta.incompleteReason === "decode-failed") this.releaseFailedTranscriber();
     return meta;
   }
 
@@ -1558,10 +1578,63 @@ export class RecorderService {
     });
   }
 
+  /**
+   * True when the worker could not decode audio it was given (its
+   * "decode-error"). Safety net for a model that reports no such error: the
+   * transcriber logged failed decodes during this recording and its transcript
+   * stops well before the end of the audio. Silence alone is never a failure.
+   */
+  decodeFailed(recording, durationMs) {
+    if (recording.decodeFailures) return true;
+    if (!recording.loggedDecodeFailures) return false;
+    const transcribedMs = recording.segments.reduce((end, segment) => Math.max(end, segment.endMs), recording.offsetMs ?? 0);
+    return durationMs - transcribedMs > DECODE_FAILURE_GAP_MS;
+  }
+
+  /**
+   * Save a transcript with undecodable audio as incomplete. Text after the first
+   * lost audio is dropped too, so resuming continues there without gaps or
+   * duplicate segments.
+   */
+  markDecodeFailed(recording) {
+    const from = recording.decodeFailedFromMs;
+    if (from !== undefined && !recording.sourceStreams?.size) {
+      const dropped = recording.segments.filter(segment => segment.startMs >= from);
+      if (dropped.length) {
+        recording.segments.splice(0, recording.segments.length, ...recording.segments.filter(segment => segment.startMs < from));
+        recording.transcriptStream?.write(`${JSON.stringify({ replacedIds: dropped.map(segment => segment.id), segments: [] })}\n`);
+      }
+    }
+    this.markIncomplete(recording, "Part of the audio could not be transcribed: the selected transcription model needs more memory than this computer has free. Choose a smaller model and resume.");
+    recording.meta.incompleteReason = "decode-failed";
+  }
+
+  /**
+   * A transcriber log line. sherpa-onnx reports a failed decode only there
+   * ("Return an empty result"); count it for every local recording in progress.
+   */
+  noteTranscriberLog(line) {
+    if (!line.includes("Return an empty result")) return;
+    for (const recording of this.activeRecordings.values()) {
+      if (recording.meta.transcriptionSource !== "cloud") recording.loggedDecodeFailures = (recording.loggedDecodeFailures ?? 0) + 1;
+    }
+  }
+
+  /**
+   * After failed decodes the worker sits at its memory limit. Stop it once no
+   * local recording uses it; the next recording, import or resume starts a
+   * fresh process (with the model then selected).
+   */
+  releaseFailedTranscriber() {
+    if ([...this.activeRecordings.values()].some(recording => recording.meta.transcriptionSource !== "cloud")) return;
+    if (this.worker && !isCloudTranscriptionModel(this.loadedModel?.modelId)) this.stopTranscriber();
+  }
+
   /** Save what was transcribed, explicitly marked as not finished. */
   markIncomplete(recording, reason) {
     const meta = recording.meta;
     meta.status = "incomplete";
+    delete meta.incompleteReason;
     meta.transcribedMs = recording.segments.reduce((end, segment) => Math.max(end, segment.endMs), recording.offsetMs ?? 0);
     meta.error = `${reason} The transcript covers ${formatClockTime(meta.transcribedMs)}${meta.durationMs ? ` of ${formatClockTime(meta.durationMs)}` : ""}.`;
   }
@@ -1576,6 +1649,7 @@ export class RecorderService {
     const detail = await this.getRecording(recordingId);
     if (!detail || !canResumeTranscription(detail.meta)) throw new Error("This transcript cannot be resumed.");
     const meta = { ...detail.meta, status: "recording", error: null, folderPath: path.join(this.recordingsDir, recordingId) };
+    delete meta.incompleteReason;
     const resumeFromMs = meta.transcribedMs ?? 0;
     // Recovery after another interruption reads the journal, which keeps the
     // earlier segments; the stale transcript.json would hide the new ones.
@@ -2054,6 +2128,9 @@ function readSpeedSamples(speedPath, device) {
     return {};
   }
 }
+
+/** Safety net only: lost transcript (after logged decode failures) longer than any VAD segment plus a pause. */
+const DECODE_FAILURE_GAP_MS = 30_000;
 
 async function finishStream(stream) {
   if (!stream) return;

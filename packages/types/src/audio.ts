@@ -246,6 +246,8 @@ export type AudioRecordingMeta = {
   error: string | null;
   /** For an incomplete transcript: how far into the audio it reaches. */
   transcribedMs?: number;
+  /** Why an incomplete transcript stopped, when the app knows: "decode-failed" = the model could not decode audio it was given (in practice: not enough free memory). */
+  incompleteReason?: "decode-failed";
   /** Temporary capture used by system dictation; never shown in Recorder history. */
   ephemeral?: boolean;
   /** Number of distinct speakers identified, or null when not diarized. */

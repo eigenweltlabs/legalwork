@@ -6733,6 +6733,7 @@ const de = {
   "recorder.transcript_incomplete": "Transkript unvollständig: {transcribed} von {total}",
   "recorder.transcript_incomplete_detail": "Dieses Transkript ist unvollständig: Es reicht bis {transcribed} von {total}. Wählen Sie im Recorder „Transkription fortsetzen“, um den Rest zu transkribieren.",
   "recorder.transcript_incomplete_saved": "Die Transkription wurde vorzeitig beendet. Das Transkript wurde als unvollständig gespeichert ({transcribed} von {total}); wählen Sie „Transkription fortsetzen“, um es abzuschließen.",
+  "recorder.transcript_incomplete_memory": "Die Transkription wurde bei {transcribed} von {total} angehalten: Das gewählte Modell braucht mehr Arbeitsspeicher, als auf diesem Computer frei ist. Wählen Sie im Recorder ein kleineres Modell und dann „Transkription fortsetzen“, um den Rest zu transkribieren.",
   "recorder.resume_transcription": "Transkription fortsetzen",
   "recorder.import_transcribing_hint":
     "Wird auf dem Gerät dekodiert und transkribiert, bei langen Dateien kann das etwas dauern.",
