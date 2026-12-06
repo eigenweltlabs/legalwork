@@ -10,7 +10,7 @@ import {
   requestAttachment,
   requestStatus,
   requestReply,
-} from "@legalwork/types/client-requests";
+} from "../native-shared-values.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
