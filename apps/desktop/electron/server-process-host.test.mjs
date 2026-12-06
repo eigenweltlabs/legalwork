@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { createServerProcessHost, serverProcessMode, serverStartOptions, SERVER_PROCESS_SETTING_FILE } from "./server-process-host.mjs";
+import { createServerProcessHost, createServerProcessStatus, serverProcessMode, serverStartOptions, SERVER_PROCESS_SETTING_FILE } from "./server-process-host.mjs";
 
 /** A fake utility process: records what main sends, lets the test answer as the server would. */
 function fakeChild(pid) {
@@ -166,6 +166,66 @@ test("gives up after too many exits and reports the error state", async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(children.length, 3);
   await assert.rejects(handle.configView(), /not running/);
+});
+
+test("the window status says stopped only once the supervisor gives up, with the default limits", async () => {
+  const published = [];
+  const status = createServerProcessStatus((value) => published.push(value));
+  // Default maxCrashes: the 6th exit within 10 minutes stops the restarts (as on the release candidate).
+  const children = [];
+  const host = createServerProcessHost({
+    fork: () => {
+      const child = fakeChild(2000 + children.length);
+      children.push(child);
+      child.on("posted", (message) => {
+        if (message.type === "start") setImmediate(() => child.reply("started", { port: 4321, url: "http://127.0.0.1:4321", wordAddinPort: null, selectedWorkspaceId: "ws" }));
+      });
+      return child;
+    },
+    entryPath: "/app/electron/server-process.mjs",
+    logsDirectory: () => "/logs",
+    restartDelaysMs: [1],
+    onStateChange: status.onStateChange,
+  });
+  const handle = await host.start(embedded({ port: 4321 }), { serverDistDirectory: "/dist" });
+  assert.deepEqual(status.status(), { stopped: false });
+  for (let exit = 0; exit < 5; exit++) {
+    await until(() => children.length === exit + 1 && handle.processState().state === "ready");
+    children[exit].exit(1);
+    // Restarting (exits 1 to 5): nothing for the window.
+    assert.equal(handle.processState().state, "restarting");
+    assert.deepEqual(status.status(), { stopped: false });
+  }
+  await until(() => children.length === 6 && handle.processState().state === "ready");
+  assert.deepEqual(published, []);
+  children[5].exit(1);
+  assert.equal(handle.processState().state, "error");
+  assert.deepEqual(status.status(), { stopped: true });
+  assert.deepEqual(published, [{ stopped: true }]);
+  // Read later (a window opened after the stop) it is still stopped, and no restart follows.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(children.length, 6);
+  assert.deepEqual(status.status(), { stopped: true });
+});
+
+test("the window status clears when a new start brings the server back; restarts alone never stop it", () => {
+  const published = [];
+  const status = createServerProcessStatus((value) => published.push(value));
+  for (const state of /** @type {const} */ (["starting", "ready", "restarting", "restarting", "ready", "stopped"])) status.onStateChange({ state });
+  assert.deepEqual(published, []);
+  status.onStateChange({ state: "error" });
+  status.onStateChange({ state: "error" });
+  status.onStateChange({ state: "starting" });
+  assert.deepEqual(published, [{ stopped: true }, { stopped: false }]);
+});
+
+test("in-process mode has no supervisor, so the window status is never stopped", () => {
+  // main.mjs wires onStateChange only into createServerProcessHost, which exists only in "utility" mode.
+  const status = createServerProcessStatus(() => assert.fail("nothing reports in-process"));
+  assert.deepEqual(status.status(), { stopped: false });
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.match(main, /serverProcess: [^\n]*=== "utility" \? createServerProcessHost\(\{[\s\S]*?onStateChange: serverProcessStatus\.onStateChange,\n {2}\}\) : null,/);
+  assert.equal(main.match(/serverProcessStatus\.onStateChange/g)?.length, 1);
 });
 
 test("a failed start rejects without restarting", async () => {

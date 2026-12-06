@@ -76,6 +76,18 @@ contextBridge.exposeInMainWorld("__LEGALWORK_ELECTRON__", {
       ipcRenderer.removeListener("legalwork:app-error", handler);
     };
   },
+  /** Whether the local server process stopped for good (the window then asks to restart LegalWork). */
+  serverProcess: {
+    status() {
+      return ipcRenderer.invoke("legalwork:server-process:status");
+    },
+    onStatus(callback) {
+      const channel = "legalwork:server-process:status";
+      const handler = (_event, status) => callback(status);
+      ipcRenderer.on(channel, handler);
+      return () => ipcRenderer.removeListener(channel, handler);
+    },
+  },
   onSupportTicketConfirmation(callback) {
     const channel = "legalwork:support-ticket:confirmation";
     const handler = (_event, confirmation) => callback(confirmation);
