@@ -19,6 +19,7 @@ export { preferredLoopbackPort } from "./loopback-ports.js";
 import { launchAnalyticsId } from "./launch-analytics-id.js";
 import type { ServeTlsOptions } from "./serve-node.js";
 import { buildWordAddinRedirectorHtml, buildWordAddinShellHtml, WORD_ADDIN_SHELL_VERSION } from "./word-addin-shell.js";
+import { ensureWordAddinFiles, hasWordAddinDownloadPlan } from "./word-addin-download.js";
 
 export const WORD_ADDIN_PATH_PREFIX = "/word-addin";
 
@@ -153,7 +154,8 @@ export async function resolveWordAddinDistPath(wordAddin: WordAddinConfig): Prom
       const info = await stat(join(candidate, "taskpane.html"));
       if (info.isFile()) return candidate;
     } catch {
-      // keep probing
+      // An installation that fetches the pane on first use ships only its plan.
+      if (await hasWordAddinDownloadPlan(candidate)) return candidate;
     }
   }
   return null;
@@ -375,10 +377,30 @@ async function readSharedFiles(distPath: string): Promise<ReadonlySet<string>> {
   }
 }
 
+const downloadedByDist = new Map<string, Promise<string>>();
+
+/** The add-in's own files fetched on first use (installations that ship only a download plan). */
+async function downloadedWordAddinFiles(root: string): Promise<string | null> {
+  if (!(await hasWordAddinDownloadPlan(root))) return null;
+  let downloaded = downloadedByDist.get(root);
+  if (!downloaded) {
+    downloaded = ensureWordAddinFiles(root);
+    downloadedByDist.set(root, downloaded);
+    // A failed download (offline) is retried by the next request.
+    downloaded.catch(() => { if (downloadedByDist.get(root) === downloaded) downloadedByDist.delete(root); });
+  }
+  return downloaded;
+}
+
 async function serveWordAddinFile(distPath: string, relativePath: string): Promise<Response | null> {
   const own = await serveStaticFile(distPath, relativePath);
   if (own) return own;
   const root = resolve(distPath);
+  const downloaded = await downloadedWordAddinFiles(root);
+  if (downloaded) {
+    const fetched = await serveStaticFile(downloaded, relativePath);
+    if (fetched) return fetched;
+  }
   let shared = sharedFilesByDist.get(root);
   if (!shared) {
     shared = readSharedFiles(root);
@@ -546,13 +568,17 @@ export async function handleWordAddinRequest(input: {
   // The real pane page (the vite-built entry), reached via the shell's
   // hand-off. Stays no-store so app updates apply on every load.
   const relativePath = rest === "app.html" ? "taskpane.html" : rest;
-  const file = await serveWordAddinFile(distPath, relativePath);
-  if (file) return file;
-  // SPA-style fallback: unknown non-asset paths load the task pane entry so
-  // deep links (hash routing) and reloads keep working.
-  if (!relativePath.includes(".")) {
-    const fallback = await serveStaticFile(distPath, "taskpane.html");
-    if (fallback) return fallback;
+  try {
+    const file = await serveWordAddinFile(distPath, relativePath);
+    if (file) return file;
+    // SPA-style fallback: unknown non-asset paths load the task pane entry so
+    // deep links (hash routing) and reloads keep working.
+    if (!relativePath.includes(".")) {
+      const fallback = await serveWordAddinFile(distPath, "taskpane.html");
+      if (fallback) return fallback;
+    }
+  } catch {
+    return jsonResponse({ code: "word_addin_bundle_unavailable", message: "The Word add-in is downloaded the first time it opens. Connect to the internet and open it again." }, 503);
   }
   return notFound("Not found");
 }

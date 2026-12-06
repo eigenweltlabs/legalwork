@@ -2,7 +2,7 @@
 
 Open in LegalWork: [Office Add-ins](legalwork://app/settings/office-addins).
 
-LegalWork can run its assistant in a sidebar inside Microsoft Word, Excel and PowerPoint. Installation is supported from the desktop app on macOS and Windows. The Office application must be installed, and LegalWork must remain running while the add-in is in use.
+LegalWork can run its assistant in a sidebar inside Microsoft Word, Excel and PowerPoint. Installation is supported from the desktop app on macOS and Windows. The Office application must be installed, and LegalWork must remain running while the add-in is in use. Some LegalWork installations download the sidebar (about 25 MB) the first time an Office application opens it; that first opening needs an internet connection.
 
 ## Install
 

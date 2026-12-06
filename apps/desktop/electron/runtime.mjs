@@ -36,7 +36,8 @@ function locatePaneDistDir() {
     path.resolve(__runtimeDir, "..", "..", "app", "dist-word-addin"),
     ...(process.resourcesPath ? [path.resolve(process.resourcesPath, "word-addin-dist")] : []),
   ];
-  return candidates.find((dir) => existsSync(path.join(dir, "taskpane.html"))) ?? null;
+  // Installations that fetch the pane on first use ship only its download plan.
+  return candidates.find((dir) => existsSync(path.join(dir, "taskpane.html")) || existsSync(path.join(dir, "download.json"))) ?? null;
 }
 
 export function bundledOpencodeSdkDirectory({ isPackaged, resourcesPath, desktopRoot }) {
