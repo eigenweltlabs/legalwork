@@ -40,6 +40,13 @@ export async function openWorkbook(buffer: ArrayBuffer, name: string) {
   const fonts = all(stylesXml, "fonts")[0];
   const fills = all(stylesXml, "fills")[0];
   if (!xfs || !fonts || !fills) throw new Error(t("workbook.unsupported_styles"));
+  // Refuse a sheet past the size limit before the full parse, which needs
+  // about 1.5 GB of memory for 100,000 rows only to report it as too large.
+  for (const file of zip.file(/^xl\/worksheets\/[^/]+\.xml$/)) {
+    const source = await file.async("string");
+    const lastRow = /<row\b[^>]*\br="(\d+)"/.exec(source.slice(source.lastIndexOf("<row ")))?.[1];
+    if (Number(lastRow) > 100000) throw new Error(t("workbook.too_large"));
+  }
   const raw = XLSX.read(buffer, { type: "array", cellStyles: true, cellNF: true, cellFormula: true, sheetStubs: true });
   const styles: Record<string, IStyleData> = {};
   const themeFile = zip.file("xl/theme/theme1.xml");

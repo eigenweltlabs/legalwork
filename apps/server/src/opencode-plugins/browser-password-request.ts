@@ -1,5 +1,4 @@
 import type { Plugin } from "@opencode/plugin";
-import { OpenCode } from "@opencode/client";
 import { Form } from "@opencode/schema/form";
 import { z } from "zod";
 import { browserPasswordRequestSchema, legalResearchProviders, websiteConnectionUrl } from "../native-shared-values.js";
@@ -56,6 +55,8 @@ export function browserPasswordRequestTool(ctx: Plugin.Context) {
       const workspaceId = direct ? await resolveWorkspaceId(context, { requireDirectory: true }) : (await requireBrowserNetwork(context)).workspaceId;
       // The plugin domain omits forms; use the supported native HTTP API through
       // LegalWork's existing project/session admission proxy.
+      // Loaded on first use: the generated client is only needed for this request.
+      const { OpenCode } = await import("@opencode/client");
       const native = OpenCode.make({ baseUrl: `${serverUrl()}/workspace/${encodeURIComponent(workspaceId)}/opencode`,
         headers: { Authorization: `Bearer ${serverToken()}` } });
       const forms = native.session.form;

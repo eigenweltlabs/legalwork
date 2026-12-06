@@ -176,3 +176,38 @@ describe("reload watcher fingerprints", () => {
     });
   });
 });
+
+test("with projects on demand only projects in use are watched; a project is watched once used", async () => {
+  await withWorkspace(async (root) => {
+    const previous = process.env.LEGALWORK_RUNTIME_DB; process.env.LEGALWORK_RUNTIME_DB = join(root, "runtime.sqlite");
+    const { activateEngineProject, writeLegalworkRuntimeConfigFile } = await import("./legalwork-runtime-config.js");
+    const used = join(root, "used"), unused = join(root, "unused");
+    await mkdir(used); await mkdir(unused);
+    const { config } = buildConfig(used);
+    config.configPath = join(root, "server.json");
+    config.workspaces = [
+      { id: "ws_used", name: "Used", path: used, preset: "starter", workspaceType: "local" },
+      { id: "ws_unused", name: "Unused", path: unused, preset: "starter", workspaceType: "local" },
+    ];
+    config.authorizedRoots = [used, unused];
+    config.engineConfigurationMode = "native-project"; config.engineProjectsOnDemand = true;
+    const events = new ReloadEventStore();
+    let watcher: ReturnType<typeof startReloadWatchers> | undefined;
+    config.onEngineProjectActivated = () => watcher?.syncWorkspaces();
+    try {
+      await writeLegalworkRuntimeConfigFile(config, "ws_used");
+      watcher = startReloadWatchers({ config, reloadEvents: events, debounceMs: 30 });
+      await watcher.refreshWorkspace("ws_used");
+      await writeFile(join(unused, "opencode.jsonc"), '{ "plugin": ["a"] }\n', "utf8");
+      await sleep(150);
+      expect(events.list("ws_unused")).toEqual([]);
+      await activateEngineProject(config, config.workspaces[1]!);
+      await watcher.refreshWorkspace("ws_unused");
+      await writeFile(join(unused, "opencode.jsonc"), '{ "plugin": ["b"] }\n', "utf8");
+      expect((await waitForEvent(events, "ws_unused"))?.reason).toBe("config");
+    } finally {
+      watcher?.close();
+      if (previous === undefined) delete process.env.LEGALWORK_RUNTIME_DB; else process.env.LEGALWORK_RUNTIME_DB = previous;
+    }
+  });
+});

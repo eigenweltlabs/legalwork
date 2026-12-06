@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { workdayStreams } from "../src/react-app/shell/workday-activity";
+import { sendHeld, workdayStreams } from "../src/react-app/shell/workday-activity";
 import { workdayTab } from "../src/react-app/shell/workday-surfaces";
 
 test("one running chat changes visibility as focus moves to a document, another chat, or outside the app", () => {
@@ -20,4 +20,12 @@ test("one running chat changes visibility as focus moves to a document, another 
     ["passive", undefined], ["agent", "foreground"], ["agent", "background"],
   ]);
   expect(read([], true).find(row => row.kind === "agent")?.agentVisibility).toBe("background");
+});
+
+test("a hidden window holds its samples, also across a throttled timer's long gap, until it is shown or 15 minutes pass", () => {
+  const minute = 60_000, held = [{ start: 0 }, { start: minute }];
+  expect(sendHeld(held, 4 * minute, true)).toBe(false);
+  expect(sendHeld(held, 15 * minute, true)).toBe(true);
+  expect(sendHeld([], 30 * minute, true)).toBe(false);
+  expect(sendHeld(held, 4 * minute, false)).toBe(true);
 });

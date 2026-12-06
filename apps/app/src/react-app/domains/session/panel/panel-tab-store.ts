@@ -1,4 +1,5 @@
 import { isWorkspacePanelScope } from "./panel-scope";
+import { tabsOpeningAtLastExit } from "./tab-open-guard";
 import { suggestionIdFromFile, WikiSuggestionSourceSchema, type WikiSuggestionSource } from "@legalwork/types/wiki-suggestions";
 import { useViewGenerationStore, replaceGenerationTab, type ViewDraftTab } from "../../views/view-generation";
 import { parseViewReference, viewPanelTab, type ViewPanelTab } from "../../views/view-reference";
@@ -441,11 +442,13 @@ function mergePersistedSessions(
 ): PanelTabStore {
   if (!record(persistedState) || !record(persistedState.sessions)) return currentState;
   const sessions: Record<string, SessionPanelState> = {};
+  const unfinished = tabsOpeningAtLastExit();
   for (const [sessionId, session] of Object.entries(persistedState.sessions)) {
     if (!record(session) || !Array.isArray(session.tabs)) continue;
     const tabs = session.tabs.flatMap((value: unknown) => {
       const tab = restoredTab(value);
-      return tab ? [tab] : [];
+      // A tab whose opening ended with the window (out of memory) would end the next one too.
+      return tab && !unfinished.has(tab.id) ? [tab] : [];
     }).filter((tab, index, all) => all.findIndex((other) => other.id === tab.id) === index);
     const active = typeof session.activeTabId === "string" ? session.activeTabId : null;
     const sideIds = Array.isArray(session.sideTabIds) ? session.sideTabIds.filter((id): id is string => typeof id === "string") : [];

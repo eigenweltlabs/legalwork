@@ -49,6 +49,13 @@ export type BrowserProxyState = {
   proxy: { rules: string; authenticated: boolean } | null;
 };
 
+/**
+ * The local server process as main reports it (apps/desktop/electron/server-process-host.mjs):
+ * `stopped` is true only when the supervisor gave up restarting it, never while it restarts,
+ * and never in in-process mode.
+ */
+export type ServerProcessStatus = { stopped: boolean };
+
 // ---------------------------------------------------------------------------
 // Electron bridge surface
 // ---------------------------------------------------------------------------
@@ -61,6 +68,10 @@ declare global {
         ...args: DesktopCommandArgs<C>
       ) => Promise<DesktopCommandResult<C>>;
       onSupportTicketConfirmation?: (callback: (confirmation: SupportTicketConfirmation | null) => void) => () => void;
+      serverProcess?: {
+        status?: () => Promise<ServerProcessStatus>;
+        onStatus?: (callback: (status: ServerProcessStatus) => void) => () => void;
+      };
       files?: {
         copyIntoProject?: (workspaceId: string, files: File[], folder?: string) => Promise<import("@legalwork/types/desktop-ipc").WorkspaceCopyFilesResult>;
       };
@@ -73,6 +84,8 @@ declare global {
         workdayDesktopStatus?: () => Promise<Pick<DesktopActivitySample, "platform" | "permission">>;
         requestWorkdayDesktopPermission?: () => Promise<Pick<DesktopActivitySample, "platform" | "permission">>;
         sampleWorkdayDesktopActivity?: () => Promise<DesktopActivitySample>;
+        /** Keep this window unthrottled while hidden (background work runs); false lets it be throttled again. */
+        keepRunningInBackground?: (keep: boolean) => Promise<boolean>;
         getArchitectureInfo?: () => Promise<{
           appArch: string;
           appArchLabel: string;
@@ -502,6 +515,9 @@ const {
   audioImportStart,
   audioImportSource,
   audioImportFinish,
+  audioImportStop,
+  audioTranscriptionResume,
+  audioRecordingAudioRead,
   audioLoopbackEnable,
   audioLoopbackDisable,
   audioOverlaySetVisible,
@@ -625,6 +641,9 @@ export {
   audioImportStart,
   audioImportSource,
   audioImportFinish,
+  audioImportStop,
+  audioTranscriptionResume,
+  audioRecordingAudioRead,
   audioLoopbackEnable,
   audioLoopbackDisable,
   audioOverlaySetVisible,

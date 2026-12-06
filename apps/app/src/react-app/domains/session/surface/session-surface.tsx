@@ -28,6 +28,9 @@ import { hasAssistantReplyAfter } from "@/react-app/domains/connections/usage-co
 import { eigenweltUsageLimitFromError, isProviderUsageLimitError, parseProviderUsageLimit, providerFromUsageLimitError } from "@/app/lib/provider-usage-limit";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types";
 import { useContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { scopesOf } from "@legalwork/types/sync-events";
+import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
+import { getReactQueryClient } from "@/react-app/infra/query-client";
 import type { UIMessage } from "ai";
 import { useQuery } from "@tanstack/react-query";
 import type { SessionStatus } from "@opencode/client";
@@ -88,6 +91,7 @@ import {
 } from "@/app/lib/app-inspector";
 import { useControlAction, type LegalworkControlAction } from "@/react-app/shell/control/control-provider";
 import { ReactSessionComposer } from "./composer/composer";
+import { useEngineStarting } from "@/react-app/shell/engine-readiness";
 import { buildComposerDraft } from "./composer/composer-draft";
 import { hasUnfinishedTodos, TodoPanel } from "./todo-panel";
 import {
@@ -545,13 +549,16 @@ export function SessionSurface(props: SessionSurfaceProps) {
 
   const local = useLocal();
   const { config: shellConfig } = useShellConfig();
+  // While the engine starts its model list is empty; that is not a missing model.
+  const engineStarting = useEngineStarting();
+  const modelUnavailable = !engineStarting && Boolean(props.modelUnavailable);
   // No model connected at all (free tier retired): offer trial / BYO inline.
   const noModelNoticeVisible = !props.selectedModel.providerID;
   // The selection points at a provider that is no longer connected and
   // nothing else is; refined below once the trial state is known.
   const lockedOutCandidate =
     !noModelNoticeVisible &&
-    Boolean(props.modelUnavailable) &&
+    modelUnavailable &&
     (props.providerConnectedCount ?? 0) === 0;
   const eigenweltEntitlementsQuery = useEigenweltEntitlements({
     client: props.client,
@@ -617,7 +624,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const onboardingNeeded = Boolean(props.assistantOnboarding?.state.needed);
   const showOnboarding = props.assistantOnboarding && (onboardingNeeded || props.assistantOnboarding.state.sessionId === props.sessionId);
   const modelSendBlocked =
-    Boolean(props.modelUnavailable) ||
+    modelUnavailable ||
     noModelNoticeVisible ||
     subscriptionEndedNoticeVisible ||
     lockedOutNoticeVisible ||
@@ -716,7 +723,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
     queryKey: ["office-recorder-live-transcript", props.workspaceId],
     queryFn: () => props.client.getRecorderLiveTranscript(props.workspaceId),
     enabled: officeAddinRuntime,
-    refetchInterval: officeAddinRuntime ? 1_000 : false,
+    // Re-read when the pane is used (focus) and after its own toggles, not every second.
+    refetchOnWindowFocus: "always",
     retry: false,
   });
   const officeRecorderStatus = officeRecorderQuery.data;
@@ -845,7 +853,10 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const currentSnapshot = snapshotQuery.data?.session.id === props.sessionId ? snapshotQuery.data : null;
   const transcriptState = useSharedQueryState<UIMessage[]>(transcriptQueryKey, EMPTY_TRANSCRIPT);
   // SSE can miss the initial busy event (especially after a workspace switch).
-  // Reconcile the visible session with the engine, independently of transcript snapshots.
+  // Reconcile the visible session with the engine, independently of transcript snapshots:
+  // once when it is shown, every 2 s while it runs, and when the server announces a run
+  // change of this chat. An idle chat is not polled while the server's announcements are live.
+  // Background tabs rely on the event stream and the session inbox instead of one poll each.
   const statusQuery = useQuery<SessionStatus>({
     queryKey: statusQueryKey,
     queryFn: async () => {
@@ -863,9 +874,24 @@ export function SessionSurface(props: SessionSurfaceProps) {
       useSessionActivityStore.getState().setRunStatus(props.workspaceId, props.sessionId, status);
       return status;
     },
-    refetchInterval: 2_000,
+    // The pane hears run status on the engine's event stream (the Office pane re-reads only on
+    // focus). Polled every 2 s only while the chat runs; idle, the scoped "sessions" announcement
+    // re-reads it, and without the sync line every 10 s. A surface that is not active does not poll.
+    refetchInterval: query => {
+      if (props.active === false || officeAddinRuntime) return false;
+      const running = query.state.data?.type === "busy" || query.state.data?.type === "retry"
+        || useSessionActivityStore.getState().recordsByWorkspaceId[props.workspaceId]?.[props.sessionId]?.runActive === true;
+      return running ? 2_000 : useSyncEventsLive.getState().live ? false : 10_000;
+    },
     refetchOnWindowFocus: "always",
   });
+  useEffect(() => {
+    if (props.active === false) return;
+    return onSyncPoke(poke => {
+      const sessions = scopesOf(poke, "session");
+      if (sessions && (sessions.length === 0 || sessions.some(scope => scope.sessionId === props.sessionId))) void getReactQueryClient().invalidateQueries({ queryKey: statusQueryKey, exact: true });
+    });
+  }, [props.active, props.sessionId, statusQueryKey]);
   const statusState = statusQuery.data ?? currentSnapshot?.status ?? IDLE_STATUS;
   const hasActivePlan = hasUnfinishedTodos(props.todos ?? []);
 
@@ -948,7 +974,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
     currentSnapshot,
     cachedRendered: rendered,
   });
-  const sendBlocked=(onboardingNeeded && props.assistantOnboarding?.state.step === "avatar") || modelSendBlocked || snapshot?.historyProvenance?.undo?.status==="unresolved";
+  // The send button waits while the engine starts; typing stays possible and the draft is kept.
+  const sendBlocked=(onboardingNeeded && props.assistantOnboarding?.state.step === "avatar") || modelSendBlocked || engineStarting || snapshot?.historyProvenance?.undo?.status==="unresolved";
   const liveStatus = statusState ?? snapshot?.status ?? IDLE_STATUS;
   const activityRunning = sessionActivityStatus !== "idle" && sessionActivityStatus !== "error";
   const chatStreaming = sending || activityRunning || liveStatus.type === "busy" || liveStatus.type === "retry";
@@ -975,7 +1002,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   );
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const history = useSessionHistory({ client: props.client, workspaceId: props.workspaceId, sessionId: props.sessionId, snapshot, live: renderedMessages, containerRef: scrollRef, assistantDate: props.timekeeping?.date ?? props.assistantDate, dailyHistory: props.timekeeping?.history, preload: Boolean(props.assistantDate) });
+  const history = useSessionHistory({ client: props.client, workspaceId: props.workspaceId, sessionId: props.sessionId, snapshot, live: renderedMessages, containerRef: scrollRef, assistantDate: props.timekeeping?.date ?? props.assistantDate, dailyHistory: props.timekeeping?.history, preload: Boolean(props.assistantDate), virtual: !props.assistantDate });
   const subscriptionEndedAccessoryVisible = subscriptionEndedNoticeVisible &&
     !isSubscriptionRecoveryError(error?.message ?? "") &&
     !renderedMessages.some(message => message.id.startsWith(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX) &&
@@ -1204,7 +1231,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
         outgoingId = sharedQueue.reserve(localDraft, editor);
         if (canPreviewAssistantSend(sharedQueue.state, chatStreaming, Boolean(editor.queuedDraftId), outgoingMessages.some(item => item.scope === outgoingScope), localDraft)) {
           addAssistantOutgoingMessage(outgoingScope, outgoingId, localDraft);
-          sessionScroll.scrollToBottom("auto");
+          if (props.assistantDate) sessionScroll.scrollToBottom("auto");
+          else sessionScroll.followOwnSend();
         }
         const prepared = await prepareProjectAttachments(text, attachments);
         if (useAssistantOutgoingMessages.getState().entries.some(entry => entry.queueId === outgoingId))
@@ -2138,6 +2166,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
                           />;
                         }}
                         messages={currentDisplayedMessages}
+                        scrollRef={props.assistantDate ? undefined : scrollRef}
                         assistantTyping={Boolean(props.assistantDate) && assistantIsWriting(renderedMessages, snapshot, chatStreaming)}
                         status={props.assistantDate && (props.activePermission || props.activeQuestion) ? "ready" : status}
                         retryStatus={props.assistantDate && (props.activePermission || props.activeQuestion) ? null : retryStatusForDisplay}
@@ -2208,7 +2237,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
         queuedCount={queuedDrafts.length}
         disabled={model.transitionState !== "idle" || sendBlocked || queueSaving}
         inputDisabled={model.transitionState !== "idle"}
-        modelUnavailable={Boolean(props.modelUnavailable)}
+        modelUnavailable={modelUnavailable}
+        engineStarting={engineStarting}
         modelUnavailableLabelHidden={lockedOutNoticeVisible}
         statusLabel={statusLabel(snapshot ?? undefined, chatStreaming)}
         modelPickerOpen={props.modelPickerOpen}

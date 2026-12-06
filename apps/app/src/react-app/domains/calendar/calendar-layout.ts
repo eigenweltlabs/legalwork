@@ -1,5 +1,5 @@
 import type { CalendarOccurrence } from "@legalwork/types/calendar";
-import { occurrenceDay, occursOnDay } from "./calendar-format";
+import { calendarFormatter, occurrenceDay, occursOnDay, rememberCalendarValue } from "./calendar-format";
 
 export const CALENDAR_HOUR_HEIGHT = 48;
 const MINIMUM_MINUTES = 20;
@@ -7,8 +7,11 @@ type SegmentOptions = { minimumMinutes?: number; anchorAtActualStart?: boolean }
 
 function minuteOfDay(value: string, timeZone: string) {
   if (value.length <= 19) return Number(value.slice(11, 13)) * 60 + Number(value.slice(14, 16));
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(value));
-  return Number(parts.find(part => part.type === "hour")?.value) * 60 + Number(parts.find(part => part.type === "minute")?.value);
+  const clock = rememberCalendarValue(`minute|${timeZone}|${value}`, () => {
+    const parts = calendarFormatter("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(value));
+    return `${parts.find(part => part.type === "hour")?.value}:${parts.find(part => part.type === "minute")?.value}`;
+  });
+  return Number(clock.slice(0, clock.indexOf(":"))) * 60 + Number(clock.slice(clock.indexOf(":") + 1));
 }
 
 /** Split overnight events at local midnight. Date-only entries stay in the all-day strip. */

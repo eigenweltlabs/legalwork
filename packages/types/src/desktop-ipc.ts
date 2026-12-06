@@ -729,11 +729,20 @@ export type DesktopCommandMap = {
    * persisted via importSource.
    */
   audioImportStart: {
-    args: [input: { title?: string; fileName: string; language: AudioTranscribeLanguage; modelId: string }];
+    args: [input: { title?: string; fileName: string; language: AudioTranscribeLanguage; modelId: string; durationMs?: number }];
     result: AudioRecordingMeta;
   };
+  /**
+   * Continue an incomplete local transcript. The renderer then streams the
+   * saved audio from resumeFromMs as PCM and calls audioImportFinish.
+   */
+  audioTranscriptionResume: { args: [recordingId: string]; result: { meta: AudioRecordingMeta; resumeFromMs: number } };
+  /** The saved audio file of a recording (to transcribe it again in the renderer). */
+  audioRecordingAudioRead: { args: [recordingId: string]; result: Uint8Array<ArrayBuffer> };
   audioImportSource: { args: [recordingId: string, buffer: ArrayBuffer]; result: { ok: boolean } };
   audioImportFinish: { args: [recordingId: string, durationMs: number]; result: AudioRecordingMeta };
+  /** Stop an import or resumed transcript early; what is transcribed is saved as incomplete and can be resumed. */
+  audioImportStop: { args: [recordingId: string]; result: boolean };
   audioRecordingSaveToWorkspace: {
     args: [recordingId: string, workspacePath: string];
     result: AudioSaveToWorkspaceResult;

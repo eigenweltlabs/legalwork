@@ -5,7 +5,8 @@ import { RecordSearchFilters, RecordFilterChips } from "./record-search-filters"
 import { BackOfficeFilesSchema, backOfficeMajorAmount, backOfficeViewFilters, compareBackOfficeMoney, compileBackOfficeFilters, sumBackOfficeMoney } from "@legalwork/types/back-office";
 import { backOfficeViewLabel, backOfficeIconLabel } from "./labels";
 import { toast } from "@/components/ui/sonner";
-import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
+import { useScrollVirtualizer } from "../../infra/use-scroll-virtualizer";
 import { useBackOfficeNavigate, useBackOfficeSearchParams } from "./back-office-navigation";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
@@ -114,6 +115,9 @@ const defaultWidths: Record<string, number> = {
 const rowHeights = { compact: "back_office.rows_compact", tall: "back_office.rows_tall", auto: "back_office.rows_fit" } as const;
 const columnDragType = "application/x-legalwork-back-office-column";
 export type SaveBackOfficeView = (view: BackOfficeView, expected: BackOfficeView | null) => Promise<BackOfficeView>;
+
+// Stable, so memoised rows are not re-rendered by a new handler on every scroll step.
+const showCellError = (message: string) => { if (message) toast.error(message); };
 
 export function RecordGrid({
   object,
@@ -339,12 +343,14 @@ export function RecordGrid({
   const windowed = rows.length > 120 || rows.length * visibleFields.length > 1200;
   const bufferedRange = useCallback((range: Range) => {
     const visible = range.endIndex - range.startIndex + 1;
-    const indices = defaultRangeExtractor({ ...range, overscan: Math.ceil(visible * 1.5) });
+    // One screen on each side covers a fast reversal; more only adds rows to style and paint.
+    const indices = defaultRangeExtractor({ ...range, overscan: visible });
     if (editingIndex >= 0 && editingIndex < indices[0]) indices.unshift(editingIndex);
     if (editingIndex > indices[indices.length - 1]) indices.push(editingIndex);
     return indices;
   }, [editingIndex]);
-  const rowWindow = useVirtualizer({
+  // Scroll steps render after the frame, not inside each scroll event, with a settling render between them (see the hook).
+  const rowWindow = useScrollVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows.length,
     enabled: layout === "table" && windowed,
     getScrollElement: () => scroll.current,
@@ -549,14 +555,14 @@ export function RecordGrid({
     );
   }), [layout, rows, visibleFields, locale, sheet?.sumFields, durationFormat]);
   const renderRow = (record: BackOfficeRecord, index: number, top?: number) => (
-    <RecordGridRow key={record.id} sheet={Boolean(sheet)} blank={record.id === sheet?.blankId} fieldValue={sheet?.fieldValue} onFocus={() => sheet?.onFocus?.(record)} trailing={sheet?.trailing?.(record)} leading={sheet?.leading?.(record)} details={sheet?.details?.(record, columns)} record={record} index={index} top={top}
+    <RecordGridRow key={record.id} sheet={Boolean(sheet)} blank={record.id === sheet?.blankId} fieldValue={sheet?.fieldValue} onFocus={sheet?.onFocus ? () => sheet.onFocus?.(record) : undefined} trailing={sheet?.trailing?.(record)} leading={sheet?.leading?.(record)} details={sheet?.details?.(record, columns)} record={record} index={index} top={top}
       measure={windowed && index < rows.length ? rowWindow.measureElement : undefined} template={template}
       fields={visibleFields} renderCell={renderCell} records={localIds.has(record.id) ? localChoices ?? [] : records} recordById={localIds.has(record.id) ? undefined : recordById}
       readOnlyFields={readOnlyFields} userId={userId} localOnly={localIds.has(record.id)} editable={editable && !archived && (canEditRecord?.(record) ?? true)} selected={selectedIds.has(record.id)}
       allowedRelationIds={sheet?.allowedRelationIds}
       canTab={sheet ? (column, backward) => backward ? index > 0 || column > 0 : index < rows.length + (sheet.appendedRowCount ?? 0) - 1 || column < visibleFields.length - 1 : undefined}
       editing={editing?.record === record.id ? editing : undefined}
-      onEdit={editCell} onError={message => { if (message) toast.error(message); }} onSelect={selectRow} onMove={moveCell}
+      onEdit={editCell} onError={showCellError} onSelect={selectRow} onMove={moveCell}
       onSave={onSave} onOpen={onOpen} openOnRowClick={openOnRowClick && !editable} />
   );
   const viewProps = {

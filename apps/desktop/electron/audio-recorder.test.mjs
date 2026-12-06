@@ -32,7 +32,7 @@ test("worker finalization preserves audio ending between VAD windows", async () 
   }
   const source = await fsp.readFile(path.join(__dirname, "audio", "transcription-worker.cjs"), "utf8");
   runInNewContext(source, {
-    Float32Array, Buffer, setTimeout,
+    Float32Array, Buffer, setTimeout, setInterval, clearInterval, performance,
     require: name => name === "sherpa-onnx-node" ? { Vad } : {},
     process: {
       env: { LEGALWORK_TRANSCRIBER_FAKE_ASR: "1" }, on: () => {},
@@ -179,6 +179,7 @@ class FakeWorker extends EventEmitter {
   constructor() {
     super();
     this.messages = [];
+    this.killed = false;
   }
 
   postMessage(message) {
@@ -352,6 +353,46 @@ test("recorder service records, transcribes, finalizes files", async () => {
   await fsp.rm(workspaceDir, { recursive: true, force: true });
 });
 
+test("a local model is unloaded after the idle period, never while a recording runs", async () => {
+  const userDataDir = await tempDir("lw-recorder-idle-");
+  const workers = [];
+  const statuses = [];
+  // Generous margins around the idle period: a loaded CI runner must not decide this test.
+  const idleUnloadMs = 400;
+  const service = new RecorderService({ userDataDir, idleUnloadMs, forkWorker: () => {
+    const worker = new FakeWorker();
+    worker.killed = false;
+    worker.kill = () => { worker.killed = true; };
+    workers.push(worker);
+    return worker;
+  } });
+  service.broadcast = (event) => { if (event.type === "transcriber-status") statuses.push(event.status.state); };
+  try {
+    await installFakeModel(service, "whisper-tiny");
+    assert.equal(workers.length, 0, "constructing the service starts no worker");
+    await service.startTranscriber({ modelId: "whisper-tiny", language: "auto" });
+    const meta = await service.startRecording({ modelId: "whisper-tiny", sources: ["microphone"] });
+    await new Promise((resolve) => setTimeout(resolve, idleUnloadMs * 3));
+    assert.equal(workers[0].killed, false, "an active recording keeps the model loaded");
+    await service.stopRecording(meta.id);
+    const stoppedAt = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, idleUnloadMs / 4));
+    assert.equal(workers[0].killed, false, "the countdown restarts when the recording ends");
+    while (!workers[0].killed && Date.now() - stoppedAt < idleUnloadMs * 10) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(workers[0].killed, true);
+    assert.ok(Date.now() - stoppedAt >= idleUnloadMs - 20, "unloaded only after a full idle period");
+    assert.equal(service.worker, null);
+    assert.equal(service.transcriberStatus.state, "idle");
+    assert.equal(statuses.at(-1), "idle");
+    // The next use loads it again.
+    assert.equal((await service.startTranscriber({ modelId: "whisper-tiny", language: "auto" })).state, "loading");
+    assert.equal(workers.length, 2);
+  } finally {
+    service.dispose();
+    await fsp.rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
 test("imported files resolve for playback under their original extension", async () => {
   const userDataDir = await tempDir("lw-recorder-");
   const service = new RecorderService({ userDataDir, forkWorker: () => new FakeWorker() });
@@ -381,6 +422,277 @@ test("imported files resolve for playback under their original extension", async
 
   service.dispose();
   await fsp.rm(userDataDir, { recursive: true, force: true });
+});
+
+/** A worker whose segments and finalization are driven by the test. */
+class ManualWorker extends EventEmitter {
+  constructor() {
+    super();
+    this.messages = [];
+    this.pid = 0;
+  }
+  postMessage(message) {
+    this.messages.push(message);
+    if (message.type === "load") queueMicrotask(() => this.emit("message", { type: "ready" }));
+  }
+  segment(streamId, id, startMs, endMs) {
+    this.emit("message", { type: "segment", streamId, id, text: `text ${id}`, startMs, endMs });
+  }
+  kill() {}
+}
+
+async function importService(t, options = {}) {
+  const userDataDir = await tempDir("lw-recorder-import-");
+  const workers = [];
+  const events = [];
+  const service = new RecorderService({ userDataDir, transcriptionStallMs: 60, forkWorker: () => {
+    const worker = new ManualWorker();
+    workers.push(worker);
+    return worker;
+  }, ...options });
+  service.broadcast = (event) => events.push(event);
+  t.after(async () => { service.dispose(); await fsp.rm(userDataDir, { recursive: true, force: true }); });
+  await installFakeModel(service, "whisper-tiny");
+  await service.startTranscriber({ modelId: "whisper-tiny", language: "en" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const meta = await service.importFileStart({ fileName: "PERF-long.wav", language: "en", modelId: "whisper-tiny", durationMs: 3_600_000 });
+  await service.importFileSource(meta.id, new TextEncoder().encode("wav-bytes").buffer);
+  return { service, workers, events, meta, userDataDir };
+}
+
+test("a long import is waited for while the worker makes progress, with progress events", async t => {
+  const { service, workers, events, meta } = await importService(t);
+  const worker = workers[0];
+  const finishing = service.importFileFinish(meta.id, 3_600_000);
+  // Longer than the stall limit in total, but never silent for that long.
+  for (let index = 1; index <= 6; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    worker.emit("message", { type: "busy" });
+    worker.segment(meta.id, `seg-${index}`, index * 600_000 - 5_000, index * 600_000);
+  }
+  worker.emit("message", { type: "finalized", streamId: meta.id });
+  const done = await finishing;
+  assert.equal(done.status, "complete");
+  assert.equal(done.transcribedMs, undefined);
+  assert.equal(done.segmentCount, 6);
+  assert.deepEqual(events.filter(event => event.type === "transcription-progress").map(event => event.transcribedMs),
+    [600_000, 1_200_000, 1_800_000, 2_400_000, 3_000_000, 3_600_000]);
+});
+
+test("an import whose worker stalls or exits is saved as incomplete, never as complete", async t => {
+  for (const failure of ["stall", "exit"]) {
+    const { service, workers, meta } = await importService(t);
+    const worker = workers[0];
+    worker.segment(meta.id, "seg-1", 0, 786_000);
+    const finishing = service.importFileFinish(meta.id, 3_629_000);
+    if (failure === "exit") worker.emit("exit", 1);
+    const done = await finishing;
+    assert.equal(done.status, "incomplete", failure);
+    assert.equal(done.transcribedMs, 786_000);
+    assert.equal(done.durationMs, 3_629_000);
+    assert.match(done.error, /covers 13:06 of 1:00:29/);
+    const saved = await service.getRecording(meta.id);
+    assert.equal(saved.meta.status, "incomplete");
+    assert.equal(saved.segments.length, 1);
+    if (failure === "stall") assert.ok(worker.messages.some(message => message.type === "drop" && message.streamId === meta.id));
+  }
+});
+
+test("closing the app mid-import reopens as incomplete, and resuming completes the same transcript", async t => {
+  const { service, workers, meta, userDataDir } = await importService(t);
+  workers[0].segment(meta.id, "seg-1", 0, 4_000);
+  workers[0].segment(meta.id, "seg-2", 5_000, 9_000);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  service.dispose(); // app quit while the worker was still decoding
+
+  const reopened = new RecorderService({ userDataDir, transcriptionStallMs: 60, forkWorker: () => {
+    const worker = new ManualWorker();
+    workers.push(worker);
+    return worker;
+  } });
+  reopened.broadcast = () => {};
+  t.after(() => reopened.dispose());
+  const [listed] = await reopened.listRecordings();
+  assert.equal(listed.status, "incomplete");
+  assert.equal(listed.transcribedMs, 9_000);
+  assert.equal(listed.durationMs, 3_600_000);
+  assert.equal((await reopened.getRecording(meta.id)).meta.status, "incomplete", "the state survives another reopen");
+
+  await installFakeModel(reopened, "whisper-tiny");
+  await reopened.startTranscriber({ modelId: "whisper-tiny", language: "en" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await reopened.readRecordingAudio(meta.id)).toString(), "wav-bytes", "the renderer decodes the saved file again");
+  const { resumeFromMs } = await reopened.resumeTranscription(meta.id);
+  assert.equal(resumeFromMs, 9_000);
+  const worker = workers.at(-1);
+  worker.segment(meta.id, "seg-1", 1_000, 3_000); // the new worker counts from the resume point
+  const finishing = reopened.importFileFinish(meta.id, 3_600_000);
+  queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+  const done = await finishing;
+  assert.equal(done.status, "complete");
+  const detail = await reopened.getRecording(meta.id);
+  assert.deepEqual(detail.segments.map(segment => [segment.startMs, segment.endMs]), [[0, 4_000], [5_000, 9_000], [10_000, 12_000]]);
+  assert.equal(new Set(detail.segments.map(segment => segment.id)).size, 3);
+  await assert.rejects(reopened.resumeTranscription(meta.id), /cannot be resumed/);
+});
+
+test("the worker reports a failed decode (no text, no language) but not silence", async () => {
+  const messages = [];
+  /** @type {(event: { data: object }) => void} */
+  let onMessage = () => assert.fail("worker did not subscribe to messages");
+  class Vad {
+    constructor() { this.queue = []; }
+    acceptWaveform() {}
+    isDetected() { return false; }
+    isEmpty() { return this.queue.length === 0; }
+    flush() { this.queue.push({ start: 16_000, samples: new Float32Array(16_000) }); }
+    front() { return this.queue[0]; }
+    pop() { this.queue.shift(); }
+  }
+  // What sherpa-onnx returns: a decoded multilingual Whisper result names its
+  // language; a decode it caught ("bad allocation") is an empty result.
+  const results = [];
+  const recognizer = { createStream: () => ({ acceptWaveform() {} }), decodeAsync: async () => results.shift() };
+  const source = await fsp.readFile(path.join(__dirname, "audio", "transcription-worker.cjs"), "utf8");
+  runInNewContext(source, {
+    Float32Array, Buffer, setTimeout, setInterval, clearInterval, performance,
+    require: name => name === "sherpa-onnx-node" ? { Vad, OfflineRecognizer: { createAsync: async () => recognizer } } : {},
+    process: {
+      env: {}, on: () => {},
+      parentPort: { postMessage: message => messages.push(message), on: (_event, callback) => { onMessage = callback; } },
+    },
+  });
+  onMessage({ data: { type: "load", vadPath: "test-vad", model: { kind: "whisper", files: {} }, language: "en" } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(messages.some(message => message.type === "ready"));
+  const decode = async (streamId, result) => {
+    results.push(result);
+    onMessage({ data: { type: "pcm", streamId, buffer: new Float32Array(512).buffer } });
+    onMessage({ data: { type: "finalize", streamId } });
+    for (let tick = 0; tick < 20 && !messages.some(message => message.type === "finalized" && message.streamId === streamId); tick += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return messages.filter(message => message.streamId === streamId).map(message => message.type);
+  };
+  assert.deepEqual(await decode("failed", { text: "", lang: "" }), ["decode-error", "partial-clear", "finalized"]);
+  const failure = messages.find(message => message.type === "decode-error");
+  assert.deepEqual([failure.startMs, failure.endMs], [1_000, 2_000]);
+  assert.deepEqual(await decode("silence", { text: "", lang: "en" }), ["partial-clear", "finalized"]);
+  assert.deepEqual(await decode("speech", { text: " Hello.", lang: "en" }), ["segment", "finalized"]);
+  // An English-only export names no language: its empty results stay silence.
+  assert.deepEqual(await decode("english-only", { text: "Hello.", lang: "" }), ["segment", "finalized"]);
+  assert.deepEqual(await decode("english-only-silence", { text: "", lang: "" }), ["partial-clear", "finalized"]);
+});
+
+test("an import whose decodes fail is saved as incomplete with the text so far, and resume continues it", async t => {
+  const { service, workers, meta } = await importService(t);
+  const worker = workers[0];
+  worker.segment(meta.id, "seg-1", 0, 20_000);
+  worker.segment(meta.id, "seg-2", 25_000, 46_800);
+  // Out of memory: every further decode fails ("bad allocation" in the worker).
+  worker.emit("message", { type: "decode-error", streamId: meta.id, startMs: 48_000, endMs: 60_000, error: "decode failed" });
+  worker.emit("message", { type: "decode-error", streamId: meta.id, startMs: 61_000, endMs: 75_000, error: "decode failed" });
+  worker.segment(meta.id, "seg-3", 80_000, 90_000); // one decode that fit again: dropped, resume redoes it
+  const finishing = service.importFileFinish(meta.id, 3_600_000);
+  queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+  const done = await finishing;
+  assert.equal(done.status, "incomplete");
+  assert.equal(done.incompleteReason, "decode-failed");
+  assert.equal(done.transcribedMs, 46_800);
+  assert.match(done.error, /needs more memory than this computer has free.*covers 0:46 of 1:00:00/);
+  const saved = await service.getRecording(meta.id);
+  assert.equal(saved.meta.status, "incomplete");
+  assert.deepEqual(saved.segments.map(segment => segment.endMs), [20_000, 46_800]);
+  assert.equal(service.worker, null, "the worker at its memory limit is stopped");
+  assert.equal(service.transcriberStatus.state, "idle");
+
+  // A second failure (still too little memory) ends the same way.
+  const resumeWith = async (emit) => {
+    await service.startTranscriber({ modelId: "whisper-tiny", language: "en" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const { resumeFromMs } = await service.resumeTranscription(meta.id);
+    assert.equal(resumeFromMs, 46_800);
+    const next = workers.at(-1);
+    emit(next);
+    const result = service.importFileFinish(meta.id, 3_600_000);
+    queueMicrotask(() => next.emit("message", { type: "finalized", streamId: meta.id }));
+    return result;
+  };
+  const again = await resumeWith(next => next.emit("message", { type: "decode-error", streamId: meta.id, startMs: 1_000, endMs: 13_000, error: "decode failed" }));
+  assert.equal(again.status, "incomplete");
+  assert.equal(again.incompleteReason, "decode-failed");
+  assert.equal(again.transcribedMs, 46_800);
+  assert.equal(again.error, done.error);
+  assert.equal(workers.length, 2);
+
+  // With a model that fits, resume completes without gaps or duplicates.
+  const complete = await resumeWith(next => {
+    next.segment(meta.id, "seg-1", 1_200, 13_000);
+    next.segment(meta.id, "seg-2", 33_200, 43_200);
+  });
+  assert.equal(complete.status, "complete");
+  assert.equal(complete.incompleteReason, undefined);
+  assert.equal(complete.error, null);
+  const detail = await service.getRecording(meta.id);
+  assert.deepEqual(detail.segments.map(segment => [segment.startMs, segment.endMs]),
+    [[0, 20_000], [25_000, 46_800], [48_000, 59_800], [80_000, 90_000]]);
+  assert.equal(new Set(detail.segments.map(segment => segment.id)).size, 4);
+});
+
+test("a live recording whose decodes fail is saved as incomplete, not complete", async t => {
+  const userDataDir = await tempDir("lw-recorder-decode-");
+  class FailingWorker extends FakeWorker {
+    postMessage(message) {
+      if (message.type !== "pcm") return super.postMessage(message);
+      this.messages.push(message);
+      queueMicrotask(() => this.emit("message", { type: "decode-error", streamId: message.streamId, startMs: 0, endMs: 1_200, error: "decode failed" }));
+    }
+  }
+  const service = new RecorderService({ userDataDir, forkWorker: () => new FailingWorker() });
+  service.broadcast = () => {};
+  t.after(async () => { service.dispose(); await fsp.rm(userDataDir, { recursive: true, force: true }); });
+  await installFakeModel(service, "whisper-tiny");
+  await service.startTranscriber({ modelId: "whisper-tiny", language: "de" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const meta = await service.startRecording({ title: "Call", language: "de", modelId: "whisper-tiny", sources: ["microphone"] });
+  service.appendMediaChunk(meta.id, new TextEncoder().encode("webm-bytes").buffer);
+  service.feedPcm(meta.id, new Float32Array(1600).buffer);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const done = await service.stopRecording(meta.id);
+  assert.equal(done.status, "incomplete");
+  assert.equal(done.incompleteReason, "decode-failed");
+  assert.match(done.error, /needs more memory/);
+  assert.equal(service.worker, null);
+});
+
+test("silence is not a decode failure: an import without speech or with a long silent end stays complete", async t => {
+  for (const segments of [[], [[0, 4_000]]]) {
+    const { service, workers, meta } = await importService(t);
+    const worker = workers[0];
+    for (const [startMs, endMs] of segments) worker.segment(meta.id, `seg-${endMs}`, startMs, endMs);
+    worker.emit("message", { type: "partial-clear", streamId: meta.id, endMs: 600_000 });
+    const finishing = service.importFileFinish(meta.id, 3_600_000);
+    queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+    const done = await finishing;
+    assert.equal(done.status, "complete");
+    assert.equal(done.error, null);
+    assert.equal(done.segmentCount, segments.length);
+    assert.ok(service.worker, "a healthy worker stays loaded");
+  }
+});
+
+test("failed decodes the transcriber only logs mark an import incomplete when its text stops well before the end", async t => {
+  for (const [lastEndMs, status] of [[3_590_000, "complete"], [46_800, "incomplete"]]) {
+    const { service, workers, meta } = await importService(t);
+    const worker = workers[0];
+    worker.segment(meta.id, "seg-1", 0, lastEndMs);
+    service.noteTranscriberLog("Return an empty result. Number of input frames: 1200, Current tail paddings: 1000.");
+    const finishing = service.importFileFinish(meta.id, 3_600_000);
+    queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+    const done = await finishing;
+    assert.equal(done.status, status);
+    if (status === "incomplete") assert.equal(done.incompleteReason, "decode-failed");
+  }
 });
 
 test("project recording links persist through finalization and reopening without moving audio", async () => {
@@ -447,6 +759,46 @@ test("device profile exposes the fast-device flag that gates the heaviest model"
   assert.ok(!recommended.requiresFastDevice, "never auto-recommend a fast-device-gated model");
   service.dispose();
   await fsp.rm(userDataDir, { recursive: true, force: true });
+});
+
+test("model speeds and the recommendation follow decode speed measured on this machine", async () => {
+  const userDataDir = await tempDir("lw-recorder-speed-");
+  const service = new RecorderService({ userDataDir, forkWorker: () => new FakeWorker() });
+  service.broadcast = () => {};
+  try {
+    assert.deepEqual(service.deviceProfile().modelSpeeds, {}, "nothing measured yet");
+    await installFakeModel(service, "whisper-tiny");
+    await service.startTranscriber({ modelId: "whisper-tiny", language: "auto" });
+    // 40 s of speech decoded at 0.25 s per second (like Super small on a 4-vCPU VM).
+    for (let index = 0; index < 8; index += 1) {
+      service.handleWorkerMessage({ type: "segment", streamId: "s", id: `seg-${index}`, text: "x", startMs: 0, endMs: 5000, decodeMs: 1250, audioMs: 5000 });
+    }
+    const profile = service.deviceProfile();
+    assert.deepEqual(profile.modelSpeeds["whisper-tiny"], { realTimeFactor: 0.25, measured: true });
+    assert.deepEqual(profile.modelSpeeds["whisper-small"], { realTimeFactor: 1.48, measured: false });
+    assert.equal(profile.modelSpeeds["whisper-large-v3"].realTimeFactor, 10.25);
+    assert.equal(profile.recommendedModelId, "whisper-tiny", "Basic is not recommended where it is slower than real time");
+
+    // Basic measured fast enough here → recommended.
+    service.handleWorkerMessage({ type: "segment", streamId: "s", id: "x", text: "x", startMs: 0, endMs: 1, decodeMs: 0, audioMs: 1 });
+    service.speedSamples["whisper-small"] = { audioMs: 60_000, decodeMs: 24_000 };
+    assert.equal(service.deviceProfile().modelSpeeds["whisper-small"].measured, true);
+    assert.equal(service.deviceProfile().recommendedModelId, "whisper-small");
+    service.dispose();
+
+    // Cached across restarts on the same CPU, ignored on another one.
+    const reopened = new RecorderService({ userDataDir, forkWorker: () => new FakeWorker() });
+    assert.equal(reopened.deviceProfile().modelSpeeds["whisper-tiny"].measured, true);
+    reopened.dispose();
+    const saved = JSON.parse(await fsp.readFile(path.join(userDataDir, "stt-models", "speed.json"), "utf8"));
+    await fsp.writeFile(path.join(userDataDir, "stt-models", "speed.json"), JSON.stringify({ ...saved, device: "other cpu|2" }));
+    const moved = new RecorderService({ userDataDir, forkWorker: () => new FakeWorker() });
+    assert.deepEqual(moved.deviceProfile().modelSpeeds, {});
+    moved.dispose();
+  } finally {
+    service.dispose();
+    await fsp.rm(userDataDir, { recursive: true, force: true });
+  }
 });
 
 test("recorder service surfaces missing model as error", async () => {
@@ -853,7 +1205,9 @@ test("interrupted recordings recover their segment journal and tolerate a torn f
   const restarted = new RecorderService({ userDataDir });
   try {
     const listed = await restarted.listRecordings();
-    assert.equal(listed[0].status, "error");
+    // A local transcript that was still being written is saved as incomplete, not finished.
+    assert.equal(listed[0].status, "incomplete");
+    assert.equal(listed[0].transcribedMs, 2000);
     assert.match(listed[0].error, /interrupted/);
     const detail = await restarted.getRecording(meta.id);
     assert.equal(detail.segments.length, 1);
@@ -1615,4 +1969,168 @@ test("the capture worklet advances both input clocks even when one track has no 
   const delivered = input => input.messages.filter(message => message instanceof ArrayBuffer).flatMap(buffer => [...new Float32Array(buffer)]);
   assert.equal(delivered(mic).length, delivered(system).length);
   assert.deepEqual(delivered(mic), [...new Float32Array(128).fill(.25), ...new Float32Array(128), ...new Float32Array(128).fill(.5)]);
+});
+
+// ── background-work scheduling ────────────────────────────────────────────
+
+test("a paused worker holds its queued decodes until the scheduler releases it", async () => {
+  const messages = [];
+  /** @type {(event: { data: object }) => void} */
+  let onMessage = () => assert.fail("worker did not subscribe to messages");
+  class Vad {
+    acceptWaveform() {}
+    isDetected() { return false; }
+    isEmpty() { return true; }
+    flush() {}
+  }
+  const source = await fsp.readFile(path.join(__dirname, "audio", "transcription-worker.cjs"), "utf8");
+  runInNewContext(source, {
+    Float32Array, Buffer, setTimeout, setInterval, clearInterval, performance,
+    require: name => name === "sherpa-onnx-node" ? { Vad } : {},
+    process: {
+      env: { LEGALWORK_TRANSCRIBER_FAKE_ASR: "1" }, on: () => {},
+      parentPort: { postMessage: message => messages.push(message), on: (_event, callback) => { onMessage = callback; } },
+    },
+  });
+  onMessage({ data: { type: "load", vadPath: "test-vad" } });
+  onMessage({ data: { type: "pace", paused: true } });
+  onMessage({ data: { type: "pcm", streamId: "import", buffer: new Float32Array(2048).buffer } });
+  onMessage({ data: { type: "finalize", streamId: "import" } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(messages.some(message => message.type === "finalized"), false, "nothing is decoded while paused");
+  onMessage({ data: { type: "pace", paused: false } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(messages.filter(message => message.type === "finalized" && message.streamId === "import").length, 1);
+});
+
+test("a paused worker holds incoming audio, and a drop after finalize skips the stream's queued decodes", async () => {
+  const messages = [];
+  /** @type {(event: { data: object }) => void} */
+  let onMessage = () => assert.fail("worker did not subscribe to messages");
+  let accepted = 0;
+  class Vad {
+    constructor() { this.segment = null; }
+    acceptWaveform() { accepted += 1; }
+    isDetected() { return false; }
+    isEmpty() { return !this.segment; }
+    front() { return this.segment; }
+    pop() { this.segment = null; }
+    flush() { this.segment = { start: 0, samples: new Float32Array(16_000) }; }
+  }
+  const source = await fsp.readFile(path.join(__dirname, "audio", "transcription-worker.cjs"), "utf8");
+  runInNewContext(source, {
+    Float32Array, Buffer, setTimeout, setInterval, clearInterval, performance,
+    require: name => name === "sherpa-onnx-node" ? { Vad } : {},
+    process: {
+      env: { LEGALWORK_TRANSCRIBER_FAKE_ASR: "1" }, on: () => {},
+      parentPort: { postMessage: message => messages.push(message), on: (_event, callback) => { onMessage = callback; } },
+    },
+  });
+  onMessage({ data: { type: "load", vadPath: "test-vad" } });
+  onMessage({ data: { type: "pace", paused: true } });
+  onMessage({ data: { type: "pcm", streamId: "a", buffer: new Float32Array(2048).buffer } });
+  assert.equal(accepted, 0, "no voice detection while paused");
+  onMessage({ data: { type: "pace", paused: false } });
+  assert.equal(accepted, 4, "held audio is processed on resume");
+  onMessage({ data: { type: "finalize", streamId: "a" } });
+  onMessage({ data: { type: "drop", streamId: "a" } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(messages.filter(message => message.type === "segment").length, 0, "the dropped stream's segment is not decoded");
+});
+
+/** Stands in for the server's scheduler (apps/server/src/background-work/scheduler.ts): the test sets the pace. */
+function fakeBackgroundWork() {
+  const listeners = new Set();
+  const jobs = [];
+  const bound = [];
+  const work = {
+    jobs, bound,
+    limits: { transcription: { threads: 3, idleUnloadMs: 60_000, stallMs: 60 } },
+    start(input) {
+      const job = {
+        id: `job-${jobs.length + 1}`, input, state: "running", pace: "run", done: 0, finished: false,
+        started: Promise.resolve(),
+        progress(done) { job.done = done; },
+        bindProcess(pid, restore) { bound.push({ pid, restore }); return () => bound.push({ pid, restore, unbound: true }); },
+        finish() { job.finished = true; },
+      };
+      jobs.push(job);
+      return job;
+    },
+    snapshot: () => jobs.filter(job => !job.finished).map(job => ({ id: job.id, state: job.state === "queued" ? "queued" : job.pace === "pause" ? "paused" : job.pace === "throttle" ? "throttled" : "running", ...(job.state === "queued" ? { waitingFor: "PERF-scan.pdf" } : {}) })),
+    noteInput() {},
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    set(job, state, pace) { job.state = state; job.pace = pace; for (const listener of [...listeners]) listener(); },
+  };
+  return work;
+}
+
+test("an import is a scheduler job: its worker waits, pauses and resumes with it; a live recording is never held", async t => {
+  const work = fakeBackgroundWork();
+  const { service, workers, events, meta } = await importService(t, { backgroundWork: () => work });
+  const worker = workers[0];
+  const job = work.jobs[0];
+  assert.equal(job.input.kind, "transcription");
+  assert.equal(job.input.origin, "user");
+  assert.equal(worker.messages.find(message => message.type === "load").numThreads, 3, "threads come from the scheduler's budget");
+  assert.equal(service.idleUnloadMs, 60_000);
+
+  work.set(job, "queued", "pause");
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: true });
+  assert.deepEqual(events.filter(event => event.type === "transcription-wait").at(-1), { type: "transcription-wait", recordingId: meta.id, state: "queued", waitingFor: "PERF-scan.pdf" });
+  work.set(job, "running", "throttle");
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: false });
+  work.set(job, "running", "pause");
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: true });
+  assert.deepEqual(work.bound[0], { pid: 0, restore: os.constants.priority.PRIORITY_NORMAL });
+
+  // A live recording shares the worker: it is released at once and unbound from the import's priority.
+  const live = await service.startRecording({ modelId: "whisper-tiny", sources: ["microphone"] });
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: false });
+  assert.equal(work.bound.at(-1).unbound, true);
+  await service.cancelRecording(live.id);
+  assert.deepEqual(worker.messages.filter(message => message.type === "pace").at(-1), { type: "pace", paused: true });
+
+  worker.segment(meta.id, "seg-1", 0, 4_000);
+  assert.equal(job.done, 4_000);
+  work.set(job, "running", "run");
+  const finishing = service.importFileFinish(meta.id, 3_600_000);
+  queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+  assert.equal((await finishing).status, "complete");
+  assert.equal(job.finished, true, "the job ends with the import");
+});
+
+test("an import released by a server process that exited stops showing what it waited for", async t => {
+  const work = fakeBackgroundWork();
+  let current = work;
+  const { service, events, meta } = await importService(t, { backgroundWork: () => current });
+  const job = work.jobs[0];
+  work.set(job, "queued", "pause");
+  assert.equal(events.filter(event => event.type === "transcription-wait").at(-1).waitingFor, "PERF-scan.pdf");
+  // The server process is gone (backgroundWork() answers null); the job's own scheduler says it runs.
+  current = null;
+  work.set(job, "running", "run");
+  assert.deepEqual(events.filter(event => event.type === "transcription-wait").at(-1), { type: "transcription-wait", recordingId: meta.id, state: "running" });
+  service.stopImport(meta.id);
+  await service.importFileFinish(meta.id, 3_629_000);
+});
+
+test("stopping an import keeps what was transcribed as incomplete, stops its audio and ends its job", async t => {
+  const work = fakeBackgroundWork();
+  const { service, workers, meta } = await importService(t, { backgroundWork: () => work });
+  const worker = workers[0];
+  const job = work.jobs[0];
+  worker.segment(meta.id, "seg-1", 0, 786_000);
+  // The scheduler's cancel (or the import card's Stop) reaches stopImport.
+  job.input.cancel();
+  assert.equal(job.finished, true);
+  assert.ok(worker.messages.some(message => message.type === "drop" && message.streamId === meta.id));
+  const sent = worker.messages.filter(message => message.type === "pcm").length;
+  service.feedPcm(meta.id, new Float32Array(1600).buffer);
+  assert.equal(worker.messages.filter(message => message.type === "pcm").length, sent, "the rest of the audio is not sent");
+  const done = await service.importFileFinish(meta.id, 3_629_000);
+  assert.equal(done.status, "incomplete");
+  assert.match(done.error, /Transcription was stopped\. The transcript covers 13:06 of 1:00:29/);
+  assert.equal((await service.getRecording(meta.id)).meta.status, "incomplete");
+  assert.equal(service.stopImport(meta.id), false, "nothing left to stop");
 });

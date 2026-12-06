@@ -93,6 +93,13 @@ asarUnpack:
   - node_modules/paddleocr/**
   - node_modules/.pnpm/image-size*/**
   - node_modules/image-size/**
+  # Windows API calls (apps/server/src/windows-native): Koffi loads its
+  # prebuilt koffi.node from the @koromix/koffi-<platform> package. Unpacked,
+  # it is loaded in place instead of being extracted to a temp file per start.
+  - node_modules/.pnpm/koffi*/**
+  - node_modules/koffi/**
+  - node_modules/.pnpm/@koromix+koffi*/**
+  - node_modules/@koromix/koffi-*/**
 npmRebuild: false
 afterPack: scripts/electron-after-pack.cjs
 afterSign: scripts/electron-after-sign.cjs

@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
 
+import { locateEmbeddedServerPath } from "./embedded-server-path.mjs";
 import { createOfficeAddinManager } from "./office-addin-manager.mjs";
 import { createHostApprovalHandler } from "./host-approvals.mjs";
 import { renderRisHtmlPdf } from "./ris-pdf.mjs";
@@ -27,20 +28,6 @@ function locateServerDistDir() {
     ...(process.resourcesPath ? [path.resolve(process.resourcesPath, "server", "dist")] : []),
   ];
   return candidates.find((dir) => existsSync(path.join(dir, "word-addin.js"))) ?? null;
-}
-
-function locateEmbeddedServerPath() {
-  const devPath = path.resolve(__runtimeDir, "..", "..", "server", "dist", "embedded.js");
-  const packagedPaths = [
-    path.resolve(__runtimeDir, "..", "server", "dist", "embedded.js"),
-    ...(process.resourcesPath ? [path.resolve(process.resourcesPath, "server", "dist", "embedded.js")] : []),
-  ];
-  const candidates = process.env.LEGALWORK_DEV_MODE === "1"
-    ? [devPath, ...packagedPaths]
-    : [...packagedPaths, devPath];
-  const embeddedPath = candidates.find((candidate) => existsSync(candidate));
-  if (!embeddedPath) throw new Error(`Cannot find LegalWork embedded server bundle. Checked: ${candidates.join(", ")}`);
-  return embeddedPath;
 }
 
 /** Directory holding the built Office task pane bundle (taskpane.html). */
@@ -601,7 +588,7 @@ function loadUserEnvFile() {
   }
 }
 
-export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths, recorder, onSidecarExit, getApprovalWindow, modelDownloadFetch, desktopSupport = undefined, opencodeCandidateBuild = undefined }) {
+export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths, recorder, onSidecarExit, getApprovalWindow, modelDownloadFetch, desktopSupport = undefined, opencodeCandidateBuild = undefined, serverProcess = null }) {
   const requestHostApproval = createHostApprovalHandler({
     getWindow: getApprovalWindow,
     showMessageBox: async (window, options) => {
@@ -671,7 +658,18 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     app,
     locateServerDist: locateServerDistDir,
     locatePaneDist: locatePaneDistDir,
-    requestServerRestart: () => withRuntimeLifecycle(() => legalworkServerRestart({})),
+    // Turns the add-in listener on/off in the running server; a restart would
+    // also restart the engine and interrupt running chats.
+    applyListenerState: () => withRuntimeLifecycle(async () => {
+      if (!inProcessServer) return legalworkServerRestart({});
+      const addin = await officeAddinManager.serverConfig();
+      // In-process the server's config is at hand; in server-process mode it is read through the process (configView).
+      const current = inProcessServer.config ?? await inProcessServer.configView();
+      const port = await inProcessServer.setWordAddin(addin
+        ? { enabled: true, port: addin.wordAddinPort ?? current.wordAddin.port, certPath: addin.wordAddinCert, keyPath: addin.wordAddinKey, distPath: addin.wordAddinDist }
+        : { ...current.wordAddin, enabled: false });
+      await officeAddinManager.syncListenerPort(port);
+    }),
     onTrustStoreChanged: () => inProcessServer?.invalidateRawHttpTrust(),
   });
 
@@ -1341,11 +1339,27 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   let embeddedWorkspaceId = null;
   let embeddedRequestedPath = null;
 
-  function engineSnapshot() {
+  /**
+   * The server's live config: in-process the object itself; in the server
+   * process the same fields, read over its parent port (never over HTTP).
+   */
+  async function serverConfig(server = inProcessServer) {
+    return server.configView ? server.configView() : server.config;
+  }
+
+  /** In server-process mode, support data comes from the server process once it is up. */
+  async function startedServer() {
+    for (let waited = 0; !inProcessServer && waited < 60_000; waited += 250) await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!inProcessServer) throw new Error("The LegalWork server is still starting.");
+    return inProcessServer;
+  }
+
+  async function engineSnapshot() {
     if (inProcessServer) {
       // Recovery can replace the engine and rotate its credentials. Read the
       // current host-owned config each time; never recover secrets over HTTP.
-      const connection = embeddedOpencodeConnection(inProcessServer.config, embeddedWorkspaceId);
+      const config = await serverConfig().catch(() => null);
+      const connection = config && embeddedOpencodeConnection(config, embeddedWorkspaceId);
       Object.assign(engineState, connection ?? {
         baseUrl: null, hostname: null, port: null, opencodeUsername: null, opencodePassword: null,
       });
@@ -1354,18 +1368,30 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function credentialVault() {
+    // While a server process runs it owns every vault write. Before it exists
+    // (Actaport prepares its bridge during start-up) nothing else writes, so
+    // main reads the vault directly as in in-process mode.
+    if (serverProcess && inProcessServer) return inProcessServer.credentialVault();
     // Match the local server's profile, environment overrides, module instance and write lock.
     const env = await buildChildEnv({});
     Object.assign(process.env, env);
     const directory = path.dirname(locateEmbeddedServerPath());
     const { OAuthVault, oauthVaultPath, vaultLock } = await import(pathToFileURL(path.join(directory, "file-storage/oauth/vault.js")).href);
-    const { BrowserPasswordStore } = await import(pathToFileURL(path.join(directory, "browser-passwords.js")).href);
     const vault = new OAuthVault(oauthVaultPath({ configPath: resolveLegalworkServerConfigPath(env) }));
-    return { vault, lock: vaultLock, browserPasswords: new BrowserPasswordStore(vault) };
+    return { vault, lock: vaultLock };
+  }
+
+  /** Saved browser passwords; loaded on first use, not with the vault Actaport needs at start-up. */
+  async function browserPasswords() {
+    if (serverProcess && inProcessServer) return inProcessServer.browserPasswords();
+    const { vault } = await credentialVault();
+    const { BrowserPasswordStore } = await import(pathToFileURL(path.join(path.dirname(locateEmbeddedServerPath()), "browser-passwords.js")).href);
+    return new BrowserPasswordStore(vault);
   }
 
   /** @param {boolean} includeContact */
   async function startupSupport(includeContact) {
+    if (serverProcess) return (await startedServer()).startupSupport(includeContact);
     const env = process.env.LEGALWORK_DEV_MODE === "1"
       ? { ...process.env, XDG_CONFIG_HOME: devModePaths().xdgConfigHome }
       : process.env;
@@ -1422,7 +1448,6 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     // Dev must prefer apps/server/dist; build output also stages a packaged
     // copy under apps/desktop/server for electron-builder.
     const embeddedPath = locateEmbeddedServerPath();
-    const { startEmbeddedServer } = await import(pathToFileURL(embeddedPath).href);
     // startEmbeddedServer falls back to an OS-assigned port if `port` races
     // into EADDRINUSE (see apps/server/src/serve-node.ts), so the bound port
     // below is authoritative.
@@ -1447,7 +1472,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       legalworkServerState.lanUrl = null;
       legalworkServerState.ownerToken = null;
     };
-    const handle = await startEmbeddedServer({
+    const embeddedOptions = {
       onListening: publishServerConnection,
       renderHtmlPdf: renderRisHtmlPdf,
       modelDownloadFetch,
@@ -1509,7 +1534,15 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       // Word/Excel/PowerPoint add-in listener — enabled via the Office Add-ins
       // settings tab; null when not installed so the listener stays off.
       ...(officeAddinConfig ?? {}),
-    }).catch((error) => {
+    };
+    // Server-process mode: the same options; callbacks are answered here over
+    // the process's parent port (server-process-host.mjs).
+    const handle = await (serverProcess
+      ? serverProcess.start(embeddedOptions, { serverDistDirectory: path.dirname(embeddedPath), onRestarted: async (restarted) => {
+        await officeAddinManager.syncListenerPort(restarted.wordAddinPort);
+        publishServerConnection(restarted);
+      } })
+      : import(pathToFileURL(embeddedPath).href).then(({ startEmbeddedServer }) => startEmbeddedServer(embeddedOptions))).catch((error) => {
       legalworkServerState.inProcess = false;
       throw error;
     });
@@ -1530,7 +1563,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     engineState.execution = handle.managedOpencodeExecution ?? null;
     engineState.child = null;
     engineState.childExited = false;
-    engineSnapshot();
+    await engineSnapshot();
     if (!portSelection.preferredPort || boundPort === portSelection.preferredPort) {
       await persistPreferredLegalworkPort(activeWorkspace, boundPort);
     }
@@ -1622,7 +1655,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     engineState.opencodeBinPath = opencodeBinary.path;
     engineState.opencodeBinSource = opencodeBinary.source;
 
-    return engineSnapshot();
+    return await engineSnapshot();
   }
 
   async function startDirectRuntime(projectDir, options = {}) {
@@ -1716,9 +1749,10 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
 
   async function engineStart(projectDir, options = {}, forceRestart = false) {
     const requestedProjectDir = String(projectDir ?? "").trim();
-    const workspaceId = inProcessServer ? embeddedWorkspaceIdForPath(inProcessServer.config, requestedProjectDir, process.platform,
+    const liveConfig = inProcessServer ? await serverConfig().catch(() => null) : null;
+    const workspaceId = liveConfig ? embeddedWorkspaceIdForPath(liveConfig, requestedProjectDir, process.platform,
       { id: embeddedWorkspaceId, path: embeddedRequestedPath }) : null;
-    const safeProjectDir = inProcessServer ? embeddedOpencodeConnection(inProcessServer.config, workspaceId)?.projectDir || requestedProjectDir : requestedProjectDir;
+    const safeProjectDir = liveConfig ? embeddedOpencodeConnection(liveConfig, workspaceId)?.projectDir || requestedProjectDir : requestedProjectDir;
     if (!safeProjectDir) {
       throw new Error("projectDir is required");
     }
@@ -1741,8 +1775,9 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     ) {
       const existing = snapshotLegalworkServerState(legalworkServerState);
       const managedEngine = inProcessServer?.managedOpencodeStatus?.();
-      if (existing.running && existing.baseUrl && (existing.ownerToken || existing.clientToken) && managedEngine?.running !== false) {
-        return engineSnapshot();
+      const gaveUp = inProcessServer?.processState?.().state === "error";
+      if (existing.running && existing.baseUrl && (existing.ownerToken || existing.clientToken) && managedEngine?.running !== false && !gaveUp) {
+        return await engineSnapshot();
       }
     }
 
@@ -1771,7 +1806,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       });
 
       lifecycleState = "healthy";
-      return engineSnapshot();
+      return await engineSnapshot();
     } catch (error) {
       lifecycleState = "error";
       // Surface the *real* reason to the main-process log before the generic
@@ -1794,7 +1829,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     lifecycleState = "stopping";
     await stopAllRuntimeChildren();
     lifecycleState = "idle";
-    return engineSnapshot();
+    return await engineSnapshot();
   }
 
   async function engineRestart(options = {}) {
@@ -1812,7 +1847,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function engineInfo() {
-    return { ...engineSnapshot(), lifecycleState };
+    return { ...(await engineSnapshot()), lifecycleState };
   }
 
   async function runtimeStatus() {
@@ -1820,6 +1855,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       lifecycleState,
       engine: await engineInfo(),
       legalworkServer: snapshotLegalworkServerState(legalworkServerState),
+      serverProcess: inProcessServer?.processState?.() ?? { mode: serverProcess ? "utility" : "in-process" },
     };
   }
 
@@ -1835,7 +1871,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       if (!text) return null;
       return text.length <= limit ? text : text.slice(text.length - limit);
     };
-    const engine = engineSnapshot();
+    const engine = await engineSnapshot();
     const server = snapshotLegalworkServerState(legalworkServerState);
     let opencode = null;
     try {
@@ -1886,6 +1922,19 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     };
   }
 
+  // The release each update channel offers, from the platform's desktop
+  // state through the signed-in account; null when unavailable (updater.mjs
+  // then checks GitHub as before).
+  async function desktopReleaseChannels() {
+    const config = inProcessServer?.config;
+    const dist = locateServerDistDir();
+    if (!config || !dist) return null;
+    const modulePath = path.join(dist, "desktop-release.js");
+    if (!existsSync(modulePath)) return null;
+    const { readDesktopReleaseChannels } = await import(pathToFileURL(modulePath).href);
+    return readDesktopReleaseChannels(config);
+  }
+
   async function legalworkServerInfo() {
     return snapshotLegalworkServerState(legalworkServerState);
   }
@@ -1907,7 +1956,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function orchestratorStatus() {
-    const engine = engineSnapshot();
+    const engine = await engineSnapshot();
     const legalworkServer = snapshotLegalworkServerState(legalworkServerState);
     const workspaces = engine.projectDir
       ? [{ id: normalizeWorkspaceKey(engine.projectDir), path: engine.projectDir, name: path.basename(engine.projectDir) || "Workspace" }]
@@ -2309,7 +2358,10 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     prepareFreshRuntime: () => withRuntimeLifecycle(() => prepareFreshRuntime()),
     prepareOpencodeConfig: async () => prepareOpencodeConfig({ ...loadUserEnvFile(), ...process.env }),
     dispose: () => withRuntimeLifecycle(() => stopAllRuntimeChildren()),
+    // The OS reports a network connection again: an account waiting between refreshes reconnects now.
+    networkMayBeBack: () => inProcessServer?.networkMayBeBack?.(),
     forceStopOwnedChildren: () => {
+      inProcessServer?.forceStop?.();
       const managed = inProcessServer?.managedOpencodeStatus?.();
       if (managed?.running) killProcessId(managed.pid, "SIGKILL");
       const children = new Set([...stoppingChildren, ...[engineState, legalworkServerState, orchestratorState].map(state => state.child)]);
@@ -2327,7 +2379,9 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     engineDoctor,
     engineInstall,
     legalworkServerInfo,
+    desktopReleaseChannels,
     credentialVault,
+    browserPasswords,
     legalworkServerRestart: (options) => withRuntimeLifecycle(() => legalworkServerRestart(options)),
     officeAddinStatus: () => officeAddinManager.status(),
     officeAddinInstall: (appId) => officeAddinManager.install(appId),

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { rememberFontDecision, unresolvedDocumentFonts } from "../src/react-app/domains/session/artifacts/docx-font-consent";
+import { preloadDocumentFonts, rememberFontDecision, unresolvedDocumentFonts } from "../src/react-app/domains/session/artifacts/docx-font-consent";
 import { BUNDLED_OFFICE_FONTS } from "../src/react-app/domains/session/artifacts/office-font-families";
 
 const FIXTURES = join(import.meta.dir, "..", "scripts", "fixtures");
@@ -191,5 +191,35 @@ describe("unresolvedDocumentFonts", () => {
   test("the shipped fixture needs no font download", async () => {
     // legal-review.docx is set in Arial, which maps to the bundled Arimo.
     expect(await unresolvedDocumentFonts(fixture("legal-review.docx"))).toEqual([]);
+  });
+});
+
+describe("preloadDocumentFonts", () => {
+  type Face = { family: string; status: string; load: () => Promise<unknown> };
+  const loaded: string[] = [];
+  const face = (family: string, load: () => Promise<unknown> = async () => { loaded.push(family); }): Face => ({ family, status: "unloaded", load });
+  const install = (faces: Face[]) => Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { fonts: { forEach: (visit: (face: Face) => void) => faces.forEach(visit), ready: Promise.resolve() } },
+  });
+  beforeEach(() => { loaded.length = 0; });
+  afterEach(() => { Reflect.deleteProperty(globalThis, "document"); });
+
+  test("loads the bundled faces the document and the editor use, nothing else", async () => {
+    install([face("\"Arial\""), face("Calibri"), face("Segoe UI"), face("Georgia"), { ...face("Cambria"), status: "loaded" }]);
+    await preloadDocumentFonts(await docxNaming("Arial", "Cambria"));
+    expect(loaded.sort()).toEqual(["\"Arial\"", "Calibri", "Segoe UI"]);
+  });
+
+  test("a face that never loads does not hold up opening", async () => {
+    install([face("Calibri", () => new Promise(() => {}))]);
+    const started = Date.now();
+    await preloadDocumentFonts(await docxNaming("Calibri"), 50);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  test("a face that fails and an unreadable file are ignored", async () => {
+    install([face("Calibri", () => Promise.reject(new Error("broken")))]);
+    await preloadDocumentFonts(new ArrayBuffer(8));
   });
 });

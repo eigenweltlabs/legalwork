@@ -29,6 +29,9 @@ const PLACEMENT_CHECK_MS = 10_000;
  * a project of the caller's firm changed, `{"wikis":true}` for wikis,
  * `{"tasks":true}` for tasks,
  * `{"policy":true}` for the firm's policy (GET /api/desktop/policy),
+ * `{"models":true}`, `{"entitlements":true}`, `{"settings":true}` and
+ * `{"storage":true}` for those parts of the desktop state (the platform's
+ * GET /api/desktop/state; old desktops ignore kinds they do not know),
  * `{"resync":true}` first, once pokes are sure to come, and whenever some may
  * have been missed. A poke only says to pull; what changed, and whether the
  * caller may see it, the pull tells.

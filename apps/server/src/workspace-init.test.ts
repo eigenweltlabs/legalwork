@@ -24,7 +24,9 @@ describe("ensureWorkspaceFiles", () => {
         await ensureWorkspaceFiles(root, "starter", { skipCloudPin: true });
         expect(pin).not.toHaveBeenCalled();
         await ensureWorkspaceFiles(root, "starter");
-        expect(pin).toHaveBeenCalledWith(root);
+        expect(pin).toHaveBeenCalledWith(root, { managedHome: undefined });
+        await ensureWorkspaceFiles(root, "starter", { managedHome: true });
+        expect(pin).toHaveBeenLastCalledWith(root, { managedHome: true });
       });
     } finally { pin.mockRestore(); }
   });

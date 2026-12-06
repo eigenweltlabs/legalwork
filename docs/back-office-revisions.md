@@ -14,6 +14,8 @@ Each event binds its author and identity source, device/agent identity, action, 
 
 Protocol v2 uses private random payload and state nonces. Public proofs and redacted exports cannot be used to guess hidden low-entropy values such as rates. The state nonce cache is encrypted and checked against the current business projection. Event IDs, scope hashes, structural row identities, guard definitions, keys and retained checkpoints are verified. Missing or changed evidence blocks Back Office operations without automatically resetting or repairing it.
 
+When the journal is verified: every Back Office transaction and integrity check starts from the last verified point. If the journal's own state is unchanged (schema and guard definitions, migrations, the capture counter of `bo_journal_pending`, each stream's identity and tail, retained heads and content keys), nothing is re-read; writes of other stores in the shared database do not count. If only new entries were appended, those entries are authenticated, chained onto the last verified head and checkpoint, and the entities they changed are compared with their current rows and state nonces; every captured row change must have produced exactly one entry. Everything else (changed guards, tables, migrations or keys, a row change without its entry, a rewritten tail) and every start verifies the whole history and the whole current state. A sophisticated direct edit that also resets SQLite's own counters (`sqlite_sequence`, `schema_version`) between two checks, or a nonce row changed without touching business rows, is caught at the next full verification (each start) or at the next write of that entity.
+
 Existing records and legacy audit rows receive a dated baseline. Verification begins at that baseline; earlier events are not retrospectively represented as verified.
 
 ## Local durability and its limits
@@ -23,6 +25,21 @@ Local Back Office revisions require neither team sync nor a platform connection.
 These checks detect an older database restored against a newer retained head. A person controlling the whole computer can replace the database, keys and all local checkpoints together. This release does not claim independent proof against that action or legal certification. Keep signed exports or trusted heads in independently controlled retention storage when evidence beyond the device is required. Export verification accepts independently obtained trusted heads and distinguishes anchored coverage from self-consistency. No automated witness service or production retention storage is provisioned by this feature. The UI reports that independent acknowledgement is absent.
 
 A broken history remains blocked for inspection and restoration from a verified backup. Existing signed exports can still be verified through the standalone verification endpoint without opening the damaged Back Office store. No automatic repair, evidence deletion or whole-app restore is performed.
+
+## What a shared history read verifies
+
+This is the platform's and a firm data service's side (`data-service/core`, `back-office/revision-history.ts`). Every shared Back Office request, a history read included, runs under the firm's revision lock.
+
+**Until data-service-core 0.2.0**, every history page verified the firm's whole chain from its root: both Ed25519 signatures of every entry, every decrypted payload against its proof, every state transition, and the projection of every Back Office row against its signed state. It also loaded and parsed every record of the firm. The cost grew with the firm's records and its whole history (about 2.9 s on the platform for a firm with 915 records).
+
+**From 0.3.0**, a page of one record's history (or the model's) reads only that part of the chain:
+
+- **Chain, per worker.** The chain is the one every Back Office write already relies on: a worker verifies it from its root the first time it serves the firm (every signature, payload, transition), then only the entries added since. For older entries it compares, in SQL, a hash over the tuple version (`xmin:ctid`) of every entry up to its checkpoint; any update, deletion or re-insertion of an entry changes it and the worker verifies the whole chain from its root again. A new worker, a database restart or a new database instance starts from the root.
+- **Projection, per request.** As before, every request checks the projection of every Back Office row against the signed states (cached per tuple version, so unchanged rows cost a lookup).
+- **The entries shown, per request.** The record's own entries, the project links that name it as their matter, and the own entries of every record its states refer to through `matter` or a relation value, are read through the index `back_office_revision_entries_entity` (the entity key the signed proof already carries). Each one is decrypted and its payload checked against its signed proof again; per entity they must replay from an empty state to that entity's verified commitment, so an entry missing from the index read fails the request; the tuple-version hash is checked again after reading.
+- **Exports and saved-view histories** still verify the whole chain from its root on every request.
+
+**The gap.** Between two root verifications on the same worker, an entry is trusted when its tuple version is unchanged. Changing an entry's content without changing its tuple version needs write access to PostgreSQL's data files themselves (not through SQL); such a change would be found by the next root verification (a new worker, a restart, an export) but not by a history page in between. Through SQL, including a superuser with triggers off, any change to an entry or a row is detected on the next request, as before. A page also no longer re-checks the signatures of entries it does not show; their tampering through SQL is detected through the tuple-version hash and fails the page.
 
 ## Permissions and synchronization
 

@@ -26,7 +26,7 @@ import { getResolvedThemeMode, subscribeToTheme, type ResolvedThemeMode } from "
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/sonner";
 import { ConfirmModal } from "../../../design-system/modals/confirm-modal";
-import { loadFontsFromGoogle, rememberFontDecision, unresolvedDocumentFonts } from "./docx-font-consent";
+import { loadFontsFromGoogle, preloadDocumentFonts, rememberFontDecision, unresolvedDocumentFonts } from "./docx-font-consent";
 import { drainDocxRecovery, draftDecisionPendingApi, keepDocxVersion, readDocxRecovery, removeDocxRecovery, writeDocxRecovery, type DocxRecovery } from "./docx-recovery";
 import { useDocxPageFit } from "./use-docx-page-fit";
 import { useDocxReviewCard } from "./use-docx-review-card";
@@ -40,7 +40,7 @@ import { checkDocumentTask, type DocumentTaskOptions } from "./document-task-que
 import { createWordProtectionPlugin } from "./docx-protection";
 import { decorateWordFields, navigateWordNote, updateWordFields } from "./docx-fields";
 import { wordBookmarks } from "./docx-bookmarks";
-import { emptyWordMetadata, finalizeWordPackage, inspectWordPackage, readWordMetadata, removeWordPrivateData, type InspectionKind, type Protection } from "./docx-word-package";
+import { emptyWordMetadata, finalizeWordPackage, inspectWordPackage, openWordPackage, removeWordPrivateData, type InspectionKind, type Protection } from "./docx-word-package";
 import { executeWordStructureTool, readWordStructure, WORD_STRUCTURE_MUTATIONS } from "./docx-agent-structure";
 import { applyWordFormatting, preserveWordFormatting, readWordFormatting } from "./docx-agent-formatting";
 import { compareWordDocuments, combineWordDocuments } from "./docx-comparison";
@@ -227,12 +227,18 @@ function LiveDocxEditor({ name, content, author, readOnly = false, interactionLo
   const metadataRef = useRef(wordMetadata);
   const [metadataReady, setMetadataReady] = useState(false);
   const [metadataError, setMetadataError] = useState("");
+  // What the editor parses: paragraph ids added where missing, so it skips its
+  // slow per-paragraph allocation. documentBuffer stays the file's content for
+  // history; opening without editing never changes or saves the file.
+  const [editorBuffer, setEditorBuffer] = useState(documentBuffer);
   useEffect(() => {
     let active = true;
-    void readWordMetadata(documentBuffer).then((metadata) => {
+    // Fonts load first too, so the editor lays a long document out once.
+    void Promise.all([openWordPackage(documentBuffer), preloadDocumentFonts(documentBuffer)]).then(([{ metadata, editorBuffer }]) => {
       if (!active) return;
       metadataRef.current = metadata;
       setWordMetadata(metadata);
+      setEditorBuffer(editorBuffer);
       if (metadata.protection.mode === "trackedChanges") setMode("suggesting");
       setMetadataReady(true);
     }).catch((error) => { if (active) setMetadataError(String(error)); });
@@ -826,7 +832,7 @@ function LiveDocxEditor({ name, content, author, readOnly = false, interactionLo
       <div className="min-h-0 min-w-0 flex-1">
         {!metadataReady ? <p role="status" className="p-4">{metadataError || t("docx.word.working")}</p> : <DocxEditor
           ref={editorRef}
-          documentBuffer={documentBuffer}
+          documentBuffer={editorBuffer}
           documentName={name}
           documentNameEditable={false}
           author={reviewer.trim() || "LegalWork"}

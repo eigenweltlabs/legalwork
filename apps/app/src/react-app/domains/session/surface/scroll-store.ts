@@ -183,4 +183,17 @@ export const useSessionScrollStore = create<SessionScrollStore>((set) => ({
   }),
 }));
 
-useSessionScrollStore.subscribe((state) => persistSessionScrollState(state.sessions));
+// Scrolling changes the state on every frame. Writing all sessions to
+// localStorage each time blocked the window; write once scrolling pauses and
+// when the window goes away.
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+function persistNow() {
+  clearTimeout(persistTimer);
+  persistTimer = undefined;
+  persistSessionScrollState(useSessionScrollStore.getState().sessions);
+}
+useSessionScrollStore.subscribe(() => {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(persistNow, 500);
+});
+if (globalThis.window !== undefined) window.addEventListener("pagehide", () => { if (persistTimer !== undefined) persistNow(); });

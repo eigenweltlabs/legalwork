@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { prepareTimeRecordClient, validateGenericTime } from "./timesheet-data.js";
 import { isTimeMemberSource, memberSource, timeMemberContactId, timeMemberUserId } from "./time-member-identity.js";
-import { BackOfficeJournal } from "./journal.js";
+import { authenticateBackOfficeJournalInSlices, BackOfficeJournal } from "./journal.js";
 import { backOfficeAuthorKey, backOfficePrincipalKey } from "./principal.js";
 import {
   openBackOfficeAuditStorage,
@@ -434,7 +434,19 @@ export class BackOfficeStore {
     }, { actor, action: "file.commit" });
   }
 
+  /** Committed binding already matches the account and permissions: nothing to write. */
+  private bound(scope: string, actor: BackOfficeActor) {
+    const current = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
+    const previous = current ? ReplicaBindingSchema.parse(JSON.parse(String(current.data))) : null;
+    return previous?.principalKey === backOfficeAuthorKey(actor) && Boolean(previous.replicaId) &&
+      canonicalBackOfficeAudit(previous.permissions ?? null) === canonicalBackOfficeAudit({ model: actor.model, edit: actor.edit, finance: actor.finance });
+  }
   bindAccount(scope: string, actor: BackOfficeActor) {
+    // Called on every Back Office and timesheet access: read first, write only on a change.
+    if (!this.transactionDepth) {
+      this.requireAccount(scope, actor);
+      if (this.bound(scope, actor)) return;
+    }
     this.transaction(() => {
       this.requireAccount(scope, actor);
       const key = backOfficeAuthorKey(actor);
@@ -459,11 +471,16 @@ export class BackOfficeStore {
   }
 
   suspendAccount(scope: string, principalKey: string | null, message: string, expectedConnection?: string | null, preservePrincipal?: string | null) {
-    this.transaction(() => {
-      if (expectedConnection !== undefined && this.connectedPrincipalKey() !== expectedConnection) return;
+    const unchanged = () => {
+      if (expectedConnection !== undefined && this.connectedPrincipalKey() !== expectedConnection) return true;
       const row = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
       const bound = row ? z.object({ principalKey: z.string() }).parse(JSON.parse(String(row.data))).principalKey : null;
-      if (bound && ((principalKey !== null && bound !== principalKey) || (preservePrincipal && bound === preservePrincipal))) return;
+      return Boolean(bound && ((principalKey !== null && bound !== principalKey) || (preservePrincipal && bound === preservePrincipal)));
+    };
+    // Account reconciliation runs on every access; it writes only when it suspends.
+    if (!this.transactionDepth && unchanged()) return;
+    this.transaction(() => {
+      if (unchanged()) return;
       this.suspendTeam(scope, message);
     }, { action: "cache.account-revoke" });
   }
@@ -1795,13 +1812,13 @@ export function backOfficeStore(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='bo_journal_streams'",
           ) && db.get("SELECT stream_id FROM bo_journal_streams LIMIT 1"),
         );
-        store = new BackOfficeStore(
-          db,
-          await openBackOfficeAuditStorage(
-            join(dirname(path), "back-office-audit"),
-            existing,
-          ),
+        const storage = await openBackOfficeAuditStorage(
+          join(dirname(path), "back-office-audit"),
+          existing,
         );
+        // Most of the full verification below, in slices: other requests are answered meanwhile.
+        await authenticateBackOfficeJournalInSlices(db, storage);
+        store = new BackOfficeStore(db, storage);
         const { migrateLegacyFiles } = await import("./files.js");
         await migrateLegacyFiles(config, store);
         return store;

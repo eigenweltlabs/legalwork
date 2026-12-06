@@ -200,9 +200,11 @@ export function OfficeAddinsView() {
           <LayoutSectionItemHeader>
             <LayoutSectionItemTitle>Microsoft {app.label}</LayoutSectionItemTitle>
             <LayoutSectionItemDescription>
-              {app.enabled
-                ? t("office_addins.app_status_installed", { app: app.label })
-                : t("office_addins.app_status_not_installed", { app: app.label })}
+              {busyApp === app.id && installMutation.isPending
+                ? t(isWindows ? "office_addins.installing_hint_windows" : "office_addins.installing_hint")
+                : app.enabled
+                  ? t("office_addins.app_status_installed", { app: app.label })
+                  : t("office_addins.app_status_not_installed", { app: app.label })}
             </LayoutSectionItemDescription>
             <LayoutSectionItemHeaderActions>
               {app.enabled ? (
