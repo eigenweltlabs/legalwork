@@ -1941,6 +1941,21 @@ test("an import is a scheduler job: its worker waits, pauses and resumes with it
   assert.equal(job.finished, true, "the job ends with the import");
 });
 
+test("an import released by a server process that exited stops showing what it waited for", async t => {
+  const work = fakeBackgroundWork();
+  let current = work;
+  const { service, events, meta } = await importService(t, { backgroundWork: () => current });
+  const job = work.jobs[0];
+  work.set(job, "queued", "pause");
+  assert.equal(events.filter(event => event.type === "transcription-wait").at(-1).waitingFor, "PERF-scan.pdf");
+  // The server process is gone (backgroundWork() answers null); the job's own scheduler says it runs.
+  current = null;
+  work.set(job, "running", "run");
+  assert.deepEqual(events.filter(event => event.type === "transcription-wait").at(-1), { type: "transcription-wait", recordingId: meta.id, state: "running" });
+  service.stopImport(meta.id);
+  await service.importFileFinish(meta.id, 3_629_000);
+});
+
 test("stopping an import keeps what was transcribed as incomplete, stops its audio and ends its job", async t => {
   const work = fakeBackgroundWork();
   const { service, workers, meta } = await importService(t, { backgroundWork: () => work });
