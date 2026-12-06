@@ -1,24 +1,50 @@
 import type { UIMessage } from "ai";
 
-function mergeMessageParts(snapshotMessage: UIMessage, cachedMessage: UIMessage) {
-  const parts = snapshotMessage.parts.map((part, index) => {
-    const cachedPart = cachedMessage.parts[index];
-    if (!cachedPart) return part;
+const isStreamedText = (part: UIMessage["parts"][number]): part is Extract<UIMessage["parts"][number], { type: "text" | "reasoning" }> =>
+  part.type === "text" || part.type === "reasoning";
 
-    if (
-      (part.type === "text" || part.type === "reasoning") &&
-      cachedPart.type === part.type &&
-      cachedPart.text.length > part.text.length
-    ) {
+/** Index of the `occurrence`-th part of `type` in `parts`, or -1. */
+function nthPartOfType(parts: UIMessage["parts"], type: "text" | "reasoning", occurrence: number) {
+  let seen = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    if (parts[index]!.type !== type) continue;
+    if (seen === occurrence) return index;
+    seen += 1;
+  }
+  return -1;
+}
+
+/**
+ * Text and reasoning parts are matched by kind and order (the first live text
+ * part to the first snapshot text part, and so on), not by array position: a
+ * snapshot read while the answer is still being written can hold a different
+ * set of parts than the live stream (for example only the empty reasoning part
+ * at position 0 while the live message already streams its text at position 0).
+ * Matching by position then kept the snapshot's empty part and dropped the
+ * live text until the turn ended and the snapshot was read again, so a new
+ * chat showed the whole answer at once. Live text and reasoning without a
+ * counterpart in the snapshot are kept; other parts follow the snapshot, and
+ * live ones beyond its length are appended as before.
+ */
+function mergeMessageParts(snapshotMessage: UIMessage, cachedMessage: UIMessage) {
+  const used = new Set<number>();
+  const occurrences = { text: 0, reasoning: 0 };
+  const parts = snapshotMessage.parts.map((part) => {
+    if (!isStreamedText(part)) return part;
+    const cachedIndex = nthPartOfType(cachedMessage.parts, part.type, occurrences[part.type]++);
+    if (cachedIndex === -1) return part;
+    used.add(cachedIndex);
+    const cachedPart = cachedMessage.parts[cachedIndex]!;
+    if (isStreamedText(cachedPart) && cachedPart.text.length > part.text.length) {
       return { ...part, text: cachedPart.text };
     }
-
     return part;
   });
 
-  if (cachedMessage.parts.length > snapshotMessage.parts.length) {
-    parts.push(...cachedMessage.parts.slice(snapshotMessage.parts.length));
-  }
+  cachedMessage.parts.forEach((cachedPart, index) => {
+    if (used.has(index)) return;
+    if (isStreamedText(cachedPart) || index >= snapshotMessage.parts.length) parts.push(cachedPart);
+  });
 
   return parts;
 }
