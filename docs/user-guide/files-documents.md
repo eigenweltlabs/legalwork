@@ -2,7 +2,7 @@
 
 ## The Files page
 
-Select **Files** in the left navigation to see all your documents in one place, like a document management system. Select a location, then open folders as in a file manager. The path at the top takes you back. The browser's back and forward buttons work too.
+Select **Files** in the left navigation to see all your documents in one place, like a document management system. Select a location, then open folders as in a file manager. The path at the top takes you back. The browser's back and forward buttons work too. **Files** opens where you were last, also after a restart; select **Files** in the left navigation again, or **Files** at the start of the path, for the overview of all locations.
 
 The locations are:
 

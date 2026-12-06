@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { useOrgPolicyForbids } from "@/react-app/domains/connections/org-policy";
 import { useShellConfig, type ShellNavKey, type ShellWindowNavKey } from "../../../shell/shell-config";
 import { SupportMenu } from "./support-menu";
+import { lastFilesLocation } from "../../files/files-location";
 import { AssistantAvatar } from "./assistant-appearance";
 import { SIDEBAR_ITEMS } from "./sidebar-customization";
 import { useControlAction, type LegalworkControlAction } from "../../../shell/control/control-provider";
@@ -83,7 +84,8 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
     ...actions,
     navRequests: { onClick: () => navigate("/requests"), active: location.pathname === "/requests", available: requestsAvailable },
     navBackOffice: { onClick: () => navigate("/back-office/matters"), active: location.pathname.startsWith("/back-office") && !timePage(location.pathname) },
-    navFiles: { onClick: () => navigate("/files"), active: location.pathname === "/files" },
+    // Back where Files was last; on Files already, to its overview.
+    navFiles: { onClick: () => navigate(location.pathname === "/files" || !lastFilesLocation() ? "/files" : `/files?${lastFilesLocation()}`), active: location.pathname === "/files" },
     navTimeTracking: { onClick: () => navigate("/time"), active: Boolean(timePage(location.pathname)), available: tracking.data?.enabled !== false },
   };
   // What the firm switched off leaves the rail.
