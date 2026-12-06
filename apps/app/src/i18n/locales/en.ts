@@ -7674,6 +7674,8 @@ export default {
   "boot.reload": "Reload",
   "boot.collecting_logs": "Collecting logs...",
   "boot.collect_logs": "Collect logs for support",
+  "server_stopped.title": "LegalWork has to be restarted",
+  "server_stopped.body": "LegalWork's local service stopped and could not be restarted. Restart LegalWork to continue working.",
   "reload.verb_removed": "was removed",
   "reload.verb_added": "was added",
   "reload.verb_updated": "was updated",

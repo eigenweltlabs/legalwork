@@ -57,6 +57,7 @@ import { createServerProcessHost, serverProcessMode } from "./server-process-hos
 import { NetworkWatch } from "./network-watch.mjs";
 import { architectureInfo, findArchitectureDownload, normalizeRuntimeArch, resolveSystemArch as nativeSystemArch } from "./architecture.mjs";
 import { createMcpOAuthCallbackBroker, watchMcpOAuthOwner } from "./mcp-oauth-callback.mjs";
+import { createServerProcessStatus, SERVER_PROCESS_STATUS_EVENT } from "./server-process-host.mjs";
 import { buildSupportBundleText, collectTechnicalSupportBundle, defaultSupportBundleFileName, readChatSupportLog } from "./support-bundle.mjs";
 import { createSupportTicketConfirmations } from "./support-ticket.mjs";
 import { installMainErrorLog, logWindowErrors } from "./main-error-log.mjs";
@@ -639,6 +640,14 @@ const secondaryWindows = new Set();
 const eventStreams = createEventStreams();
 const httpRequests = createHttpRequests();
 const pendingDeepLinks = [];
+// Tells every app window when the server process stopped for good (the supervisor gave up restarting it),
+// so the window asks for a restart of LegalWork instead of failing silently. A window opened later reads
+// the same status on mount (legalwork:server-process:status). In-process mode has no supervisor: never stopped.
+const serverProcessStatus = createServerProcessStatus((status) => {
+  for (const window of [mainWindow, ...secondaryWindows]) {
+    if (window && !window.isDestroyed()) window.webContents.send(SERVER_PROCESS_STATUS_EVENT, status);
+  }
+});
 
 // Relay a content-free error signal to the renderer, which turns it into an
 // `app_error` analytics event (only when the user has analytics enabled).
@@ -1234,6 +1243,7 @@ const runtimeManager = createRuntimeManager({
     entryPath: path.join(__dirname, "server-process.mjs"),
     // Resolved at the first start: the logs path is not available before the app is ready.
     logsDirectory: () => app.getPath("logs"),
+    onStateChange: serverProcessStatus.onStateChange,
   }) : null,
 });
 
@@ -3099,6 +3109,7 @@ ipcMain.handle("legalwork:shell:relaunch", async () => {
   app.relaunch();
   app.quit();
 });
+ipcMain.handle("legalwork:server-process:status", async () => serverProcessStatus.status());
 ipcMain.handle("legalwork:system:architecture", async () => resolveArchitectureInfo());
 ipcMain.handle("legalwork:system:architecture-download", async () => findArchitectureDownload({
   platform: process.platform,

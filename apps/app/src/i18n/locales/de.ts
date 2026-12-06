@@ -7998,6 +7998,8 @@ const de = {
   "boot.reload": "Neu laden",
   "boot.collecting_logs": "Protokolle werden gesammelt...",
   "boot.collect_logs": "Protokolle für den Support sammeln",
+  "server_stopped.title": "LegalWork muss neu gestartet werden",
+  "server_stopped.body": "Der lokale Dienst von LegalWork wurde beendet und konnte nicht neu gestartet werden. Starten Sie LegalWork neu, um weiterzuarbeiten.",
   "reload.verb_removed": "wurde entfernt",
   "reload.verb_added": "wurde hinzugefügt",
   "reload.verb_updated": "wurde aktualisiert",

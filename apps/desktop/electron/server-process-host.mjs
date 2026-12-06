@@ -54,6 +54,30 @@ export function serverProcessMode({ env = process.env, userDataDirectory } = {})
   return "utility";
 }
 
+/** Main → window event with the server process status the window shows (preload: serverProcess.onStatus). */
+export const SERVER_PROCESS_STATUS_EVENT = "legalwork:server-process:status";
+
+/**
+ * What the windows learn about the server process. Only one state is a notice: the supervisor
+ * gave up restarting it ("error"), so LegalWork has to be restarted. Restarts in progress stay
+ * silent (one exit recovers in about 3 s). Only the supervisor reports here, so in-process mode
+ * (no server process) is never stopped.
+ * @param {(status: { stopped: boolean }) => void} publish called when `stopped` changes
+ */
+export function createServerProcessStatus(publish) {
+  let stopped = false;
+  const status = () => ({ stopped });
+  return {
+    status,
+    /** @param {{ state: ServerProcessState }} change the supervisor's onStateChange report */
+    onStateChange(change) {
+      if ((change.state === "error") === stopped) return;
+      stopped = change.state === "error";
+      publish(status());
+    },
+  };
+}
+
 /** @template T @param {(() => T) | undefined} read @returns {{ value: T } | { error: string } | undefined} */
 function hostValue(read) {
   if (!read) return undefined;
