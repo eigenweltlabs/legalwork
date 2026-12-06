@@ -1460,9 +1460,53 @@ export async function proxyOpencodeRequest(input: NativeProxyInput) {
     }
   }
   const sessionID = nativeProxySessionID(path);
+  if (method === "GET" && path === "/model") {
+    const answered = () => startupModelList(input.config).resolve();
+    return forwardOpencodeRequest(input).finally(answered);
+  }
   return method === "POST" && sessionID && /\/(?:prompt|command|shell|compact|synthetic|fork)$/.test(path)
     ? withSessionExecution(input.config, sessionID, () => forwardOpencodeRequest(input))
     : forwardOpencodeRequest(input);
+}
+
+const ENGINE_STARTUP_WAIT_MS = 60_000;
+/** Below the window's 10 s request time-out (DEFAULT_LEGALWORK_SERVER_TIMEOUT_MS), with room for the profile read itself. */
+export const TIMEKEEPING_STARTUP_DEFER_MS = 6_000;
+/** Settles when the first model list of this process was answered: until then a message cannot be sent. */
+const startupModelLists = new WeakMap<ServerConfig, { promise: Promise<void>; resolve: () => void; bounded?: boolean }>();
+function startupModelList(config: ServerConfig) {
+  let list = startupModelLists.get(config);
+  if (!list) {
+    let resolve = () => {};
+    list = { promise: new Promise<void>(done => { resolve = done; }), resolve: () => resolve() };
+    startupModelLists.set(config, list);
+  }
+  return list;
+}
+/**
+ * What the first Timekeeping profile read waits for at start: the first model
+ * list, unless none can come. No wait without an engine start of this process
+ * (remote engine), with no project (no engine starts), or once the start ended
+ * without a published engine (failed). The wait is one budget per process:
+ * after TIMEKEEPING_STARTUP_DEFER_MS from the first wait, nothing waits again
+ * (signed out, or a window that never asks for the model list).
+ */
+function timekeepingStartupWait(config: ServerConfig): Promise<void> | undefined {
+  const startup = config.managedEngineStartup;
+  if (!startup || !config.workspaces.some(workspace => workspace.path)) return undefined;
+  const list = startupModelList(config);
+  if (!list.bounded) {
+    list.bounded = true;
+    const timer = setTimeout(list.resolve, TIMEKEEPING_STARTUP_DEFER_MS);
+    timer.unref?.();
+    void list.promise.then(() => clearTimeout(timer));
+    startup.then(() => { if (!config.opencodeBaseUrl) list.resolve(); }, list.resolve);
+  }
+  return list.promise;
+}
+function waitAtMost(promise: Promise<void>, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([promise, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
 }
 
 async function forwardOpencodeRequest(input: NativeProxyInput) {
@@ -1473,7 +1517,14 @@ async function forwardOpencodeRequest(input: NativeProxyInput) {
   const method = input.request.method.toUpperCase();
   assertOpencodeProxyAllowed(actor, method, path);
   if (!["GET", "HEAD"].includes(method)) ensureWritable(input.config);
-  const connection = resolveWorkspaceOpencodeConnection(input.config, workspace);
+  let connection = resolveWorkspaceOpencodeConnection(input.config, workspace);
+  // The model list is what the app waits for before a message can be sent:
+  // while the engine starts, answer it once the engine is up instead of with
+  // a 503 the app would retry only later. Other reads still fail fast.
+  if (!connection.baseUrl && method === "GET" && path === "/model" && input.config.managedEngineStartup) {
+    await waitAtMost(input.config.managedEngineStartup, ENGINE_STARTUP_WAIT_MS).catch(() => undefined);
+    connection = resolveWorkspaceOpencodeConnection(input.config, workspace);
+  }
   if (!connection.baseUrl) throw new ApiError(503, "opencode_unavailable", "The agent engine is not available.");
   const client = createEngineClient(input.config, workspace);
   const wikis = await new WikiStore(input.config).list();
@@ -2044,6 +2095,11 @@ function createRoutes(
   for (const method of ["GET","POST"]) addRoute(routes, method, "/private-timesheet/activity", "host-token", async ctx => {
     if (ctx.agentAccess || !["localhost","127.0.0.1","::1","[::1]"].includes(config.host)) throw new ApiError(403,"private_activity","Open your local desktop.");
     if (method === "GET") {
+      // The first read opens the Back Office store, whose journal check blocks
+      // this process for 1.5-1.9 s on a 4-vCPU Windows VM. At app start, let the
+      // engine start and load the first project (its plugins call this server)
+      // before that: those decide when a message can be sent.
+      await timekeepingStartupWait(config);
       const profile = await currentActivityProfile(config);
       const { profileId, path, principal, user, scope } = profile;
       if (ctx.url.searchParams.has("date")) {

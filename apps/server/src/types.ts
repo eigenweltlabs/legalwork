@@ -185,6 +185,8 @@ export interface ServerConfig {
   managedEngineStarting?: boolean;
   managedEngineStatus?: "starting" | "migrating" | "ready" | "error";
   waitForManagedEngineEndpoint?: () => Promise<void>;
+  /** Host-only: settles when the managed engine this process starts is published (or failed to start). */
+  managedEngineStartup?: Promise<void>;
   /** Host-only coordinator state; never accepted from project/client config. */
   /** Host-owned startup gate, never supplied through project configuration. */
   projectStorageMigrating?: boolean;
