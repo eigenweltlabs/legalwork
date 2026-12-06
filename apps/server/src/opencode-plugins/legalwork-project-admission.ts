@@ -16,31 +16,39 @@ export const LegalWorkProjectAdmission = Plugin.define({
     if (typeof registryPath !== "string") throw new Error("LegalWork project admission registry is required.");
     const allowed = () => nativeEngineLocationApproved(registryPath, ctx.location.directory).catch(() => false);
     const assert = async () => { if (!await allowed()) throw new Error(diagnostic); };
-    // A location the engine opened before LegalWork published it (projects are
-    // published on first use, while the app may already stream the project's
-    // events) starts without its connectors, and admitting the project later
-    // reloads nothing. Restore them as soon as the registry admits the
-    // location, and let the first admitted prompt wait for them to connect:
-    // the engine lists only connected servers' tools to the model. Failed,
-    // disabled and sign-in-pending servers end the wait at once; one still
-    // starting after 3 s joins from a later request, as the engine does anyway.
-    // Only a location whose connectors were withheld waits, and only once.
-    let withheld = false, restored: Promise<void> | undefined, watcher: FSWatcher | undefined;
-    const settle = async () => {
+    // Connectors and the first turn. The engine starts a location's connectors
+    // asynchronously when it opens the location and builds each request's tool
+    // catalog from the servers connected at that moment. With projects
+    // published on first use, the first chat often opens the location itself,
+    // so its first request would race the start-up (before, the location was
+    // open long before). The first admitted prompt of a location therefore
+    // waits until its connectors have settled: connected, failed, disabled or
+    // waiting for sign-in. A server still starting after 3 s joins from a later
+    // request, as the engine does anyway. Later prompts never wait.
+    //
+    // A location opened before LegalWork admitted it starts without its
+    // connectors (withheld below), and admitting it later reloads nothing:
+    // they are restored once the registry admits it (a registry watch, or at
+    // the latest that first prompt). A reload returns before the servers are
+    // even listed, so the wait also requires every withheld one to be listed.
+    let withheld: string[] = [], restored: Promise<void> | undefined, firstPrompt: Promise<void> | undefined, watcher: FSWatcher | undefined;
+    const settle = async (names: readonly string[], reload: boolean) => {
       const deadline = Date.now() + 3_000;
+      const settled = (servers: readonly { name: string; status: { status: string } }[]) =>
+        !servers.some(server => server.status.status === "pending") && names.every(name => servers.some(server => server.name === name));
       // The reload and the status read may themselves wait for a server that is starting.
       const startup = (async () => {
-        await ctx.mcp.reload();
-        while (Date.now() < deadline && (await ctx.mcp.list()).data.some(server => server.status.status === "pending")) await new Promise(done => setTimeout(done, 50));
+        if (reload) await ctx.mcp.reload();
+        while (Date.now() < deadline && !settled((await ctx.mcp.list()).data)) await new Promise(done => setTimeout(done, 25));
       })();
       startup.catch(() => {});
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([startup, new Promise<void>(done => { timer = setTimeout(done, Math.max(0, deadline - Date.now())); })]).finally(() => clearTimeout(timer));
     };
     const restore = () => {
-      if (!withheld || !nativeEngineLocationApprovedSync(registryPath, ctx.location.directory)) return restored;
+      if (!withheld.length || !nativeEngineLocationApprovedSync(registryPath, ctx.location.directory)) return restored;
       watcher?.close(); watcher = undefined;
-      restored ??= settle().catch(() => { restored = undefined; });
+      restored ??= settle(withheld, true).catch(() => { restored = undefined; });
       return restored;
     };
     const watchRegistry = () => {
@@ -52,13 +60,16 @@ export const LegalWorkProjectAdmission = Plugin.define({
       } catch { return undefined; } // The first admitted prompt still restores them.
     };
     await ctx.mcp.transform(editor => {
-      withheld = !nativeEngineLocationApprovedSync(registryPath, ctx.location.directory);
-      if (!withheld) return;
+      if (nativeEngineLocationApprovedSync(registryPath, ctx.location.directory)) { withheld = []; return; }
+      withheld = editor.list().map(([name]) => name);
       restored = undefined;
-      for (const [name] of editor.list()) editor.remove(name);
-      watcher ??= watchRegistry();
+      for (const name of withheld) editor.remove(name);
+      if (withheld.length) watcher ??= watchRegistry();
     });
-    const admit = async () => { await assert(); await restore(); };
+    const admit = async () => {
+      await assert();
+      await (restore() ?? (firstPrompt ??= settle([], false).catch(() => {})));
+    };
     await ctx.permission.hook("evaluate", async event => {
       if (await allowed()) return;
       event.effect = "deny"; event.message = diagnostic;
