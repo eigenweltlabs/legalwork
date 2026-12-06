@@ -11,6 +11,7 @@ import {
   desktopProjectsDirectory,
   embeddedOpencodeConnection,
   embeddedWorkspaceIdForPath,
+  managedEngineConnection,
   commandMatchesPackagedSidecar,
   bundledNodeDirectory,
   bundledOpencodeSdkDirectory,
@@ -59,6 +60,21 @@ describe("private embedded engine connection", () => {
     assert.equal(rotated.port, 41001);
     assert.equal(embeddedOpencodeConnection({ workspaces: config.workspaces, opencodeBaseUrl: config.opencodeBaseUrl }, "current").opencodePassword, null);
     assert.equal(embeddedOpencodeConnection({ workspaces: config.workspaces }, "current"), null);
+  });
+
+  it("reaches the managed engine when the start project is no longer registered", () => {
+    const config = { opencodeBaseUrl: "http://127.0.0.1:41000", opencodeUsername: "engine", opencodePassword: "live",
+      workspaces: [{ id: "kept", path: "/cases/kept", opencodePassword: "kept-only" }] };
+    const running = { running: true, pid: 7 };
+    // Removed on the server but still selected in the app's list: no workspace id at start.
+    assert.deepEqual(managedEngineConnection(config, null, running), {
+      baseUrl: "http://127.0.0.1:41000", hostname: "127.0.0.1", port: 41000, opencodeUsername: "engine", opencodePassword: "live",
+    });
+    assert.equal(managedEngineConnection(config, "removed", running).opencodePassword, "live");
+    // A registered start project keeps its own connection; without a managed engine nothing is shared.
+    assert.deepEqual(managedEngineConnection(config, "kept", running), embeddedOpencodeConnection(config, "kept"));
+    assert.equal(managedEngineConnection(config, null, null), null);
+    assert.equal(managedEngineConnection({ workspaces: [] }, null, running), null);
   });
 
   it("matches Windows drive paths and extended paths without crossing projects", () => {
