@@ -15,6 +15,7 @@ import { OrgPolicyRoot } from "../domains/connections/org-policy-ui";
 import { useDesktopFontZoomBehavior } from "./font-zoom";
 import { LoadingOverlay } from "./loading-overlay";
 import { useEngineStartup } from "./engine-startup";
+import { EngineReconnectNotice } from "./engine-reconnect-notice";
 import { DevProfiler, DevProfilerOverlay } from "./dev-profiler";
 import { ReactRenderWatchdogOverlay } from "./react-render-watchdog-overlay";
 import { AppMenuProvider } from "./app-menu";
@@ -62,6 +63,7 @@ export function AppRoot() {
     <>
       {startup.status === "ready" ? <>
       <DocumentDiscardDialog />
+      <EngineReconnectNotice />
       <DevProfiler id="AppRoot">
         <ShellConfigProvider>
         <AppMenuProvider>
