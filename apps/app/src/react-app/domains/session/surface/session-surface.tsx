@@ -1231,7 +1231,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
         outgoingId = sharedQueue.reserve(localDraft, editor);
         if (canPreviewAssistantSend(sharedQueue.state, chatStreaming, Boolean(editor.queuedDraftId), outgoingMessages.some(item => item.scope === outgoingScope), localDraft)) {
           addAssistantOutgoingMessage(outgoingScope, outgoingId, localDraft);
-          sessionScroll.scrollToBottom("auto");
+          if (props.assistantDate) sessionScroll.scrollToBottom("auto");
+          else sessionScroll.followOwnSend();
         }
         const prepared = await prepareProjectAttachments(text, attachments);
         if (useAssistantOutgoingMessages.getState().entries.some(entry => entry.queueId === outgoingId))
