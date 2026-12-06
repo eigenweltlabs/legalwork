@@ -121,7 +121,7 @@ export class RecorderService {
     // (Premium) on a 4-core PC, which the next start absorbs while capture
     // already runs and its audio is buffered.
     // Imports and resumed transcripts are jobs of the app's background-work scheduler; its budgets are the one
-    // place for the transcription limits. The literals below apply only without an in-process server (tests).
+    // place for the transcription limits. The literals below apply only without a server (tests).
     this.backgroundWork = options.backgroundWork ?? defaultBackgroundWork;
     /** @type {{ job: import("../background-work.mjs").BackgroundJob, worker: unknown, unbind: () => void } | null} */
     this.workerBinding = null;
@@ -1601,7 +1601,8 @@ export class RecorderService {
   // ── background-work scheduling of imports ──────────────────────────────
   //
   // An import (or resumed transcript) is a job of the app's background-work
-  // scheduler (apps/server/src/background-work/scheduler.ts, same process):
+  // scheduler (apps/server/src/background-work/scheduler.ts; in this process or,
+  // by default, in the server process through background-work.mjs):
   // it waits while another heavy job runs, pauses while the user types or a
   // chat turn runs (never longer than the scheduler's bound), and its worker
   // runs at the job's priority. A live recording or dictation shares the

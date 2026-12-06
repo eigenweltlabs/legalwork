@@ -1,8 +1,10 @@
 /** Runtime checks for the host channel (types in host-channel.ts). */
 import { z } from "zod";
 import type { AudioRecordingDetail, AudioRecordingMeta } from "@legalwork/types/audio";
+import type { JobSnapshot } from "./background-work/scheduler.js";
 import type { ChannelMessage, HostCalls, HostStartOptions, ProjectRecording, SerializedError, ServerCalls } from "./host-channel.js";
 
+const isObject = (value: unknown) => typeof value === "object" && value !== null;
 const hostValue = <T extends z.ZodType>(value: T) => z.union([z.object({ value }), z.object({ error: z.string() })]).optional();
 
 export const hostStartOptions: z.ZodType<HostStartOptions> = z.object({
@@ -55,6 +57,13 @@ export const channelMessage: z.ZodType<ChannelMessage> = z.union([
   z.object({ type: z.literal("abort"), id: z.number().int() }),
   z.object({ type: z.literal("result"), id: z.number().int(), ok: z.literal(true), value: z.unknown() }),
   z.object({ type: z.literal("result"), id: z.number().int(), ok: z.literal(false), error: serializedError }),
+  z.object({ type: z.literal("workStart"), id: z.string(), kind: z.enum(["ocr", "document-preparation", "transcription", "sandbox-boot"]),
+    origin: z.enum(["interactive", "user", "background"]), label: z.string(), cancellable: z.boolean() }),
+  z.object({ type: z.literal("workProgress"), id: z.string(), done: z.number(), total: z.number().optional() }),
+  z.object({ type: z.literal("workFinish"), id: z.string() }),
+  z.object({ type: z.literal("workInput") }),
+  z.object({ type: z.literal("workState"), limits: z.custom<Extract<ChannelMessage, { type: "workState" }>["limits"]>(isObject), jobs: z.custom<JobSnapshot[]>(Array.isArray) }),
+  z.object({ type: z.literal("workCancel"), id: z.string() }),
 ]);
 
 export const serverCallInputs: { [K in keyof ServerCalls]: z.ZodType<ServerCalls[K]["input"]> } = {
@@ -75,7 +84,6 @@ export function isServerCall(kind: string): kind is keyof ServerCalls {
   return Object.hasOwn(serverCallInputs, kind);
 }
 
-const isObject = (value: unknown) => typeof value === "object" && value !== null;
 const liveTranscriptStatus = z.object({
   available: z.boolean(), recordingActive: z.boolean(), liveTranscriptActive: z.boolean(),
   fileName: z.string().nullable(), error: z.string().nullable(),

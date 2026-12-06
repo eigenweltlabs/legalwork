@@ -10,6 +10,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { remoteBackgroundWork } from "./background-work.mjs";
 
 /** @typedef {import("../../server/src/host-channel.js").HostCalls} HostCalls */
 /** @typedef {import("../../server/src/host-channel.js").HostStartOptions} HostStartOptions */
@@ -176,9 +177,12 @@ const delay = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(
  *   maxCrashes?: number,
  *   crashWindowMs?: number,
  *   stopTimeoutMs?: number,
+ *   backgroundWork?: Pick<ReturnType<typeof import("./background-work.mjs").createRemoteBackgroundWork>, "receive" | "disconnect">,
  * }} host
  */
 export function createServerProcessHost(host) {
+  // The server process's background-work scheduler, for the recorder and window input here (background-work.mjs).
+  const work = host.backgroundWork ?? remoteBackgroundWork;
   const restartDelaysMs = host.restartDelaysMs ?? [500, 1000, 2000, 5000];
   const maxCrashes = host.maxCrashes ?? 5;
   const crashWindowMs = host.crashWindowMs ?? 10 * 60_000;
@@ -282,6 +286,10 @@ export function createServerProcessHost(host) {
               if ("error" in message) waiting.reject(errorFrom(message.error)); else waiting.resolve(message.value);
               return;
             }
+            case "workState":
+            case "workCancel":
+              work.receive(message, (reply) => { if (child === current) current.postMessage(reply); });
+              return;
             default:
               return;
           }
@@ -290,6 +298,8 @@ export function createServerProcessHost(host) {
           if (child !== current) return;
           child = null;
           lastExitCode = code;
+          // Main's jobs (imports) run on without the governor; the next server process starts empty.
+          work.disconnect();
           for (const waiting of pending.values()) waiting.reject(new Error("The LegalWork server process exited."));
           pending.clear();
           for (const controller of inbound.values()) controller.abort();

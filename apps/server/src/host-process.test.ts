@@ -20,7 +20,9 @@ const flush = () => new Promise(resolve => setTimeout(resolve, 5));
 test("greets the host and answers calls it cannot serve yet with errors, not crashes", async () => {
   const { port, sent, deliver } = fakePort();
   runServerHost(port, { readChatLog: () => [], exit: () => undefined });
-  expect(sent).toEqual([{ type: "hello" }]);
+  // The scheduler's state (with the transcription limits) goes to the main process at once.
+  expect(sent.map(message => message.type)).toEqual(["workState", "hello"]);
+  expect(sent[0]).toMatchObject({ type: "workState", limits: { transcription: { threads: 2 } } });
 
   deliver({ type: "call", id: 1, kind: "view", input: [] });
   deliver({ type: "call", id: 2, kind: "startupSupport", input: [true] });

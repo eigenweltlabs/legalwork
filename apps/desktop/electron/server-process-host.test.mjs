@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { backgroundWork, createRemoteBackgroundWork, remoteBackgroundWork, watchUserInput } from "./background-work.mjs";
 import { createServerProcessHost, createServerProcessStatus, serverProcessMode, serverStartOptions, SERVER_PROCESS_SETTING_FILE } from "./server-process-host.mjs";
 
 /** A fake utility process: records what main sends, lets the test answer as the server would. */
@@ -41,6 +42,7 @@ function harness(options = {}) {
     maxCrashes: options.maxCrashes ?? 5,
     stopTimeoutMs: 50,
     onStateChange: (state) => states.push(state.state),
+    ...(options.backgroundWork ? { backgroundWork: options.backgroundWork } : {}),
   });
   return { host, children, states };
 }
@@ -290,5 +292,75 @@ test("vault access goes through the server process; schemas are applied in main"
     assert.deepEqual(order, ["a1", "a2", "b"]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+const workState = (jobs = []) => ({ limits: { transcription: { threads: 3, idleUnloadMs: 1000, stallMs: 2000 } }, jobs });
+
+test("the server process's scheduler reaches main over the parent port; an exit releases main's jobs until the restart", async () => {
+  const priorities = [];
+  const work = createRemoteBackgroundWork({ setProcessPriority: (pid, priority) => priorities.push([pid, priority]) });
+  const { host, children } = harness({ backgroundWork: work });
+  await host.start(embedded(), { serverDistDirectory: "/dist" });
+  const first = children[0];
+  assert.equal(work.connected, false, "nothing before the server process reports");
+
+  first.reply("workState", workState([{ id: "prep", kind: "document-preparation", origin: "user", label: "2 documents", state: "running", cancellable: true, queuedAt: 1 }]));
+  assert.equal(work.connected, true);
+  assert.equal(work.limits.transcription.threads, 3, "limits arrive with the first state");
+
+  let cancelled = 0;
+  const job = work.start({ kind: "transcription", origin: "user", label: "call.m4a", cancel: () => { cancelled++; } });
+  job.bindProcess(77, os.constants.priority.PRIORITY_NORMAL);
+  assert.deepEqual(first.sent.at(-1), { type: "workStart", id: job.id, kind: "transcription", origin: "user", label: "call.m4a", cancellable: true });
+  first.reply("workState", workState([
+    { id: "prep", kind: "document-preparation", origin: "user", label: "2 documents", state: "running", cancellable: true, queuedAt: 1 },
+    { id: job.id, kind: "transcription", origin: "user", label: "call.m4a", state: "queued", position: 1, waitingFor: "2 documents", cancellable: true, queuedAt: 2 },
+  ]));
+  assert.equal(job.state, "queued");
+  assert.equal(work.snapshot().find((item) => item.id === job.id).waitingFor, "2 documents");
+  first.reply("workCancel", { id: job.id });
+  assert.equal(cancelled, 1);
+
+  // The process dies while the import waits: it runs on without the governor instead of waiting for ever.
+  let started = false;
+  void job.started.then(() => { started = true; });
+  first.exit(9);
+  await tick();
+  assert.equal(work.connected, false);
+  assert.equal(started, true);
+  assert.equal(job.state, "running");
+  assert.equal(job.pace, "run");
+  assert.deepEqual(priorities.at(-1), [77, os.constants.priority.PRIORITY_BELOW_NORMAL]);
+
+  await until(() => children.length === 2);
+  const second = children[1];
+  second.reply("workState", workState());
+  assert.equal(work.connected, true);
+  const sentBefore = second.sent.length;
+  job.finish();
+  work.noteInput();
+  assert.deepEqual(second.sent.slice(sentBefore), [{ type: "workInput" }], "the released job is not reported to the new server");
+  assert.ok(!first.sent.some((message) => message.type === "workFinish"));
+});
+
+test("in-process mode: main uses the scheduler registered in its own process, and nothing without one", () => {
+  const key = Symbol.for("legalwork.backgroundWork");
+  assert.equal(remoteBackgroundWork.connected, false);
+  assert.equal(backgroundWork(), null, "no server loaded yet");
+  let inputs = 0;
+  const local = { start() {}, noteInput() { inputs++; }, snapshot: () => [], subscribe: () => () => {}, limits: { transcription: { threads: 2 } } };
+  globalThis[key] = local;
+  try {
+    assert.equal(backgroundWork(), local);
+    const app = new EventEmitter();
+    watchUserInput(/** @type {any} */ (app));
+    const contents = new EventEmitter();
+    app.emit("web-contents-created", {}, contents);
+    contents.emit("input-event", {}, { type: "keyDown" });
+    contents.emit("input-event", {}, { type: "mouseMove" });
+    assert.equal(inputs, 1);
+  } finally {
+    delete globalThis[key];
   }
 });

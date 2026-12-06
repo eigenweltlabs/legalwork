@@ -9,6 +9,7 @@ import { OAuthVault, oauthVaultPath } from "./file-storage/oauth/vault.js";
 import { startEmbeddedServer, type EmbeddedServerHandle, type EmbeddedServerOptions } from "./embedded.js";
 import { readStartupSupport } from "./support-ticket.js";
 import type { ModelDownloadFetch } from "./ocr/models.js";
+import { serveBackgroundWork } from "./background-work/host-bridge.js";
 import { channelMessage, hostCallOutputs, isServerCall, serializeError, serverCallInputs } from "./host-channel-schema.js";
 import type { ChannelMessage, HostCalls, HostStartOptions, SerializedError, ServerCalls, ServerProcessView } from "./host-channel.js";
 
@@ -45,6 +46,8 @@ export function runServerHost(port: HostPort, platform: HostPlatform) {
   let startOptions: HostStartOptions | null = null;
   let server: EmbeddedServerHandle | null = null;
   let started: Promise<EmbeddedServerHandle> | null = null;
+  // The background-work scheduler of this process, for the recorder and window input in the main process.
+  const work = serveBackgroundWork(message => port.postMessage(message));
 
   async function call<K extends keyof HostCalls>(kind: K, input: HostCalls[K]["input"], signal?: AbortSignal): Promise<HostCalls[K]["output"]> {
     signal?.throwIfAborted();
@@ -186,6 +189,12 @@ export function runServerHost(port: HostPort, platform: HostPlatform) {
         );
         return;
       }
+      case "workStart":
+      case "workProgress":
+      case "workFinish":
+      case "workInput":
+        work.receive(message);
+        return;
       default:
         return;
     }
