@@ -2,12 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { UIMessage } from "ai";
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client";
 import { projectMessages, projectSession } from "../src/app/lib/opencode-view";
+import { createClient } from "../src/app/lib/opencode";
 import type { LegalworkSessionSnapshot } from "../src/app/lib/legalwork-server";
 import { deriveRenderedSessionMessages } from "../src/react-app/domains/session/surface/session-render-state";
 import {
   __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, seedSessionState, seedSubmittedMessage,
-  trackWorkspaceSessionSync, transcriptKey,
+  snapshotKey, statusKey, trackWorkspaceSessionSync, transcriptKey,
 } from "../src/react-app/domains/session/sync/session-sync";
+import { useSessionActivityStore } from "../src/react-app/domains/session/status/session-activity-store";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 
 // Replays a fast answer (DeepSeek-like: short reasoning, then many text deltas
@@ -186,5 +188,156 @@ describe("a fast answer streams while snapshots land at every point of the turn"
       release();
       cleanup();
     }
+  });
+});
+
+// A long tool turn as the engine sends and stores it: every step is its own
+// assistant message (reasoning, optional text, one tool call); one step has an
+// empty text part between reasoning and the tool; the last step answers. The
+// engine stores reasoning/text when they start (empty) and end, a tool when its
+// input starts, is called and succeeds, and marks a message completed at its
+// step end. The turn ends with `session.execution.succeeded` and `session.idle`.
+type ToolStored = { reasoning?: string; text?: string; tool?: "streaming" | "running" | "completed"; completed?: boolean };
+type ToolStep = { event: OpenCodeEvent; stored: ToolStored[]; terminal?: boolean };
+const toolSteps = 4;
+const toolReply = (step: number) => `msg_step_${step}`;
+const toolStepText = (step: number) => step === 1 ? "" : step === toolSteps - 1 ? answer : `Step ${step}: reading the next file. `;
+
+function toolTurn(): ToolStep[] {
+  const steps: ToolStep[] = [];
+  const stored: ToolStored[] = [];
+  const at = (step: number, data: Record<string, unknown> = {}) => ({ sessionID: sessionId, assistantMessageID: toolReply(step), ...data });
+  const push = (type: string, data: Record<string, unknown>, step: number, update: ToolStored = {}, terminal = false) => {
+    if (step >= 0) stored[step] = { ...stored[step], ...update };
+    steps.push({ event: { ...common, type, data } as unknown as OpenCodeEvent, stored: stored.map(item => ({ ...item })), terminal });
+  };
+  for (let step = 0; step < toolSteps; step += 1) {
+    push("session.step.started", at(step, { agent: "build", model: { providerID: "test", id: "test" }, started: created + 1 + step }), step, {});
+    push("session.reasoning.started", at(step, { ordinal: 0 }), step, { reasoning: "" });
+    push("session.reasoning.delta", at(step, { ordinal: 0, delta: `Plan ${step}.` }), step);
+    push("session.reasoning.ended", at(step, { ordinal: 0, text: `Plan ${step}.` }), step, { reasoning: `Plan ${step}.` });
+    const text = toolStepText(step);
+    if (step === 1 || text) {
+      push("session.text.started", at(step, { ordinal: 0 }), step, { text: "" });
+      const chunks = step === toolSteps - 1 ? textChunks : text ? [text] : [];
+      for (const delta of chunks) push("session.text.delta", at(step, { ordinal: 0, delta }), step);
+      push("session.text.ended", at(step, { ordinal: 0, text }), step, { text });
+    }
+    if (step < toolSteps - 1) {
+      push("session.tool.input.started", at(step, { id: `call_${step}`, name: "read" }), step, { tool: "streaming" });
+      push("session.tool.input.ended", at(step, { id: `call_${step}`, text: "{}" }), step);
+      push("session.tool.called", at(step, { id: `call_${step}`, input: { path: `file-${step}.md` }, executed: true }), step, { tool: "running" });
+      push("session.tool.success", at(step, { id: `call_${step}`, content: [{ type: "text", text: `content ${step}` }], executed: true }), step, { tool: "completed" });
+    }
+    push("session.step.ended", at(step, { finish: "stop", cost: 0, tokens }), step, { completed: true });
+  }
+  push("session.execution.succeeded", { sessionID: sessionId }, -1, {}, true);
+  push("session.idle", { sessionID: sessionId }, -1, {}, true);
+  return steps;
+}
+
+function toolNative(step: number, stored: ToolStored): SessionMessageInfo {
+  const content: unknown[] = [];
+  if (stored.reasoning !== undefined) content.push({ type: "reasoning", text: stored.reasoning, time: { created: created + 1 + step } });
+  if (stored.text !== undefined) content.push({ type: "text", text: stored.text });
+  if (stored.tool) content.push({
+    type: "tool", id: `call_${step}`, name: "read", time: { created: created + 1 + step, ...(stored.tool === "completed" ? { ran: created + 1 + step, completed: created + 1 + step } : {}) },
+    state: stored.tool === "streaming" ? { status: "streaming", input: "" } : stored.tool === "running" ? { status: "running", input: { path: `file-${step}.md` }, metadata: {} }
+      : { status: "completed", input: { path: `file-${step}.md` }, content: [{ type: "text", text: `content ${step}` }] },
+  });
+  return {
+    id: toolReply(step), type: "assistant", agent: "build", model: { providerID: "test", id: "test" },
+    time: { created: created + 1 + step, ...(stored.completed ? { completed: created + 1 + step } : {}) }, tokens, cost: 0, content,
+  } as unknown as SessionMessageInfo;
+}
+
+function toolSnapshotOf(stored: ToolStored[], idle: boolean): LegalworkSessionSnapshot {
+  const natives: SessionMessageInfo[] = [{ id: userId, type: "user", text: "Write eight paragraphs.", time: { created } } as SessionMessageInfo];
+  stored.forEach((item, step) => natives.push(toolNative(step, item)));
+  return {
+    session: projectSession({ id: sessionId, projectID: "project", location: { directory: "/project" }, title: "Lease law", cost: 0, tokens, time: { created, updated: created } } as never),
+    status: { type: idle ? "idle" : "busy" }, todos: [], messages: projectMessages(sessionId, natives),
+  } as LegalworkSessionSnapshot;
+}
+
+/** What the open chat shows as running: the session surface's `chatStreaming` without a send in flight. */
+function indicatorBusy(workspaceId: string, snapshot: LegalworkSessionSnapshot | null) {
+  const activity = useSessionActivityStore.getState().statusesByWorkspaceId[workspaceId]?.[sessionId] ?? "idle";
+  const live = getReactQueryClient().getQueryData<{ type: string }>(statusKey(workspaceId, sessionId)) ?? snapshot?.status;
+  return (activity !== "idle" && activity !== "error") || live?.type === "busy" || live?.type === "retry";
+}
+
+const streamingParts = (messages: UIMessage[]) => messages.flatMap(message => message.parts
+  .filter(part => "state" in part && part.state === "streaming").map(part => `${message.id}:${part.type}`));
+
+async function replayToolTurn(readAt: number, deliverAt: number, delayLastMessageRead = false) {
+  const input = { workspaceId: `tool-${readAt}-${deliverAt}-${delayLastMessageRead}`, baseUrl: "http://127.0.0.1:9", legalworkToken: "test" };
+  const steps = toolTurn();
+  const lastStepEnded = steps.findIndex(step => step.event.type === "session.step.ended" && (step.event.data as { assistantMessageID?: string }).assistantMessageID === toolReply(toolSteps - 1));
+  let releaseLastRead = () => {};
+  const lastRead = new Promise<void>(resolve => { releaseLastRead = resolve; });
+  // The window re-reads a message at its step end; the last read may answer after the idle event.
+  const server = Bun.serve({ port: 0, async fetch(request) {
+    const messageId = new URL(request.url).pathname.split("/").at(-1)!;
+    const step = Number(messageId.replace("msg_step_", ""));
+    if (delayLastMessageRead && step === toolSteps - 1) await lastRead;
+    return Response.json({ data: toolNative(step, steps[lastStepEnded]!.stored[step]!) });
+  } });
+  const cleanup = __createWorkspaceSessionSyncForTest(input, createClient(server.url.origin));
+  const release = trackWorkspaceSessionSync(input, sessionId);
+  const cache = getReactQueryClient();
+  let snapshot: LegalworkSessionSnapshot | null = null;
+  const failures: string[] = [];
+  const rendered = () => deriveRenderedSessionMessages({ snapshot, transcriptState: cache.getQueryData<UIMessage[]>(transcriptKey(input.workspaceId, sessionId)) });
+  const deliver = (next: LegalworkSessionSnapshot) => {
+    snapshot = next;
+    cache.setQueryData(snapshotKey(input.workspaceId, sessionId), next);
+    seedSessionState(input.workspaceId, next);
+  };
+  try {
+    seedSubmittedMessage(input.workspaceId, sessionId, user);
+    for (let index = 0; index <= steps.length; index += 1) {
+      if (index === deliverAt) deliver(toolSnapshotOf(readAt === 0 ? [] : steps[readAt - 1]!.stored, readAt > 0 && Boolean(steps[readAt - 1]!.terminal)));
+      if (index === steps.length) break;
+      __applySessionSyncEventForTest(input, steps[index]!.event);
+      await Promise.resolve();
+    }
+    releaseLastRead();
+    // Let the message reads of the step ends answer; the open chat re-seeds from the snapshot they update.
+    for (let wait = 0; wait < 10; wait += 1) await new Promise(resolve => setTimeout(resolve, 1));
+    const updated = cache.getQueryData<LegalworkSessionSnapshot>(snapshotKey(input.workspaceId, sessionId));
+    if (updated && updated !== snapshot) deliver(updated);
+    // The idle event refetches the snapshot: the window gets the stored, finished turn.
+    deliver(toolSnapshotOf(steps.at(-1)!.stored, true));
+    if (indicatorBusy(input.workspaceId, snapshot)) failures.push(`after idle: chat still shows the run as busy (activity ${useSessionActivityStore.getState().statusesByWorkspaceId[input.workspaceId]?.[sessionId]}, status ${cache.getQueryData<{ type: string }>(statusKey(input.workspaceId, sessionId))?.type})`);
+    const streaming = streamingParts(rendered());
+    if (streaming.length) failures.push(`after idle: parts still streaming ${streaming.join(", ")}`);
+    const live = streamingParts(cache.getQueryData<UIMessage[]>(transcriptKey(input.workspaceId, sessionId)) ?? []);
+    if (live.length) failures.push(`after idle: live parts still streaming ${live.join(", ")}`);
+    const texts = assistantTexts(rendered()).filter(text => text.length > 0);
+    const expected = Array.from({ length: toolSteps }, (_, step) => toolStepText(step)).filter(Boolean);
+    if (JSON.stringify(texts) !== JSON.stringify(expected)) failures.push(`after idle: texts ${texts.map(text => text.length).join(" + ")}, expected ${expected.map(text => text.length).join(" + ")}`);
+    return failures.map(failure => `[read ${readAt}, applied ${deliverAt}${delayLastMessageRead ? ", last message read after idle" : ""}] ${failure}`);
+  } finally {
+    release();
+    cleanup();
+    server.stop(true);
+    cache.clear();
+  }
+}
+
+describe("a long tool turn ends idle with nothing streaming", () => {
+  const events = toolTurn().length;
+  const expectClean = (failures: string[]) => expect(failures.slice(0, 12)).toEqual([]);
+  test("snapshot applied at every point of the turn, also ahead of and behind the events", { timeout: 120_000 }, async () => {
+    const failures: string[] = [];
+    for (let readAt = 0; readAt <= events; readAt += 1)
+      for (const lag of [0, -3, 3]) if (readAt + lag >= 0 && readAt + lag <= events) failures.push(...await replayToolTurn(readAt, readAt + lag));
+    expectClean(failures);
+  });
+  test("the last step's message read answers after the idle event", { timeout: 60_000 }, async () => {
+    const failures: string[] = [];
+    for (const readAt of [0, 10, events - 4]) failures.push(...await replayToolTurn(readAt, readAt, true));
+    expectClean(failures);
   });
 });
