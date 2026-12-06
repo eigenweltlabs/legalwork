@@ -1,12 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { findServerDepDrift } from "../scripts/check-server-deps.mjs";
-import { findMissingServerImports } from "../scripts/check-packaged-server-imports.mjs";
+import { findMissingHostModules, findMissingServerImports } from "../scripts/check-packaged-server-imports.mjs";
+import { HOST_MODULES } from "../../server/scripts/host-modules.mjs";
 
 const require = createRequire(import.meta.url);
 const builderRequire = createRequire(require.resolve("electron-builder"));
@@ -34,6 +37,30 @@ test("packaging catches a server import into an excluded plugin directory", asyn
   }
 });
 
+// The desktop imports these by path (meeting detection, Dictate anywhere paste, ...): a package
+// without them fails silently into "unsupported".
+test("packaging catches a server module the desktop loads by path, and koffi for the Windows API layer", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "legalwork-host-modules-"));
+  const stage = path.join(root, "stage");
+  const sourceExists = (/** @type {string} */ module) => ["embedded.js", "windows-native/index.js", "windows-native/meeting-activity.js"].includes(module);
+  try {
+    await mkdir(path.join(stage, "server/dist/bundle"), { recursive: true });
+    await writeFile(path.join(stage, "server/dist/embedded.js"), 'export * from "./bundle/embedded.js";\n');
+    await createPackage(stage, path.join(root, "a.asar"));
+    assert.deepEqual(findMissingHostModules(path.join(root, "a.asar"), sourceExists), ["server/dist/windows-native/index.js", "server/dist/windows-native/meeting-activity.js"]);
+    await mkdir(path.join(stage, "server/dist/windows-native"));
+    for (const name of ["index.js", "meeting-activity.js"]) await writeFile(path.join(stage, "server/dist/windows-native", name), `export * from "../bundle/${name}";\n`);
+    await createPackage(stage, path.join(root, "b.asar"));
+    assert.deepEqual(findMissingHostModules(path.join(root, "b.asar"), sourceExists), ["node_modules/koffi/package.json"]);
+    await mkdir(path.join(stage, "node_modules/koffi"), { recursive: true });
+    await writeFile(path.join(stage, "node_modules/koffi/package.json"), "{}\n");
+    await createPackage(stage, path.join(root, "c.asar"));
+    assert.deepEqual(findMissingHostModules(path.join(root, "c.asar"), sourceExists), []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 // A missing mirror only surfaces after packaging -- the alpha/release workflows
 // go straight from install to build:electron, so catch it here on every PR too.
 test("desktop mirrors every server runtime dependency for the packaged asar", () => {
@@ -44,4 +71,66 @@ test("desktop mirrors every server runtime dependency for the packaged asar", ()
     `apps/desktop/package.json is missing server runtime deps: ${missing.join(", ")}`,
   );
   assert.deepEqual(mismatched, [], `Version ranges drifted from apps/server: ${mismatched.join(", ")}`);
+});
+
+// The desktop loads some server modules by path from the embedded server's dist folder. The server bundle
+// ships only the modules listed in apps/server/scripts/host-modules.mjs; a load of any other module fails
+// in the package (ERR_MODULE_NOT_FOUND), and the callers turn that into "unsupported" without a word.
+const electronDir = path.dirname(fileURLToPath(import.meta.url));
+const serverSrc = path.resolve(electronDir, "..", "..", "server", "src");
+
+/**
+ * Server modules (paths relative to dist) that `source` loads by path.
+ * @param {string} source
+ */
+function serverModulesLoadedByPath(source) {
+  const found = new Set();
+  // windowsNativeModulePath() and windowsNativeModulePath("meeting-activity.js")
+  for (const match of source.matchAll(/windowsNativeModulePath\(\s*(?:["']([^"']+)["'])?\s*\)/g))
+    found.add(`windows-native/${match[1] ?? "index.js"}`);
+  // path.join(<server dist directory>, "word-addin.js")
+  for (const match of source.matchAll(/join\(\s*([^;()]*(?:\([^;()]*(?:\([^;()]*\))?[^;()]*\))?[^;()]*?)\s*,\s*["']([^"']+\.js)["']\s*\)/g))
+    if (/locateEmbeddedServerPath|serverDistDirectory|\bdist\b|\bdirectory\b|\bdir\b/.test(match[1]) && !/__dirname/.test(match[1])) found.add(match[2]);
+  // path.resolve(…, "server", "dist", "embedded.js")
+  for (const match of source.matchAll(/["']dist["']\s*,\s*["']([^"']+\.js)["']/g)) found.add(match[1]);
+  return found;
+}
+
+function electronSources(directory = electronDir) {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" || entry.name === "vendor" ? [] : electronSources(file);
+    return /\.(mjs|cjs|js)$/.test(entry.name) && !/\.test\.mjs$/.test(entry.name) ? [file] : [];
+  });
+}
+
+test("the scanner finds the by-path load forms the desktop uses", () => {
+  const found = serverModulesLoadedByPath(`
+    loading ??= import(pathToFileURL(windowsNativeModulePath()).href);
+    workerData: { moduleUrl: pathToFileURL(windowsNativeModulePath("meeting-activity.js")).href },
+    const { X } = await import(pathToFileURL(path.join(path.dirname(locateEmbeddedServerPath()), "browser-passwords.js")).href);
+    const { Y } = await import(pathToFileURL(path.join(directory, "file-storage/oauth/vault.js")).href);
+    const { Z } = await import(pathToFileURL(path.join(lifecycle.serverDistDirectory, "host-process.js")).href);
+    const modulePath = join(dist, "word-addin.js");
+    const devPath = path.resolve(electronDir, "..", "..", "server", "dist", "embedded.js");
+    preload: path.join(__dirname, "preload.js"),
+    return path.join(destinationDirectory, "index.mjs");
+  `);
+  assert.deepEqual([...found].sort(), ["browser-passwords.js", "embedded.js", "file-storage/oauth/vault.js", "host-process.js",
+    "windows-native/index.js", "windows-native/meeting-activity.js", "word-addin.js"]);
+});
+
+test("every server module the desktop loads by path is a bundle entry and exists in the server source", () => {
+  /** @type {Map<string, string[]>} */
+  const loads = new Map();
+  for (const file of electronSources())
+    for (const module of serverModulesLoadedByPath(readFileSync(file, "utf8")))
+      loads.set(module, [...(loads.get(module) ?? []), path.relative(electronDir, file)]);
+  // The scan must see the loads every branch has; otherwise it silently checks nothing.
+  for (const module of ["embedded.js", "file-storage/oauth/vault.js", "browser-passwords.js", "support-ticket.js", "word-addin.js"])
+    assert.ok(loads.has(module), `expected the desktop to load ${module} by path`);
+  for (const [module, files] of loads) {
+    assert.ok(HOST_MODULES.includes(module), `${files.join(", ")} load(s) server/dist/${module}: add it to apps/server/scripts/host-modules.mjs`);
+    assert.ok(existsSync(path.join(serverSrc, module.replace(/\.js$/, ".ts"))), `${files.join(", ")} load(s) server/dist/${module}, which has no source`);
+  }
 });
