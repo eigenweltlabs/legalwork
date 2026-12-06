@@ -16,6 +16,8 @@
 import type { WordAddinConfig } from "./types.js";
 import type { HostApprovalRequest, StartupSupportView, SupportTicketChoice } from "@legalwork/types/desktop-ipc";
 import type { AudioRecordingDetail, AudioRecordingMeta } from "@legalwork/types/audio";
+import type { JobKind, JobOrigin, JobSnapshot } from "./background-work/scheduler.js";
+import type { BackgroundBudgets } from "./background-work/budgets.js";
 
 type Call<I extends unknown[], O> = { input: I; output: O };
 
@@ -119,6 +121,22 @@ export type HostStartOptions = {
   hooks: { approval: boolean; support: boolean; pickDirectory: boolean; renderHtmlPdf: boolean; decryptLegacySecrets: boolean; recorder: boolean };
 };
 
+/**
+ * The background-work scheduler lives in the server process; the main process (recorder imports, window input)
+ * uses it through these messages (background-work/host-bridge.ts ↔ apps/desktop/electron/background-work.mjs).
+ * Main names its jobs; the server answers with its whole state whenever the scheduler changes it.
+ */
+export type WorkMessage =
+  /** Main → server. */
+  | { type: "workStart"; id: string; kind: JobKind; origin: JobOrigin; label: string; cancellable: boolean }
+  | { type: "workProgress"; id: string; done: number; total?: number }
+  | { type: "workFinish"; id: string }
+  | { type: "workInput" }
+  /** Server → main: sent once when the server process loads (limits before the first transcription) and on every change. */
+  | { type: "workState"; limits: Pick<BackgroundBudgets, "transcription">; jobs: JobSnapshot[] }
+  /** Server → main: the scheduler cancelled one of main's jobs. */
+  | { type: "workCancel"; id: string };
+
 export type SerializedError = { message: string; name?: string; status?: number; code?: string };
 
 /** Every message on the channel, in both directions. */
@@ -132,4 +150,5 @@ export type ChannelMessage =
   | { type: "call"; id: number; kind: string; input: unknown[] }
   | { type: "abort"; id: number }
   | { type: "result"; id: number; ok: true; value: unknown }
-  | { type: "result"; id: number; ok: false; error: SerializedError };
+  | { type: "result"; id: number; ok: false; error: SerializedError }
+  | WorkMessage;

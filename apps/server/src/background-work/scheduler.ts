@@ -6,8 +6,9 @@ import { backgroundBudgets, type BackgroundBudgets } from "./budgets.js";
 /**
  * One scheduler for the app's heavy local work: OCR and document preparation, local transcription of imported
  * audio, sandbox boot. It lives in the server because OCR, preparation and the sandbox start there and the server
- * sees every chat turn's engine events; the desktop app runs this server in its own main process, so the recorder
- * and the window's input events reach the same instance through `backgroundWork()` without a request.
+ * sees every chat turn's engine events. The desktop's recorder and window input reach it from the Electron main
+ * process: directly when the server runs in that process, otherwise over the server process's parent port
+ * (host-bridge.ts).
  *
  * - One lane: at most one job of origin "user" or "background" runs at a time; the rest wait in order ("user"
  *   before "background", first come first served within each). Work for the running chat turn ("interactive":
