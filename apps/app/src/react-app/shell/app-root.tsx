@@ -14,6 +14,7 @@ import { NewProvidersListener } from "./new-providers-listener";
 import { OrgPolicyRoot } from "../domains/connections/org-policy-ui";
 import { useDesktopFontZoomBehavior } from "./font-zoom";
 import { LoadingOverlay } from "./loading-overlay";
+import { ServerStoppedNotice } from "./server-stopped-notice";
 import { useEngineStartup } from "./engine-startup";
 import { DevProfiler, DevProfilerOverlay } from "./dev-profiler";
 import { ReactRenderWatchdogOverlay } from "./react-render-watchdog-overlay";
@@ -199,6 +200,7 @@ export function AppRoot() {
       <ReactRenderWatchdogOverlay />
       </> : null}
       <LoadingOverlay startup={startup} />
+      <ServerStoppedNotice />
     </>
     </AppErrorBoundary>
   );

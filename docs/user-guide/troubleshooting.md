@@ -50,6 +50,8 @@ If automatic reconnection to the local service fails, **LegalWork couldn’t rec
 
 Configuration changes can require an engine reload. Use the reload prompt when offered and account for active tasks. Restarting a worker is different from switching chats or reloading the browser. A full application restart may be required after OS permission changes or an installed update. Avoid resetting configuration as the first response to an ordinary provider error.
 
+If the local service stops while you work, LegalWork starts it again by itself within a few seconds. If it keeps stopping and cannot be started again, **LegalWork has to be restarted** covers the window: LegalWork's local service stopped and could not be restarted. Choose **Restart LegalWork** to close and reopen the app. If you have unsaved changes, LegalWork asks about them first. If the message comes back after the restart, choose **Help > Collect Support Logs...** and send the file to support.
+
 ## Updates
 
 Open **Settings > Updates** to see the current version, release channel and last check. Use the available check, download and install/restart controls. Background checking and automatic-download preferences are separate. A check reporting an error or unsupported runtime does not mean the app is up to date. Active work can block or warn before restart. Browser/development/package-manager environments may not support the same updater as an installed desktop build.
