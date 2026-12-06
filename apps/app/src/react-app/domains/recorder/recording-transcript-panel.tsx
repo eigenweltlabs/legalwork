@@ -193,7 +193,7 @@ export function RecordingTranscript({ recordingId, title, onTitleChange }: {
             </span> : null}
           </div>
           {reconnecting ? <p className="mt-2 text-sm text-warning" role="status">{t("recorder.transcription_reconnecting")}</p> : null}
-          {!liveRecording && meta?.status === "incomplete" ? <p className="mt-2 text-sm text-warning" role="status">{t("recorder.transcript_incomplete_detail", { transcribed: formatClock(meta.transcribedMs ?? 0), total: formatClock(meta.durationMs) })}</p>
+          {!liveRecording && meta?.status === "incomplete" ? <p className="mt-2 text-sm text-warning" role="status">{t(meta.incompleteReason === "decode-failed" ? "recorder.transcript_incomplete_memory" : "recorder.transcript_incomplete_detail", { transcribed: formatClock(meta.transcribedMs ?? 0), total: formatClock(meta.durationMs) })}</p>
             : !liveRecording && meta?.error ? <p className="mt-2 text-sm text-warning" role="status">{meta.error}</p> : null}
           {meta?.speakerError ? <p className="mt-2 text-sm text-muted-foreground" role="status">{meta.speakerError}</p> : null}
           {meta?.summaryProcessing && !meta.speakerProcessing ? <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-3.5 animate-spin" />{t("recorder.meeting_notes_processing")}</p> : null}

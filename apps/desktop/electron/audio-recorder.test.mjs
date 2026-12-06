@@ -495,6 +495,165 @@ test("closing the app mid-import reopens as incomplete, and resuming completes t
   await assert.rejects(reopened.resumeTranscription(meta.id), /cannot be resumed/);
 });
 
+test("the worker reports a failed decode (no text, no language) but not silence", async () => {
+  const messages = [];
+  /** @type {(event: { data: object }) => void} */
+  let onMessage = () => assert.fail("worker did not subscribe to messages");
+  class Vad {
+    constructor() { this.queue = []; }
+    acceptWaveform() {}
+    isDetected() { return false; }
+    isEmpty() { return this.queue.length === 0; }
+    flush() { this.queue.push({ start: 16_000, samples: new Float32Array(16_000) }); }
+    front() { return this.queue[0]; }
+    pop() { this.queue.shift(); }
+  }
+  // What sherpa-onnx returns: a decoded multilingual Whisper result names its
+  // language; a decode it caught ("bad allocation") is an empty result.
+  const results = [];
+  const recognizer = { createStream: () => ({ acceptWaveform() {} }), decodeAsync: async () => results.shift() };
+  const source = await fsp.readFile(path.join(__dirname, "audio", "transcription-worker.cjs"), "utf8");
+  runInNewContext(source, {
+    Float32Array, Buffer, setTimeout, setInterval, clearInterval, performance,
+    require: name => name === "sherpa-onnx-node" ? { Vad, OfflineRecognizer: { createAsync: async () => recognizer } } : {},
+    process: {
+      env: {}, on: () => {},
+      parentPort: { postMessage: message => messages.push(message), on: (_event, callback) => { onMessage = callback; } },
+    },
+  });
+  onMessage({ data: { type: "load", vadPath: "test-vad", model: { kind: "whisper", files: {} }, language: "en" } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(messages.some(message => message.type === "ready"));
+  const decode = async (streamId, result) => {
+    results.push(result);
+    onMessage({ data: { type: "pcm", streamId, buffer: new Float32Array(512).buffer } });
+    onMessage({ data: { type: "finalize", streamId } });
+    for (let tick = 0; tick < 20 && !messages.some(message => message.type === "finalized" && message.streamId === streamId); tick += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return messages.filter(message => message.streamId === streamId).map(message => message.type);
+  };
+  assert.deepEqual(await decode("failed", { text: "", lang: "" }), ["decode-error", "partial-clear", "finalized"]);
+  const failure = messages.find(message => message.type === "decode-error");
+  assert.deepEqual([failure.startMs, failure.endMs], [1_000, 2_000]);
+  assert.deepEqual(await decode("silence", { text: "", lang: "en" }), ["partial-clear", "finalized"]);
+  assert.deepEqual(await decode("speech", { text: " Hello.", lang: "en" }), ["segment", "finalized"]);
+  // An English-only export names no language: its empty results stay silence.
+  assert.deepEqual(await decode("english-only", { text: "Hello.", lang: "" }), ["segment", "finalized"]);
+  assert.deepEqual(await decode("english-only-silence", { text: "", lang: "" }), ["partial-clear", "finalized"]);
+});
+
+test("an import whose decodes fail is saved as incomplete with the text so far, and resume continues it", async t => {
+  const { service, workers, meta } = await importService(t);
+  const worker = workers[0];
+  worker.segment(meta.id, "seg-1", 0, 20_000);
+  worker.segment(meta.id, "seg-2", 25_000, 46_800);
+  // Out of memory: every further decode fails ("bad allocation" in the worker).
+  worker.emit("message", { type: "decode-error", streamId: meta.id, startMs: 48_000, endMs: 60_000, error: "decode failed" });
+  worker.emit("message", { type: "decode-error", streamId: meta.id, startMs: 61_000, endMs: 75_000, error: "decode failed" });
+  worker.segment(meta.id, "seg-3", 80_000, 90_000); // one decode that fit again: dropped, resume redoes it
+  const finishing = service.importFileFinish(meta.id, 3_600_000);
+  queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+  const done = await finishing;
+  assert.equal(done.status, "incomplete");
+  assert.equal(done.incompleteReason, "decode-failed");
+  assert.equal(done.transcribedMs, 46_800);
+  assert.match(done.error, /needs more memory than this computer has free.*covers 0:46 of 1:00:00/);
+  const saved = await service.getRecording(meta.id);
+  assert.equal(saved.meta.status, "incomplete");
+  assert.deepEqual(saved.segments.map(segment => segment.endMs), [20_000, 46_800]);
+  assert.equal(service.worker, null, "the worker at its memory limit is stopped");
+  assert.equal(service.transcriberStatus.state, "idle");
+
+  // A second failure (still too little memory) ends the same way.
+  const resumeWith = async (emit) => {
+    await service.startTranscriber({ modelId: "whisper-tiny", language: "en" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const { resumeFromMs } = await service.resumeTranscription(meta.id);
+    assert.equal(resumeFromMs, 46_800);
+    const next = workers.at(-1);
+    emit(next);
+    const result = service.importFileFinish(meta.id, 3_600_000);
+    queueMicrotask(() => next.emit("message", { type: "finalized", streamId: meta.id }));
+    return result;
+  };
+  const again = await resumeWith(next => next.emit("message", { type: "decode-error", streamId: meta.id, startMs: 1_000, endMs: 13_000, error: "decode failed" }));
+  assert.equal(again.status, "incomplete");
+  assert.equal(again.incompleteReason, "decode-failed");
+  assert.equal(again.transcribedMs, 46_800);
+  assert.equal(again.error, done.error);
+  assert.equal(workers.length, 2);
+
+  // With a model that fits, resume completes without gaps or duplicates.
+  const complete = await resumeWith(next => {
+    next.segment(meta.id, "seg-1", 1_200, 13_000);
+    next.segment(meta.id, "seg-2", 33_200, 43_200);
+  });
+  assert.equal(complete.status, "complete");
+  assert.equal(complete.incompleteReason, undefined);
+  assert.equal(complete.error, null);
+  const detail = await service.getRecording(meta.id);
+  assert.deepEqual(detail.segments.map(segment => [segment.startMs, segment.endMs]),
+    [[0, 20_000], [25_000, 46_800], [48_000, 59_800], [80_000, 90_000]]);
+  assert.equal(new Set(detail.segments.map(segment => segment.id)).size, 4);
+});
+
+test("a live recording whose decodes fail is saved as incomplete, not complete", async t => {
+  const userDataDir = await tempDir("lw-recorder-decode-");
+  class FailingWorker extends FakeWorker {
+    postMessage(message) {
+      if (message.type !== "pcm") return super.postMessage(message);
+      this.messages.push(message);
+      queueMicrotask(() => this.emit("message", { type: "decode-error", streamId: message.streamId, startMs: 0, endMs: 1_200, error: "decode failed" }));
+    }
+  }
+  const service = new RecorderService({ userDataDir, forkWorker: () => new FailingWorker() });
+  service.broadcast = () => {};
+  t.after(async () => { service.dispose(); await fsp.rm(userDataDir, { recursive: true, force: true }); });
+  await installFakeModel(service, "whisper-tiny");
+  await service.startTranscriber({ modelId: "whisper-tiny", language: "de" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const meta = await service.startRecording({ title: "Call", language: "de", modelId: "whisper-tiny", sources: ["microphone"] });
+  service.appendMediaChunk(meta.id, new TextEncoder().encode("webm-bytes").buffer);
+  service.feedPcm(meta.id, new Float32Array(1600).buffer);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const done = await service.stopRecording(meta.id);
+  assert.equal(done.status, "incomplete");
+  assert.equal(done.incompleteReason, "decode-failed");
+  assert.match(done.error, /needs more memory/);
+  assert.equal(service.worker, null);
+});
+
+test("silence is not a decode failure: an import without speech or with a long silent end stays complete", async t => {
+  for (const segments of [[], [[0, 4_000]]]) {
+    const { service, workers, meta } = await importService(t);
+    const worker = workers[0];
+    for (const [startMs, endMs] of segments) worker.segment(meta.id, `seg-${endMs}`, startMs, endMs);
+    worker.emit("message", { type: "partial-clear", streamId: meta.id, endMs: 600_000 });
+    const finishing = service.importFileFinish(meta.id, 3_600_000);
+    queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+    const done = await finishing;
+    assert.equal(done.status, "complete");
+    assert.equal(done.error, null);
+    assert.equal(done.segmentCount, segments.length);
+    assert.ok(service.worker, "a healthy worker stays loaded");
+  }
+});
+
+test("failed decodes the transcriber only logs mark an import incomplete when its text stops well before the end", async t => {
+  for (const [lastEndMs, status] of [[3_590_000, "complete"], [46_800, "incomplete"]]) {
+    const { service, workers, meta } = await importService(t);
+    const worker = workers[0];
+    worker.segment(meta.id, "seg-1", 0, lastEndMs);
+    service.noteTranscriberLog("Return an empty result. Number of input frames: 1200, Current tail paddings: 1000.");
+    const finishing = service.importFileFinish(meta.id, 3_600_000);
+    queueMicrotask(() => worker.emit("message", { type: "finalized", streamId: meta.id }));
+    const done = await finishing;
+    assert.equal(done.status, status);
+    if (status === "incomplete") assert.equal(done.incompleteReason, "decode-failed");
+  }
+});
+
 test("project recording links persist through finalization and reopening without moving audio", async () => {
   const userDataDir = await tempDir("lw-project-recordings-");
   const service = new RecorderService({ userDataDir, forkWorker: () => new FakeWorker() });

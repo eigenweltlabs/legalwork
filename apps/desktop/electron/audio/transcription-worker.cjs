@@ -21,6 +21,7 @@
  *   out: { type: "ready" } | { type: "load-error", error }
  *   out: { type: "partial" | "segment", streamId, text, startMs, endMs }
  *   out: { type: "finalized", streamId }
+ *   out: { type: "decode-error", streamId, startMs, endMs, error } // a speech segment could not be decoded
  *   out: { type: "busy" }                                 // heartbeat while decodes are queued
  */
 
@@ -51,6 +52,12 @@ const port = process.parentPort ?? {
 
 let sherpa = null;
 let recognizer = null;
+// Multilingual Whisper names a language in every result it decodes. sherpa-onnx
+// catches a failed decode (e.g. "bad allocation" when the model does not fit in
+// memory), logs "Return an empty result" and returns a result with neither text
+// nor language, which is how a failure is told apart from silence. Turned off
+// for a model that decodes text without naming a language (English-only).
+let resultNamesLanguage = false;
 let vadConfig = null;
 let decodeQueue = Promise.resolve();
 /** @type {Map<string, StreamState>} */
@@ -209,6 +216,7 @@ async function handleLoad(message) {
     } else {
       const config = configureRecognizer(message.model, message.language, message.numThreads ?? 2);
       recognizer = await sherpa.OfflineRecognizer.createAsync(config);
+      resultNamesLanguage = message.model.kind === "whisper";
     }
     streams.clear();
     send({ type: "ready" });
@@ -249,7 +257,12 @@ async function decodeSamples(samples) {
   const stream = recognizer.createStream();
   stream.acceptWaveform({ samples, sampleRate: SAMPLE_RATE });
   const result = await recognizer.decodeAsync(stream);
-  return typeof result?.text === "string" ? result.text.trim() : "";
+  const text = typeof result?.text === "string" ? result.text.trim() : "";
+  if (resultNamesLanguage && !result?.lang) {
+    if (text) resultNamesLanguage = false;
+    else throw new Error("The speech model returned no result for this audio (decode failed).");
+  }
+  return text;
 }
 
 function concatChunks(chunks, totalLength) {
@@ -312,7 +325,9 @@ function drainVadSegments(state) {
           send({ type: "partial-clear", streamId: state.streamId, endMs });
         }
       } catch (error) {
-        send({ type: "decode-error", streamId: state.streamId, error: String(error) });
+        // This audio is not in the transcript: the service counts it as lost.
+        send({ type: "decode-error", streamId: state.streamId, startMs, endMs, error: error instanceof Error ? error.message : String(error) });
+        send({ type: "partial-clear", streamId: state.streamId, endMs });
       }
     });
   }
