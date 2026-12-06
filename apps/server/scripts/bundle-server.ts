@@ -16,12 +16,13 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { bundlePaths, packageName } from "./bundle-server-paths";
+import { HOST_MODULES } from "./host-modules.mjs";
 
 const dist = resolve(import.meta.dir, "..", "dist");
 const paths = bundlePaths(dist);
 const out = paths.out;
-const hostEntries = ["embedded.js", "file-storage/oauth/vault.js", "browser-passwords.js", "support-ticket.js", "host-process.js", "back-office/journal-worker.js"]
-  .filter(file => existsSync(join(dist, "..", "src", file.replace(/\.js$/, ".ts"))));
+// Every module loaded by path from outside the bundle (host-modules.mjs) whose source exists on this branch.
+const hostEntries = HOST_MODULES.filter(file => existsSync(join(dist, "..", "src", file.replace(/\.js$/, ".ts"))));
 // Generated code strings (written into child processes or skill folders): data, mention import.meta.url and
 // require() as text, stay separate modules.
 const CODE_STRINGS = /^(core-skills|help-i18n\.generated|agent-sandbox\/(raw-http-node-code|web-worker-code)|tool-image-raster-code|calendar\/calculator-code)\.js$/;
@@ -117,6 +118,10 @@ while (queue.length) {
     if (!target.startsWith("..")) queue.push(target);
   }
 }
+// The desktop loads these by path: each must be shipped and re-export a bundle file that exists.
+for (const file of hostEntries)
+  if (!shipped.has(file) || !existsSync(join(out, file.split("/").at(-1)!)))
+    throw new Error(`Host module ${file} is missing from the bundle output or package-files.json.`);
 writeFileSync(join(out, "package-files.json"), JSON.stringify([...shipped, "bundle/package-files.json"].sort(), null, 1) + "\n");
 const files = readdirSync(out).filter(name => name.endsWith(".js"));
 console.log(`bundled ${hostEntries.length} host entries into ${files.length} files in ${posix(relative(process.cwd(), out))}; import.meta.url rewritten in ${rewrite.size} modules; ${pathToFileURL(out).href}`);
