@@ -7629,6 +7629,8 @@ export default {
   "boot.migration_history": "Updating saved chat history",
   "boot.migration_inspecting": "Inspecting project data",
   "boot.migration_copying": "Copying project data",
+  "engine.reconnecting": "Reconnecting to the AI engine…",
+  "engine.reconnect_failed": "The AI engine stopped several times. Restart LegalWork to continue.",
   "boot.migration_verifying": "Checking copied data",
   "boot.migration_finding_chats": "Finding saved chats",
   "boot.migration_chats": "Moving saved chats",

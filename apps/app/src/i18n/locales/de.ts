@@ -7954,6 +7954,8 @@ const de = {
   "boot.migration_history": "Gespeicherter Chatverlauf wird aktualisiert",
   "boot.migration_inspecting": "Projektdaten werden geprüft",
   "boot.migration_copying": "Projektdaten werden kopiert",
+  "engine.reconnecting": "Verbindung zur KI-Engine wird wiederhergestellt …",
+  "engine.reconnect_failed": "Die KI-Engine wurde mehrmals beendet. Starten Sie LegalWork neu, um fortzufahren.",
   "boot.migration_verifying": "Kopierte Daten werden überprüft",
   "boot.migration_finding_chats": "Gespeicherte Chats werden gesucht",
   "boot.migration_chats": "Gespeicherte Chats werden verschoben",
