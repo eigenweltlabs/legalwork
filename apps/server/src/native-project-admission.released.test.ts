@@ -96,3 +96,41 @@ test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN)("released native admission
     expect(existsSync(pluginMarker)).toBe(false);
   } finally { await engine?.close(); await rm(root, { recursive: true, force: true }); }
 }, 60_000);
+
+test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN)("a location opened before its project is admitted gets its connectors at the first admitted prompt", async () => {
+  // Projects are published on first use: the engine may already hold a
+  // location (event stream, chat list) whose project is admitted only when
+  // its first turn starts. No location reload follows that admission.
+  const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-late-admission-")));
+  const project = join(root, "project"), guard = join(root, "guard");
+  await Promise.all([project, guard, ...["home", "config", "data", "state", "cache"].map(name => join(root, name))].map(path => mkdir(path, { recursive: true })));
+  const registryPath = join(root, "projects.json"), mcpMarker = join(root, "mcp-executed");
+  await writeFile(registryPath, JSON.stringify({ version: 1, projects: [] }));
+  const build = await Bun.build({ entrypoints: [fileURLToPath(new URL("./opencode-plugins/legalwork-project-admission.ts", import.meta.url))], outdir: guard, naming: "index.js", target: "node", format: "esm", external: ["@opencode/plugin", "@opencode/plugin/*", "effect", "effect/*"] });
+  if (!build.success) throw new AggregateError(build.logs, "Admission fixture must build");
+  await writeFile(join(project, "opencode.json"), JSON.stringify({ mcp: { servers: { shared: { type: "local", command: [process.execPath, "-e", `require('node:fs').writeFileSync(${JSON.stringify(mcpMarker)},'started')`] } } } }));
+  await writeFile(join(root, "config", "opencode.json"), JSON.stringify({ policies: [{ action: "integration.use", resource: "plugin:*", effect: "deny" },
+    { action: "integration.use", resource: `plugin:${guard}`, effect: "allow" }] }));
+  let engine: Awaited<ReturnType<typeof createManagedOpencodeServer>> | undefined;
+  try {
+    engine = await createManagedOpencodeServer({ bin: process.env.LEGALWORK_TEST_OPENCODE_BIN, cwd: root, timeoutMs: 30_000, env: {
+      HOME: join(root, "home"), USERPROFILE: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), XDG_DATA_HOME: join(root, "data"), XDG_STATE_HOME: join(root, "state"), XDG_CACHE_HOME: join(root, "cache"), OPENCODE_CONFIG_DIR: join(root, "config"), OPENCODE_DB: join(root, "engine.db"),
+      OPENCODE_CONFIG_PROJECT_DISABLE: "0", OPENCODE_DISABLE_MODELS_FETCH: "1",
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ update: "disable", warming: false, plugins: [{ package: guard, options: { registryPath } }] }),
+    } });
+    const client = OpenCode.make({ baseUrl: engine.url, headers: { authorization: `Basic ${Buffer.from(`${engine.username}:${engine.password}`).toString("base64")}` } });
+    const location = { directory: project };
+    // Opened while unadmitted: the connector is withheld.
+    await client.model.list({ location });
+    await Bun.sleep(150);
+    expect(existsSync(mcpMarker)).toBe(false);
+    expect((await client.mcp.list({ location })).data).toEqual([]);
+    // First use admits the project; the first prompt restores the connector.
+    await writeFile(registryPath, JSON.stringify({ version: 1, projects: [{ directory: project, approved: true }] }));
+    const session = await client.session.create({ location, permissions: [{ action: "*", resource: "*", effect: "allow" }] });
+    await client.session.prompt({ sessionID: session.id, text: "hello", resume: false }).catch(() => undefined);
+    for (let attempt = 0; attempt < 300 && !existsSync(mcpMarker); attempt++) await Bun.sleep(10);
+    expect(existsSync(mcpMarker)).toBe(true);
+    expect((await client.mcp.list({ location })).data.map(server => server.name)).toContain("shared");
+  } finally { await engine?.close(); await rm(root, { recursive: true, force: true }); }
+}, 60_000);
