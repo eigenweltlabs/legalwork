@@ -137,6 +137,7 @@ export function createRemoteBackgroundWork(options = {}) {
         for (const [pid, bound] of processes) setPriority(pid, bound.restore);
         processes.clear();
         jobs.delete(job.id);
+        if (!job.attached) snapshot = snapshot.filter((entry) => entry.id !== job.id);
         if (job.attached) send?.({ type: "workFinish", id: job.id });
       },
     };
@@ -194,13 +195,14 @@ export function createRemoteBackgroundWork(options = {}) {
     disconnect() {
       if (!send) return;
       send = null;
-      snapshot = [];
       if (inputTimer) clearTimeout(inputTimer);
       inputTimer = null;
       lastInputSent = Number.NEGATIVE_INFINITY;
       const open = [...jobs.values()];
       jobs.clear();
       for (const job of open) job.apply(undefined, true);
+      // Released jobs run now and wait for nothing; their import card says so until the next server reports.
+      snapshot = open.map((job) => ({ id: job.id, kind: job.input.kind, origin: job.input.origin, label: job.input.label, state: /** @type {const} */ ("running"), cancellable: Boolean(job.input.cancel) }));
       notify();
     },
   };

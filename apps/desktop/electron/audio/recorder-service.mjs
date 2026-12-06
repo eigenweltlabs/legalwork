@@ -217,6 +217,7 @@ export class RecorderService {
      *   transcriptionLost?: boolean,
      *   stopRequested?: boolean,
      *   backgroundJob?: import("../background-work.mjs").BackgroundJob | null,
+     *   backgroundWork?: import("../background-work.mjs").BackgroundWork,
      *   unsubscribeBackgroundWork?: () => void,
      *   abandonFinalize?: (() => void) | null,
      *   diarize?: boolean,
@@ -1612,6 +1613,8 @@ export class RecorderService {
   startImportJob(recordingId, recording) {
     const work = this.backgroundWork();
     if (!work) return;
+    // The job's own scheduler answers for it, also once a server process that ran it has exited.
+    recording.backgroundWork = work;
     recording.backgroundJob = work.start({
       kind: "transcription",
       origin: "user",
@@ -1667,7 +1670,7 @@ export class RecorderService {
       this.workerPaused = paused;
       this.worker.postMessage({ type: "pace", paused });
     }
-    const snapshot = job ? this.backgroundWork()?.snapshot().find((item) => item.id === job.id) : undefined;
+    const snapshot = job ? importing.backgroundWork?.snapshot().find((item) => item.id === job.id) : undefined;
     const wait = snapshot && importing
       ? { recordingId: importing.meta.id, state: snapshot.state, ...(snapshot.waitingFor ? { waitingFor: snapshot.waitingFor } : {}) }
       : null;
