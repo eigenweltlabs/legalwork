@@ -84,7 +84,7 @@ Open **Project Home > Notes** to see saved project notes, including ones created
 
 ## Project folders
 
-Open the project's **Files** page to see **Folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage, the sync folder or network drive with its logo and the folders above it (for example **Nextcloud › Mandate**), or **Only on this computer** and the folders above it for any other folder on this computer. The main folder is marked **Main** when the project has more than one folder. A project with only one folder opens straight into it; choose **Folders** at the top to see the list.
+Open the project's **Files** page to see **Folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage, the sync folder or network drive with its logo and the folders above it (for example **Nextcloud › Mandate**), or **Only on this computer** and the folders above it for any other folder on this computer. The main folder is marked **Main** when the project has more than one folder. It opens on this list, also with only one folder; choose a folder to open it, and **Folders** at the top to go back.
 
 Select a folder to browse its files. If the list can't be loaded, choose **Try again**. A row can also show what is happening with the folder:
 

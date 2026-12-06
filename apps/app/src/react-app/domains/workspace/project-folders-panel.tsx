@@ -76,8 +76,8 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
   const picker = useFolderPicker({ client, workspaceId, onPick: (folder) => void change(() => client.addProjectFolderConnection(workspaceId, folder.input), t("project_folders.added")) });
   const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose };
   const main = folders.at(0);
-  // A project with only its main folder opens straight into it, as before.
-  const view = opened ?? (folders.length === 1 ? main?.id : null);
+  // The folders first, whatever their number: a folder opens when chosen, and stays open while the panel is.
+  const view = opened;
   const back = { label: t("project_folders.title"), onSelect: () => setOpened("") };
   // The main folder is the project's own folder: new files go there.
   if (main && view === main.id) return <WorkspaceFilesPanel {...local} parentCrumb={back} />;
