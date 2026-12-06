@@ -165,6 +165,7 @@ for (const phase of ["queued", "running"] as const) {
     job.bindProcess(9, constants.priority.PRIORITY_NORMAL);
     await flush();
     expect(job.state).toBe(phase);
+    if (phase === "queued") expect(main.snapshot().find(item => item.id === job.id)).toMatchObject({ state: "queued", waitingFor: "2 documents" });
     let started = false;
     void job.started.then(() => { started = true; });
     let notified = 0;
@@ -178,8 +179,9 @@ for (const phase of ["queued", "running"] as const) {
     expect(job.pace).toBe("run");
     expect(paces.at(-1)).toBe("run");
     expect(priorities.at(-1)).toEqual([9, constants.priority.PRIORITY_BELOW_NORMAL]);
-    expect(notified).toBeGreaterThan(0);
-    expect(main.snapshot()).toEqual([]);
+    // Subscribers (the recorder) hear it once, and the released job waits for nothing: the card stops saying so.
+    expect(notified).toBe(1);
+    expect(main.snapshot() as unknown[]).toEqual([{ id: job.id, kind: "transcription", origin: "user", label: "call.m4a", state: "running", cancellable: false }]);
     preparation?.finish();
 
     // The supervisor restarts the server: a fresh scheduler, nothing of main's old job.
