@@ -184,11 +184,15 @@ test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN)("the first turn of a proje
   if (!build.success) throw new AggregateError(build.logs, "Admission fixture must build");
   const connectors = ["slow-one", "slow-two", "slow-three"];
   await writeFile(join(project, "opencode.json"), JSON.stringify({ mcp: { servers: Object.fromEntries(connectors.map(name => [name, { type: "local", command: [process.execPath, server], environment: { FIXTURE_DELAY_MS: "1200" } }])) } }));
+  // Only the chat's own turns count. The engine titles a new chat with a
+  // separate request (without tools) sent at the same moment as the first
+  // turn; which of the two reaches the model first is chance.
   const requests: string[] = [];
   let requested = 0;
   const model = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
     if (new URL(request.url).pathname !== "/v1/responses") return new Response("Unknown route", { status: 404 });
-    requests.push(await request.text()); requested ||= performance.now();
+    const body = await request.text();
+    if (body.includes(JSON.stringify({ type: "input_text", text: "hello" }))) { requests.push(body); requested ||= performance.now(); }
     const item = { type: "message", id: "msg_fixture", role: "assistant", content: [{ type: "output_text", text: "Hello" }], status: "completed" };
     const response = { id: "resp_fixture", status: "completed", output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } };
     const events = [{ type: "response.created", response: { ...response, status: "in_progress", output: [] } },
@@ -216,7 +220,7 @@ test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN)("the first turn of a proje
     await client.session.wait({ sessionID: session.id }, { signal: AbortSignal.timeout(20_000) });
     expect(requests.length).toBeGreaterThan(0);
     const first = requests[0]!;
-    for (const name of connectors) expect(first.includes(name.replace(/-/g, "_")) || first.includes(name), `${name} in the first model request`).toBe(true);
+    for (const name of connectors) expect(first.includes(name.replace(/-/g, "_")) || first.includes(name), `${name} in the first turn's model request`).toBe(true);
     console.log(`[first-turn-connectors] model request ${(requested - sent).toFixed(0)} ms after the chat was created (connectors take 1.2 s to start)`);
     // The next prompt does not wait.
     const again = performance.now(); requested = 0;
