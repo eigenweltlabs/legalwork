@@ -33,7 +33,7 @@ test("Assistant is placed below Home in new and existing navigation orders", () 
   const savedOrder = ["navProjects", "navCalendar", "navHome", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations"];
   const config = readConfig({ navOrder: savedOrder });
   expect(config?.navAssistant).toBe(true);
-  expect(config?.navOrder.filter(key => key !== "navAssistant")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice"]);
+  expect(config?.navOrder.filter(key => key !== "navAssistant")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
   expect(config?.navOrder.slice(2, 4)).toEqual(["navHome", "navAssistant"]);
 });
 
@@ -67,7 +67,7 @@ test("older sidebar preferences gain Wiki without changing existing choices", ()
   const savedOrder = ["navHome", "navAssistant", "navRecorder", "navEvaluations", "navProjects", "navCalendar", "navTasks", "navScheduled", "navWorkflows"];
   const config = readConfig({ navOrder: savedOrder, navRecorder: false, navTasks: false });
   expect(config?.navWikis).toBe(true);
-  expect(config?.navOrder.filter(key => key !== "navWikis")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice"]);
+  expect(config?.navOrder.filter(key => key !== "navWikis")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
   expect(config?.navOrder.indexOf("navWikis")).toBe((config?.navOrder.indexOf("navRecorder") ?? -1) + 1);
   expect(config?.navRecorder).toBe(false);
   expect(config?.navTasks).toBe(false);
@@ -81,4 +81,13 @@ test("the saved Wiki visibility and position survive a reload", () => {
   const config = readConfig({ navOrder: savedOrder, navWikis: false });
   expect(config?.navWikis).toBe(false);
   expect(config?.navOrder).toEqual(savedOrder);
+});
+
+test("Requests keeps its saved position and visibility when the sidebar reopens", () => {
+  const config = readConfig(null);
+  expect(config?.navRequests).toBe(true);
+  const savedOrder = ["navRequests", ...(config?.navOrder.filter(key => key !== "navRequests") ?? [])];
+  const restored = readConfig({ navOrder: savedOrder, navRequests: false });
+  expect(restored?.navOrder).toEqual(savedOrder);
+  expect(restored?.navRequests).toBe(false);
 });

@@ -24,6 +24,7 @@ import { SettingsRoute } from "./settings-route";
 import { ShellConfigProvider } from "./shell-config";
 import { StealthMode } from "./stealth-mode";
 import { DesktopTimeActivityListener } from "./desktop-time-activity";
+import { RequestNotificationsListener } from "./request-notifications-listener";
 import { TaskNotificationsListener } from "./task-notifications-listener";
 import { AssistantNotificationsListener } from "./assistant-notifications-listener";
 import { SupportTicketDialog } from "./support-ticket-dialog";
@@ -126,6 +127,7 @@ export function AppRoot() {
                   </DevProfiler>
                 }
               />
+              <Route path="/requests" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
               <Route path="/scheduled" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
               <Route path="/calendar" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
               <Route path="/workspace/:workspaceId/calendar" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
@@ -191,6 +193,7 @@ export function AppRoot() {
       */}
       <NewProvidersListener />
       <TaskNotificationsListener />
+      <RequestNotificationsListener />
       <OrgPolicyRoot />
       <AssistantNotificationsListener />
       <SupportTicketDialog />

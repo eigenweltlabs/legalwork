@@ -1364,12 +1364,22 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     return { vault, lock: vaultLock, browserPasswords: new BrowserPasswordStore(vault) };
   }
 
-  /** @param {boolean} includeContact */
-  async function startupSupport(includeContact) {
+  function startupProfileConfigPath() {
     const env = process.env.LEGALWORK_DEV_MODE === "1"
       ? { ...process.env, XDG_CONFIG_HOME: devModePaths().xdgConfigHome }
       : process.env;
-    const configPath = inProcessServer?.config?.configPath || resolveLegalworkServerConfigPath(env);
+    return inProcessServer?.config?.configPath || resolveLegalworkServerConfigPath(env);
+  }
+
+  async function startupRequestsAccount() {
+    const directory = path.dirname(locateEmbeddedServerPath());
+    const { readStartupRequestsAccount } = await import(pathToFileURL(path.join(directory, "eigenwelt-connection-store.js")).href);
+    return readStartupRequestsAccount({ configPath: startupProfileConfigPath() });
+  }
+
+  /** @param {boolean} includeContact */
+  async function startupSupport(includeContact) {
+    const configPath = startupProfileConfigPath();
     const directory = path.dirname(locateEmbeddedServerPath());
     const { readStartupSupport } = await import(pathToFileURL(path.join(directory, "support-ticket.js")).href);
     return readStartupSupport(configPath, includeContact);
@@ -2323,6 +2333,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     runtimeStatus,
     collectRuntimeDiagnostics,
     startupSupport,
+    startupRequestsAccount,
     engineInfo,
     engineDoctor,
     engineInstall,

@@ -23,6 +23,7 @@ function parse(path, root = repoRoot) {
 const routeGuides = {
   "/welcome": "getting-started.md",
   "/home": "workspaces-chats.md",
+  "/requests": "tasks-intake.md",
   "/tasks": "tasks-intake.md",
   "/evals": "evaluations.md",
   "/workspace/:workspaceId/evals": "evaluations.md",

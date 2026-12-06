@@ -188,6 +188,11 @@
       "source": "apps/app/src/react-app/shell/app-root.tsx"
     },
     {
+      "path": "/requests",
+      "guide": "tasks-intake.md",
+      "source": "apps/app/src/react-app/shell/app-root.tsx"
+    },
+    {
       "path": "/scheduled",
       "guide": "scheduled-tasks.md",
       "source": "apps/app/src/react-app/shell/app-root.tsx"
