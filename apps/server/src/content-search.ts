@@ -24,6 +24,7 @@ import {
 } from "./corpus/extract.js";
 import { documentMatches } from "./corpus/passages.js";
 import type { DocumentPreparation } from "./document-preparation/service.js";
+import { backgroundWork } from "./background-work/scheduler.js";
 
 const RESULT_LIMIT = 60;
 
@@ -234,6 +235,8 @@ function documentEntry(
       retry:
         retry ||
         (prior?.revision === revision && prior.retryRequested === true),
+      // The user asked to prepare these documents; nobody's chat waits for them.
+      origin: "user",
     },
   )
     .then(
@@ -390,11 +393,16 @@ export async function searchFileContents(
       );
     }
   }
+  // Preparation runs one heavy job at a time and pauses while the user works: say so instead of a silent wait.
+  const held = preparing ? backgroundWork().snapshot().find((job) => job.kind === "document-preparation" && job.origin === "user"
+    && (job.state === "queued" || job.state === "paused")) : undefined;
   return {
     items: items.slice(0, RESULT_LIMIT),
     limited: index.limited || items.length > RESULT_LIMIT,
     skipped,
     preparing,
+    ...(held?.state === "queued" ? { preparingHeld: { state: held.state, ...(held.waitingFor ? { waitingFor: held.waitingFor } : {}) } }
+      : held?.state === "paused" ? { preparingHeld: { state: held.state } } : {}),
     unprepared,
     incomplete,
     issues,

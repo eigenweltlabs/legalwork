@@ -28,6 +28,7 @@ import { macOsAtLeast } from "./mac-version.mjs";
 import { editTranscriptSpeakers, resolveSummarySpeakerNames } from "./transcript-edit.mjs";
 import { CloudTranscriber, isCloudTranscriptionModel } from "./cloud-transcriber.mjs";
 import { RecorderRequestError } from "./recorder-server-request.mjs";
+import { backgroundWork as defaultBackgroundWork } from "../background-work.mjs";
 import { mergeSpeakerTurns } from "./cloud-speakers.mjs";
 import { mergeSpeakerWords, splitCloudTranscript } from "./cloud-transcript.mjs";
 
@@ -80,6 +81,7 @@ export class RecorderService {
    *   postMessage: (message: object) => void,
    *   on: (event: string, listener: (payload: any) => void) => unknown,
    *   kill: () => unknown,
+   *   pid?: number,
    * }} TranscriberWorkerHandle
    */
   /**
@@ -94,6 +96,7 @@ export class RecorderService {
    *   resolveCloudConnection?: (modelId: string) => Promise<{ url: string, apiKey: string }>,
    *   generateMeetingNotes?: (input: { model: string, transcript: string, settings: import("@legalwork/types/audio").AudioMeetingNotesSettings, speakers: { id: number, label: string }[] }, signal: AbortSignal) => Promise<{ title?: string, summary?: string, speakerNames?: Record<string, string> }>,
    *   idleUnloadMs?: number,
+   *   backgroundWork?: () => import("../background-work.mjs").BackgroundWork | null,
    *   transcriptionStallMs?: number,
    * }} options
    */
@@ -117,7 +120,15 @@ export class RecorderService {
     // import or dictation; reloading costs about 2 s (Super small) to 5 s
     // (Premium) on a 4-core PC, which the next start absorbs while capture
     // already runs and its audio is buffered.
-    this.idleUnloadMs = options.idleUnloadMs ?? 5 * 60_000;
+    // Imports and resumed transcripts are jobs of the app's background-work scheduler; its budgets are the one
+    // place for the transcription limits. The literals below apply only without an in-process server (tests).
+    this.backgroundWork = options.backgroundWork ?? defaultBackgroundWork;
+    /** @type {{ job: import("../background-work.mjs").BackgroundJob, worker: unknown, unbind: () => void } | null} */
+    this.workerBinding = null;
+    this.workerPaused = false;
+    this.importWait = "";
+    const limits = this.backgroundWork()?.limits.transcription;
+    this.idleUnloadMs = options.idleUnloadMs ?? limits?.idleUnloadMs ?? 5 * 60_000;
     /** @type {ReturnType<typeof setTimeout> | null} */
     this.idleUnloadTimer = null;
     /** Recordings between stopRecording and their saved transcript. */
@@ -126,7 +137,7 @@ export class RecorderService {
     // its audio. It gives up only when the worker exits or has sent nothing
     // (no segment, no heartbeat) for this long; the transcript is then saved
     // as incomplete, never as finished.
-    this.transcriptionStallMs = options.transcriptionStallMs ?? 3 * 60_000;
+    this.transcriptionStallMs = options.transcriptionStallMs ?? limits?.stallMs ?? 3 * 60_000;
     this.workerActivityAt = 0;
     this.resolveWorkerPath =
       options.resolveWorkerPath ?? (() => path.join(__dirname, "transcription-worker.cjs"));
@@ -204,6 +215,9 @@ export class RecorderService {
      *   importing?: boolean,
      *   offsetMs?: number,
      *   transcriptionLost?: boolean,
+     *   stopRequested?: boolean,
+     *   backgroundJob?: import("../background-work.mjs").BackgroundJob | null,
+     *   unsubscribeBackgroundWork?: () => void,
      *   abandonFinalize?: (() => void) | null,
      *   diarize?: boolean,
      *   cloudSpeakers?: Map<string, { ids: Map<number, number>, turns: { startMs: number, endMs: number, speaker: number | null }[], words: { text?: string, startMs: number, endMs: number, speaker: number | null }[], endMs: number }>,
@@ -623,7 +637,9 @@ export class RecorderService {
 
     const worker = this.forkWorker(this.resolveWorkerPath());
     this.worker = worker;
+    this.workerPaused = false;
     if (typeof worker.pid === "number" && worker.pid > 0) this.pinProcessQoS([worker.pid]);
+    this.applyWorkerPace();
 
     worker.on("message", (message) => this.handleWorkerMessage(message));
     worker.on("exit", (code) => {
@@ -655,7 +671,7 @@ export class RecorderService {
       model: { kind: entry.kind, files },
       vadPath: this.modelManager.vadModelPath(),
       language,
-      numThreads: 2,
+      numThreads: this.backgroundWork()?.limits.transcription.threads ?? 2,
     });
     this.loadedModel = { modelId, language };
     this.armIdleUnload();
@@ -741,6 +757,7 @@ export class RecorderService {
           }
         }
         if (segment.final && recording?.importing) {
+          recording.backgroundJob?.progress(segment.endMs, recording.meta.durationMs || undefined);
           this.broadcast({ type: "transcription-progress", recordingId: streamId, transcribedMs: segment.endMs });
         }
         if (segment.final) {
@@ -956,6 +973,8 @@ export class RecorderService {
   feedPcm(streamId, buffer, source) {
     if (!this.worker) return;
     const recording = this.activeRecordings.get(streamId);
+    // A stopped import keeps what it has; the rest of its audio is not transcribed.
+    if (recording?.stopRequested) return;
     if (recording?.sourceStreams?.size) {
       if (!recording.sourceStreams.has(source) || recording.meta.status === "error") return;
       streamId = `${streamId}:${source}`;
@@ -1108,6 +1127,8 @@ export class RecorderService {
       });
     }
     this.broadcast({ type: "recording-started", recordingId: id });
+    // A live recording shares the worker: it must not wait behind an import.
+    this.applyWorkerPace();
     return meta;
   }
 
@@ -1127,6 +1148,7 @@ export class RecorderService {
       this.stoppingRecordings -= 1;
       this.powerSessions.release(`recording:${recordingId}`);
       this.armIdleUnload();
+      this.applyWorkerPace();
     }
   }
 
@@ -1364,6 +1386,7 @@ export class RecorderService {
     if (recording) {
       recording.cancelled = true;
       recording.resolveFinalized?.();
+      this.endImportJob(recording);
     }
     this.dropRecordingStreams(recordingId);
     this.forgetRecordingStreams(recordingId);
@@ -1371,6 +1394,7 @@ export class RecorderService {
     this.activeRecordings.delete(recordingId);
     this.powerSessions.release(`recording:${recordingId}`);
     this.armIdleUnload();
+    this.applyWorkerPace();
     // A pending finalize must settle before removing its folder; otherwise a
     // late completion can recreate cancelled files or write into a new session.
     await recording.finishing?.catch(() => {});
@@ -1445,6 +1469,7 @@ export class RecorderService {
       throw error;
     }
     this.broadcast({ type: "recording-started", recordingId: id });
+    this.startImportJob(id, recording);
     return meta;
   }
 
@@ -1463,6 +1488,7 @@ export class RecorderService {
     try {
       return await this.finishImport(recordingId, recording, durationMs);
     } finally {
+      this.endImportJob(recording);
       this.powerSessions.release(`recording:${recordingId}`);
       this.armIdleUnload();
     }
@@ -1493,7 +1519,7 @@ export class RecorderService {
     meta.durationMs = Math.max(Number(durationMs) || 0, meta.durationMs, lastEnd);
     meta.sizeBytes = recording.sizeBytes;
     meta.segmentCount = segments.length;
-    if (!complete) this.markIncomplete(recording, "Transcription stopped before the end of the file.");
+    if (!complete) this.markIncomplete(recording, recording.stopRequested ? "Transcription was stopped." : "Transcription stopped before the end of the file.");
     else if (meta.status === "recording") {
       meta.status = "complete";
       delete meta.transcribedMs;
@@ -1568,7 +1594,86 @@ export class RecorderService {
     this.powerSessions.acquire(`recording:${recordingId}`);
     await writeMeta(meta.folderPath, meta);
     this.broadcast({ type: "recording-started", recordingId });
+    this.startImportJob(recordingId, recording);
     return { meta, resumeFromMs };
+  }
+
+  // ── background-work scheduling of imports ──────────────────────────────
+  //
+  // An import (or resumed transcript) is a job of the app's background-work
+  // scheduler (apps/server/src/background-work/scheduler.ts, same process):
+  // it waits while another heavy job runs, pauses while the user types or a
+  // chat turn runs (never longer than the scheduler's bound), and its worker
+  // runs at the job's priority. A live recording or dictation shares the
+  // worker and must keep up with the microphone: while one runs, the worker
+  // is neither paused nor throttled.
+
+  startImportJob(recordingId, recording) {
+    const work = this.backgroundWork();
+    if (!work) return;
+    recording.backgroundJob = work.start({
+      kind: "transcription",
+      origin: "user",
+      label: recording.meta.title,
+      cancel: () => { this.stopImport(recordingId); },
+    });
+    // Pace, lane and queue position changes all reach the worker and the import card.
+    recording.unsubscribeBackgroundWork = work.subscribe(() => this.applyWorkerPace());
+    recording.backgroundJob.progress(recording.offsetMs ?? 0, recording.meta.durationMs || undefined);
+    this.applyWorkerPace();
+  }
+
+  endImportJob(recording) {
+    const job = recording.backgroundJob;
+    if (!job) return;
+    recording.backgroundJob = null;
+    recording.unsubscribeBackgroundWork?.();
+    job.finish();
+    this.applyWorkerPace();
+  }
+
+  /**
+   * Stop an import or resumed transcript early, from the import card or the
+   * scheduler: what is transcribed is saved as incomplete and can be resumed;
+   * nothing is marked complete and the worker drops the queued audio.
+   */
+  stopImport(recordingId) {
+    const recording = this.activeRecordings.get(recordingId);
+    if (!recording?.importing || recording.stopRequested) return false;
+    recording.stopRequested = true;
+    recording.transcriptionLost = true;
+    this.dropRecordingStreams(recordingId);
+    recording.abandonFinalize?.();
+    this.endImportJob(recording);
+    return true;
+  }
+
+  applyWorkerPace() {
+    const recordings = [...this.activeRecordings.values()];
+    const importing = recordings.find((recording) => recording.backgroundJob);
+    const job = importing?.backgroundJob ?? null;
+    const governed = job && !recordings.some((recording) => !recording.importing) ? job : null;
+    if (this.workerBinding && (this.workerBinding.job !== governed || this.workerBinding.worker !== this.worker)) {
+      this.workerBinding.unbind();
+      this.workerBinding = null;
+    }
+    if (governed && this.worker && !this.workerBinding) {
+      // Back to normal priority (and the pinned QoS) once the import ends.
+      this.workerBinding = { job: governed, worker: this.worker, unbind: governed.bindProcess(this.worker.pid, os.constants.priority.PRIORITY_NORMAL) };
+    }
+    const paused = Boolean(governed && (governed.state === "queued" || governed.pace === "pause"));
+    if (this.worker && paused !== this.workerPaused) {
+      this.workerPaused = paused;
+      this.worker.postMessage({ type: "pace", paused });
+    }
+    const snapshot = job ? this.backgroundWork()?.snapshot().find((item) => item.id === job.id) : undefined;
+    const wait = snapshot && importing
+      ? { recordingId: importing.meta.id, state: snapshot.state, ...(snapshot.waitingFor ? { waitingFor: snapshot.waitingFor } : {}) }
+      : null;
+    const key = JSON.stringify(wait);
+    if (key === this.importWait) return;
+    this.importWait = key;
+    if (wait) this.broadcast({ type: "transcription-wait", ...wait });
   }
 
   async listRecordings() {
@@ -1891,6 +1996,7 @@ export class RecorderService {
       } catch { /* measurements are a cache */ }
     }
     for (const job of this.summaryJobs.values()) job.controller.abort();
+    for (const recording of this.activeRecordings.values()) this.endImportJob(recording);
     this.stopWorker();
     for (const [id, recording] of this.backgroundRecordings) {
       for (const pass of recording.speakerPasses) void pass.stop();
