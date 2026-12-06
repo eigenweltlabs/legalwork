@@ -188,6 +188,7 @@ export function authenticateJournalEntries(db: SqliteHandle, keyOf: (streamId: s
 
 const WorkerResultSchema = z.object({ entries: z.array(z.object({
   slot: z.string(), digest: z.string(), proof: BackOfficeAuditProofSchema, revoked: z.boolean(),
+  entityId: z.string().nullable(), captured: z.boolean().nullable(),
 }).strict()) }).strict();
 
 /**
@@ -195,8 +196,9 @@ const WorkerResultSchema = z.object({ entries: z.array(z.object({
  * full verification's time) in a worker thread, so the server keeps answering.
  * The worker opens the database read-only and reads the stream keys from the
  * audit directory itself; keys and decrypted payloads stay in its memory, and
- * only the public result per entry (its digest, signed proof and whether it
- * revokes access) comes back. Nothing is accepted from it on its own: the store
+ * only the result per entry comes back: its digest, signed proof, whether it
+ * revokes access, and the entity id and captured flag that the incremental
+ * verification needs (the same fields the main thread caches). Nothing is accepted from it on its own: the store
  * still runs the full verification before it can be used, and takes an entry
  * checked here only while its row, scope and key are byte-for-byte unchanged
  * (the same rule as for entries verified earlier in this process). A failed,
