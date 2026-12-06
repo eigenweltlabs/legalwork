@@ -164,9 +164,6 @@ mac:
         - opencode
         - opencode-aarch64-apple-darwin
         - opencode-x86_64-apple-darwin
-        - legalwork-orchestrator
-        - legalwork-orchestrator-aarch64-apple-darwin
-        - legalwork-orchestrator-x86_64-apple-darwin
         - versions.json
         - versions.json-aarch64-apple-darwin
         - versions.json-x86_64-apple-darwin
@@ -191,9 +188,6 @@ linux:
         - opencode
         - opencode-aarch64-unknown-linux-gnu
         - opencode-x86_64-unknown-linux-gnu
-        - legalwork-orchestrator
-        - legalwork-orchestrator-aarch64-unknown-linux-gnu
-        - legalwork-orchestrator-x86_64-unknown-linux-gnu
         - versions.json
         - versions.json-aarch64-unknown-linux-gnu
         - versions.json-x86_64-unknown-linux-gnu
@@ -218,9 +212,6 @@ win:
         - opencode.exe
         - opencode-aarch64-pc-windows-msvc.exe
         - opencode-x86_64-pc-windows-msvc.exe
-        - legalwork-orchestrator.exe
-        - legalwork-orchestrator-aarch64-pc-windows-msvc.exe
-        - legalwork-orchestrator-x86_64-pc-windows-msvc.exe
         - versions.json
         - versions.json-aarch64-pc-windows-msvc
         - versions.json-x86_64-pc-windows-msvc

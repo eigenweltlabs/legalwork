@@ -7,9 +7,9 @@ const { alignAsarData } = require("./asar-layout.cjs");
 const { shareWordAddinFiles } = require("./word-addin-shared.cjs");
 const { pruneSpeechRuntime } = require("./packaged-speech.cjs");
 
+// The orchestrator is not shipped on any platform: nothing in the app starts it.
 const sidecarBases = [
   "opencode",
-  "legalwork-orchestrator",
 ];
 
 function targetTriple(platformName, arch) {
@@ -102,7 +102,8 @@ async function afterPack(context) {
   const executableSuffix = isWindows ? ".exe" : "";
   const keep = new Set();
 
-  for (const base of sidecarBases.filter(base => opencodeEngineSelection.kind !== "derivative" || base !== "opencode")) {
+  const shipped = sidecarBases.filter(base => opencodeEngineSelection.kind !== "derivative" || base !== "opencode");
+  for (const base of shipped) {
     const aliasName = `${base}${executableSuffix}`;
     const targetName = `${base}-${triple}${executableSuffix}`;
     if (isWindows && base === "legalwork-orchestrator") {
