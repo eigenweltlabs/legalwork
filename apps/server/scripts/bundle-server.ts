@@ -15,9 +15,11 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { bundlePaths, packageName } from "./bundle-server-paths";
 
 const dist = resolve(import.meta.dir, "..", "dist");
-const out = join(dist, "bundle");
+const paths = bundlePaths(dist);
+const out = paths.out;
 const hostEntries = ["embedded.js", "file-storage/oauth/vault.js", "browser-passwords.js", "support-ticket.js", "host-process.js", "back-office/journal-worker.js"]
   .filter(file => existsSync(join(dist, "..", "src", file.replace(/\.js$/, ".ts"))));
 // Generated code strings (written into child processes or skill folders): data, mention import.meta.url and
@@ -33,7 +35,7 @@ const walk = (directory: string): string[] => readdirSync(directory, { withFileT
     : entry.name.endsWith(".js") ? [join(directory, entry.name)] : []);
 const withoutStrings = (code: string) => code.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g, '""');
 const rewrite = new Set(walk(dist).filter(file => !CODE_STRINGS.test(posix(relative(dist, file)))
-  && /\bimport\.meta\.url\b/.test(withoutStrings(readFileSync(file, "utf8")))));
+  && /\bimport\.meta\.url\b/.test(withoutStrings(readFileSync(file, "utf8")))).map(paths.key));
 for (const file of hostEntries)
   if (readFileSync(join(dist, file), "utf8").startsWith("// Re-exports the bundled server"))
     throw new Error(`${file} is already a re-export of the bundle: build the server (tsc) first.`);
@@ -51,24 +53,25 @@ const result = await Bun.build({
     name: "legalwork-server-layout",
     setup(build) {
       // npm packages stay in node_modules, except pure-JS libraries that only the server loads.
+      // The filter also sees absolute paths (on Windows the entry points, `D:\…`): those are not packages.
       build.onResolve({ filter: /^[^./]/ }, args => {
         if (args.path.startsWith("node:")) return { path: args.path, external: true };
-        const name = args.path.startsWith("@") ? args.path.split("/").slice(0, 2).join("/") : args.path.split("/")[0]!;
-        return BUNDLED_PACKAGES.has(name) ? undefined : { path: args.path, external: true };
+        const name = packageName(args.path);
+        return name === undefined || BUNDLED_PACKAGES.has(name) ? undefined : { path: args.path, external: true };
       });
       // Generated code and skill files are data (megabytes of strings): they stay separate modules.
       build.onResolve({ filter: /^\.\.?\// }, args => {
         const target = resolve(dirname(args.importer), args.path);
-        const inDist = posix(relative(dist, target));
-        return !inDist.startsWith("..") && CODE_STRINGS.test(inDist) ? { path: posix(relative(out, target)), external: true } : undefined;
+        const inDist = paths.inDist(target);
+        return inDist !== undefined && CODE_STRINGS.test(inDist) ? { path: paths.fromOut(target), external: true } : undefined;
       });
       build.onResolve({ filter: /package\.json$/ }, args => {
         const target = resolve(dirname(args.importer), args.path);
-        return target === resolve(dist, "..", "package.json") ? { path: posix(relative(out, target)), external: true } : undefined;
+        return paths.same(target, resolve(dist, "..", "package.json")) ? { path: paths.fromOut(target), external: true } : undefined;
       });
       build.onLoad({ filter: /\.js$/ }, args => {
-        if (!rewrite.has(resolve(args.path))) return undefined;
-        const original = posix(relative(out, args.path));
+        if (!rewrite.has(paths.key(args.path))) return undefined;
+        const original = paths.fromOut(args.path);
         return { contents: readFileSync(args.path, "utf8").replace(/\bimport\.meta\.url\b/g, `new URL(${JSON.stringify(original)}, import.meta.url).href`), loader: "js" };
       });
     },
