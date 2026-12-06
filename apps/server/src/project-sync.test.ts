@@ -2096,7 +2096,8 @@ describe("projects with folder connections (layout 2)", () => {
     for (let tries = 0; tries < 50 && (await readProjectDetails(akte.path)).folders?.[0].path; tries++) await new Promise((done) => setTimeout(done, 20));
 
     const [copied] = (await readProjectDetails(akte.path)).folders ?? [];
-    expect(copied).toMatchObject({ id: local.id, kind: "legal-storage", name: "Mandant", shared: false });
+    // Copied to be shared, it goes with the project at once.
+    expect(copied).toMatchObject({ id: local.id, kind: "legal-storage", name: "Mandant", shared: true });
     expect(copied.path).toBeUndefined();
     expect(Object.fromEntries(legal.folders.get(copied.folderId ?? "")?.files ?? [])).toEqual({ "Vollmacht.txt": "Vollmacht", "Schriftsätze/Klage.txt": "Klage" });
     expect((await readdir(source)).sort()).toEqual([".DS_Store", ".hidden", "Schriftsätze", "Vollmacht.txt", "~$Klage.docx"]);
