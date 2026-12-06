@@ -35,8 +35,13 @@ function mergeMessageParts(snapshotMessage: UIMessage, cachedMessage: UIMessage)
     if (cachedIndex === -1) return part;
     used.add(cachedIndex);
     const cachedPart = cachedMessage.parts[cachedIndex]!;
-    if (isStreamedText(cachedPart) && cachedPart.text.length > part.text.length) {
-      return { ...part, text: cachedPart.text };
+    if (!isStreamedText(cachedPart)) return part;
+    // A snapshot's part is always marked done. While the live part is still
+    // streaming and at least as long, keep its text and state: the stream
+    // keeps writing into it, and a part marked done takes no more deltas.
+    const streaming = cachedPart.state === "streaming" && cachedPart.text.length >= part.text.length;
+    if (streaming || cachedPart.text.length > part.text.length) {
+      return { ...part, text: cachedPart.text, ...(cachedPart.state ? { state: cachedPart.state } : {}) };
     }
     return part;
   });
