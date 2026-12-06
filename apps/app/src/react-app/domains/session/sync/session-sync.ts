@@ -137,6 +137,8 @@ type PendingDelta = {
   partId: string;
   reasoning: boolean;
   delta: string;
+  /** The engine's ordinal of the part among the message's parts of the same kind. */
+  ordinal?: number;
 };
 
 type SyncEntry = {
@@ -776,6 +778,62 @@ function upsertPart(
   });
 }
 
+type StreamedKind = "text" | "reasoning";
+
+/**
+ * Id of a live text or reasoning part. The engine numbers text and reasoning
+ * separately (each starts at ordinal 0), so the kind belongs in the id: with
+ * `<message>:content:<ordinal>` the answer text took over the reasoning
+ * part's id, replaced it when it started (the thinking disappeared) and
+ * received its deltas once a snapshot had put the stored reasoning part back.
+ */
+function streamedPartId(messageId: string, kind: StreamedKind, ordinal: number) {
+  return `${messageId}:${kind}:${ordinal}`;
+}
+
+/**
+ * Index of the live part an engine text/reasoning event belongs to: the part
+ * with its live id, else the `ordinal`-th part of that kind. Stored parts are
+ * numbered by content position (`<message>:content:<index>`), and a snapshot
+ * reconciled into this cache while the answer streams brings them in under
+ * those ids; the engine stores the parts of each kind in ordinal order, so the
+ * part of the same kind and order is the same part. Without this fallback the
+ * stream lost its part after such a snapshot: the deltas were parked and the
+ * text froze until the turn ended, and the final text was added as a second
+ * answer next to the frozen one.
+ */
+function findStreamedPart(parts: UIMessage["parts"], kind: StreamedKind, partId: string, ordinal: number | undefined) {
+  const byId = parts.findIndex((part) => part.type === kind && getPartMetadataId(part) === partId);
+  if (byId !== -1 || ordinal === undefined) return byId;
+  let seen = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    if (parts[index]!.type !== kind) continue;
+    if (seen === ordinal) return index;
+    seen += 1;
+  }
+  return -1;
+}
+
+/** Insert or update the live part of an engine text/reasoning event. */
+function upsertStreamedPart(
+  messages: UIMessage[],
+  messageId: string,
+  kind: StreamedKind,
+  ordinal: number,
+  part: (partId: string) => UIMessage["parts"][number],
+) {
+  const partId = streamedPartId(messageId, kind, ordinal);
+  return messages.map((message) => {
+    if (message.id !== messageId) return message;
+    const index = findStreamedPart(message.parts, kind, partId, ordinal);
+    const next = part(partId);
+    if (index === -1) return { ...message, parts: [...message.parts, next] };
+    const parts = message.parts.slice();
+    parts[index] = next;
+    return { ...message, parts };
+  });
+}
+
 function appendDelta(
   messages: UIMessage[],
   messageId: string,
@@ -1244,13 +1302,12 @@ function applyEvent(
     case "session.text.started":
     case "session.reasoning.started": {
       if (!isTrackedSession(entry, sessionId)) return;
-      const id = `${event.data.assistantMessageID}:content:${event.data.ordinal}`;
       const type =
         event.type === "session.reasoning.started" ? "reasoning" : "text";
       cache.setQueryData<UIMessage[]>(
         transcriptKey(workspaceId, sessionId),
         (current = []) =>
-          upsertPart(
+          upsertStreamedPart(
             upsertMessage(current, {
               id: event.data.assistantMessageID,
               role: "assistant",
@@ -1260,13 +1317,16 @@ function applyEvent(
                 )?.parts ?? [],
             }),
             event.data.assistantMessageID,
-            id,
-            {
+            type,
+            event.data.ordinal,
+            // A part a snapshot brought in starts over here; the rendered
+            // snapshot keeps showing its text until the stream overtakes it.
+            (partId) => ({
               type,
               text: "",
               state: "streaming",
-              providerMetadata: { opencode: { partId: id } },
-            },
+              providerMetadata: { opencode: { partId } },
+            }),
           ),
       );
       return;
@@ -1285,9 +1345,14 @@ function applyEvent(
       entry.deltaFlushBuffer.push({
         sessionId,
         messageId: event.data.assistantMessageID,
-        partId: `${event.data.assistantMessageID}:content:${event.data.ordinal}`,
+        partId: streamedPartId(
+          event.data.assistantMessageID,
+          event.type === "session.reasoning.delta" ? "reasoning" : "text",
+          event.data.ordinal,
+        ),
         reasoning: event.type === "session.reasoning.delta",
         delta: event.data.delta,
+        ordinal: event.data.ordinal,
       });
       scheduleDeltaFlush(entry, workspaceId);
       return;
@@ -1295,17 +1360,23 @@ function applyEvent(
     case "session.reasoning.ended": {
       if (!isTrackedSession(entry, sessionId)) return;
       flushDeltas(entry, workspaceId);
-      const id = `${event.data.assistantMessageID}:content:${event.data.ordinal}`;
+      const type =
+        event.type === "session.reasoning.ended" ? "reasoning" : "text";
       cache.setQueryData<UIMessage[]>(
         transcriptKey(workspaceId, sessionId),
         (current = []) =>
-          upsertPart(current, event.data.assistantMessageID, id, {
-            type:
-              event.type === "session.reasoning.ended" ? "reasoning" : "text",
-            text: event.data.text,
-            state: "done",
-            providerMetadata: { opencode: { partId: id, textComplete: true } },
-          }),
+          upsertStreamedPart(
+            current,
+            event.data.assistantMessageID,
+            type,
+            event.data.ordinal,
+            (partId) => ({
+              type,
+              text: event.data.text,
+              state: "done",
+              providerMetadata: { opencode: { partId, textComplete: true } },
+            }),
+          ),
       );
       return;
     }
@@ -1619,17 +1690,11 @@ function flushDeltas(entry: SyncEntry, workspaceId: string) {
           // part — and reasoning content leaks into the response markdown
           // until the next reload reconstructs the transcript from the
           // snapshot.
-          const ownerMessage = nextById.get(item.messageId);
-          const ownerPartsById = new Map(
-            (ownerMessage?.parts ?? []).flatMap((part) => {
-              const id =
-                part.type === "dynamic-tool"
-                  ? part.toolCallId
-                  : getPartMetadataId(part);
-              return id ? [[id, part] as const] : [];
-            }),
-          );
-          const ownerPart = ownerPartsById.get(item.partId);
+          const ownerMessage = next.find((message) => message.id === item.messageId);
+          const ownerIndex = ownerMessage
+            ? findStreamedPart(ownerMessage.parts, item.reasoning ? "reasoning" : "text", item.partId, item.ordinal)
+            : -1;
+          const ownerPart = ownerIndex === -1 ? undefined : ownerMessage!.parts[ownerIndex];
 
           if (!ownerPart) {
             const existing = entry.pendingDeltas.get(item.partId) ?? {
@@ -1642,11 +1707,15 @@ function flushDeltas(entry: SyncEntry, workspaceId: string) {
             continue;
           }
 
+          // The engine stores a part's text only when it starts (empty) and
+          // when it ends; a part marked done here holds that final text from
+          // a snapshot served ahead of these events, so the delta is in it.
+          if ("state" in ownerPart && ownerPart.state === "done") continue;
           const reasoning = ownerPart.type === "reasoning";
           next = appendDelta(
             next,
             item.messageId,
-            item.partId,
+            getPartMetadataId(ownerPart) ?? item.partId,
             item.delta,
             reasoning,
           );
