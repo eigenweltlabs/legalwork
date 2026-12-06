@@ -1,4 +1,3 @@
-import { readTodos } from "@/app/lib/opencode-read";
 import { projectMessage } from "@/app/lib/opencode-view";
 // Requests from the selected chat and its descendants share the composer.
 // Each request retains its owning session for replies and cache removal.
@@ -15,7 +14,7 @@ import { unwrap } from "@/app/lib/opencode";
 import { useQueryCacheState } from "@/react-app/infra/query-cache-state";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { describeRouteError } from "@/react-app/shell/route-workspaces";
-import { acknowledgeInteraction, seedTodoState, todoKey } from "./session-sync";
+import { acknowledgeInteraction, todoKey } from "./session-sync";
 import {
   permissionKey, questionKey, interactionSessionsKey, emptyInteractionSessions,
   interactionSessionIds, sortInteractionRequests, replyToPermission, replyToQuestion, cancelQuestion as cancelNativeQuestion, permissionToolInput,
@@ -89,15 +88,9 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
   );
   const todos = useQueryCacheState<TodoItem[]>(todoQueryKey, emptyTodos);
 
-  useEffect(() => {
-    if (!client || !workspaceId || !sessionId) return;
-    let cancelled = false;
-    const snapshotStartedAt = Date.now();
-    void readTodos(client,sessionId).then((result) => {
-      if (!cancelled) seedTodoState(workspaceId, sessionId, unwrap(result), snapshotStartedAt);
-    }).catch(() => { /* Keep the event-synced plan on a failed read. */ });
-    return () => { cancelled = true; };
-  }, [client, sessionId, workspaceId, workspaceRoot]);
+  // The plan comes with the chat's snapshot (seedTodoState in the session
+  // surface) and live events. Reading the whole message history here as well
+  // cost a long chat a second full load each time it opened.
 
   // One request at a time keeps parallel subagents from stacking panels over
   // the composer. Questions and approvals share the same arrival order.

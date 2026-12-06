@@ -3,6 +3,8 @@ import type { SessionHistoryPage } from "@/app/lib/legalwork-server";
 
 export const HISTORY_BATCH_SIZE = 140;
 export const HISTORY_BATCH_COUNT = 3;
+/** A virtual transcript renders only nearby rows, so it keeps more pages loaded. */
+export const VIRTUAL_HISTORY_BATCH_COUNT = 12;
 
 export type HistoryBatch = SessionHistoryPage & { messages: UIMessage[]; sessionId?: string; date?: string; startReached?: boolean };
 
@@ -11,14 +13,14 @@ export type HistoryBatch = SessionHistoryPage & { messages: UIMessage[]; session
  * pages, or as many small pages (e.g. short assistant days) as fit in the
  * same message budget, so tiny days do not shrink it to three days.
  */
-export function nearbyHistoryBatches(batches: HistoryBatch[], next: HistoryBatch | HistoryBatch[], direction: "older" | "newer") {
+export function nearbyHistoryBatches(batches: HistoryBatch[], next: HistoryBatch | HistoryBatch[], direction: "older" | "newer", count = HISTORY_BATCH_COUNT) {
   const added = Array.isArray(next) ? next : [next];
   const nearFirst = direction === "older" ? [...added, ...batches] : [...batches, ...added].reverse();
-  const budget = HISTORY_BATCH_SIZE * HISTORY_BATCH_COUNT;
+  const budget = HISTORY_BATCH_SIZE * count;
   const kept: HistoryBatch[] = [];
   let total = 0;
   for (const batch of nearFirst) {
-    if (kept.length >= HISTORY_BATCH_COUNT && total + batch.messages.length > budget) break;
+    if (kept.length >= count && total + batch.messages.length > budget) break;
     kept.push(batch);
     total += batch.messages.length;
   }
