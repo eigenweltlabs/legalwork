@@ -5,7 +5,8 @@ import { RecordSearchFilters, RecordFilterChips } from "./record-search-filters"
 import { BackOfficeFilesSchema, backOfficeMajorAmount, backOfficeViewFilters, compareBackOfficeMoney, compileBackOfficeFilters, sumBackOfficeMoney } from "@legalwork/types/back-office";
 import { backOfficeViewLabel, backOfficeIconLabel } from "./labels";
 import { toast } from "@/components/ui/sonner";
-import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
+import { useScrollVirtualizer } from "../../infra/use-scroll-virtualizer";
 import { useBackOfficeNavigate, useBackOfficeSearchParams } from "./back-office-navigation";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
@@ -348,7 +349,8 @@ export function RecordGrid({
     if (editingIndex > indices[indices.length - 1]) indices.push(editingIndex);
     return indices;
   }, [editingIndex]);
-  const rowWindow = useVirtualizer({
+  // Scroll steps render after the frame, not inside each scroll event, with a settling render between them (see the hook).
+  const rowWindow = useScrollVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows.length,
     enabled: layout === "table" && windowed,
     getScrollElement: () => scroll.current,
@@ -357,8 +359,6 @@ export function RecordGrid({
     scrollMargin: 32,
     scrollPaddingStart: 32,
     rangeExtractor: bufferedRange,
-    // Scroll steps update the window in a normal render, not synchronously inside each scroll event.
-    useFlushSync: false,
   });
   useLayoutEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0;

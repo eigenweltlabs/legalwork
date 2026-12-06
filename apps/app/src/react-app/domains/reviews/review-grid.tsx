@@ -1,5 +1,5 @@
 import { reviewColumnLabel } from "./review-labels";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { useScrollVirtualizer } from "../../infra/use-scroll-virtualizer";
 import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowLeft, ArrowRight, BookOpen, FileText, MoreHorizontal, Pencil, RotateCcw, Trash2, X, CircleCheck, ListFilter, Text, ChevronUp, ChevronDown, CalendarDays, Hash, Banknote, Percent, ListChecks, ScanText } from "lucide-react";
 import type { ReviewCell, ReviewColumn, ReviewDocument, SavedReview } from "@legalwork/types/reviews";
@@ -33,11 +33,11 @@ export function ReviewGrid({ review, onSelect, selected, onEdit, onSave, onColum
   const cells = useMemo(() => new Map(review.cells.map(cell => [`${cell.documentId}:${cell.columnKey}`, cell])), [review.cells]);
   const allSelected = review.documents.length > 0 && review.documents.every(document => selectedDocuments.includes(document.id));
   const someSelected = review.documents.some(document => selectedDocuments.includes(document.id));
-  // Scroll steps update the window in a normal render, not synchronously inside each scroll event.
-  const rows = useVirtualizer({ count: review.documents.length, getScrollElement: () => scroll.current, estimateSize: () => 45,
-    getItemKey: index => review.documents[index].id, scrollMargin: 56, scrollPaddingStart: 56, overscan: 5, initialRect: { width: 1024, height: 600 }, useFlushSync: false });
-  const columns = useVirtualizer({ horizontal: true, count: review.columns.length, getScrollElement: () => scroll.current, estimateSize: () => 256,
-    getItemKey: index => review.columns[index].key, paddingStart: 256, paddingEnd: 40, scrollPaddingStart: 256, overscan: 1, initialRect: { width: 1024, height: 600 }, useFlushSync: false });
+  // Scroll steps render after the frame, not inside each scroll event, with a settling render between them (see the hook).
+  const rows = useScrollVirtualizer<HTMLDivElement, Element>({ count: review.documents.length, getScrollElement: () => scroll.current, estimateSize: () => 45,
+    getItemKey: index => review.documents[index].id, scrollMargin: 56, scrollPaddingStart: 56, overscan: 5, initialRect: { width: 1024, height: 600 } });
+  const columns = useScrollVirtualizer<HTMLDivElement, Element>({ horizontal: true, count: review.columns.length, getScrollElement: () => scroll.current, estimateSize: () => 256,
+    getItemKey: index => review.columns[index].key, paddingStart: 256, paddingEnd: 40, scrollPaddingStart: 256, overscan: 1, initialRect: { width: 1024, height: 600 } });
   // Stable handlers so rows that did not change skip rendering while scrolling.
   const latest = useRef({ onSelect, selectedDocuments, onSelectDocuments, requestPanelTab });
   latest.current = { onSelect, selectedDocuments, onSelectDocuments, requestPanelTab };
