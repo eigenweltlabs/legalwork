@@ -496,8 +496,13 @@ export async function signOutOfFirmTasks(
   const connection = await readEigenweltConnection(config);
   const orgId = connectedTaskOrgId(connection);
   if (orgId === null) return { ok: true, removed: 0 };
-  await runTaskSync(config, { platform: options.platform, uploadOnly: true }).catch(() => undefined);
+  // A round already running (the sign-out stopped it) ends first. Then only
+  // what still waits goes up: with nothing to send, no round and no request.
+  const inFlight = rounds.get(keyOf(config));
+  if (inFlight && !inFlight.uploadOnly) inFlight.controller.abort();
+  await inFlight?.promise.catch(() => undefined);
   const store = await taskStore(config);
+  if (store.outboxSize() > 0) await runTaskSync(config, { platform: options.platform, uploadOnly: true }).catch(() => undefined);
   const pending = store.pendingFor(orgId);
   if (pending > 0 && !options.force) return { ok: false, pending };
   const { tasks } = await store.forgetFirm(orgId);

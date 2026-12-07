@@ -1533,17 +1533,29 @@ export async function signOutOfFirmProjects(
 ): Promise<ProjectSignOutResult> {
   const { orgId } = await connectedOrg(config);
   if (orgId === null) return { ok: true, removed: 0 };
-  if (!options.skipSync) await runProjectSync(config, { platform: options.platform, uploadOnly: true }).catch(() => undefined);
   const store = await projectSyncStore(config);
-  const copies = store.links(orgId).filter((link) => link.origin === "remote");
-  let pending = 0;
-  for (const link of copies) {
-    const workspace = workspaceOf(config, link.workspaceId);
-    if (workspace) {
-      const changes = await localChanges(config, store, link, workspace.path);
-      pending += Math.max(changes.pending, changes.available ? 0 : 1);
+  const unsent = async (links: ProjectLink[]) => {
+    let pending = 0;
+    for (const link of links) {
+      const workspace = workspaceOf(config, link.workspaceId);
+      if (workspace) {
+        const changes = await localChanges(config, store, link, workspace.path);
+        pending += Math.max(changes.pending, changes.available ? 0 : 1);
+      }
     }
+    return pending;
+  };
+  if (!options.skipSync) {
+    // A round already running (the sign-out stopped it) ends first. Then only
+    // what still waits goes up: with nothing to send, no round and no request.
+    const inFlight = rounds.get(keyOf(config));
+    if (inFlight && !inFlight.uploadOnly) inFlight.controller.abort();
+    await inFlight?.promise.catch(() => undefined);
+    if (store.outbox().length > 0 || (await unsent(store.links(orgId))) > 0)
+      await runProjectSync(config, { platform: options.platform, uploadOnly: true }).catch(() => undefined);
   }
+  const copies = store.links(orgId).filter((link) => link.origin === "remote");
+  const pending = await unsent(copies);
   if (pending > 0 && !options.force) return { ok: false, pending };
   // Checked only: the caller has more to check before anything leaves.
   if (options.apply === false) return { ok: true, removed: 0 };

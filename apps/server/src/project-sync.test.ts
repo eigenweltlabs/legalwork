@@ -1344,6 +1344,21 @@ test("sign-out uploads local edits without pulling projects or downloading remot
   } finally { lists.mockRestore(); }
 });
 
+test("sign-out with nothing left to send asks the firm for nothing", async () => {
+  const { platform } = fakeFirm(), owner = await machine("user_anna", "Anna"), member = await machine("user_ben", "Ben");
+  const original = await localProject(owner.config, "Shared matter");
+  await write(original, "contract.txt", "Original");
+  await saveProjectSyncSettings(owner.config, original, settings({ access: "org" }));
+  await runProjectSync(owner.config, { platform }); await runProjectSync(member.config, { platform });
+  const [copy] = projectsOf(member.config);
+  let requests = 0;
+  const counting: ProjectSyncPlatform = { ...platform, storage: (...args) => { requests++; return platform.storage(...args); } };
+  expect(await signOutOfFirmProjects(member.config, { platform: counting })).toEqual({ ok: true, removed: 1 });
+  expect(requests).toBe(0);
+  expect(projectsOf(member.config)).toEqual([]);
+  expect(await stat(copy.path).catch(() => null)).toBeNull();
+});
+
 test("sign-out preserves migrated content and support when download ownership is missing", async () => {
   const { platform } = fakeFirm(), owner = await machine("user_anna", "Anna"), member = await machine("user_ben", "Ben");
   const original = await localProject(owner.config, "Shared matter");

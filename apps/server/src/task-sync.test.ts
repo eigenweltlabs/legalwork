@@ -583,6 +583,30 @@ describe("task-sync: signing out", () => {
     expect(store.signedOutBefore()).toBe(false);
   });
 
+  test("with nothing to send, it asks the firm for nothing but lets the running round end before the tasks go", async () => {
+    const { config, store } = await makeConfig();
+    await connect(config);
+    store.applyRemoteTask({ ...remoteTask({ id: "44444444-4444-4444-8444-444444444444" }), notes: [], submission: null }, ORG);
+    const late = { ...remoteTask({ id: "66666666-6666-4666-8666-666666666666" }), notes: [], submission: null };
+    let pulling = () => {};
+    const started = new Promise<void>((resolve) => { pulling = resolve; });
+    const background: TaskSyncPlatform = { ...fakePlatform().platform, pullTasks: async (client) => {
+      pulling();
+      // Stopped by the sign-out, it still hands over the page that was on its way.
+      await new Promise((resolve) => client.signal?.addEventListener("abort", resolve, { once: true }));
+      await Bun.sleep(20);
+      return { tasks: [late], nextCursor: null, hidden: [] };
+    } };
+    const round = runTaskSync(config, { platform: background });
+    await started;
+    const { platform, calls } = fakePlatform();
+
+    expect(await signOutOfFirmTasks(config, { platform })).toEqual({ ok: true, removed: 2 });
+    expect(calls).toEqual([]);
+    expect(store.listTasks().tasks).toEqual([]);
+    await round;
+  });
+
   test("with no firm connected there is nothing to remove", async () => {
     const { config, store } = await makeConfig();
     store.createTask({ title: "Local" }, ADA);
