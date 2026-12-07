@@ -30,6 +30,11 @@ test("a queued prompt waits for the full turn while transcript reads stay bounde
   expect(resolveRequestTimeoutMs(new Request(url.replace("/prompt","/message")), 10_000)).toBe(10_000);
 });
 
+test("session generation waits for the full model response like a chat prompt", () => {
+  const url = "http://localhost:5421/w/ws_1/opencode/api/session/ses_1/generate";
+  expect(resolveRequestTimeoutMs(new Request(url, { method: "POST" }), 10_000)).toBe(0);
+});
+
 test("direct engine recovery allows OneDrive hydration without slowing ordinary reads", () => {
   const url = "http://localhost:5421/workspace/ws_1/opencode/api/location/reload?location%5Bdirectory%5D=C%3A%5COneDrive";
   expect(resolveRequestTimeoutMs(new Request(url, { method: "POST" }), 10_000)).toBe(90_000);
@@ -37,17 +42,19 @@ test("direct engine recovery allows OneDrive hydration without slowing ordinary 
   expect(resolveRequestTimeoutMs("http://localhost:5421/api/info", 10_000)).toBe(10_000);
 });
 
-test("cold provider, session and Assistant requests survive the former deadlines without retrying", async () => {
+test("cold provider, session, Assistant and suggestion requests survive the former deadlines without retrying", async () => {
   jest.useFakeTimers();
   const paths: string[] = [];
   let requestsReady = () => {};
   const ready = new Promise<void>(resolve => { requestsReady = resolve; });
-  const server = Bun.serve({ port: 0, idleTimeout: 20, async fetch(request) {
+  const server = Bun.serve({ port: 0, idleTimeout: 40, async fetch(request) {
     const path = new URL(request.url).pathname;
     paths.push(path);
-    const delay = new Promise(resolve => setTimeout(resolve, 13_000));
-    if (paths.length === 3) requestsReady();
+    const isSuggestion = path === "/api/session/ses_1/generate";
+    const delay = new Promise(resolve => setTimeout(resolve, isSuggestion ? 31_000 : 13_000));
+    if (paths.length === 4) requestsReady();
     await delay;
+    if (isSuggestion) return Response.json({ data: { text: "Run the tests" } });
     return Response.json(path === "/assistant/current" ? { day: { sessionId: "daily-chat" } }
       : path.endsWith("/sessions") ? { items: [] } : {location:{directory:"/fixture"},data:[]});
   } });
@@ -59,14 +66,18 @@ test("cold provider, session and Assistant requests survive the former deadlines
       api.listSessions("ws_cold"),
       api.mainAssistantCurrent(),
     ]);
+    const suggestion = engine.session.generate({ sessionID: "ses_1", prompt: "Suggest a follow-up" });
     void result.catch(() => {});
+    void suggestion.catch(() => {});
     await ready;
     jest.advanceTimersByTime(13_000);
     const [providers, sessions, assistant] = await result;
     expect(providers.data).toEqual([]);
     expect(sessions.items).toEqual([]);
     expect(assistant.day.sessionId).toBe("daily-chat");
-    expect(paths.sort()).toEqual(["/api/provider", "/assistant/current", "/workspace/ws_cold/sessions"]);
+    jest.advanceTimersByTime(18_000);
+    expect((await suggestion).text).toBe("Run the tests");
+    expect(paths.sort()).toEqual(["/api/provider", "/api/session/ses_1/generate", "/assistant/current", "/workspace/ws_cold/sessions"]);
   } finally {
     server.stop(true);
   }

@@ -191,6 +191,26 @@ export type PromptSuggestion = { turn: string; text?: string | null };
 const promptSuggestionInstruction = "Predict the next message the user would naturally send based on this conversation. Match their language and style. Return only one plain-text line of 2 to 12 words. If their next step is unclear or the task is complete with no obvious follow-up, return NONE. Do not call tools.";
 const suggestionWords = new Intl.Segmenter(undefined, { granularity: "word" });
 
+function composerHasInput(sessionId: string) {
+  const { sessions, queuedDrafts } = useComposerStateStore.getState();
+  const draft = sessions[sessionId];
+  return Boolean(draft?.draft || draft?.attachments.length || draft?.pasteParts.length || queuedDrafts[sessionId]?.length);
+}
+
+export function dismissPromptSuggestion(workspaceId: string, sessionId: string) {
+  getReactQueryClient().setQueryData<PromptSuggestion | null>(promptSuggestionKey(workspaceId, sessionId), (current) =>
+    current && current.text !== null ? { ...current, text: null } : current,
+  );
+}
+
+export function acceptPromptSuggestion(workspaceId: string, sessionId: string, text: string) {
+  const suggestion = getReactQueryClient().getQueryData<PromptSuggestion | null>(promptSuggestionKey(workspaceId, sessionId));
+  if (suggestion?.text !== text || composerHasInput(sessionId)) return false;
+  dismissPromptSuggestion(workspaceId, sessionId);
+  useComposerStateStore.getState().setDraft(sessionId, text);
+  return true;
+}
+
 function syncKey(input: SyncOptions) {
   return `${input.workspaceId}:${input.baseUrl}:${input.legalworkToken}:${input.legalworkHostToken ?? ""}`;
 }
@@ -1185,7 +1205,7 @@ function applyEvent(
     case "session.revert.cleared":
     case "session.revert.committed":
       if (event.type.startsWith("session.revert."))
-        cache.setQueryData<PromptSuggestion | null>(promptSuggestionKey(workspaceId, sessionId), (current) => current ? null : current);
+        dismissPromptSuggestion(workspaceId, sessionId);
       void publishSession(sessionId);
       refreshSnapshot(sessionId);
       return;
@@ -1282,7 +1302,7 @@ function applyEvent(
     case "session.execution.started":
       entry.executionProviders.set(sessionId, undefined);
       usageLimitStops.delete(`${workspaceId}:${sessionId}`);
-      cache.setQueryData<PromptSuggestion | null>(promptSuggestionKey(workspaceId, sessionId), (current) => current ? null : current);
+      dismissPromptSuggestion(workspaceId, sessionId);
       setStatus({ type: "busy" });
       return;
     case "session.retry.scheduled":
@@ -1544,6 +1564,7 @@ function applyEvent(
       void publishMessage(sessionId, event.data.assistantMessageID);
       return;
     case "session.inbox.delivered":
+      dismissPromptSuggestion(workspaceId, sessionId);
       void publishMessage(sessionId, event.data.inboxID);
       return;
     case "session.synthetic":
@@ -1618,10 +1639,8 @@ function applyEvent(
   setStatus(idleStatus);
   if (event.type === "session.execution.succeeded" && entry.client) {
     const key = promptSuggestionKey(workspaceId, sessionId);
-    const composer = useComposerStateStore.getState();
-    const draft = composer.sessions[sessionId];
     if (cache.getQueryCache().find({ queryKey: key, exact: true })?.getObserversCount() &&
-      !draft?.draft && !draft?.attachments.length && !draft?.pasteParts.length && !composer.queuedDrafts[sessionId]?.length &&
+      !composerHasInput(sessionId) &&
       cache.getQueryData<PromptSuggestion | null>(key)?.turn !== event.id &&
       assistantOutputAfterLatestUser(cache.getQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId)) ?? [])) {
       cache.setQueryData<PromptSuggestion>(key, { turn: event.id });
@@ -2052,6 +2071,7 @@ export function seedSubmittedMessage(
   sessionId: string,
   message: UIMessage,
 ) {
+  dismissPromptSuggestion(workspaceId, sessionId);
   const queryClient = getReactQueryClient();
   queryClient.setQueryData<UIMessage[]>(
     transcriptKey(workspaceId, sessionId),

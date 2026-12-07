@@ -44,7 +44,7 @@ Ask “What is in this project?” or “Which files are here?” to get an answ
 
 The composer accepts a task, file attachments, `@` references and available slash commands. The model selector applies to the conversation. The assistant may ask a question or request permission while working; answer in the supplied controls. You can stop an active response and send a follow-up. Queued messages wait for the running work to reach the next opportunity to handle them. Stopping also cancels document requests that are still waiting to run. An edit already applied may finish saving; Stop does not undo that edit.
 
-After a reply, the current chat model can suggest a short follow-up in the empty message box. Press **Tab** to put the suggestion into your draft, then edit or send it. Typing hides the suggestion until you clear the draft. Press **Esc** while the suggestion is visible to dismiss it.
+After a reply, the current chat model can suggest a short follow-up in the empty message box. Press **Tab** to put the suggestion into your draft, then edit or send it. A suggestion can appear when you clear the draft, even if it arrived while you were typing. Sending a message or pressing **Esc** on a visible suggestion dismisses it.
 
 Questions appear above the composer with numbered choices. Click once to select a choice, or select several when multiple answers are allowed; selected answers have a highlighted border. Use the arrow keys to move through single-choice answers. If **Or type a custom answer** appears, you can enter your own response there. For a single question, double-click a choice, choose **Send** or press Enter in the response field to send your answer.
 
