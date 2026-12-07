@@ -38,6 +38,47 @@ import { t } from "@/i18n";
 import { projectErrorMessage } from "../../workspace/project-errors";
 import { ProjectFilesDropzone } from "../../workspace/project-files-dropzone";
 import { useFilesRefreshInterval } from "../../workspace/files-refresh";
+import { WorkspaceFileMoveTarget } from "../../workspace/workspace-file-move-target";
+import { writeWorkspaceFileMove } from "@/app/lib/workspace-file-move";
+
+type WorkspaceFilesPanelProps = {
+  client: LegalworkServerClient | null;
+  workspaceId: string | null;
+  workspaceRoot: string;
+  projectName?: string;
+  headerTarget?: HTMLElement | null;
+  isRemoteWorkspace: boolean;
+  active: boolean;
+  searchable?: boolean;
+  uploadPlacement?: "header" | "footer";
+  onOpenFile: (entry: LegalworkWorkspaceDirectoryEntry, permanent?: boolean) => void;
+  onClose?: () => void;
+  /** A level above the project folder, such as the list of all project folders. */
+  parentCrumb?: { label: string; onSelect: () => void };
+};
+
+const SKELETON_ROW_WIDTHS = ["56%", "72%", "44%", "64%", "38%", "52%"];
+/** One file or folder row (`FileBrowserRow`, h-9): fixed, so no row is measured (a layout read per row). */
+const ROW_HEIGHT = 36;
+
+// Remember the folder when navigating away from a workspace and back.
+const lastPathByWorkspace = new Map<string, string>();
+
+function workspaceDisplayName(workspaceRoot: string): string {
+  const cleaned = workspaceRoot.trim().replace(/[/\\]+$/, "");
+  const name = cleaned.split(/[/\\]/).filter(Boolean).pop();
+  return name || "Workspace";
+}
+
+/** The folder that holds `path` ("" for a top-level entry). */
+function parentFolder(path: string): string {
+  const index = path.lastIndexOf("/");
+  return index < 0 ? "" : path.slice(0, index);
+}
+
+export function WorkspaceFilesPanel(props: WorkspaceFilesPanelProps) {
+  React.useEffect(preloadFileEditors, []);
+  return <WorkspaceFilesPanelContent key={`${props.client?.baseUrl}:${props.workspaceId}`} {...props} />;
 }
 
 function WorkspaceFilesPanelContent({

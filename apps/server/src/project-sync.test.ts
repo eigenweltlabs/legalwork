@@ -1827,6 +1827,7 @@ describe("what the app hears", () => {
       expect(announced).toBe(1);
     } finally { stop(); }
   });
+});
 
 /**
  * Legal storage at the firm and its mirrors on each computer, in memory: who

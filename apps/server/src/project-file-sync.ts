@@ -694,17 +694,21 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
       }
       if (!fileLevel(error)) throw error;
       // Not this user's to change there: the remote version comes back, and an edit made here stays beside it.
-      if (refused(error) && remoteFile && (action === "upload" || action === "delete-remote")) {
+      const file = local.get(step.key), remoteFile = remoteFiles.get(step.key);
+      if (refused(error) && remoteFile && (step.action === "upload" || step.action === "delete-remote")) {
         try {
           if (file) {
             const copyPath = conflictCopyPath(file.path, label, now(), (candidate) => takenPaths.has(fileKey(candidate)));
             takenPaths.add(fileKey(copyPath));
-            await moveFileAcrossVolumes(file.abs, join(root, ...copyPath.split("/")));
+            const copyAbs = join(root, ...copyPath.split("/"));
+            await moveFileAcrossVolumes(file.abs, copyAbs);
+            written(copyPath, await stat(copyAbs).catch(() => null));
+            written(file.path, null);
             result.conflicts.push({ path: file.path, copyPath });
           }
-          base.drop(key);
-          await placeDownload(key, remoteFile.path, null);
-          continue;
+          base.drop(step.key);
+          await placeDownload(step.key, remoteFile.path, null);
+          return;
         } catch (again) {
           if (!fileLevel(again)) throw again;
         }
