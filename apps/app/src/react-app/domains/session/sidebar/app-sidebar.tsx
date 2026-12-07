@@ -106,6 +106,7 @@ import { useProjectPersonalisation } from "../../workspace/project-personalisati
 import type { SidebarContextValue } from "./app-sidebar-provider";
 import { SidebarUpdateBadge } from "./sidebar-update-badge";
 import { SidebarWorkflowGenerationBadge } from "./sidebar-workflow-generation-badge";
+import { openRequestsWorkspaceTab } from "../panel/panel-tab-store";
 import { workspaceSessionRoute } from "@/react-app/shell/workspace-routes";
 import {
   MAX_SESSIONS_PREVIEW,
@@ -532,7 +533,7 @@ export type AppSidebarProps = {
    */
   onShowTasks?: () => void;
   /** Which main-pane nav tab is currently shown (shades it like hover). */
-  activeNav?: "wikis" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "back-office" | "time" | null;
+  activeNav?: "wikis" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "requests" | "back-office" | "time" | null;
   onReorderWorkspaces?: (workspaceIds: string[]) => void;
   onStartResize?: React.PointerEventHandler<HTMLButtonElement>;
 };
@@ -745,6 +746,7 @@ function AppSidebarContent(props: AppSidebarProps) {
     activeProjectFeature: props.activeProjectView !== undefined ? props.activeProjectView : props.activeNav || projectsPage || location.pathname === "/home" ? null : projectViewFromPath(location.pathname) ?? (props.selectedSessionId ? "sessions" : null),
     onOpenWorkspace: async workspaceId => {
       if (await props.onSelectWorkspace(workspaceId) === false) return;
+      if (location.pathname === "/requests") openRequestsWorkspaceTab(workspaceId,location.search,t("requests.title"));
       navigate(workspaceSessionRoute(workspaceId) + "?view=workspace");
     },
     onOpenProjectPage: async (workspaceId, page) => {
@@ -792,7 +794,7 @@ function AppSidebarContent(props: AppSidebarProps) {
           <EigenweltAccountMenu client={props.accountClient} workspaceId={props.selectedWorkspaceId} />
         </MainActionRail>}
         <div className={cn("lw-chat-sidebar flex min-h-0 min-w-0 flex-1 flex-col group-data-[collapsible=icon]:hidden", props.assistantActive && "hidden")}>
-        {customizingNavigation ? <SidebarCustomization assistantIcon={props.assistantProfile?.icon} onDone={finishCustomizingNavigation} /> : <>
+        {customizingNavigation ? <SidebarCustomization client={props.accountClient} workspaceId={props.selectedWorkspaceId} assistantIcon={props.assistantProfile?.icon} onDone={finishCustomizingNavigation} /> : <>
         <div className="flex shrink-0 flex-col pb-1 mac:titlebar-no-drag">
         <div className="shrink-0 px-2 pb-1 mac:titlebar-no-drag">
           <div className={cn("lw-sidebar-brand flex gap-2.5 px-3", showSidebarBrandName ? "items-center py-2" : "items-center py-0") }>

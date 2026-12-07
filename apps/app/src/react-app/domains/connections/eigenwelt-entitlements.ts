@@ -23,6 +23,18 @@ import { getReactQueryClient } from "../../infra/query-client";
 const EIGENWELT_ENTITLEMENTS_ROOT = ["eigenwelt-entitlements"] as const;
 let lastAccessErrorRefreshAt = 0;
 
+export const requestsStartupKey = ["startup-requests-account"] as const;
+
+export function requestsStartupOptions() {
+  return queryOptions({
+    queryKey: requestsStartupKey,
+    queryFn: () => desktopBridge.startupRequestsAccount(),
+    enabled: isDesktopRuntime(),
+    staleTime: Infinity,
+    retry: false,
+  });
+}
+
 export function supportAccountQueryOptions() {
   return queryOptions({
     queryKey: ["support-account"],
@@ -39,6 +51,7 @@ export function eigenweltEntitlementsQueryKey() {
 /** Refetch after a sign-in re-connects the firm (entitlements may have changed). */
 export function invalidateEigenweltEntitlements() {
   const queryClient = getReactQueryClient();
+  void queryClient.resetQueries({ queryKey: requestsStartupKey });
   void queryClient.invalidateQueries({ queryKey: EIGENWELT_ENTITLEMENTS_ROOT });
   void queryClient.invalidateQueries({ queryKey: supportAccountQueryOptions().queryKey });
 }
@@ -86,7 +99,11 @@ export function eigenweltEntitlementsQueryOptions(input: {
       if (!input.client || !input.workspaceId) {
         return { entitlements: null, account: null, platformURL: null, connected: false };
       }
-      return input.client.eigenweltEntitlements(input.workspaceId, { refresh: true });
+      const view = await input.client.eigenweltEntitlements(input.workspaceId, { refresh: true });
+      // Re-read the current local identity after refresh, including sign-out or a revoked feature.
+      if (isDesktopRuntime() && input.client.hasHostAccess)
+        void getReactQueryClient().invalidateQueries({ queryKey: requestsStartupKey });
+      return view;
     },
   });
 }

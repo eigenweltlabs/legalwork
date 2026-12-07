@@ -376,6 +376,12 @@ export async function readEigenweltConnection(config: ConnectionLocation): Promi
 }
 
 /** App-safe read: entitlements + platformURL, with the secret tokens stripped. */
+/** Startup navigation uses the signed-in profile even before a workspace is connected. */
+export async function readStartupRequestsAccount(location: ConnectionLocation) {
+  const {account, entitlements, platformToken, refreshToken} = await readEigenweltConnection(location);
+  return account && (platformToken || refreshToken) && entitlements?.features.includes("client_mcp") ? account : null;
+}
+
 export async function readEigenweltEntitlementsView(config: ServerConfig): Promise<EigenweltEntitlementsView> {
   const connection = await readEigenweltConnection(config);
   const { entitlements, account, platformURL, platformToken, refreshToken, refreshRequestId, refreshError } = connection;
@@ -431,9 +437,12 @@ async function persistConnection(
   const db = await connectionDb(config);
   const current = db.get(ACCOUNT_ROW_ID);
 
+  const previousAccount = decodeAccount(current?.accountJson ?? null);
+  const identityChanged = input.account !== undefined &&
+    (input.account?.orgId !== previousAccount?.orgId || input.account?.userId !== previousAccount?.userId);
   const nextEntitlementsJson =
     input.entitlements === undefined
-      ? current?.entitlementsJson ?? null
+      ? (identityChanged ? null : current?.entitlementsJson ?? null)
       : input.entitlements === null
         ? null
         : JSON.stringify(input.entitlements);

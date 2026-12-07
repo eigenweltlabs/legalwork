@@ -1,7 +1,9 @@
 import { useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import type { AssistantIcon } from "@legalwork/types/main-assistant";
+import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { useRequestsAvailable } from "../../requests/requests-access";
 import { AssistantAvatar } from "./assistant-appearance";
-import { BriefcaseBusiness, Timer, BookOpen, CalendarDays, Check, Clock, Files, FlaskConical, FolderOpen, GripVertical, House, Inbox, LayoutGrid, ListTodo, Loader2, MessageSquare, Mic, PenLine, Pin, SquarePen, Table2, TableProperties, Upload, Users, Workflow, X } from "lucide-react";
+import { BriefcaseBusiness, Timer, BookOpen, CalendarDays, Check, Clock, Files, FlaskConical, FolderOpen, GripVertical, House, Inbox, LayoutGrid, ListTodo, Loader2, MailOpen, MessageSquare, Mic, PenLine, Pin, SquarePen, Table2, TableProperties, Upload, Users, Workflow, X } from "lucide-react";
 import { LazyMotion, Reorder, domMax, useDragControls } from "motion/react";
 import { toast } from "@/components/ui/sonner";
 import { Button } from "@/components/ui/button";
@@ -14,6 +16,7 @@ import { readSidebarBrandLogo } from "../../../shell/sidebar-branding";
 import { changeOrgPolicySetting, useOrgPolicy } from "../../connections/org-policy";
 
 export const SIDEBAR_ITEMS = {
+  navRequests: { label: "requests.title", icon: MailOpen },
   navBackOffice: { label: "sidebar.backOffice", icon: BriefcaseBusiness },
   navTimeTracking: { label: "timesheets.workspace_title", icon: Timer },
   navHome: { label: "home.nav_label", icon: House },
@@ -40,8 +43,20 @@ export const SIDEBAR_ITEMS = {
   navEvaluations: { label: "sidebar.evals", icon: FlaskConical },
 };
 
-export function SidebarCustomization({ assistantIcon, onDone }: { assistantIcon?: AssistantIcon; onDone: () => void }) {
+export function SidebarCustomization({ client, workspaceId, assistantIcon, onDone }: {
+  client: LegalworkServerClient | null;
+  workspaceId: string;
+  assistantIcon?: AssistantIcon;
+  onDone: () => void;
+}) {
   const { config, update } = useShellConfig();
+  const requestsAvailable = useRequestsAvailable(client, workspaceId);
+  const mainActions = config.navOrder.filter(key => key !== "navRequests" || requestsAvailable);
+  const reorderMainActions = (ordered: ShellNavKey[]) => {
+    // Leave unavailable apps in their saved slots when reordering the visible ones.
+    let index = 0;
+    update({ navOrder: config.navOrder.map(key => mainActions.includes(key) ? ordered[index++] : key) });
+  };
   const options = <K extends ShellNavKey | ChatSectionKey | ProjectNavKey>(keys: K[], change: (keys: K[]) => void, label: string, extra?: ReactNode) => (
     <div className="mt-3">
       <h3 className="px-2 pb-1 text-xs text-muted-foreground">{label}</h3>
@@ -74,7 +89,7 @@ export function SidebarCustomization({ assistantIcon, onDone }: { assistantIcon?
         </div>
         <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto">
         <LazyMotion features={domMax}>
-          {options(config.navOrder, navOrder => update({ navOrder }), t("sidebar.main_actions"))}
+          {options(mainActions, reorderMainActions, t("sidebar.main_actions"))}
           {options(config.chatSectionOrder.filter(key => key !== "navNewChat"), chatSectionOrder => update({ chatSectionOrder: ["navNewChat", ...chatSectionOrder] }), t("sidebar.chat_sections"),
             <VisibilityToggle checked={config.navNewChat} onCheckedChange={navNewChat => update({ navNewChat })}>
               <SquarePen className="size-[18px] shrink-0" strokeWidth={1.5} /><span className="truncate">{t("projects.new_chat")}</span>
