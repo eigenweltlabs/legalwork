@@ -211,6 +211,14 @@ await store.write(settings);
 // Recreate the service with this settings snapshot after saving changes.
 ```
 
+The built-in `cloud-ocr` engines (`google-document-ocr-eu`, `google-document-ocr-us`)
+are not custom models: they store no endpoint or key and cannot be edited.
+`cloud-ocr.ts` asks the platform's `GET /api/desktop/ocr` which model the firm's
+region offers, then posts one PNG page (at most 8 MiB, re-encoded if needed) to
+the member's own gateway at `/v1/ocr/google-document-ai` with the subscription
+key. Only 429, 502 and 503 are retried; the gateway answers those before charging.
+The result is text only, without regions.
+
 Custom models support three explicit API types:
 
 - `chat-completions`: vision Chat Completions with inline image data, `max_tokens`,
