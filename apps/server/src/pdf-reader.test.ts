@@ -143,3 +143,29 @@ test("cancellation interrupts OCR and does not become a successful partial read"
   await expect(state.reader.read(await document(), { ocr: true, pages: [3] }, controller.signal)).rejects.toThrow();
   expect(state.calls).toEqual([3]);
 });
+
+test("remote OCR reads several pages of one scan at once, within the engine's limit, in page order", async () => {
+  const pdf = await PDFDocument.create();
+  for (let index = 0; index < 7; index++) pdf.addPage([200, 200]).drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(0, 0, 0) });
+  const bytes = await pdf.save();
+  async function read(execution: "remote" | "local") {
+    let active = 0, peak = 0;
+    const reader = new PdfReader({ async serviceSnapshot() {
+      return { fingerprint: execution, service: new OcrService([{ info: { id: "test", label: "Test", model: "test", execution, regions: false, languages: null, warnings: [], concurrentPages: 3 },
+        async recognize(page) {
+          peak = Math.max(peak, ++active);
+          await new Promise(resolve => setTimeout(resolve, 20 + (7 - page.pageNumber) * 5));
+          active--;
+          return { text: `Recognized page ${page.pageNumber}`, regions: [], truncated: false };
+        },
+      }], "test") };
+    } });
+    const result = await reader.read(bytes, { ocr: true }, signal());
+    return { result, peak };
+  }
+  const remote = await read("remote");
+  expect(remote.peak).toBe(3);
+  expect(remote.result.complete).toBe(true);
+  expect(remote.result.pages.map(page => page.text)).toEqual([1, 2, 3, 4, 5, 6, 7].map(number => `Recognized page ${number}`));
+  expect((await read("local")).peak).toBe(1);
+});
