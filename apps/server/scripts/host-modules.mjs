@@ -14,6 +14,7 @@ export const HOST_MODULES = [
   "file-storage/oauth/vault.js", // electron/runtime.mjs credentialVault()
   "browser-passwords.js", // electron/runtime.mjs browserPasswords(), server-process-host.mjs
   "support-ticket.js", // electron/runtime.mjs startupSupport()
+  "eigenwelt-connection-store.js", // electron/runtime.mjs startupRequestsAccount() (in-process server only)
   "word-addin.js", // electron/office-addin-manager.mjs; runtime.mjs locateServerDistDir() looks for it
   "desktop-release.js", // electron/runtime.mjs desktopReleaseChannels()
   "windows-native/index.js", // electron/windows-native.mjs loadWindowsNative()
