@@ -12,6 +12,15 @@ export function isLoopbackOcrEndpoint(value: string): boolean {
 export const localEngineSchema = z.strictObject({
   ...identity, kind: z.literal("local"), model: z.enum(["pp-ocrv6-small", "paddleocr-vl-1.6"]),
 });
+/** Google Document OCR through the member's Eigenwelt gateway. No endpoint or key is stored. */
+export const CLOUD_OCR_MODELS = ["google-document-ocr-eu", "google-document-ocr-us"] as const;
+export const cloudEngineSchema = z.strictObject({
+  ...identity, kind: z.literal("cloud-ocr"), model: z.enum(CLOUD_OCR_MODELS),
+});
+export const cloudEngines: CloudEngineSettings[] = [
+  { id: "cloud-google-eu", label: "Google Document OCR (EU)", kind: "cloud-ocr", model: "google-document-ocr-eu" },
+  { id: "cloud-google-us", label: "Google Document OCR (US)", kind: "cloud-ocr", model: "google-document-ocr-us" },
+];
 export const serverEngineSchema = z.strictObject({
   ...identity, kind: z.enum(["chat-completions", "mistral-ocr", "paddleocr"]), model: z.string().trim().min(1).max(200),
   /** Full endpoint, not a provider base URL. HTTPS, or loopback HTTP for self-hosted services. */
@@ -29,7 +38,8 @@ export const settingsSchema = z.strictObject({
   version: z.literal(1),
   defaultEngineId: identity.id,
   pageTimeoutMs: z.number().int().min(1).max(600000).default(120000),
-  engines: z.array(z.discriminatedUnion("kind", [localEngineSchema, serverEngineSchema])).min(1).max(32),
+  // 32 custom or firm engines plus the built-in local and cloud ones.
+  engines: z.array(z.discriminatedUnion("kind", [localEngineSchema, cloudEngineSchema, serverEngineSchema])).min(1).max(64),
 }).superRefine((settings, context) => {
   const ids = settings.engines.map((engine) => engine.id);
   if (new Set(ids).size !== ids.length) context.addIssue({ code: "custom", message: "Duplicate OCR engine ID" });
@@ -38,11 +48,13 @@ export const settingsSchema = z.strictObject({
 export type OcrSettings = z.infer<typeof settingsSchema>;
 export type LocalEngineSettings = z.infer<typeof localEngineSchema>;
 export type ServerEngineSettings = z.infer<typeof serverEngineSchema>;
+export type CloudEngineSettings = z.infer<typeof cloudEngineSchema>;
 
 export function defaultOcrSettings(): OcrSettings {
   return settingsSchema.parse({ version: 1, defaultEngineId: "local-fast", engines: [
     { id: "local-fast", label: "Fast · Local", kind: "local", model: "pp-ocrv6-small" },
     { id: "local-quality", label: "Higher quality · Local", kind: "local", model: "paddleocr-vl-1.6" },
+    ...cloudEngines,
   ] });
 }
 
@@ -50,7 +62,12 @@ export function defaultOcrSettings(): OcrSettings {
 export class OcrSettingsStore {
   constructor(readonly path: string) {}
   async read(): Promise<OcrSettings> {
-    try { return settingsSchema.parse(JSON.parse(await readFile(this.path, "utf8"))); }
+    try {
+      const saved = settingsSchema.parse(JSON.parse(await readFile(this.path, "utf8")));
+      // Settings saved before cloud OCR existed gain the built-in cloud engines.
+      const missing = cloudEngines.filter(engine => !saved.engines.some(each => each.id === engine.id));
+      return missing.length ? settingsSchema.parse({ ...saved, engines: [...saved.engines, ...missing] }) : saved;
+    }
     catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return defaultOcrSettings();
       throw new OcrError("invalid-input", "The saved OCR configuration could not be read.");

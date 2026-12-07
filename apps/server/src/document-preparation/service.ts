@@ -59,6 +59,15 @@ async function snapshot(ocr: OcrManager): Promise<Snapshot> {
   if (!engine) throw new ApiError(400, "ocr_not_ready", "Choose an OCR model in Settings → AI Providers.");
   if (engine.kind === "local" && (ocr.runtime.busy || !await ocr.runtime.ready(engine.model)))
     throw new ApiError(400, "ocr_not_ready", "Download the selected OCR model in Settings → AI Providers, then retry the review.");
+  if (engine.kind === "cloud-ocr") {
+    if (await ocr.cloud?.status(engine.model) !== "ready")
+      throw new ApiError(400, "ocr_not_ready", "Sign in with your Eigenwelt account to use the selected cloud OCR model, or choose another in Settings → AI Providers.");
+    // The managed engine resolves the account for each page; no key is pinned here.
+    return {
+      service: createConfiguredOcrService({ ...settings, engines: [engine] }, { localRuntime: ocr.runtime.local, resolveApiKey: async () => undefined, cloudRuntime: ocr.cloud }),
+      fingerprint: digest(JSON.stringify(engine)),
+    };
+  }
   const key = engine.kind !== "local" && engine.apiKeyRef !== null ? await ocr.vault.get(engine.apiKeyRef) : undefined;
   if (engine.kind !== "local" && engine.apiKeyRef !== null && !key)
     throw new ApiError(400, "ocr_key_required", "Add the selected model's API key in Settings → AI Providers, then retry.");
