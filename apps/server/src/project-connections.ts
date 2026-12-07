@@ -11,6 +11,7 @@ import { canonicalFilePath } from "./file-write-lock.js";
 import { legalStorage } from "./legal-storage/client.js";
 import { allowMirrorDeletions, mirrorHeldDeletions, mirrorPending, noteOpenedFolder, onMirrorReady, openedFolders, resolveMirror, setMirrorDemand, syncMirrors } from "./legal-storage/mirrors.js";
 import { commitRegisteredEngineProjects } from "./project-engine-registration.js";
+import { activeEngineProjects } from "./legalwork-runtime-config.js";
 import { hashFile, syncExcluded } from "./project-file-sync.js";
 import { moveFileAcrossVolumes } from "./project-storage-file-move.js";
 import { allowCloudMirrorDeletions, cloudMirrorHeldDeletions, cloudMirrorPending, resolveCloudMirror, setCloudMirrorDemand, syncCloudMirrors } from "./legal-storage/cloud-mirrors.js";
@@ -194,6 +195,13 @@ async function moveInto(source: string, target: string): Promise<void> {
 /** Where each project's folders were last published to the engine. */
 const published = new Map<string, string>();
 
+/**
+ * Whether a project's engine rules are published now: always, unless the
+ * engine takes projects on demand and this one is not in use yet; it reads
+ * its folders as they are then on its first use.
+ */
+const engineHas = (config: ServerConfig, workspace: WorkspaceInfo) => !config.engineProjectsOnDemand || activeEngineProjects(config).some((item) => item.id === workspace.id);
+
 /** Mirrors come and go (synced first, access given or ended): each project's content path and engine rules follow. */
 export async function settleProjects(config: ServerConfig): Promise<void> {
   mirrors.delete(config);
@@ -202,7 +210,7 @@ export async function settleProjects(config: ServerConfig): Promise<void> {
     if (!folders.length) continue;
     const paths = JSON.stringify(folders.map((folder) => [folder.localPath, folder.readOnly]));
     const settled = await settleContentPath(config, workspace);
-    if (settled === workspace && published.has(workspace.id) && published.get(workspace.id) !== paths) await commitRegisteredEngineProjects(config, async () => undefined, workspace);
+    if (settled === workspace && published.has(workspace.id) && published.get(workspace.id) !== paths && engineHas(config, workspace)) await commitRegisteredEngineProjects(config, async () => undefined, workspace);
     published.set(workspace.id, paths);
   }
 }
@@ -249,7 +257,7 @@ export async function connectionsChanged(config: ServerConfig, workspace: Worksp
   await refreshMirrorDemand(config);
   const settled = await settleContentPath(config, workspace);
   // The engine's folder rules are derived from the connections (legalwork-runtime-config.ts).
-  if (settled === workspace) await commitRegisteredEngineProjects(config, async () => undefined, workspace);
+  if (settled === workspace && engineHas(config, workspace)) await commitRegisteredEngineProjects(config, async () => undefined, workspace);
   return settled;
 }
 

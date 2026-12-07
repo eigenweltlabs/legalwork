@@ -948,6 +948,7 @@ async function syncRecordings(
     includes: (path) => /^recordings\//i.test(path),
     reconcile: !uploadOnly,
     signal: client.signal,
+    hash: (file) => hashInWorker(file.abs, client.signal),
     allowDeletions: link.allowDeletions,
     label: runner.name ?? "LegalWork",
     maxFileBytes: PROJECT_MAX_FILE_BYTES,

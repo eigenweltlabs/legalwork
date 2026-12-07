@@ -45,6 +45,7 @@ export type HostCalls = {
   recorderListProjectRecordings: Call<[projectId: string], ProjectRecording[]>;
   recorderReadProjectRecording: Call<[projectId: string, id: string], Pick<AudioRecordingDetail, "segments"> | null>;
   recorderExportProjectRecording: Call<[projectId: string, id: string, projectRoot: string], boolean>;
+  recorderShareProjectRecordings: Call<[projectId: string, folder: string, known: string[], by: string | null], string[]>;
   recorderStatus: Call<[workspacePath: string], LiveTranscriptStatus>;
   recorderSetLiveTranscript: Call<[enabled: boolean, workspacePath: string], LiveTranscriptStatus>;
 };

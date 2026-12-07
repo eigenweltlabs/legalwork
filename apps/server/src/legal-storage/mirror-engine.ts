@@ -1,4 +1,5 @@
 import { watch, type FSWatcher } from "node:fs";
+import { hashInWorker } from "../file-hash-worker.js";
 import { mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -411,6 +412,8 @@ async function round(kind: MirrorKind, config: ServerConfig, set: MirrorSet, mir
       const result = await syncProjectFiles({
         root: dir, stateRoot: kind.stateDir(config, mirror.id), remote: view.remote, base: store.base(mirror.id), includes: view.includes, reconcile: true, signal,
         allowDeletions: store.takeAllowDeletions(mirror.id), label: account?.userName?.trim() || account?.userEmail?.trim() || "LegalWork", maxFileBytes: PROJECT_MAX_FILE_BYTES,
+        // Hashed off the service's own thread, as project sync does: a large folder must not hold up its requests.
+        hash: (file) => hashInWorker(file.abs, signal),
       });
       await syncFolders({ dir, remote: view.remote, agreed: store.folders(mirror.id), before, includes: view.includes, readOnly: view.readOnly });
       if (signal.aborted) return;

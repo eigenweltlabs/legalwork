@@ -109,6 +109,7 @@ export const hostCallOutputs: { [K in keyof HostCalls]: z.ZodType<HostCalls[K]["
   recorderListProjectRecordings: z.custom<ProjectRecording[]>(Array.isArray),
   recorderReadProjectRecording: z.custom<Pick<AudioRecordingDetail, "segments"> | null>(value => value === null || isObject(value)),
   recorderExportProjectRecording: z.boolean(),
+  recorderShareProjectRecordings: z.array(z.string()),
   recorderStatus: liveTranscriptStatus,
   recorderSetLiveTranscript: liveTranscriptStatus,
 };
