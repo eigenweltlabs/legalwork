@@ -26,6 +26,12 @@ export function unreadSession(state: Pick<InboxState, "entries" | "readAt" | "tr
 export function unreadWorkspace(state: Pick<InboxState, "entries" | "readAt" | "trackingStartedAt">, workspaceId?: string) {
   return Boolean(workspaceId) && Object.values(state.entries).some(entry => entry.workspaceId === workspaceId && unreadSession(state, entry.sessionId));
 }
+/** A project's unread state: from its loaded chat list, or from the inbox while its list is not loaded. */
+export function projectChatsUnread(state: Pick<InboxState, "entries" | "readAt" | "trackingStartedAt">, visibleSessions: Array<{ id: string }>, workspaceId?: string) {
+  return visibleSessions.length
+    ? visibleSessions.some(session => unreadSession(state, session.id))
+    : unreadWorkspace(state, workspaceId);
+}
 export function runningWorkspace(state: Pick<InboxState, "entries">, workspaceId: string) {
   return Object.values(state.entries).some(entry => entry.workspaceId === workspaceId && (entry.status === "busy" || entry.status === "retry"));
 }

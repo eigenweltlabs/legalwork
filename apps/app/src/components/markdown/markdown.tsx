@@ -6,7 +6,6 @@ import { projectViewTab } from "@/react-app/domains/session/panel/panel-tab-stor
 import { isBackOfficePath } from "@/react-app/domains/back-office/back-office-navigation";
 /** @jsxImportSource react */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
 import { Marked, type Tokens } from "marked";
 import { markedEmoji } from "marked-emoji";
 import { useNavigate } from "react-router-dom";
@@ -336,7 +335,7 @@ type MarkdownBlockInnerProps = {
   streaming?: boolean;
   highlightQuery?: string;
 } & Omit<
-  React.ComponentProps<typeof motion.div>,
+  React.ComponentProps<"div">,
   "ref" | "className" | "children" | "dangerouslySetInnerHTML"
 >;
 
@@ -575,7 +574,7 @@ function MarkdownBlockInner({
 
   return (
     <>
-      <motion.div
+      <div
         ref={rootRef}
         className={cn("markdown-content max-w-none text-foreground", className)}
         dangerouslySetInnerHTML={innerHtml}

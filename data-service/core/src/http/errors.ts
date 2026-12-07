@@ -70,8 +70,10 @@ export function intakeJson(body: unknown, status = 200): Response {
 const rateWindows = new Map<string, { startedAt: number; count: number }>();
 const RATE_WINDOW_MS = 60_000;
 // `transfer` is the project document sync: a first sync of an Akte is one
-// request per file and chunk, far more than a person's writes.
-const RATE_LIMITS = { read: 120, write: 30, ingest: 60, transfer: 1200 } as const;
+// request per file and chunk, far more than a person's writes. `batch` is its
+// second version (…/sync/plan and …/sync/commit): one request carries up to
+// 500 files, so 120 a minute only stops a runaway loop.
+const RATE_LIMITS = { read: 120, write: 30, ingest: 60, transfer: 1200, batch: 120 } as const;
 
 export function enforceIntakeRateLimit(
   scope: string,

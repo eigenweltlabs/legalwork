@@ -51,6 +51,17 @@ describe("Markdown wiki store", () => {
     const fresh = f.config.workspaces.find(item => item.id === created.workspaceId)!;
     expect(created.root).toBe(join(fresh.path, "files"));
   });
+  test("a wiki created in its own project home is local again after a restart, with nothing left to migrate", async () => {
+    const f = await fixture(); f.config.projectsDirectory = join(f.root, "homes");
+    const created = await f.store.create({ name: "Legal Research", template: "blank" });
+    // The next launch starts from the saved registry only (server.json has no entry for the wiki).
+    const restarted: ServerConfig = { ...f.config, workspaces: [], authorizedRoots: [] };
+    const store = new WikiStore(restarted); stores.push(store);
+    await store.list({ publish: false });
+    const workspace = restarted.workspaces.find(item => item.id === created.workspaceId);
+    expect(workspace).toMatchObject({ path: join(f.config.projectsDirectory, created.workspaceId), contentPath: created.root });
+    expect(restarted.workspaces.some(item => !item.contentPath)).toBe(false);
+  });
   test("contributions flatten legacy paths, resolve collisions without overwrites and recover completed publication", async () => {
     const { store } = await fixture(), wiki = await store.create({ name: "Research", template: "blank" });
     const assets = [{ path: "Sources/old-draft/a.pdf", data: Buffer.from("A") }, { path: "Sources/old-draft/b.pdf", data: Buffer.from("B") }];
@@ -472,6 +483,43 @@ test("full text search ranks titles, finds deep body passages, phrases, prefixes
   expect((await store.search(wiki.id, "Übertragung")).map(page => page.path)).toEqual(["A.md"]);
   expect(await store.search(wiki.id, '" OR * NEAR( --')).toEqual([]);
   expect(await store.search(wiki.id, "!!!")).toEqual([]);
+});
+
+test("search stops at 500 ranked pages, cuts excerpts only for them and returns the snapshot's resolved pages", async () => {
+  const { store } = await fixture(), wiki = await store.create({ name: "Large search", template: "blank" });
+  for (let i = 0; i < 620; i++) await store.write(wiki.id, `Pages/P${String(i).padStart(3, "0")}.md`, `# Page ${i}\n\nAudit clause ${i}. See [[Pages/P000]].\n`, "");
+  const hits = await store.search(wiki.id, "audit");
+  expect(hits).toHaveLength(500);
+  expect(hits.every(hit => hit.excerpt.includes("Audit clause"))).toBe(true);
+  const snapshot = await store.snapshot(wiki.id), page = snapshot.pages.find(item => item.path === hits[0].path)!;
+  expect({ ...hits[0], score: undefined, excerpt: undefined }).toEqual({ ...page, score: undefined, excerpt: undefined });
+  expect(hits[0].links[0]).toMatchObject({ target: "Pages/P000.md", resolved: true });
+  expect((await store.search(wiki.id, "")).length).toBe(snapshot.pages.length);
+});
+
+test("search excerpts are cut around the first match, also deep inside a large page", async () => {
+  const { searchExcerpt } = await import("./store.js");
+  const long = "Opening words. " + "filler text here ".repeat(100000) + "the governing law of England applies " + "tail words ".repeat(100);
+  const excerpt = searchExcerpt(['"governing law"'])(long);
+  expect(excerpt).toContain("governing law of England");
+  expect(excerpt.startsWith(" … ")).toBe(true);
+  expect(excerpt.endsWith(" … ")).toBe(true);
+  expect(excerpt.length).toBeLessThan(600);
+  expect(searchExcerpt(["gover"])("# Title\n\nGoverning rules.")).toBe("# Title\n\nGoverning rules.");
+  expect(searchExcerpt(["zzz"])("No match here.")).toBe("No match here.");
+});
+
+test("the wiki list reuses a snapshot until the wiki changes", async () => {
+  const { store } = await fixture(), wiki = await store.create({ name: "Listed", template: "blank" });
+  await store.write(wiki.id, "A.md", "# A\n", "");
+  // File watcher events of the write above can arrive a little later and count as a change.
+  let first = await store.listedSnapshot(wiki.id);
+  for (let i = 0; i < 20; i++) { await new Promise(resolve => setTimeout(resolve, 50)); const next = await store.listedSnapshot(wiki.id); if (next === first) break; first = next; }
+  expect(await store.listedSnapshot(wiki.id)).toBe(first);
+  await store.write(wiki.id, "B.md", "# B\n", "");
+  const second = await store.listedSnapshot(wiki.id);
+  expect(second).not.toBe(first);
+  expect(second.wiki.pageCount).toBe(first.wiki.pageCount + 1);
 });
 
 test("forgetting and reattaching a default local wiki retains its engine workspace", async () => {

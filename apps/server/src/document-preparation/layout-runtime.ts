@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { z } from "zod";
 import { ocrResources } from "../ocr/runtime.js";
-import { WorkerProcess } from "../ocr/worker-process.js";
+import { sharedWorker, type WorkerProcess } from "../ocr/worker-process.js";
 import { OcrError, OCR_MAX_PAGE_BYTES, pageSchema } from "../ocr/types.js";
 import type { OcrPage } from "../ocr/types.js";
 import type { LocalOcrRuntime } from "../ocr/local.js";
@@ -78,7 +78,8 @@ export class LayoutRuntime {
 
   constructor(readonly runtime: LocalOcrRuntime) {}
 
-  close() { this.worker?.close(); }
+  // The shared layout worker stays loaded for the next job and exits when idle.
+  close() {}
 
   async ensure(signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
@@ -95,7 +96,7 @@ export class LayoutRuntime {
     await this.ensure(signal);
     const native = this.runtime.native;
     if (!native) throw new OcrError("runtime-unavailable", "Local document layout requires the bundled Node OCR runtime.");
-    this.worker ??= new WorkerProcess({
+    this.worker ??= sharedWorker({
       executable: native.executable, args: [join(ocrResources, "layout-worker.cjs"), "--model-dir", this.runtime.modelDirectory],
       env: { ...environment(), NODE_PATH: native.moduleDirectory, BUN_BE_BUN: "1" }, maxReply: 8 * 1024 * 1024,
       unavailable: "Local document layout requires the bundled Node OCR runtime.",

@@ -13,7 +13,13 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
  * covers is not polled; while it is not (still connecting, or a server
  * without sync events), the polling goes on as before.
  */
-export const useSyncEventsLive = create<{ live: boolean; metadata: boolean; baseUrl: string | null }>(() => ({ live: false, metadata: false, baseUrl: null }));
+export const useSyncEventsLive = create<{ live: boolean; metadata: boolean; baseUrl: string | null; connection: string | null }>(() => ({ live: false, metadata: false, baseUrl: null, connection: null }));
+
+let liveClient: LegalworkServerClient | null = null;
+/** The client of the window's open line, for requests that belong to it (live-subscriptions.ts). */
+export function syncEventsClient(): LegalworkServerClient | null {
+  return liveClient;
+}
 
 const listeners = new Set<(poke: SyncPoke) => void>();
 
@@ -23,6 +29,15 @@ export function onSyncPoke(listener: (poke: SyncPoke) => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/**
+ * How a screen re-reads what an event says changed: at once while the window
+ * is shown; while it is hidden (minimised) the data is only marked stale, and
+ * React Query reads it once when the window is shown again.
+ */
+export function refetchWhileShown(): "active" | "none" {
+  return typeof document !== "undefined" && document.visibilityState === "hidden" ? "none" : "active";
 }
 
 const RETRY_MS = 1_000;
@@ -46,6 +61,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export function useSyncEvents(client: LegalworkServerClient | null): void {
   const latest = useRef(client);
   latest.current = client;
+  liveClient = client;
   const baseUrl = client?.baseUrl ?? null;
   useEffect(() => {
     if (baseUrl === null) return;
@@ -58,17 +74,21 @@ export function useSyncEvents(client: LegalworkServerClient | null): void {
           await latest.current?.syncEvents((poke) => {
             heard = true;
             // The first event of every connection: from here on nothing is missed.
-            if (poke.resync) useSyncEventsLive.setState({ live: true, metadata: poke.metadata === true, baseUrl });
+            if (poke.resync) useSyncEventsLive.setState({ live: true, metadata: poke.metadata === true, baseUrl, connection: poke.connection ?? null });
             void syncBackOfficeCache(getReactQueryClient(), baseUrl, poke);
             const roots = [
               ...(poke.projects || poke.tasks || poke.policy || poke.hub || poke.sessions || poke.approvals || poke.reload || poke.resync ? ["calendar"] : []),
               ...(poke.reviews || poke.resync ? ["project-reviews"] : []),
               ...(poke.projectNotes || poke.projects || poke.resync ? ["project-notes"] : []),
-              ...(poke.suggestions || poke.resync ? ["wiki-suggestion", "wiki-suggestions"] : []),
+              ...(poke.projects || poke.resync ? ["main-assistant-profile"] : []),
+              ...(poke.policy || poke.backOffice || poke.resync ? ["time-tracking-profile"] : []),
+              ...(poke.hub || poke.policy || poke.resync ? ["storage-roots"] : []),
+              ...(poke.suggestions || poke.resync ? ["wiki-suggestion", "wiki-suggestions", "wiki-contributions"] : []),
               ...(poke.views || poke.resync ? ["ui-view", "ui-views"] : []),
               ...(poke.queues || poke.resync ? ["session-message-queue"] : []),
-              ...(poke.sessions || poke.resync ? ["scheduled-tasks", "scheduled-task"] : []),
+              ...(poke.sessions || poke.resync ? ["scheduled-tasks", "scheduled-task", "workday-active-chats"] : []),
               ...(poke.sandbox || poke.policy || poke.reload || poke.resync ? ["sandbox-default", "session-sandbox"] : []),
+              ...(poke.reload || poke.hub || poke.resync ? ["settings"] : []),
             ];
             for (const root of roots) void getReactQueryClient().invalidateQueries({ queryKey: [root] });
             for (const listener of listeners) listener(poke);
@@ -77,14 +97,14 @@ export function useSyncEvents(client: LegalworkServerClient | null): void {
           // Dropped, or a server without sync events: polled meanwhile, and tried again.
         }
         if (stop.signal.aborted) return;
-        useSyncEventsLive.setState({ live: false, metadata: false, baseUrl: null });
+        useSyncEventsLive.setState({ live: false, metadata: false, baseUrl: null, connection: null });
         backoff = heard ? RETRY_MS : Math.min(backoff * 2, MAX_RETRY_MS);
         await sleep(backoff, stop.signal);
       }
     })();
     return () => {
       stop.abort();
-      useSyncEventsLive.setState({ live: false, metadata: false, baseUrl: null });
+      useSyncEventsLive.setState({ live: false, metadata: false, baseUrl: null, connection: null });
     };
   }, [baseUrl]);
 }

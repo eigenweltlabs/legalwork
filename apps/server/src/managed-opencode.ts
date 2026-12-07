@@ -5,7 +5,8 @@ import { constants } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { OpenCode, type MigrationV1StatusOutput } from "@opencode/client";
-import { opencodeEngineIdentity, verifyOpencodeForExecution, type VerifiedOpencodeCandidate } from "@legalwork/opencode-release/candidate";
+import { opencodeEngineIdentity, type VerifiedOpencodeCandidate } from "@legalwork/opencode-release/candidate";
+import { verifyEngineBinaryForExecution, type EngineBinaryRecordOptions } from "./engine-binary-record.js";
 import { prepareManagedOpencodeService, type ManagedOpencodeServiceOptions } from "./managed-opencode-service.js";
 
 export type ManagedOpencodeServer = {
@@ -16,6 +17,8 @@ export type ManagedOpencodeServer = {
   running: () => boolean;
   execution: OpencodeExecutionSnapshot;
   close: () => Promise<void>;
+  /** Called once when the engine exits without close(): a crash or an external kill. */
+  onUnexpectedExit?: (listener: () => void) => void;
 };
 
 export type OpencodeExecutionEnvEntry = {
@@ -273,6 +276,8 @@ export async function createManagedOpencodeServer(options: {
   bin?: string;
   /** Host-only verified artifact; never sourced from HTTP or authored config. */
   candidateBuild?: VerifiedOpencodeCandidate;
+  /** Host-only: remember a passed full binary check (engine-binary-record.ts). */
+  binaryRecord?: EngineBinaryRecordOptions;
   cwd: string;
   hostname?: string;
   port?: number;
@@ -339,7 +344,7 @@ export async function createManagedOpencodeServer(options: {
     const port = options.port ?? (await findFreePort(hostname, options.excludedPorts));
     const args = ["serve", ...(options.service ? ["--service"] : options.parentLease ? ["--stdio"] : []), "--hostname", hostname, "--port", String(port), "--cors", "*"];
     if (options.logLevel) args.push("--log-level", options.logLevel);
-    const expectedVersion = await verifyOpencodeForExecution(command, options.candidateBuild);
+    const expectedVersion = await verifyEngineBinaryForExecution(command, options.candidateBuild, options.binaryRecord);
     options.signal?.throwIfAborted();
     const child: ChildProcess = spawn(command, args, {
       cwd: options.cwd,
@@ -366,11 +371,17 @@ export async function createManagedOpencodeServer(options: {
       options.onAuthenticated?.({ url, username, password, pid: child.pid ?? null });
       await waitForMigration(child, url, username, password, options.signal, options.onMigrationProgress);
       options.signal?.removeEventListener("abort", abortStartup);
-      child.once("exit", (code, signal) => {
-        if (!closing) {
-          console.error(`[managed-opencode] engine exited after startup (code ${code}, signal ${signal})${lastStderr.trim() ? `: ${lastStderr.trim()}` : ""}`);
-        }
-      });
+      const exitListeners: Array<() => void> = [];
+      let crashed = false;
+      const unexpectedExit = () => {
+        if (closing) return;
+        crashed = true;
+        console.error(`[managed-opencode] engine exited after startup (code ${child.exitCode}, signal ${child.signalCode})${lastStderr.trim() ? `: ${lastStderr.trim()}` : ""}`);
+        for (const listener of exitListeners.splice(0)) listener();
+      };
+      // The child can exit between migration and this line; never miss that exit.
+      if (child.exitCode !== null || child.signalCode !== null) unexpectedExit();
+      else child.once("exit", unexpectedExit);
       return {
         url,
         username,
@@ -382,6 +393,7 @@ export async function createManagedOpencodeServer(options: {
           closing = true;
           return terminate();
         },
+        onUnexpectedExit: (listener) => { if (crashed) listener(); else exitListeners.push(listener); },
       };
     } catch (error) {
       options.signal?.removeEventListener("abort", abortStartup);

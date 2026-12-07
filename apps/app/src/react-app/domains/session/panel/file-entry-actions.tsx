@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Copy, Link2, MoreHorizontal, Pin } from "lucide-react";
 import type { ProjectFileSource } from "@legalwork/types/project-files";
 import { projectFileSourceKey, writeProjectFilesDrag } from "@/app/lib/project-file-drag";
@@ -23,6 +23,17 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
   const key = pin ? filePinKey(pin) : source ? projectFileSourceKey(source) : undefined;
   const { selection, element, selected } = useFileSelectionItem(key && onOpen ? { key, name, pin, source, file, open: onOpen } : null);
   const [transfer, setTransfer] = useState<"copy" | "link" | null>(null);
+  // An explicit label element: without one the checkbox looks for a <label> after every render (`element.labels`), per row.
+  const labelId = useId();
+  // A list row's checkbox and menu are mounted when the row is first pointed at or focused (or while files are
+  // selected), not for every row scrolled past. A stand-in that took focus hands it to the real control.
+  const [menuMounted, setMenuMounted] = useState(false);
+  const focusTarget = useRef<string | null>(null);
+  useEffect(() => {
+    if (!menuMounted || !focusTarget.current) return;
+    element.current?.querySelector<HTMLElement>(focusTarget.current)?.focus();
+    focusTarget.current = null;
+  }, [menuMounted, element]);
   const pins = useFilePins();
   const pinned = Boolean(pin && pins.some(item => filePinKey(item) === filePinKey(pin)));
   const fileActions: Action[] = [...(source ? [
@@ -38,14 +49,17 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
     const Separator = context ? ContextMenuSeparator : DropdownMenuSeparator;
     return entries.map((entry, index) => entry === "separator" ? <Separator key={index} /> : <Item key={index} disabled={entry.disabled} variant={entry.destructive ? "destructive" : "default"} onClick={entry.onClick}>{entry.icon}{entry.label}</Item>);
   };
-  const menu = <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={t("project_browser.file_actions", { name })}><MoreHorizontal className="size-4" /></Button>} /><DropdownMenuContent align="end">{content(false)}</DropdownMenuContent></DropdownMenu>;
+  const menuLabel = t("project_browser.file_actions", { name });
+  const menu = <DropdownMenu><DropdownMenuTrigger render={<Button data-file-actions-trigger variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={menuLabel}><MoreHorizontal className="size-4" /></Button>} /><DropdownMenuContent align="end">{content(false)}</DropdownMenuContent></DropdownMenu>;
   if (toolbar) return menu;
+  const rowMenu = menuMounted ? menu : <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={menuLabel} aria-haspopup="menu" onFocus={() => { focusTarget.current = "[data-file-actions-trigger]"; }}><MoreHorizontal className="size-4" /></Button>;
   if (contextOnly) return <ContextMenu>
     <ContextMenuTrigger render={<div className={className} />}>{children}</ContextMenuTrigger>
     <ContextMenuContent>{content(true)}</ContextMenuContent>
   </ContextMenu>;
   return <><ContextMenu>
     <ContextMenuTrigger render={<div ref={element} className={cn("group/file-entry flex min-w-0 items-center rounded-lg hover:bg-muted/40", selected && "bg-primary/10 ring-1 ring-inset ring-primary/25", className)} />} onContextMenu={event => event.stopPropagation()}
+      onPointerEnter={() => setMenuMounted(true)} onFocus={() => setMenuMounted(true)}
       onDragStart={event => {
         if (!selected || !selection || selection.items.length < 2) return;
         const sources = selection.items.flatMap(item => item.source ? [item.source] : []);
@@ -57,14 +71,17 @@ export function FileEntryActions({ children, name, actions, pin, source, file, o
           writeWorkspaceFileMove(event.dataTransfer, { baseUrl: first.client.baseUrl, workspaceId: first.workspaceId, paths: files.map(file => file.path) });
         }
       }}>
-      {selection && key && onOpen && <Checkbox className="ml-2 mr-1" aria-label={t("project_browser.select_item", { name })} checked={selected} onCheckedChange={(_checked, details) => selection.toggle(key, details.event instanceof MouseEvent && details.event.shiftKey, element.current)} />}
+      {selection && key && onOpen && <span id={labelId} hidden>{t("project_browser.select_item", { name })}</span>}
+      {selection && key && onOpen && (menuMounted || selection.ids.length > 0
+        ? <Checkbox className="ml-2 mr-1" aria-labelledby={labelId} checked={selected} onCheckedChange={(_checked, details) => selection.toggle(key, details.event instanceof MouseEvent && details.event.shiftKey, element.current)} />
+        : <span role="checkbox" aria-checked="false" aria-labelledby={labelId} tabIndex={0} className="ml-2 mr-1 size-4 shrink-0 rounded-[5px] bg-input/90" onFocus={() => { focusTarget.current = '[data-slot="checkbox"]'; }} />)}
       <div className="min-w-0 flex-1" onClickCapture={event => {
         if (selection && key && onOpen && (event.metaKey || event.ctrlKey || event.shiftKey || selection.ids.length)) {
           event.preventDefault(); event.stopPropagation(); selection.toggle(key, event.shiftKey, element.current);
         }
       }} onDoubleClickCapture={event => { if (selection?.ids.length) { event.preventDefault(); event.stopPropagation(); } }}>{children}</div>
       {pinned && <Pin className="size-3 shrink-0 fill-current text-muted-foreground" aria-label={t("project_browser.pinned")} />}
-      {menu}
+      {rowMenu}
     </ContextMenuTrigger>
     <ContextMenuContent>{content(true)}</ContextMenuContent>
   </ContextMenu>{transfer && source && <ProjectFileTransfer sources={[source]} initialMode={transfer} folder="" onClose={() => setTransfer(null)} />}</>;

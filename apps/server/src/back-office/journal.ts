@@ -28,7 +28,6 @@ import {
   signBackOfficeAudit,
   verifyBackOfficeAuditEntry,
   verifyBackOfficeAuditProof,
-  chainHeadOfVerifiedProofs,
 } from "./audit-integrity.js";
 import type { BackOfficeAuditStorage } from "./audit-storage.js";
 
@@ -93,6 +92,18 @@ const auditedTables = [
 ] satisfies { table: string; kind: Pending["kind"]; target: string }[];
 type Pending = z.infer<typeof PendingSchema>;
 type Json = z.infer<typeof JsonSchema>;
+type VerifiedStream = {
+  sequence: number;
+  hash: string;
+  tail: string;
+  revoked: boolean;
+  states: Map<string, string>;
+  expected: Map<string, string>;
+};
+type Verified = { streams: Map<string, VerifiedStream>; captured: number };
+function auditedKind(kind: string) {
+  return auditedTables.find((table) => table.kind === kind);
+}
 
 function parseJson(value: string | null): Json {
   return value === null ? null : JsonSchema.parse(JSON.parse(value));
@@ -131,6 +142,67 @@ function unseal(value: string, key: Buffer) {
   );
 }
 
+// `entityId` and `captured` (the entry was appended from a captured row
+// change, not a baseline or revocation) are known only with the content key.
+type AuthenticatedEntry = { digest: string; proof: BackOfficeAuditProof; revoked: boolean; entityId: string | null; captured: boolean | null };
+// Cache only public commitments. A changed proof, ciphertext, scope, row
+// identity or encryption key must pass full authentication again.
+const authenticatedEntries = new WeakMap<SqliteHandle, Map<string, AuthenticatedEntry>>();
+function authenticatedEntriesOf(db: SqliteHandle) {
+  let entries = authenticatedEntries.get(db);
+  if (!entries) authenticatedEntries.set(db, entries = new Map());
+  return entries;
+}
+function entryDigest(scope: string, keyHash: string | null, row: z.infer<typeof RowSchema>) {
+  return backOfficeAuditDigest(JSON.stringify([scope, keyHash, row.stream_id, row.sequence, row.event_id, row.proof, row.sealed]));
+}
+/** Signature, decryption and identity of one journal entry. */
+function authenticateEntry(scope: string, keyHash: string | null, key: Buffer | null, row: z.infer<typeof RowSchema>): AuthenticatedEntry {
+  const rawProof = JSON.parse(row.proof);
+  const entry = key ? verifyBackOfficeAuditEntry({ proof: rawProof, payload: unseal(row.sealed, key) }) : null;
+  const proof = entry?.proof ?? verifyBackOfficeAuditProof(rawProof);
+  if (proof.streamId !== row.stream_id || proof.sequence !== row.sequence || proof.eventId !== row.event_id ||
+      proof.scopeKey !== backOfficeAuditScopeKey(scope) || (entry && entry.payload.scope !== scope))
+    throw new Error("Back Office journal row identity differs from its signed proof.");
+  return {
+    digest: entryDigest(scope, keyHash, row), proof, revoked: entry?.payload.action === "cache.revoke",
+    entityId: entry?.payload.entityId ?? null,
+    captured: entry ? Boolean(auditedKind(entry.payload.entityType)) && !entry.payload.action.startsWith("baseline.") : null,
+  };
+}
+
+/**
+ * Authenticates the journal's entries (signatures and decryption, most of a
+ * full verification's time) in slices of a few milliseconds, so other requests
+ * are answered meanwhile. It verifies nothing less and nothing is accepted from
+ * it on its own: the store still runs the full verification before it can be
+ * used, and takes an entry checked here only while its row, scope and key are
+ * byte-for-byte unchanged (the same rule as for entries verified earlier in
+ * this process). A failure stops here; the full verification reports it.
+ */
+export async function authenticateBackOfficeJournalInSlices(db: SqliteHandle, storage: BackOfficeAuditStorage, sliceMs = 10) {
+  if (!db.get("SELECT name FROM sqlite_master WHERE type='table' AND name='bo_journal_entries'")) return;
+  const authenticated = authenticatedEntriesOf(db);
+  let sliceStart = performance.now();
+  try {
+    for (const stream of db.all("SELECT * FROM bo_journal_streams ORDER BY rowid").map(row => StreamSchema.parse(row))) {
+      const key = storage.key(stream.stream_id);
+      const keyHash = key ? backOfficeAuditDigest(key.toString("hex")) : null;
+      for (const row of db.all("SELECT * FROM bo_journal_entries WHERE stream_id=? ORDER BY sequence", [stream.stream_id]).map(row => RowSchema.parse(row))) {
+        const slot = row.stream_id + ":" + row.sequence;
+        if (authenticated.get(slot)?.digest !== entryDigest(stream.scope, keyHash, row))
+          authenticated.set(slot, authenticateEntry(stream.scope, keyHash, key, row));
+        if (performance.now() - sliceStart > sliceMs) {
+          await new Promise(resolve => setImmediate(resolve));
+          sliceStart = performance.now();
+        }
+      }
+    }
+  } catch {
+    // The full verification authenticates this entry again and reports why it failed.
+  }
+}
+
 export class BackOfficeJournal {
   private changed = new Set<string>();
   private eraseAfterCommit = new Set<string>();
@@ -141,19 +213,17 @@ export class BackOfficeJournal {
   private prospectiveHeads = new Map<string, BackOfficeAuditHead>();
   private admittedKeys = new Map<string, string | null>();
   private admittedHeads = new Map<string, BackOfficeAuditHead>();
-  // Cache only public commitments. A changed proof, ciphertext, scope, row
-  // identity or encryption key must pass full authentication again.
-  private readonly authenticated = new Map<string, { digest: string; proof: BackOfficeAuditProof; revoked: boolean }>();
+  private readonly authenticated: Map<string, AuthenticatedEntry>;
   private readonly batchKeys = new Map<string, Buffer>();
-  private entryDigest(scope: string, keyHash: string | null, row: z.infer<typeof RowSchema>) {
-    return backOfficeAuditDigest(JSON.stringify([scope, keyHash, row.stream_id, row.sequence, row.event_id, row.proof, row.sealed]));
-  }
   private preparedStamp: string | null = null;
+  // The last verified point: per stream its head, tail row and expected
+  // business state; plus the capture counter. Later checks extend it.
   private verifiedCache: {
     stamp: string;
+    structure: string;
     heads: string;
     keys: string;
-    streams: number;
+    verified: Verified;
   } | null = null;
   private established = false;
   private filesEstablished = false;
@@ -162,6 +232,7 @@ export class BackOfficeJournal {
     private readonly db: SqliteHandle,
     readonly storage: BackOfficeAuditStorage,
   ) {
+    this.authenticated = authenticatedEntriesOf(db);
     const statements = [BACK_OFFICE_JOURNAL_TABLES, legacyGuards];
     for (const { table, kind, target } of auditedTables) {
       for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
@@ -256,11 +327,29 @@ export class BackOfficeJournal {
           "Unexpected Back Office audit security trigger. Further changes are blocked.",
         );
   }
+  /** Every captured Back Office row change, committed by any connection, advances this counter. */
+  private capturedChanges() {
+    return Number(this.db.get("SELECT seq FROM sqlite_sequence WHERE name='bo_journal_pending'")?.seq ?? 0);
+  }
+  /**
+   * The journal's own state, not the shared database file's: writes of other
+   * stores (tasks, calendar, time capture) leave it unchanged. Guard or table
+   * changes advance schema_version; business row changes advance the capture
+   * counter; history changes move a stream's tail.
+   */
+  private structure() {
+    return canonicalBackOfficeAudit({
+      schema: Number(this.db.get("PRAGMA schema_version")?.schema_version),
+      migrations: String(this.db.get("SELECT group_concat(version) AS value FROM (SELECT version FROM bo_migrations ORDER BY version)")?.value ?? ""),
+    });
+  }
   private stamp() {
     return canonicalBackOfficeAudit({
-      data: Number(this.db.get("PRAGMA data_version")?.data_version),
-      schema: Number(this.db.get("PRAGMA schema_version")?.schema_version),
-      changes: Number(this.db.get("SELECT total_changes() AS value")?.value),
+      structure: this.structure(),
+      captured: this.capturedChanges(),
+      streams: this.db
+        .all("SELECT s.stream_id,s.scope,s.public_key,a.scope AS active,(SELECT max(sequence) FROM bo_journal_entries e WHERE e.stream_id=s.stream_id) AS tail FROM bo_journal_streams s LEFT JOIN bo_journal_active a ON a.stream_id=s.stream_id ORDER BY s.rowid")
+        .map((row) => [String(row.stream_id), String(row.scope), String(row.public_key), typeof row.active === "string" ? row.active : null, Number(row.tail ?? 0)]),
     });
   }
   private keyHashes() {
@@ -274,6 +363,12 @@ export class BackOfficeJournal {
       }),
     );
   }
+  /**
+   * Unchanged journal state: nothing to do. New entries since the last
+   * verified point: verify only those and the rows they changed. Anything
+   * else (guards or tables changed, a row change without its entry, a
+   * rewritten tail, `force`): verify the whole history and current state.
+   */
   verify(force = false) {
     const stamp = this.stamp();
     const heads = canonicalBackOfficeAudit(
@@ -281,21 +376,26 @@ export class BackOfficeJournal {
     );
     const keyHashes = this.keyHashes();
     const keys = canonicalBackOfficeAudit(Object.fromEntries(keyHashes));
+    const cached = this.verifiedCache;
     if (
       !force &&
-      this.verifiedCache?.stamp === stamp &&
-      this.verifiedCache.heads === heads &&
-      this.verifiedCache.keys === keys
+      cached?.stamp === stamp &&
+      cached.heads === heads &&
+      cached.keys === keys
     )
-      return { streams: this.verifiedCache.streams, locallyVerified: true };
+      return { streams: cached.verified.streams.size, locallyVerified: true };
     this.validateGuards();
-    const result = this.verifyFull();
+    // Changed guards, tables, migrations or content keys: authenticate everything again.
+    const structure = this.structure();
+    const extendable = !force && cached?.structure === structure && cached.keys === keys;
+    const verified = (extendable ? this.verifyStreams(cached.verified) : null) ?? this.verifyStreams(null);
+    if (!verified) throw new Error("Back Office history could not be verified.");
     this.admittedKeys = keyHashes;
     this.admittedHeads = new Map(
       this.storage.heads().map((head) => [head.streamId, head]),
     );
-    this.verifiedCache = { stamp, heads, keys, streams: result.streams };
-    return result;
+    this.verifiedCache = { stamp, structure, heads, keys, verified };
+    return { streams: verified.streams.size, locallyVerified: true };
   }
 
   systemActor(migration = false): BackOfficeAuditActor {
@@ -365,6 +465,14 @@ export class BackOfficeJournal {
       .all("SELECT * FROM bo_journal_streams ORDER BY rowid")
       .map((row) => StreamSchema.parse(row));
   }
+  private rowsAfter(id: string, sequence: number) {
+    return this.db
+      .all(
+        "SELECT * FROM bo_journal_entries WHERE stream_id=? AND sequence>? ORDER BY sequence",
+        [id, sequence],
+      )
+      .map((row) => RowSchema.parse(row));
+  }
   private rows(id: string) {
     return this.db
       .all(
@@ -383,35 +491,39 @@ export class BackOfficeJournal {
       hash: BACK_OFFICE_AUDIT_GENESIS,
     };
   }
+  private rowValue(kind: Pending["kind"], row: Record<string, unknown>) {
+    const value = parseJson(String(row.data));
+    if (kind !== "model" && (!value || typeof value !== "object" || Array.isArray(value) || value.id !== String(row.target) || (kind === "record" && value.objectId !== row.object_id)))
+      throw new Error("Back Office indexed row identity differs from its recorded data.");
+    return value;
+  }
   private current(scope: string): Record<string, Json> {
     const result: Record<string, Json> = {};
     for (const { table, kind, target } of auditedTables) {
       for (const row of this.db.all(
         `SELECT ${target} AS target,data${kind === "record" ? ",object_id" : ""} FROM ${table} WHERE scope=?`,
         [scope],
-      )) {
-        const value = parseJson(String(row.data));
-        if (kind !== "model" && (!value || typeof value !== "object" || Array.isArray(value) || value.id !== String(row.target) || (kind === "record" && value.objectId !== row.object_id)))
-          throw new Error("Back Office indexed row identity differs from its recorded data.");
-        result[`${kind}:${String(row.target)}`] = value;
-      }
+      ))
+        result[`${kind}:${String(row.target)}`] = this.rowValue(kind, row);
     }
     return result;
   }
-  private expected(proofs: BackOfficeAuditProof[]) {
-    const result: Record<string, string> = {};
-    const empty = backOfficeAuditStateHash(null, null);
-    for (const proof of proofs) {
-      if (!auditedTables.some(table => table.kind === proof.entityType))
-        continue;
-      if (proof.beforeHash !== (result[proof.entityKey] ?? empty))
-        throw new Error(
-          "Back Office history contains an inconsistent state transition.",
-        );
-      if (proof.afterHash === empty) delete result[proof.entityKey];
-      else result[proof.entityKey] = proof.afterHash;
+  /** Compare one entity's current row and state nonce with its signed state. */
+  private checkCurrent(stream: z.infer<typeof StreamSchema>, entityKey: string, kind: Pending["kind"], id: string, expected: string | undefined, key: Buffer | null) {
+    const audited = auditedKind(kind);
+    if (!audited || backOfficeAuditEntityKey(stream.scope, kind, id) !== entityKey)
+      throw new Error("Back Office journal row identity differs from its signed proof.");
+    const row = this.db.get(
+      `SELECT ${audited.target} AS target,data${kind === "record" ? ",object_id" : ""} FROM ${audited.table} WHERE scope=? AND ${audited.target}=?`,
+      [stream.scope, id],
+    );
+    if (!row) {
+      if (expected !== undefined || this.db.get("SELECT entity_key FROM bo_journal_state_nonces WHERE stream_id=? AND entity_key=?", [stream.stream_id, entityKey]))
+        throw new Error("Back Office database contents differ from their recorded history. Further changes are blocked.");
+      return;
     }
-    return result;
+    if (expected !== backOfficeAuditStateHash(this.rowValue(kind, row), this.stateNonce(stream.stream_id, entityKey, key)))
+      throw new Error("Back Office database contents differ from their recorded history. Further changes are blocked.");
   }
   private stateNonce(streamId: string, entityKey: string, key: Buffer | null) {
     const row = this.db.get("SELECT sealed FROM bo_journal_state_nonces WHERE stream_id=? AND entity_key=?", [streamId, entityKey]);
@@ -434,7 +546,23 @@ export class BackOfficeJournal {
     return result;
   }
 
-  private verifyFull() {
+  private tailDigest(row: z.infer<typeof RowSchema>) {
+    return backOfficeAuditDigest(JSON.stringify([row.stream_id, row.sequence, row.event_id, row.proof, row.sealed]));
+  }
+  private row(streamId: string, sequence: number) {
+    const row = this.db.get("SELECT * FROM bo_journal_entries WHERE stream_id=? AND sequence=?", [streamId, sequence]);
+    return row ? RowSchema.parse(row) : null;
+  }
+
+  /**
+   * `from` null: verify every stream from its genesis and compare the whole
+   * current state. Otherwise extend each stream from its last verified head
+   * and compare only the entities its new entries changed. Returns null when
+   * the history cannot be extended that way (the caller then verifies fully).
+   */
+  private verifyStreams(from: Verified | null): Verified | null {
+    const captured = this.capturedChanges();
+    let capturedEntries = 0;
     const streams = this.streams();
     for (const head of this.storage.heads()) {
       if (!streams.some((stream) => stream.stream_id === head.streamId))
@@ -445,18 +573,24 @@ export class BackOfficeJournal {
     const latest = new Map(
       streams.map((stream) => [stream.scope, stream.stream_id]),
     );
+    const result = new Map<string, VerifiedStream>();
     for (const stream of streams) {
       if (stream.public_key !== this.storage.identity.publicKey)
         throw new Error(
           "Back Office audit identity differs from its retained signing key.",
         );
-      const rows = this.rows(stream.stream_id);
-      if (!rows.length)
+      // A stream unknown to `from` was created since; all its rows are new.
+      const prior = from?.streams.get(stream.stream_id) ?? null;
+      if (prior) {
+        const tail = this.row(stream.stream_id, prior.sequence);
+        if (!tail || this.tailDigest(tail) !== prior.tail) return null;
+      }
+      const rows = prior ? this.rowsAfter(stream.stream_id, prior.sequence) : this.rows(stream.stream_id);
+      if (!prior && !rows.length)
         throw new Error("Back Office journal stream has no signed baseline. Preserve this database before recovery.");
       const checkpoint = this.storage.head(stream.stream_id);
       if (
         !checkpoint &&
-        rows.length &&
         this.storage.persistent &&
         !this.changed.has(stream.stream_id)
       )
@@ -465,25 +599,26 @@ export class BackOfficeJournal {
         );
       const key = this.storage.key(stream.stream_id);
       const keyHash = key ? backOfficeAuditDigest(key.toString("hex")) : null;
-      let revoked = false;
-      const proofs = rows.map(row => {
+      let revoked = prior?.revoked ?? false;
+      const touched = new Map<string, { kind: Pending["kind"]; id: string | null }>();
+      const proofs: BackOfficeAuditProof[] = [];
+      for (const row of rows) {
         const slot = row.stream_id + ":" + row.sequence;
-        const digest = this.entryDigest(stream.scope, keyHash, row);
+        const digest = entryDigest(stream.scope, keyHash, row);
         let memo = this.authenticated.get(slot);
         if (memo?.digest !== digest) {
-          const rawProof = JSON.parse(row.proof);
-          const entry = key ? verifyBackOfficeAuditEntry({ proof: rawProof, payload: unseal(row.sealed, key) }) : null;
-          const proof = entry?.proof ?? verifyBackOfficeAuditProof(rawProof);
-          if (proof.streamId !== row.stream_id || proof.sequence !== row.sequence || proof.eventId !== row.event_id ||
-              proof.scopeKey !== backOfficeAuditScopeKey(stream.scope) || (entry && entry.payload.scope !== stream.scope))
-            throw new Error("Back Office journal row identity differs from its signed proof.");
-          memo = { digest, proof, revoked: entry?.payload.action === "cache.revoke" };
+          memo = authenticateEntry(stream.scope, keyHash, key, row);
           this.authenticated.set(slot, memo);
         }
         revoked = memo.revoked;
-        return memo.proof;
-      });
-      const head = chainHeadOfVerifiedProofs(proofs, checkpoint ?? this.root(stream));
+        const kind = auditedKind(memo.proof.entityType)?.kind;
+        if (kind) touched.set(memo.proof.entityKey, { kind, id: memo.entityId });
+        // Without the content key an entry's origin is unknown: verify fully.
+        if (from && memo.captured === null) return null;
+        if (memo.captured) capturedEntries++;
+        proofs.push(memo.proof);
+      }
+      const head = this.extend(stream, prior, proofs, checkpoint);
       const active = this.db.get("SELECT scope FROM bo_journal_active WHERE stream_id=?", [stream.stream_id]);
       if (active && (active.scope !== stream.scope || latest.get(stream.scope) !== stream.stream_id))
         throw new Error("Back Office active-stream identity differs from its recorded scope.");
@@ -502,20 +637,87 @@ export class BackOfficeJournal {
           this.eraseAfterCommit.add(stream.stream_id);
         }
       }
-      if (
-        latest.get(stream.scope) === stream.stream_id &&
-        canonicalBackOfficeAudit(this.expected(proofs)) !==
-          canonicalBackOfficeAudit(this.currentHashes(stream))
-      )
-        throw new Error(
-          "Back Office database contents differ from their recorded history. Further changes are blocked.",
-        );
+      if (latest.get(stream.scope) === stream.stream_id) {
+        if (!prior) {
+          if (canonicalBackOfficeAudit(Object.fromEntries(head.expected)) !== canonicalBackOfficeAudit(this.currentHashes(stream)))
+            throw new Error(
+              "Back Office database contents differ from their recorded history. Further changes are blocked.",
+            );
+        } else
+          for (const [entityKey, { kind, id }] of touched) {
+            if (id === null) return null;
+            this.checkCurrent(stream, entityKey, kind, id, head.expected.get(entityKey), key);
+          }
+      }
       if (checkpoint && head.sequence > checkpoint.sequence) {
         this.changed.add(stream.stream_id);
-        this.prospectiveHeads.set(stream.stream_id, head);
+        this.prospectiveHeads.set(stream.stream_id, {
+          streamId: stream.stream_id,
+          publicKey: checkpoint.publicKey,
+          sequence: head.sequence,
+          hash: head.hash,
+        });
       }
+      const last = rows.at(-1);
+      result.set(stream.stream_id, { ...head, revoked, tail: last ? this.tailDigest(last) : prior?.tail ?? "" });
     }
-    return { streams: streams.length, locallyVerified: true };
+    // Each captured row change becomes exactly one entry. A change without
+    // its entry (a bypassed guard) cannot be located incrementally.
+    if (from && captured - from.captured !== capturedEntries) return null;
+    return { streams: result, captured };
+  }
+
+  /**
+   * Extend a verified chain head with the following proofs: consecutive
+   * sequence, same stream and key, linked hashes, consistent state
+   * transitions, and the retained checkpoint lies on the chain.
+   */
+  private extend(
+    stream: z.infer<typeof StreamSchema>,
+    prior: VerifiedStream | null,
+    proofs: BackOfficeAuditProof[],
+    checkpoint: BackOfficeAuditHead | null,
+  ) {
+    const trusted = checkpoint ?? this.root(stream);
+    let sequence = prior?.sequence ?? 0, previousHash = prior?.hash ?? BACK_OFFICE_AUDIT_GENESIS;
+    const states = new Map(prior?.states);
+    const expected = new Map(prior?.expected);
+    const empty = backOfficeAuditStateHash(null, null);
+    let anchored: boolean;
+    if (trusted.sequence > sequence) anchored = false;
+    else if (trusted.sequence === sequence) anchored = trusted.hash === previousHash;
+    else if (trusted.sequence === 0) anchored = trusted.hash === BACK_OFFICE_AUDIT_GENESIS;
+    else {
+      const row = this.row(stream.stream_id, trusted.sequence);
+      anchored = Boolean(row) && BackOfficeAuditProofSchema.parse(JSON.parse(String(row?.proof))).hash === trusted.hash;
+    }
+    for (const proof of proofs) {
+      if (
+        proof.sequence !== ++sequence ||
+        proof.streamId !== trusted.streamId ||
+        proof.publicKey !== trusted.publicKey ||
+        proof.previousHash !== previousHash
+      )
+        throw new Error(
+          "Back Office audit history has a missing, reordered or foreign entry.",
+        );
+      if (proof.sequence === trusted.sequence)
+        anchored = proof.hash === trusted.hash;
+      if (proof.beforeHash !== (states.get(proof.entityKey) ?? empty))
+        throw new Error("Back Office history contains an inconsistent state transition.");
+      if (proof.afterHash === empty) states.delete(proof.entityKey);
+      else states.set(proof.entityKey, proof.afterHash);
+      if (auditedKind(proof.entityType)) {
+        if (proof.afterHash === empty) expected.delete(proof.entityKey);
+        else expected.set(proof.entityKey, proof.afterHash);
+      }
+      previousHash = proof.hash;
+    }
+    if (!anchored)
+      throw new Error(
+        "Back Office audit history was truncated or replaced after its checkpoint.",
+      );
+    return { sequence, hash: previousHash, states, expected };
   }
 
   entries(streamId: string): BackOfficeAuditEntry[] {
@@ -656,8 +858,9 @@ export class BackOfficeJournal {
       proof: JSON.stringify(entry.proof), sealed: seal(entry.payload, key) };
     this.db.run("INSERT INTO bo_journal_entries VALUES(?,?,?,?,?)", [row.stream_id, row.sequence, row.event_id, row.proof, row.sealed]);
     this.authenticated.set(row.stream_id + ":" + row.sequence, {
-      digest: this.entryDigest(stream.scope, this.admittedKeys.get(stream.stream_id)!, row),
+      digest: entryDigest(stream.scope, this.admittedKeys.get(stream.stream_id)!, row),
       proof: entry.proof, revoked: entry.payload.action === "cache.revoke",
+      entityId: entry.payload.entityId, captured: projected && !entry.payload.action.startsWith("baseline."),
     });
     if (projected) {
       if (afterNonce === null) this.db.run("DELETE FROM bo_journal_state_nonces WHERE stream_id=? AND entity_key=?", [stream.stream_id, entityKey]);
@@ -894,22 +1097,16 @@ export class BackOfficeJournal {
         throw new Error(
           "Back Office history encryption keys changed during checkpoint persistence.",
         );
-      if (this.preparedStamp !== this.stamp()) {
-        this.db.exec("BEGIN");
-        try {
-          this.verify(true);
-          this.db.exec("COMMIT");
-        } catch (error) {
-          this.db.exec("ROLLBACK");
-          throw error;
-        }
-      } else {
-        this.verifiedCache = {
-          stamp: this.preparedStamp,
-          heads: canonicalBackOfficeAudit(heads),
-          keys: canonicalBackOfficeAudit(Object.fromEntries(keys)),
-          streams: this.streams().length,
-        };
+      // Admit this batch: its entries extend the verified point (they are
+      // memoized, so only the changed rows are read again). A journal changed
+      // since the batch was prepared is verified in full.
+      this.db.exec("BEGIN");
+      try {
+        this.verify(this.preparedStamp !== this.stamp());
+        this.db.exec("COMMIT");
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw error;
       }
       this.admittedHeads = expectedHeads;
       this.changed.clear();
@@ -936,7 +1133,7 @@ export class BackOfficeJournal {
       this.admittedKeys.delete(id);
     }
     this.createdStreams.clear();
-    this.verifiedCache = null;
+    // The rollback restored the journal state; the cache stays keyed on it.
     this.preparedStamp = null;
     this.prospectiveHeads.clear();
     this.changed.clear();

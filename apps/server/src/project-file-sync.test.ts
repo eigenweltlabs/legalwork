@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -10,6 +10,10 @@ import {
   conflictCopyPath,
   decide,
   syncProjectFiles,
+  type BatchDelete,
+  type BatchOutcome,
+  type BatchPut,
+  type BatchRemote,
   type FileBase,
   type FileBaseStore,
   type FileSyncOptions,
@@ -353,5 +357,203 @@ describe("syncProjectFiles", () => {
     expect(conflictCopyPath("Akte/Klage.pdf", "Anna", new Date(2026, 8, 25, 14, 3), (path) => taken.has(path))).toBe(
       "Akte/Klage (Anna, 2026-09-25 14.03 2).pdf",
     );
+  });
+});
+
+/**
+ * A batch protocol over the same memory remote: what each batch carried, and
+ * the second version's revision rules for its outcomes.
+ */
+function memoryBatch(remote: ReturnType<typeof memoryRemote>, outcome?: (put: BatchPut) => BatchOutcome | null) {
+  const batches: { puts: BatchPut[]; deletes: BatchDelete[] }[] = [];
+  const batch: BatchRemote = {
+    apply: async (puts, deletes) => {
+      batches.push({ puts, deletes });
+      const outcomes = new Map<string, BatchOutcome>();
+      for (const put of puts) {
+        const forced = outcome?.(put);
+        if (forced) {
+          outcomes.set(put.key, forced);
+          continue;
+        }
+        const current = remote.files.get(put.key);
+        const currentSha = current ? sha(current.bytes.toString()) : null;
+        if (currentSha !== put.ifMatch && currentSha !== put.sha256) {
+          outcomes.set(put.key, { status: "conflict" });
+          continue;
+        }
+        remote.files.set(put.key, { path: put.path, bytes: await readFile(put.abs) });
+        outcomes.set(put.key, { status: "synced" });
+      }
+      for (const entry of deletes) {
+        const current = remote.files.get(entry.key);
+        if (current && sha(current.bytes.toString()) !== entry.ifMatch) outcomes.set(entry.key, { status: "conflict" });
+        else {
+          remote.files.delete(entry.key);
+          outcomes.set(entry.key, { status: "deleted" });
+        }
+      }
+      return outcomes;
+    },
+  };
+  return { batch, batches };
+}
+
+describe("syncProjectFiles with a batch protocol", () => {
+  test("a round's uploads and deletions go in one batch, never one file at a time", async () => {
+    const s = await setup();
+    await s.write("a.txt", "A");
+    await s.write("gone.txt", "G");
+    await run(s);
+    const { batch, batches } = memoryBatch(s.remote);
+    s.remote.adapter.upload = async () => { throw new Error("one file at a time"); };
+    s.remote.adapter.deleteFile = async () => { throw new Error("one file at a time"); };
+    await s.write("b.txt", "B");
+    await s.write("Akte/c.txt", "C");
+    await rm(join(s.root, "gone.txt"));
+
+    const result = await run(s, { batch });
+
+    expect(result).toMatchObject({ uploaded: 2, removedRemote: 1, pending: 0, waiting: false });
+    expect(batches).toHaveLength(1);
+    expect(batches[0].puts.map((put) => [put.path, put.ifMatch])).toEqual(expect.arrayContaining([["b.txt", null], ["Akte/c.txt", null]]));
+    expect(batches[0].deletes).toEqual([{ key: "gone.txt", path: "gone.txt", ifMatch: sha("G") }]);
+    expect(s.base.map.get("akte/c.txt")?.sha256).toBe(sha("C"));
+    expect(s.base.map.has("gone.txt")).toBe(false);
+    expect(await run(s, { batch })).toMatchObject({ uploaded: 0, removedRemote: 0 });
+    expect(batches).toHaveLength(1);
+  });
+
+  test("an edit names the version it replaces; one refused as stale is settled by the next reconcile", async () => {
+    const s = await setup();
+    await s.write("Notiz.txt", "eins");
+    await run(s);
+    const { batch } = memoryBatch(s.remote);
+    // Someone else's edit reached the firm first.
+    s.remote.put("Notiz.txt", "theirs");
+    await s.write("Notiz.txt", "mine");
+
+    const refused = await run(s, { batch, reconcile: false });
+    expect(refused).toMatchObject({ uploaded: 0, stale: true, pending: 1 });
+    expect(s.remote.text("Notiz.txt")).toBe("theirs");
+
+    const settled = await run(s, { batch });
+    expect(settled.conflicts).toHaveLength(1);
+    expect(await s.read("Notiz.txt")).toBe("theirs");
+    expect(await s.read(settled.conflicts[0].copyPath)).toBe("mine");
+    expect(s.remote.text(settled.conflicts[0].copyPath)).toBe("mine");
+  });
+
+  test("a moved folder is a rename: deletions that bring their content along are not held back", async () => {
+    const s = await setup();
+    for (let i = 0; i < 12; i++) await s.write(`Alt/Dok ${i}.txt`, `Inhalt ${i}`);
+    await run(s);
+    const { batch, batches } = memoryBatch(s.remote);
+    await rename(join(s.root, "Alt"), join(s.root, "Neu"));
+
+    const result = await run(s, { batch });
+
+    expect(result).toMatchObject({ heldDeletions: 0, uploaded: 12, removedRemote: 12 });
+    expect(batches[0].deletes).toHaveLength(12);
+    expect([...s.remote.files.keys()].every((key) => key.startsWith("neu/"))).toBe(true);
+  });
+
+  test("files to send again, or refused for good, are reported and kept for later", async () => {
+    const s = await setup();
+    await s.write("retry.txt", "R");
+    await s.write("huge.txt", "H");
+    const { batch } = memoryBatch(s.remote, (put) =>
+      put.path === "retry.txt" ? { status: "retry", detail: "changed while it was sent" } : { status: "rejected", tooLarge: true, detail: "too large" });
+
+    const result = await run(s, { batch });
+
+    expect(result).toMatchObject({ uploaded: 0, pending: 2, waiting: true });
+    expect(result.skipped).toEqual([{ path: "huge.txt", reason: "too_large", detail: "too large" }]);
+    expect(s.base.map.size).toBe(0);
+  });
+});
+
+describe("syncProjectFiles with change tracking", () => {
+  test("a file still being written waits, and says a round should come soon", async () => {
+    const s = await setup();
+    await s.write("scan.pdf", "half");
+    const result = await run(s, { settleMs: 60_000, now: () => new Date() });
+    expect(result).toMatchObject({ uploaded: 0, pending: 1, waiting: true });
+  });
+
+  test("the folder as change tracking reports it is used instead of a walk", async () => {
+    const s = await setup();
+    await s.write("seen.txt", "S");
+    await s.write("unseen.txt", "U");
+    const result = await run(s, { localFiles: async () => [{ path: "seen.txt", abs: join(s.root, "seen.txt"), size: 1, mtimeMs: 0 }] });
+    expect(result.uploaded).toBe(1);
+    expect(s.remote.text("seen.txt")).toBe("S");
+    expect(s.remote.text("unseen.txt")).toBeUndefined();
+  });
+});
+
+describe("syncProjectFiles receiving", () => {
+  test("a file moved at the firm is moved here, not fetched again", async () => {
+    const s = await setup();
+    await s.write("Alt/Brief.txt", "Inhalt");
+    await run(s);
+    s.remote.files.delete("alt/brief.txt");
+    s.remote.put("Neu/Brief.txt", "Inhalt");
+    let downloads = 0;
+    const download = s.remote.adapter.download;
+    s.remote.adapter.download = async (...args) => {
+      downloads += 1;
+      return download(...args);
+    };
+    const writes: [string, boolean][] = [];
+
+    const result = await run(s, { onWrite: (path, after) => writes.push([path, after !== null]) });
+
+    expect(downloads).toBe(0);
+    expect(await s.read("Neu/Brief.txt")).toBe("Inhalt");
+    expect(await s.read("Alt/Brief.txt")).toBeNull();
+    expect([...s.base.map.keys()]).toEqual(["neu/brief.txt"]);
+    expect(result).toMatchObject({ downloaded: 1, removedLocal: 1 });
+    expect(writes).toEqual([["Alt/Brief.txt", false], ["Neu/Brief.txt", true]]);
+  });
+
+  test("downloads run side by side and each is reported as this round's own write", async () => {
+    const s = await setup();
+    for (let i = 0; i < 20; i++) s.remote.put(`Akte/${i}.txt`, `Text ${i}`);
+    let running = 0;
+    let most = 0;
+    const download = s.remote.adapter.download;
+    s.remote.adapter.download = async (...args) => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      try { return await download(...args); } finally { running -= 1; }
+    };
+    const writes: string[] = [];
+
+    const result = await run(s, { onWrite: (path) => writes.push(path) });
+
+    expect(result.downloaded).toBe(20);
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(8);
+    expect(writes.sort()).toEqual(Array.from({ length: 20 }, (_, i) => `Akte/${i}.txt`).sort());
+  });
+
+  test("a busy remote (429) ends this round's transfers without failing the round; a later round takes them", async () => {
+    const s = await setup();
+    for (let i = 0; i < 10; i++) s.remote.put(`Akte/${i}.txt`, `Text ${i}`);
+    let calls = 0;
+    const download = s.remote.adapter.download;
+    s.remote.adapter.download = async (...args) => {
+      calls += 1;
+      if (calls === 3) throw new ApiError(429, "intake_rate_limited", "Too many requests");
+      return download(...args);
+    };
+    const first = await run(s);
+    expect(first.waiting).toBe(true);
+    expect(calls).toBeLessThan(10);
+    expect(first.downloaded + first.pending).toBe(10);
+    const second = await run(s);
+    expect(first.downloaded + second.downloaded).toBe(10);
+    expect(second.waiting).toBe(false);
   });
 });

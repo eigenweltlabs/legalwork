@@ -89,6 +89,6 @@ If project setup still waits for cloud files, open the project's folder in Finde
 
 Offline edits remain pending until the service accepts them. A missing folder pauses sync instead of treating all its documents as deleted. Sync errors or an older firm service can leave changes pending; inspect the Home banner rather than assuming sharing succeeded.
 
-When edits overlap, use the offered **Keep both**, **Use the other version** or **Keep mine** choice after comparing them. Keep both preserves a separate copy. A pending sign-out or access-loss decision can ask how to preserve unsent work. Resolve it before assuming that signing out has backed up those changes.
+If two people change the same file at about the same time, the version that reaches the firm first keeps the file name on every computer. The other version is not lost: it stays beside it as a copy named after its author and the time, for example `Klage (Anna Muster, 2026-12-05 14.30).docx`. Text notes (`.md`, `.txt`) changed in different places are merged instead, without a copy. When edits overlap, use the offered **Keep both**, **Use the other version** or **Keep mine** choice after comparing them. Keep both preserves a separate copy. A pending sign-out or access-loss decision can ask how to preserve unsent work. Resolve it before assuming that signing out has backed up those changes.
 
 Related: [Chats](workspaces-chats.md), [Files](files-documents.md), [Calendar](calendar.md), [Tabular Review](reviews.md).

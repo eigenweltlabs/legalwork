@@ -54,6 +54,31 @@ function isLegalworkServerReady(info?: BootLegalworkServerInfo) {
   );
 }
 
+type RuntimeBootResult = {
+  ok?: boolean;
+  skipped?: boolean;
+  error?: string;
+  engine?: { baseUrl?: string | null };
+  legalworkServer?: BootLegalworkServerInfo;
+  diagnostics?: unknown;
+  logPath?: string | null;
+};
+
+function isRuntimeBootResult(value: unknown): value is RuntimeBootResult {
+  return typeof value === "object" && value !== null;
+}
+
+/** Polls the desktop runtime until the embedded server listens (or `stop()`
+ * says the bootstrap finished on its own). */
+async function waitForListeningServer(stop: () => boolean): Promise<BootLegalworkServerInfo | null> {
+  while (!stop()) {
+    const info = await legalworkServerInfo().catch(() => null);
+    if (isLegalworkServerInfoLike(info) && isLegalworkServerReady(info)) return info;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return null;
+}
+
 /**
  * On desktop (Tauri) startup:
  *   1) bootstrap the workspace list
@@ -165,18 +190,21 @@ export function useDesktopRuntimeBoot() {
 
         if (isElectronRuntime()) {
           setPhase("starting-engine", "Starting your workspace");
-          const boot = (await runtimeBootstrap().catch((error) => ({
-            ok: false,
-            error: error instanceof Error ? error.message : safeStringify(error),
-          }))) as {
-            ok?: boolean;
-            skipped?: boolean;
-            error?: string;
-            engine?: { baseUrl?: string | null };
-            legalworkServer?: BootLegalworkServerInfo;
-            diagnostics?: unknown;
-            logPath?: string | null;
-          };
+          const bootRequest: Promise<RuntimeBootResult> = runtimeBootstrap().then(
+            (result) => isRuntimeBootResult(result) ? result : {},
+            (error) => ({ ok: false, error: error instanceof Error ? error.message : safeStringify(error) }),
+          );
+          // The runtime bootstrap resolves only when the engine is ready. Routes
+          // need just the server: publish it as soon as it listens, and let the
+          // engine finish starting behind the open app (engine-readiness).
+          const bootDone = { value: false };
+          void bootRequest.finally(() => { bootDone.value = true; });
+          const listening = await waitForListeningServer(() => bootDone.value);
+          if (listening) {
+            publishLegalworkServerInfo(listening);
+            markReady();
+          }
+          const boot = await bootRequest;
 
           if (boot.ok === false) {
             // The generic message hides the real cause; dump the full runtime
@@ -210,7 +238,9 @@ export function useDesktopRuntimeBoot() {
             });
             if (isLegalworkServerInfoLike(restarted)) serverInfo = restarted;
           }
-          publishLegalworkServerInfo(serverInfo);
+          const alreadyPublished = listening && serverInfo?.baseUrl === listening.baseUrl
+            && serverInfo?.clientToken === listening.clientToken && serverInfo?.ownerToken === listening.ownerToken;
+          if (!alreadyPublished) publishLegalworkServerInfo(serverInfo);
           markReady();
           return;
         }

@@ -4,6 +4,7 @@ on:
     paths:
       - apps/server/src/project-availability*
       - apps/server/src/cloud-folder*
+      - apps/server/src/windows-native/**
       - .github/workflows/project-offline-availability.yml
   workflow_dispatch:
 permissions:
@@ -15,7 +16,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-15, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
@@ -23,5 +24,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.4.0
+      # The Windows checks call the Cloud Files API through Koffi (a server dependency).
+      - uses: ./.github/actions/install-dependencies
+        with:
+          ignore-scripts: "true"
+          filter: |
+            legalwork-server...
       - name: Verify native pin interop and local-folder behavior
-        run: bun test apps/server/src/project-availability.test.ts
+        run: bun test apps/server/src/project-availability.test.ts apps/server/src/windows-native/index.test.ts

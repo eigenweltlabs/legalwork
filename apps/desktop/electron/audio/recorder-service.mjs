@@ -28,6 +28,7 @@ import { macOsAtLeast } from "./mac-version.mjs";
 import { editTranscriptSpeakers, resolveSummarySpeakerNames } from "./transcript-edit.mjs";
 import { CloudTranscriber, isCloudTranscriptionModel } from "./cloud-transcriber.mjs";
 import { RecorderRequestError } from "./recorder-server-request.mjs";
+import { backgroundWork as defaultBackgroundWork } from "../background-work.mjs";
 import { mergeSpeakerTurns } from "./cloud-speakers.mjs";
 import { mergeSpeakerWords, splitCloudTranscript } from "./cloud-transcript.mjs";
 
@@ -80,6 +81,7 @@ export class RecorderService {
    *   postMessage: (message: object) => void,
    *   on: (event: string, listener: (payload: any) => void) => unknown,
    *   kill: () => unknown,
+   *   pid?: number,
    * }} TranscriberWorkerHandle
    */
   /**
@@ -93,6 +95,9 @@ export class RecorderService {
    *   pinProcessQoS?: (pids: number[]) => void,
    *   resolveCloudConnection?: (modelId: string) => Promise<{ url: string, apiKey: string }>,
    *   generateMeetingNotes?: (input: { model: string, transcript: string, settings: import("@legalwork/types/audio").AudioMeetingNotesSettings, speakers: { id: number, label: string }[] }, signal: AbortSignal) => Promise<{ title?: string, summary?: string, speakerNames?: Record<string, string> }>,
+   *   idleUnloadMs?: number,
+   *   backgroundWork?: () => import("../background-work.mjs").BackgroundWork | null,
+   *   transcriptionStallMs?: number,
    * }} options
    */
   constructor(options) {
@@ -110,6 +115,30 @@ export class RecorderService {
     // window can't get it EcoQoS-throttled (slow decode = slow paste); no-op
     // off Windows and in tests.
     this.pinProcessQoS = options.pinProcessQoS ?? (() => {});
+    // A loaded local model holds 0.3–3.5 GB in its own process. Load it on
+    // first use and release it after this much time without a recording,
+    // import or dictation; reloading costs about 2 s (Super small) to 5 s
+    // (Premium) on a 4-core PC, which the next start absorbs while capture
+    // already runs and its audio is buffered.
+    // Imports and resumed transcripts are jobs of the app's background-work scheduler; its budgets are the one
+    // place for the transcription limits. The literals below apply only without a server (tests).
+    this.backgroundWork = options.backgroundWork ?? defaultBackgroundWork;
+    /** @type {{ job: import("../background-work.mjs").BackgroundJob, worker: unknown, unbind: () => void } | null} */
+    this.workerBinding = null;
+    this.workerPaused = false;
+    this.importWait = "";
+    const limits = this.backgroundWork()?.limits.transcription;
+    this.idleUnloadMs = options.idleUnloadMs ?? limits?.idleUnloadMs ?? 5 * 60_000;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this.idleUnloadTimer = null;
+    /** Recordings between stopRecording and their saved transcript. */
+    this.stoppingRecordings = 0;
+    // Local transcription has no deadline: a long import can need longer than
+    // its audio. It gives up only when the worker exits or has sent nothing
+    // (no segment, no heartbeat) for this long; the transcript is then saved
+    // as incomplete, never as finished.
+    this.transcriptionStallMs = options.transcriptionStallMs ?? limits?.stallMs ?? 3 * 60_000;
+    this.workerActivityAt = 0;
     this.resolveWorkerPath =
       options.resolveWorkerPath ?? (() => path.join(__dirname, "transcription-worker.cjs"));
     // Injectable so unit tests run without electron.
@@ -130,11 +159,20 @@ export class RecorderService {
           stream?.on("data", (text) => {
             for (const line of String(text).split("\n")) {
               if (line.trim()) console.warn(`[transcriber] ${line}`);
+              this.noteTranscriberLog(line);
             }
           });
         }
         return worker;
       });
+
+    // Measured decode speed per local model on this machine (see modelSpeeds).
+    this.speedPath = path.join(this.modelsDir, "speed.json");
+    this.speedDevice = `${os.cpus()[0]?.model ?? "cpu"}|${os.cpus().length}`;
+    /** @type {Record<string, { audioMs: number, decodeMs: number }>} */
+    this.speedSamples = readSpeedSamples(this.speedPath, this.speedDevice);
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this.speedWriteTimer = null;
 
     this.modelManager = new AudioModelManager({
       modelsDir: this.modelsDir,
@@ -175,6 +213,17 @@ export class RecorderService {
      *   cancelled?: boolean,
      *   finishing?: Promise<import("@legalwork/types/audio").AudioRecordingMeta>,
      *   importAudioPath?: string,
+     *   importing?: boolean,
+     *   offsetMs?: number,
+     *   transcriptionLost?: boolean,
+     *   stopRequested?: boolean,
+     *   backgroundJob?: import("../background-work.mjs").BackgroundJob | null,
+     *   backgroundWork?: import("../background-work.mjs").BackgroundWork,
+     *   unsubscribeBackgroundWork?: () => void,
+     *   decodeFailures?: number,
+     *   decodeFailedFromMs?: number,
+     *   loggedDecodeFailures?: number,
+     *   abandonFinalize?: (() => void) | null,
      *   diarize?: boolean,
      *   cloudSpeakers?: Map<string, { ids: Map<number, number>, turns: { startMs: number, endMs: number, speaker: number | null }[], words: { text?: string, startMs: number, endMs: number, speaker: number | null }[], endMs: number }>,
      *   cloudDiarize?: boolean,
@@ -346,8 +395,8 @@ export class RecorderService {
     return operation;
   }
 
-  createTranscriptJournal(meta) {
-    const stream = fs.createWriteStream(path.join(meta.folderPath, "transcript.jsonl"));
+  createTranscriptJournal(meta, flags = "w") {
+    const stream = fs.createWriteStream(path.join(meta.folderPath, "transcript.jsonl"), { flags });
     stream.on("error", error => {
       meta.status = "error";
       meta.error = `Could not save transcript segments: ${error.message}`;
@@ -411,15 +460,69 @@ export class RecorderService {
     const totalMemoryGb = os.totalmem() / 1024 ** 3;
     const logicalCores = os.cpus().length || 1;
     const appleSilicon = process.platform === "darwin" && process.arch === "arm64";
-    const strong = appleSilicon || (totalMemoryGb >= 8 && logicalCores >= 4);
     const fastDevice = appleSilicon || (totalMemoryGb >= 16 && logicalCores >= 8);
+    const modelSpeeds = this.modelSpeeds();
+    // Recommend Basic only where it keeps up with speech with room to spare,
+    // measured on this machine. Until anything is measured, only on a fast
+    // device: RAM and core count alone said "Basic" to 4-core PCs where it
+    // runs slower than real time.
+    const smallSpeed = modelSpeeds["whisper-small"]?.realTimeFactor;
+    const recommendSmall = smallSpeed === undefined ? fastDevice : smallSpeed <= MAX_RECOMMENDED_REALTIME_FACTOR;
     return {
       totalMemoryGb: Math.round(totalMemoryGb * 10) / 10,
       logicalCores,
       appleSilicon,
       fastDevice,
-      recommendedModelId: strong ? "whisper-small" : "whisper-tiny",
+      recommendedModelId: recommendSmall ? "whisper-small" : "whisper-tiny",
+      modelSpeeds,
     };
+  }
+
+  /**
+   * Real-time factor (processing seconds per audio second) per model: measured
+   * from this machine's own transcriptions once a model has decoded enough
+   * speech, otherwise estimated from the best-measured model and the catalog's
+   * relative cost.
+   * @returns {Record<string, { realTimeFactor: number, measured: boolean }>}
+   */
+  modelSpeeds() {
+    const measured = Object.entries(this.speedSamples)
+      .filter(([id, sample]) => findAudioModel(id) && sample.audioMs >= MIN_SPEED_SAMPLE_MS);
+    if (!measured.length) return {};
+    const [referenceId, reference] = measured.reduce((best, entry) => entry[1].audioMs > best[1].audioMs ? entry : best);
+    const referenceCost = findAudioModel(referenceId)?.relativeCost;
+    /** @type {Record<string, { realTimeFactor: number, measured: boolean }>} */
+    const speeds = {};
+    for (const entry of this.modelManager.listModelStates()) {
+      const own = this.speedSamples[entry.id];
+      if (own && own.audioMs >= MIN_SPEED_SAMPLE_MS) {
+        speeds[entry.id] = { realTimeFactor: round2(own.decodeMs / own.audioMs), measured: true };
+      } else if (referenceCost && entry.relativeCost) {
+        speeds[entry.id] = { realTimeFactor: round2((reference.decodeMs / reference.audioMs) * entry.relativeCost / referenceCost), measured: false };
+      }
+    }
+    return speeds;
+  }
+
+  recordDecodeSpeed(modelId, decodeMs, audioMs) {
+    if (!findAudioModel(modelId) || !(decodeMs >= 0) || !(audioMs > 0)) return;
+    const sample = this.speedSamples[modelId] ??= { audioMs: 0, decodeMs: 0 };
+    sample.audioMs += audioMs;
+    sample.decodeMs += decodeMs;
+    // Keep the newest ~30 minutes of speech in weight, so a new computer
+    // state (or an update) shows up without forgetting everything at once.
+    if (sample.audioMs > 30 * 60_000) {
+      sample.audioMs /= 2;
+      sample.decodeMs /= 2;
+    }
+    if (this.speedWriteTimer) return;
+    this.speedWriteTimer = setTimeout(() => {
+      this.speedWriteTimer = null;
+      void fsp.mkdir(this.modelsDir, { recursive: true })
+        .then(() => fsp.writeFile(this.speedPath, JSON.stringify({ device: this.speedDevice, models: this.speedSamples })))
+        .catch(() => {});
+    }, 5_000);
+    this.speedWriteTimer.unref?.();
   }
 
   bootstrap() {
@@ -530,6 +633,7 @@ export class RecorderService {
       this.loadedModel?.modelId === modelId &&
       this.loadedModel?.language === language
     ) {
+      this.armIdleUnload();
       return this.transcriberStatus;
     }
 
@@ -538,7 +642,9 @@ export class RecorderService {
 
     const worker = this.forkWorker(this.resolveWorkerPath());
     this.worker = worker;
+    this.workerPaused = false;
     if (typeof worker.pid === "number" && worker.pid > 0) this.pinProcessQoS([worker.pid]);
+    this.applyWorkerPace();
 
     worker.on("message", (message) => this.handleWorkerMessage(message));
     worker.on("exit", (code) => {
@@ -546,6 +652,14 @@ export class RecorderService {
       this.worker = null;
       this.workerReady = false;
       this.loadedModel = null;
+      this.armIdleUnload();
+      // Audio already sent to the dead worker is gone; its recordings cannot
+      // finish their transcript and must not be saved as complete.
+      for (const recording of this.activeRecordings.values()) {
+        if (recording.meta.transcriptionSource === "cloud") continue;
+        recording.transcriptionLost = true;
+        recording.abandonFinalize?.();
+      }
       // Keep a specific error (e.g. the worker's own crash report) over the
       // generic exit message.
       if (this.transcriberStatus.state !== "idle" && this.transcriberStatus.state !== "error") {
@@ -562,10 +676,26 @@ export class RecorderService {
       model: { kind: entry.kind, files },
       vadPath: this.modelManager.vadModelPath(),
       language,
-      numThreads: 2,
+      numThreads: this.backgroundWork()?.limits.transcription.threads ?? 2,
     });
     this.loadedModel = { modelId, language };
+    this.armIdleUnload();
     return this.transcriberStatus;
+  }
+
+  /** (Re)start the idle countdown after which a loaded local model is unloaded. */
+  armIdleUnload() {
+    if (this.idleUnloadTimer) clearTimeout(this.idleUnloadTimer);
+    this.idleUnloadTimer = null;
+    if (!this.worker || isCloudTranscriptionModel(this.loadedModel?.modelId)) return;
+    this.idleUnloadTimer = setTimeout(() => {
+      this.idleUnloadTimer = null;
+      // A recording being stopped has left activeRecordings but may still wait
+      // for its last segments; its stop re-arms the countdown when it ends.
+      if (this.activeRecordings.size || this.backgroundRecordings.size || this.stoppingRecordings) this.armIdleUnload();
+      else this.stopTranscriber();
+    }, this.idleUnloadMs);
+    this.idleUnloadTimer.unref?.();
   }
 
   handleWorkerMessage(message) {
@@ -573,6 +703,7 @@ export class RecorderService {
     const input = this.recordingInputs.get(message.streamId);
     const streamId = input?.recordingId ?? message.streamId;
     const recording = this.activeRecordings.get(streamId) ?? this.backgroundRecordings.get(streamId);
+    this.workerActivityAt = Date.now();
     switch (message.type) {
       case "ready": {
         this.workerReady = true;
@@ -597,10 +728,16 @@ export class RecorderService {
       }
       case "partial":
       case "segment": {
+        if (message.type === "segment" && !isCloudTranscriptionModel(this.loadedModel?.modelId)) {
+          this.recordDecodeSpeed(this.loadedModel?.modelId, message.decodeMs, message.audioMs);
+        }
+        // A resumed transcript continues at offsetMs of the same audio; the new
+        // worker counts from zero and restarts its segment ids.
+        const offsetMs = recording?.offsetMs ?? 0;
         const segment = {
-          id: message.type === "segment" ? (input ? `${message.streamId}:${message.id}` : message.id) : `partial-${message.streamId}`,
-          startMs: message.startMs,
-          endMs: message.endMs,
+          id: message.type === "segment" ? (input ? `${message.streamId}:${message.id}` : offsetMs ? `${message.id}@${offsetMs}` : message.id) : `partial-${message.streamId}`,
+          startMs: message.startMs + offsetMs,
+          endMs: message.endMs + offsetMs,
           text: message.text,
           final: message.type === "segment",
           speaker: input?.speaker ?? (Number.isInteger(message.speaker) && message.speaker >= 0 ? message.speaker : null),
@@ -623,6 +760,10 @@ export class RecorderService {
             if (outOfOrder) this.liveTranscript.revision++;
             void this.writeLiveTranscript();
           }
+        }
+        if (segment.final && recording?.importing) {
+          recording.backgroundJob?.progress(segment.endMs, recording.meta.durationMs || undefined);
+          this.broadcast({ type: "transcription-progress", recordingId: streamId, transcribedMs: segment.endMs });
         }
         if (segment.final) {
           for (const part of parts) this.broadcast({ type: "transcript-segment", streamId, segment: part });
@@ -764,6 +905,15 @@ export class RecorderService {
         this.broadcast({ type: "recording-error", recordingId: streamId, error: message.error });
         break;
       }
+      case "decode-error": {
+        console.warn(`[recorder] Could not transcribe ${message.streamId} ${message.startMs ?? "?"}-${message.endMs ?? "?"} ms: ${message.error}`);
+        if (!recording) break;
+        recording.decodeFailures = (recording.decodeFailures ?? 0) + 1;
+        if (Number.isFinite(message.startMs)) {
+          recording.decodeFailedFromMs = Math.min(recording.decodeFailedFromMs ?? Infinity, message.startMs + (recording.offsetMs ?? 0));
+        }
+        break;
+      }
       case "partial-clear": {
         const partial = recording?.cloudPartials?.get(message.streamId);
         if (partial && partial.endMs <= message.endMs) recording.cloudPartials.delete(message.streamId);
@@ -791,6 +941,8 @@ export class RecorderService {
   }
 
   stopWorker() {
+    if (this.idleUnloadTimer) clearTimeout(this.idleUnloadTimer);
+    this.idleUnloadTimer = null;
     if (this.worker) {
       try {
         this.worker.postMessage({ type: "stop" });
@@ -835,6 +987,8 @@ export class RecorderService {
   feedPcm(streamId, buffer, source) {
     if (!this.worker) return;
     const recording = this.activeRecordings.get(streamId);
+    // A stopped import keeps what it has; the rest of its audio is not transcribed.
+    if (recording?.stopRequested) return;
     if (recording?.sourceStreams?.size) {
       if (!recording.sourceStreams.has(source) || recording.meta.status === "error") return;
       streamId = `${streamId}:${source}`;
@@ -987,12 +1141,15 @@ export class RecorderService {
       });
     }
     this.broadcast({ type: "recording-started", recordingId: id });
+    // A live recording shares the worker: it must not wait behind an import.
+    this.applyWorkerPace();
     return meta;
   }
 
   async stopRecording(recordingId) {
     const recording = this.activeRecordings.get(recordingId);
     if (!recording) throw new Error(`Unknown recording: ${recordingId}`);
+    this.stoppingRecordings += 1;
     try {
       recording.finishing ??= this.finishRecording(recordingId, recording);
       return await recording.finishing;
@@ -1002,7 +1159,10 @@ export class RecorderService {
       this.forgetRecordingStreams(recordingId);
       throw error;
     } finally {
+      this.stoppingRecordings -= 1;
       this.powerSessions.release(`recording:${recordingId}`);
+      this.armIdleUnload();
+      this.applyWorkerPace();
     }
   }
 
@@ -1026,18 +1186,23 @@ export class RecorderService {
     // Cloud speaker detection runs after the live transcript has finished.
     if (this.worker && this.workerReady) {
       if (recording.diarize) this.broadcast({ type: "recording-diarizing", recordingId });
-      const cloud = recording.meta.transcriptionSource === "cloud";
-      // A very short dictation can finish while the cloud connection is still opening.
-      const finalizeTimeout = recording.diarize ? 10 * 60_000 : cloud ? 120_000 : 15_000;
-      await new Promise((resolve) => {
+      if (recording.meta.transcriptionSource !== "cloud") {
+        if (recording.meta.status === "error") this.dropRecordingStreams(recordingId);
+        else if (!await this.waitForFinalized(recording, streamIds)) {
+          this.markIncomplete(recording, "Transcription stopped before the end of the recording.");
+          this.dropRecordingStreams(recordingId);
+        } else if (this.decodeFailed(recording, stoppedAt - recording.startedAt)) {
+          recording.meta.durationMs = stoppedAt - recording.startedAt;
+          this.markDecodeFailed(recording);
+        }
+      } else await new Promise((resolve) => {
+        // A very short dictation can finish while the cloud connection is still opening.
         const timeout = setTimeout(() => {
-          if (cloud) {
-            recording.meta.status = "error";
-            recording.meta.error = "Cloud transcription did not finish.";
-            this.dropRecordingStreams(recordingId, !recording.meta.ephemeral);
-          }
+          recording.meta.status = "error";
+          recording.meta.error = "Cloud transcription did not finish.";
+          this.dropRecordingStreams(recordingId, !recording.meta.ephemeral);
           resolve(undefined);
-        }, finalizeTimeout);
+        }, 120_000);
         recording.resolveFinalized = () => {
           clearTimeout(timeout);
           resolve(undefined);
@@ -1071,7 +1236,8 @@ export class RecorderService {
     meta.durationMs = stoppedAt - recording.startedAt;
     meta.sizeBytes = recording.sizeBytes;
     meta.segmentCount = recording.segments.length;
-    if (meta.status !== "error") meta.status = "complete";
+    if (recording.transcriptionLost && meta.status === "recording") this.markIncomplete(recording, "The transcription engine stopped during the recording.");
+    if (meta.status === "recording") meta.status = "complete";
     meta.transcriptPath = path.join(meta.folderPath, "transcript.json");
 
     const segments = recording.segments.sort((a, b) => a.startMs - b.startMs);
@@ -1105,6 +1271,7 @@ export class RecorderService {
       this.speakerJobs.set(recordingId, job);
     }
     this.activeRecordings.delete(recordingId);
+    if (meta.incompleteReason === "decode-failed") this.releaseFailedTranscriber();
     if (meta.status === "complete" && (meta.sizeBytes > 0 || meta.segmentCount > 0) && recording.workday) {
       const { owner, title, projectId } = recording.workday;
       await this.workdayRecordings?.complete(owner, { id: recordingId, title, projectId, startedAt: recording.startedAt, stoppedAt })
@@ -1237,12 +1404,15 @@ export class RecorderService {
     if (recording) {
       recording.cancelled = true;
       recording.resolveFinalized?.();
+      this.endImportJob(recording);
     }
     this.dropRecordingStreams(recordingId);
     this.forgetRecordingStreams(recordingId);
     if (!recording) return;
     this.activeRecordings.delete(recordingId);
     this.powerSessions.release(`recording:${recordingId}`);
+    this.armIdleUnload();
+    this.applyWorkerPace();
     // A pending finalize must settle before removing its folder; otherwise a
     // late completion can recreate cancelled files or write into a new session.
     await recording.finishing?.catch(() => {});
@@ -1277,7 +1447,9 @@ export class RecorderService {
       id,
       title: sanitizeTitle(input?.title || stripExtension(input?.fileName) || defaultRecordingTitle()),
       createdAt: Date.now(),
-      durationMs: 0,
+      // Known before the first PCM arrives, so an interrupted import can say
+      // how much of the file it covers.
+      durationMs: Math.max(0, Number(input?.durationMs) || 0),
       language: input?.language ?? "auto",
       modelId: input?.modelId ?? null,
       sources: [],
@@ -1299,6 +1471,7 @@ export class RecorderService {
       transcriptStream: this.createTranscriptJournal(meta),
       resolveFinalized: null,
       importAudioPath: audioPath,
+      importing: true,
     };
     this.activeRecordings.set(id, recording);
     // Same key namespace as live recordings: the shared cancelRecording
@@ -1314,6 +1487,7 @@ export class RecorderService {
       throw error;
     }
     this.broadcast({ type: "recording-started", recordingId: id });
+    this.startImportJob(id, recording);
     return meta;
   }
 
@@ -1332,7 +1506,9 @@ export class RecorderService {
     try {
       return await this.finishImport(recordingId, recording, durationMs);
     } finally {
+      this.endImportJob(recording);
       this.powerSessions.release(`recording:${recordingId}`);
+      this.armIdleUnload();
     }
   }
 
@@ -1346,35 +1522,236 @@ export class RecorderService {
       }
     }
 
-    // Flush the VAD and wait for the worker to drain its decode queue. Files can
-    // be long, so the safety timeout is generous; normal completion resolves on
-    // the worker's `finalized` message.
-    if (this.worker && this.workerReady) {
-      await new Promise((resolve) => {
-        const timeout = setTimeout(resolve, 15 * 60_000);
-        recording.resolveFinalized = () => {
-          clearTimeout(timeout);
-          resolve(undefined);
-        };
-        this.worker.postMessage({ type: "finalize", streamId: recordingId });
-      });
-    }
+    // Flush the VAD and wait for the worker to drain its decode queue, however
+    // long that takes while it makes progress (see transcriptionStallMs).
+    const complete = !recording.transcriptionLost && Boolean(this.worker && this.workerReady)
+      && await this.waitForFinalized(recording, [recordingId]);
+    if (recording.cancelled) throw new Error("Import cancelled.");
     this.pendingPcm.delete(recordingId);
+    if (!complete) this.dropRecordingStreams(recordingId);
     this.activeRecordings.delete(recordingId);
 
     const meta = recording.meta;
     const segments = recording.segments.sort((a, b) => a.startMs - b.startMs);
     const lastEnd = segments.length ? segments[segments.length - 1].endMs : 0;
-    meta.durationMs = Math.max(Number(durationMs) || 0, lastEnd);
+    meta.durationMs = Math.max(Number(durationMs) || 0, meta.durationMs, lastEnd);
     meta.sizeBytes = recording.sizeBytes;
+    if (!complete) this.markIncomplete(recording, recording.stopRequested ? "Transcription was stopped." : "Transcription stopped before the end of the file.");
+    else if (this.decodeFailed(recording, meta.durationMs)) this.markDecodeFailed(recording);
+    else if (meta.status === "recording") {
+      meta.status = "complete";
+      delete meta.transcribedMs;
+      delete meta.incompleteReason;
+      meta.error = null;
+    }
     meta.segmentCount = segments.length;
-    if (meta.status !== "error") meta.status = "complete";
     meta.transcriptPath = path.join(meta.folderPath, "transcript.json");
 
     await finishStream(recording.transcriptStream);
     await writeTranscriptFiles(meta, segments);
     await writeMeta(meta.folderPath, meta);
+    if (meta.incompleteReason === "decode-failed") this.releaseFailedTranscriber();
     return meta;
+  }
+
+  /**
+   * Resolve true once the worker finalized every stream; false when the worker
+   * exits or stays silent for transcriptionStallMs. There is no fixed deadline.
+   */
+  waitForFinalized(recording, streamIds) {
+    return new Promise((resolve) => {
+      const finish = (complete) => {
+        clearInterval(watchdog);
+        recording.resolveFinalized = null;
+        recording.abandonFinalize = null;
+        resolve(complete);
+      };
+      const watchdog = setInterval(() => {
+        if (Date.now() - this.workerActivityAt > this.transcriptionStallMs) finish(false);
+      }, Math.min(5_000, this.transcriptionStallMs));
+      recording.resolveFinalized = () => finish(true);
+      recording.abandonFinalize = () => finish(false);
+      recording.finalizingStreams = new Set(streamIds);
+      if (recording.transcriptionLost || !this.worker) return finish(false);
+      this.workerActivityAt = Date.now();
+      for (const streamId of streamIds) this.worker.postMessage({ type: "finalize", streamId });
+    });
+  }
+
+  /**
+   * True when the worker could not decode audio it was given (its
+   * "decode-error"). Safety net for a model that reports no such error: the
+   * transcriber logged failed decodes during this recording and its transcript
+   * stops well before the end of the audio. Silence alone is never a failure.
+   */
+  decodeFailed(recording, durationMs) {
+    if (recording.decodeFailures) return true;
+    if (!recording.loggedDecodeFailures) return false;
+    const transcribedMs = recording.segments.reduce((end, segment) => Math.max(end, segment.endMs), recording.offsetMs ?? 0);
+    return durationMs - transcribedMs > DECODE_FAILURE_GAP_MS;
+  }
+
+  /**
+   * Save a transcript with undecodable audio as incomplete. Text after the first
+   * lost audio is dropped too, so resuming continues there without gaps or
+   * duplicate segments.
+   */
+  markDecodeFailed(recording) {
+    const from = recording.decodeFailedFromMs;
+    if (from !== undefined && !recording.sourceStreams?.size) {
+      const dropped = recording.segments.filter(segment => segment.startMs >= from);
+      if (dropped.length) {
+        recording.segments.splice(0, recording.segments.length, ...recording.segments.filter(segment => segment.startMs < from));
+        recording.transcriptStream?.write(`${JSON.stringify({ replacedIds: dropped.map(segment => segment.id), segments: [] })}\n`);
+      }
+    }
+    this.markIncomplete(recording, "Part of the audio could not be transcribed: the selected transcription model needs more memory than this computer has free. Choose a smaller model and resume.");
+    recording.meta.incompleteReason = "decode-failed";
+  }
+
+  /**
+   * A transcriber log line. sherpa-onnx reports a failed decode only there
+   * ("Return an empty result"); count it for every local recording in progress.
+   */
+  noteTranscriberLog(line) {
+    if (!line.includes("Return an empty result")) return;
+    for (const recording of this.activeRecordings.values()) {
+      if (recording.meta.transcriptionSource !== "cloud") recording.loggedDecodeFailures = (recording.loggedDecodeFailures ?? 0) + 1;
+    }
+  }
+
+  /**
+   * After failed decodes the worker sits at its memory limit. Stop it once no
+   * local recording uses it; the next recording, import or resume starts a
+   * fresh process (with the model then selected).
+   */
+  releaseFailedTranscriber() {
+    if ([...this.activeRecordings.values()].some(recording => recording.meta.transcriptionSource !== "cloud")) return;
+    if (this.worker && !isCloudTranscriptionModel(this.loadedModel?.modelId)) this.stopTranscriber();
+  }
+
+  /** Save what was transcribed, explicitly marked as not finished. */
+  markIncomplete(recording, reason) {
+    const meta = recording.meta;
+    meta.status = "incomplete";
+    delete meta.incompleteReason;
+    meta.transcribedMs = recording.segments.reduce((end, segment) => Math.max(end, segment.endMs), recording.offsetMs ?? 0);
+    meta.error = `${reason} The transcript covers ${formatClockTime(meta.transcribedMs)}${meta.durationMs ? ` of ${formatClockTime(meta.durationMs)}` : ""}.`;
+  }
+
+  /**
+   * Continue an incomplete local transcript from where it stopped. The renderer
+   * decodes the saved audio again and streams the rest (from resumeFromMs) as
+   * PCM, then calls importFileFinish like an import.
+   */
+  async resumeTranscription(recordingId) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(recordingId) || this.activeRecordings.has(recordingId)) throw new Error("This transcript cannot be resumed now.");
+    const detail = await this.getRecording(recordingId);
+    if (!detail || !canResumeTranscription(detail.meta)) throw new Error("This transcript cannot be resumed.");
+    const meta = { ...detail.meta, status: "recording", error: null, folderPath: path.join(this.recordingsDir, recordingId) };
+    delete meta.incompleteReason;
+    const resumeFromMs = meta.transcribedMs ?? 0;
+    // Recovery after another interruption reads the journal, which keeps the
+    // earlier segments; the stale transcript.json would hide the new ones.
+    await fsp.rm(path.join(meta.folderPath, "transcript.json"), { force: true });
+    const recording = {
+      meta,
+      segments: detail.segments,
+      sizeBytes: meta.sizeBytes,
+      startedAt: Date.now(),
+      audioStream: null,
+      transcriptStream: this.createTranscriptJournal(meta, "a"),
+      resolveFinalized: null,
+      importing: true,
+      offsetMs: resumeFromMs,
+    };
+    this.activeRecordings.set(recordingId, recording);
+    this.powerSessions.acquire(`recording:${recordingId}`);
+    await writeMeta(meta.folderPath, meta);
+    this.broadcast({ type: "recording-started", recordingId });
+    this.startImportJob(recordingId, recording);
+    return { meta, resumeFromMs };
+  }
+
+  // ── background-work scheduling of imports ──────────────────────────────
+  //
+  // An import (or resumed transcript) is a job of the app's background-work
+  // scheduler (apps/server/src/background-work/scheduler.ts; in this process or,
+  // by default, in the server process through background-work.mjs):
+  // it waits while another heavy job runs, pauses while the user types or a
+  // chat turn runs (never longer than the scheduler's bound), and its worker
+  // runs at the job's priority. A live recording or dictation shares the
+  // worker and must keep up with the microphone: while one runs, the worker
+  // is neither paused nor throttled.
+
+  startImportJob(recordingId, recording) {
+    const work = this.backgroundWork();
+    if (!work) return;
+    // The job's own scheduler answers for it, also once a server process that ran it has exited.
+    recording.backgroundWork = work;
+    recording.backgroundJob = work.start({
+      kind: "transcription",
+      origin: "user",
+      label: recording.meta.title,
+      cancel: () => { this.stopImport(recordingId); },
+    });
+    // Pace, lane and queue position changes all reach the worker and the import card.
+    recording.unsubscribeBackgroundWork = work.subscribe(() => this.applyWorkerPace());
+    recording.backgroundJob.progress(recording.offsetMs ?? 0, recording.meta.durationMs || undefined);
+    this.applyWorkerPace();
+  }
+
+  endImportJob(recording) {
+    const job = recording.backgroundJob;
+    if (!job) return;
+    recording.backgroundJob = null;
+    recording.unsubscribeBackgroundWork?.();
+    job.finish();
+    this.applyWorkerPace();
+  }
+
+  /**
+   * Stop an import or resumed transcript early, from the import card or the
+   * scheduler: what is transcribed is saved as incomplete and can be resumed;
+   * nothing is marked complete and the worker drops the queued audio.
+   */
+  stopImport(recordingId) {
+    const recording = this.activeRecordings.get(recordingId);
+    if (!recording?.importing || recording.stopRequested) return false;
+    recording.stopRequested = true;
+    recording.transcriptionLost = true;
+    this.dropRecordingStreams(recordingId);
+    recording.abandonFinalize?.();
+    this.endImportJob(recording);
+    return true;
+  }
+
+  applyWorkerPace() {
+    const recordings = [...this.activeRecordings.values()];
+    const importing = recordings.find((recording) => recording.backgroundJob);
+    const job = importing?.backgroundJob ?? null;
+    const governed = job && !recordings.some((recording) => !recording.importing) ? job : null;
+    if (this.workerBinding && (this.workerBinding.job !== governed || this.workerBinding.worker !== this.worker)) {
+      this.workerBinding.unbind();
+      this.workerBinding = null;
+    }
+    if (governed && this.worker && !this.workerBinding) {
+      // Back to normal priority (and the pinned QoS) once the import ends.
+      this.workerBinding = { job: governed, worker: this.worker, unbind: governed.bindProcess(this.worker.pid, os.constants.priority.PRIORITY_NORMAL) };
+    }
+    const paused = Boolean(governed && (governed.state === "queued" || governed.pace === "pause"));
+    if (this.worker && paused !== this.workerPaused) {
+      this.workerPaused = paused;
+      this.worker.postMessage({ type: "pace", paused });
+    }
+    const snapshot = job ? importing.backgroundWork?.snapshot().find((item) => item.id === job.id) : undefined;
+    const wait = snapshot && importing
+      ? { recordingId: importing.meta.id, state: snapshot.state, ...(snapshot.waitingFor ? { waitingFor: snapshot.waitingFor } : {}) }
+      : null;
+    const key = JSON.stringify(wait);
+    if (key === this.importWait) return;
+    this.importWait = key;
+    if (wait) this.broadcast({ type: "transcription-wait", ...wait });
   }
 
   async listRecordings() {
@@ -1450,10 +1827,18 @@ export class RecorderService {
       segments = [...recovered.values()].sort((a, b) => a.startMs - b.startMs);
     }
     if (meta.status === "recording") {
-      meta.status = "error";
-      meta.error = "Recording was interrupted. Saved audio and transcript segments have been recovered.";
+      const transcribedMs = segments.reduce((end, segment) => Math.max(end, segment.endMs), 0);
+      if (meta.transcriptionSource === "cloud") {
+        meta.status = "error";
+        meta.error = "Recording was interrupted. Saved audio and transcript segments have been recovered.";
+      } else {
+        // The app closed while the local transcript was still being written.
+        meta.status = "incomplete";
+        meta.transcribedMs = transcribedMs;
+        meta.error = `Transcription was interrupted. The transcript covers ${formatClockTime(transcribedMs)}${meta.durationMs ? ` of ${formatClockTime(meta.durationMs)}` : ""}.`;
+      }
       meta.segmentCount = segments.length;
-      meta.durationMs = segments.reduce((end, segment) => Math.max(end, segment.endMs), 0);
+      meta.durationMs = Math.max(meta.durationMs ?? 0, transcribedMs);
       meta.sizeBytes = meta.audioPath ? (await fsp.stat(meta.audioPath).catch(() => null))?.size ?? 0 : 0;
       meta.transcriptPath = path.join(folderPath, "transcript.json");
       meta.speakerCount = new Set(segments.flatMap(segment => segment.speaker == null ? [] : [segment.speaker])).size || null;
@@ -1529,6 +1914,13 @@ export class RecorderService {
     const audioPath = path.join(folder, audioName);
     if (!audioPath.startsWith(folder + path.sep)) return null;
     return fs.existsSync(audioPath) ? audioPath : null;
+  }
+
+  /** Bytes of a recording's saved audio file (same resolution as playback). */
+  async readRecordingAudio(recordingId) {
+    const filePath = this.recordingAudioFilePath(recordingId);
+    if (!filePath) throw new Error("The saved audio file was not found.");
+    return fsp.readFile(filePath);
   }
 
   async deleteRecording(recordingId) {
@@ -1673,7 +2065,16 @@ export class RecorderService {
   }
 
   dispose() {
+    if (this.speedWriteTimer) {
+      clearTimeout(this.speedWriteTimer);
+      this.speedWriteTimer = null;
+      try {
+        fs.mkdirSync(this.modelsDir, { recursive: true });
+        fs.writeFileSync(this.speedPath, JSON.stringify({ device: this.speedDevice, models: this.speedSamples }));
+      } catch { /* measurements are a cache */ }
+    }
     for (const job of this.summaryJobs.values()) job.controller.abort();
+    for (const recording of this.activeRecordings.values()) this.endImportJob(recording);
     this.stopWorker();
     for (const [id, recording] of this.backgroundRecordings) {
       for (const pass of recording.speakerPasses) void pass.stop();
@@ -1696,6 +2097,40 @@ export class RecorderService {
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
+
+/** An incomplete local transcript with one saved audio file can be continued. */
+export function canResumeTranscription(meta) {
+  return meta.status === "incomplete" && meta.transcriptionSource !== "cloud" && !meta.ephemeral
+    && Boolean(meta.audioPath) && !meta.sourceAudioPaths;
+}
+
+/** Speech decoded before a model's own measurement is trusted (~10 sentences). */
+const MIN_SPEED_SAMPLE_MS = 30_000;
+/** Recommend a model only if it needs at most half the audio's length. */
+const MAX_RECOMMENDED_REALTIME_FACTOR = 0.5;
+
+function round2(value) {
+  return Math.round(value * 100) / 100;
+}
+
+/** Cached measurements; ignored when they were taken on another CPU. */
+function readSpeedSamples(speedPath, device) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(speedPath, "utf8"));
+    if (saved?.device !== device || !saved.models || typeof saved.models !== "object") return {};
+    /** @type {Record<string, { audioMs: number, decodeMs: number }>} */
+    const samples = {};
+    for (const [id, sample] of Object.entries(saved.models)) {
+      if (Number.isFinite(sample?.audioMs) && Number.isFinite(sample?.decodeMs)) samples[id] = { audioMs: sample.audioMs, decodeMs: sample.decodeMs };
+    }
+    return samples;
+  } catch {
+    return {};
+  }
+}
+
+/** Safety net only: lost transcript (after logged decode failures) longer than any VAD segment plus a pause. */
+const DECODE_FAILURE_GAP_MS = 30_000;
 
 async function finishStream(stream) {
   if (!stream) return;

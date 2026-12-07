@@ -7,6 +7,26 @@ import { z } from "zod";
  * sends them to a LegalWork server (GET /api/sync/events), and a LegalWork
  * server to the app windows showing it (GET /sync/events).
  */
+/**
+ * Which thing of a kind changed, so a window re-reads exactly that one instead
+ * of everything of the kind. A kind that appears in a poke without scopes
+ * means "anything of this kind may have changed".
+ * - `session`: a chat's run state or listing changed (`status` when known).
+ * - `files`: something inside `path` (a folder relative to the project's
+ *   content root, "" = the root) of a project the window watches changed.
+ * - `wiki`: a file of a wiki the window watches changed.
+ * - `stopwatch`: the private stopwatch changed.
+ */
+const SyncScopeSchema = z.object({
+  kind: z.enum(["session", "files", "wiki", "stopwatch"]),
+  workspaceId: z.string().optional(),
+  sessionId: z.string().optional(),
+  status: z.enum(["busy", "idle", "retry"]).optional(),
+  wikiId: z.string().optional(),
+  path: z.string().optional(),
+});
+export type SyncScope = z.infer<typeof SyncScopeSchema>;
+
 const SyncPokeSchema = z.object({
   projects: z.boolean().optional(),
   projectNotes: z.boolean().optional(),
@@ -25,8 +45,47 @@ const SyncPokeSchema = z.object({
   sandbox: z.boolean().optional(),
   views: z.boolean().optional(),
   queues: z.boolean().optional(),
+  /** The managed engine stopped or came back: read /health. */
+  engine: z.boolean().optional(),
+  /** Something in a watched project folder changed (see `scopes`). */
+  files: z.boolean().optional(),
+  /** A watched wiki changed on disk (see `scopes`). */
+  wiki: z.boolean().optional(),
+  /** Due calendar reminders are waiting to be claimed. */
+  reminders: z.boolean().optional(),
+  /** The private stopwatch changed. */
+  stopwatch: z.boolean().optional(),
+  /** Increases with every event of one server; a window that saw a gap re-reads. */
+  rev: z.number().int().nonnegative().optional(),
+  /** On the resync event: this stream's id, for subscriptions that live as long as the stream. */
+  connection: z.string().optional(),
+  /** Which things changed; see SyncScope. */
+  scopes: z.array(SyncScopeSchema).optional(),
 });
 export type SyncPoke = z.infer<typeof SyncPokeSchema>;
+
+/** What a window asks its server to watch while its sync stream is open. */
+const LiveSubscriptionSchema = z.discriminatedUnion("kind", [
+  z.object({ id: z.string().min(1).max(200), kind: z.literal("files"), workspaceId: z.string().min(1) }),
+  z.object({ id: z.string().min(1).max(200), kind: z.literal("wiki"), wikiId: z.string().min(1) }),
+]);
+export type LiveSubscription = z.infer<typeof LiveSubscriptionSchema>;
+export const LiveSubscriptionRequestSchema = z.object({
+  connection: z.string().min(1).max(200),
+  add: z.array(LiveSubscriptionSchema).max(200).optional(),
+  remove: z.array(z.string().min(1).max(200)).max(200).optional(),
+});
+export type LiveSubscriptionRequest = z.infer<typeof LiveSubscriptionRequestSchema>;
+
+/** The poke flag each scope kind belongs to. */
+export const syncScopeFlag = { session: "sessions", files: "files", wiki: "wiki", stopwatch: "stopwatch" } as const;
+
+/** The scopes of `kind` in a poke: null when the kind is absent, [] when it covers everything of the kind. */
+export function scopesOf(poke: SyncPoke, kind: SyncScope["kind"]): SyncScope[] | null {
+  if (!poke[syncScopeFlag[kind]]) return null;
+  // A kind announced both with and without a scope in one batch is sent without scopes.
+  return poke.scopes?.filter(scope => scope.kind === kind) ?? [];
+}
 
 /** An event's data as a sync event, or null when it is none. */
 export function syncPokeOf(data: string): SyncPoke | null {

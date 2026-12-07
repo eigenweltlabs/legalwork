@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
 
+import { locateEmbeddedServerPath } from "./embedded-server-path.mjs";
 import { createOfficeAddinManager } from "./office-addin-manager.mjs";
 import { createHostApprovalHandler } from "./host-approvals.mjs";
 import { renderRisHtmlPdf } from "./ris-pdf.mjs";
@@ -27,20 +28,6 @@ function locateServerDistDir() {
     ...(process.resourcesPath ? [path.resolve(process.resourcesPath, "server", "dist")] : []),
   ];
   return candidates.find((dir) => existsSync(path.join(dir, "word-addin.js"))) ?? null;
-}
-
-function locateEmbeddedServerPath() {
-  const devPath = path.resolve(__runtimeDir, "..", "..", "server", "dist", "embedded.js");
-  const packagedPaths = [
-    path.resolve(__runtimeDir, "..", "server", "dist", "embedded.js"),
-    ...(process.resourcesPath ? [path.resolve(process.resourcesPath, "server", "dist", "embedded.js")] : []),
-  ];
-  const candidates = process.env.LEGALWORK_DEV_MODE === "1"
-    ? [devPath, ...packagedPaths]
-    : [...packagedPaths, devPath];
-  const embeddedPath = candidates.find((candidate) => existsSync(candidate));
-  if (!embeddedPath) throw new Error(`Cannot find LegalWork embedded server bundle. Checked: ${candidates.join(", ")}`);
-  return embeddedPath;
 }
 
 /** Directory holding the built Office task pane bundle (taskpane.html). */
@@ -74,7 +61,6 @@ export function toolImageRasterModules({ isPackaged, resourcesPath, serverEntry 
 }
 
 const DIRECT_RUNTIME = "direct";
-const ORCHESTRATOR_RUNTIME = "legalwork-orchestrator";
 const LEGALWORK_SERVER_PORT_RANGE_START = 48_000;
 const LEGALWORK_SERVER_PORT_RANGE_END = 51_000;
 
@@ -601,7 +587,7 @@ function loadUserEnvFile() {
   }
 }
 
-export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths, recorder, onSidecarExit, getApprovalWindow, modelDownloadFetch, desktopSupport = undefined, opencodeCandidateBuild = undefined }) {
+export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths, recorder, onSidecarExit, getApprovalWindow, modelDownloadFetch, desktopSupport = undefined, opencodeCandidateBuild = undefined, serverProcess = null }) {
   const requestHostApproval = createHostApprovalHandler({
     getWindow: getApprovalWindow,
     showMessageBox: async (window, options) => {
@@ -671,7 +657,18 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     app,
     locateServerDist: locateServerDistDir,
     locatePaneDist: locatePaneDistDir,
-    requestServerRestart: () => withRuntimeLifecycle(() => legalworkServerRestart({})),
+    // Turns the add-in listener on/off in the running server; a restart would
+    // also restart the engine and interrupt running chats.
+    applyListenerState: () => withRuntimeLifecycle(async () => {
+      if (!inProcessServer) return legalworkServerRestart({});
+      const addin = await officeAddinManager.serverConfig();
+      // In-process the server's config is at hand; in server-process mode it is read through the process (configView).
+      const current = inProcessServer.config ?? await inProcessServer.configView();
+      const port = await inProcessServer.setWordAddin(addin
+        ? { enabled: true, port: addin.wordAddinPort ?? current.wordAddin.port, certPath: addin.wordAddinCert, keyPath: addin.wordAddinKey, distPath: addin.wordAddinDist }
+        : { ...current.wordAddin, enabled: false });
+      await officeAddinManager.syncListenerPort(port);
+    }),
     onTrustStoreChanged: () => inProcessServer?.invalidateRawHttpTrust(),
   });
 
@@ -703,16 +700,6 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
 
   async function readOrchestratorStateFile(dataDir) {
     return readJsonFile(orchestratorStatePath(dataDir), null);
-  }
-
-  async function readOrchestratorAuthFile(dataDir) {
-    return readJsonFile(orchestratorAuthPath(dataDir), null);
-  }
-
-  async function writeOrchestratorAuthFile(dataDir, auth) {
-    const filePath = orchestratorAuthPath(dataDir);
-    await mkdir(path.dirname(filePath), { recursive: true });
-    await writeFile(filePath, `${JSON.stringify({ ...auth, updatedAt: nowMs() }, null, 2)}\n`, "utf8");
   }
 
   async function clearOrchestratorAuthFile(dataDir) {
@@ -1061,102 +1048,6 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     return binary;
   }
 
-  function resolveDockerCandidates() {
-    const candidates = [];
-    const seen = new Set();
-
-    for (const key of ["LEGALWORK_DOCKER_BIN", "OPENWRK_DOCKER_BIN", "DOCKER_BIN"]) {
-      const value = process.env[key]?.trim();
-      if (value && !seen.has(value)) {
-        seen.add(value);
-        candidates.push(value);
-      }
-    }
-
-    for (const entry of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
-      const candidate = path.join(entry, process.platform === "win32" ? "docker.exe" : "docker");
-      if (!seen.has(candidate)) {
-        seen.add(candidate);
-        candidates.push(candidate);
-      }
-    }
-
-    for (const candidate of [
-      "/opt/homebrew/bin/docker",
-      "/usr/local/bin/docker",
-      "/Applications/Docker.app/Contents/Resources/bin/docker",
-    ]) {
-      if (!seen.has(candidate)) {
-        seen.add(candidate);
-        candidates.push(candidate);
-      }
-    }
-
-    return candidates.filter((candidate) => existsSync(candidate));
-  }
-
-  function runDockerCommandDetailed(args, timeoutMs = 8000) {
-    const tried = [...resolveDockerCandidates(), process.platform === "win32" ? "docker.exe" : "docker"];
-    const errors = [];
-
-    for (const program of tried) {
-      try {
-        const result = spawnSync(program, args, {
-          encoding: "utf8",
-          timeout: timeoutMs,
-          windowsHide: true,
-        });
-        return {
-          program,
-          status: typeof result.status === "number" ? result.status : -1,
-          stdout: result.stdout ?? "",
-          stderr: result.stderr ?? "",
-        };
-      } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error));
-      }
-    }
-
-    throw new Error(
-      `Failed to run docker: ${errors.join("; ")} (Set LEGALWORK_DOCKER_BIN to your docker binary if needed)`,
-    );
-  }
-
-  function parseDockerClientVersion(stdout) {
-    const line = String(stdout ?? "").split(/\r?\n/)[0]?.trim() ?? "";
-    return line.toLowerCase().startsWith("docker version") ? line : null;
-  }
-
-  function parseDockerServerVersion(stdout) {
-    for (const line of String(stdout ?? "").split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith("Server Version:")) {
-        return trimmed.slice("Server Version:".length).trim() || null;
-      }
-    }
-    return null;
-  }
-
-  function deriveOrchestratorContainerName(runId) {
-    const sanitized = String(runId ?? "")
-      .replace(/[^a-zA-Z0-9_.-]+/g, "-")
-      .slice(0, 24);
-    return `legalwork-orchestrator-${sanitized}`;
-  }
-
-  async function listLegalworkManagedContainers() {
-    const result = runDockerCommandDetailed(["ps", "-a", "--format", "{{.Names}}"], 8000);
-    if (result.status !== 0) {
-      const combined = `${result.stdout.trim()}\n${result.stderr.trim()}`.trim();
-      throw new Error(combined || `docker ps -a failed (status ${result.status})`);
-    }
-    return result.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((name) => name && (name.startsWith("legalwork-orchestrator-") || name.startsWith("legalwork-dev-") || name.startsWith("openwrk-")))
-      .sort();
-  }
-
   async function runShellCommand(program, args, options = {}) {
     const result = spawnSync(program, args, {
       encoding: "utf8",
@@ -1341,11 +1232,27 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   let embeddedWorkspaceId = null;
   let embeddedRequestedPath = null;
 
-  function engineSnapshot() {
+  /**
+   * The server's live config: in-process the object itself; in the server
+   * process the same fields, read over its parent port (never over HTTP).
+   */
+  async function serverConfig(server = inProcessServer) {
+    return server.configView ? server.configView() : server.config;
+  }
+
+  /** In server-process mode, support data comes from the server process once it is up. */
+  async function startedServer() {
+    for (let waited = 0; !inProcessServer && waited < 60_000; waited += 250) await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!inProcessServer) throw new Error("The LegalWork server is still starting.");
+    return inProcessServer;
+  }
+
+  async function engineSnapshot() {
     if (inProcessServer) {
       // Recovery can replace the engine and rotate its credentials. Read the
       // current host-owned config each time; never recover secrets over HTTP.
-      const connection = embeddedOpencodeConnection(inProcessServer.config, embeddedWorkspaceId);
+      const config = await serverConfig().catch(() => null);
+      const connection = config && embeddedOpencodeConnection(config, embeddedWorkspaceId);
       Object.assign(engineState, connection ?? {
         baseUrl: null, hostname: null, port: null, opencodeUsername: null, opencodePassword: null,
       });
@@ -1354,14 +1261,25 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function credentialVault() {
+    // While a server process runs it owns every vault write. Before it exists
+    // (Actaport prepares its bridge during start-up) nothing else writes, so
+    // main reads the vault directly as in in-process mode.
+    if (serverProcess && inProcessServer) return inProcessServer.credentialVault();
     // Match the local server's profile, environment overrides, module instance and write lock.
     const env = await buildChildEnv({});
     Object.assign(process.env, env);
     const directory = path.dirname(locateEmbeddedServerPath());
     const { OAuthVault, oauthVaultPath, vaultLock } = await import(pathToFileURL(path.join(directory, "file-storage/oauth/vault.js")).href);
-    const { BrowserPasswordStore } = await import(pathToFileURL(path.join(directory, "browser-passwords.js")).href);
     const vault = new OAuthVault(oauthVaultPath({ configPath: resolveLegalworkServerConfigPath(env) }));
-    return { vault, lock: vaultLock, browserPasswords: new BrowserPasswordStore(vault) };
+    return { vault, lock: vaultLock };
+  }
+
+  /** Saved browser passwords; loaded on first use, not with the vault Actaport needs at start-up. */
+  async function browserPasswords() {
+    if (serverProcess && inProcessServer) return inProcessServer.browserPasswords();
+    const { vault } = await credentialVault();
+    const { BrowserPasswordStore } = await import(pathToFileURL(path.join(path.dirname(locateEmbeddedServerPath()), "browser-passwords.js")).href);
+    return new BrowserPasswordStore(vault);
   }
 
   function startupProfileConfigPath() {
@@ -1372,6 +1290,8 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function startupRequestsAccount() {
+    // The server process owns the profile's database; main asks it instead of opening the file a second time.
+    if (serverProcess) return (await startedServer()).startupRequestsAccount();
     const directory = path.dirname(locateEmbeddedServerPath());
     const { readStartupRequestsAccount } = await import(pathToFileURL(path.join(directory, "eigenwelt-connection-store.js")).href);
     return readStartupRequestsAccount({ configPath: startupProfileConfigPath() });
@@ -1379,6 +1299,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
 
   /** @param {boolean} includeContact */
   async function startupSupport(includeContact) {
+    if (serverProcess) return (await startedServer()).startupSupport(includeContact);
     const configPath = startupProfileConfigPath();
     const directory = path.dirname(locateEmbeddedServerPath());
     const { readStartupSupport } = await import(pathToFileURL(path.join(directory, "support-ticket.js")).href);
@@ -1432,7 +1353,6 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     // Dev must prefer apps/server/dist; build output also stages a packaged
     // copy under apps/desktop/server for electron-builder.
     const embeddedPath = locateEmbeddedServerPath();
-    const { startEmbeddedServer } = await import(pathToFileURL(embeddedPath).href);
     // startEmbeddedServer falls back to an OS-assigned port if `port` races
     // into EADDRINUSE (see apps/server/src/serve-node.ts), so the bound port
     // below is authoritative.
@@ -1457,7 +1377,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       legalworkServerState.lanUrl = null;
       legalworkServerState.ownerToken = null;
     };
-    const handle = await startEmbeddedServer({
+    const embeddedOptions = {
       onListening: publishServerConnection,
       renderHtmlPdf: renderRisHtmlPdf,
       modelDownloadFetch,
@@ -1519,7 +1439,15 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       // Word/Excel/PowerPoint add-in listener — enabled via the Office Add-ins
       // settings tab; null when not installed so the listener stays off.
       ...(officeAddinConfig ?? {}),
-    }).catch((error) => {
+    };
+    // Server-process mode: the same options; callbacks are answered here over
+    // the process's parent port (server-process-host.mjs).
+    const handle = await (serverProcess
+      ? serverProcess.start(embeddedOptions, { serverDistDirectory: path.dirname(embeddedPath), onRestarted: async (restarted) => {
+        await officeAddinManager.syncListenerPort(restarted.wordAddinPort);
+        publishServerConnection(restarted);
+      } })
+      : import(pathToFileURL(embeddedPath).href).then(({ startEmbeddedServer }) => startEmbeddedServer(embeddedOptions))).catch((error) => {
       legalworkServerState.inProcess = false;
       throw error;
     });
@@ -1540,99 +1468,11 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     engineState.execution = handle.managedOpencodeExecution ?? null;
     engineState.child = null;
     engineState.childExited = false;
-    engineSnapshot();
+    await engineSnapshot();
     if (!portSelection.preferredPort || boundPort === portSelection.preferredPort) {
       await persistPreferredLegalworkPort(activeWorkspace, boundPort);
     }
     return snapshotLegalworkServerState(legalworkServerState);
-  }
-
-  async function resolveOrchestratorBaseUrl() {
-    if (orchestratorState.baseUrl) {
-      return orchestratorState.baseUrl;
-    }
-    const stateFile = await readOrchestratorStateFile(orchestratorState.dataDir || orchestratorDataDir());
-    const baseUrl = stateFile?.daemon?.baseUrl?.trim();
-    if (!baseUrl) {
-      throw new Error("orchestrator daemon is not running");
-    }
-    return baseUrl;
-  }
-
-  async function startOrchestratorRuntime(projectDir, options = {}) {
-    const dataDir = orchestratorDataDir();
-    await mkdir(dataDir, { recursive: true });
-    const daemonPort = await findFreePort("127.0.0.1");
-    const opencodePort = await findFreePort("127.0.0.1");
-    const [username, password] = generateManagedCredentials();
-
-    const orchestratorProgram = resolveBinary("legalwork-orchestrator") ?? resolveBinary("legalwork");
-    if (!orchestratorProgram) {
-      throw new Error("Failed to locate legalwork-orchestrator.");
-    }
-
-    const opencodeBinary = resolveOpencodeBinary(options.opencodeBinPath);
-    if (!opencodeBinary?.path) {
-      throw new Error("Failed to locate opencode.");
-    }
-
-    const env = await buildChildEnv({
-      LEGALWORK_INTERNAL_ALLOW_OPENCODE_CREDENTIALS: "1",
-      LEGALWORK_OPENCODE_USERNAME: username,
-      LEGALWORK_OPENCODE_PASSWORD: password,
-      ...(options.opencodeEnableExa !== false ? { OPENCODE_ENABLE_EXA: "1" } : {}),
-    });
-
-    const args = [
-      "daemon",
-      "run",
-      "--data-dir",
-      dataDir,
-      "--daemon-host",
-      "127.0.0.1",
-      "--daemon-port",
-      String(daemonPort),
-      "--opencode-bin",
-      opencodeBinary.path,
-      "--opencode-host",
-      "127.0.0.1",
-      "--opencode-workdir",
-      projectDir,
-      "--opencode-port",
-      String(opencodePort),
-      "--allow-external",
-      "--cors",
-      "*",
-    ];
-
-    spawnManagedChild(orchestratorState, orchestratorProgram, args, { env, onCrash: reportSidecarCrash });
-    orchestratorState.dataDir = dataDir;
-    orchestratorState.daemonPort = daemonPort;
-    orchestratorState.baseUrl = `http://127.0.0.1:${daemonPort}`;
-
-    await writeOrchestratorAuthFile(dataDir, {
-      opencodeUsername: username,
-      opencodePassword: password,
-      projectDir,
-    });
-
-    const health = await waitForHttpOk(`${orchestratorState.baseUrl}/health`, 180_000).then((response) => response.json());
-    const opencode = health?.opencode;
-    if (!opencode?.port) {
-      throw new Error("Orchestrator did not report OpenCode status.");
-    }
-
-    engineState.runtime = ORCHESTRATOR_RUNTIME;
-    engineState.projectDir = projectDir;
-    engineState.hostname = "127.0.0.1";
-    engineState.port = opencode.port;
-    engineState.baseUrl = `http://127.0.0.1:${opencode.port}`;
-    engineState.opencodeUsername = username;
-    engineState.opencodePassword = password;
-    engineState.opencodeBinPath = opencodeBinary.path;
-    engineState.opencodeBinSource = opencodeBinary.source;
-
-    return engineSnapshot();
   }
 
   async function startDirectRuntime(projectDir, options = {}) {
@@ -1726,9 +1566,10 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
 
   async function engineStart(projectDir, options = {}, forceRestart = false) {
     const requestedProjectDir = String(projectDir ?? "").trim();
-    const workspaceId = inProcessServer ? embeddedWorkspaceIdForPath(inProcessServer.config, requestedProjectDir, process.platform,
+    const liveConfig = inProcessServer ? await serverConfig().catch(() => null) : null;
+    const workspaceId = liveConfig ? embeddedWorkspaceIdForPath(liveConfig, requestedProjectDir, process.platform,
       { id: embeddedWorkspaceId, path: embeddedRequestedPath }) : null;
-    const safeProjectDir = inProcessServer ? embeddedOpencodeConnection(inProcessServer.config, workspaceId)?.projectDir || requestedProjectDir : requestedProjectDir;
+    const safeProjectDir = liveConfig ? embeddedOpencodeConnection(liveConfig, workspaceId)?.projectDir || requestedProjectDir : requestedProjectDir;
     if (!safeProjectDir) {
       throw new Error("projectDir is required");
     }
@@ -1751,8 +1592,9 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     ) {
       const existing = snapshotLegalworkServerState(legalworkServerState);
       const managedEngine = inProcessServer?.managedOpencodeStatus?.();
-      if (existing.running && existing.baseUrl && (existing.ownerToken || existing.clientToken) && managedEngine?.running !== false) {
-        return engineSnapshot();
+      const gaveUp = inProcessServer?.processState?.().state === "error";
+      if (existing.running && existing.baseUrl && (existing.ownerToken || existing.clientToken) && managedEngine?.running !== false && !gaveUp) {
+        return await engineSnapshot();
       }
     }
 
@@ -1781,7 +1623,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       });
 
       lifecycleState = "healthy";
-      return engineSnapshot();
+      return await engineSnapshot();
     } catch (error) {
       lifecycleState = "error";
       // Surface the *real* reason to the main-process log before the generic
@@ -1804,7 +1646,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     lifecycleState = "stopping";
     await stopAllRuntimeChildren();
     lifecycleState = "idle";
-    return engineSnapshot();
+    return await engineSnapshot();
   }
 
   async function engineRestart(options = {}) {
@@ -1822,7 +1664,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function engineInfo() {
-    return { ...engineSnapshot(), lifecycleState };
+    return { ...(await engineSnapshot()), lifecycleState };
   }
 
   async function runtimeStatus() {
@@ -1830,6 +1672,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       lifecycleState,
       engine: await engineInfo(),
       legalworkServer: snapshotLegalworkServerState(legalworkServerState),
+      serverProcess: inProcessServer?.processState?.() ?? { mode: serverProcess ? "utility" : "in-process" },
     };
   }
 
@@ -1845,7 +1688,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       if (!text) return null;
       return text.length <= limit ? text : text.slice(text.length - limit);
     };
-    const engine = engineSnapshot();
+    const engine = await engineSnapshot();
     const server = snapshotLegalworkServerState(legalworkServerState);
     let opencode = null;
     try {
@@ -1896,6 +1739,19 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     };
   }
 
+  // The release each update channel offers, from the platform's desktop
+  // state through the signed-in account; null when unavailable (updater.mjs
+  // then checks GitHub as before).
+  async function desktopReleaseChannels() {
+    const config = inProcessServer?.config;
+    const dist = locateServerDistDir();
+    if (!config || !dist) return null;
+    const modulePath = path.join(dist, "desktop-release.js");
+    if (!existsSync(modulePath)) return null;
+    const { readDesktopReleaseChannels } = await import(pathToFileURL(modulePath).href);
+    return readDesktopReleaseChannels(config);
+  }
+
   async function legalworkServerInfo() {
     return snapshotLegalworkServerState(legalworkServerState);
   }
@@ -1917,7 +1773,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function orchestratorStatus() {
-    const engine = engineSnapshot();
+    const engine = await engineSnapshot();
     const legalworkServer = snapshotLegalworkServerState(legalworkServerState);
     const workspaces = engine.projectDir
       ? [{ id: normalizeWorkspaceKey(engine.projectDir), path: engine.projectDir, name: path.basename(engine.projectDir) || "Workspace" }]
@@ -2021,297 +1877,6 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     };
   }
 
-  async function sandboxDoctor() {
-    const candidates = resolveDockerCandidates();
-    const debug = {
-      candidates,
-      selectedBin: null,
-      versionCommand: null,
-      infoCommand: null,
-    };
-
-    let version;
-    try {
-      version = runDockerCommandDetailed(["--version"], 2000);
-    } catch (error) {
-      return {
-        installed: false,
-        daemonRunning: false,
-        permissionOk: false,
-        ready: false,
-        clientVersion: null,
-        serverVersion: null,
-        error: error instanceof Error ? error.message : String(error),
-        debug,
-      };
-    }
-
-    debug.selectedBin = version.program;
-    debug.versionCommand = {
-      status: version.status,
-      stdout: truncateOutput(version.stdout, 1200),
-      stderr: truncateOutput(version.stderr, 1200),
-    };
-
-    const clientVersion = parseDockerClientVersion(version.stdout);
-    if (version.status !== 0) {
-      return {
-        installed: false,
-        daemonRunning: false,
-        permissionOk: false,
-        ready: false,
-        clientVersion: null,
-        serverVersion: null,
-        error: `docker --version failed (status ${version.status}): ${version.stderr.trim()}`,
-        debug,
-      };
-    }
-
-    let info;
-    try {
-      info = runDockerCommandDetailed(["info"], 8000);
-    } catch (error) {
-      return {
-        installed: true,
-        daemonRunning: false,
-        permissionOk: false,
-        ready: false,
-        clientVersion,
-        serverVersion: null,
-        error: error instanceof Error ? error.message : String(error),
-        debug,
-      };
-    }
-
-    debug.infoCommand = {
-      status: info.status,
-      stdout: truncateOutput(info.stdout, 1200),
-      stderr: truncateOutput(info.stderr, 1200),
-    };
-
-    if (info.status === 0) {
-      return {
-        installed: true,
-        daemonRunning: true,
-        permissionOk: true,
-        ready: true,
-        clientVersion,
-        serverVersion: parseDockerServerVersion(info.stdout),
-        error: null,
-        debug,
-      };
-    }
-
-    const combined = `${info.stdout.trim()}\n${info.stderr.trim()}`.trim().toLowerCase();
-    const permissionOk = !combined.includes("permission denied") && !combined.includes("access is denied");
-    const daemonRunning = !combined.includes("cannot connect to the docker daemon") && !combined.includes("is the docker daemon running") && !combined.includes("connection refused") && !combined.includes("no such file or directory");
-
-    return {
-      installed: true,
-      daemonRunning,
-      permissionOk,
-      ready: false,
-      clientVersion,
-      serverVersion: null,
-      error: `${info.stdout.trim()}\n${info.stderr.trim()}`.trim() || `docker info failed (status ${info.status})`,
-      debug,
-    };
-  }
-
-  async function sandboxStop(containerName) {
-    const name = String(containerName ?? "").trim();
-    if (!name) {
-      throw new Error("containerName is required");
-    }
-    if (!name.startsWith("legalwork-orchestrator-")) {
-      throw new Error("Refusing to stop container: expected name starting with 'legalwork-orchestrator-'");
-    }
-    if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
-      throw new Error("containerName contains invalid characters");
-    }
-    const result = runDockerCommandDetailed(["stop", name], 15_000);
-    return {
-      ok: result.status === 0,
-      status: result.status,
-      stdout: result.stdout,
-      stderr: result.stderr,
-    };
-  }
-
-  async function sandboxCleanupLegalworkContainers() {
-    const candidates = await listLegalworkManagedContainers().catch((error) => {
-      throw error;
-    });
-    const removed = [];
-    const errors = [];
-
-    for (const name of candidates) {
-      try {
-        const result = runDockerCommandDetailed(["rm", "-f", name], 20_000);
-        if (result.status === 0) {
-          removed.push(name);
-        } else {
-          errors.push(`${name}: exit ${result.status}: ${(result.stdout + "\n" + result.stderr).trim()}`);
-        }
-      } catch (error) {
-        errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-
-    return { candidates, removed, errors };
-  }
-
-  async function orchestratorStartDetached(options = {}) {
-    const workspacePath = String(options.workspacePath ?? "").trim();
-    if (!workspacePath) {
-      throw new Error("workspacePath is required");
-    }
-
-    const sandboxBackend = String(options.sandboxBackend ?? "none").trim().toLowerCase();
-    if (!["none", "docker", "microsandbox"].includes(sandboxBackend)) {
-      throw new Error("sandboxBackend must be one of: none, docker, microsandbox");
-    }
-
-    const wantsDockerSandbox = sandboxBackend === "docker" || sandboxBackend === "microsandbox";
-    const runId = String(options.runId ?? randomUUID()).trim();
-    const containerName = wantsDockerSandbox ? deriveOrchestratorContainerName(runId) : null;
-    const port = await findFreePort("127.0.0.1");
-    const token = String(options.legalworkToken ?? randomUUID()).trim();
-    const hostToken = String(options.legalworkHostToken ?? randomUUID()).trim();
-    const legalworkUrl = `http://127.0.0.1:${port}`;
-    const program = resolveBinary("legalwork-orchestrator") ?? resolveBinary("legalwork");
-    if (!program) {
-      throw new Error("Failed to locate legalwork orchestrator.");
-    }
-
-    const args = [
-      "start",
-      "--workspace",
-      workspacePath,
-      "--approval",
-      "auto",
-      "--detach",
-      "--legalwork-port",
-      String(port),
-      "--run-id",
-      runId,
-      ...(wantsDockerSandbox ? ["--sandbox", "docker"] : []),
-      ...(options.sandboxImageRef ? ["--sandbox-image", String(options.sandboxImageRef)] : []),
-    ];
-
-    const child = spawn(program, args, {
-      env: { ...(await buildChildEnv()), LEGALWORK_TOKEN: token, LEGALWORK_HOST_TOKEN: hostToken },
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    child.unref();
-
-    await waitForHttpOk(`${legalworkUrl}/health`, wantsDockerSandbox ? 90_000 : 12_000);
-
-    return {
-      legalworkUrl,
-      token,
-      ownerToken: null,
-      hostToken,
-      port,
-      sandboxBackend: wantsDockerSandbox ? sandboxBackend : null,
-      sandboxRunId: wantsDockerSandbox ? runId : null,
-      sandboxContainerName: containerName,
-    };
-  }
-
-  async function sandboxDebugProbe() {
-    const startedAt = nowMs();
-    const runId = `probe-${randomUUID()}`;
-    const workspacePath = path.join(os.tmpdir(), `legalwork-sandbox-probe-${randomUUID()}`);
-    await mkdir(workspacePath, { recursive: true });
-
-    const doctor = await sandboxDoctor();
-    let detachedHost = null;
-    let dockerInspect = null;
-    let dockerLogs = null;
-    let error = null;
-    const cleanupErrors = [];
-    let containerRemoved = false;
-    let workspaceRemoved = false;
-    let removeResult = null;
-
-    if (doctor.ready) {
-      try {
-        detachedHost = await orchestratorStartDetached({
-          workspacePath,
-          sandboxBackend: "docker",
-          runId,
-        });
-        const containerName = detachedHost.sandboxContainerName ?? deriveOrchestratorContainerName(runId);
-        try {
-          const inspectResult = runDockerCommandDetailed(["inspect", containerName], 6000);
-          dockerInspect = {
-            status: inspectResult.status,
-            stdout: truncateOutput(inspectResult.stdout, 48000),
-            stderr: truncateOutput(inspectResult.stderr, 48000),
-          };
-        } catch (inspectError) {
-          cleanupErrors.push(`docker inspect failed: ${inspectError instanceof Error ? inspectError.message : String(inspectError)}`);
-        }
-        try {
-          const logsResult = runDockerCommandDetailed(["logs", "--timestamps", "--tail", "400", containerName], 8000);
-          dockerLogs = {
-            status: logsResult.status,
-            stdout: truncateOutput(logsResult.stdout, 48000),
-            stderr: truncateOutput(logsResult.stderr, 48000),
-          };
-        } catch (logsError) {
-          cleanupErrors.push(`docker logs failed: ${logsError instanceof Error ? logsError.message : String(logsError)}`);
-        }
-
-        try {
-          const rmResult = runDockerCommandDetailed(["rm", "-f", containerName], 20_000);
-          containerRemoved = rmResult.status === 0;
-          removeResult = {
-            status: rmResult.status,
-            stdout: truncateOutput(rmResult.stdout, 48000),
-            stderr: truncateOutput(rmResult.stderr, 48000),
-          };
-        } catch (removeError) {
-          cleanupErrors.push(`docker rm -f ${containerName} failed: ${removeError instanceof Error ? removeError.message : String(removeError)}`);
-        }
-      } catch (probeError) {
-        error = `Sandbox probe failed to start: ${probeError instanceof Error ? probeError.message : String(probeError)}`;
-      }
-    } else {
-      error = doctor.error ?? "Docker is not ready for sandbox creation";
-    }
-
-    try {
-      await rm(workspacePath, { recursive: true, force: true });
-      workspaceRemoved = true;
-    } catch (workspaceError) {
-      cleanupErrors.push(`Failed to remove probe workspace: ${workspaceError instanceof Error ? workspaceError.message : String(workspaceError)}`);
-    }
-
-    return {
-      startedAt,
-      finishedAt: nowMs(),
-      runId,
-      workspacePath,
-      ready: doctor.ready && !error,
-      doctor,
-      detachedHost,
-      dockerInspect,
-      dockerLogs,
-      cleanup: {
-        containerName: detachedHost?.sandboxContainerName ?? null,
-        containerRemoved,
-        removeResult,
-        workspaceRemoved,
-        errors: cleanupErrors,
-      },
-      error,
-    };
-  }
-
   return {
     engineStart: (projectDir, options) => withRuntimeLifecycle(() => engineStart(projectDir, options)),
     engineStop: () => withRuntimeLifecycle(() => engineStop()),
@@ -2319,7 +1884,10 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     prepareFreshRuntime: () => withRuntimeLifecycle(() => prepareFreshRuntime()),
     prepareOpencodeConfig: async () => prepareOpencodeConfig({ ...loadUserEnvFile(), ...process.env }),
     dispose: () => withRuntimeLifecycle(() => stopAllRuntimeChildren()),
+    // The OS reports a network connection again: an account waiting between refreshes reconnects now.
+    networkMayBeBack: () => inProcessServer?.networkMayBeBack?.(),
     forceStopOwnedChildren: () => {
+      inProcessServer?.forceStop?.();
       const managed = inProcessServer?.managedOpencodeStatus?.();
       if (managed?.running) killProcessId(managed.pid, "SIGKILL");
       const children = new Set([...stoppingChildren, ...[engineState, legalworkServerState, orchestratorState].map(state => state.child)]);
@@ -2338,7 +1906,9 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     engineDoctor,
     engineInstall,
     legalworkServerInfo,
+    desktopReleaseChannels,
     credentialVault,
+    browserPasswords,
     legalworkServerRestart: (options) => withRuntimeLifecycle(() => legalworkServerRestart(options)),
     officeAddinStatus: () => officeAddinManager.status(),
     officeAddinInstall: (appId) => officeAddinManager.install(appId),
@@ -2347,11 +1917,6 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     orchestratorStatus,
     orchestratorWorkspaceActivate: (input) => withRuntimeLifecycle(() => orchestratorWorkspaceActivate(input)),
     orchestratorInstanceDispose,
-    orchestratorStartDetached,
     opencodeMcpAuth,
-    sandboxDoctor,
-    sandboxStop,
-    sandboxCleanupLegalworkContainers,
-    sandboxDebugProbe,
   };
 }

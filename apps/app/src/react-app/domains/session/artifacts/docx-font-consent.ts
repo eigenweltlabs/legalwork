@@ -87,7 +87,16 @@ function themeSlot(reference: string): ThemeSlot | null {
  * A theme font counts only when some part actually defers to that slot, so a
  * theme nothing uses is not reported as missing.
  */
-async function documentFontFamilies(buffer: ArrayBuffer): Promise<Set<string>> {
+const familiesOf = new WeakMap<ArrayBuffer, Promise<Set<string>>>();
+
+/** One scan per file: the preload before mounting and the consent check after it share it. */
+function documentFontFamilies(buffer: ArrayBuffer): Promise<Set<string>> {
+  let families = familiesOf.get(buffer);
+  if (!families) { families = scanFontFamilies(buffer); familiesOf.set(buffer, families); }
+  return families;
+}
+
+async function scanFontFamilies(buffer: ArrayBuffer): Promise<Set<string>> {
   const families = new Set<string>();
   const slotsInUse = new Set<ThemeSlot>();
   const themeParts: string[] = [];
@@ -150,6 +159,37 @@ export async function unresolvedDocumentFonts(buffer: ArrayBuffer): Promise<stri
     .filter((family) => !(family in answered))
     .filter((family) => !canRenderFont(family))
     .sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Faces the editor itself uses: Calibri where a document names no font, and
+ * "Segoe UI" in its own controls (office-fonts.css aliases it to a bundled
+ * clone, so it loads lazily like a document font and triggers the same relayout).
+ */
+const EDITOR_FONTS = ["Calibri", "Segoe UI"];
+
+/**
+ * Load the bundled faces (office-fonts.css) of the families a document uses
+ * before the editor mounts. A face that finishes loading after the first
+ * layout makes the editor lay the whole document out again, which costs
+ * seconds for a long document. Bounded, so a slow or broken face never holds
+ * up opening; installed fonts need no loading and are skipped.
+ */
+export async function preloadDocumentFonts(buffer: ArrayBuffer, timeoutMs = 1500): Promise<void> {
+  if (typeof document === "undefined" || !document.fonts) return;
+  const load = async () => {
+    const families = new Set(await documentFontFamilies(buffer).catch(() => []));
+    for (const family of EDITOR_FONTS) families.add(family);
+    const faces: Promise<unknown>[] = [];
+    document.fonts.forEach((face) => {
+      if (face.status === "unloaded" && families.has(face.family.replace(/^["']|["']$/g, ""))) faces.push(face.load().catch(() => null));
+    });
+    await Promise.all(faces);
+    await document.fonts.ready;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([load().catch(() => {}), new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+  clearTimeout(timer);
 }
 
 /**

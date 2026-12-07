@@ -70,6 +70,14 @@ test("main preload runs with sandbox APIs and preserves native invocation and ev
   unsubscribe();
   ipc.emit("legalwork:audio:event", {}, { kind: "transcript" });
   assert.equal(calls, 1);
+  assert.equal(await bridge.serverProcess.status(), "ok");
+  assert.deepEqual(messages.at(-1), ["legalwork:server-process:status"]);
+  const statuses = [];
+  const stopWatching = bridge.serverProcess.onStatus((status) => statuses.push(status));
+  ipc.emit("legalwork:server-process:status", {}, { stopped: true });
+  stopWatching();
+  ipc.emit("legalwork:server-process:status", {}, { stopped: false });
+  assert.deepEqual(statuses, [{ stopped: true }]);
 });
 
 test("menu and call preloads preserve their sandboxed IPC bridges", () => {

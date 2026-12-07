@@ -107,7 +107,12 @@ export type EigenweltEntitlementsView = {
   connected: boolean;
   /** A temporary refresh failure; the saved account/plan is still connected. */
   reconnecting?: boolean;
+  /** The last refresh could not reach the platform at all: the plan shown is the last known one. */
+  offline?: boolean;
 };
+
+/** The refresh error recorded when the platform could not be reached or did not answer in time. */
+export const EIGENWELT_UNREACHABLE = "network_or_timeout";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -405,6 +410,7 @@ export async function readEigenweltEntitlementsView(config: ServerConfig): Promi
     platformURL: safePlatformURL,
     connected: Boolean(platformToken) || Boolean(refreshToken) || entitlements !== null,
     ...((refreshRequestId || refreshError) && refreshToken ? { reconnecting: true } : {}),
+    ...(refreshError === EIGENWELT_UNREACHABLE && refreshToken ? { offline: true } : {}),
   };
 }
 

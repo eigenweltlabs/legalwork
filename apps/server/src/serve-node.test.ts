@@ -1,6 +1,35 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { connect, type ClientHttp2Session } from "node:http2";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { serve } from "./serve-node.js";
+
+async function localhostTls() {
+  const dir = await mkdtemp(join(tmpdir(), "legalwork-serve-h2-"));
+  const certPath = join(dir, "localhost.crt"), keyPath = join(dir, "localhost.key");
+  const generated = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]);
+  expect(generated.exitCode).toBe(0);
+  const tls = { cert: await readFile(certPath, "utf8"), key: await readFile(keyPath, "utf8") };
+  await rm(dir, { recursive: true, force: true });
+  return tls;
+}
+
+function h2Get(session: ClientHttp2Session, path: string, headers: Record<string, string> = {}) {
+  return new Promise<{ status: number; headers: Record<string, unknown>; body: string }>((resolve, reject) => {
+    const stream = session.request({ ":path": path, ...headers });
+    let status = 0;
+    let responseHeaders: Record<string, unknown> = {};
+    let body = "";
+    stream.setEncoding("utf8");
+    stream.on("response", (received) => { status = Number(received[":status"]); responseHeaders = { ...received }; });
+    stream.on("data", (chunk: string) => { body += chunk; });
+    stream.on("end", () => resolve({ status, headers: responseHeaders, body }));
+    stream.on("error", reject);
+    stream.end();
+  });
+}
 
 describe("serve", () => {
   test("an occupied port cannot replace or share another server's authenticated listener", async () => {
@@ -217,4 +246,53 @@ describe("serve", () => {
       await server.stop();
     }
   });
+
+  test("HTTP/2: a quick request is answered while many long requests stay open on the same connection", async () => {
+    const tls = await localhostTls();
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let open = 0;
+    const server = await serve({ hostname: "127.0.0.1", port: 0, tls, http2: true, fetch: async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/hold") { open++; await held; return new Response("held", { headers: { Connection: "keep-alive", "Transfer-Encoding": "chunked" } }); }
+      return Response.json({ host: request.headers.get("host"), pseudo: [...request.headers.keys()].filter((key) => key.startsWith(":")) });
+    } });
+    const session = connect(`https://localhost:${server.port}`, { rejectUnauthorized: false });
+    try {
+      // More long-lived requests than a browser's six HTTP/1.1 connections.
+      const holds = Array.from({ length: 10 }, () => h2Get(session, "/hold"));
+      while (open < 10) await delay(5);
+      const started = Date.now();
+      const quick = await h2Get(session, "/quick");
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(quick.status).toBe(200);
+      // The authority arrives as the Host header the handler's origin checks read.
+      expect(JSON.parse(quick.body)).toEqual({ host: `localhost:${server.port}`, pseudo: [] });
+      release();
+      for (const hold of await Promise.all(holds)) {
+        expect(hold.status).toBe(200);
+        expect(hold.body).toBe("held");
+        // Connection-specific headers are dropped instead of failing the response.
+        expect(hold.headers.connection).toBeUndefined();
+      }
+    } finally {
+      release();
+      session.close();
+      await server.stop();
+    }
+  }, 15_000);
+
+  test("HTTP/2 listener still answers HTTP/1.1 clients and stops with open sessions", async () => {
+    const tls = await localhostTls();
+    const server = await serve({ hostname: "127.0.0.1", port: 0, tls, http2: true, fetch: () => Response.json({ ok: true }) });
+    const session = connect(`https://localhost:${server.port}`, { rejectUnauthorized: false });
+    try {
+      const http1 = await fetch(`https://localhost:${server.port}/`, { tls: { rejectUnauthorized: false } });
+      expect(await http1.json()).toEqual({ ok: true });
+      expect((await h2Get(session, "/")).status).toBe(200);
+    } finally {
+      await server.stop();
+      session.destroy();
+    }
+  }, 15_000);
 });

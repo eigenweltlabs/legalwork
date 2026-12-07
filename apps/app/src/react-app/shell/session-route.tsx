@@ -31,7 +31,7 @@ import { currentAssistantQuery, resolveAssistantChat, savedAssistantQuery, seedS
 import { useSessionInbox } from "./use-session-inbox";
 import { ScheduledTasksPage } from "../domains/scheduled-tasks/scheduled-tasks-page";
 import { CalendarView } from "../domains/calendar/calendar-view";
-import { sessionMainPage, workdayProjectForRoute, workspaceCalendarRoute } from "./workspace-routes";
+import { sessionMainPage, workdayProjectForRoute } from "./workspace-routes";
 import { projectErrorMessage } from "../domains/workspace/project-errors";
 /** @jsxImportSource react */
 import { useOrgPolicyForbids, useOrgPolicyStore } from "@/react-app/domains/connections/org-policy";
@@ -151,6 +151,7 @@ import { useLocal } from "@/react-app/kernel/local-provider";
 import { useChatModelPreferences } from "@/react-app/kernel/use-chat-model-preferences";
 import { useNotificationStore } from "@/react-app/kernel/notification-store";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { useCalendarReminderClaims } from "./use-calendar-reminder-claims";
 import { onSyncPoke, useSyncEvents } from "@/react-app/kernel/sync-events";
 import { SessionPage, type OpenSessionTab } from "@/react-app/domains/session/chat/session-page";
 import { AppHome } from "@/react-app/domains/session/home/app-home";
@@ -528,6 +529,7 @@ export function SessionRoute() {
     refreshRouteState,
     reconnect,
     loadWorkspaceSessionsInBackground,
+    loadShownSessionLists,
     rememberPendingCreatedSession,
     handleRuntimeSessionLoaded,
     handleRuntimeSessionUpdated,
@@ -708,24 +710,10 @@ export function SessionRoute() {
   // The server says when projects or tasks changed here: what shows them re-reads.
   useSyncEvents(client);
   useHostApprovalSync(client, workspaces, selectedSessionId);
-  useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadWorkspaceSessionsInBackground);
-  useEffect(() => {
-    if (!client || detached) return;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const { reminders } = await client.claimCalendarReminders();
-        if (cancelled) return;
-        for (const reminder of reminders) {
-          const target = workspaceCalendarRoute(reminder.projectId);
-          toast.info(`${reminder.title} · ${reminder.deadline.slice(0, 10)}`, { id: reminder.id, action: { label: t("calendar.title"), onClick: () => navigate(target) } });
-          void platform.notify(reminder.title, reminder.deadline.slice(0, 10), () => navigate(target));
-        }
-      } catch { /* Retry after a server restart or while disconnected. */ }
-    };
-    void poll(); const timer = window.setInterval(() => void poll(), 60000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [client?.baseUrl, detached, platform, navigate]);
+  useSessionInbox(client, workspaces, sessionsByWorkspaceId, loadShownSessionLists);
+  // Claims reminders when the server announces one is due (and every 5 minutes for platform-held
+  // ones); it reads navigate through a ref, so route changes do not restart or repeat the claim.
+  useCalendarReminderClaims(client, detached, platform, navigate);
   useEffect(() => onSyncPoke((poke) => {
     if (poke.projects || poke.resync) {
       void getReactQueryClient().invalidateQueries({ queryKey: ["project-sync"] });
@@ -881,8 +869,13 @@ export function SessionRoute() {
   useSessionGroupSync({ workspaces, endpointForWorkspace });
   const seedWorkspaceActivitySessions = useSessionActivityStore((state) => state.seedWorkspaceSessions);
 
+  // One project's list answer re-seeds that project only, not all of them.
+  const seededSessionsRef = useRef(new Map<string, WorkspaceSessionGroup["sessions"]>());
   useEffect(() => {
     for (const group of workspaceSessionGroups) {
+      const seeded = seededSessionsRef.current.get(group.workspace.id);
+      if (seeded === group.sessions || (seeded?.length === 0 && group.sessions.length === 0)) continue;
+      seededSessionsRef.current.set(group.workspace.id, group.sessions);
       seedWorkspaceActivitySessions(group.workspace.id, group.sessions);
       const sessions = group.sessions.map(session => ({ id: session.id, parentID: session.parentID ?? undefined, title: session.title ?? "" }));
       seedInteractionSessions(group.workspace.id, sessions);
@@ -2240,7 +2233,7 @@ export function SessionRoute() {
     server: endpointForWorkspace(workspace)?.baseUrl ?? workspace.id,
   })), [sidebarWorkspaces, endpointForWorkspace]);
 
-  const searchContents = useCallback(async (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean }) => {
+  const searchContents = useCallback(async (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean; prepare?: boolean }) => {
     const workspace = workspaces.find(item => item.id === workspaceId);
     const endpoint = workspace ? endpointForWorkspace(workspace) : null;
     if (!endpoint) throw new Error("Project is unavailable.");

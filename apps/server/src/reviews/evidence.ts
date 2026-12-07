@@ -1,4 +1,5 @@
 import { workspaceFileRoot } from "../project-storage-paths.js";
+import type { JobOrigin } from "../background-work/scheduler.js";
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
@@ -111,6 +112,8 @@ export function structureOffsets(text: string, structure: PageStructure | undefi
 export async function prepareReviewEvidence(options: {
   workspace: string; contentPath?: string; path: string; preparation: DocumentPreparation; signal: AbortSignal; force: boolean;
   preparationJobId?: string;
+  /** Who waits for a preparation this call starts (see background-work/scheduler.ts); default "user". */
+  origin?: JobOrigin;
   onProgress: (value: { completedPages: number; pageCount: number }) => Promise<void>;
 }): Promise<ReviewEvidence> {
   const { source, bytes, hash } = await sourceHash(workspaceFileRoot({ path: options.workspace, contentPath: options.contentPath }, options.path), options.path);
@@ -121,7 +124,7 @@ export async function prepareReviewEvidence(options: {
     return { hash, pages, complete: pages.every(page => page.status === "complete") };
   }
   const job = options.preparationJobId ? await options.preparation.status(options.workspace, options.preparationJobId)
-    : await options.preparation.start(options.workspace, { files: [source.path], force: options.force }, options.contentPath);
+    : await options.preparation.start(options.workspace, { files: [source.path], force: options.force }, options.contentPath, options.origin);
   const cancel = () => { void options.preparation.cancel(options.workspace, job.id).catch(() => undefined); };
   options.signal.addEventListener("abort", cancel, { once: true });
   try {

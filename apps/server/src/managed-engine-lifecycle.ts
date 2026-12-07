@@ -15,6 +15,14 @@ import { engineStorageDir } from "./engine-storage.js";
 import { legacyMcpCredentialImportPending, migrateLegacyMcpCredentials } from "./legacy-mcp-credentials.js";
 import { importLegacyProviderCredentials } from "./legacy-provider-credentials.js";
 import { reportHistoryMigration } from "./migration-progress.js";
+import { announceSyncChange } from "./app-sync-events.js";
+
+/** Back-off before each restart attempt of an engine that exited on its own. */
+const ENGINE_RESTART_BACKOFF_MS = [500, 1000, 2000, 5000];
+/** More unexpected exits than this inside the window stop the supervision. */
+const ENGINE_MAX_RESTARTS = 5;
+const ENGINE_CRASH_WINDOW_MS = 10 * 60_000;
+const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /** One engine at a time. Plain serve makes history readable while the global
  * native recovery sweep is held; only upstream service mode resumes old work. */
@@ -112,7 +120,46 @@ export async function startManagedEngineLifecycle(options: {
     // Session get/update is passive in the released API. Restore original chat
     // policies before service promotion can resume any interrupted agent work.
     try { await prepareLegacyPolicies(); } catch (error) { remember(error); }
+    const published = engine;
+    published.onUnexpectedExit?.(() => { if (!closed && engine === published) void restart(); });
   };
+  // Supervision: an engine that exits on its own (crash, external kill) is
+  // started again in the same mode with back-off. /health reports "starting"
+  // until the new engine is published; repeated crashes stop at "error".
+  let restarting: Promise<void> | undefined;
+  const crashes: number[] = [];
+  const restart = () => restarting ??= (async () => {
+    endpointLive = false; starting = true; imageAffinity.disconnect();
+    config.managedEngineStatus = "starting";
+    announceSyncChange(config, "engine");
+    const target = mode === "service" ? "service" : "recovery";
+    for (let attempt = 0; !closed; attempt += 1) {
+      const now = Date.now();
+      crashes.splice(0, crashes.length, ...crashes.filter(at => now - at < ENGINE_CRASH_WINDOW_MS), now);
+      if (crashes.length > ENGINE_MAX_RESTARTS) {
+        console.error(`[managed-engine] engine exited ${crashes.length} times in ${ENGINE_CRASH_WINDOW_MS / 60_000} minutes; not restarting it again until LegalWork restarts.`);
+        config.managedEngineStatus = "error";
+        break;
+      }
+      const backoff = ENGINE_RESTART_BACKOFF_MS[Math.min(attempt, ENGINE_RESTART_BACKOFF_MS.length - 1)];
+      console.warn(`[managed-engine] restarting the engine in ${backoff} ms (attempt ${attempt + 1})`);
+      await delay(backoff);
+      if (closed) break;
+      try {
+        engine = await createStopped(target);
+        await publish();
+        config.managedEngineStatus = "ready";
+        console.warn(`[managed-engine] engine restarted (pid ${engine.pid})`);
+        break;
+      } catch (error) {
+        remember(error);
+        console.error(`[managed-engine] engine restart failed: ${error instanceof Error ? error.message : String(error)}`);
+        if (!closed) config.managedEngineStatus = "starting";
+      }
+    }
+    starting = false;
+    announceSyncChange(config, "engine");
+  })().finally(() => { restarting = undefined; });
   const client = () => OpenCode.make({ baseUrl: engine.url, headers: { Authorization: `Basic ${Buffer.from(`${engine.username}:${engine.password}`).toString("base64")}` } });
   const remember = (error: unknown) => {
     failure = error instanceof ApiError ? { code: error.code, message: error.message } : { code: "engine_recovery_unresolved", message: error instanceof Error ? error.message : "Native recovery is unavailable." };
@@ -135,7 +182,7 @@ export async function startManagedEngineLifecycle(options: {
   };
   const refresh = (explicit = true) => {
     checking ??= (async () => {
-      if (closed || mode === "service" || mode === "promoting" || serviceStartupFailed && !explicit) return;
+      if (closed || restarting || mode === "service" || mode === "promoting" || serviceStartupFailed && !explicit) return;
       if (!await authenticationIdle()) { scheduleIdleRetry(1000); return; }
       if (admissions > 0 || Object.keys(await client().session.active()).length > 0) { failure = undefined; scheduleIdleRetry(); return; }
       const current = await inspectNativeEngineRecovery(options.database);
@@ -181,7 +228,7 @@ export async function startManagedEngineLifecycle(options: {
   };
   const reloadCatalog = () => {
     if (catalogReload) return catalogReload;
-    if (closed || mode !== "service" || checking || admissions > 0) return Promise.resolve(false);
+    if (closed || restarting || mode !== "service" || checking || admissions > 0) return Promise.resolve(false);
     let reloaded = false;
     checking = (async () => {
       // Close admission before asynchronous idle checks. Existing sessions and
@@ -239,7 +286,7 @@ export async function startManagedEngineLifecycle(options: {
     reloadCatalog,
     async close() {
       closed = true; endpointLive = false; imageAffinity.disconnect(); delete config.managedImageAffinity; events?.abort(); if (retryTimer) clearTimeout(retryTimer);
-      await checking; await engine.close();
+      await restarting; await checking; await engine.close();
       delete config.migrateProjectStorageSessions; delete config.managedEngineRecoveryState; delete config.retryManagedEngineRecovery; delete config.reloadManagedEngineCatalog; delete config.withManagedEngineAdmission; delete config.observeManagedEngineResponse;
     },
   };

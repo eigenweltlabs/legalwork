@@ -16,6 +16,32 @@ files:
   - package.json
   # Build downloads are not runtime files; the installed engine ships below.
   - "!node_modules/@legalwork/opencode-release/generated/archive-cache{,/**/*}"
+  # Nothing at runtime reads dependency source maps or TypeScript sources
+  # (Node never executes .ts under node_modules): 160 MB of app.asar.
+  - "!**/node_modules/**/*.{map,ts,mts,cts}"
+  - "!**/node_modules/**/.yarn/**"
+  # better-sqlite3 is compiled on the build host: ship its addon, not 43 MB of
+  # compiler output and C sources.
+  - "!**/node_modules/better-sqlite3/{deps,src}/**"
+  - "!**/node_modules/better-sqlite3/build/{deps,Release/obj}/**"
+  - "!**/node_modules/better-sqlite3/build/*.{vcxproj,filters}"
+  - "!**/node_modules/better-sqlite3/build/Release/*.{exp,iobj,ipdb,lib,pdb}"
+  - "!**/node_modules/better-sqlite3/build/Release/test_extension.*"
+  # OCR runs ONNX on the CPU only (resources/ocr/*-worker.cjs); DirectML is
+  # delay-loaded and never called, its shader compiler never used: 36 MB.
+  - "!**/node_modules/onnxruntime-node/bin/napi-v6/win32/*/{DirectML.dll,dxcompiler.dll,dxil.dll}"
+# Chromium UI strings for these languages only (46 of 55 locale files are
+# never shown): the app's own languages plus the nearby European ones whose
+# date and number formats users see through navigator.language.
+electronLanguages:
+  - en-US
+  - en-GB
+  - de
+  - fr
+  - it
+  - es
+  - nl
+  - pl
 extraResources:
   # Cloud dictation detects silence locally before opening a paid session.
   - from: node_modules/@ricky0123/vad-web/dist/silero_vad_legacy.onnx
@@ -93,7 +119,15 @@ asarUnpack:
   - node_modules/paddleocr/**
   - node_modules/.pnpm/image-size*/**
   - node_modules/image-size/**
+  # Windows API calls (apps/server/src/windows-native): Koffi loads its
+  # prebuilt koffi.node from the @koromix/koffi-<platform> package. Unpacked,
+  # it is loaded in place instead of being extracted to a temp file per start.
+  - node_modules/.pnpm/koffi*/**
+  - node_modules/koffi/**
+  - node_modules/.pnpm/@koromix+koffi*/**
+  - node_modules/@koromix/koffi-*/**
 npmRebuild: false
+beforePack: scripts/electron-before-pack.cjs
 afterPack: scripts/electron-after-pack.cjs
 afterSign: scripts/electron-after-sign.cjs
 # Fallback electron-updater feed target (LegalWork's GitHub releases) and
@@ -131,9 +165,6 @@ mac:
         - opencode
         - opencode-aarch64-apple-darwin
         - opencode-x86_64-apple-darwin
-        - legalwork-orchestrator
-        - legalwork-orchestrator-aarch64-apple-darwin
-        - legalwork-orchestrator-x86_64-apple-darwin
         - versions.json
         - versions.json-aarch64-apple-darwin
         - versions.json-x86_64-apple-darwin
@@ -158,9 +189,6 @@ linux:
         - opencode
         - opencode-aarch64-unknown-linux-gnu
         - opencode-x86_64-unknown-linux-gnu
-        - legalwork-orchestrator
-        - legalwork-orchestrator-aarch64-unknown-linux-gnu
-        - legalwork-orchestrator-x86_64-unknown-linux-gnu
         - versions.json
         - versions.json-aarch64-unknown-linux-gnu
         - versions.json-x86_64-unknown-linux-gnu
@@ -185,9 +213,6 @@ win:
         - opencode.exe
         - opencode-aarch64-pc-windows-msvc.exe
         - opencode-x86_64-pc-windows-msvc.exe
-        - legalwork-orchestrator.exe
-        - legalwork-orchestrator-aarch64-pc-windows-msvc.exe
-        - legalwork-orchestrator-x86_64-pc-windows-msvc.exe
         - versions.json
         - versions.json-aarch64-pc-windows-msvc
         - versions.json-x86_64-pc-windows-msvc

@@ -47,6 +47,11 @@ export type AudioModelCatalogEntry = {
    * model is offered but flagged so the user can confirm before installing.
    */
   requiresFastDevice?: boolean;
+  /**
+   * Compute per second of audio relative to whisper-tiny on the same CPU. Used
+   * to estimate a model's speed from another model measured on this machine.
+   */
+  relativeCost?: number;
 };
 
 /**
@@ -65,6 +70,13 @@ export type AudioDeviceProfile = {
   fastDevice: boolean;
   /** The model id the app suggests for this machine (a free tier). */
   recommendedModelId: string;
+  /**
+   * Seconds of processing per second of audio on this machine, per model id:
+   * measured from earlier transcriptions here, or estimated from a measured
+   * model. Above 1 the model cannot keep up with live speech. Absent until
+   * any local model has transcribed enough speech on this machine.
+   */
+  modelSpeeds?: Record<string, { realTimeFactor: number; measured: boolean }>;
 };
 
 export type AudioModelInstallState = "not-installed" | "downloading" | "installed" | "error";
@@ -185,7 +197,8 @@ export type AudioDiarizationState = {
   error: string | null;
 };
 
-export type AudioRecordingStatus = "recording" | "complete" | "error";
+/** "incomplete": the transcript stopped before the end of the audio (see transcribedMs); it can be resumed. */
+export type AudioRecordingStatus = "recording" | "complete" | "incomplete" | "error";
 
 export type AudioMeetingCandidate = {
   id: string;
@@ -231,6 +244,10 @@ export type AudioRecordingMeta = {
   segmentCount: number;
   status: AudioRecordingStatus;
   error: string | null;
+  /** For an incomplete transcript: how far into the audio it reaches. */
+  transcribedMs?: number;
+  /** Why an incomplete transcript stopped, when the app knows: "decode-failed" = the model could not decode audio it was given (in practice: not enough free memory). */
+  incompleteReason?: "decode-failed";
   /** Temporary capture used by system dictation; never shown in Recorder history. */
   ephemeral?: boolean;
   /** Number of distinct speakers identified, or null when not diarized. */
@@ -399,6 +416,10 @@ export type AudioRecorderEvent =
   | { type: "diarization-download-error"; error: string }
   /** A stopping recording is running its on-device speaker pass (can take a while). */
   | { type: "recording-diarizing"; recordingId: string }
+  /** An import (or resumed transcript) has transcribed this far into its audio. */
+  | { type: "transcription-progress"; recordingId: string; transcribedMs: number }
+  /** How the app's background-work scheduler treats an import: waiting for other work, paused or slowed while the user works, or running. */
+  | { type: "transcription-wait"; recordingId: string; state: "queued" | "running" | "paused" | "throttled"; waitingFor?: string }
   | { type: "transcriber-status"; status: AudioTranscriberStatus }
   | { type: "transcript-partial"; streamId: string; segment: AudioTranscriptSegment; parts?: AudioTranscriptSegment[] }
   | { type: "transcript-segment"; streamId: string; segment: AudioTranscriptSegment }

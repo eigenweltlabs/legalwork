@@ -41,7 +41,7 @@ import type {
 import type { SystemOneConfiguration, SystemOneOptions, SystemOneProviderInput, SystemOneQuestions, SystemOneRequest, SystemOneResult, SystemOneSelection, SystemOneSettings } from "@legalwork/types/systemone";
 import type { DesktopActivitySample, CaptureAction, CaptureState, CaptureProposal, GuidelineRuleSuggestions, WorkdayModel, StopwatchAction, StopwatchState } from "@legalwork/types/time-capture";
 import type { OcrServerInput, OcrSettingsView } from "@legalwork/types/ocr";
-import { serverSentEvents, syncPokeOf, type SyncPoke } from "@legalwork/types/sync-events";
+import { serverSentEvents, syncPokeOf, type LiveSubscriptionRequest, type SyncPoke } from "@legalwork/types/sync-events";
 import type { StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
 import type { ConnectorStatus, ConnectorConnect, ConnectorFlow, ConnectorOAuthClient, ConnectorOAuthClientInput } from "@legalwork/types/connectors";
 import { storageTransferEventSchema, type StorageInput, type StorageTeamStatus, type StorageWorkingCopy, type StorageConnection, type StorageRoot, type StoragePage, type StorageFilenameSearch, type StorageFilenameSearchPage, type StorageFile, type StorageTransfer, type StorageTransferProgress } from "@legalwork/types/file-storage";
@@ -266,6 +266,8 @@ export type EigenweltEntitlementsView = {
   connected: boolean;
   /** Temporary refresh failure; the saved account remains connected. */
   reconnecting?: boolean;
+  /** The platform could not be reached: the plan shown is the last known one. */
+  offline?: boolean;
   /**
    * Fingerprint of the model list the server currently serves (admins turn
    * models on and off on the platform); null when not connected. Only the
@@ -1840,7 +1842,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     uploadWikiAsset: (id: string, path: string, data: ArrayBuffer) => requestJson<{ path: string }>(baseUrl, `/wikis/${encodeURIComponent(id)}/asset`, { token, hostToken, method: "POST", body: { path, dataBase64: arrayBufferToBase64(data) }, timeoutMs: timeouts.binary }),
     downloadWikiAsset: (id: string, path: string) => requestBinary(baseUrl, `/wikis/${encodeURIComponent(id)}/asset?path=${encodeURIComponent(path)}`, { token, hostToken, timeoutMs: timeouts.binary }),
     syncWiki: (id: string) => requestJson<WikiSyncStatus>(baseUrl, `/wikis/${encodeURIComponent(id)}/sync`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
-    searchWiki: (id: string, query: string, type?: string) => requestJson<{ items: WikiPage[] }>(baseUrl, `/wikis/${encodeURIComponent(id)}/search?q=${encodeURIComponent(query)}${type ? `&type=${encodeURIComponent(type)}` : ""}`, { token, hostToken }),
+    searchWiki: (id: string, query: string, type?: string, signal?: AbortSignal) => requestJson<{ items: WikiPage[] }>(baseUrl, `/wikis/${encodeURIComponent(id)}/search?q=${encodeURIComponent(query)}${type ? `&type=${encodeURIComponent(type)}` : ""}`, { token, hostToken, signal }),
     health: () =>
       requestJson<{ ok: boolean; version: string; uptimeMs: number; engine?: { status: "starting" | "migrating" | "ready" | "error" } }>(baseUrl, "/health", { token, hostToken, timeoutMs: timeouts.health }),
     migrationProgress: () => requestJson<MigrationProgressResponse>(baseUrl, "/migration/progress", { token, hostToken, timeoutMs: timeouts.health }),
@@ -2305,9 +2307,9 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     },
     searchSourcePage: (workspaceId: string, source: SearchSourceReference) => requestJson<SearchSourcePage>(baseUrl,
       `/workspace/${encodeURIComponent(workspaceId)}/search-source`, { method: "POST", body: source, token, hostToken }),
-    searchContents: (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal?: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean }) =>
+    searchContents: (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal?: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean; prepare?: boolean }) =>
       requestJson<ContentSearchResponse>(baseUrl,
-        kind === "tasks" ? `/tasks/search?${new URLSearchParams({ q: query, ...(options?.projectOnly ? { projectId: workspaceId } : {}) })}` : `/workspace/${encodeURIComponent(workspaceId)}/search/${kind}?${new URLSearchParams({ q: query, ...(options?.retry ? { retry: "true" } : {}) })}`,
+        kind === "tasks" ? `/tasks/search?${new URLSearchParams({ q: query, ...(options?.projectOnly ? { projectId: workspaceId } : {}) })}` : `/workspace/${encodeURIComponent(workspaceId)}/search/${kind}?${new URLSearchParams({ q: query, ...(options?.retry ? { retry: "true" } : {}), ...(options?.prepare ? { prepare: "true" } : {}) })}`,
         { token, hostToken, signal, timeoutMs: 60_000 }),
     getSession: (workspaceId: string, sessionId: string) =>
       requestJson<{ item: SessionInfo }>(
@@ -2626,10 +2628,11 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     eigenweltUsageAction: (workspaceId: string, action: UsageControlAction) => requestJson<unknown>(baseUrl,
       `/workspace/${encodeURIComponent(workspaceId)}/eigenwelt/usage`, { token, hostToken, method: "POST", body: action }),
     supportContact: (signal?: AbortSignal) => requestJson<{ contact: SupportContact | null }>(baseUrl, "/support/contact", { hostToken, signal }),
-    eigenweltEntitlements: (workspaceId: string, opts?: { refresh?: boolean }) =>
+    // `reconnect`: offline, try to reach the platform now instead of at the next scheduled attempt.
+    eigenweltEntitlements: (workspaceId: string, opts?: { refresh?: boolean; reconnect?: "user" | "network" }) =>
       requestJson<EigenweltEntitlementsView>(
         baseUrl,
-        `/workspace/${encodeURIComponent(workspaceId)}/eigenwelt/entitlements${opts?.refresh ? "?refresh=1" : ""}`,
+        `/workspace/${encodeURIComponent(workspaceId)}/eigenwelt/entitlements${eigenweltEntitlementsQuery(opts)}`,
         { token, hostToken, timeoutMs: timeouts.accountRead },
       ),
     // Manual model refresh: re-pull the gateway manifest and rewrite the
@@ -2938,6 +2941,9 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
         feed(decoder.decode(chunk.value, { stream: true }));
       }
     },
+    /** Change what this window watches while its sync stream is open (see kernel/live-subscriptions.ts). */
+    changeLiveSubscriptions: (body: LiveSubscriptionRequest) =>
+      requestJson<{ watching: Record<string, boolean> }>(baseUrl, "/sync/subscriptions", { token, hostToken, method: "POST", body }),
     runProjectSync: () =>
       requestJson<ProjectSyncOverview>(baseUrl, "/project-sync", { token, hostToken, method: "POST", timeoutMs: timeouts.binary }),
     calculationPresentation: (workspaceId: string, id: string) => requestJson<{ presentation: CalculationPresentation }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/calendar/presentations/${encodeURIComponent(id)}`, { token, hostToken }),
@@ -3662,6 +3668,11 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
 }
 
 export type LegalworkServerClient = ReturnType<typeof createLegalworkServerClient>;
+
+function eigenweltEntitlementsQuery(opts?: { refresh?: boolean; reconnect?: "user" | "network" }): string {
+  const params = [opts?.refresh ? "refresh=1" : "", opts?.reconnect ? `reconnect=${opts.reconnect === "network" ? "network" : "1"}` : ""].filter(Boolean);
+  return params.length ? `?${params.join("&")}` : "";
+}
 
 function requestPath(server: string, id: string) {
   return "/client-requests/" + encodeURIComponent(server) + "/" + encodeURIComponent(id);

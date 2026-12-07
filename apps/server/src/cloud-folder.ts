@@ -103,17 +103,29 @@ export async function configuredCloudRoots(platform: NodeJS.Platform, userHome: 
   return [...new Set(results.flat())].filter(path => paths.isAbsolute(path));
 }
 
-/** Metadata only; never enumerate or open the folder's documents. */
-export async function isCloudFolder(path: string): Promise<boolean> {
-  const userHome = homedir();
-  const absolute = resolve(path);
-  const canonical = await realpath(absolute).catch(() => absolute);
-  if (process.platform === "darwin" && (isMacCloudFolder(absolute, userHome) || isMacCloudFolder(canonical, userHome))) return true;
-  const roots = await configuredCloudRoots(process.platform, userHome, process.env);
-  if (isWithinCloudRoot(absolute, roots) || isWithinCloudRoot(canonical, roots)) return true;
-  // A configured sync root can itself be a link into a different volume.
-  const resolved = await Promise.all(roots.map(root => realpath(root).catch(() => root)));
-  if (isWithinCloudRoot(canonical, resolved)) return true;
+/** How long an OS probe answer is reused. Sync roots are registered when a
+ * storage client is installed or set up, which is rare; project registration
+ * changes clear the cache at once (`forgetCloudFolderAnswers`). */
+export const cloudProbeTtlMs = 5 * 60_000;
+const probes = new Map<string, { expires: number; answer: Promise<boolean> }>();
+
+/** Concurrent callers share one probe; answers are reused for `cloudProbeTtlMs`.
+ * Failures are never remembered, so callers keep failing closed and retry. */
+export function rememberedCloudProbe(key: string, probe: () => Promise<boolean>, fresh = false): Promise<boolean> {
+  const known = probes.get(key);
+  if (!fresh && known && known.expires > Date.now()) return known.answer;
+  const entry = { expires: Infinity, answer: probe() };
+  probes.set(key, entry);
+  entry.answer.then(() => { entry.expires = Date.now() + cloudProbeTtlMs; }, () => { if (probes.get(key) === entry) probes.delete(key); });
+  return entry.answer;
+}
+
+/** A project was registered, moved or removed: ask the OS again. */
+export function forgetCloudFolderAnswers(): void {
+  probes.clear();
+}
+
+async function osCloudProbe(canonical: string): Promise<boolean> {
   if (process.platform === "win32") return await isWindowsCloudFolder(canonical);
   if (process.platform === "darwin") {
     // Legacy Google Drive streams use a dedicated filesystem, at any mount
@@ -122,4 +134,23 @@ export async function isCloudFolder(path: string): Promise<boolean> {
     return stdout.trim() === "dfsfuse_DFS";
   }
   return false;
+}
+
+/** Metadata only; never enumerate or open the folder's documents. `fresh`
+ * skips the remembered OS answer (use it where a "no" would enable sharing). */
+export async function isCloudFolder(path: string, options: { fresh?: boolean } = {}): Promise<boolean> {
+  const userHome = homedir();
+  const absolute = resolve(path);
+  const canonical = await realpath(absolute).catch(() => undefined);
+  const target = canonical ?? absolute;
+  if (process.platform === "darwin" && (isMacCloudFolder(absolute, userHome) || isMacCloudFolder(target, userHome))) return true;
+  const roots = await configuredCloudRoots(process.platform, userHome, process.env);
+  if (isWithinCloudRoot(absolute, roots) || isWithinCloudRoot(target, roots)) return true;
+  // A configured sync root can itself be a link into a different volume.
+  const resolved = await Promise.all(roots.map(root => realpath(root).catch(() => root)));
+  if (isWithinCloudRoot(target, resolved)) return true;
+  // Only remember answers for folders that exist: a missing folder may be a
+  // drive or client that is not connected yet.
+  if (!canonical || (process.platform !== "win32" && process.platform !== "darwin")) return await osCloudProbe(target);
+  return await rememberedCloudProbe(process.platform === "win32" ? canonical.toLowerCase() : canonical, () => osCloudProbe(canonical), options.fresh);
 }

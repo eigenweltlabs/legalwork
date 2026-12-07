@@ -7,10 +7,21 @@ import { gatewayWireTokens, recordGatewayCostRequest, type GatewayCostRequest } 
 const settingsSchema = z.object({ sharedConfiguration: z.object({ providers: z.object({
   eigenwelt: z.object({ settings: z.object({ baseURL: z.string() }) }).optional(),
 }) }) });
-const responseMetadata = z.object({ id: z.string().min(1).max(200).optional(), usage: z.unknown().optional() });
+const responseMetadata = z.object({ id: z.string().min(1).max(200).optional(), usage: z.unknown().optional(),
+  type: z.string().max(200).optional(), choices: z.array(z.object({ finish_reason: z.string().nullish() }).passthrough()).optional() });
 const MAX_FRAME = 64 * 1024;
+/** After the model finished, wait this long at most for the gateway's usage-only tail frame. */
+export const USAGE_TAIL_MS = 5_000;
+const FINISHED_EVENTS = new Set(["response.completed", "response.incomplete", "response.failed", "response.done"]);
 
-/** Observe IDs and usage only. Every byte of model output passes unchanged. */
+/** Observe IDs and usage only. Every byte of model output passes unchanged.
+ *
+ * The model body is forwarded through one pass-through stream instead of a
+ * tee: a tee keeps the upstream request open until its second branch is read
+ * to the end, so Stop let the model run on (and bill) until its natural end.
+ * Here a cancel from the engine reaches the gateway at once. Only when the
+ * model has already finished (native providers may stop reading after
+ * finish_reason) the plugin keeps reading briefly for the usage-only tail. */
 export default Plugin.define({ id: "legalwork.costs", async setup(ctx) {
   const { directory, settingsPath } = ctx.options;
   if (typeof directory !== "string" || typeof settingsPath !== "string") return;
@@ -33,52 +44,77 @@ export default Plugin.define({ id: "legalwork.costs", async setup(ctx) {
     const parsedId = z.string().uuid().safeParse(event.response.headers.get("x-litellm-call-id"));
     if (!base) return;
     const record: GatewayCostRequest = { ...base, requestId: parsedId.success ? parsedId.data : randomUUID() };
-    const save = () => recordGatewayCostRequest(directory, record).catch(() => {});
+    let writes = Promise.resolve();
+    const save = () => { writes = writes.then(() => recordGatewayCostRequest(directory, { ...record })).catch(() => {}); return writes; };
     await save();
-    if (!event.response.body) return;
+    const upstream = event.response.body;
+    if (!upstream) return;
     const sse = /text\/event-stream/i.test(event.response.headers.get("content-type") ?? "");
     const decoder = new TextDecoder();
-    let buffered = "", dropping = false;
-    const observe = async (text: string) => {
+    let buffered = "", dropping = false, finished = false, closed = false;
+    const observe = (text: string) => {
       let value: unknown;
       try { value = JSON.parse(text); } catch { return; }
       const metadata = responseMetadata.safeParse(value);
       if (!metadata.success) return;
-      if (metadata.data.id && !record.responseId) { record.responseId = metadata.data.id; await save(); }
+      if (metadata.data.choices?.some(choice => typeof choice.finish_reason === "string") ||
+        (metadata.data.type !== undefined && FINISHED_EVENTS.has(metadata.data.type))) finished = true;
+      let changed = false;
+      if (metadata.data.id && !record.responseId) { record.responseId = metadata.data.id; changed = true; }
       const gatewayCost = z.object({ cost: z.number().finite().nonnegative() }).safeParse(metadata.data.usage);
-      if (gatewayCost.success) record.costEur = gatewayCost.data.cost;
+      if (gatewayCost.success) { record.costEur = gatewayCost.data.cost; finished = true; }
       const tokens = gatewayWireTokens(metadata.data.usage);
-      if (tokens) record.tokens = tokens;
+      if (tokens) { record.tokens = tokens; finished = true; }
+      if (changed) void save();
     };
-    // Native providers may stop reading after finish_reason, before the
-    // gateway's final usage-only SSE frame. Drain a tee independently; never
-    // delay or replace the model response, and stop with the request signal.
-    const observer = event.response.clone().body;
-    if (!observer) return;
-    const reader = observer.getReader();
-    const cancel = () => { void reader.cancel().catch(() => {}); };
-    event.request.signal.addEventListener("abort", cancel, { once: true });
-    void (async () => {
+    const consume = (chunk: Uint8Array) => {
+      buffered += decoder.decode(chunk, { stream: true });
+      if (sse) {
+        let end: number;
+        while ((end = buffered.indexOf("\n")) >= 0) {
+          const line = buffered.slice(0, end).trimEnd(); buffered = buffered.slice(end + 1);
+          if (!dropping && line.length <= MAX_FRAME && line.startsWith("data:")) observe(line.slice(5).trim());
+          dropping = false;
+        }
+      }
+      if (buffered.length > MAX_FRAME) { buffered = ""; dropping = true; }
+    };
+    const complete = () => {
+      if (closed) return;
+      closed = true;
+      buffered += decoder.decode();
+      if (!dropping && buffered.length <= MAX_FRAME) observe(sse ? buffered.replace(/^data:\s*/, "") : buffered);
+      record.completedAt = Date.now(); void save();
+    };
+    const reader = upstream.getReader();
+    const drainTail = async () => {
+      const timer = setTimeout(() => { void reader.cancel().catch(() => {}); }, USAGE_TAIL_MS);
       try {
         while (true) {
-          const { value: chunk, done } = await reader.read();
+          const { value, done } = await reader.read();
           if (done) break;
-          buffered += decoder.decode(chunk, { stream: true });
-          if (sse) {
-            let end: number;
-            while ((end = buffered.indexOf("\n")) >= 0) {
-              const line = buffered.slice(0, end).trimEnd(); buffered = buffered.slice(end + 1);
-              if (!dropping && line.length <= MAX_FRAME && line.startsWith("data:")) await observe(line.slice(5).trim());
-              dropping = false;
-            }
-          }
-          if (buffered.length > MAX_FRAME) { buffered = ""; dropping = true; }
+          consume(value);
         }
-        buffered += decoder.decode();
-        if (!dropping && buffered.length <= MAX_FRAME) await observe(sse ? buffered.replace(/^data:\s*/, "") : buffered);
-        record.completedAt = Date.now(); await save();
-      } catch { /* Observation must never change response delivery. */ }
-      finally { event.request.signal.removeEventListener("abort", cancel); reader.releaseLock(); }
-    })();
+      } catch { /* The usage tail is optional. */ }
+      finally { clearTimeout(timer); complete(); }
+    };
+    const forwarded = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { value, done } = await reader.read();
+          if (done) { complete(); controller.close(); return; }
+          controller.enqueue(value);
+          try { consume(value); } catch { /* Observation must never change response delivery. */ }
+        } catch (error) { complete(); controller.error(error); }
+      },
+      cancel(reason) {
+        // The engine stopped reading. A finished model may still owe the usage
+        // tail; anything else (Stop, abort) cancels the gateway request now.
+        if (finished && !closed) { void drainTail(); return; }
+        complete();
+        return reader.cancel(reason).catch(() => {});
+      },
+    }, { highWaterMark: 0 });
+    event.response = new Response(forwarded, { status: event.response.status, statusText: event.response.statusText, headers: event.response.headers });
   });
 } });

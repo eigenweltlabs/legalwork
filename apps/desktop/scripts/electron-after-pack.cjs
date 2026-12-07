@@ -3,10 +3,13 @@ const path = require("node:path");
 const { Arch } = require("electron-builder");
 const { pruneOcrRuntime } = require("./packaged-ocr.cjs");
 const { assertPackagedOpencodeSdk } = require("./packaged-opencode-sdk.cjs");
+const { alignAsarData } = require("./asar-layout.cjs");
+const { shareWordAddinFiles } = require("./word-addin-shared.cjs");
+const { pruneSpeechRuntime } = require("./packaged-speech.cjs");
 
+// The orchestrator is not shipped on any platform: nothing in the app starts it.
 const sidecarBases = [
   "opencode",
-  "legalwork-orchestrator",
 ];
 
 function targetTriple(platformName, arch) {
@@ -69,6 +72,13 @@ async function afterPack(context) {
   assertPackagedOpencodeSdk(resources);
   const arch = typeof context.arch === "string" ? context.arch : Arch[context.arch];
   pruneOcrRuntime(resources, context.electronPlatformName, arch);
+  shareWordAddinFiles(resources);
+  pruneSpeechRuntime(resources, context.electronPlatformName);
+  // Windows updates are differential; keep unchanged dependencies on
+  // unchanged installer blocks (see asar-layout.cjs). Runs after every other
+  // change to the package contents.
+  const appArchive = path.join(resources, "app.asar");
+  if (context.electronPlatformName === "win32" && fs.existsSync(appArchive)) alignAsarData(appArchive);
   const triple = targetTriple(context.electronPlatformName, arch);
   if (!triple) return;
 
@@ -92,9 +102,17 @@ async function afterPack(context) {
   const executableSuffix = isWindows ? ".exe" : "";
   const keep = new Set();
 
-  for (const base of sidecarBases.filter(base => opencodeEngineSelection.kind !== "derivative" || base !== "opencode")) {
+  const shipped = sidecarBases.filter(base => opencodeEngineSelection.kind !== "derivative" || base !== "opencode");
+  for (const base of shipped) {
     const aliasName = `${base}${executableSuffix}`;
     const targetName = `${base}-${triple}${executableSuffix}`;
+    if (isWindows && base === "legalwork-orchestrator") {
+      // runtime.mjs resolves `<name>-<triple>.exe` before `<name>.exe`, so a
+      // second copy under the short name (115 MB) is never read on Windows.
+      if (!fs.existsSync(path.join(sidecarsDir, targetName))) throw new Error(`Missing packaged sidecar for target: ${targetName}`);
+      keep.add(targetName);
+      continue;
+    }
     copyExecutableTargetToAlias(sidecarsDir, targetName, aliasName);
     keep.add(aliasName);
     keep.add(targetName);

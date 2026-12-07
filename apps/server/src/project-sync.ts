@@ -23,6 +23,7 @@ import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
+import { hashInWorker } from "./file-hash-worker.js";
 import { eigenweltProjectStorage, type RemoteFileIndex } from "./eigenwelt-project-storage.js";
 import {
   createRemoteProject,
@@ -36,7 +37,9 @@ import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { syncCalendarSubscriptions } from "./calendar/subscriptions.js";
 import { ApiError } from "./errors.js";
 import type { StorageAdapter } from "./file-storage/common.js";
-import { fileKey, hashFile, moveToSyncTrash, syncExcluded, syncProjectFiles } from "./project-file-sync.js";
+import { fileKey, hashFile, moveToSyncTrash, syncExcluded, syncProjectFiles, type BatchRemote } from "./project-file-sync.js";
+import { LocalTree } from "./project-local-tree.js";
+import { projectSyncV2, projectSyncV2Limits } from "./project-sync-v2.js";
 import { pendingReviewChanges, reviewDocumentKeys, syncProjectReviews } from "./project-review-sync.js";
 import {
   defaultProjectRoot,
@@ -91,6 +94,8 @@ export type ProjectSyncPlatform = {
   deleteProject: typeof deleteRemoteProject;
   /** A project's documents at the firm; `index` keeps their listing between rounds. */
   storage: (client: IntakeClient, projectId: string, index: RemoteFileIndex) => StorageAdapter;
+  /** The firm's batch protocol for a project's uploads and deletions, when its server offers one (null: one file at a time). */
+  batch?: (client: IntakeClient, projectId: string) => Promise<BatchRemote | null>;
 };
 
 const REAL_PLATFORM: ProjectSyncPlatform = {
@@ -99,6 +104,10 @@ const REAL_PLATFORM: ProjectSyncPlatform = {
   patchProject: patchRemoteProject,
   deleteProject: deleteRemoteProject,
   storage: eigenweltProjectStorage,
+  batch: async (client, projectId) => {
+    const limits = await projectSyncV2Limits(client, projectId);
+    return limits && projectSyncV2(client, projectId, limits);
+  },
 };
 
 export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
@@ -111,8 +120,12 @@ export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
   reviews: true,
 };
 
-/** Pushes and pulls again this long after a local change, so a burst is one round. */
-const CHANGE_DEBOUNCE_MS = 3_000;
+/** Pushes this long after a local change, so a burst is one round; a little longer than a file needs to settle. */
+const CHANGE_DEBOUNCE_MS = 450;
+/** A file changed more recently than this is still being written: it waits for the next round. */
+const SETTLE_MS = 400;
+/** After a round left something to retry (a refused write, a file still being written): the next one this soon, backing off while it repeats. */
+const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
 /** The same after a review changed: a running review writes after every answer. */
 const REVIEW_DEBOUNCE_MS = 15_000;
 /** The background cadence while the app is open. */
@@ -150,6 +163,20 @@ const pendingRounds = new Map<string, ReturnType<typeof setTimeout>>();
 /** A change or poke came while a round ran, perhaps after it read: one more round follows. */
 const roundsAgain = new Set<string>();
 const watchers = new Map<string, Map<string, FSWatcher>>();
+/** Per project, its folder as change tracking knows it. */
+const trees = new Map<string, Map<string, LocalTree>>();
+/** The round waiting to start was asked for by local file changes only: it pushes them, nothing else. */
+const pushOnly = new Map<string, boolean>();
+/** Rounds in a row that left something to retry. */
+const retries = new Map<string, number>();
+/**
+ * Per project, what its last round that left nothing to do saw (folder,
+ * settings, listing). A background round that sees the same skips the
+ * file-by-file comparison: nothing changed here or at the firm since.
+ */
+const quiet = new Map<string, string>();
+/** What the app last heard about the projects' sync, to tell it only of a change. */
+const announced = new Map<string, string>();
 
 /** The firm's pokes reach this computer (or stopped reaching it): the timer steps back (or in again). */
 export function setProjectSyncPoked(config: ServerConfig, live: boolean): void {
@@ -724,17 +751,19 @@ async function syncDocuments(
   link: ProjectLink,
   runner: { userId: string; name: string | null },
   uploadOnly = false,
-): Promise<void> {
+  tracked = false,
+): Promise<{ stale: boolean; waiting: boolean }> {
+  const settled = { stale: false, waiting: false };
   const label = runner.name ?? "LegalWork";
   // A project leaves sync only when it is removed from the list (noteProjectRemoved),
   // never because a server with another project list does not know it.
   const workspace = workspaceOf(config, link.workspaceId);
-  if (!workspace || !(await folderAvailable(workspaceContentPath(workspace)))) return;
+  if (!workspace || !(await folderAvailable(workspaceContentPath(workspace)))) return settled;
   const cloud = await isCloudFolder(workspaceContentPath(workspace));
   const scope = folderSettings(link.settings, cloud).scope;
   if (!scope.documents && !scope.notes && !scope.recordings && !scope.reviews && scope.calendar === false) {
     store.updateLink(link.workspaceId, { lastSyncAt: Date.now(), lastError: null, report: null });
-    return;
+    return settled;
   }
   const reconcile = !uploadOnly && (link.filesReconciledAt === null || link.filesReconciledAt !== link.remoteUpdatedAt);
   if (scope.recordings) await exportRecordings(config, store, link, workspaceContentPath(workspace));
@@ -770,9 +799,27 @@ async function syncDocuments(
     // Reviews and calendar attachments must not re-enable document copying.
     const reviewed = cloud ? undefined : await reviewedDocuments(scope, workspace.path);
     const attached = cloud ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
+    const root = resolve(workspaceContentPath(workspace));
+    const tree = localTree(config, link, workspace, root);
+    const quietKey = `${keyOf(config)}\n${link.workspaceId}`;
+    const seen = () => JSON.stringify([tree.version, link.settings, link.filesReconciledAt, link.allowDeletions, scope, reviewed && [...reviewed].sort(), attached && [...attached].sort()]);
+    const reviewsIdle = reviews === null || (reviews.uploaded + reviews.downloaded + reviews.removedLocal + reviews.removedRemote === 0 && !reviews.stale && reviews.pending === 0);
+    if (tracked && !reconcile && reviewsIdle && quiet.get(quietKey) === seen()) {
+      store.updateLink(link.workspaceId, { lastSyncAt: Date.now() });
+      return settled;
+    }
     const files = await syncProjectFiles({
       enabled: !cloud || scope.notes || scope.recordings,
-      root: resolve(workspaceContentPath(workspace)),
+      batch: platform.batch ? await platform.batch(client, link.projectId) : null,
+      localFiles: () => tree.entries(!tracked),
+      hash: async (file) => {
+        const sha256 = tree.knownHash(file) ?? (await hashInWorker(file.abs, client.signal));
+        tree.rememberHash(file, sha256);
+        return sha256;
+      },
+      onWrite: (path, after) => tree.wrote(path, after),
+      settleMs: SETTLE_MS,
+      root,
       stateRoot: workspace.path,
       remote,
       base: store.fileBase(link.projectId),
@@ -793,6 +840,10 @@ async function syncDocuments(
     const moved = (result: { uploaded: number; downloaded: number; removedLocal: number; removedRemote: number } | null) =>
       result !== null && result.uploaded + result.downloaded + result.removedLocal + result.removedRemote > 0;
     const stale = files.stale || (reviews?.stale ?? false);
+    // Refused as stale (someone wrote first) or left in conflict: a reconcile settles it now, not at the next timer.
+    settled.stale = stale || files.conflicts.length > 0;
+    settled.waiting = files.waiting;
+    const nothingLeft = !settled.stale && !settled.waiting && files.pending === 0 && files.heldDeletions === 0 && reviewsIdle;
     // The firm had something the kept listing did not: list it whole next time.
     if (stale) index.clear();
     store.updateLink(link.workspaceId, {
@@ -807,16 +858,38 @@ async function syncDocuments(
         heldDeletions: files.heldDeletions,
       },
     });
-    if (moved(files) || moved(reviews) || files.conflicts.length > 0) scheduleProjectSync(config);
+    if (moved(reviews)) scheduleProjectSync(config);
+    const after = store.linkByWorkspace(link.workspaceId);
+    if (nothingLeft && after) quiet.set(quietKey, JSON.stringify([tree.version, after.settings, after.filesReconciledAt, after.allowDeletions, scope, reviewed && [...reviewed].sort(), attached && [...attached].sort()]));
+    else quiet.delete(quietKey);
   } catch (error) {
     if (roundStopper(error)) throw error;
     if (error instanceof ApiError && error.status === 404) {
-      // The firm no longer has it for us: the next pull says how (`hidden`).
+      // The firm no longer has it for us (the next pull says how: `hidden`), or
+      // its server no longer offers the batch protocol (the next round asks again).
       store.updateLink(link.workspaceId, { filesReconciledAt: null, lastError: messageOf(error) });
-      return;
+      settled.stale = true;
+      return settled;
     }
     store.updateLink(link.workspaceId, { lastError: messageOf(error) });
   }
+  return settled;
+}
+
+/** The project's folder as change tracking knows it, with its watcher running before it is read. */
+function localTree(config: ServerConfig, link: ProjectLink, workspace: WorkspaceInfo, root: string): LocalTree {
+  const key = keyOf(config);
+  const projects = trees.get(key) ?? new Map<string, LocalTree>();
+  trees.set(key, projects);
+  let tree = projects.get(link.workspaceId);
+  if (tree?.root !== root) {
+    tree = new LocalTree(root);
+    projects.set(link.workspaceId, tree);
+  }
+  const current = watchers.get(key) ?? new Map<string, FSWatcher>();
+  watchers.set(key, current);
+  if (!current.has(link.workspaceId)) watchFolder(config, current, link.workspaceId, workspaceContentPath(workspace));
+  return tree;
 }
 
 // --- Rounds --------------------------------------------------------------------------
@@ -824,7 +897,7 @@ async function syncDocuments(
 /** One full round, now. Concurrent callers share the round in flight. */
 export function runProjectSync(
   config: ServerConfig,
-  options: { platform?: ProjectSyncPlatform; uploadOnly?: boolean } = {},
+  options: { platform?: ProjectSyncPlatform; uploadOnly?: boolean; push?: boolean; tracked?: boolean } = {},
 ): Promise<ProjectSyncResult> {
   const key = keyOf(config);
   const inFlight = rounds.get(key);
@@ -842,7 +915,7 @@ export function runProjectSync(
   pendingRounds.delete(key);
   const controller = new AbortController(), uploadOnly = options.uploadOnly === true;
   const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config)]);
-  const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal).finally(() => {
+  const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal, options.push === true, options.tracked === true).finally(() => {
     if (rounds.get(key)?.promise === round) rounds.delete(key);
     if (roundsAgain.delete(key)) scheduleProjectSync(config, 0);
   });
@@ -874,7 +947,13 @@ async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, o
   console.warn("[project-sync] The firm's server has another copy of the firm's data; projects are compared with it afresh and their owners share them again.");
 }
 
-async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, uploadOnly: boolean, signal: AbortSignal): Promise<ProjectSyncResult> {
+/**
+ * One round. `push`: only local changes go up (a folder change asked for
+ * it): nothing is pulled, and documents are not compared with a listing.
+ * `tracked`: a background round, which takes the folders as their watchers
+ * reported them; any other round walks them.
+ */
+async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, uploadOnly: boolean, signal: AbortSignal, push = false, tracked = false): Promise<ProjectSyncResult> {
   await ensureFreshPlatformToken(config).catch(() => null);
   const connection = await readEigenweltConnection(config);
   const orgId = connectedTaskOrgId(connection);
@@ -883,12 +962,20 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
   result.ran = true;
   const key = keyOf(config);
   const store = await projectSyncStore(config);
+  const followUp = { stale: false, waiting: false };
+  const local = uploadOnly || push;
   try {
-    const client = { ...requireIntakeClient(connection), signal };
+    const client: IntakeClient = { ...requireIntakeClient(connection), signal };
+    // A round outlives a token: each request asks for the current one, a 401 refreshes it once.
+    client.renew = async (force) => {
+      await ensureFreshPlatformToken(config, { force });
+      const target = requireIntakeClient(await readEigenweltConnection(config));
+      return target.platformURL === client.platformURL ? target.platformToken : null;
+    };
     signal.throwIfAborted();
-    if (!uploadOnly) await refillNewDataset(config, store, orgId);
+    if (!local) await refillNewDataset(config, store, orgId);
     result.pushed = await pushOutbox(config, platform, client, store);
-    if (!uploadOnly) {
+    if (!local) {
       const pull = await pullChanges(config, platform, client, store, orgId);
       result.pulled = pull.pulled;
       result.arrived = pull.arrived;
@@ -902,10 +989,12 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
       signal.throwIfAborted();
       if (link.state !== "active" || !link.confirmed) continue;
       if (platform === REAL_PLATFORM) {
-        try { await syncProjectCalendar(config, client, link, uploadOnly); }
+        try { await syncProjectCalendar(config, client, link, local); }
         catch (error) { if (!(error instanceof ApiError && error.status === 404)) throw error; /* An older platform may not have the calendar API yet. Keep the outbox and continue document sync. */ }
       }
-      await syncDocuments(config, platform, client, store, link, runner, uploadOnly);
+      const settled = await syncDocuments(config, platform, client, store, link, runner, local, tracked);
+      followUp.stale ||= settled.stale;
+      followUp.waiting ||= settled.waiting;
       if (platform === REAL_PLATFORM) {
         const pendingCalendar = (await calendarStore(config)).pending(link.workspaceId).length;
         const report = store.linkByWorkspace(link.workspaceId)?.report;
@@ -921,31 +1010,60 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
   } catch (error) {
     result.error = messageOf(error);
     roundStates.set(key, { offline: unreachable(error), error: result.error, at: Date.now() });
+    // Offline or busy: try again soon (backing off), so changes made meanwhile go as soon as the firm answers again.
+    if (unreachable(error)) followUp.stale = true;
   }
-  if (platform === REAL_PLATFORM && !uploadOnly && !signal.aborted) {
+  if (platform === REAL_PLATFORM && !local && !signal.aborted) {
     try { await syncCalendarSubscriptions(config); }
     catch (error) { result.error ??= messageOf(error); }
   }
   if (!uploadOnly && !signal.aborted) refreshWatchers(config, store.links(orgId));
-  // What the round changed (states, files, conflicts) shows in the app now.
-  announceSyncChange(config, "projects");
+  if (!uploadOnly && !signal.aborted) {
+    // Something was refused, is still being written, or the firm could not be reached: another round soon, backing off while that repeats.
+    if (followUp.stale || followUp.waiting) {
+      const count = retries.get(key) ?? 0;
+      retries.set(key, count + 1);
+      const delay = RETRY_DELAYS_MS[Math.min(count, RETRY_DELAYS_MS.length - 1)];
+      scheduleProjectSync(config, delay, !followUp.stale);
+    } else retries.delete(key);
+  }
+  // What the round changed (states, files, conflicts) shows in the app now; a round that changed nothing says nothing.
+  const seen = JSON.stringify([
+    store.links(orgId).map((link) => [link.workspaceId, link.state, link.confirmed, link.role, link.lastError, link.report, link.settings, store.conflicts(link.projectId)]),
+    roundStates.get(key)?.error ?? null,
+    roundStates.get(key)?.offline ?? false,
+    revisions.get(key) ?? 0,
+    [...(contentRevisions.get(key) ?? [])],
+    [...(removedWorkspaces.get(key) ?? [])],
+  ]);
+  if (announced.get(key) !== seen) {
+    announced.set(key, seen);
+    announceSyncChange(config, "projects");
+  }
   return result;
 }
 
-/** A round soon, coalescing a burst of changes into one. */
-export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS): void {
+/**
+ * A round soon, coalescing a burst of changes into one. `push`: asked for by
+ * local file changes only, so the round only pushes them; any other reason
+ * pending makes it a whole round.
+ */
+export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS, push = false): void {
   const key = keyOf(config);
   const pending = pendingRounds.get(key);
   if (pending) clearTimeout(pending);
+  pushOnly.set(key, push && (!pending || pushOnly.get(key) === true));
   const timer = setTimeout(() => {
     pendingRounds.delete(key);
+    const pushing = pushOnly.get(key) === true;
+    pushOnly.delete(key);
     // The round running now may have read before this change or poke, or be
     // failing against an address the firm just left: it does not count.
     if (rounds.has(key)) {
       roundsAgain.add(key);
       return;
     }
-    void runProjectSync(config).catch(() => undefined);
+    void runProjectSync(config, { push: pushing, tracked: true }).catch(() => undefined);
   }, delayMs);
   timer.unref?.();
   pendingRounds.set(key, timer);
@@ -968,24 +1086,49 @@ function refreshWatchers(config: ServerConfig, links: ProjectLink[]): void {
     if (wanted.has(workspaceId)) continue;
     watcher.close();
     current.delete(workspaceId);
+    trees.get(key)?.delete(workspaceId);
   }
   for (const [workspaceId, path] of wanted) {
-    if (current.has(workspaceId)) continue;
-    try {
-      const watcher = watch(path, { recursive: true }, (_event, name) => {
-        // Sync's own bookkeeping and hidden files are not changes to carry; reviews are.
-        const parts = String(name ?? "").split(/[\\/]/);
-        if (parts[0] && !syncExcluded(parts[0])) scheduleProjectSync(config);
-        else if (parts.slice(0, 3).join("/") === ".opencode/legalwork/reviews") scheduleProjectSync(config, REVIEW_DEBOUNCE_MS);
-      });
-      watcher.on("error", () => {
-        watcher.close();
-        current.delete(workspaceId);
-      });
-      current.set(workspaceId, watcher);
-    } catch {
-      // Not watchable here (a network drive, say): the timer still covers it.
-    }
+    if (!current.has(workspaceId)) watchFolder(config, current, workspaceId, path);
+  }
+}
+
+/**
+ * Watch one folder of a synced project (`id`: its workspace, or
+ * `<workspace>:support`). A change starts a round that pushes it, unless it
+ * is one sync made itself (a download, a move, a file put into the trash).
+ */
+function watchFolder(config: ServerConfig, current: Map<string, FSWatcher>, id: string, path: string): void {
+  const key = keyOf(config);
+  const tree = () => trees.get(key)?.get(id);
+  try {
+    const watcher = watch(path, { recursive: true }, (_event, name) => {
+      if (!name) {
+        // The system could not say what changed (too many changes at once, say).
+        tree()?.lost();
+        scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true);
+        return;
+      }
+      // Sync's own bookkeeping and hidden files are not changes to carry; reviews are.
+      const parts = name.split(/[\\/]/);
+      if (parts[0] && !syncExcluded(parts[0])) {
+        const folder = tree();
+        folder?.changed(name);
+        if (!folder) scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true);
+        else void folder.ownWrite(name).then((own) => { if (!own) scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true); });
+      } else if (parts.slice(0, 3).join("/") === ".opencode/legalwork/reviews") scheduleProjectSync(config, REVIEW_DEBOUNCE_MS);
+    });
+    watcher.on("error", () => {
+      watcher.close();
+      current.delete(id);
+      tree()?.lost();
+    });
+    current.set(id, watcher);
+    // Whatever changed before it watched is unknown to it.
+    tree()?.lost();
+  } catch {
+    // Not watchable here (a network drive, say): the timer still covers it, and the folder is walked each round.
+    tree()?.lost();
   }
 }
 
@@ -1000,7 +1143,7 @@ export function startProjectSyncTimer(
     // While pokes come the timer is a safety net; a round that failed is tried again at the usual pace.
     const last = roundStates.get(key);
     if (poked.get(key) && last?.error === null && Date.now() - (last.at ?? 0) < POKED_INTERVAL_MS) return;
-    void runProjectSync(config).catch(() => undefined);
+    void runProjectSync(config, { tracked: true }).catch(() => undefined);
   }, intervalMs);
   timer.unref?.();
   scheduleProjectSync(config, firstRoundDelayMs);
@@ -1012,6 +1155,7 @@ export function startProjectSyncTimer(
     roundsAgain.delete(key);
     for (const watcher of watchers.get(key)?.values() ?? []) watcher.close();
     watchers.delete(key);
+    trees.delete(key);
   };
 }
 
@@ -1151,7 +1295,8 @@ export async function saveProjectSyncSettings(
   if (orgId === null) {
     throw new ApiError(409, "project_sync_not_connected", "Sign in with Eigenwelt to sync this project with your firm.");
   }
-  if (settings.scope.documents && await isCloudFolder(workspaceContentPath(workspace))) {
+  // Ask the OS again: a remembered "no" must never be what turns document sharing on.
+  if (settings.scope.documents && await isCloudFolder(workspaceContentPath(workspace), { fresh: true })) {
     throw new ApiError(409, "project_sync_cloud_folder", "File sharing cannot be enabled for cloud folders. Link a Cloud Folder instead.");
   }
   const store = await projectSyncStore(config);
@@ -1213,6 +1358,9 @@ export async function stopProjectSync(config: ServerConfig, workspace: Workspace
     store.enqueue(link.projectId, { kind: "stop" });
     store.markStopped(workspace.id, link.projectId, link.orgId);
   }
+  // A round under way may be uploading this project: it ends now, and the next one takes the stop to the firm.
+  const inFlight = rounds.get(keyOf(config));
+  if (inFlight && !inFlight.uploadOnly) inFlight.controller.abort();
   scheduleProjectSync(config, 500);
   return projectSyncStatus(config, workspace);
 }

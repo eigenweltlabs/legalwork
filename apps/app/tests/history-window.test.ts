@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { UIMessage } from "ai";
-import { HISTORY_BATCH_SIZE, HISTORY_BATCH_COUNT, nearbyHistoryBatches, historyBatchMessages, messagesAfter, type HistoryBatch } from "../src/react-app/domains/session/surface/history-window";
+import { HISTORY_BATCH_SIZE, HISTORY_BATCH_COUNT, VIRTUAL_HISTORY_BATCH_COUNT, nearbyHistoryBatches, historyBatchMessages, messagesAfter, type HistoryBatch } from "../src/react-app/domains/session/surface/history-window";
 import { reconcileTranscriptMessages, resolvePagedForkBoundaryId } from "../src/react-app/domains/session/sync/transcript-reconcile";
 
 function message(index: number): UIMessage {
@@ -76,4 +76,11 @@ test("short assistant days share the window budget instead of being capped at th
   const full = nearbyHistoryBatches(pages, [batch(1), batch(2), batch(3)], "older");
   expect(full.length).toBe(HISTORY_BATCH_COUNT);
   expect(historyBatchMessages(full, []).length).toBe(HISTORY_BATCH_COUNT * HISTORY_BATCH_SIZE);
+});
+
+test("a virtual transcript keeps a 500-message chat loaded whole while scrolling up", () => {
+  let pages = [batch(3)];
+  for (let index = 2; index >= 0; index--) pages = nearbyHistoryBatches(pages, batch(index), "older", VIRTUAL_HISTORY_BATCH_COUNT);
+  expect(pages).toHaveLength(4);
+  expect(historyBatchMessages(pages, []).map(item => item.id).at(-1)).toBe(`message-${4 * HISTORY_BATCH_SIZE - 1}`);
 });

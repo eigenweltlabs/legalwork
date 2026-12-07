@@ -1,6 +1,6 @@
 import { useTaskBrowserTabs } from "../background/task-browser-tabs";
 import { openBackgroundTab } from "../background/open-background-tab";
-import { useSessionActivityStore } from "../status/session-activity-store";
+import { changedActivityRecords, useSessionActivityStore } from "../status/session-activity-store";
 import { usePanelTabStore, workspacePanelKey } from "../panel/panel-tab-store";
 import { resolveDocumentProject } from "./document-project";
 import { createDocumentRuntime, documentKey, stringArg, visibleDocumentDestination, type Entry, type DocumentProject } from "./document-runtime-store";
@@ -61,15 +61,12 @@ export function DocumentRuntimeProvider({ children }: { children: ReactNode }) {
       return window.__LEGALWORK_ELECTRON__?.browser?.attachSession?.({ ...context, taskActive: browserTaskActive(project.workspaceId, sessionId) });
     }).catch(() => {});
     const activity = useSessionActivityStore.subscribe((state, previous) => {
-      for (const [workspace, records] of Object.entries(state.recordsByWorkspaceId)) for (const sessionId of Object.keys(records)) {
-        if (browserTaskActive(workspace, sessionId, state) && !browserTaskActive(workspace, sessionId, previous)) attach(sessionId);
-      }
-      for (const [workspace, records] of Object.entries(previous.recordsByWorkspaceId)) {
-        for (const sessionId of Object.keys(records)) {
-          if (browserTaskActive(workspace, sessionId, previous) && !browserTaskActive(workspace, sessionId, state)) {
-            runtime.releaseTask(sessionId);
-            void window.__LEGALWORK_ELECTRON__?.browser?.releaseSession?.(sessionId);
-          }
+      for (const { workspaceId, sessionId } of changedActivityRecords(state, previous)) {
+        const active = browserTaskActive(workspaceId, sessionId, state), wasActive = browserTaskActive(workspaceId, sessionId, previous);
+        if (active && !wasActive) attach(sessionId);
+        if (wasActive && !active) {
+          runtime.releaseTask(sessionId);
+          void window.__LEGALWORK_ELECTRON__?.browser?.releaseSession?.(sessionId);
         }
       }
     });
