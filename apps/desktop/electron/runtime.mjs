@@ -1290,6 +1290,8 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
   }
 
   async function startupRequestsAccount() {
+    // The server process owns the profile's database; main asks it instead of opening the file a second time.
+    if (serverProcess) return (await startedServer()).startupRequestsAccount();
     const directory = path.dirname(locateEmbeddedServerPath());
     const { readStartupRequestsAccount } = await import(pathToFileURL(path.join(directory, "eigenwelt-connection-store.js")).href);
     return readStartupRequestsAccount({ configPath: startupProfileConfigPath() });

@@ -361,6 +361,8 @@ export function createServerProcessHost(host) {
         networkMayBeBack() { void callServer("networkMayBeBack").catch(() => undefined); },
         /** @param {boolean} includeContact */
         startupSupport: (includeContact) => callServer("startupSupport", includeContact),
+        /** The signed-in account when the firm has turned Requests on, else null. */
+        startupRequestsAccount: () => callServer("startupRequestsAccount"),
         /** The server process owns every vault write; main reads and writes through it. */
         async credentialVault() {
           const vault = {

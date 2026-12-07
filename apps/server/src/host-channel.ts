@@ -14,7 +14,7 @@
  * host-channel-schema.ts.
  */
 import type { WordAddinConfig } from "./types.js";
-import type { HostApprovalRequest, StartupSupportView, SupportTicketChoice } from "@legalwork/types/desktop-ipc";
+import type { EigenweltAccountIdentity, HostApprovalRequest, StartupSupportView, SupportTicketChoice } from "@legalwork/types/desktop-ipc";
 import type { AudioRecordingDetail, AudioRecordingMeta } from "@legalwork/types/audio";
 import type { JobKind, JobOrigin, JobSnapshot } from "./background-work/scheduler.js";
 import type { BackgroundBudgets } from "./background-work/budgets.js";
@@ -80,6 +80,8 @@ export type ServerCalls = {
   networkMayBeBack: Call<[], null>;
   stop: Call<[], null>;
   startupSupport: Call<[includeContact: boolean], StartupSupportView>;
+  /** The signed-in account when the firm has turned Requests on, else null. */
+  startupRequestsAccount: Call<[], EigenweltAccountIdentity | null>;
   vaultReady: Call<[], null>;
   vaultGetEntry: Call<[id: string], unknown>;
   /** All vault writes happen in the server process, so its in-process lock serialises them. */

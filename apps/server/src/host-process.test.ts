@@ -28,10 +28,11 @@ test("greets the host and answers calls it cannot serve yet with errors, not cra
   deliver({ type: "call", id: 2, kind: "startupSupport", input: [true] });
   deliver({ type: "call", id: 3, kind: "unknownKind", input: [] });
   deliver({ type: "call", id: 4, kind: "startupSupport", input: ["not a boolean"] });
+  deliver({ type: "call", id: 5, kind: "startupRequestsAccount", input: [] });
   deliver({ type: "nonsense" });
   await flush();
   const results = sent.filter((message): message is Extract<ChannelMessage, { type: "result" }> => message.type === "result");
-  expect(results.map(message => message.id).sort()).toEqual([1, 2, 3, 4]);
+  expect(results.map(message => message.id).sort()).toEqual([1, 2, 3, 4, 5]);
   expect(results.every(message => message.ok === false)).toBe(true);
 });
 

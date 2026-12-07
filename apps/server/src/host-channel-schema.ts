@@ -73,6 +73,7 @@ export const serverCallInputs: { [K in keyof ServerCalls]: z.ZodType<ServerCalls
   networkMayBeBack: z.tuple([]),
   stop: z.tuple([]),
   startupSupport: z.tuple([z.boolean()]),
+  startupRequestsAccount: z.tuple([]),
   vaultReady: z.tuple([]),
   vaultGetEntry: z.tuple([z.string()]),
   vaultSetEntry: z.tuple([z.string(), z.unknown()]),

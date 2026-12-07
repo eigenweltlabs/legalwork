@@ -8,6 +8,7 @@ import { browserPasswords } from "./browser-passwords.js";
 import { OAuthVault, oauthVaultPath } from "./file-storage/oauth/vault.js";
 import { startEmbeddedServer, type EmbeddedServerHandle, type EmbeddedServerOptions } from "./embedded.js";
 import { readStartupSupport } from "./support-ticket.js";
+import { readStartupRequestsAccount } from "./eigenwelt-connection-store.js";
 import type { ModelDownloadFetch } from "./ocr/models.js";
 import { serveBackgroundWork } from "./background-work/host-bridge.js";
 import { channelMessage, hostCallOutputs, isServerCall, serializeError, serverCallInputs } from "./host-channel-schema.js";
@@ -105,6 +106,10 @@ export function runServerHost(port: HostPort, platform: HostPlatform) {
     async startupSupport(includeContact) {
       if (!startOptions?.server.configPath) throw new Error("The LegalWork server is not started.");
       return readStartupSupport(server?.config.configPath ?? startOptions.server.configPath, includeContact);
+    },
+    async startupRequestsAccount() {
+      if (!startOptions?.server.configPath) throw new Error("The LegalWork server is not started.");
+      return readStartupRequestsAccount({ configPath: server?.config.configPath ?? startOptions.server.configPath });
     },
     async vaultReady() { await (await vault()).ready(); return null; },
     async vaultGetEntry(id) { return (await vault()).getEntry(id, passthrough); },

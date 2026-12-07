@@ -121,6 +121,12 @@ test("server calls resolve with the result and reject when the process exits", a
   child.reply("result", { id: call.id, ok: true, value: { authenticated: false, contact: null } });
   assert.deepEqual(await support, { authenticated: false, contact: null });
 
+  const requests = handle.startupRequestsAccount();
+  const requestsCall = child.sent.at(-1);
+  assert.deepEqual({ type: requestsCall.type, kind: requestsCall.kind, input: requestsCall.input }, { type: "call", kind: "startupRequestsAccount", input: [] });
+  child.reply("result", { id: requestsCall.id, ok: true, value: null });
+  assert.equal(await requests, null);
+
   const failing = handle.configView();
   const view = child.sent.at(-1);
   child.reply("result", { id: view.id, ok: false, error: { message: "boom", status: 503, code: "server_starting" } });
