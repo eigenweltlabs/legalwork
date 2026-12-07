@@ -3252,7 +3252,7 @@ function createRoutes(
           );
         }
         await signOutBackOffice(config, { force: true, apply: true, skipSync: true }); lap("back office");
-        await signOutOfFirmProjects(config, { force: true, skipSync: true }); lap("projects");
+        await signOutOfFirmProjects(config, { force: true, skipSync: true, lap }); lap("projects");
         await revokeEigenweltConnection(config); lap("revoke");
         await refreshFirmMcp();
         // The firm's settings stay, and enforced settings unlock; what its hub installed goes.

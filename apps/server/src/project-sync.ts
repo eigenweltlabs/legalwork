@@ -56,7 +56,7 @@ import {
   type ProjectSyncStore,
 } from "./project-sync-store.js";
 import { reviewRunActive } from "./reviews/service.js";
-import { createLocalProjectFolder, registerLocalProject, renameRegisteredWorkspace, unregisterWorkspace } from "./routes/workspaces.js";
+import { createLocalProjectFolder, registerLocalProject, renameRegisteredWorkspace, unregisterWorkspaces } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import { scheduleTaskSync } from "./task-sync.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
@@ -614,11 +614,35 @@ async function keepAsLocal(config: ServerConfig, store: ProjectSyncStore, link: 
  * tasks. A folder the member brought themselves is never deleted: it stays,
  * as their own local project.
  */
-async function removeCopy(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink, preserveUnowned = false): Promise<void> {
-  if (link.origin === "local") {
-    await keepAsLocal(config, store, link);
-    return;
+async function removeCopy(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink): Promise<void> {
+  if (link.origin === "local") await keepAsLocal(config, store, link);
+  else await removeCopies(config, store, [link]);
+}
+
+/**
+ * Copies leave together: every folder first, then the projects leave the list
+ * in one step, so the engine's settings change once, not once per copy.
+ */
+async function removeCopies(config: ServerConfig, store: ProjectSyncStore, links: ProjectLink[], preserveUnowned = false, lap = (_step: string) => {}): Promise<void> {
+  const removed: Array<{ link: ProjectLink; workspace: WorkspaceInfo | null }> = [];
+  try {
+    for (const link of links) removed.push({ link, workspace: await removeCopyFolder(config, store, link, preserveUnowned) });
+  } finally {
+    lap("project folders");
+    const workspaces = removed.flatMap(({ workspace }) => workspace ? [workspace] : []);
+    if (workspaces.length > 0) await unregisterWorkspaces(config, workspaces);
+    lap("project list");
+    for (const { link, workspace } of removed) {
+      if (workspace) removedWorkspaces.set(keyOf(config), (removedWorkspaces.get(keyOf(config)) ?? new Set<string>()).add(workspace.id));
+      store.discardOutbox(link.projectId);
+      store.removeLink(link.workspaceId);
+    }
+    if (removed.length > 0) workspacesChanged(config);
   }
+}
+
+/** The copy's folder goes; its workspace, still listed, is returned. */
+async function removeCopyFolder(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink, preserveUnowned: boolean): Promise<WorkspaceInfo | null> {
   const workspace = workspaceOf(config, link.workspaceId);
   (await calendarStore(config)).withdraw(link.workspaceId, false);
   if (workspace) {
@@ -645,12 +669,8 @@ async function removeCopy(config: ServerConfig, store: ProjectSyncStore, link: P
     if (local && !preserve) {
       await rm(home, { recursive: true, force: true });
     }
-    await unregisterWorkspace(config, workspace);
-    removedWorkspaces.set(keyOf(config), (removedWorkspaces.get(keyOf(config)) ?? new Set<string>()).add(workspace.id));
   }
-  store.discardOutbox(link.projectId);
-  store.removeLink(link.workspaceId);
-  workspacesChanged(config);
+  return workspace;
 }
 
 /**
@@ -1529,7 +1549,7 @@ export type ProjectSignOutResult = { ok: true; removed: number } | { ok: false; 
  */
 export async function signOutOfFirmProjects(
   config: ServerConfig,
-  options: { force?: boolean; platform?: ProjectSyncPlatform; apply?: boolean; skipSync?: boolean } = {},
+  options: { force?: boolean; platform?: ProjectSyncPlatform; apply?: boolean; skipSync?: boolean; lap?: (step: string) => void } = {},
 ): Promise<ProjectSignOutResult> {
   const { orgId } = await connectedOrg(config);
   if (orgId === null) return { ok: true, removed: 0 };
@@ -1555,11 +1575,12 @@ export async function signOutOfFirmProjects(
       await runProjectSync(config, { platform: options.platform, uploadOnly: true }).catch(() => undefined);
   }
   const copies = store.links(orgId).filter((link) => link.origin === "remote");
-  const pending = await unsent(copies);
-  if (pending > 0 && !options.force) return { ok: false, pending };
+  // `force` removes them anyway: no need to walk their folders.
+  const pending = options.force ? 0 : await unsent(copies);
+  if (pending > 0) return { ok: false, pending };
   // Checked only: the caller has more to check before anything leaves.
   if (options.apply === false) return { ok: true, removed: 0 };
-  for (const link of copies) await removeCopy(config, store, link, true);
+  await removeCopies(config, store, copies, true, options.lap);
   store.forgetOrg(orgId);
   workspacesChanged(config);
   return { ok: true, removed: copies.length };
