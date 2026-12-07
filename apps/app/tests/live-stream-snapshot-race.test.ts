@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { QueryObserver, skipToken } from "@tanstack/react-query";
 import type { UIMessage } from "ai";
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client";
 import { projectMessages, projectSession } from "../src/app/lib/opencode-view";
@@ -7,7 +8,7 @@ import type { LegalworkSessionSnapshot } from "../src/app/lib/legalwork-server";
 import { deriveRenderedSessionMessages } from "../src/react-app/domains/session/surface/session-render-state";
 import {
   __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, seedSessionState, seedSubmittedMessage,
-  snapshotKey, statusKey, trackWorkspaceSessionSync, transcriptKey,
+  promptSuggestionKey, snapshotKey, statusKey, trackWorkspaceSessionSync, transcriptKey,
 } from "../src/react-app/domains/session/sync/session-sync";
 import { useSessionActivityStore } from "../src/react-app/domains/session/status/session-activity-store";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
@@ -85,6 +86,47 @@ const assistantTexts = (messages: UIMessage[]) => messages.filter(message => mes
   .map(part => part.text);
 
 const user: UIMessage = { id: userId, role: "user", metadata: { opencode: { created } }, parts: [{ type: "text", text: "Write eight paragraphs.", providerMetadata: { opencode: { partId: `${userId}:text` } } }] };
+
+test("prompt suggestion survives a chat switch and ignores a late result after the next turn starts", async () => {
+  const cache = getReactQueryClient();
+  const input = { workspaceId: "prompt-suggestion", baseUrl: "http://127.0.0.1:9", legalworkToken: "test" };
+  const key = promptSuggestionKey(input.workspaceId, sessionId);
+  const client = createClient(input.baseUrl);
+  const requests: Array<(result: { text: string }) => void> = [];
+  client.session.generate = () => new Promise(resolve => requests.push(resolve));
+  const cleanup = __createWorkspaceSessionSyncForTest(input, client);
+  const observer = new QueryObserver(cache, { queryKey: key, queryFn: skipToken });
+  const observe = () => observer.subscribe(() => {});
+  const stop = observe();
+  const apply = (type: string, id: string) => __applySessionSyncEventForTest(input, { ...event(type, {}), id });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  try {
+    cache.setQueryData<UIMessage[]>(transcriptKey(input.workspaceId, sessionId), [user, {
+      id: replyId, role: "assistant", parts: [{ type: "text", text: "The first step is done." }],
+    }]);
+    apply("session.execution.succeeded", "turn-1");
+    apply("session.execution.succeeded", "turn-1");
+    expect(requests).toHaveLength(1);
+    stop();
+    requests[0]!({ text: "Run the tests" });
+    await settle();
+    const resume = observe();
+    expect(observer.getCurrentResult().data).toEqual({ turn: "turn-1", text: "Run the tests" });
+    apply("session.execution.started", "start-2");
+    apply("session.execution.succeeded", "turn-2");
+    apply("session.execution.started", "start-3");
+    expect(requests).toHaveLength(2);
+    requests[1]!({ text: "Run the old tests" });
+    await settle();
+    expect(observer.getCurrentResult().data).toBeNull();
+    resume();
+  } finally {
+    stop();
+    observer.destroy();
+    cleanup();
+    cache.clear();
+  }
+});
 
 /**
  * Applies the turn's events; the snapshot read when the engine had applied `readAt`
