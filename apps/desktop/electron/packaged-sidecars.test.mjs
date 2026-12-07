@@ -41,7 +41,7 @@ async function fixture(platform, arch, kind, run) {
     await writeFixtureReleaseLibrary(join(root, "node_modules", "@legalwork", "opencode-release"), selection);
     await symlink(dirname(require.resolve("electron-builder/package.json")), join(root, "node_modules", "electron-builder"), "junction");
     await mkdir(join(root, "scripts"));
-    for (const name of ["electron-after-pack.cjs", "packaged-ocr.cjs", "packaged-opencode-sdk.cjs", "windows-vc-runtime.cjs", "asar-layout.cjs", "word-addin-shared.cjs", "packaged-speech.cjs"]) {
+    for (const name of ["electron-after-pack.cjs", "packaged-ocr.cjs", "packaged-opencode-sdk.cjs", "windows-vc-runtime.cjs", "asar-layout.cjs", "word-addin-shared.cjs", "packaged-speech.cjs", "word-addin-on-demand.cjs"]) {
       await copyFile(new URL(`../scripts/${name}`, import.meta.url), join(root, "scripts", name));
     }
     const vcPin = JSON.parse(await readFile(new URL("../build/windows-vc-runtime.json", import.meta.url), "utf8"));

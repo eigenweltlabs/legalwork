@@ -25,13 +25,13 @@ export type ModelDownloadProgress = (received: number, total: number) => void;
 type Asset = { url: string; bytes: number; sha256: string };
 
 /** Bounded streaming downloads, verified before atomic publication. Complete assets survive retries. */
-export async function downloadModelAsset(asset: Asset, path: string, signal: AbortSignal, download: ModelDownloadFetch = fetch, progress?: ModelDownloadProgress) {
+export async function downloadModelAsset(asset: Asset, path: string, signal: AbortSignal, download: ModelDownloadFetch = fetch, progress?: ModelDownloadProgress, label = "OCR model") {
   signal.throwIfAborted();
   if (await assetReady(path, asset, signal)) return;
   progress?.(0, asset.bytes);
   // Five minutes plus 1 MB/s, so large models also finish on slower connections. Node requires whole milliseconds.
   const response = await download(asset.url, { signal: AbortSignal.any([signal, AbortSignal.timeout(300_000 + Math.ceil(asset.bytes / 1000))]) });
-  if (!response.ok || !response.body || Number(response.headers.get("content-length")) > asset.bytes) throw new Error("Could not download OCR model");
+  if (!response.ok || !response.body || Number(response.headers.get("content-length")) > asset.bytes) throw new Error(`Could not download ${label}`);
   const reader = response.body.getReader(), digest = createHash("sha256"), temporary = `${path}.${randomUUID()}.tmp`;
   const file = await open(temporary, "wx", 0o600);
   let size = 0;
@@ -39,13 +39,13 @@ export async function downloadModelAsset(asset: Asset, path: string, signal: Abo
     for (;;) {
       const { done, value } = await reader.read(); if (done) break;
       size += value.byteLength;
-      if (size > asset.bytes) throw new Error("OCR model exceeds download limit");
+      if (size > asset.bytes) throw new Error(`${label} exceeds download limit`);
       digest.update(value);
       await file.write(value);
       progress?.(size, asset.bytes);
     }
     await file.close();
-    if (size !== asset.bytes || digest.digest("hex") !== asset.sha256) throw new Error("OCR model checksum mismatch");
+    if (size !== asset.bytes || digest.digest("hex") !== asset.sha256) throw new Error(`${label} checksum mismatch`);
     signal.throwIfAborted();
     await rename(temporary, path);
   } finally {

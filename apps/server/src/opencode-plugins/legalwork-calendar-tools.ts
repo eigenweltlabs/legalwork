@@ -1,5 +1,5 @@
 import { assistantWorkspace } from "./assistant-workspace.js";
-import { registerPrimaryContext } from "./native-review-worker.js";
+import { registerGuidance } from "./plugin-guidance.js";
 import { Plugin } from "@opencode/plugin";
 import { nativeTool, nativeToolSignal, nativeResponseOutput } from "./native-tool.js";
 import { CALCULATION_INTERACTION_GUIDANCE } from "../calculations/guidance.js";
@@ -72,11 +72,11 @@ export const LegalWorkCalendarTools = async () => ({
 
 export default Plugin.define({ id: "legalwork.calendar", async setup(ctx) {
   const definitions = await LegalWorkCalendarTools();
-  await registerPrimaryContext(ctx, async event => {
-    const output: { system: string[] } = { system: [] };
-    await definitions["experimental.chat.system.transform"]({}, output);
-    for (const text of output.system) event.system.push({ type: "text", text });
-  });
+  const output: { system: string[] } = { system: [] };
+  await definitions["experimental.chat.system.transform"]({}, output);
+  await registerGuidance(ctx, [{ topic: "deadlines", text: output.system.join("\n\n"),
+    tools: tool => tool.startsWith("legalwork_deadline_") || tool.startsWith("legalwork_calculation_"),
+    summary: "Legal deadlines: load the jurisdiction deadline skill, then legalwork_deadline_calculate and legalwork_calculation_present; never guess the controlling event." }]);
   await ctx.tool.transform(editor => {
     for (const [name, definition] of Object.entries(definitions.tool)) editor.add(nativeTool(ctx, {
       name, description: definition.description, schema: z.object(definition.args), execute: definition.execute,

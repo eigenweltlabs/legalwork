@@ -54,6 +54,10 @@ async function afterSign(context) {
       manifest.files[name] = createHash("sha256").update(readFileSync(path.join(directory, name))).digest("hex");
     }
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+    // Loaded here: the Windows branch is the only user (the macOS notarization tests load this file alone).
+    const { deferSandboxRuntime } = require("./sandbox-on-demand.cjs");
+    const deferred = deferSandboxRuntime({ resources: path.join(context.appOutDir, "resources"), outDir: context.outDir, baseUrl: process.env.LEGALWORK_SANDBOX_RUNTIME_URL });
+    if (deferred) console.log(`[electron-after-sign] protected runtime fetched on first use: ${deferred.files} files, ${deferred.bytes} bytes for upload from ${deferred.directory}`);
     return;
   }
   if (context.electronPlatformName !== "darwin") return;

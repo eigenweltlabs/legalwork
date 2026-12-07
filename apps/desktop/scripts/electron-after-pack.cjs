@@ -6,6 +6,7 @@ const { assertPackagedOpencodeSdk } = require("./packaged-opencode-sdk.cjs");
 const { alignAsarData } = require("./asar-layout.cjs");
 const { shareWordAddinFiles } = require("./word-addin-shared.cjs");
 const { pruneSpeechRuntime } = require("./packaged-speech.cjs");
+const { deferWordAddin } = require("./word-addin-on-demand.cjs");
 
 // The orchestrator is not shipped on any platform: nothing in the app starts it.
 const sidecarBases = [
@@ -74,6 +75,7 @@ async function afterPack(context) {
   pruneOcrRuntime(resources, context.electronPlatformName, arch);
   shareWordAddinFiles(resources);
   pruneSpeechRuntime(resources, context.electronPlatformName);
+  if (context.electronPlatformName === "win32") deferWordAddin({ resources, outDir: context.outDir, baseUrl: process.env.LEGALWORK_WORD_ADDIN_URL });
   // Windows updates are differential; keep unchanged dependencies on
   // unchanged installer blocks (see asar-layout.cjs). Runs after every other
   // change to the package contents.

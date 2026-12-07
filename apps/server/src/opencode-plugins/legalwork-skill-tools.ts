@@ -1,4 +1,4 @@
-import { registerPrimaryContext } from "./native-review-worker.js";
+import { registerGuidance } from "./plugin-guidance.js";
 import { Plugin } from "@opencode/plugin";
 import { nativeTool, nativeToolSignal, nativeObjectOutput } from "./native-tool.js";
 import { SkillLessonInputSchema } from "../skill-lesson-schema.js";
@@ -8,6 +8,9 @@ import { basename, isAbsolute, join } from "node:path";
 import { z } from "zod";
 
 import { buildSkillMarkdown, resolveSkillName } from "../skill-tool-content.js";
+import { indexableSkill, renderSkillIndex } from "../skill-index.js";
+import type { SkillEditor } from "@opencode/plugin/promise/skill";
+import { registerAppStateReminders } from "./native-app-state-reminders.js";
 
 import { resolveWorkspaceId, serverToken, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 
@@ -166,11 +169,44 @@ async function attachResources(
 }
 export default Plugin.define({id:"legalwork.skills",async setup(ctx){
 const loaded = new Map<string, Map<string, z.infer<typeof packageEntry>>>();
+// Installed skills leave the engine's per-request listing and reach the
+// conversation once as a compact index (skill-index.ts); the skill tool loads
+// them unchanged. The system prompt stays fixed.
+const indexed = new Set<string>();
+const hide = (editor: SkillEditor) => {
+  indexed.clear();
+  for (const skill of editor.list()) {
+    if (!indexableSkill(skill)) continue;
+    indexed.add(skill.id);
+    editor.update(skill.id, item => { item.autoinvoke = false; });
+  }
+};
+let hiding = await ctx.skill.transform(hide);
+// Transforms apply in registration order, and the engine registers the
+// configured skill folders only after scanning them. Re-register last whenever
+// a later source left a skill listed; this runs at admission, before the model call.
+let reordering: Promise<void> | undefined;
+const hideLast = () => reordering ??= (async () => {
+  if (!(await ctx.skill.list()).data.some(indexableSkill)) return;
+  await hiding.dispose();
+  hiding = await ctx.skill.transform(hide);
+})().finally(() => { reordering = undefined; });
+const stopReminders = await registerAppStateReminders(ctx, {
+  topic: "skills",
+  read: async () => {
+    await hideLast();
+    return renderSkillIndex((await ctx.skill.list()).data.flatMap(skill =>
+      indexed.has(skill.id) && skill.description !== undefined ? [{ id: skill.id, description: skill.description }] : []));
+  },
+  cleared: "No further skills are installed. Earlier skill lists no longer apply.",
+});
 function sessionKey(workspace: string, context: OpenCodeContext) {
     if (!context.sessionID || !context.ask) throw new Error("Skill resources require a chat identity and permission checks.");
     return `${workspace}:${context.sessionID}`;
   }
-await registerPrimaryContext(ctx,event=>{event.system.push({type:"text",text:SKILL_TOOLS_INSTRUCTION + "\nFor substantive legal research, load the bundled legal-research skill, discover saved website connections and use a relevant site skill if available. For requests to set up any website login, call legalwork_browser_request_password directly with the user-supplied website_url or a known provider; ask for the URL if missing. Account setup does not require loading research or help skills. Use legalwork_skill_load for installed skills and workflows, then legalwork_skill_read with its exact package file references for attached Markdown and Word resources. Helpers run through legalwork_shell with the returned skills and mount paths, under normal execution permissions.\nBefore calculating legal deadlines, use legalwork_skill_load to read the jurisdiction skill AND its expert corrections. When a lawyer corrects you, distinguish an extracted fact, a matter-specific exception, a reusable rule, and a code defect. Propose the exact correction and project/global scope. On an explicit request to remember/save it, call legalwork_skill_create with kind=workflow, lesson={base, appliesWhen, correction, examples}, and a new descriptive name. The correction appears in Workflows and loads automatically with its base. Preserve the base. Include both the corrected case and a nearby case whose correct behavior must not change. Never claim these examples are executed tests. Reload the composed skill before retrying, including in a new session."});});
+await registerGuidance(ctx,[{topic:"skills",tools:tool=>tool.startsWith("legalwork_skill_"),
+  summary:"Installed skills and workflows: legalwork_skill_load; save new ones only with legalwork_skill_create. Legal research: load the legal-research skill.",
+  text:SKILL_TOOLS_INSTRUCTION + "\nFor substantive legal research, load the bundled legal-research skill, discover saved website connections and use a relevant site skill if available. For requests to set up any website login, call legalwork_browser_request_password directly with the user-supplied website_url or a known provider; ask for the URL if missing. Account setup does not require loading research or help skills. Use legalwork_skill_load for installed skills and workflows, then legalwork_skill_read with its exact package file references for attached Markdown and Word resources. Helpers run through legalwork_shell with the returned skills and mount paths, under normal execution permissions.\nBefore calculating legal deadlines, use legalwork_skill_load to read the jurisdiction skill AND its expert corrections. When a lawyer corrects you, distinguish an extracted fact, a matter-specific exception, a reusable rule, and a code defect. Propose the exact correction and project/global scope. On an explicit request to remember/save it, call legalwork_skill_create with kind=workflow, lesson={base, appliesWhen, correction, examples}, and a new descriptive name. The correction appears in Workflows and loads automatically with its base. Preserve the base. Include both the corrected case and a nearby case whose correct behavior must not change. Never claim these examples are executed tests. Reload the composed skill before retrying, including in a new session."}]);
 
 await ctx.tool.transform(editor=>{
 editor.add(nativeTool(ctx,{name:"legalwork_skill_load", outputSchema: nativeObjectOutput(z.object({ok:z.literal(true),payload:z.object({chain:z.array(packageEntry)}).passthrough()}).passthrough()),permission:"domain",description: "Load an installed skill or workflow, its expert corrections and its full package of attached resources. Configured research skills also include their persistent website experience log; read it before browsing. Returns exact file references for legalwork_skill_read and shell mounts. Use this for all workflows and skills, including deadlines. Resolves dependencies and refuses changed base versions.",
@@ -326,4 +362,5 @@ async execute(_rawArgs: unknown, context: OpenCodeContext) {
         }
       }}));
 });
+return async () => { stopReminders(); await hiding.dispose(); };
 }});

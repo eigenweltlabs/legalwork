@@ -14,6 +14,7 @@ import { SharedVmRuntime } from "./runtime.js";
 import { bootWithFallback, canUseMacHypervisor, type Accelerator } from "./acceleration.js";
 import { vmResources } from "./resources.js";
 import { backgroundWork } from "../background-work/scheduler.js";
+import { locateRuntimeFiles } from "./runtime-download.js";
 export { validateMounts, within, type SandboxMount } from "./files.js";
 
 const exec = promisify(execFile);
@@ -50,8 +51,12 @@ export class VmSandbox {
     await Promise.all(runtimes.map(async (runtime) => (await runtime).close()));
   }
   private prepared: Promise<z.infer<typeof manifestSchema>> | undefined;
-  constructor(readonly resources = sandboxResources(), private readonly acceleration: "auto" | "software" = "auto") {}
-  private executable(architecture: string) { return join(this.resources, `qemu-system-${architecture}${process.platform === "win32" ? ".exe" : ""}`); }
+  // The installation, or the per-user copy when the runtime is fetched on first use.
+  private runtimeDirectory: string;
+  constructor(readonly resources = sandboxResources(), private readonly acceleration: "auto" | "software" = "auto") {
+    this.runtimeDirectory = resources;
+  }
+  private executable(architecture: string) { return join(this.runtimeDirectory, `qemu-system-${architecture}${process.platform === "win32" ? ".exe" : ""}`); }
 
   async status(): Promise<{ available: boolean; reason?: string }> {
     try { await this.prepare(); return { available: true }; }
@@ -71,12 +76,13 @@ export class VmSandbox {
     for (const name of [executable, "kernel", "initrd.gz"]) {
       if (!manifest.files[name]) throw new Error("The protected runtime manifest is incomplete.");
     }
+    this.runtimeDirectory = await locateRuntimeFiles(this.resources, raw, manifest.files);
     for (const [name, expected] of Object.entries(manifest.files)) {
       if (!/^[a-zA-Z0-9_.+-]+$/.test(name)) throw new Error("Invalid runtime file name.");
       // Hash the large guest image in bounded chunks so verification neither
       // duplicates it in RAM nor blocks the server for one whole-file digest.
       const hash = createHash("sha256");
-      for await (const chunk of createReadStream(join(this.resources, name))) hash.update(chunk);
+      for await (const chunk of createReadStream(join(this.runtimeDirectory, name))) hash.update(chunk);
       const actual = hash.digest("hex");
       if (actual !== expected) throw new Error(`Protected runtime integrity check failed: ${name}`);
     }
@@ -117,13 +123,13 @@ export class VmSandbox {
       // QEMU's Windows stdio drops input when the guest cannot accept a byte.
       // Its named-pipe backend preserves backpressure for binary file transfers.
       const pipeName = process.platform === "win32" ? `legalwork-${randomUUID()}` : undefined;
-      const args = ["-no-user-config", "-nodefaults", "-L", this.resources, "-machine", arm ? "virt" : "q35",
+      const args = ["-no-user-config", "-nodefaults", "-L", this.runtimeDirectory, "-machine", arm ? "virt" : "q35",
         "-accel", accelerator, "-cpu", accelerator !== "tcg" ? "host" : arm ? "cortex-a72" : "max",
         "-m", String(resources.memoryMiB), "-smp", String(resources.cpus), "-display", "none", "-monitor", "none", "-serial", `file:${consolePath}`, "-no-reboot",
         "-device", `${arm ? "virtio-balloon-device" : "virtio-balloon-pci"},free-page-reporting=on`,
         // Direct kernel boot needs no PCI network boot ROM.
         ...(directNetwork ? ["-netdev", "user,id=outbound", "-device", `${arm ? "virtio-net-device" : "virtio-net-pci,romfile="},netdev=outbound`] : ["-nic", "none"]),
-        "-kernel", join(this.resources, "kernel"), "-initrd", join(this.resources, "initrd.gz"),
+        "-kernel", join(this.runtimeDirectory, "kernel"), "-initrd", join(this.runtimeDirectory, "initrd.gz"),
         "-append", `rdinit=/init panic=1 quiet console=${arm ? "ttyAMA0" : "ttyS0"}${directNetwork ? " legalwork.network=allow" : ""}`,
         "-chardev", pipeName ? `pipe,id=rpc,path=${pipeName}` : "stdio,id=rpc", "-device", arm ? "virtio-serial-device" : "virtio-serial-pci",
         "-device", "virtserialport,chardev=rpc,name=org.legalwork.rpc"];

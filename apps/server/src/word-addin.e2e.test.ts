@@ -278,6 +278,33 @@ describe("word add-in hosting", () => {
     expect((await fetch(`${baseUrl}/word-addin/..%2Fsecret.txt`)).status).toBe(404);
   });
 
+  test("an installation without the pane fetches it once from its pinned plan, then serves it", async () => {
+    const root = await createTempRoot();
+    const dist = join(root, "word-addin-dist");
+    await mkdir(dist, { recursive: true });
+    const pane = "<!doctype html><html><body>Fetched pane</body></html>";
+    const { createHash } = await import("node:crypto");
+    const requests: string[] = [];
+    const host = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+      requests.push(new URL(request.url).pathname);
+      return new URL(request.url).pathname === "/addin/k1/taskpane.html" ? new Response(pane) : new Response(null, { status: 404 });
+    } });
+    stops.push(() => host.stop(true));
+    await writeFile(join(dist, "download.json"), JSON.stringify({ version: 1, baseUrl: `${host.url.origin}/addin/k1/`,
+      files: { "taskpane.html": { sha256: createHash("sha256").update(pane).digest("hex"), bytes: Buffer.byteLength(pane) } } }));
+    const previous = process.env.LEGALWORK_DATA_DIR;
+    process.env.LEGALWORK_DATA_DIR = join(root, "data");
+    stops.push(() => { if (previous === undefined) delete process.env.LEGALWORK_DATA_DIR; else process.env.LEGALWORK_DATA_DIR = previous; });
+    const { baseUrl } = await startTestServer(baseConfig(root, { enabled: true, port: 45999, distPath: dist,
+      certPath: join(root, "missing.crt"), keyPath: join(root, "missing.key") }));
+    for (let i = 0; i < 2; i++) {
+      const response = await fetch(`${baseUrl}/word-addin/app.html`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(pane);
+    }
+    expect(requests).toEqual(["/addin/k1/taskpane.html"]);
+  });
+
   test("serves a manifest pointing at the HTTPS add-in origin", async () => {
     const root = await createTempRoot();
     const dist = await createDistBundle(root);
