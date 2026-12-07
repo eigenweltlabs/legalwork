@@ -954,11 +954,11 @@ async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, o
  * reported them; any other round walks them.
  */
 async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, uploadOnly: boolean, signal: AbortSignal, push = false, tracked = false): Promise<ProjectSyncResult> {
-  await ensureFreshPlatformToken(config).catch(() => null);
+  await ensureFreshPlatformToken(config, { signal }).catch(() => null);
   const connection = await readEigenweltConnection(config);
   const orgId = connectedTaskOrgId(connection);
   const result: ProjectSyncResult = { ran: false, pushed: 0, pulled: 0, arrived: 0, removed: 0, error: null };
-  if (orgId === null) return result;
+  if (orgId === null || signal.aborted) return result;
   result.ran = true;
   const key = keyOf(config);
   const store = await projectSyncStore(config);

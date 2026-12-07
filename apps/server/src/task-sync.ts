@@ -415,11 +415,11 @@ export function runTaskSync(
 }
 
 async function runRound(config: ServerConfig, platform: TaskSyncPlatform, uploadOnly: boolean, signal: AbortSignal): Promise<TaskSyncResult> {
-  await ensureFreshPlatformToken(config).catch(() => null);
+  await ensureFreshPlatformToken(config, { signal }).catch(() => null);
   const connection = await readEigenweltConnection(config);
   const orgId = connectedTaskOrgId(connection);
   const result: TaskSyncResult = { ran: false, orgId, pushed: 0, failed: 0, pulled: 0, hidden: 0, error: null };
-  if (orgId === null) return result;
+  if (orgId === null || signal.aborted) return result;
 
   const store = await taskStore(config);
   const projects = await projectSyncStore(config);

@@ -137,6 +137,27 @@ describe("interrupted and delayed refresh recovery", () => {
   const rotated = () => ({ platformToken: "rotated-access", refreshToken: "rotated-refresh",
     accessTokenExpiresAt: Date.now() + 900_000 });
 
+  test("a stopped caller stops waiting for a slow refresh, which goes on for the others", async () => {
+    const config = await signedInFirm();
+    let received = () => {}, answer = () => {};
+    const arrived = new Promise<void>((resolve) => { received = resolve; });
+    process.env.EIGENWELT_PLATFORM_URL = await serve((req, res) => {
+      req.resume();
+      answer = () => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(rotated()));
+      received();
+    });
+    const waiting = ensureFreshPlatformToken(config);
+    await arrived;
+    // A sync round the sign-out stopped: it ends now, not when the platform answers.
+    const stop = new AbortController();
+    const stopped = ensureFreshPlatformToken(config, { signal: stop.signal });
+    stop.abort();
+    await expect(stopped).rejects.toThrow();
+    answer();
+    expect(await waiting).toBe("rotated-access");
+    expect((await readEigenweltConnection(config)).platformToken).toBe("rotated-access");
+  });
+
   test("recovers a lost response using the persisted request ID after a runtime restart", async () => {
     const config = await signedInFirm();
     const requestIds: string[] = [];

@@ -46,7 +46,7 @@ export async function pullDirectory(
     for (;;) {
       let raw: unknown;
       for (let attempts = 0; ; attempts++) {
-        await ensureFreshPlatformToken(config);
+        await ensureFreshPlatformToken(config, { signal });
         const client = { ...requireIntakeClient(
           await requireBackOfficePrincipal(config, principal),
         ), signal };
