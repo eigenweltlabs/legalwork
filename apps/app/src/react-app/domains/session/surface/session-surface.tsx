@@ -131,6 +131,8 @@ import {
   seedSessionState,
   seedTodoState,
   captureRunOutcome,
+  acceptPromptSuggestion,
+  dismissPromptSuggestion,
   promptSuggestionKey,
   type PromptSuggestion,
   snapshotKey as reactSnapshotKey,
@@ -1181,11 +1183,9 @@ export function SessionSurface(props: SessionSurfaceProps) {
     return result;
   };
 
-  const dismissPromptSuggestion = useCallback(() => {
-    queryClient.setQueryData<PromptSuggestion | null>(promptSuggestionKey(props.workspaceId, props.sessionId), (current) =>
-      current && current.text !== null ? { ...current, text: null } : current,
-    );
-  }, [props.workspaceId, props.sessionId, queryClient]);
+  const handleDismissPromptSuggestion = useCallback(() => {
+    dismissPromptSuggestion(props.workspaceId, props.sessionId);
+  }, [props.workspaceId, props.sessionId]);
 
   const handleComposerDraftChange = useCallback((value: string) => {
     setComposerDraft(props.sessionId, value);
@@ -1201,6 +1201,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
 
   // Send an idle-session prompt. Busy-session input is queued below.
   const sendDraft = useCallback(async (nextDraft: ComposerDraft, draftAttachments: ComposerAttachment[]) => {
+    handleDismissPromptSuggestion();
     setError(null);
     // Record the prompt for Up/Down recall in the composer (#2012).
     appendComposerHistory(props.sessionId, nextDraft.text);
@@ -1225,7 +1226,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
       setSending(false);
       throw nextError;
     }
-  }, [appendComposerHistory, props.onSendDraft, props.sessionId, props.workspaceId, renderedMessages, setComposerDraft]);
+  }, [appendComposerHistory, handleDismissPromptSuggestion, props.onSendDraft, props.sessionId, props.workspaceId, renderedMessages, setComposerDraft]);
 
   const clearComposer = useCallback(() => {
     clearComposerSession(props.sessionId);
@@ -1236,6 +1237,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const queueDraft = async (text: string) => {
     if (props.assistantOnboarding?.state.needed && props.assistantOnboarding.state.step === "avatar") return;
     if ((!text && attachments.length === 0) || queueSubmitting.current) return;
+    handleDismissPromptSuggestion();
     queueSubmitting.current = true; setQueueSaving(true);
     const editor = useComposerStateStore.getState().sessions[props.sessionId] ?? { draft: text, attachments, mentions, pasteParts };
     let outgoingId: string | undefined;
@@ -2243,7 +2245,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
           active={props.active}
           draft={draft}
           suggestion={props.active !== false && !onboardingNeeded && !props.activePermission && !props.activeQuestion ? promptSuggestion?.text ?? undefined : undefined}
-          onDismissSuggestion={dismissPromptSuggestion}
+          onAcceptSuggestion={(text) => acceptPromptSuggestion(props.workspaceId, props.sessionId, text)}
+          onDismissSuggestion={handleDismissPromptSuggestion}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
         onSend={handleSend}

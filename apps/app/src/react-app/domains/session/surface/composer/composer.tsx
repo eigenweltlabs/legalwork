@@ -65,6 +65,7 @@ type ComposerProps = {
   active?: boolean;
   draft: string;
   suggestion?: string;
+  onAcceptSuggestion?: (text: string) => boolean;
   onDismissSuggestion?: () => void;
   mentions: Record<string, ComposerMentionKind>;
   onDraftChange: (value: string) => void;
@@ -623,10 +624,11 @@ export function ReactSessionComposer(props: ComposerProps) {
     // for 3s; a second Escape within that window stops the agent.
     const anyMenuOpen = toolMenuOpen || Boolean(activeMenu);
     if (suggestion && !imeActive && event.target instanceof HTMLElement && event.target.isContentEditable &&
+      event.target.closest("[data-lexical-editor='true']")?.textContent === "" &&
       (event.key === "Escape" || (event.key === "Tab" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey))) {
+      if (event.key === "Tab" && !props.onAcceptSuggestion?.(suggestion)) return;
       event.preventDefault();
-      props.onDismissSuggestion?.();
-      if (event.key === "Tab") props.onDraftChange(suggestion);
+      if (event.key === "Escape") props.onDismissSuggestion?.();
       return;
     }
     if (event.key === "Escape" && props.busy && !anyMenuOpen) {
