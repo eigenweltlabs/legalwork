@@ -1,7 +1,7 @@
 # Projects and Legal storage (design)
 
 Status: in progress on `claude/global-files`. Replaces the "project is a folder"
-model of this branch. Nothing here has shipped; `0001_drive_folders.sql` never
+model of this branch. Nothing here has shipped; `0003_drive_folders.sql` never
 left this branch, so it is replaced, not migrated.
 
 ## The model in one paragraph
@@ -19,7 +19,7 @@ in the Back Office; a Legal storage folder may reference one.
 ## 1. Legal storage at the firm (data service)
 
 Module `data-service/core/src/dms/`, routes `data-service/core/src/routes/dms/**`,
-migration `0001_legal_storage.sql` (replaces `0001_drive_folders.sql`).
+migration `0004_legal_storage.sql` (replaces `0003_drive_folders.sql`).
 
 ### Tables
 
@@ -253,7 +253,7 @@ New:
 ## 6. Review outcome (binding; overrides the sections above where they differ)
 
 Firm:
-- Keep `0001_drive_folders.sql` as applied. New `0002_legal_storage.sql`
+- Keep `0003_drive_folders.sql` as applied. New `0004_legal_storage.sql`
   creates the DMS tables plus `project_folders` and `project_items`, deletes
   `kind='folder'` project rows (dev data only) and drops `projects.parent_id`.
   Project roles (`org_role`, member `role`) stay: projects are shared with
@@ -345,6 +345,6 @@ Known limits:
   migrated.
 - Admin takeover of a departed owner's folders and a purge
   or retention policy are not built.
-- `0002_legal_storage.sql` deletes `kind='folder'` project rows and drops
-  `projects.parent_id`: safe only because 0001's folders never left this
-  branch. Check before merging that no firm database has real 0001 data.
+- `0004_legal_storage.sql` deletes `kind='folder'` project rows and drops
+  `projects.parent_id`: safe only because 0003's folders never left this
+  branch. Check before merging that no firm database has real 0003 data.
