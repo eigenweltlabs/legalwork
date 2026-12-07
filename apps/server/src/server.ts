@@ -751,6 +751,8 @@ export function createServerLogger(config: ServerConfig): ServerLogger {
 }
 
 const SLOW_REQUEST_MS = 10_000;
+/** A sign-out with nothing left to send takes a few seconds; past this its steps are logged. */
+const SLOW_SIGN_OUT_MS = 5_000;
 
 function logRequest(input: {
   logger: ServerLogger;
@@ -3229,13 +3231,17 @@ function createRoutes(
     // tasks leave this machine first (a last push, then the wipe); changes
     // that could not be pushed stop the sign-out until `force` says otherwise.
     if (body.disconnect === true) {
+      // How long each step took: logged when signing out is slow.
+      const started = Date.now(), steps: string[] = [];
+      let at = started;
+      const lap = (step: string) => { steps.push(`${step} ${Date.now() - at}ms`); at = Date.now(); };
       return withSignOutSync(config, async () => {
         const force = body.force === true;
         // Every check first, then anything leaves: synced project copies go
         // only once the tasks may go too.
-        const directoryPending = await signOutBackOffice(config, { force, apply: false });
-        const projects = await signOutOfFirmProjects(config, { force, apply: false });
-        const tasks = await signOutOfFirmTasks(config, { force });
+        const directoryPending = await signOutBackOffice(config, { force, apply: false }); lap("back office check");
+        const projects = await signOutOfFirmProjects(config, { force, apply: false }); lap("projects check");
+        const tasks = await signOutOfFirmTasks(config, { force }); lap("tasks");
         const pending = directoryPending + (projects.ok ? 0 : projects.pending) + (tasks.ok ? 0 : tasks.pending);
         if (pending > 0) {
           throw new ApiError(
@@ -3245,15 +3251,17 @@ function createRoutes(
             { pending },
           );
         }
-        await signOutBackOffice(config, { force: true, apply: true, skipSync: true });
-        await signOutOfFirmProjects(config, { force: true, skipSync: true });
-        await revokeEigenweltConnection(config);
+        await signOutBackOffice(config, { force: true, apply: true, skipSync: true }); lap("back office");
+        await signOutOfFirmProjects(config, { force: true, skipSync: true, lap }); lap("projects");
+        await revokeEigenweltConnection(config); lap("revoke");
         await refreshFirmMcp();
         // The firm's settings stay, and enforced settings unlock; what its hub installed goes.
-        await scheduleOrgPolicySync(config, { force: true });
-        await scheduleFirmHubSync(config, { force: true });
-        await rebuildEngineConfigFile(workspace);
+        await scheduleOrgPolicySync(config, { force: true }); lap("policy");
+        await scheduleFirmHubSync(config, { force: true }); lap("hub");
+        await rebuildEngineConfigFile(workspace); lap("engine config");
         return jsonResponse(await readEigenweltEntitlementsView(config));
+      }).finally(() => {
+        if (Date.now() - started >= SLOW_SIGN_OUT_MS) console.warn(`[legalwork-server] Slow sign-out (${Date.now() - started}ms): ${steps.join(", ")}`);
       });
     }
 

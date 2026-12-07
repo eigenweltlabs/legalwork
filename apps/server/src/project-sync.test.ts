@@ -1,6 +1,7 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as os from "node:os";
@@ -1342,6 +1343,38 @@ test("sign-out uploads local edits without pulling projects or downloading remot
     await runProjectSync(owner.config, { platform });
     expect(await read(original, "local.txt")).toBe("Unsent local work");
   } finally { lists.mockRestore(); }
+});
+
+test("sign-out with nothing left to send asks the firm for nothing", async () => {
+  const { platform } = fakeFirm(), owner = await machine("user_anna", "Anna"), member = await machine("user_ben", "Ben");
+  const original = await localProject(owner.config, "Shared matter");
+  await write(original, "contract.txt", "Original");
+  await saveProjectSyncSettings(owner.config, original, settings({ access: "org" }));
+  await runProjectSync(owner.config, { platform }); await runProjectSync(member.config, { platform });
+  const [copy] = projectsOf(member.config);
+  let requests = 0;
+  const counting: ProjectSyncPlatform = { ...platform, storage: (...args) => { requests++; return platform.storage(...args); } };
+  expect(await signOutOfFirmProjects(member.config, { platform: counting })).toEqual({ ok: true, removed: 1 });
+  expect(requests).toBe(0);
+  expect(projectsOf(member.config)).toEqual([]);
+  expect(await stat(copy.path).catch(() => null)).toBeNull();
+});
+
+test("sign-out removes every copy's folder first, then takes them all off the list in one step", async () => {
+  const { platform } = fakeFirm(), owner = await machine("user_anna", "Anna"), member = await machine("user_ben", "Ben");
+  for (const name of ["First matter", "Second matter"]) {
+    const original = await localProject(owner.config, name);
+    await write(original, "contract.txt", name);
+    await saveProjectSyncSettings(owner.config, original, settings({ access: "org" }));
+  }
+  await runProjectSync(owner.config, { platform }); await runProjectSync(member.config, { platform });
+  const copies = projectsOf(member.config);
+  expect(copies).toHaveLength(2);
+  const steps: Array<{ step: string; listed: number; folders: number }> = [];
+  const lap = (step: string) => steps.push({ step, listed: projectsOf(member.config).length, folders: copies.filter((copy) => existsSync(copy.path)).length });
+  expect(await signOutOfFirmProjects(member.config, { force: true, skipSync: true, lap })).toEqual({ ok: true, removed: 2 });
+  expect(steps).toEqual([{ step: "project folders", listed: 2, folders: 0 }, { step: "project list", listed: 0, folders: 0 }]);
+  expect((await projectSyncStore(member.config)).links(ORG)).toEqual([]);
 });
 
 test("sign-out preserves migrated content and support when download ownership is missing", async () => {

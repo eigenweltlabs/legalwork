@@ -415,11 +415,11 @@ export function runTaskSync(
 }
 
 async function runRound(config: ServerConfig, platform: TaskSyncPlatform, uploadOnly: boolean, signal: AbortSignal): Promise<TaskSyncResult> {
-  await ensureFreshPlatformToken(config).catch(() => null);
+  await ensureFreshPlatformToken(config, { signal }).catch(() => null);
   const connection = await readEigenweltConnection(config);
   const orgId = connectedTaskOrgId(connection);
   const result: TaskSyncResult = { ran: false, orgId, pushed: 0, failed: 0, pulled: 0, hidden: 0, error: null };
-  if (orgId === null) return result;
+  if (orgId === null || signal.aborted) return result;
 
   const store = await taskStore(config);
   const projects = await projectSyncStore(config);
@@ -496,8 +496,13 @@ export async function signOutOfFirmTasks(
   const connection = await readEigenweltConnection(config);
   const orgId = connectedTaskOrgId(connection);
   if (orgId === null) return { ok: true, removed: 0 };
-  await runTaskSync(config, { platform: options.platform, uploadOnly: true }).catch(() => undefined);
+  // A round already running (the sign-out stopped it) ends first. Then only
+  // what still waits goes up: with nothing to send, no round and no request.
+  const inFlight = rounds.get(keyOf(config));
+  if (inFlight && !inFlight.uploadOnly) inFlight.controller.abort();
+  await inFlight?.promise.catch(() => undefined);
   const store = await taskStore(config);
+  if (store.outboxSize() > 0) await runTaskSync(config, { platform: options.platform, uploadOnly: true }).catch(() => undefined);
   const pending = store.pendingFor(orgId);
   if (pending > 0 && !options.force) return { ok: false, pending };
   const { tasks } = await store.forgetFirm(orgId);
