@@ -246,14 +246,7 @@ export type EigenweltEntitlements = {
   usage: EigenweltUsage;
 };
 
-export type EigenweltAccountIdentity = {
-  userId: string;
-  userName: string | null;
-  userEmail: string | null;
-  orgId: string;
-  orgName: string;
-  orgRole?: string | null;
-};
+export type EigenweltAccountIdentity = import("@legalwork/types/desktop-ipc").EigenweltAccountIdentity;
 
 /** Feature flags the platform may grant (subset the app gates surfaces on). */
 export type EigenweltFeature =
@@ -261,7 +254,8 @@ export type EigenweltFeature =
   | "settings_presets"
   | "org_management"
   | "premium_models"
-  | "intake";
+  | "intake"
+  | "client_mcp";
 
 /** App-safe connection view: entitlements + platformURL, never the secret token. */
 export type EigenweltEntitlementsView = {
@@ -1775,6 +1769,21 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     baseUrl,
     token,
     credentialScope,
+    hasHostAccess: Boolean(hostToken),
+    clientRequestAssignments: (params:URLSearchParams, signal?:AbortSignal) =>
+      requestJson<import("@legalwork/types/client-requests").RequestAssignmentsPage>(baseUrl,"/client-request-assignments?"+params,{token,hostToken,signal,timeoutMs:timeouts.accountRead}),
+    clientRequests: (params: URLSearchParams, signal?: AbortSignal) =>
+      requestJson<import("@legalwork/types/client-requests").ClientRequestsPage>(baseUrl, "/client-requests?" + params, { token, hostToken, signal, timeoutMs: 25_000 }),
+    clientRequestDetail: (scope: URLSearchParams, server: string, id: string, signal?: AbortSignal) =>
+      requestJson<import("@legalwork/types/client-requests").ClientRequestDetail>(baseUrl, requestPath(server, id) + "?" + scope, { token, hostToken, signal }),
+    clientRequestFile: (scope: URLSearchParams, server: string, id: string, file: string) =>
+      requestJson<import("@legalwork/types/client-requests").RequestAttachment>(baseUrl, requestPath(server, id) + "/files/" + encodeURIComponent(file) + "?" + scope, { token, hostToken, timeoutMs: timeouts.binary }),
+    replyToClientRequest: (scope: URLSearchParams, server: string, id: string, text: string, idempotencyKey: string) =>
+      requestJson(baseUrl, requestPath(server, id) + "/replies?" + scope, { token, hostToken, method: "POST", body: { text, idempotencyKey } }),
+    setClientRequestAssignee: (scope: URLSearchParams, server: string, id: string, assignee: string | null) =>
+      requestJson(baseUrl, requestPath(server, id) + "?" + scope, { token, hostToken, method: "PATCH", body: { assignee } }),
+    setClientRequestStatus: (scope: URLSearchParams, server: string, id: string, status: import("@legalwork/types/client-requests").RequestStatus) =>
+      requestJson(baseUrl, requestPath(server, id) + "?" + scope, { token, hostToken, method: "PATCH", body: { status } }),
     wikiContributions: (wikiId: string) => requestJson<{ items: WikiContribution[]; unavailableProjects: string[] }>(baseUrl, `/wikis/${encodeURIComponent(wikiId)}/suggestions`, { token, hostToken }),
     wikiRevision: (wikiId: string, path: string, revisionId: string) => requestJson<WikiDocument>(baseUrl, `/wikis/${encodeURIComponent(wikiId)}/history/${encodeURIComponent(revisionId)}?path=${encodeURIComponent(path)}`, { token, hostToken }),
     wikiSuggestions: (workspaceId: string) => requestJson<{ items: Omit<WikiSuggestion, "content">[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/wiki-suggestions`, { token, hostToken }),
@@ -3663,4 +3672,8 @@ export type LegalworkServerClient = ReturnType<typeof createLegalworkServerClien
 function eigenweltEntitlementsQuery(opts?: { refresh?: boolean; reconnect?: "user" | "network" }): string {
   const params = [opts?.refresh ? "refresh=1" : "", opts?.reconnect ? `reconnect=${opts.reconnect === "network" ? "network" : "1"}` : ""].filter(Boolean);
   return params.length ? `?${params.join("&")}` : "";
+}
+
+function requestPath(server: string, id: string) {
+  return "/client-requests/" + encodeURIComponent(server) + "/" + encodeURIComponent(id);
 }

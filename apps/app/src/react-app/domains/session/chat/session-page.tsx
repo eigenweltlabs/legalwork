@@ -181,7 +181,7 @@ export type SessionPageSidebarProps = {
   onShowRecorder?: () => void;
   /** Omitted when the firm's plan has no intake, which hides the nav row. */
   onShowTasks?: () => void;
-  activeNav?: "wikis" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "back-office" | "time" | null;
+  activeNav?: "wikis" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "requests" | "back-office" | "time" | null;
   workspaceSessionGroups: WorkspaceSessionGroup[];
   selectedWorkspaceId: string;
   selectedSessionId: string | null;
@@ -273,6 +273,8 @@ export type SessionPageProps = {
   onAccessibleTargetsChange?: (targets: OpenTarget[]) => void;
   /** When set, replaces the session main pane (keeps the sidebar). Used for the Evals screen. */
   mainView?: React.ReactNode;
+  openRequestsWorkspace?: () => void;
+  renderRequests?: (query:string,visible:boolean) => React.ReactNode;
   /** Live workflow service host, also needed when returning to an open editor. */
   workflowLibraryView?: React.ReactNode;
   wiki?: WikiPaneProps;
@@ -1156,6 +1158,7 @@ export function SessionPage(props: SessionPageProps) {
             visible={visible}
             onClose={closeRightPane}
             projectId={props.selectedWorkspaceId}
+            renderRequests={props.renderRequests}
             renderProjectView={wikiWorkspace ? undefined : (view, active) => renderProjectView(view, true, active)}
             renderBackOffice={(tab, active) => props.legalworkServerClient
               ? <BackOfficeWorkspaceTab client={props.legalworkServerClient} scope={workspaceScope} tab={tab} active={active} />
@@ -1370,7 +1373,7 @@ export function SessionPage(props: SessionPageProps) {
                 <WorkspaceWindowButton workspaceId={props.selectedWorkspaceId} showButton={!hasMainView} />
               ) : null}
               {!hasMainView && props.selectedWorkspaceId && <WorkspaceViewMenu scope={workspaceScope} />}
-              {hasMainView && !page && !sidebarVisible && props.selectedWorkspaceId && <Button variant="secondary" size="sm" onClick={() => navigate(workspaceSessionRoute(props.selectedWorkspaceId) + "?view=workspace")} title={t("workspace.return_to", { name: workspaceName })}><PanelsTopLeft className="size-4" />{t("workspace.workbench")}</Button>}
+              {hasMainView && !page && (props.openRequestsWorkspace || !sidebarVisible) && props.selectedWorkspaceId && <Button variant="secondary" size="sm" onClick={props.openRequestsWorkspace ?? (() => navigate(workspaceSessionRoute(props.selectedWorkspaceId) + "?view=workspace"))} title={t("workspace.return_to", { name: workspaceName })}><PanelsTopLeft className="size-4" />{t("workspace.workbench")}</Button>}
               <NotificationBell />
               {props.developerMode ? (
                 <Button

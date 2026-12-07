@@ -136,14 +136,7 @@ export type EigenweltEntitlements = {
   usage: EigenweltUsage;
 };
 
-export type EigenweltAccountIdentity = {
-  userId: string;
-  userName: string | null;
-  userEmail: string | null;
-  orgId: string;
-  orgName: string;
-  orgRole?: string | null;
-};
+export type EigenweltAccountIdentity = import("@legalwork/types/desktop-ipc").EigenweltAccountIdentity;
 
 /**
  * Paid-models check. The platform emits the `premium_models` feature ONLY when
@@ -249,6 +242,7 @@ const ENTITLEMENT_FEATURES = new Set([
   "org_management",
   "premium_models",
   "intake",
+  "client_mcp",
 ]);
 
 function toFiniteNumber(value: unknown, fallback = 0): number {

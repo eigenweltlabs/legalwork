@@ -44,6 +44,8 @@ import { readSystemOneSettings, systemOne } from "./systemone.js";
 import { listProjectContents, readProjectContent, type ProjectContentSources } from "./project-contents.js";
 import { listRecordingLibrary, readRecordingTranscript } from "./recording-library.js";
 import { recordingAccess } from "./recording-access.js";
+import { firmMcpConnection } from "./firm-client-mcp.js";
+import { registerClientRequests } from "./routes/client-requests.js";
 import { registerSystemOneRoutes } from "./routes/systemone.js";
 import { registerCloudTranscriptionRoutes } from "./routes/cloud-transcription.js";
 import { SystemOneConfigurationSchema } from "./systemone-schema.js";
@@ -2082,6 +2084,7 @@ function createRoutes(
 ): Route[] {
   const routes: Route[] = [];
   registerCloudTranscriptionRoutes({ routes, config, jsonResponse, readJsonBody, ensureWritable, requireClientScope });
+  registerClientRequests(routes, readJsonBodyLimited);
   registerSystemOneRoutes({ routes, config, jsonResponse, readJsonBody, ensureWritable, requireClientScope, onSettingsChanged: async () => {
     const primary = config.workspaces[0];
     if (primary) {
@@ -3155,6 +3158,14 @@ function createRoutes(
   // activated or lapsed) we rebuild the engine config once so the paid provider
   // is added or dropped live — the same fallback the recorder does for audio.
   let lastPaidEntitled: boolean | undefined;
+  let previousFirmMcp: string | null | undefined;
+  const refreshFirmMcp = async () => {
+    const current = firmMcpConnection(config, await readEigenweltConnection(config))?.identity ?? null;
+    if (previousFirmMcp !== current && (current !== null || previousFirmMcp !== undefined)) {
+      applyOrgPolicyToEngines(config);
+    }
+    previousFirmMcp = current;
+  };
 
   // The firm's model list follows the platform (admins turn models on and off
   // there): every entitlements poll re-pulls it with the firm's access token,
@@ -3237,6 +3248,7 @@ function createRoutes(
         await signOutBackOffice(config, { force: true, apply: true, skipSync: true });
         await signOutOfFirmProjects(config, { force: true, skipSync: true });
         await revokeEigenweltConnection(config);
+        await refreshFirmMcp();
         // The firm's settings stay, and enforced settings unlock; what its hub installed goes.
         await scheduleOrgPolicySync(config, { force: true });
         await scheduleFirmHubSync(config, { force: true });
@@ -3294,6 +3306,7 @@ function createRoutes(
       void scheduleOrgPolicySync(config, { force: true });
       void scheduleFirmHubSync(config, { force: true });
     }
+    await refreshFirmMcp();
     return jsonResponse(view);
   });
 
@@ -3388,6 +3401,7 @@ function createRoutes(
     const reconnectParam = ctx.url.searchParams.get("reconnect");
     const reconnect = reconnectParam === "network" ? "network" : reconnectParam === "1" ? "user" : undefined;
     const view = await readFreshEntitlementsView(config, { force, reconnect });
+    await refreshFirmMcp();
     // Offline these would only fail again; the sync event stream catches up once the platform answers.
     if (view.connected && !view.offline) {
       await syncEigenweltModels(force);

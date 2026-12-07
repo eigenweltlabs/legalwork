@@ -1,5 +1,7 @@
 import { workspaceFileRoot } from "@legalwork/types/workspace";
 import { timePage } from "../domains/back-office/time-routes";
+import { useRequestsAccess } from "../domains/requests/requests-access";
+import { FirmRequestsPage } from "../domains/requests/firm-requests";
 import { BackOfficePage } from "../domains/back-office/back-office-page";
 import { defaultProjectFields, useProjectDefaultsStore } from "@/react-app/domains/workspace/project-defaults-store";
 import {ensureNativeCatalogReady} from "@/app/lib/opencode-catalog-ready";
@@ -18,7 +20,7 @@ import { useDocumentProjectResolver } from "../domains/session/artifacts/documen
 import { registerEmptySession } from "@/react-app/domains/session/sidebar/session-list-visibility";
 import { projectViewFromPath } from "./workspace-routes";
 import { visibleDashboardContext } from "@/react-app/domains/views/view-generation-sync";
-import { usePanelTabStore, workspacePanelKey } from "@/react-app/domains/session/panel/panel-tab-store";
+import { openRequestsWorkspaceTab, usePanelTabStore, workspacePanelKey } from "@/react-app/domains/session/panel/panel-tab-store";
 import type { QueueInput } from "@legalwork/types/session-queue";
 import { buildFusionDelegationSystemPrompt } from "@/react-app/domains/session/fusion/fusion-prompt";
 import type { AssistantAvatarIcon, AssistantProfile } from "@legalwork/types/main-assistant";
@@ -591,6 +593,7 @@ export function SessionRoute() {
     else if (routeWorkspaceId) navigate("/wikis", { replace: true });
   }, [wikis.data, showWikis, manageWikis, activeWiki, preferredWiki, baseUrl, routeWorkspaceId, selectedWorkspace, selectedSessionId, location.pathname, location.search, navigate, openWikiWorkspace]);
   const eigenweltEntitlementsQuery = useEigenweltEntitlements({ client, workspaceId: selectedWorkspaceId });
+  const requestsAccess = useRequestsAccess(client, selectedWorkspaceId);
   const assistantIncluded = hasAssistantSubscription(eigenweltEntitlementsQuery.data);
   const [assistantUpgrade, setAssistantUpgrade] = useState<"closed" | "intro" | "plans">("closed");
   const pendingAssistantOpen = useRef(false);
@@ -742,6 +745,7 @@ export function SessionRoute() {
   // One-way latch for "a refreshRouteState is currently running"; prevents
   // overlapping route refreshes from queueing up when the user clicks fast.
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
+  const [requestChat, setRequestChat] = useState<{server:string;id:string} | null>(null);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [viewDeleteRequest, setViewDeleteRequest] = useState<SessionViewDeleteRequest | null>(null);
   const [selectCreatedProjectForHome, setSelectCreatedProjectForHome] = useState(false);
@@ -1936,7 +1940,7 @@ export function SessionRoute() {
   );
 
 
-  const handleCreateChatInWorkspace = useCallback(async (workspaceId: string, options?: { shareRecordingId?: string; paneId?: string; support?: boolean }) => {
+  const handleCreateChatInWorkspace = useCallback(async (workspaceId: string, options?: { initialPrompt?: string; shareRecordingId?: string; paneId?: string; support?: boolean }) => {
     const embedded = Boolean(timeSection && timeChatWorkspace?.id === workspaceId);
     const workspace = embedded ? timeChatWorkspace : workspaces.find((item) => item.id === workspaceId);
     if (workspace?.preset === "main-assistant" || workspaceId === assistant.data?.workspace.id) {
@@ -1968,6 +1972,10 @@ export function SessionRoute() {
           ...(options?.support ? { metadata: { legalworkSupport: true } } : {}),
         }),
       );
+      if (options?.initialPrompt) {
+        saveSessionDraft(workspaceId,session.id,{text:options.initialPrompt,mode:"prompt"});
+        useComposerStateStore.getState().setDraft(session.id,options.initialPrompt);
+      }
       registerEmptySession(session.id);
       // The UI calls this "New Chat" now, but the analytics names stay as they
       // are: renaming the event or its source breaks funnel continuity against
@@ -2870,8 +2878,17 @@ export function SessionRoute() {
           toast.error(t("recorder.transcriber_start_failed"));
         });
       }}
+      openRequestsWorkspace={mainPage === "requests" ? () => {
+        const last = readLastProjectId();
+        const projectId = sidebarWorkspaces.find(w => w.id === last)?.id ?? homeDefaultProjectId;
+        if (!projectId) return;
+        openRequestsWorkspaceTab(projectId, location.search, t("requests.title"));
+        navigate(workspaceSessionRoute(projectId) + "?view=workspace");
+      } : undefined}
+      renderRequests={(query,visible) => <FirmRequestsPage key={query} embeddedQuery={query} visible={visible} workspaceId={selectedWorkspaceId} startChat={(server,id)=>setRequestChat({server,id})} client={client} account={requestsAccess.account} checking={requestsAccess.checking || (Boolean(requestsAccess.account) && !client)} />}
       mainView={
-        timeSection === "billing-settings" ? <Navigate replace to={"/settings/billing" + location.search + location.hash} />
+        mainPage === "requests" ? <FirmRequestsPage workspaceId={selectedWorkspaceId} startChat={(server,id)=>setRequestChat({server,id})} client={client} account={requestsAccess.account} checking={requestsAccess.checking || (Boolean(requestsAccess.account) && !client)} />
+        : timeSection === "billing-settings" ? <Navigate replace to={"/settings/billing" + location.search + location.hash} />
         : timeSection && timeProfile.isLoading ? <PageLoading><PageLoadingSpinner /></PageLoading>
         : timeSection && timeProfile.data?.enabled === false ? (
           <div className="m-auto grid justify-items-center gap-3 p-6 text-sm">
@@ -3142,6 +3159,12 @@ export function SessionRoute() {
       notFoundMessage={routeNotFoundMessage}
     />
     {viewDeleteRequest && <SessionViewDeleteDialog request={viewDeleteRequest} onClose={() => setViewDeleteRequest(null)} />}
+    {requestChat && requestsAccess.account && <NewChatDialog
+      groups={workspaceSessionGroups}
+      disabled={!canCreateChat}
+      onClose={()=>setRequestChat(null)}
+      onSelectProject={workspaceId=>void handleCreateChatInWorkspace(workspaceId,{initialPrompt:t("requests.chat_prompt",{id:requestChat.id,server:requestChat.server})})}
+    />}
     {newChatOpen && <NewChatDialog
       groups={workspaceSessionGroups}
       disabled={!canCreateChat}

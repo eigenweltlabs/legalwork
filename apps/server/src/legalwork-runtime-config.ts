@@ -1,3 +1,4 @@
+import { firmMcpDefinition, firmMcpName } from "./firm-client-mcp.js";
 import { primaryContentFolderRules, projectFilePermissionRules, localProjectReferenceRoots } from "./project-storage.js";
 import { legalworkAssistantToolsPluginPath } from "./legalwork-extensions-plugin-path.js";
 import { ASSISTANT_BROWSER_AGENT, ASSISTANT_BROWSER_WORKER_INSTRUCTIONS } from "./assistant-browser.js";
@@ -295,9 +296,8 @@ export async function buildLegalworkRuntimeSettings(
   // (the entitlements poll triggers one when the plan flips). Read from the
   // account's connection, so the provider does not depend on which workspace
   // this file happens to be built for.
-  const paidEntitled = config
-    ? eigenweltHasPremiumModels((await readEigenweltConnection(config)).entitlements)
-    : false;
+  const accountConnection = config ? await readEigenweltConnection(config) : null;
+  const paidEntitled = eigenweltHasPremiumModels(accountConnection?.entitlements ?? null);
   const paidProvider = paidEntitled && paidManifest && paidManifest.models.length > 0
     ? buildEigenweltPaidProviderBlock(paidManifest)
     : null;
@@ -353,6 +353,10 @@ export async function buildLegalworkRuntimeSettings(
       policies.push({ action: "provider.use", resource, effect: "deny" });
   }
   const connectors = config ? await allowedMemberConnectors(config, { ...sharedMcp, ...runtimeMcpMap(runtimeConfig) }) : { ...sharedMcp, ...runtimeMcpMap(runtimeConfig) };
+  // The firm activates this built-in connection for all its workspaces.
+  delete connectors[firmMcpName];
+  const firmMcp = config && accountConnection ? firmMcpDefinition(config, accountConnection) : undefined;
+  if (firmMcp) connectors[firmMcpName] = firmMcp;
   // Resolve after the final policy merge; an earlier mcp spread was overwritten.
   const servers = workspace ? Object.fromEntries(Object.entries(connectors).map(([name, input]) => {
     const server = nativeMcpDefinition(input);

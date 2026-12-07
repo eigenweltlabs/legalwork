@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import {
   claimEigenweltRefreshRequest,
   readEigenweltConnection,
+  readStartupRequestsAccount,
   readEigenweltEntitlementsView,
   writeEigenweltConnection,
   writeEigenweltConnectionIfCurrent,
@@ -84,6 +85,22 @@ const ACCOUNT = {
 };
 
 describe("eigenwelt-connection-store", () => {
+  test("Requests startup follows the saved account, its current grant and sign-out", async () => {
+    const config = await setup();
+    expect(await readStartupRequestsAccount(config)).toBeNull();
+    const enabled = {...ENTITLEMENTS, features:["client_mcp"]};
+    await writeEigenweltConnection(config, {account:ACCOUNT, entitlements:enabled, platformToken:"test"});
+    expect((await readStartupRequestsAccount(config))?.userId).toBe(ACCOUNT.userId);
+    await writeEigenweltConnection(config, {account:{...ACCOUNT, orgId:"second-firm"}});
+    expect(await readStartupRequestsAccount(config)).toBeNull();
+    await writeEigenweltConnection(config, {entitlements:enabled});
+    expect((await readStartupRequestsAccount(config))?.orgId).toBe("second-firm");
+    await writeEigenweltConnection(config, {entitlements:ENTITLEMENTS});
+    expect(await readStartupRequestsAccount(config)).toBeNull();
+    await writeEigenweltConnection(config, {entitlements:enabled, account:null, platformToken:null, refreshToken:null});
+    expect(await readStartupRequestsAccount(config)).toBeNull();
+  });
+
   test("persists entitlements + platformURL + secret token; the public view omits the token", async () => {
     const config = await setup();
     await writeEigenweltConnection(config, {
