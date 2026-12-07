@@ -32,7 +32,7 @@ import { scopesOf } from "@legalwork/types/sync-events";
 import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import type { UIMessage } from "ai";
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import type { SessionStatus } from "@opencode/client";
 import { TriangleAlert } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -131,6 +131,8 @@ import {
   seedSessionState,
   seedTodoState,
   captureRunOutcome,
+  promptSuggestionKey,
+  type PromptSuggestion,
   snapshotKey as reactSnapshotKey,
   statusKey as reactStatusKey,
   transcriptKey as reactTranscriptKey,
@@ -1032,6 +1034,12 @@ export function SessionSurface(props: SessionSurfaceProps) {
     }
   }, [renderedMessages, outgoingMessages, outgoingScope, sharedQueue.state]);
   const queryClient = useQueryClient();
+  const { data: promptSuggestion } = useQuery<PromptSuggestion | null>({
+    queryKey: promptSuggestionKey(props.workspaceId, props.sessionId),
+    queryFn: skipToken,
+    subscribed: props.active !== false && !onboardingNeeded,
+    gcTime: Infinity,
+  });
   const openTargets = useMemo(() => deriveOpenTargets(history.messages), [history.messages]);
   const openTargetsFingerprint = useMemo(
     () => openTargets.map((target) => `${target.kind}:${target.value}:${target.confidence}`).join("|"),
@@ -1172,6 +1180,12 @@ export function SessionSurface(props: SessionSurfaceProps) {
     preparedProjectDraft.current = result;
     return result;
   };
+
+  const dismissPromptSuggestion = useCallback(() => {
+    queryClient.setQueryData<PromptSuggestion | null>(promptSuggestionKey(props.workspaceId, props.sessionId), (current) =>
+      current && current.text !== null ? { ...current, text: null } : current,
+    );
+  }, [props.workspaceId, props.sessionId, queryClient]);
 
   const handleComposerDraftChange = useCallback((value: string) => {
     setComposerDraft(props.sessionId, value);
@@ -2228,6 +2242,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
           assistantName={props.assistantDate ? props.assistantName ?? t("assistant.title") : undefined}
           active={props.active}
           draft={draft}
+          suggestion={props.active !== false && !onboardingNeeded && !props.activePermission && !props.activeQuestion ? promptSuggestion?.text ?? undefined : undefined}
+          onDismissSuggestion={dismissPromptSuggestion}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
         onSend={handleSend}

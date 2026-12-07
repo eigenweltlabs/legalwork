@@ -60,6 +60,7 @@ type EditorProps = {
   disabled: boolean;
   submitDisabled?: boolean;
   placeholder: string;
+  suggestion?: string;
   ariaLabel?: string;
   compact?: boolean;
   onChange: (value: string) => void;
@@ -981,7 +982,7 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
     <LexicalComposer initialConfig={initialConfig}>
       {/*
         Tight start, bounded growth:
-        - min-h holds the editor to a single-line look until the user starts typing.
+        - min-h reserves the initial editor height before the draft grows.
         - max-h caps the composer — long pastes / multi-paragraph drafts scroll
           inside the editor instead of pushing the transcript out of view.
       */}
@@ -989,8 +990,8 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
         <PlainTextPlugin
           contentEditable={
             <ContentEditable
-              className={`${props.compact ? "min-h-6 max-h-40" : "min-h-[72px] max-h-[280px]"} w-full resize-none overflow-y-auto bg-transparent text-[15px] leading-6 text-dls-text outline-none placeholder:text-dls-secondary [&_p]:min-h-[1.5rem] [&_p]:m-0`}
-              aria-placeholder={props.placeholder}
+              className={`${props.compact ? "min-h-6 max-h-40" : "min-h-12 max-h-[280px]"} w-full resize-none overflow-y-auto bg-transparent text-[15px] leading-6 text-dls-text outline-none placeholder:text-dls-secondary [&_p]:min-h-[1.5rem] [&_p]:m-0`}
+              aria-placeholder={props.suggestion ?? props.placeholder}
               aria-label={props.ariaLabel}
               placeholder={<span />}
               onPaste={props.onPaste}
@@ -1001,7 +1002,7 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
           }
           placeholder={
             <div className={`pointer-events-none absolute left-0 right-0 ${props.compact ? "top-1.5 truncate" : "top-0"} text-[15px] leading-6 text-dls-secondary`}>
-              {props.placeholder}
+              {props.suggestion ? <>{props.suggestion} <kbd className="ml-1 rounded border border-dls-border px-1 text-[10px]">Tab</kbd></> : props.placeholder}
             </div>
           }
           ErrorBoundary={LexicalErrorBoundary}
