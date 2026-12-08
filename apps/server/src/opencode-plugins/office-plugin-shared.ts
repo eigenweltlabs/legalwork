@@ -51,6 +51,16 @@ export async function workspaceToolHeaders(context?: OpenCodeContext): Promise<R
   return headers;
 }
 
+/**
+ * Headers for what a plug-in reads about its own project while the engine opens it, before any chat
+ * exists. The engine's runtime secret tells the server that the engine itself is asking, so a project
+ * the shared token cannot see (Timekeeping, a wiki that is not shared) loads its definitions too.
+ */
+export function engineLocationHeaders(): Record<string, string> {
+  const token = process.env.LEGALWORK_WIKI_AGENT_TOKEN?.trim();
+  return { Authorization: `Bearer ${serverToken()}`, ...(token ? { "x-legalwork-engine-token": token } : {}) };
+}
+
 const fileWorkspaceSchema = z.object({
   workspaceId: z.string().min(1).nullable(),
   wiki: z.object({ root: z.string().min(1), engineDirectory: z.string().min(1) }).nullable(),

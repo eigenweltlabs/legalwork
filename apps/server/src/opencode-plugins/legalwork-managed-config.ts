@@ -17,7 +17,7 @@ export const LegalWorkManagedConfig = Plugin.define({
     const permissions = await registerManagedFolderPermissions(ctx, read);
     // One read of the settings for both start-up decisions.
     const atStart = await read();
-    const agents = ctx.options.agentDefinitions === true && atStart ? await registerNativeAgents(ctx) : undefined;
+    const agents = ctx.options.agentDefinitions === true && atStart ? await registerNativeAgents(ctx, atStart.id) : undefined;
     let selections = atStart?.providerModelSelection ?? {};
     // Preserve this project's selected inventory, including when a custom
     // provider reuses a built-in ID. Prune both source definitions and the

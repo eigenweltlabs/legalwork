@@ -65,6 +65,26 @@ export async function ensureWikiAgentToken(config: ServerConfig): Promise<string
   return runtime(config).token;
 }
 
+/**
+ * The engine's own plug-ins read a project's agent and command definitions while the engine opens the
+ * project, before any chat exists, so no session can vouch for the request. A project the shared token
+ * cannot see (Timekeeping, a wiki that is not shared) needs them all the same: without them the engine
+ * runs it with its stock agents and without LegalWork's file rules. The runtime secret says that this
+ * server's engine is asking. It opens these two read-only routes and nothing else; they return what the
+ * engine itself holds for the folder plus the bundled library, and they check the folder against the
+ * project and a Timekeeping project against the signed-in account themselves.
+ */
+export function engineLocationRequest(config: ServerConfig, request: Request): boolean {
+  const token = request.headers.get("x-legalwork-engine-token");
+  if (token === null) return false;
+  const candidate = Buffer.from(token), expected = Buffer.from(runtimes.get(config)?.token ?? "");
+  if (!expected.length || candidate.length !== expected.length || !timingSafeEqual(candidate, expected))
+    throw new ApiError(403, "engine_location_unauthorized", "The engine connection is not authorized.");
+  if (request.method !== "GET" || !/^\/workspace\/[^/]+\/(?:agents|commands)\/definitions$/.test(new URL(request.url).pathname))
+    throw new ApiError(403, "engine_location_endpoint_denied", "This engine credential only reads a project's agent and command definitions.");
+  return true;
+}
+
 /** One server-created inference attempt, with no general workspace or inherited authority. */
 export async function grantReviewWorkerAccess(config: ServerConfig, input: {
   workspace: WorkspaceInfo; sessionId: string; claimId: string; actor: Actor; signal: AbortSignal;

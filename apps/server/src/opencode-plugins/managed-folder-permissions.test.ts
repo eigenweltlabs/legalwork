@@ -5,7 +5,7 @@ import { nativePluginTestRuntime } from "./native-plugin-test-support.js";
 
 test("native approvals are inherited live by nested helpers, with denials and unrelated chats preserved", async () => {
   const runtime = nativePluginTestRuntime("/fixture/matter");
-  const settings: ManagedEngineSettings = { directory: "/fixture/matter", configuration: { permissions: [{ action: "fixture.review", resource: "*", effect: "ask" }] },
+  const settings: ManagedEngineSettings = { id: "matter", directory: "/fixture/matter", configuration: { permissions: [{ action: "fixture.review", resource: "*", effect: "ask" }] },
     sharedConfiguration: {}, projectPermissionApprovals: [], providerActivation: {} };
   runtime.sessions.set("parent", {});
   runtime.sessions.set("child", { parentID: "parent" });

@@ -118,7 +118,7 @@ import { ensureDir, exists, hashToken, shortId, tokensMatch } from "./utils.js";
 import { ensureWorkspaceFiles, readRawOpencodeConfig } from "./workspace-init.js";
 import { sanitizeCommandName, validateMcpName } from "./validators.js";
 import { TokenService } from "./tokens.js";
-import { authenticateWikiAgentRequest, configureWikiAgentSessionLookup, grantWikiAgentSession } from "./wiki/agent-access.js";
+import { authenticateWikiAgentRequest, configureWikiAgentSessionLookup, engineLocationRequest, grantWikiAgentSession } from "./wiki/agent-access.js";
 import { EnvService } from "./env-file.js";
 import { discoverPluginImports, parsePluginImportRequest, resolvePluginImports, withPluginImportLock } from "./plugin-imports.js";
 import { createdPluginId, parsePluginCreateRequest, planPluginCreation, pluginCreateOptions } from "./plugin-create.js";
@@ -1232,8 +1232,12 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
                 : undefined);
         const workspaceId = route.params.id ?? route.params.workspaceId;
         const metadataOnly = url.pathname === "/session-inbox" || url.pathname === "/session-groups/events" || /^\/workspace\/[^/]+\/(?:events|session-groups(?:\/.*)?)$/.test(url.pathname);
-        if (workspaceId) await guardWikiWorkspace(actor, workspaceId, request.method, metadataOnly, readWikis);
-        await guardWikiDirectory(actor, request, url, readWikis);
+        // Who may see a Timekeeping project or a wiki is a rule for people. The engine opening
+        // its own project is not one of them (engineLocationRequest says what it may read).
+        if (!engineLocationRequest(config, request)) {
+          if (workspaceId) await guardWikiWorkspace(actor, workspaceId, request.method, metadataOnly, readWikis);
+          await guardWikiDirectory(actor, request, url, readWikis);
+        }
         if (assistantRouteRequiresSubscription(request.method, url.pathname)) await requireAssistantSubscription(config);
         let response = await route.handler({
           request,
