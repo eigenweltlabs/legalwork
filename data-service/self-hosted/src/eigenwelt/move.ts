@@ -10,7 +10,7 @@
 // its first change, whose baseline embeds the copied audit rows.
 
 import { sql } from "drizzle-orm";
-import { DATA_EXPORT_DIRECTORY, DATA_EXPORT_TABLES } from "@teameigenweltlabs/data-service-core/contract";
+import { DATA_EXPORT_DIRECTORY, DATA_EXPORT_TABLES, type DataExportPage } from "@teameigenweltlabs/data-service-core/contract";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { objectStore } from "@teameigenweltlabs/data-service-core/storage/object-store";
@@ -66,6 +66,17 @@ async function insertPage(table: string, rows: Record<string, unknown>[], moveKe
   });
 }
 
+/** One page of a table. A table Eigenwelt's older version does not have yet holds nothing there. */
+async function exportPage(platformUrl: string, table: string, offset: number, moveKey: string): Promise<DataExportPage> {
+  try {
+    return await platform.exportPage(platformUrl, table, offset, moveKey);
+  } catch (error) {
+    if (!(offset === 0 && error instanceof platform.PlatformError && error.status === 400 && error.code === "invalid_request")) throw error;
+    log("data_service_move_table_unknown", { table });
+    return { table, rows: [], objectKeys: [], nextOffset: null };
+  }
+}
+
 /** Serial columns continue after the copied ids. */
 async function advanceSequences(): Promise<void> {
   await ownerTransaction(async (client) => {
@@ -96,7 +107,7 @@ export async function moveFirmData(options: { settleMs?: number } = {}): Promise
     let copied = 0;
     while (next !== null) {
       state = requireServiceState();
-      const page = await platform.exportPage(state.platformUrl, table, next, moveKey.publicKey);
+      const page = await exportPage(state.platformUrl, table, next, moveKey.publicKey);
       await insertPage(table, page.rows, moveKey);
       for (const key of page.objectKeys) {
         if ((await store.size(key)) !== null) continue;

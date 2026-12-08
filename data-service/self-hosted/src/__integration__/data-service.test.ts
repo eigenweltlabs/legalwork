@@ -70,6 +70,8 @@ type Plane = {
   acknowledged: string[];
   workflows: unknown;
   exports: Record<string, Record<string, unknown>[]>;
+  /** Tables an older Eigenwelt does not have yet: it refuses them. */
+  olderTables?: string[];
   /** The move keys the export requests carried; secrets are sealed to them, or to `sealTo`. */
   moveKeys: string[];
   sealTo?: string;
@@ -186,6 +188,7 @@ function startPlane(): Promise<void> {
       if (url.pathname === "/api/data-plane/calendar-feeds") { plane.calendarFeeds.push(JSON.parse(Buffer.concat(chunks).toString())); return send(204); }
       if (url.pathname === "/api/data-plane/export") {
         const table = url.searchParams.get("table") ?? "";
+        if (plane.olderTables?.includes(table)) return send(400, { code: "invalid_request" });
         const moveKey = String(req.headers["x-data-move-key"] ?? "");
         // The key in the header is the one the signed token names.
         if (claims.mk !== moveKeyDigest(moveKey)) return send(400, { code: "move_key_mismatch" });
@@ -237,7 +240,7 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 beforeEach(async () => {
   await reset();
-  Object.assign(plane, { moveRequired: false, status: "active", knownKey: null, connectionId: null, enrolled: null, approve: true, enrollCalls: 0, holds: [], revocations: [], handover: [], acknowledged: [], workflows: null, exports: {}, moveKeys: [], sealTo: undefined, directory: undefined, issuer: undefined, calendarFeeds: [], update: undefined, reports: [] });
+  Object.assign(plane, { olderTables: undefined, moveRequired: false, status: "active", knownKey: null, connectionId: null, enrolled: null, approve: true, enrollCalls: 0, holds: [], revocations: [], handover: [], acknowledged: [], workflows: null, exports: {}, moveKeys: [], sealTo: undefined, directory: undefined, issuer: undefined, calendarFeeds: [], update: undefined, reports: [] });
   resetUpdatesForTest();
   plane.objects.clear();
   Object.assign(storage, { on: false, objects: new Map() });
@@ -649,8 +652,8 @@ describe("a firm's own data service", () => {
     expect(isMoveKey(plane.moveKeys[0])).toBe(true);
   });
 
-  it("copies rows from an older Eigenwelt: columns it does not have yet take their defaults", async () => {
-    Object.assign(plane, { moveRequired: true, status: "moving" });
+  it("copies from an older Eigenwelt: columns and tables it does not have yet stay at their defaults", async () => {
+    Object.assign(plane, { moveRequired: true, status: "moving", olderTables: ["dms_folders", "project_folders", "project_items"] });
     const projectId = randomUUID();
     // Eigenwelt's version before folders and LegalStorage: no org_role, item_seq or layout.
     plane.exports.projects = [{
