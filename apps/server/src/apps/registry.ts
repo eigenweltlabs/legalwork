@@ -99,7 +99,26 @@ export class AppRegistry {
     return result;
   }
 
+  /**
+   * The index as last read or written. This registry is its folder's only
+   * writer, so the file is read once: listing the apps, and above all asking
+   * whether an ID is an app (every Back Office call an app makes), costs no
+   * read of the disk and no parsing.
+   */
+  private index: Index | null = null;
+
+  /** For reading: the index as it is. Not to be changed. */
+  private async peek(): Promise<Index> {
+    this.index ??= await this.load();
+    return this.index;
+  }
+
+  /** For a change: a copy to work on, which `write` makes the index. */
   private async read(): Promise<Index> {
+    return structuredClone(await this.peek());
+  }
+
+  private async load(): Promise<Index> {
     try {
       const index = z.object({ apps: z.array(z.unknown()), drafts: z.array(z.unknown()).default([]) }).parse(JSON.parse(await readFile(join(this.dir, "index.json"), "utf8")));
       const stored = (entries: unknown[]) => entries.flatMap((entry) => {
@@ -118,6 +137,7 @@ export class AppRegistry {
     const temporary = join(this.dir, `index.json.${randomUUID()}.tmp`);
     await writeFile(temporary, JSON.stringify({ version: 1, ...index }), { encoding: "utf8", mode: 0o600 });
     await rename(temporary, join(this.dir, "index.json"));
+    this.index = index;
     if (id === undefined) return;
     const used = new Set([...index.apps, ...index.drafts].filter((each) => each.app.id === id).map((each) => each.app.digest));
     const snapshots = join(this.dir, "snapshots", id);
@@ -130,7 +150,7 @@ export class AppRegistry {
   }
 
   async listApps(): Promise<AppSummary[]> {
-    return (await this.read()).apps.map(summaryOf);
+    return (await this.peek()).apps.map(summaryOf);
   }
 
   async getApp(id: string): Promise<AppSummary | null> {
@@ -139,7 +159,7 @@ export class AppRegistry {
 
   /** The previews: checked, shown to the member, not saved to the library. */
   async listDrafts(): Promise<AppDraft[]> {
-    return (await this.read()).drafts.map(draftOf);
+    return (await this.peek()).drafts.map(draftOf);
   }
 
   async getDraft(id: string): Promise<AppDraft | null> {
@@ -148,8 +168,8 @@ export class AppRegistry {
 
   /** Whether `id` names something a frame can run here: an app or a preview. */
   async knows(id: string): Promise<boolean> {
-    const { apps, drafts } = await this.read();
-    return [...apps, ...drafts].some((each) => each.app.id === id);
+    const { apps, drafts } = await this.peek();
+    return apps.some((each) => each.app.id === id) || drafts.some((each) => each.app.id === id);
   }
 
   /** What a frame needs to mount the app (or its preview): its summary, the module it starts and the compiled modules of its snapshot. */

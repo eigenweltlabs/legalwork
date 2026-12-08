@@ -179,6 +179,10 @@ test("the agent's tools show an app from the session's project as a preview, rep
     expect([ok.ok, ok.app, ok.issues]).toEqual([true, { id: "intake-app", name: "Intake", version: "1.0.0", health: "ok", url: "legalwork://app/apps/intake-app" }, []]);
     expect(ok.note).toContain("Save");
 
+    // What the agent's side reads has no icon text in it; a window gets the icons.
+    const lean = AppListSchema.parse(await (await fetch(`${base}/apps?icons=0`, { headers: host })).json());
+    const full = AppListSchema.parse(await (await fetch(`${base}/apps`, { headers: host })).json());
+    expect([lean.drafts.map((each) => each.icon), full.drafts.map((each) => each.icon), lean.drafts.map((each) => each.iconStyle)]).toEqual([[""], [ICON], ["glyph"]]);
     // A preview is not in the library, and an agent cannot put it there.
     const List = z.object({ apps: z.array(z.object({ id: z.string(), health: z.string() })), previews: z.array(z.object({ id: z.string(), health: z.string(), origin: z.string(), errors: z.number() })) });
     const listed = List.parse(JSON.parse(await tool.legalwork_app_list.execute({})));

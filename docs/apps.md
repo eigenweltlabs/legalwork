@@ -52,6 +52,18 @@ What the registry enforces is the frame, the imports, the scopes and the data mo
 
 So an app can never do more than its manifest lists, nor more than the member may do in Back Office, and its writes are in the signed history like any other.
 
+## Cost: what the performance rules mean here
+
+The performance overhaul set rules for the whole app; the apps work follows them like this.
+
+- **No read of the disk per request.** The registry keeps its index in memory (`AppRegistry.peek`): it is the folder's only writer, so `index.json` is read once. Every Back Office call an app makes asks the registry whether the app exists (`knows`), which now costs nothing.
+- **One read per prompt or tool result.** The `apps` reminder takes the hook's `step` and shares its two reads (the window's open apps, the registry) through `sharedEventRead`, like the other reminder topics. The agent's side reads the registry without the icons' SVG text (`GET /apps?icons=0`).
+- **Small engine plugins.** The agent tools import the contract (`@legalwork/types/apps`), never `apps/schema.ts`, which also carries the kit's catalog. The engine evaluates plugin code in every process.
+- **One line to the server.** The window's sync stream marks the `apps` and `apps-firm` queries stale (`kernel/sync-events.ts`); `useApps` has no listener of its own, however many components use it.
+- **A hidden window pauses its reads.** A running app is told `db.changed` once, when the window is shown again. While an assistant is at work the window counts as shown, so reading and filling an app goes on.
+- **Start-up.** The frame's runtime (Tailwind's compiler, the kit) is a chunk of its own, loaded with the first app that mounts. Test mounts of apps that were never tried wait for the window's first idle moment.
+- **The packaged server.** `dist/apps/schema.js` (the contract with the kit's catalog, for the registry) is built before `scripts/bundle-server.ts`, like the other schema bundles, so the server bundle holds no workspace import. `sucrase` and `@xmldom/xmldom` are runtime dependencies of the server and in the desktop's mirror of them.
+
 ## Icons and categories
 
 - **Icon.** `icon.svg` is one self-contained SVG (`checkIcon` in `validate.ts`): no script, `foreignObject`, event handler or reference outside the file, at most 192 KB. A picture may be embedded as `data:image/png|jpeg|webp;base64`. The registry classifies it (`iconStyle` on the summary): a drawing in the surrounding colour only (`currentColor`, plain black or no paint) is a **glyph**, anything with colours, gradients or a picture of its own is a **full** app icon. Warnings: `icon_not_square`, `icon_text`.

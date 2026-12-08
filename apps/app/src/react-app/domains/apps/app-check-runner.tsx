@@ -50,6 +50,20 @@ function useCheckProject(client: LegalworkServerClient | null, app: AppSummary |
 }
 
 /**
+ * True from the window's first idle moment on. At start, what the member is
+ * looking at comes first; an app that waits to be tried waits a moment longer.
+ */
+function useIdleStart(): boolean {
+  const [idle, setIdle] = useState(typeof requestIdleCallback !== "function");
+  useEffect(() => {
+    if (typeof requestIdleCallback !== "function") return;
+    const handle = requestIdleCallback(() => setIdle(true), { timeout: 1_000 });
+    return () => cancelIdleCallback(handle);
+  }, []);
+  return idle;
+}
+
+/**
  * Gives every newly registered app its first real mount: one hidden test
  * mount at a time for each app the registry has not seen running yet, so the
  * agent that registered it learns within seconds whether it starts. Mounted
@@ -65,7 +79,8 @@ export function AppCheckRunner() {
   const preview = drafts.find((app) => app.health === "unchecked" && !tried.includes(app.digest));
   const next = preview ?? apps.find((app) => app.health === "unchecked" && !tried.includes(app.digest));
   const { ready, project } = useCheckProject(client, next);
-  if (!client || !next || !ready) return null;
+  const idle = useIdleStart();
+  if (!client || !next || !ready || !idle) return null;
   return (
     <AppFrame key={next.digest} client={client} appId={next.id} mode="check" draft={preview !== undefined}
       surface={next.surfaces.includes("page") ? "page" : "project"} project={project}

@@ -281,14 +281,25 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
       else latest.current.onTitle?.(notice.data.title);
     };
     window.addEventListener("message", onMessage);
-    const stopData = onAppDataChanged(() => {
-      if (booted.current) post({ lw: APP_BRIDGE, event: "db.changed" });
-    });
+    // A hidden window pauses its reads (see kernel/sync-events.ts): the app hears of a change once, when the
+    // window is shown again. While an assistant is at work the window counts as shown, so using an app goes on.
+    let changedWhileHidden = false;
+    const tellChanged = () => {
+      if (!booted.current) return;
+      changedWhileHidden = document.visibilityState === "hidden";
+      if (!changedWhileHidden) post({ lw: APP_BRIDGE, event: "db.changed" });
+    };
+    const onShown = () => {
+      if (changedWhileHidden) tellChanged();
+    };
+    document.addEventListener("visibilitychange", onShown);
+    const stopData = onAppDataChanged(tellChanged);
     const stopPokes = onSyncPoke((poke) => {
       if (poke.backOffice || poke.resync) announceAppDataChanged();
     });
     return () => {
       window.removeEventListener("message", onMessage);
+      document.removeEventListener("visibilitychange", onShown);
       stopData();
       stopPokes();
       questions.dispose();

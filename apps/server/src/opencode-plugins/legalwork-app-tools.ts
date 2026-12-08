@@ -1,8 +1,12 @@
 import type { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 
-import { AppListSchema, AppRegisterResultSchema, appUrl, type AppIssue, type AppSummary } from "../apps/schema.js";
+// The contract itself, not ../apps/schema.js: that also carries the kit's catalog, which no tool here reads and
+// which would be part of every engine process's plugin code.
+import { AppListSchema, AppRegisterResultSchema, appUrl, type AppIssue, type AppSummary } from "@legalwork/types/apps";
+
 import { getBooleanProperty, getStringProperty, uiBridgeRequest } from "../inapp-document-bridge.js";
+import { sharedEventRead } from "../shared-engine-cache.js";
 import { nativeTool, nativeToolAbortSignal, nativeToolSignal } from "./native-tool.js";
 import { resolveWorkspaceId, serverToken, serverUrl } from "./office-plugin-shared.js";
 
@@ -32,7 +36,8 @@ async function call(path: string, body?: unknown): Promise<unknown> {
   return result;
 }
 
-const registry = async () => AppListSchema.parse(await call(""));
+/** The registry without the icons' SVG text: nothing here draws them. */
+const registry = async () => AppListSchema.parse(await call("?icons=0"));
 /** `url` opens the app's page in LegalWork: the link to give the user. */
 const brief = (app: AppSummary) => ({ id: app.id, name: app.name, version: app.version, category: app.category, icon: app.iconStyle, health: app.health, url: appUrl(app.id) });
 const pause = (signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -138,12 +143,16 @@ const issueLine = (issue: AppIssue) =>
  * the model with a message or a tool result whenever that changed; null when
  * it cannot be known right now.
  */
-export async function readOpenApps(sessionID: string, directory: string): Promise<string | null> {
+export async function readOpenApps(sessionID: string, directory: string, step?: object): Promise<string | null> {
   if (!directory) return "";
   try {
     const workspaceId = await resolveWorkspaceId({ sessionID, directory }, { requireDirectory: true });
-    const open = z.object({ apps: z.array(openApp) }).parse(await inWindow("apps.open_list", { workspaceId }, undefined, AbortSignal.timeout(5_000))).apps;
-    const { apps, drafts } = await registry();
+    // `step` is one prompt or one tool result: whoever else reads the same for it shares these two reads.
+    const once = <T>(name: string, load: () => Promise<T>) => (step ? sharedEventRead(step, name, load) : load());
+    // The window first: where none can be asked (no desktop app), nothing is known and the registry is not read.
+    const window = await once(`apps:open:${workspaceId}`, () => inWindow("apps.open_list", { workspaceId }, undefined, AbortSignal.timeout(5_000)));
+    const open = z.object({ apps: z.array(openApp) }).parse(window).apps;
+    const { apps, drafts } = await once("apps:registry", registry);
     const state = (app: OpenApp) => {
       const summary = app.preview ? drafts.find((each) => each.id === app.id) : apps.find((each) => each.id === app.id);
       const errors = summary?.issues.filter((issue) => issue.severity === "error") ?? [];

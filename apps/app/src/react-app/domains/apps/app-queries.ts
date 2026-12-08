@@ -1,9 +1,7 @@
-import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { AppDraft, AppSummary, FirmApp } from "@legalwork/types/apps";
 
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { onSyncPoke } from "@/react-app/kernel/sync-events";
 
 /** The registered apps of the server at `baseUrl` (GET /apps). */
 export function appsQueryKey(baseUrl: string) {
@@ -26,20 +24,14 @@ function unknownRoute(error: unknown): boolean {
 
 /**
  * The registered apps, read again whenever the server says its registry
- * changed, and with them the previews: apps and new versions an agent built
+ * changed (the window's one line to its server marks the "apps" queries
+ * stale: kernel/sync-events.ts), and with them the previews: apps and new versions an agent built
  * that the member has not saved yet. A server that does not know apps yet has
  * none; any other failure also shows as none here (the library reports it
  * through `error`).
  */
 export function useApps(client: LegalworkServerClient | null): { apps: AppSummary[]; drafts: AppDraft[]; isLoading: boolean; error: unknown } {
-  const queryClient = useQueryClient();
   const baseUrl = client?.baseUrl ?? null;
-  useEffect(() => {
-    if (baseUrl === null) return;
-    return onSyncPoke((poke) => {
-      if (poke.apps || poke.resync) void queryClient.invalidateQueries({ queryKey: appsQueryKey(baseUrl) });
-    });
-  }, [baseUrl, queryClient]);
   const query = useQuery({
     queryKey: appsQueryKey(baseUrl ?? ""),
     enabled: client !== null,
@@ -58,14 +50,7 @@ export function useApps(client: LegalworkServerClient | null): { apps: AppSummar
 
 /** What the firm shares as apps. `available` is false without a firm (or on a server from before apps). */
 export function useFirmApps(client: LegalworkServerClient | null): { available: boolean; apps: FirmApp[]; isLoading: boolean } {
-  const queryClient = useQueryClient();
   const baseUrl = client?.baseUrl ?? null;
-  useEffect(() => {
-    if (baseUrl === null) return;
-    return onSyncPoke((poke) => {
-      if (poke.apps || poke.hub || poke.resync) void queryClient.invalidateQueries({ queryKey: firmAppsQueryKey(baseUrl) });
-    });
-  }, [baseUrl, queryClient]);
   const query = useQuery({
     queryKey: firmAppsQueryKey(baseUrl ?? ""),
     enabled: client !== null,

@@ -80,7 +80,13 @@ export function registerAppRoutes(options: {
     return value;
   };
 
-  route("GET", "/apps", "viewer", async () => ({ apps: await registry.listApps(), drafts: await registry.listDrafts() }));
+  // `?icons=0`: the list without the icons' SVG text, for readers that never draw them (the agent's tools and
+  // the reminder about open apps, which read it with every prompt and tool result).
+  route("GET", "/apps", "viewer", async (ctx) => {
+    const [apps, drafts] = await Promise.all([registry.listApps(), registry.listDrafts()]);
+    if (ctx.url.searchParams.get("icons") !== "0") return { apps, drafts };
+    return { apps: apps.map((app) => ({ ...app, icon: "" })), drafts: drafts.map((draft) => ({ ...draft, icon: "" })) };
+  });
 
   // HTTP 200 also when the folder fails its checks: the issues are the answer.
   route("POST", "/apps/register", "collaborator", async (ctx) => {

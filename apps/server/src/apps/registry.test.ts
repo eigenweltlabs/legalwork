@@ -242,6 +242,27 @@ describe("the app registry", () => {
     expect((await reopened.listApps()).map((each) => [each.id, each.category, each.iconStyle])).toEqual([["kyc-check", "other", "glyph"], ["plain-app", "other", "glyph"]]);
   });
 
+  test("the index is read from disk once: what an app asks with every Back Office call costs no read", async () => {
+    const { root, registry, folder } = await setup();
+    await registry.registerApp(await folder("Apps/demo"), { origin: "local" });
+    expect(await registry.knows("demo-app")).toBe(true);
+    // Whatever happens to the file now, this registry is its only writer and answers from what it wrote.
+    const indexPath = join(root, "registry", "index.json");
+    await writeFile(indexPath, "not the index");
+    expect([await registry.knows("demo-app"), await registry.knows("other-app"), (await registry.listApps()).map((each) => each.id)]).toEqual([true, false, ["demo-app"]]);
+    // A reader may not change what the registry holds.
+    (await registry.listApps())[0]!.name = "Changed by a reader";
+    expect((await registry.listApps())[0]?.name).toBe("Demo");
+    // A change writes the whole index again, from what the registry holds.
+    await registry.reportMount("demo-app", { digest: (await registry.getApp("demo-app"))?.digest ?? "", mode: "check", ok: true, issues: [] });
+    expect((await new AppRegistry(join(root, "registry"), { model: async () => defaultBackOfficeModel() }).listApps()).map((each) => [each.id, each.health])).toEqual([["demo-app", "ok"]]);
+    // A change that fails leaves what the registry holds as it was.
+    await rm(join(root, "registry"), { recursive: true, force: true });
+    await writeFile(join(root, "registry"), "a file where the folder was");
+    await expect(registry.reportMount("demo-app", { digest: (await registry.getApp("demo-app"))?.digest ?? "", mode: "live", ok: false, issues: [issue("app_render", "Boom")] })).rejects.toThrow();
+    expect((await registry.getApp("demo-app"))?.health).toBe("ok");
+  });
+
   test("one ID namespace: id_taken across folders and between the member's and the firm's apps", async () => {
     const { registry, write, folder } = await setup();
     const first = await registry.registerApp(await folder("Apps/one"), { origin: "local" });
