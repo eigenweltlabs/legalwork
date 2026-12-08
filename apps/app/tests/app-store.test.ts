@@ -50,7 +50,7 @@ describe("what the App library shows", () => {
 
   test("every built-in page has a category", () => {
     expect(Object.keys(BUILTIN_CATEGORIES).sort()).toEqual([
-      "navAssistant", "navBackOffice", "navCalendar", "navEvaluations", "navHome", "navProjects", "navRecorder", "navScheduled", "navTasks", "navTimeTracking", "navWikis", "navWorkflows",
+      "navAssistant", "navBackOffice", "navCalendar", "navEvaluations", "navHome", "navProjects", "navRecorder", "navRequests", "navScheduled", "navTasks", "navTimeTracking", "navWikis", "navWorkflows",
     ]);
   });
 

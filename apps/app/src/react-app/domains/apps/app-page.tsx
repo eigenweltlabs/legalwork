@@ -17,9 +17,9 @@ import { useRegisterApp } from "./app-register";
 import { AppNotice, AppsLoadFailed, AppUnavailable } from "./app-states";
 
 /** What `/apps` shows: the App library, or under `/apps/:appId` that app. */
-export function AppsPage({ client, assistantIcon, openBuiltin }: { client: LegalworkServerClient | null; assistantIcon?: AssistantIcon; openBuiltin: BuiltinAppOpeners }) {
+export function AppsPage({ client, workspaceId, assistantIcon, openBuiltin }: { client: LegalworkServerClient | null; workspaceId: string; assistantIcon?: AssistantIcon; openBuiltin: BuiltinAppOpeners }) {
   const appId = appPageId(useLocation().pathname);
-  return appId ? <AppPage key={appId} client={client} appId={appId} /> : <AppLibrary client={client} assistantIcon={assistantIcon} openBuiltin={openBuiltin} />;
+  return appId ? <AppPage key={appId} client={client} appId={appId} /> : <AppLibrary client={client} workspaceId={workspaceId} assistantIcon={assistantIcon} openBuiltin={openBuiltin} />;
 }
 
 /** An app on a page of its own. */

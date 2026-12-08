@@ -22,6 +22,7 @@ export const BUILTIN_CATEGORIES: Record<ShellNavKey, AppCategory> = {
   navEvaluations: "knowledge",
   navTimeTracking: "billing",
   navBackOffice: "firm",
+  navRequests: "clients",
 };
 
 type Common = { key: string; name: string; description: string; category: AppCategory };

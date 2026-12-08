@@ -61,13 +61,19 @@ type StoreActions = {
  * LegalWork's. An app's card opens its details, where everything else about
  * it is done.
  */
-export function AppLibrary({ client, assistantIcon, openBuiltin }: { client: LegalworkServerClient | null; assistantIcon?: AssistantIcon; openBuiltin: BuiltinAppOpeners }) {
+export function AppLibrary({ client, workspaceId, assistantIcon, openBuiltin }: {
+  client: LegalworkServerClient | null;
+  /** The project the window is in: what the member may use there decides which of LegalWork's own apps are listed. */
+  workspaceId: string;
+  assistantIcon?: AssistantIcon;
+  openBuiltin: BuiltinAppOpeners;
+}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { config, update } = useShellConfig();
   const { apps, drafts, isLoading, error } = useApps(client);
   const firm = useFirmApps(client);
-  const unavailable = useUnavailableBuiltinApps(client);
+  const unavailable = useUnavailableBuiltinApps(client, workspaceId);
   const register = useRegisterApp(client);
   const { remove, share, unshare, saveDraft, discardDraft, setFirmAppAdded } = useAppMutations(client);
   const [category, setCategory] = useState<AppCategory | null>(null);

@@ -2936,7 +2936,7 @@ export function SessionRoute() {
             onModelVariantChange={homeModel.onVariantChange}
           />
         ) : mainPage === "apps" ? (
-          <AppsPage client={client} assistantIcon={assistant.data?.profile.icon} openBuiltin={{
+          <AppsPage client={client} workspaceId={selectedWorkspaceId} assistantIcon={assistant.data?.profile.icon} openBuiltin={{
             // What each built-in's button in the navigation rail does.
             navHome: () => navigate("/home"),
             navAssistant: assistantDisabled ? undefined : () => { void openAssistant(); },
@@ -2950,6 +2950,7 @@ export function SessionRoute() {
             navEvaluations: showEvalsPane,
             navTimeTracking: () => navigate("/time"),
             navBackOffice: () => navigate("/back-office/matters"),
+            navRequests: () => navigate("/requests"),
           }} />
         ) : showWorkflows ? (
           workflowLibraryView

@@ -113,7 +113,7 @@ test("pinned apps keep their saved places; anything that is no app key is droppe
   // Saving and reading again changes nothing.
   expect(readConfig({ ...config })?.navOrder).toEqual(config?.navOrder ?? []);
   // An entry LegalWork gains later goes to its place among the built-in ones, and pinned apps stay where they were.
-  const before = ["navHome", "app:deadline-register", "navAssistant", "navProjects", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "app:intake-form", "navEvaluations", "navTimeTracking", "navBackOffice"];
+  const before = ["navHome", "app:deadline-register", "navAssistant", "navProjects", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "app:intake-form", "navEvaluations", "navTimeTracking", "navBackOffice", "navRequests"];
   expect(readConfig({ navOrder: before })?.navOrder).toEqual([...before.slice(0, 9), "navWikis", ...before.slice(9)]);
 });
 
