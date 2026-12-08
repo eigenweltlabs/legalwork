@@ -177,6 +177,7 @@ export function OcrSettingsSection({ client }: { client: Pick<LegalworkServerCli
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-sm">{engine.kind === "local" ? engineLabel(engine) : engine.model}</p>
             {selected ? <SettingsStatusBadge tone={engine.status === "ready" ? "ready" : "neutral"} label={t("ocr.default")} className="min-h-6 px-2" /> : null}
+            {!selected && settings.fallbackEngineId === engine.id ? <SettingsStatusBadge tone="neutral" label={t("ocr.fallback")} className="min-h-6 px-2" /> : null}
           </div>
           <p className="text-xs text-dls-secondary">{ocrStatusLabel(engine.status)}</p>
           {engine.kind === "local" ? <p className="mt-1 text-xs text-dls-secondary">{t(engine.model === "pp-ocrv6-small" ? "ocr.fast_description" : "ocr.quality_description")}</p> : null}
