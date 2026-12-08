@@ -219,6 +219,12 @@ the member's own gateway at `/v1/ocr/google-document-ai` with the subscription
 key. Only 429, 502 and 503 are retried; the gateway answers those before charging.
 The result is text only, without regions.
 
+The default is resolved each time a service is built (`OcrManager.defaultFor`): the
+firm's policy default, else the member's own choice (`automaticDefault: false`).
+Without a choice, or with a cloud model chosen, the cloud model reads while its
+status is `ready`; otherwise `local-fast` does. Settings saved before this flag
+count `local-fast` as no choice and any other default as a choice.
+
 Custom models support three explicit API types:
 
 - `chat-completions`: vision Chat Completions with inline image data, `max_tokens`,

@@ -37,6 +37,8 @@ export const serverEngineSchema = z.strictObject({
 export const settingsSchema = z.strictObject({
   version: z.literal(1),
   defaultEngineId: identity.id,
+  /** True: no own choice, so cloud OCR reads while the firm offers it, else the small local model. See automaticDefault. */
+  automaticDefault: z.boolean().optional(),
   pageTimeoutMs: z.number().int().min(1).max(600000).default(120000),
   // 32 custom or firm engines plus the built-in local and cloud ones.
   engines: z.array(z.discriminatedUnion("kind", [localEngineSchema, cloudEngineSchema, serverEngineSchema])).min(1).max(64),
@@ -49,6 +51,14 @@ export type OcrSettings = z.infer<typeof settingsSchema>;
 export type LocalEngineSettings = z.infer<typeof localEngineSchema>;
 export type ServerEngineSettings = z.infer<typeof serverEngineSchema>;
 export type CloudEngineSettings = z.infer<typeof cloudEngineSchema>;
+
+/** The small local model: always present, and what reads scans when cloud OCR cannot. */
+export const FALLBACK_OCR_ENGINE_ID = "local-fast";
+
+/** Files saved before automatic defaults hold only the default: anything but the small local model was the member's choice. */
+export function automaticDefault(settings: OcrSettings): boolean {
+  return settings.automaticDefault ?? settings.defaultEngineId === FALLBACK_OCR_ENGINE_ID;
+}
 
 export function defaultOcrSettings(): OcrSettings {
   return settingsSchema.parse({ version: 1, defaultEngineId: "local-fast", engines: [

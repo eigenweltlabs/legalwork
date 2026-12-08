@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { OcrSettingsView } from "@legalwork/types/ocr";
 import { ApiError } from "../errors.js";
 import { cloudOcrStatusMessage, createConfiguredOcrService, type CloudOcrRuntime, type CloudOcrStatus } from "./index.js";
-import { isLoopbackOcrEndpoint, OcrSettingsStore, serverEngineSchema, type OcrSettings, type ServerEngineSettings } from "./settings.js";
+import { automaticDefault, FALLBACK_OCR_ENGINE_ID, isLoopbackOcrEndpoint, OcrSettingsStore, serverEngineSchema, type OcrSettings, type ServerEngineSettings } from "./settings.js";
 import type { OcrSecretResolver } from "./server-engine.js";
 import { OcrRuntime, ocrTestPage } from "./runtime.js";
 import { layoutModelAsset, type ModelDownloadFetch } from "./models.js";
@@ -55,20 +55,36 @@ export class OcrManager {
     const settings = await this.store.read();
     const own: OcrSecretResolver = (reference) => this.vault.get(reference);
     const firm = await this.firm?.();
-    if (!firm) return { settings, resolveApiKey: own, firmKeys: new Map() };
+    if (!firm) return { settings: { ...settings, defaultEngineId: await this.defaultFor(settings, null) }, resolveApiKey: own, firmKeys: new Map() };
     const engines = [
       // Cloud OCR is the firm's own subscription service, governed on the Eigenwelt platform, not a member-added provider.
       ...settings.engines.filter((engine) => (engine.kind === "local" || engine.kind === "cloud-ocr" || firm.allowCustom) && !firm.engines.some((each) => each.id === engine.id)),
       ...firm.engines.map(({ firmKey: _firmKey, ...engine }) => engine),
     ];
-    const ids = engines.map((engine) => engine.id);
-    const defaultEngineId = firm.defaultEngineId && ids.includes(firm.defaultEngineId) ? firm.defaultEngineId
-      : ids.includes(settings.defaultEngineId) ? settings.defaultEngineId : "local-fast";
+    const merged = { ...settings, engines };
     return {
-      settings: { ...settings, engines, defaultEngineId },
+      settings: { ...merged, defaultEngineId: await this.defaultFor(merged, firm.defaultEngineId) },
       resolveApiKey: (reference) => (reference.startsWith("org:") ? firm.resolveFirmKey(reference.slice("org:".length)) : own(reference)),
       firmKeys: new Map(firm.engines.map((engine) => [engine.id, engine.firmKey])),
     };
+  }
+  /**
+   * The engine that reads scans now: the firm's default, else the member's own choice. Without a choice, or with a
+   * cloud model chosen, cloud OCR reads while the firm offers it, and the small local model whenever it cannot.
+   */
+  private async defaultFor(settings: OcrSettings, firmDefault: string | null): Promise<string> {
+    const present = (id: string | null) => settings.engines.find((engine) => engine.id === id);
+    const chosen = present(firmDefault) ?? (automaticDefault(settings) ? undefined : present(settings.defaultEngineId));
+    if (chosen && chosen.kind !== "cloud-ocr") return chosen.id;
+    // The platform offers at most its home region, so at most one cloud model is ready.
+    for (const engine of settings.engines)
+      if (engine.kind === "cloud-ocr" && await this.cloudStatus(engine.model) === "ready") return engine.id;
+    return FALLBACK_OCR_ENGINE_ID;
+  }
+  /** The member's own settings, with the engine that reads scans now as the default. */
+  async memberSettings(): Promise<OcrSettings> {
+    const settings = await this.store.read();
+    return { ...settings, defaultEngineId: await this.defaultFor(settings, null) };
   }
   async service() {
     return (await this.serviceSnapshot()).service;
@@ -83,8 +99,8 @@ export class OcrManager {
     const info = createConfiguredOcrService(settings, { localRuntime: this.runtime.local, resolveApiKey, cloudRuntime: this.cloud }).listEngines();
     const cloud = new Map<string, CloudOcrStatus>(await Promise.all(settings.engines.flatMap((engine) => engine.kind === "cloud-ocr"
       ? [this.cloudStatus(engine.model).then((status) => [engine.id, status] as const)] : [])));
-    // The other region's cloud model is hidden, unless it is still the default and needs replacing.
-    const engines = settings.engines.filter((engine) => cloud.get(engine.id) !== "not-offered" || engine.id === settings.defaultEngineId);
+    // The other region's cloud model is hidden; it is never the default, which falls back to the small local model.
+    const engines = settings.engines.filter((engine) => cloud.get(engine.id) !== "not-offered");
     return {
       defaultEngineId: settings.defaultEngineId, readOnly,
       installerAvailable: await this.runtime.available(), installation: this.runtime.installation ?? (this.automaticPending ? { engineId: "local-fast", stage: "runtime" } : null),
@@ -129,7 +145,10 @@ export class OcrManager {
         throw new ApiError(400, "ocr_not_ready", "Download and finish setting up this model before using it as the default.");
       if (engine.kind !== "local" && engine.kind !== "cloud-ocr" && engine.apiKeyRef !== null && !await this.vault.get(engine.apiKeyRef))
         throw new ApiError(400, "ocr_key_required", "Add an API key before using this model as the default.");
-      await this.store.write({ ...settings, defaultEngineId: id });
+      // Choosing cloud OCR is the automatic default again: it reads while the firm offers it, the small local model otherwise.
+      await this.store.write(engine.kind === "cloud-ocr"
+        ? { ...settings, defaultEngineId: FALLBACK_OCR_ENGINE_ID, automaticDefault: true }
+        : { ...settings, defaultEngineId: id, automaticDefault: false });
     });
   }
   async saveServer(input: unknown, id?: string) {
@@ -170,7 +189,9 @@ export class OcrManager {
       const settings = await this.store.read();
       const engine = settings.engines.find((item) => item.id === id);
       if (!engine || engine.kind === "local" || engine.kind === "cloud-ocr") throw new ApiError(404, "ocr_not_found", "Custom OCR model not found.");
-      await this.store.write({ ...settings, defaultEngineId: settings.defaultEngineId === id ? "local-fast" : settings.defaultEngineId, engines: settings.engines.filter((item) => item.id !== id) });
+      // Removing the chosen model leaves no choice: the automatic default applies again.
+      const reset = settings.defaultEngineId === id ? { defaultEngineId: FALLBACK_OCR_ENGINE_ID, automaticDefault: true } : {};
+      await this.store.write({ ...settings, ...reset, engines: settings.engines.filter((item) => item.id !== id) });
       if (engine.apiKeyRef) await this.vault.set(engine.apiKeyRef);
     });
   }

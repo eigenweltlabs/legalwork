@@ -54,7 +54,7 @@ export async function documentPath(workspace: string, input: string) {
 }
 
 async function snapshot(ocr: OcrManager): Promise<Snapshot> {
-  const settings = await ocr.store.read();
+  const settings = await ocr.memberSettings();
   const engine = settings.engines.find(engine => engine.id === settings.defaultEngineId);
   if (!engine) throw new ApiError(400, "ocr_not_ready", "Choose an OCR model in Settings → AI Providers.");
   if (engine.kind === "local" && (ocr.runtime.busy || !await ocr.runtime.ready(engine.model)))

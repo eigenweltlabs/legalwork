@@ -163,10 +163,66 @@ test("managed cloud OCR: only the offered region shows, it needs a ready account
   await expect(ocr.saveServer(input, "cloud-google-eu")).rejects.toThrow("Custom OCR model not found");
   await expect(ocr.removeServer("cloud-google-eu")).rejects.toThrow("Custom OCR model not found");
 
-  // A default the firm's platform no longer offers stays visible so it can be replaced.
+  // A region the firm's platform no longer offers disappears, and the small local model reads instead.
   statuses["google-document-ocr-eu"] = "not-offered";
   view = await ocr.view();
-  expect(view.engines.find((engine) => engine.id === "cloud-google-eu")?.status).toBe("unavailable");
+  expect(view.engines.map((engine) => engine.id)).toEqual(["local-fast", "local-quality"]);
+  expect(view.defaultEngineId).toBe("local-fast");
+});
+
+test("cloud OCR reads by default while the firm offers it, and the small local model whenever it does not", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ocr-settings-")); roots.push(root);
+  const statuses: Record<string, Awaited<ReturnType<CloudOcrRuntime["status"]>>> = { "google-document-ocr-eu": "ready", "google-document-ocr-us": "not-offered" };
+  let firmDefault: string | null = null;
+  const ocr = new OcrManager(root, async () => ({ engines: [], defaultEngineId: firmDefault, allowCustom: true, resolveFirmKey: async () => undefined }), undefined, {
+    status: async (model) => statuses[model],
+    recognize: async () => ({ text: "Cloud text", regions: [], truncated: false }),
+  });
+  const reads = async () => {
+    const view = await ocr.view(), service = await ocr.service(), member = await ocr.memberSettings();
+    expect(service.defaultEngineId).toBe(view.defaultEngineId);
+    expect(member.defaultEngineId).toBe(view.defaultEngineId);
+    return view.defaultEngineId;
+  };
+  expect(await reads()).toBe("cloud-google-eu");
+  for (const status of ["disabled", "unavailable", "disconnected", "not-offered"] as const) {
+    statuses["google-document-ocr-eu"] = status;
+    expect(await reads()).toBe("local-fast");
+  }
+  statuses["google-document-ocr-eu"] = "ready";
+  expect(await reads()).toBe("cloud-google-eu");
+
+  // A member's own choice stays, until they choose cloud OCR again or remove the chosen model.
+  const id = await ocr.saveServer(input);
+  await ocr.setDefault(id);
+  expect(await reads()).toBe(id);
+  await ocr.setDefault("cloud-google-eu");
+  expect(await reads()).toBe("cloud-google-eu");
+  statuses["google-document-ocr-eu"] = "disabled";
+  expect(await reads()).toBe("local-fast");
+  statuses["google-document-ocr-eu"] = "ready";
+  await ocr.setDefault(id);
+  await ocr.removeServer(id);
+  expect(await reads()).toBe("cloud-google-eu");
+
+  // Choosing the small local model keeps scans on this computer.
+  const saved = await ocr.store.read();
+  await writeFile(ocr.store.path, JSON.stringify({ ...saved, defaultEngineId: "local-fast", automaticDefault: false }));
+  expect(await reads()).toBe("local-fast");
+  // Files saved before automatic defaults: the small local model was never chosen, anything else was.
+  await writeFile(ocr.store.path, JSON.stringify({ ...saved, defaultEngineId: "local-fast", automaticDefault: undefined }));
+  expect(await reads()).toBe("cloud-google-eu");
+  await writeFile(ocr.store.path, JSON.stringify({ ...saved, defaultEngineId: "local-quality", automaticDefault: undefined }));
+  expect(await reads()).toBe("local-quality");
+
+  // The firm's default decides; a cloud model it names also gives way to the small local model.
+  await writeFile(ocr.store.path, JSON.stringify(saved));
+  firmDefault = "local-fast";
+  expect((await ocr.view()).defaultEngineId).toBe("local-fast");
+  firmDefault = "cloud-google-eu";
+  expect((await ocr.view()).defaultEngineId).toBe("cloud-google-eu");
+  statuses["google-document-ocr-eu"] = "disabled";
+  expect((await ocr.view()).defaultEngineId).toBe("local-fast");
 });
 
 test("settings saved before cloud OCR gain the built-in cloud engines without losing their own", async () => {
