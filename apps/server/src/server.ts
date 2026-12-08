@@ -9,7 +9,8 @@ import { assistantRouteRequiresSubscription, requireAssistantSubscription, requi
 import { createAssistantRuntime } from "./assistant-runtime.js";
 import { registerBrowserConnectionRoutes } from "./routes/browser-passwords.js";
 import { createNodeRawHttpTransport } from "./agent-sandbox/raw-http-node.js";
-import { isRpcError } from "@opencode/client";
+import { nativeHandlerMissing } from "./native-delivery.js";
+import { pendingRetry } from "./pending-retry.js";
 import { createToolImageRaster } from "./tool-image-raster.js";
 import { resolveNodeToolImageRasterRuntime } from "./tool-image-raster-runtime.js";
 import { registerToolImageOriginalRoutes } from "./routes/tool-image-originals.js";
@@ -5877,9 +5878,7 @@ async function refreshManagedEngineLocation(config: ServerConfig, workspace: Wor
       return;
     } catch (error) {
       if (delay === 600) throw error;
-      const api = findApiError(error);
-      const details = api?.details;
-      if (api?.status === 404 || (isRecord(details) && isRpcError(details.detail) && details.detail.type === "rpc.unavailable")) {
+      if (nativeHandlerMissing(error)) {
         // Catalog reads initialize native registrations. Wait for the handler to
         // become available before treating an unopened project as a failure.
         await client.model.list({ location });
@@ -5926,41 +5925,37 @@ function reloadIdleWorkspaceEngines(config: ServerConfig, origin: WorkspaceInfo)
 // an engine instance built later reads the new file anyway.
 const ORG_POLICY_RELOAD_RETRY_MS = 30_000;
 const ORG_POLICY_RELOAD_ATTEMPTS = 60;
-const orgPolicyReloads = new WeakMap<ServerConfig, { pending: Set<string>; attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
+const orgPolicyReloads = new WeakMap<ServerConfig, ReturnType<typeof pendingRetry>>();
 
 function applyOrgPolicyToEngines(config: ServerConfig): void {
-  const primary = config.workspaces?.[0]?.id;
-  const state = orgPolicyReloads.get(config) ?? { pending: new Set<string>(), attempts: 0, timer: null };
-  orgPolicyReloads.set(config, state);
-  for (const workspace of activeEngineProjects(config)) state.pending.add(workspace.id);
-  state.attempts = 0;
-  const run = () => {
-    state.timer = null;
-    idleWorkspaceReloads = idleWorkspaceReloads.then(async () => {
-      if (primary) await writeLegalworkRuntimeConfigFile(config, primary).catch(() => undefined);
-      let reloaded = false;
-      for (const id of [...state.pending]) {
-        const workspace = config.workspaces.find((candidate) => candidate.id === id);
-        try {
-          if (workspace && await workspaceEngineBusy(config, workspace)) continue;
-          if (workspace) await reloadOpencodeEngine(config, workspace);
-          state.pending.delete(id);
-          reloaded = true;
-        } catch {
-          // Unreachable now: tried again with the busy ones.
+  let reloads = orgPolicyReloads.get(config);
+  if (!reloads) {
+    reloads = pendingRetry({ retryMs: ORG_POLICY_RELOAD_RETRY_MS, attempts: ORG_POLICY_RELOAD_ATTEMPTS,
+      enqueue: pass => { idleWorkspaceReloads = idleWorkspaceReloads.then(pass); },
+      pass: async pending => {
+        const primary = config.workspaces?.[0]?.id;
+        if (primary) await writeLegalworkRuntimeConfigFile(config, primary).catch(() => undefined);
+        let reloaded = false;
+        for (const id of [...pending]) {
+          const workspace = config.workspaces.find((candidate) => candidate.id === id);
+          try {
+            if (workspace && await workspaceEngineBusy(config, workspace)) continue;
+            if (workspace) await reloadOpencodeEngine(config, workspace);
+            pending.delete(id);
+            reloaded = true;
+          } catch (error) {
+            // Unreachable now: tried again with the busy ones. Not a project whose engine has
+            // nothing that takes the refresh: it answers the same in half a minute, and if its
+            // settings do load later they are read from the new file.
+            if (nativeHandlerMissing(error) && pending.delete(id)) console.warn(`[legalwork-server] The engine of project ${id} takes no settings refresh; not trying again.`);
+          }
         }
-      }
-      // The windows re-read what the engine offers (the firm's providers, its rules).
-      if (reloaded) announceSyncChange(config, "policy");
-      state.attempts += 1;
-      if (state.pending.size > 0 && state.attempts < ORG_POLICY_RELOAD_ATTEMPTS) {
-        state.timer = setTimeout(run, ORG_POLICY_RELOAD_RETRY_MS);
-        state.timer.unref?.();
-      }
-    });
-  };
-  if (state.timer) clearTimeout(state.timer);
-  run();
+        // The windows re-read what the engine offers (the firm's providers, its rules).
+        if (reloaded) announceSyncChange(config, "policy");
+      } });
+    orgPolicyReloads.set(config, reloads);
+  }
+  reloads.add(activeEngineProjects(config).map(workspace => workspace.id));
 }
 
 // Whether a session in the workspace's engine instance is running (busy or
