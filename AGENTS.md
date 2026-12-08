@@ -83,6 +83,7 @@ When uncertain, prefer: Tailwind, TypeScript, React, shadcn/ui (Base UI), TanSta
 
 - The system prompt must not change within a conversation: providers reuse their prompt cache only as far as a request matches the previous one from the start, so one changed line costs the cache for the whole conversation.
 - `experimental.chat.system.transform` hooks add fixed text only. Live app state (open files, Office panes, project details, connections) goes into the conversation as a reminder via `app-state-reminders.ts`; per-turn context from the app goes into a hidden part of the user's message (`systemReminderPart`), never the prompt's `system` field.
+- Plugins that add system text or change tools register through `registerModelContext` or `registerPrimaryContext` (`native-review-worker.ts`), never `ctx.session.hook("context")` alone. The engine builds compaction summaries and follow-up suggestions through the `compaction` and `generate` hooks, and these requests read the chat's cache only when they start exactly like its turns.
 
 ### Workflow
 
