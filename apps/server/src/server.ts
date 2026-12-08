@@ -753,6 +753,9 @@ export function createServerLogger(config: ServerConfig): ServerLogger {
 const SLOW_REQUEST_MS = 10_000;
 /** A sign-out with nothing left to send takes a few seconds; past this its steps are logged. */
 const SLOW_SIGN_OUT_MS = 5_000;
+/** Saving a sign-in and reloading an engine take a second or two; past this their steps are logged. */
+const SLOW_SIGN_IN_MS = 3_000;
+const SLOW_ENGINE_RELOAD_MS = 3_000;
 
 function logRequest(input: {
   logger: ServerLogger;
@@ -3230,16 +3233,17 @@ function createRoutes(
           ? body.platformToken
           : null;
 
+    // How long each step took: logged when signing out or in is slow.
+    const started = Date.now(), steps: string[] = [];
+    let at = started;
+    const lap = (step: string) => { steps.push(`${step} ${Date.now() - at}ms`); at = Date.now(); };
+
     // Sign-out (explicit): revoke the refresh-token family + clear the
     // connection AND the global paid-provider manifest, so the eigenwelt
     // provider drops out of every workspace's engine config. The firm's
     // tasks leave this machine first (a last push, then the wipe); changes
     // that could not be pushed stop the sign-out until `force` says otherwise.
     if (body.disconnect === true) {
-      // How long each step took: logged when signing out is slow.
-      const started = Date.now(), steps: string[] = [];
-      let at = started;
-      const lap = (step: string) => { steps.push(`${step} ${Date.now() - at}ms`); at = Date.now(); };
       return withSignOutSync(config, async () => {
         const force = body.force === true;
         // Every check first, then anything leaves: synced project copies go
@@ -3307,19 +3311,20 @@ function createRoutes(
         });
       }
       return view;
-    });
+    }); lap("account");
     if (view.connected) scheduleProjectSync(config, 0);
     // Global credential commits must not hold the account lock while scanning
     // projects or checking remote model readiness. Those reads may themselves
     // need token refresh. Publications read the latest committed credentials.
     if (typeof body.baseURL === "string" && body.baseURL && typeof body.apiKey === "string" && body.apiKey) {
-      await rebuildEngineConfigFile(workspace);
+      await rebuildEngineConfigFile(workspace); lap("engine config");
     }
     if (view.connected) {
       void scheduleOrgPolicySync(config, { force: true });
       void scheduleFirmHubSync(config, { force: true });
     }
-    await refreshFirmMcp();
+    await refreshFirmMcp(); lap("firm connection");
+    if (Date.now() - started >= SLOW_SIGN_IN_MS) console.warn(`[legalwork-server] Slow sign-in save (${Date.now() - started}ms): ${steps.join(", ")}`);
     return jsonResponse(view);
   });
 
@@ -5900,7 +5905,15 @@ async function refreshManagedEngineLocation(config: ServerConfig, workspace: Wor
   }
 }
 async function reloadOpencodeEngine(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
-  await refreshManagedEngineLocation(config, workspace);
+  // Our configuration write and the engine's answer, apart: logged when a reload is slow.
+  const started = Date.now();
+  await writeLegalworkRuntimeConfigFile(config, workspace.id);
+  const published = Date.now();
+  try {
+    await refreshManagedEngineLocation(config, workspace, undefined, true);
+  } finally {
+    if (Date.now() - started >= SLOW_ENGINE_RELOAD_MS) console.warn(`[legalwork-server] Slow engine reload (${Date.now() - started}ms): configuration ${published - started}ms, engine ${Date.now() - published}ms`);
+  }
 }
 
 // Reload the engine instance of every other local workspace, one at a time and
