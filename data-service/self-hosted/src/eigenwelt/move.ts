@@ -47,9 +47,11 @@ const WRITTEN_ONLY_BY_THE_COPY = new Set(["back_office_audit"]);
 async function insertPage(table: string, rows: Record<string, unknown>[], moveKey: MoveKey): Promise<void> {
   if (rows.length === 0) return;
   if (!TABLES.includes(table)) throw new Error(`not a firm-data table: ${table}`);
-  const columns = (await insertableColumns(table)).map(ident).join(", ");
   // Secrets arrive sealed to this run's move key; they are stored sealed with this service's key ring.
   const sealed = rows.map((row) => sealMovedSecret(table, row, moveKey));
+  // Only the columns the rows carry: one Eigenwelt's older version does not have yet takes its default here.
+  const sent = new Set(sealed.flatMap((row) => Object.keys(row)));
+  const columns = (await insertableColumns(table)).filter((column) => sent.has(column)).map(ident).join(", ");
   const grant = WRITTEN_ONLY_BY_THE_COPY.has(table);
   await ownerTransaction(async (client) => {
     await client.query(`ALTER TABLE public.${ident(table)} DISABLE TRIGGER USER`);

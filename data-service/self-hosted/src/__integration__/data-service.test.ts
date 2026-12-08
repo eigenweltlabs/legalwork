@@ -649,6 +649,23 @@ describe("a firm's own data service", () => {
     expect(isMoveKey(plane.moveKeys[0])).toBe(true);
   });
 
+  it("copies rows from an older Eigenwelt: columns it does not have yet take their defaults", async () => {
+    Object.assign(plane, { moveRequired: true, status: "moving" });
+    const projectId = randomUUID();
+    // Eigenwelt's version before folders and LegalStorage: no org_role, item_seq or layout.
+    plane.exports.projects = [{
+      id: projectId, org_id: orgId, owner_user_id: admin, name: "Akte Elf", fields: [], scope: {}, access: "members", field_times: {},
+      deleted_at: null, created_at: "2026-11-01T09:00:00", updated_at: "2026-11-02T10:00:00", file_seq: 0, listing_reset_seq: 0,
+      remote_config: null, personalization_prompt: null, kind: "project",
+    }];
+    await ensureConnected();
+    await pollOnce();
+    await moveFirmData({ settleMs: 0 });
+    expect(plane.status).toBe("active");
+    const stored = await withServiceDatabase("test", async () => await db.execute<{ name: string; org_role: string; item_seq: string }>(sql`SELECT name, org_role, item_seq FROM projects WHERE id = ${projectId}`));
+    expect(stored.rows).toEqual([{ name: "Akte Elf", org_role: "editor", item_seq: "0" }]);
+  });
+
   it("does not copy a secret sealed to another key, and keeps moving", async () => {
     Object.assign(plane, { moveRequired: true, status: "moving", sealTo: createMoveKey().publicKey });
     plane.exports.hub_secrets = [{
