@@ -69,6 +69,8 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
         const response = await request(`${eigenweltConnectionPlatformUrl(connection)}/api/desktop/ocr`, {
           headers: { Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
         });
+        // A platform without the route (not yet deployed) offers no cloud OCR.
+        if (response.status === 404) { await response.body?.cancel(); return { baseURL: "", models: [] }; }
         if (!response.ok) { await response.body?.cancel(); throw unavailable(); }
         return RemoteSchema.parse(await response.json());
       })();
@@ -80,6 +82,8 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
     const current = await readEigenweltConnection(config);
     // Signing out or switching firms while the configuration loads must not use the old account.
     if (!manifest || current.platformToken !== token || current.account?.orgId !== orgId) return null;
+    // Nothing offered: no page is ever sent, so there is no gateway to check.
+    if (!remote.models.length) return { remote, origin: "", apiKey: manifest.apiKey };
     const gateway = new URL(remote.baseURL), paid = new URL(manifest.baseURL);
     const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(gateway.hostname);
     // Pages and the subscription key only go to the gateway this account already uses.

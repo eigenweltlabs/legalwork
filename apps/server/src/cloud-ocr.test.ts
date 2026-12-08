@@ -38,12 +38,14 @@ async function fixture() {
     gateway: [] as Array<{ authorization: string | null; body: Record<string, unknown> }>,
     answers: [] as Array<() => Response>,
     onConfiguration: async () => {},
+    deployed: true,
   };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (request.method === "GET" && path === "/api/desktop/ocr") {
       expect(request.headers.get("authorization")).toBe("Bearer platform-access");
       state.configurationRequests++;
+      if (!state.deployed) return new Response("Not found", { status: 404 });
       await state.onConfiguration();
       return Response.json({ baseURL: state.baseURL, models: state.models });
     }
@@ -83,6 +85,14 @@ test("the home-region model is ready; the other region is not offered", async ()
   const unavailable = await fixture();
   unavailable.state.models = [{ ...unavailable.eu, available: false }];
   expect(await unavailable.runtime.status("google-document-ocr-eu")).toBe("unavailable");
+});
+
+test("a platform that does not serve the configuration yet offers no cloud OCR and receives nothing", async () => {
+  const { runtime, state } = await fixture();
+  state.deployed = false;
+  expect(await runtime.status("google-document-ocr-eu")).toBe("not-offered");
+  await expect(runtime.recognize("google-document-ocr-eu", await page(), context())).rejects.toThrow("other Google Document OCR");
+  expect(state.gateway).toHaveLength(0);
 });
 
 test("a page goes to the account's gateway as one inline PNG with the subscription key and returns text only", async () => {
