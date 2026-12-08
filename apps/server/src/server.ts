@@ -3151,6 +3151,11 @@ function createRoutes(
     if (!primary) return;
     const before = await readEngineEigenweltProvider(config);
     await writeLegalworkRuntimeConfigFile(config, primary).catch(() => undefined);
+    // The server wrote these files itself and the reloads they need are done
+    // here and by the app. Reported as a change by the file watcher, the write
+    // made the window reload the engine once more.
+    const refreshBaseline = reloadBaselineRefreshers.get(config);
+    await Promise.all(activeEngineProjects(config).map((project) => refreshBaseline?.(project.id, ["config"])));
     if ((await readEngineEigenweltProvider(config)) !== before) {
       reloadIdleWorkspaceEngines(config, origin);
     }
