@@ -1,48 +1,66 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { StartupSkeleton } from "../src/react-app/shell/startup-skeleton";
 
 const script = readFileSync(new URL("../public/startup-view.js", import.meta.url), "utf8");
-const labels = { pinned: "Pinned", projects: "Projects", recent: "Recent", status: "Starting", projectFallback: "Project", navigation: "Nav", opensWhenReady: "Opens when ready", opening: "Opening {name}" };
+type Start = { electron?: boolean; hash?: string; storage?: Record<string, string>; cookie?: string };
 
-function run(snapshot: unknown, options: { electron?: boolean; hash?: string } = {}) {
-  const window = new Window({ url: `file:///app/index.html${options.hash ?? ""}` });
+function run(options: Start = {}) {
+  const window = new Window({ url: `http://localhost/index.html${options.hash ?? ""}` });
   if (options.electron !== false) Object.assign(window, { __LEGALWORK_ELECTRON__: {} });
-  if (snapshot !== undefined) window.localStorage.setItem("legalwork.startup-snapshot.v1", typeof snapshot === "string" ? snapshot : JSON.stringify(snapshot));
+  for (const [key, value] of Object.entries(options.storage ?? {})) window.localStorage.setItem(key, value);
+  if (options.cookie) window.document.cookie = options.cookie;
   window.eval(script);
-  return window.document;
+  return window;
 }
 
-const snapshot = {
-  version: 1, savedAt: 1, selectedProjectId: "ws_a", pinnedIds: ["c2"], labels,
-  projects: [{ id: "ws_a", name: "<img src=x onerror=alert(1)>", wiki: false, chats: [{ id: "c1", title: "<b>bold</b>", updated: 2 }, { id: "c2", title: "Pinned chat", updated: 1 }] }],
-};
+/** Every element as the browser sees it: tag, attributes and styles, in document order. */
+function outline(root: { querySelectorAll(selector: string): Iterable<{ tagName: string; attributes: Iterable<{ name: string; value: string }>; style: { cssText: string } }> }) {
+  return [...root.querySelectorAll("*")].map(element => [element.tagName,
+    [...element.attributes].filter(attribute => attribute.name !== "style").map(attribute => `${attribute.name}=${attribute.value}`).sort().join(" "),
+    element.style.cssText].join(" | "));
+}
 
-test("the saved view is drawn as plain text, never as markup", () => {
-  const document = run(snapshot);
-  const view = document.getElementById("lw-startup-static");
-  expect(view).not.toBeNull();
-  expect(document.querySelector("img")).toBeNull();
-  expect(document.querySelector("b")).toBeNull();
-  expect(view?.textContent).toContain("<img src=x onerror=alert(1)>");
-  expect(view?.textContent).toContain("<b>bold</b>");
-  expect([...document.querySelectorAll("[data-sidebar-project]")].map(row => row.getAttribute("data-sidebar-project"))).toEqual(["ws_a"]);
+function appOutline(sidebarOpen: boolean, sidebarWidth: number) {
+  const { document } = new Window();
+  document.body.innerHTML = renderToStaticMarkup(createElement(StartupSkeleton, { sidebarOpen, sidebarWidth, message: "" }));
+  return outline(document.body);
+}
+
+const view = (options?: Start) => run(options).document.getElementById("lw-startup-static");
+const sidebarWidth = (options: Start) => view(options)?.querySelector(".lw-chat-sidebar")?.getAttribute("style");
+
+test("the page draws the same frame as the app, so nothing moves when the app takes over", () => {
+  const closed = view({ cookie: "sidebar_state=false" });
+  const open = view({ storage: { "legalwork:ui-state:v1": JSON.stringify({ workspaceLeftSidebarWidth: 300 }) } });
+  if (!open || !closed) throw new Error("no start view");
+  expect(outline(open)).toEqual(appOutline(true, 300));
+  expect(outline(closed)).toEqual(appOutline(false, 220));
+  expect(open.querySelector(".lw-chat-sidebar")).not.toBeNull();
+  expect(closed.querySelector(".lw-chat-sidebar")).toBeNull();
 });
 
-test("a click only remembers what to open", () => {
-  const document = run(snapshot);
-  const button = document.querySelector('[data-sidebar-project="ws_a"] button');
-  if (!button || !("click" in button) || typeof button.click !== "function") throw new Error("no project button");
-  button.click();
-  const view = document.getElementById("lw-startup-static");
-  expect(view?.getAttribute("data-intent-workspace")).toBe("ws_a");
-  expect(view?.textContent).toContain("Opens when ready");
+test("the sidebar gets the width the app will use", () => {
+  expect(sidebarWidth({})).toContain("width: 220px");
+  expect(sidebarWidth({ storage: { "legalwork:ui-state:v1": JSON.stringify({ workspaceLeftSidebarWidth: 9999 }) } })).toContain("width: 420px");
+  expect(sidebarWidth({ storage: { "legalwork:ui-state:v1": "{}", "legalwork.workspace-shell.left-width.v1": "250" } })).toContain("width: 250px");
+  expect(sidebarWidth({ storage: { "legalwork:ui-state:v1": "{damaged" }, cookie: "sidebar_state=false" })).toContain("width: 220px");
 });
 
-test("nothing is drawn outside the main desktop window or from a damaged or older snapshot", () => {
-  expect(run(snapshot, { electron: false }).getElementById("lw-startup-static")).toBeNull();
-  expect(run(snapshot, { hash: "#/workspace/ws_a/session" }).getElementById("lw-startup-static")).toBeNull();
-  expect(run("{damaged").getElementById("lw-startup-static")).toBeNull();
-  expect(run({ ...snapshot, labels: undefined }).getElementById("lw-startup-static")).toBeNull();
-  expect(run({ ...snapshot, projects: [{ id: 3 }] }).getElementById("lw-startup-static")).toBeNull();
+test("the frame shows no saved content, and the names an earlier version kept are deleted", () => {
+  const storage = { "legalwork.startup-snapshot.v1": JSON.stringify({ projects: [{ id: "ws_a", name: "Project Alpha", chats: [{ id: "c1", title: "Chat one" }] }] }) };
+  const window = run({ storage });
+  expect(window.document.getElementById("lw-startup-static")?.textContent).toBe("");
+  expect(window.localStorage.getItem("legalwork.startup-snapshot.v1")).toBeNull();
+  expect(run({ storage, electron: false }).localStorage.getItem("legalwork.startup-snapshot.v1")).toBeNull();
+});
+
+test("nothing is drawn outside the main desktop window", () => {
+  expect(view({ electron: false })).toBeNull();
+  expect(view({ hash: "#/workspace/ws_a/session" })).toBeNull();
+  expect(view({ hash: "#/home" })).not.toBeNull();
 });
