@@ -82,6 +82,8 @@ export async function isWindowsCloudFolder(path: string, userHome: string): Prom
 }
 
 const TRESORIT_DRIVE = /^\\\\[^\\]+\.drive\.tresorit\.com\\/i;
+/** A mapped drive's address is Tresorit Drive's: \\tresoritdrive_<id>.drive.tresorit.com\Tresorit Drive(<id>). */
+export const isTresoritDrive = (address: string) => TRESORIT_DRIVE.test(address);
 // Fixed code only, no input. One "letter|address" line per network drive.
 const networkDrivesScript = "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' | ForEach-Object { $_.DeviceID + '|' + $_.ProviderName }";
 let tresoritDrives: { at: number; roots: Promise<string[]> } | null = null;
@@ -113,12 +115,12 @@ function registeredRoot(root: string, env: NodeJS.ProcessEnv): string | null {
  * or the app: its registration name and root. Reads the registry and folder
  * names only, as the cloud check does.
  */
-export async function windowsCloudRoots(userHome: string): Promise<{ name: string; root: string }[]> {
+export async function windowsCloudRoots(userHome: string): Promise<{ name: string; root: string; partial?: true }[]> {
   const native = windowsNative();
   if (!native) return [];
   const env = scriptEnv(userHome);
-  const roots: { name: string; root: string }[] = [];
-  const add = (name: string, root: string | null) => { const at = root && registeredRoot(root, env); if (at) roots.push({ name, root: at }); };
+  const roots: { name: string; root: string; partial?: true }[] = [];
+  const add = (name: string, root: string | null, partial?: true) => { const at = root && registeredRoot(root, env); if (at) roots.push({ name, root: at, ...(partial ? { partial } : {}) }); };
   const sid = native.currentUserSid();
   for (const provider of native.registrySubkeys("HKLM", SYNC_ROOTS) ?? []) {
     const parts = provider.split("!");
@@ -133,7 +135,8 @@ export async function windowsCloudRoots(userHome: string): Promise<{ name: strin
   const box = win32.join(env.USERPROFILE ?? "", "Box");
   if (existsSync(box)) add("Box", box);
   const tresorit = win32.join(env.USERPROFILE ?? "", "Tresorit");
-  if (existsSync(win32.join(env.LOCALAPPDATA ?? "", "Tresorit")) && existsSync(tresorit)) add("Tresorit", tresorit);
+  // Only the tresors chosen to sync to this computer: Tresorit Drive has them all.
+  if (existsSync(win32.join(env.LOCALAPPDATA ?? "", "Tresorit")) && existsSync(tresorit)) add("Tresorit", tresorit, true);
   // Tresorit Drive, by its drive letter and by the address paths resolve to.
   for (const root of await tresoritDriveRoots()) roots.push({ name: "Tresorit", root });
   return roots;

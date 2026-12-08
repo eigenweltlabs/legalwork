@@ -5,6 +5,7 @@ import * as os from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { cloudProbeTtlMs, configuredCloudRoots, forgetCloudFolderAnswers, isCloudFolder, isMacCloudFolder, isWithinCloudRoot, rememberedCloudProbe, syncClientRoots } from "./cloud-folder.js";
+import { isTresoritDrive } from "./cloud-folder-windows.js";
 
 test("File Provider folders include their nested projects and fully local contents", () => {
   expect(isMacCloudFolder("/Users/test/Library/CloudStorage/OneDrive-Firm/Matters", "/Users/test")).toBe(true);
@@ -296,4 +297,10 @@ test.skipIf(process.platform !== "darwin")("cloud folders are found in the user'
     else process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME = previous;
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a mapped drive is Tresorit Drive by its address, whatever its letter", () => {
+  expect(isTresoritDrive("\\\\tresoritdrive_0123abcd.drive.tresorit.com\\Tresorit Drive(0000-1111)")).toBe(true);
+  expect(isTresoritDrive("\\\\fileserver\\matters")).toBe(false);
+  expect(isTresoritDrive("\\\\fileserver\\drive.tresorit.com")).toBe(false);
 });

@@ -7,7 +7,7 @@ Select **Files** in the left navigation to see all your documents in one place, 
 The locations are:
 
 - **LegalStorage**: your firm's document storage. See [LegalStorage](#legalstorage).
-- Your network drives and the folders of sync apps on this computer, such as SharePoint, OneDrive, Google Drive or Tresorit.
+- Your network drives and the folders of sync apps on this computer, such as SharePoint, OneDrive, Google Drive or Tresorit. Tresorit appears when Tresorit Drive is on, with all your tresors. Its sync folder holds only the tresors synced to this computer, so it is not listed; choose it with **Choose a folder** if you need it.
 - Every storage you connected under **Settings > Integrations**.
 
 Projects are not folders here. A project connects to the folders it works with, for example a folder in LegalStorage. See [Projects and sharing](projects-sharing.md).

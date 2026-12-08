@@ -69,8 +69,9 @@ async function findDiskLocations(): Promise<DiskLocation[]> {
     const path = await real(root);
     if (!found.some((item) => item.root === path)) found.push({ id: `${DISK_PREFIX}${Buffer.from(path).toString("base64url")}`, name, service, root: path });
   };
-  for (const mount of await networkMounts()) await add(mount.root, mount.volume, NETWORK_DRIVE);
-  const clouds = await cloudRoots();
+  for (const mount of await networkMounts()) await add(mount.root, mount.service ?? mount.volume, mount.service ?? NETWORK_DRIVE);
+  // Not a sync folder with only some of the service's folders (Tresorit's), nor a drive's address: it is listed by its letter.
+  const clouds = (await cloudRoots()).filter((cloud) => !cloud.partial && !cloud.root.startsWith("\\\\"));
   for (const cloud of clouds) await add(cloud.root, clouds.filter((item) => item.service === cloud.service).length > 1 ? `${cloud.service} (${basename(cloud.root)})` : cloud.service, cloud.service);
   return found;
 }

@@ -188,8 +188,11 @@ export async function isCloudFolder(path: string, options: { fresh?: boolean } =
   return await rememberedCloudProbe(process.platform === "win32" ? canonical.toLowerCase() : canonical, () => osCloudProbe(canonical), options.fresh);
 }
 
-/** A sync app's folder on this computer: the service, and where its files start. */
-export type CloudRoot = { service: string; root: string };
+/**
+ * A sync app's folder on this computer: the service, and where its files
+ * start. `partial`: it holds only the folders chosen for this computer.
+ */
+export type CloudRoot = { service: string; root: string; partial?: true };
 
 /**
  * The service a sync folder belongs to, from its folder or registration
@@ -215,7 +218,7 @@ export async function cloudRoots(): Promise<CloudRoot[]> {
     }
     roots.push({ service: "iCloud Drive", root: posix.join(userHome, "Library", "Mobile Documents", "com~apple~CloudDocs") });
   }
-  if (process.platform === "win32") roots.push(...(await windowsCloudRoots(userHome).catch(() => [])).map(({ name, root }) => ({ service: cloudService(name), root })));
+  if (process.platform === "win32") roots.push(...(await windowsCloudRoots(userHome).catch(() => [])).map(({ name, ...root }) => ({ service: cloudService(name), ...root })));
   for (const root of await configuredCloudRoots(process.platform, userHome, process.env)) roots.push({ service: cloudService(basename(root)), root });
   return roots;
 }

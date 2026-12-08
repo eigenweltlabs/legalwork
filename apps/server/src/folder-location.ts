@@ -4,7 +4,7 @@ import { basename, join, posix, relative, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { ProjectFolderLocation } from "@legalwork/types/workspace";
 import { cloudPlace, cloudRoots, isCloudFolder } from "./cloud-folder.js";
-import { recentAnswer } from "./cloud-folder-windows.js";
+import { isTresoritDrive, recentAnswer } from "./cloud-folder-windows.js";
 
 const exec = promisify(execFile);
 
@@ -154,14 +154,17 @@ export async function isNetworkFolder(path: string, maxAgeMs = 60_000): Promise<
   }
 }
 
-/** The network shares this computer has connected now, and where: mount points, or mapped drive letters. */
-export async function networkMounts(): Promise<{ share: Share; root: string; volume: string }[]> {
+/**
+ * The network shares this computer has connected now, and where: mount points,
+ * or mapped drive letters. `service`: a sync app's own drive (Tresorit Drive).
+ */
+export async function networkMounts(): Promise<{ share: Share; root: string; volume: string; service?: string }[]> {
   try {
     if (process.platform === "win32") {
       return (await recentAnswer(drives, "*", () => powershell(drivesScript))).split(/\r?\n/).flatMap((line) => {
         const [drive, provider] = line.trim().split("|");
         const share = /^[A-Za-z]:$/.test(drive ?? "") && provider ? shareFromUnc(provider) : null;
-        return share ? [{ share, root: `${drive.toUpperCase()}\\`, volume: drive.toUpperCase() }] : [];
+        return share ? [{ share, root: `${drive.toUpperCase()}\\`, volume: drive.toUpperCase(), ...(isTresoritDrive(provider) ? { service: "Tresorit" } : {}) }] : [];
       });
     }
     const { stdout } = await exec("/bin/df", ["-P"], { timeout: 5_000 });
