@@ -30,6 +30,8 @@ When you send a message with a document from Memory Drive, the composer clears i
 
 Office-format rendering is editor-dependent. Complex Word layouts, spreadsheets and presentations should be checked in the target Office application when fidelity matters. Supporting a file extension is not a guarantee that every feature of that format is editable.
 
+Open an audio or video file from **Memory Drive** or its file card in chat to use the player. Choose **Playback speed** to select a rate from 0.5× to 2×. For video, choose **Fullscreen** to enlarge the player; the playback-speed menu remains available there. Choose **Exit fullscreen** to return to the document panel. You can also focus the speed control and use the arrow keys and **Enter** to choose a rate.
+
 Document requests for the same file run in order. **Stop** cancels requests that are still waiting; already applied changes may finish saving and remain available for review. A timed-out document request does not mean the document is closed.
 
 ## Word review

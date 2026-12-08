@@ -126,7 +126,7 @@ export function MediaPreview({ kind, src, title }: { kind: "audio" | "video"; sr
                 if (media.current && speed !== null) media.current.playbackRate = speed;
               }}>
                 <SelectTrigger size="sm" aria-label={t("media.playback_speed")} className="px-2 text-xs"><SelectValue /></SelectTrigger>
-                <SelectContent side="top" align="end" className="min-w-20">
+                <SelectContent portalContainer={container} side="top" align="end" className="min-w-20">
                   {[0.5, 0.75, 1, 1.25, 1.5, 2].map((speed) => <SelectItem key={speed} value={speed}>{speed}×</SelectItem>)}
                 </SelectContent>
               </Select>
