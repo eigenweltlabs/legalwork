@@ -110,7 +110,21 @@ async function prompt(client: OpenCodeClient, directory: string, modelID: string
   const completed = await client.session.get({ sessionID: session.id });
   const diagnostic = completed.outcome === "failed" ? JSON.stringify(await client.message.list({ sessionID: session.id })) : undefined;
   expect(completed.outcome, diagnostic).toBe("succeeded");
+  return session;
 }
+
+test.skipIf(!binary)("a follow-up suggestion repeats the chat's last request before its own instruction, so it reads that request's prompt cache", async () => {
+  await fixture(async ({ client, config, captures }) => {
+    const session = await prompt(client(), config.workspaces[0]!.path, "temperature-unsupported");
+    const chat = captures.filter(request => request.sessionID === session.id && request.primary).at(-1);
+    await client().session.generate({ sessionID: session.id, prompt: "Suggest a follow-up." });
+    const suggestion = captures.at(-1);
+    if (!chat || !suggestion || suggestion === chat) throw new Error("Both requests must reach the provider.");
+    expect(suggestion.body.tools).toEqual(chat.body.tools);
+    expect(suggestion.body.messages.slice(0, chat.body.messages.length)).toEqual(chat.body.messages);
+    expect(JSON.stringify(suggestion.body.messages.at(-1))).toContain("Suggest a follow-up.");
+  });
+}, 60_000);
 
 test.skipIf(!binary)("a project registered after native engine startup admits its first new chat", async () => {
   await fixture(async ({ client, config, captures }) => {

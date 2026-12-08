@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin";
 import { z } from "zod";
-import { isNativeReviewWorker } from "./native-review-worker.js";
+import { isNativeReviewWorker, registerModelContext } from "./native-review-worker.js";
 import { nativeTool, nativeToolSignal } from "./native-tool.js";
 import { serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 import { sharedRead } from "../shared-engine-cache.js";
@@ -58,7 +58,7 @@ export default Plugin.define({ id: "legalwork.support", async setup(ctx) {
     });
     editor.add({ ...ticket, options: { permission: submit, codemode: false } });
   });
-  await ctx.session.hook("context", async event => {
+  await registerModelContext(ctx, async event => {
     if (await isNativeReviewWorker(ctx, event.sessionID, event.agent)) {
       delete event.tools[diagnostics];
       delete event.tools[submit];
