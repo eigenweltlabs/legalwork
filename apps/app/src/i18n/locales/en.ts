@@ -3382,7 +3382,7 @@ export default {
   "ocr.status_not-installed": "Not downloaded",
   "ocr.status_unsupported": "Unavailable here",
   "ocr.status_missing-key": "API key missing",
-  "ocr.status_disabled": "Not included in your firm's plan or regions",
+  "ocr.status_disabled": "Not available for your firm",
   "ocr.status_unavailable": "Cloud OCR is unavailable",
   "ocr.status_disconnected": "Sign in to use cloud OCR",
   "ocr.cloud_managed_description": "Uses your Eigenwelt account; no separate key. Google processes pages in memory in this region. Each page counts toward your usage.",

@@ -108,7 +108,7 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
       const selected = value.remote.models.find(item => item.model === model);
       if (!selected) throw new OcrError("server-failed", "Your Eigenwelt account does not offer this region's cloud OCR. Choose the other Google Document OCR model.");
       if (!selected.available) throw unavailable();
-      if (!selected.enabled) throw new OcrError("server-failed", "Your organization's plan or region settings do not include cloud OCR.");
+      if (!selected.enabled) throw new OcrError("server-failed", "Cloud OCR is not available for your firm. An administrator can check it on the Eigenwelt Models page.");
       const image = Buffer.from(await gatewayPng(page)).toString("base64");
       const body = JSON.stringify({ model, document: { type: "image_url", image_url: `data:image/png;base64,${image}` } });
       for (let attempt = 0; ; attempt++) {
@@ -136,7 +136,7 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
         }
         if (response.status === 401 || response.status === 403) {
           cached = undefined;
-          throw new OcrError("server-failed", "Your Eigenwelt account cannot use cloud OCR right now. Check your subscription and your firm's region settings.");
+          throw new OcrError("server-failed", "Your Eigenwelt account cannot use cloud OCR right now. An administrator can check it on the Eigenwelt Models page.");
         }
         if (response.status === 402) throw new OcrError("server-failed", "Your Eigenwelt usage limit is reached. Cloud OCR resumes when usage is available again.");
         if (response.status === 413) throw new OcrError("invalid-input", "This page image is too large for cloud OCR.");

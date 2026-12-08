@@ -124,7 +124,7 @@ test("busy and failed-before-charge answers are retried; refusals and lost answe
 test("disabled, other-region and foreign-gateway configurations never receive a page or the key", async () => {
   const disabled = await fixture();
   disabled.state.models = [{ ...disabled.eu, enabled: false }];
-  await expect(disabled.runtime.recognize("google-document-ocr-eu", await page(), context())).rejects.toThrow("do not include cloud OCR");
+  await expect(disabled.runtime.recognize("google-document-ocr-eu", await page(), context())).rejects.toThrow("not available for your firm");
   await expect(disabled.runtime.recognize("google-document-ocr-us", await page(), context())).rejects.toThrow("other Google Document OCR");
   expect(disabled.state.gateway).toHaveLength(0);
 

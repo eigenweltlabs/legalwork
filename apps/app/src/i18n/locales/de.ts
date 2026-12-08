@@ -3385,7 +3385,7 @@ const de = {
   "ocr.status_not-installed": "Nicht heruntergeladen",
   "ocr.status_unsupported": "Hier nicht verfügbar",
   "ocr.status_missing-key": "API-Schlüssel fehlt",
-  "ocr.status_disabled": "Nicht im Tarif oder in den Regionen Ihrer Kanzlei enthalten",
+  "ocr.status_disabled": "Für Ihre Kanzlei nicht verfügbar",
   "ocr.status_unavailable": "Cloud-OCR ist nicht verfügbar",
   "ocr.status_disconnected": "Melden Sie sich an, um Cloud-OCR zu nutzen",
   "ocr.cloud_managed_description": "Nutzt Ihr Eigenwelt-Konto, ohne eigenen Schlüssel. Google verarbeitet die Seiten im Arbeitsspeicher in dieser Region. Jede Seite zählt zu Ihrer Nutzung.",
