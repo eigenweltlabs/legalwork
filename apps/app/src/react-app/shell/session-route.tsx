@@ -183,7 +183,9 @@ import { appMentionInstruction } from "@/react-app/domains/session/surface/compo
 import { useProjectTemplateCatalog } from "@/react-app/domains/workspace/project-template-catalog";
 import { CreateProjectModal, type CreateProjectInput } from "@/react-app/domains/workspace/create-project-modal";
 import { NewChatDialog } from "@/react-app/domains/session/sidebar/new-chat-dialog";
+import { engineReloadInFlight } from "@/react-app/domains/connections/provider-auth/store";
 import { useSessionProviderAuth } from "@/react-app/domains/connections/provider-auth/use-session-provider-auth";
+import { useServedModelsReload } from "@/react-app/domains/connections/use-served-models-reload";
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
 import { EngineProjectRecovery } from "@/react-app/domains/workspace/engine-project-approval";
 import { SyncProviderSetup } from "@/react-app/domains/connections/provider-auth/sync-provider-setup";
@@ -1143,19 +1145,8 @@ export function SessionRoute() {
     activeReloadBlockingSessions.length,
     sessionProviderAuthStore,
   ]);
-  // Live model list: on the Eigenwelt platform an admin turns models on and
-  // off for the whole firm. Every entitlements poll (every few minutes and
-  // when the window regains focus) makes the server re-pull the firm's list
-  // and rebuild the engine config; the response says which model ids that
-  // config now serves. When the engine's live provider list differs, reload
-  // it once per poll, so the picker gains or loses the model and a
-  // selection on a model that went off is moved by the auto-select above.
-  // A reload that still leaves them apart (it raced a config rebuild) is
-  // retried on the next poll instead of never, which used to leave "Model no
-  // longer available" up until the window was reloaded. Skipped while a task
-  // runs (a dispose would interrupt it); the next poll retries.
-  const servedModelIds = eigenweltEntitlementsQuery.data?.servedModelIds;
-  const servedModelIdsPolledAt = eigenweltEntitlementsQuery.dataUpdatedAt;
+  // Live model list: the engine is reloaded when its Eigenwelt models differ
+  // from the ones the server's config serves (see useServedModelsReload).
   const eigenweltModelsIncluded = hasEigenweltFeature(
     eigenweltEntitlementsQuery.data?.entitlements,
     "premium_models",
@@ -1166,25 +1157,18 @@ export function SessionRoute() {
     const eigenwelt = getConnectedProviderItems(list).find((provider) => provider.id === "eigenwelt");
     return Object.keys(eigenwelt?.models ?? {});
   }, [providerListQuery.data]);
-  const reloadedForServedModels = useRef<string | null>(null);
-  useEffect(() => {
-    if (!servedModelIds || !engineEigenweltModelIds || !eigenweltModelsIncluded) return;
-    const servedKey = [...servedModelIds].sort().join("\u0000");
-    const engineKey = [...engineEigenweltModelIds].sort().join("\u0000");
-    if (servedKey === engineKey) return;
-    const attempt = `${servedKey}\u0001${servedModelIdsPolledAt}`;
-    if (reloadedForServedModels.current === attempt) return; // one reload per poll
-    if (activeReloadBlockingSessions.length > 0) return; // don't disrupt a running task
-    reloadedForServedModels.current = attempt;
+  const reloadForServedModels = useCallback(() => {
     void sessionProviderAuthStore.refreshProviders({ dispose: true }).catch(() => undefined);
-  }, [
-    servedModelIds,
-    servedModelIdsPolledAt,
-    engineEigenweltModelIds,
-    eigenweltModelsIncluded,
-    activeReloadBlockingSessions.length,
-    sessionProviderAuthStore,
-  ]);
+  }, [sessionProviderAuthStore]);
+  useServedModelsReload({
+    servedModelIds: eigenweltEntitlementsQuery.data?.servedModelIds,
+    servedModelIdsPolledAt: eigenweltEntitlementsQuery.dataUpdatedAt,
+    engineModelIds: engineEigenweltModelIds,
+    modelsIncluded: eigenweltModelsIncluded,
+    blocked: activeReloadBlockingSessions.length > 0,
+    reloading: engineReloadInFlight,
+    reload: reloadForServedModels,
+  });
 
   // The plan screen. LegalWork has no free model tier: with neither an own
   // provider nor an Eigenwelt plan that includes the models, the screen lies
@@ -1575,6 +1559,8 @@ export function SessionRoute() {
         await openDesktopUrl(started.authorizeUrl);
         const result = await sessionProviderAuthStore.completeEigenweltSignIn(started.sessionId);
         if (!result.connected) throw new Error(result.message ?? t("providers.connect_failed"));
+        // The picker lists what the engine offers: wait for the account's models.
+        await result.providersReady;
         modelPicker.setQuery("eigenwelt");
         modelPicker.setOpen(true);
       },

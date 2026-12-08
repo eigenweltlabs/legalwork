@@ -19,7 +19,7 @@ test("native location reload refreshes the same catalog cache the composer obser
   await composer.refetch();
   expect(composer.getCurrentResult().data?.connected).toEqual([]);
   const store = createProviderAuthStore({ client: () => fixture.client, baseUrl: () => baseUrl, providers: () => [], providerDefaults: () => ({}), providerConnectedIds: () => [], disabledProviders: () => [], selectedWorkspaceDisplay: () => ({ id: "ws", name: "Workspace", path: directory, workspaceType: "local" }), selectedWorkspaceRoot: () => directory, runtimeWorkspaceId: () => null,
-    legalworkServer: { getSnapshot: () => ({ legalworkServerStatus: "disconnected", legalworkServerClient: null, legalworkServerCapabilities: null }) }, setProviders: () => {}, setProviderDefaults: () => {}, setProviderConnectedIds: () => {}, setDisabledProviders: () => {}, markOpencodeConfigReloadRequired: () => {} });
+    legalworkServer: { getSnapshot: () => ({ legalworkServerStatus: "disconnected", legalworkServerClient: null, legalworkServerCapabilities: null }) }, setProviders: () => {}, setProviderDefaults: () => {}, setProviderConnectedIds: () => {}, setDisabledProviders: () => {}, markOpencodeConfigReloadRequired: () => {}, reportEngineReloadFailure: () => {} });
   fixture.calls.splice(0);
   await store.refreshProviders({ dispose: true });
   expect(composer.getCurrentResult().data?.connected).toEqual(["openai"]);

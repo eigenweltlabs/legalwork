@@ -10,7 +10,7 @@ function storeAt(current: () => string) {
     selectedWorkspaceDisplay: () => ({ id: "ws", name: "Workspace", path: "/fixture", preset: "starter", workspaceType: "local", displayNameResolved: "Workspace" }),
     selectedWorkspaceRoot: () => "/fixture", runtimeWorkspaceId: () => "ws",
     legalworkServer: { getSnapshot: () => ({ legalworkServerStatus: "connected", legalworkServerClient: createLegalworkServerClient({ baseUrl: current() }), legalworkServerCapabilities: null }) },
-    setProviders: () => {}, setProviderDefaults: () => {}, setProviderConnectedIds: () => {}, setDisabledProviders: () => {}, markOpencodeConfigReloadRequired: () => {},
+    setProviders: () => {}, setProviderDefaults: () => {}, setProviderConnectedIds: () => {}, setDisabledProviders: () => {}, markOpencodeConfigReloadRequired: () => {}, reportEngineReloadFailure: () => {},
   });
 }
 

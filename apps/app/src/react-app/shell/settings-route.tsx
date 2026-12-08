@@ -704,8 +704,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             action: "updated",
           });
         },
+        reportEngineReloadFailure: reloadCoordinator.reportReloadFailure,
       }),
-    [legalworkServerStore, reloadCoordinator.markReloadRequired],
+    [legalworkServerStore, reloadCoordinator.markReloadRequired, reloadCoordinator.reportReloadFailure],
   );
   const extensionsStore = useMemo(
     () =>
