@@ -4,7 +4,7 @@ import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { z } from "zod";
 import type { OcrSettingsView } from "@legalwork/types/ocr";
 import { ApiError } from "../errors.js";
-import { createConfiguredOcrService, type CloudOcrRuntime, type CloudOcrStatus } from "./index.js";
+import { cloudOcrStatusMessage, createConfiguredOcrService, type CloudOcrRuntime, type CloudOcrStatus } from "./index.js";
 import { isLoopbackOcrEndpoint, OcrSettingsStore, serverEngineSchema, type OcrSettings, type ServerEngineSettings } from "./settings.js";
 import type { OcrSecretResolver } from "./server-engine.js";
 import { OcrRuntime, ocrTestPage } from "./runtime.js";
@@ -120,8 +120,10 @@ export class OcrManager {
       const settings = await this.store.read();
       const engine = settings.engines.find((item) => item.id === id);
       if (!engine) throw new ApiError(404, "ocr_not_found", "OCR model not found.");
-      if (engine.kind === "cloud-ocr" && await this.cloudStatus(engine.model) !== "ready")
-        throw new ApiError(403, "cloud_ocr_unavailable", "Sign in with your Eigenwelt account. Your firm's plan and region settings must include this cloud OCR model.");
+      if (engine.kind === "cloud-ocr") {
+        const status = await this.cloudStatus(engine.model);
+        if (status !== "ready") throw new ApiError(403, "cloud_ocr_unavailable", cloudOcrStatusMessage(status));
+      }
       if (engine.kind === "local" && !this.runtime.supported(engine.model)) throw new ApiError(400, "ocr_unsupported", "This model is not supported on this computer.");
       if (engine.kind === "local" && (this.startingInstall || this.runtime.busy || !await this.runtime.ready(engine.model)))
         throw new ApiError(400, "ocr_not_ready", "Download and finish setting up this model before using it as the default.");

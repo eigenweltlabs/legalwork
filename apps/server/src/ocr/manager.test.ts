@@ -148,6 +148,9 @@ test("managed cloud OCR: only the offered region shows, it needs a ready account
   expect(view.engines.map((engine) => engine.id)).toEqual(["local-fast", "local-quality", "cloud-google-eu"]);
   expect(view.engines[2]).toMatchObject({ kind: "cloud-ocr", managed: true, status: "disabled", keyConfigured: false });
   expect(view.engines[2].endpoint).toBeUndefined();
+  // Each state says what is missing: a firm that turned it off is not asked to sign in.
+  await expect(ocr.setDefault("cloud-google-eu")).rejects.toThrow("not available for your firm");
+  statuses["google-document-ocr-eu"] = "disconnected";
   await expect(ocr.setDefault("cloud-google-eu")).rejects.toThrow("Sign in");
 
   statuses["google-document-ocr-eu"] = "ready";

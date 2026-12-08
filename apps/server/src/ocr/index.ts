@@ -26,6 +26,16 @@ export type CloudOcrRuntime = {
 /** Pages the gateway may process at once for one member. Google's regional quota is shared by all firms. */
 export const CLOUD_OCR_CONCURRENT_PAGES = 4;
 
+/** Why a cloud OCR model cannot read pages now, and what the member can do. */
+export function cloudOcrStatusMessage(status: Exclude<CloudOcrStatus, "ready">): string {
+  switch (status) {
+    case "disconnected": return "Sign in with your Eigenwelt account to use cloud OCR.";
+    case "disabled": return "Cloud OCR is not available for your firm. An administrator can check it on the Eigenwelt Models page.";
+    case "not-offered": return "Your Eigenwelt account does not offer this region's cloud OCR. Choose the other Google Document OCR model.";
+    case "unavailable": return "Cloud OCR is currently unavailable. Try again later or choose another OCR model.";
+  }
+}
+
 function createCloudOcrEngine(engine: CloudEngineSettings, runtime: CloudOcrRuntime | undefined): OcrEngine {
   return {
     info: { id: engine.id, label: engine.label, model: engine.model, execution: "remote", regions: false,

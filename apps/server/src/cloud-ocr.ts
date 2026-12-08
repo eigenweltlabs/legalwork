@@ -8,7 +8,7 @@ import { nativeCanvas } from "./document-preparation/lazy-assets.js";
 import { CLOUD_OCR_MODELS } from "./ocr/settings.js";
 import { limitedJson } from "./ocr/server-engine.js";
 import { OcrError } from "./ocr/types.js";
-import type { CloudOcrRuntime, CloudOcrStatus } from "./ocr/index.js";
+import { cloudOcrStatusMessage, type CloudOcrRuntime, type CloudOcrStatus } from "./ocr/index.js";
 import type { OcrContent, OcrContext, OcrPage } from "./ocr/types.js";
 import type { ServerConfig } from "./types.js";
 
@@ -33,7 +33,7 @@ const CONFIGURATION_TTL_MS = 15_000;
 const RETRYABLE = new Set([429, 502, 503]);
 const RETRIES = 2;
 
-const unavailable = () => new OcrError("server-failed", "Cloud OCR is currently unavailable. Try again later or choose another OCR model.");
+const unavailable = () => new OcrError("server-failed", cloudOcrStatusMessage("unavailable"));
 
 /** PNG within the gateway's size limit. Rendered PDF pages already are; large or other images are re-encoded. */
 export async function gatewayPng(page: OcrPage, maxBytes = CLOUD_OCR_MAX_IMAGE_BYTES): Promise<Uint8Array> {
@@ -104,11 +104,11 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
       context.signal.throwIfAborted();
       let value;
       try { value = await account(); } catch { throw unavailable(); }
-      if (!value) throw new OcrError("server-failed", "Sign in with your Eigenwelt account to use cloud OCR.");
+      if (!value) throw new OcrError("server-failed", cloudOcrStatusMessage("disconnected"));
       const selected = value.remote.models.find(item => item.model === model);
-      if (!selected) throw new OcrError("server-failed", "Your Eigenwelt account does not offer this region's cloud OCR. Choose the other Google Document OCR model.");
+      if (!selected) throw new OcrError("server-failed", cloudOcrStatusMessage("not-offered"));
       if (!selected.available) throw unavailable();
-      if (!selected.enabled) throw new OcrError("server-failed", "Cloud OCR is not available for your firm. An administrator can check it on the Eigenwelt Models page.");
+      if (!selected.enabled) throw new OcrError("server-failed", cloudOcrStatusMessage("disabled"));
       const image = Buffer.from(await gatewayPng(page)).toString("base64");
       const body = JSON.stringify({ model, document: { type: "image_url", image_url: `data:image/png;base64,${image}` } });
       for (let attempt = 0; ; attempt++) {

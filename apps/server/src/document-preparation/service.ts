@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { PageStructure } from "@legalwork/types/document-structure";
 import { ReviewOcrSchema } from "../reviews/schema.js";
 import { ApiError } from "../errors.js";
-import { createConfiguredOcrService } from "../ocr/index.js";
+import { cloudOcrStatusMessage, createConfiguredOcrService } from "../ocr/index.js";
 import { OcrManager } from "../ocr/manager.js";
 import { languageSchema, OcrError } from "../ocr/types.js";
 import type { OcrEngineInfo } from "../ocr/types.js";
@@ -60,8 +60,9 @@ async function snapshot(ocr: OcrManager): Promise<Snapshot> {
   if (engine.kind === "local" && (ocr.runtime.busy || !await ocr.runtime.ready(engine.model)))
     throw new ApiError(400, "ocr_not_ready", "Download the selected OCR model in Settings → AI Providers, then retry the review.");
   if (engine.kind === "cloud-ocr") {
-    if (await ocr.cloud?.status(engine.model) !== "ready")
-      throw new ApiError(400, "ocr_not_ready", "Sign in with your Eigenwelt account to use the selected cloud OCR model, or choose another in Settings → AI Providers.");
+    const status = await ocr.cloud?.status(engine.model) ?? "not-offered";
+    if (status !== "ready")
+      throw new ApiError(400, "ocr_not_ready", `${cloudOcrStatusMessage(status)} To use another OCR model, choose it in Settings → AI Providers.`);
     // The managed engine resolves the account for each page; no key is pinned here.
     return {
       service: createConfiguredOcrService({ ...settings, engines: [engine] }, { localRuntime: ocr.runtime.local, resolveApiKey: async () => undefined, cloudRuntime: ocr.cloud }),
