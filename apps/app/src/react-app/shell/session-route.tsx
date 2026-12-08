@@ -1575,6 +1575,8 @@ export function SessionRoute() {
         await openDesktopUrl(started.authorizeUrl);
         const result = await sessionProviderAuthStore.completeEigenweltSignIn(started.sessionId);
         if (!result.connected) throw new Error(result.message ?? t("providers.connect_failed"));
+        // The picker lists what the engine offers: wait for the account's models.
+        await result.providersReady;
         modelPicker.setQuery("eigenwelt");
         modelPicker.setOpen(true);
       },
