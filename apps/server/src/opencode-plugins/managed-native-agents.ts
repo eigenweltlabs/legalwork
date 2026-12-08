@@ -8,7 +8,7 @@ import { watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { agentDefinitionsSchema } from "../native-agent-schema.js";
-import { resolveWorkspaceId, serverUrl, workspaceToolHeaders } from "./office-plugin-shared.js";
+import { engineLocationHeaders, serverUrl } from "./office-plugin-shared.js";
 import { nativeEvents } from "./native-events.js";
 
 /** The pinned native ConfigAgent fold, after source selection. Other native
@@ -44,14 +44,15 @@ export function foldNativeAgents(editor: AgentEditor, documents: readonly Config
   }
 }
 
-export async function registerNativeAgents(ctx: Plugin.Context) {
+/** `workspace` is the project's id from the settings file: the server's project list, as the engine's
+ * shared token sees it, leaves out the projects that belong to their owner alone. */
+export async function registerNativeAgents(ctx: Plugin.Context, workspace: string) {
   const controller = new AbortController(), watchers = new Map<string, FSWatcher>();
   const context = { directory: ctx.location.directory };
   const read = async () => {
-    const workspace = await resolveWorkspaceId(context, { requireDirectory: true });
     const url = new URL(serverUrl() + "/workspace/" + encodeURIComponent(workspace) + "/agents/definitions");
     url.searchParams.set("directory", context.directory);
-    const response = await fetch(url, { headers: await workspaceToolHeaders(context), signal: controller.signal });
+    const response = await fetch(url, { headers: engineLocationHeaders(), signal: controller.signal });
     if (!response.ok) throw new Error("Agent definitions unavailable (" + response.status + ")");
     return Schema.decodeUnknownSync(agentDefinitionsSchema)(await response.json());
   };

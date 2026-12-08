@@ -10,7 +10,8 @@ import { Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { nativeEvents } from "./native-events.js";
 import { expandCommandTemplate } from "./native-command-template.js";
-import { resolveWorkspaceId, serverUrl, workspaceToolHeaders } from "./office-plugin-shared.js";
+import { managedSettingsProjectId } from "../managed-engine-settings.js";
+import { engineLocationHeaders, resolveWorkspaceId, serverUrl, workspaceToolHeaders } from "./office-plugin-shared.js";
 
 const executionResult = Schema.Struct({ output: Schema.String, exitCode: Schema.Number, truncated: Schema.Boolean });
 export { commandSettingsRpc };
@@ -25,10 +26,13 @@ export const LegalWorkCommands = Plugin.define({
     const registrations: Array<{ dispose(): Promise<void> }> = [];
     const read = async () => {
       const context = { directory: ctx.location.directory };
-      const workspace = await resolveWorkspaceId(context, { requireDirectory: true });
+      // The settings file names every project the engine runs; the server's list, as the shared
+      // token sees it, leaves out the projects that belong to their owner alone.
+      const workspace = await managedSettingsProjectId(ctx.options.settingsPath, context.directory)
+        ?? await resolveWorkspaceId(context, { requireDirectory: true });
       const url = new URL(serverUrl() + "/workspace/" + encodeURIComponent(workspace) + "/commands/definitions");
       url.searchParams.set("directory", context.directory);
-      const response = await fetch(url, { headers: await workspaceToolHeaders(context) });
+      const response = await fetch(url, { headers: engineLocationHeaders() });
       if (!response.ok) throw new Error("Command definitions unavailable (" + response.status + "): " + await response.text());
       return Schema.decodeUnknownSync(commandDefinitionsSchema)(await response.json());
     };
