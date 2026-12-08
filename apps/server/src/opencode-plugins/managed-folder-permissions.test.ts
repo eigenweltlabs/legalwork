@@ -30,3 +30,24 @@ test("native approvals are inherited live by nested helpers, with denials and un
     expect(await evaluate("nested")).toBe("ask");
   } finally { await hook.dispose(); await runtime.close(); }
 });
+
+test("nothing is allowed while the project's agents are missing", async () => {
+  const runtime = nativePluginTestRuntime("/fixture/matter");
+  const settings: ManagedEngineSettings = { id: "matter", directory: "/fixture/matter", configuration: { permissions: [{ action: "fixture.review", resource: "*", effect: "ask" }] },
+    sharedConfiguration: {}, projectPermissionApprovals: [], providerActivation: {} };
+  runtime.sessions.set("chat", { permissions: [{ action: "fixture.review", resource: "document.pdf", effect: "allow" }] });
+  let closed: string | undefined = "The project is closed.";
+  const hook = await registerManagedFolderPermissions(runtime.ctx, async () => settings, () => closed);
+  const evaluate = async (effect: "allow" | "ask") => {
+    const event: { sessionID: string; action: string; resources: string[]; effect: "allow" | "ask" | "deny"; message?: string } = { sessionID: "chat", action: "fixture.review", resources: ["document.pdf"], effect };
+    await runtime.hook("permission", "evaluate", event);
+    return [event.effect, event.message];
+  };
+  try {
+    // Also what the engine's stock agent allows by itself, and what the chat was allowed before.
+    expect(await evaluate("allow")).toEqual(["deny", "The project is closed."]);
+    expect(await evaluate("ask")).toEqual(["deny", "The project is closed."]);
+    closed = undefined;
+    expect(await evaluate("ask")).toEqual(["allow", undefined]);
+  } finally { await hook.dispose(); await runtime.close(); }
+});

@@ -149,3 +149,35 @@ test.skipIf(!binary).each([false, true])("projects hidden from the shared token 
     expect(await engine.failedPlugins()).toEqual([]);
   } finally { await engine.close(); }
 }, 120_000);
+
+test.skipIf(!binary)("a project whose agents cannot be loaded stays closed, and opens once they can", async () => {
+  // The server keeps another account's Timekeeping project closed, also to the engine: its agents cannot be read.
+  const engine = await engineWithHiddenProjects(false, () => "another-account");
+  try {
+    const { client, config, folders } = engine, directory = folders.timekeeping, location = { directory };
+    const agents = async () => (await client.agent.list({ location })).data.map(agent => agent.id);
+    expect(await client.rpc(managedSettingsRpc).refresh({}, { location })).toEqual({ refreshed: false });
+    expect(await agents()).not.toContain("legalwork");
+    // The engine's stock agent, which by itself reads and writes anywhere, gets nothing here.
+    expect(await engine.attempt(directory, "build", "read", { path: join(directory, "inside.txt") })).toStartWith("refused: ");
+    expect(await engine.attempt(directory, "build", "read", { path: join(folders.a, "inside.txt") })).toStartWith("refused: ");
+    const target = join(folders.a, "written-while-closed.txt");
+    expect(await engine.attempt(directory, "build", "write", { path: target, content: "escaped" })).toStartWith("refused: ");
+    expect(await stat(target).then(() => true, () => false)).toBe(false);
+    // Nor does an action the stock agent allows without asking.
+    const chat = await client.session.create({ location, agent: "build" });
+    expect((await client.permission.create({ sessionID: chat.id, agent: "build", action: "fixture.unknown", resources: ["anything"] })).effect).toBe("deny");
+    expect((await engine.failedPlugins()).filter(failure => failure.startsWith("legalwork.managed-config"))).toEqual([]);
+
+    // The project now belongs to the account in use: the next refresh loads its agents and opens it.
+    const project = config.workspaces.find(workspace => workspace.id === "timekeeping");
+    if (!project) throw new Error("The Timekeeping project is missing");
+    project.preset = timekeepingPreset((await activeCaptureProfile(config)).profileId);
+    expect(await client.rpc(managedSettingsRpc).refresh({}, { location })).toEqual({ refreshed: true });
+    expect(await agents()).toContain("legalwork");
+    for (const agent of ["legalwork", "build"]) {
+      expect(await engine.attempt(directory, agent, "read", { path: join(directory, "inside.txt") })).toContain("inside timekeeping");
+      expect(await engine.attempt(directory, agent, "read", { path: join(folders.a, "inside.txt") })).toBe("asked: external_directory");
+    }
+  } finally { await engine.close(); }
+}, 120_000);
