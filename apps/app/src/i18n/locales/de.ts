@@ -3388,7 +3388,7 @@ const de = {
   "ocr.status_disabled": "Für Ihre Kanzlei nicht verfügbar",
   "ocr.status_unavailable": "Cloud-OCR ist nicht verfügbar",
   "ocr.status_disconnected": "Melden Sie sich an, um Cloud-OCR zu nutzen",
-  "ocr.cloud_managed_description": "Nutzt Ihr Eigenwelt-Konto, ohne eigenen Schlüssel. Google verarbeitet die Seiten im Arbeitsspeicher in dieser Region. Jede Seite zählt zu Ihrer Nutzung.",
+  "ocr.cloud_managed_description": "Standard, solange Ihre Kanzlei es anbietet; sonst liest Schnell · Lokal die Scans. Google verarbeitet die Seiten im Arbeitsspeicher in dieser Region, jede Seite zählt zu Ihrer Nutzung.",
   "ocr.download": "Modell herunterladen",
   "ocr.test": "Beispiel testen",
   "ocr.edit": "Bearbeiten",

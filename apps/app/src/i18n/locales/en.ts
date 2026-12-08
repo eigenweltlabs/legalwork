@@ -3385,7 +3385,7 @@ export default {
   "ocr.status_disabled": "Not available for your firm",
   "ocr.status_unavailable": "Cloud OCR is unavailable",
   "ocr.status_disconnected": "Sign in to use cloud OCR",
-  "ocr.cloud_managed_description": "Uses your Eigenwelt account; no separate key. Google processes pages in memory in this region. Each page counts toward your usage.",
+  "ocr.cloud_managed_description": "Default while your firm offers it; otherwise Fast · Local reads scans. Google processes pages in memory in this region, and each page counts toward your usage.",
   "ocr.download": "Download model",
   "ocr.test": "Test sample",
   "ocr.edit": "Edit",
