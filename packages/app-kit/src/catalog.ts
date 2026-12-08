@@ -25,6 +25,10 @@ export const KIT_ICONS = [
 ] as const;
 export type KitIconName = (typeof KIT_ICONS)[number];
 
+/** The rules LegalWork's deadline calculator knows (apps/server/src/calendar/deadline-rules.ts; the server's contract test holds this list to it). */
+export const KIT_DEADLINE_RULES = ["de-zpo-period", "de-bgb-event", "de-bgb-beginning", "de-zpo-517", "de-zpo-520", "ew-cpr-clear-days", "us-frcp-6-days"] as const;
+export type KitDeadlineRule = (typeof KIT_DEADLINE_RULES)[number];
+
 /** The types the signatures below use, as the skill shows them. */
 export const KIT_TYPES = `type Value = string | number | boolean | string[] | Money | Link[] | FileRef[] | null;
 type Money = { amountMinor: number; currency: string };      // build with money(12.5, "EUR")
@@ -79,6 +83,127 @@ type AppContext = {
   mode: "live" | "check";                            // "check": LegalWork is test-mounting the app; writes are refused
 };
 
+// A task of the member's task list (the Tasks page). Needs permissions.tasks in app.json.
+type TaskStatus = "open" | "in_progress" | "done" | "cancelled";
+type Task = {
+  id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: number;                // 0 none, 1 urgent, 2 high, 3 medium, 4 low
+  tags: string[];
+  dueDate: string | null;          // a day (YYYY-MM-DD) or an ISO date-time
+  assigneeUserId: string | null;
+  assigneeName: string | null;
+  projectId: string | null;        // the project it belongs to; null: the member's inbox
+  createdAt: string;
+  updatedAt: string;
+};
+// What create() and update() take. Only the keys given are set; null clears dueDate, assigneeUserId or projectId.
+type TaskValues = { title?: string; description?: string; status?: TaskStatus; priority?: number; tags?: string[]; dueDate?: string | null; assigneeUserId?: string | null; projectId?: string | null };
+type TaskListOptions = {
+  projectId?: string;              // only this project's tasks; left out: every project's and the inbox
+  status?: TaskStatus | TaskStatus[];   // only these; left out: all, done and cancelled too
+};
+
+// What the deadline calculator takes: the rule and the facts it needs. Which facts a rule needs is under
+// "Deadline rules" in this file. Ask the user for a fact you do not have; never fill one in yourself.
+type DeadlineInput = {
+  rule: ${KIT_DEADLINE_RULES.map((rule) => `"${rule}"`).join(" | ")};
+  triggerDate: string;             // YYYY-MM-DD: the day of service, of the event, or the first day of the period
+  source: string;                  // where the trigger date comes from, e.g. "Receipt of service of 3 March 2026"
+  duration?: number;               // how many units the period runs
+  unit?: "days" | "weeks" | "months" | "years";
+  direction?: "after" | "before";  // "after" unless the period runs back from the trigger
+  region?: string;                 // Germany: the Bundesland of the receiving court, e.g. "BY", "NW", "BE"
+  municipality?: string;           // Germany: the court's municipality, where a holiday depends on it
+  catholicMunicipality?: boolean;  // Bavaria: Assumption Day (15 August) is a holiday there
+  localCorpusChristi?: boolean;    // Saxony, Thuringia: Corpus Christi is a holiday there
+  appliesFinalDayAdjustment?: boolean;   // BGB periods: whether § 193 BGB applies
+  pronouncementDate?: string;      // §§ 517, 520 ZPO: the day the judgment was pronounced
+  judgmentComplete?: boolean;      // §§ 517, 520 ZPO: the judgment was served in complete form
+  supplementaryJudgment?: boolean; // §§ 517, 520 ZPO: a supplementary judgment exists (not supported)
+  extensionGrantedDate?: string;   // § 520 ZPO: the date to which the court extended the period
+  extensionSource?: string;        // § 520 ZPO: the order that granted the extension
+  filing?: "electronic" | "court-office" | "service";
+  cutoffTime?: string;             // HH:MM, where the filing is not electronic
+  triggerType?: "event" | "service";     // FRCP: what the period runs from
+  endIsEvent?: boolean;            // CPR: the period ends on an event (CPR 2.8(3))
+  serviceMethod?: "electronic" | "personal" | "mail" | "clerk" | "consented-other";   // FRCP 6(d)
+  additionalHolidays?: string[];   // days (YYYY-MM-DD) the court is closed besides the statutory ones; needs holidaySource
+  holidaySource?: string;          // the official source of those days
+  court?: string;                  // FRCP: the district court
+  courtCalendarConfirmed?: boolean;      // FRCP: the court's and state's holiday calendar was checked
+  stateHolidays?: string[];        // FRCP: state holidays
+  courtClosedDates?: string[];     // days the court office is closed
+  specialRuleOrOrder?: boolean;    // a special rule or court order applies (not supported: the calculator refuses)
+  timeZone?: string;               // the court's IANA time zone, where the rule has none of its own (FRCP)
+};
+// A calculated deadline and how it was reached. Show the trace and the sources with the day: they are the calculation.
+type DeadlineCalculation = {
+  rule: string;
+  deadlineDay: string;             // YYYY-MM-DD: the last day of the period
+  cutoff: string;                  // ISO date-time: the instant the deadline passes
+  timeZone: string;
+  trace: string[];                 // how the day was reached, step by step
+  sources: string[];               // the statutes and official calendars the rule rests on
+  skill: string;                   // the tested rules that calculated it
+  version: string;
+  input: Record<string, unknown>;  // the facts it was calculated from
+};
+type DeadlineRule = { rule: string; jurisdiction: string; timeZone: string | null; sources: string[] };
+
+// What the calendar holds on a day: an entry, a deadline, or a task that is due. Needs permissions.calendar.
+type CalendarEntry = {
+  id: string;                      // this occurrence; a repeating entry has one per day it falls on
+  itemId: string;                  // the entry (or task) behind it
+  kind: "event" | "deadline" | "journal" | "freebusy" | "task";
+  title: string;
+  start: string;                   // a day (YYYY-MM-DD) or a date-time
+  end: string | null;
+  allDay: boolean;
+  timeZone: string;
+  status: string;                  // an entry: "active", "completed" or "cancelled"; a due task: its task status
+  projectId: string | null;
+  projectName: string;
+  general: boolean;                // belongs to no project
+  verified: boolean;               // a member confirmed it; what an app adds says "Needs review" until then
+  recurring: boolean;
+  revision: number | null;         // what calendar.update, confirm and remove check; null for a due task
+  origin: "calculated" | "manual" | "imported" | "task";
+  calculation: DeadlineCalculation | null;   // for a calculated deadline: its calculation
+};
+type CalendarRange = {
+  from: string;                    // YYYY-MM-DD, included
+  to: string;                      // YYYY-MM-DD, not included; at most a year after from
+  scope?: "project" | "all";       // the project of the app's tab, or everything; left out: the project in a project tab, everything on a page of its own
+  projectId?: string;              // one project's calendar, whatever the app is open in
+};
+type CalendarEntryInput = {
+  title: string;
+  start: string;                   // a day (YYYY-MM-DD) for an all-day entry, or a date-time
+  end?: string | null;             // exclusive; the same kind of value as start
+  kind?: "event" | "deadline";     // "deadline" unless given
+  description?: string;
+  timeZone?: string;               // IANA; Europe/Berlin unless given
+  reminders?: number[];            // minutes before the entry; one day before unless given
+  projectId?: string | null;       // the project it belongs to; left out: the project of the app's tab, none on a page of its own; null: none
+};
+type CalendarDeadlineInput = { title: string; input: DeadlineInput; description?: string; reminders?: number[]; projectId?: string | null };
+// What calendar.update changes: only the keys you pass.
+type CalendarEntryValues = {
+  title?: string;
+  description?: string;
+  start?: string;                  // a calculated deadline moved by hand needs \`reason\`
+  end?: string | null;
+  timeZone?: string;
+  reminders?: number[];
+  status?: "active" | "completed" | "cancelled";   // "completed": done
+  reason?: string;                 // why a calculated deadline gets another day by hand; LegalWork keeps it with the entry
+  input?: DeadlineInput;           // calculate the deadline again from these facts; then leave out start, end, timeZone and reason
+};
+type Project = { id: string; name: string };
+
 type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 type IconName = ${KIT_ICONS.map((name) => `"${name}"`).join(" | ")};`;
 
@@ -103,13 +228,44 @@ db.object(objectId: string): Promise<ObjectDef>`,
     signature: `ui.toast(message: string, tone?: "neutral" | "success" | "warning" | "danger"): void
 ui.confirm(options: { title: string; description?: string; confirmLabel?: string; destructive?: boolean }): Promise<boolean>
 ui.openRecord(objectId: string, id: string): void     // opens the record in Back Office
-ui.setTitle(title: string): void                      // names the app's tab`,
-    description: "Things LegalWork does for the app: a toast in the app window, a confirmation dialog, opening a record in Back Office, naming the tab.",
+ui.openTask(id: string): void                         // opens the task (needs permissions.tasks)
+ui.setTitle(title: string): void                      // names the app's tab
+ui.askAssistant(prompt: string): Promise<void>        // only when the user asked for it: text for the chat beside the app`,
+    description: "Things LegalWork does for the app: a toast in the app window, a confirmation dialog, opening a record in Back Office or a task, naming the tab. askAssistant puts text into the message box of the project's chat beside the app; the member reads and sends it. Use it only when the user asked for the app to hand something to the assistant: an app does its own job itself (calculates, checks, tracks) and never sends the user back to the chat for it. It works in a project tab (useAppContext().project is set) and rejects with AppError \"unavailable\" elsewhere.",
+  },
+  {
+    name: "tasks", kind: "data",
+    signature: `tasks.list(options?: TaskListOptions): Promise<Task[]>
+tasks.get(id: string): Promise<Task | null>
+tasks.create(values: TaskValues & { title: string }): Promise<Task>
+tasks.update(id: string, patch: TaskValues): Promise<Task>   // only the keys you pass change`,
+    description: "The member's tasks, the ones of LegalWork's Tasks page: every project's and the inbox. Needs `\"tasks\": \"read\"` under permissions in app.json, `\"write\"` to create and change. Use them for what the user has to do; never keep to-dos in a Back Office object of the app's own. In a project's tab, create() puts the task into that project unless `projectId` says otherwise (`null`: the inbox). A task is finished with `update(id, { status: \"done\" })`. Show tasks with useTasks.",
+  },
+  {
+    name: "deadlines", kind: "data",
+    signature: `deadlines.calculate(input: DeadlineInput): Promise<DeadlineCalculation>
+deadlines.rules(): Promise<DeadlineRule[]>`,
+    description: "LegalWork's deadline calculator: tested rules for German (ZPO, BGB), English (CPR) and US federal (FRCP) civil deadlines, with weekends, the holidays of the court's place and the sources it rests on. Every legal deadline an app shows or saves is calculated here. Never calculate one with date arithmetic of your own: a period that ends on a holiday of the wrong Bundesland is a missed deadline. calculate() stores nothing and needs no permission. It rejects with AppError `invalid` when a fact is missing or no rule covers the case: show `message`, which says what is missing, and ask the user for it. Show the result with its `trace` and `sources`.",
+  },
+  {
+    name: "calendar", kind: "data",
+    signature: `calendar.list(range: CalendarRange): Promise<CalendarEntry[]>
+calendar.addDeadline(deadline: CalendarDeadlineInput): Promise<CalendarEntry>   // calculated by LegalWork from deadline.input
+calendar.add(entry: CalendarEntryInput): Promise<CalendarEntry>                 // a date the app gives
+calendar.update(entry: CalendarEntry, values: CalendarEntryValues): Promise<CalendarEntry>   // only the keys you pass change
+calendar.confirm(entry: CalendarEntry): Promise<CalendarEntry>                  // the member confirms it: no longer "Needs review"
+calendar.remove(entry: CalendarEntry): Promise<void>                            // to the Calendar's trash`,
+    description: "The member's calendar: entries, deadlines and due tasks, of their projects and of no project. Needs `\"calendar\": \"read\"` under permissions in app.json, `\"write\"` to add, change, confirm and remove. addDeadline() is how a legal deadline gets into the calendar: LegalWork calculates it from the same `input` as deadlines.calculate() and enters it with that calculation, so the entry can never hold another day than the rules give. add() is for an appointment or a date someone set (a hearing, a date the court fixed). An entry goes to the project of the app's tab; on a page of its own it belongs to no project and shows in the Calendar all the same. `projectId` names another project (offer the choice with useProjects), `null` none. What an app adds says Needs review until the member confirms it, in the Calendar or with confirm(). update(), confirm() and remove() take the entry as the app read it and reject with AppError `conflict` when it was saved since: the list re-reads by itself, so tell the user to look again. A deadline is done with `update(entry, { status: \"completed\" })`. To correct the facts of a calculated deadline pass `input`: LegalWork calculates it again. A calculated deadline moved by hand (`start`) needs `reason`. A due task (`kind: \"task\"`) is changed with tasks.update(entry.itemId, …).",
+  },
+  {
+    name: "projects", kind: "data",
+    signature: `projects.list(): Promise<Project[]>`,
+    description: "The member's projects, for letting them choose where an entry or a task belongs. Needs `\"calendar\"` or `\"tasks\"` under permissions in app.json. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.",
   },
   {
     name: "AppError", kind: "data",
     signature: `class AppError extends Error { code: "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "bad_request" | "unknown"; details?: unknown }`,
-    description: "What db calls throw. `scope`: the object is missing from app.json permissions. `forbidden`: the member may not do this. `invalid`: Back Office refused the values; show `message` to the user.",
+    description: "What the data calls throw. `scope`: app.json does not ask for it (the object under permissions.backOffice, or permissions.tasks or .calendar). `forbidden`: the member may not do this. `invalid`: LegalWork refused the values, or the deadline calculator the facts given; show `message` to the user. `conflict`: changed elsewhere since the app read it. `unavailable`: not now or not here, for example the calendar of the tab's project asked for on a page of its own.",
   },
   {
     name: "ConflictError", kind: "data",
@@ -132,6 +288,26 @@ ui.setTitle(title: string): void                      // names the app's tab`,
     name: "useObject", kind: "hook",
     signature: `useObject(objectId: string): { object: ObjectDef | null; loading: boolean; error: AppError | null }`,
     description: "The object's current definition from the firm's model: field labels, types and select options. Use it instead of hard-coding options.",
+  },
+  {
+    name: "useTasks", kind: "hook",
+    signature: `useTasks(options?: TaskListOptions): { tasks: Task[]; loading: boolean; error: AppError | null; reload(): void }`,
+    description: "Live list of the member's tasks. Re-reads when tasks change, here or through team sync. For the tasks of the project the app is open in: `useTasks({ projectId: useAppContext().project?.id })`.",
+  },
+  {
+    name: "useCalendar", kind: "hook",
+    signature: `useCalendar(range: CalendarRange): { entries: CalendarEntry[]; loading: boolean; error: AppError | null; reload(): void }`,
+    description: "Live list of what the calendar holds in a span of days, in order of time. Re-reads when the calendar or a due task changes.",
+  },
+  {
+    name: "useProjects", kind: "hook",
+    signature: `useProjects(): { projects: Project[]; loading: boolean; error: AppError | null }`,
+    description: "Live list of the member's projects, for a picker: `<Combobox options={projects.map((project) => ({ value: project.id, label: project.name }))} … />`.",
+  },
+  {
+    name: "useProjectRecords", kind: "hook",
+    signature: `useProjectRecords(objectId: string): { records: AppRecord[]; loading: boolean; error: AppError | null }`,
+    description: "The records of an object that the project of the app's tab is assigned to: its matter with `useProjectRecords(\"matters\")`, its client with `useProjectRecords(\"clients\")`. Use it to start from the matter the user is working on instead of asking them to pick it. Empty on a page of its own. The object must be under permissions.backOffice.",
   },
   {
     name: "useAppContext", kind: "hook",

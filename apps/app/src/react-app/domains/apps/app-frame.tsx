@@ -5,7 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { APP_FRAME_DOCUMENT, APP_FRAME_SANDBOX } from "@legalwork/app-kit/document";
 import {
   APP_BRIDGE, AppBridgeNoticeSchema,
-  type AppBridgeAsk, type AppBridgeBoot, type AppBridgeEvent, type AppBridgeResponse, type AppContext, type AppIssue, type AppSummary, type AppSurface,
+  type AppBridgeAsk, type AppBridgeBoot, type AppBridgeEvent, type AppBridgeResponse, type AppContext, type AppDataArea, type AppIssue, type AppLogEntry, type AppSummary, type AppSurface,
 } from "@legalwork/types/apps";
 
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -20,10 +20,11 @@ import { onSyncPoke } from "@/react-app/kernel/sync-events";
 import { backOfficePathFor } from "../back-office/back-office-navigation";
 import { usePanelTabDestination, useRequestPanelTab } from "../session/panel/panel-tab-destination";
 import { projectViewTab } from "../session/panel/panel-tab-store";
+import { askAssistantInProject } from "./app-ask-assistant";
 import { announceAppDataChanged, createAppBridge, onAppDataChanged } from "./app-bridge";
 import { useAppDataSetup, type AppDataSetup } from "./app-data";
 import { AppIcon } from "./app-icon";
-import { addLiveApp, createAppAsker } from "./app-live";
+import { addAppInTab, addLiveApp, createAppAsker } from "./app-live";
 import { createAppMount, type AppMountPhase } from "./app-mount";
 import { useApps } from "./app-queries";
 import { loadAppRuntime, type AppRuntime } from "./app-runtime";
@@ -59,12 +60,44 @@ export type AppFrameProps = {
 export function AppFrame(props: AppFrameProps) {
   const { apps, drafts, isLoading, error } = useApps(props.client);
   const app = (props.draft ? drafts : apps).find((item) => item.id === props.appId);
-  // Another server is another registry: everything mounts again.
-  if (app) return <MountedApp key={`${props.client.baseUrl}:${app.id}:${app.digest}`} {...props} app={app} />;
+  if (app && props.mode === "check") return <MountedApp key={versionKey(props.client, app)} {...props} app={app} />;
+  if (app) return <SwappingApp {...props} app={app} />;
   if (props.mode === "check") return null;
   return (
     <div className={cn("flex size-full min-h-0 flex-col bg-background", props.className)}>
       {isLoading ? <AppLoading /> : error ? <AppsLoadFailed baseUrl={props.client.baseUrl} /> : <AppUnavailable />}
+    </div>
+  );
+}
+
+// Another server is another registry: everything mounts again.
+const versionKey = (client: LegalworkServerClient, app: AppSummary) => `${client.baseUrl}:${app.id}:${app.digest}`;
+
+/**
+ * A new version (above all a preview the agent just changed) starts behind
+ * the one shown and takes its place once it has something to show: running,
+ * failed, or asking the member to set up its data. So the tab never goes
+ * blank between versions, and a version that is outdated again before it
+ * came up is dropped unseen. At most two frames: the one shown, the newest.
+ */
+function SwappingApp(props: AppFrameProps & { app: AppSummary }) {
+  const wanted = props.app;
+  const [shown, setShown] = useState(wanted);
+  // The same version with a newer summary (health, issues, a name saved): the frame shown follows it.
+  const current = versionKey(props.client, shown) === versionKey(props.client, wanted) ? wanted : shown;
+  const versions = current === wanted ? [wanted] : [current, wanted];
+  return (
+    <div className={cn("relative flex size-full min-h-0 flex-col bg-background", props.className)}>
+      {versions.map((version) => {
+        const front = version === current;
+        return (
+          // Keyed by version: the frame that comes to the front is the one that started behind, never a new one.
+          <div key={versionKey(props.client, version)} inert={!front} aria-hidden={!front || undefined}
+            className={front ? "flex size-full min-h-0 flex-col" : "pointer-events-none absolute inset-0 flex min-h-0 flex-col opacity-0"}>
+            <MountedApp {...props} app={version} className={undefined} onShowable={front ? undefined : () => setShown(version)} />
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -77,7 +110,13 @@ function AppLoading() {
   );
 }
 
-function MountedApp({ client, app, surface, project = null, workspaceId = null, mode = "live", draft = false, onTitle, onReady, onSettled, className }: AppFrameProps & { app: AppSummary }) {
+type MountedAppProps = AppFrameProps & {
+  app: AppSummary;
+  /** Behind the version shown: it has something to show now. */
+  onShowable?: () => void;
+};
+
+function MountedApp({ client, app, surface, project = null, workspaceId = null, mode = "live", draft = false, onTitle, onReady, onSettled, onShowable, className }: MountedAppProps) {
   const check = mode === "check";
   // A test mount goes ahead whatever the model has: it tests the app, and reads of what is missing fail cleanly.
   const setup = useAppDataSetup(client, app, !check);
@@ -114,9 +153,20 @@ function MountedApp({ client, app, surface, project = null, workspaceId = null, 
     };
   }, [failure]);
 
+  // This tab's mount tests the version: no hidden test mount repeats it.
+  const appId = app.id, digest = app.digest;
+  useEffect(() => (check ? undefined : addAppInTab(appId, digest)), [check, appId, digest]);
+  const show = useRef(onShowable);
+  show.current = onShowable;
+  // What the member must see even while it does not run: data to set up, a server out of reach, a load that failed.
+  const waiting = (setup.status !== "loading" && setup.status !== "ready") || failure !== null;
+  useEffect(() => {
+    if (waiting) show.current?.();
+  }, [waiting]);
+
   const running = loaded.data
     ? <RunningApp key={attempt} client={client} app={loaded.data.bundle.app} code={loaded.data.bundle.code} entry={loaded.data.bundle.entry} runtime={loaded.data.runtime} surface={surface} project={project} mode={mode}
-        draft={draft} workspaceId={workspaceId} onTitle={onTitle} onReady={onReady} onSettled={onSettled} onRetry={() => setAttempt((count) => count + 1)} />
+        draft={draft} workspaceId={workspaceId} onTitle={onTitle} onReady={onReady} onSettled={onSettled} onShowable={onShowable} onRetry={() => setAttempt((count) => count + 1)} />
     : null;
   if (check) return running;
   return (
@@ -185,7 +235,7 @@ function useAppContext(app: AppSummary, surface: AppSurface, project: AppProject
   }), [app.id, app.name, app.version, surface, projectId, projectName, theme, locale, mode]);
 }
 
-type RunningAppProps = Pick<AppFrameProps, "client" | "surface" | "onTitle" | "onReady" | "onSettled"> & {
+type RunningAppProps = Pick<MountedAppProps, "client" | "surface" | "onTitle" | "onReady" | "onSettled" | "onShowable"> & {
   app: AppSummary;
   draft: boolean;
   workspaceId: string | null;
@@ -204,7 +254,7 @@ type RunningAppProps = Pick<AppFrameProps, "client" | "surface" | "onTitle" | "o
  * handed text and plain data only: no token, no address of the local server,
  * nothing of this window it could call.
  */
-function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, surface, project, mode, onTitle, onReady, onSettled, onRetry }: RunningAppProps) {
+function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, surface, project, mode, onTitle, onReady, onSettled, onShowable, onRetry }: RunningAppProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -217,8 +267,8 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
   const [told, setTold] = useState(false);
   // The listener lives as long as the frame and reads what is current through this:
   // the window makes a new client for the same server whenever its route state refreshes.
-  const latest = useRef({ client, app, context, onTitle, onReady, onSettled, navigate, requestTab, inWorkbench });
-  latest.current = { client, app, context, onTitle, onReady, onSettled, navigate, requestTab, inWorkbench };
+  const latest = useRef({ client, app, draft, context, workspaceId, onTitle, onReady, onSettled, navigate, requestTab, inWorkbench });
+  latest.current = { client, app, draft, context, workspaceId, onTitle, onReady, onSettled, navigate, requestTab, inWorkbench };
   const booted = useRef(false);
   const asker = useRef<ReturnType<typeof createAppAsker> | null>(null);
   const baseUrl = client.baseUrl;
@@ -237,7 +287,10 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
       attached: () => frame.current?.isConnected === true,
     });
     const bridge = createAppBridge({
-      client: { backOffice: (path, options) => latest.current.client.backOffice(path, options) },
+      client: {
+        backOffice: (path, options) => latest.current.client.backOffice(path, options),
+        appData: (id, path, options) => latest.current.client.appData(id, path, options),
+      },
       app: latest.current.app,
       mode,
       context: () => latest.current.context,
@@ -253,11 +306,29 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
         if (latest.current.inWorkbench) latest.current.requestTab(projectViewTab("back-office", t("sidebar.backOffice"), path), { besideChat: true });
         else latest.current.navigate(path);
       },
-      onSaved: () => {
-        void queryClient.invalidateQueries({ queryKey: ["back-office", baseUrl] }, { cancelRefetch: false });
-        announceAppDataChanged();
+      // Beside the app in a project's workbench; from a page of its own, where LegalWork opens tasks.
+      openTask: (taskId, title) => latest.current.requestTab({ id: `task:${taskId}`, type: "task", taskId, label: title }, { besideChat: true }),
+      askAssistant: (prompt) => {
+        // Only a project's tab has a chat beside it.
+        const { workspaceId: project, inWorkbench } = latest.current;
+        return project !== null && inWorkbench && askAssistantInProject(project, prompt);
+      },
+      onSaved: (area) => {
+        // Tasks and the calendar reach this window's own views with the server's announcement of the change.
+        if (area === "records") void queryClient.invalidateQueries({ queryKey: ["back-office", baseUrl] }, { cancelRefetch: false });
+        announceAppDataChanged(area);
       },
     });
+    // What a preview writes to its console goes to its log, for the agent that builds it: once a second at most.
+    let lines: AppLogEntry[] = [];
+    let linesDue: ReturnType<typeof setTimeout> | null = null;
+    const sendLines = () => {
+      linesDue = null;
+      const entries = lines;
+      lines = [];
+      const { client: to, app: about } = latest.current;
+      if (entries.length) void to.appLog(about.id, { digest: about.digest, mode, entries }).catch(() => undefined);
+    };
     const onMessage = (event: MessageEvent) => {
       const source = frame.current?.contentWindow;
       // Only this app's own frame is heard, whatever else posts to the window, and only
@@ -278,24 +349,35 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
         reports.ready();
         latest.current.onReady?.();
       } else if (notice.data.notice === "issue") reports.issue(notice.data.issue);
-      else latest.current.onTitle?.(notice.data.title);
+      else if (notice.data.notice === "title") latest.current.onTitle?.(notice.data.title);
+      // A saved app's console is its own: only a preview's has a reader.
+      else if (latest.current.draft) {
+        lines.push(...notice.data.entries);
+        linesDue ??= setTimeout(sendLines, 1_000);
+      }
     };
     window.addEventListener("message", onMessage);
     // A hidden window pauses its reads (see kernel/sync-events.ts): the app hears of a change once, when the
     // window is shown again. While an assistant is at work the window counts as shown, so using an app goes on.
-    let changedWhileHidden = false;
-    const tellChanged = () => {
+    const changedWhileHidden = new Set<AppDataArea>();
+    const tellChanged = (areas: readonly AppDataArea[]) => {
       if (!booted.current) return;
-      changedWhileHidden = document.visibilityState === "hidden";
-      if (!changedWhileHidden) post({ lw: APP_BRIDGE, event: "db.changed" });
+      for (const area of areas) changedWhileHidden.add(area);
+      if (document.visibilityState === "hidden" || !changedWhileHidden.size) return;
+      post({ lw: APP_BRIDGE, event: "db.changed", areas: [...changedWhileHidden] });
+      changedWhileHidden.clear();
     };
-    const onShown = () => {
-      if (changedWhileHidden) tellChanged();
-    };
+    const onShown = () => tellChanged([]);
     document.addEventListener("visibilitychange", onShown);
     const stopData = onAppDataChanged(tellChanged);
     const stopPokes = onSyncPoke((poke) => {
-      if (poke.backOffice || poke.resync) announceAppDataChanged();
+      // A due task shows in the calendar, and a project's change may be to what it is assigned to.
+      const areas: AppDataArea[] = poke.resync ? ["records", "tasks", "calendar", "project"] : [
+        ...(poke.backOffice ? ["records" as const, "project" as const] : []),
+        ...(poke.tasks ? ["tasks" as const, "calendar" as const] : []),
+        ...(poke.projects ? ["calendar" as const, "project" as const] : []),
+      ];
+      if (areas.length) announceAppDataChanged(...areas);
     });
     return () => {
       window.removeEventListener("message", onMessage);
@@ -305,6 +387,8 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
       questions.dispose();
       asker.current = null;
       reports.dispose();
+      if (linesDue) clearTimeout(linesDue);
+      sendLines();
       booted.current = false;
     };
   }, [baseUrl, code, entry, runtime, mode, queryClient]);
@@ -320,6 +404,13 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
       ask: (method, params) => asker.current?.ask(method, params) ?? Promise.reject(new Error("The app was closed.")),
     });
   }, [running, workspaceId, draft, appId, appName, appVersion]);
+
+  const show = useRef(onShowable);
+  show.current = onShowable;
+  const started = mount.phase !== "starting";
+  useEffect(() => {
+    if (started) show.current?.();
+  }, [started]);
 
   // Theme, language or project changed under a running app.
   useEffect(() => {

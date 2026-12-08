@@ -15,8 +15,8 @@ const client = createLegalworkServerClient({ baseUrl: "http://fixture.invalid", 
 const app = (id: string, name: string, health: AppSummary["health"] = "ok"): AppSummary => ({
   id, name, description: "", version: "1.0.0", digest: "a".repeat(64),
   icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>',
-  surfaces: ["page"], permissions: { backOffice: { read: [], write: [] } }, data: { objects: [] },
-  origin: "local", sourcePath: null, registeredAt: "2026-12-01T09:00:00.000Z", health, issues: [], hub: null,
+  surfaces: ["page"], permissions: { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" }, data: { objects: [] },
+  origin: "local", registeredAt: "2026-12-01T09:00:00.000Z", health, issues: [], hub: null,
 });
 const APPS = [app("deadline-register", "Deadline register"), app("intake-form", "Intake form", "failing"), app("conflict-check", "Conflict check")];
 const noop = () => {};
@@ -104,4 +104,23 @@ test("Customize lists LegalWork's entries and pinned apps as one list, and ends 
   expect(button(main, "Reorder Deadline register").classes).toBe(button(main, "Reorder Home").classes);
   // "Add apps…" is the last row, below the reorderable list.
   expect(main.indexOf("Add apps…")).toBeGreaterThan(main.lastIndexOf("</ul>"));
+});
+
+test("Home, Projects, Workflows, Scheduled and Back Office stay on the rail and cannot be switched off in Customize", () => {
+  const saved = { ...DEFAULT_SHELL_CONFIG, navOrder: order, navHome: false, navBackOffice: false, navWikis: false };
+  const shown = entries(rail(saved)).map((entry) => entry.split(":")[0]);
+  for (const label of ["Home", "Projects", "Scheduled", "Workflows", "Back Office"]) expect(shown).toContain(label);
+  expect(shown).not.toContain("Wiki");
+  const html = render(saved, "/home", <SidebarCustomization client={client} workspaceId="project" onDone={noop} />);
+  const main = html.slice(html.indexOf("Main actions"), html.indexOf("Chat sidebar"));
+  const row = (label: string) => main.split("<button").find((part) => part.includes('role="checkbox"') && part.includes(`<span class="truncate">${label}</span>`)) ?? "";
+  for (const label of ["Home", "Projects", "Scheduled", "Workflows", "Back Office"]) {
+    expect(row(label)).toContain('aria-checked="true"');
+    expect(row(label)).toContain('aria-disabled="true"');
+    expect(row(label)).toContain('title="Always in the sidebar"');
+    // It still moves.
+    expect(main).toContain(`Reorder ${label}`);
+  }
+  expect(row("Wiki")).toContain('aria-checked="false"');
+  expect(row("Wiki")).not.toContain("aria-disabled");
 });

@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { AppSummary } from "@legalwork/types/apps";
+import type { AppDraft, AppSummary } from "@legalwork/types/apps";
 
 import { createLegalworkServerClient, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { resolveLegalworkConnection } from "../../shell/legalwork-connection";
 import { useDetachedWindow } from "../../shell/use-detached-window";
 import { AppFrame } from "./app-frame";
+import { appsInTabs, appVersionKey, subscribeAppsInTabs } from "./app-live";
 import { useApps } from "./app-queries";
 
 /** The server this window talks to, for what lives above the routes. Follows a server that comes up later or moves. */
@@ -33,10 +34,11 @@ export function useWindowClient(enabled: boolean): LegalworkServerClient | null 
 }
 
 /**
- * An app that only opens inside a project is tested inside one: the project
- * it was registered from when that is known, otherwise the first one.
+ * An app that only opens inside a project is tested inside one: a preview's
+ * own project, where the agent built it; otherwise the first one, since a saved
+ * app belongs to no project.
  */
-function useCheckProject(client: LegalworkServerClient | null, app: AppSummary | undefined) {
+function useCheckProject(client: LegalworkServerClient | null, app: AppSummary | AppDraft | undefined) {
   const wanted = Boolean(app && !app.surfaces.includes("page"));
   const projects = useQuery({
     queryKey: ["app-check-projects", client?.baseUrl],
@@ -44,8 +46,8 @@ function useCheckProject(client: LegalworkServerClient | null, app: AppSummary |
     queryFn: async () => (await client?.listWorkspaces())?.items ?? [],
   });
   if (!wanted) return { ready: true, project: null };
-  const source = app?.sourcePath;
-  const project = projects.data?.find((item) => source && item.path && source.startsWith(item.path)) ?? projects.data?.[0];
+  const own = app && "workspaceId" in app ? app.workspaceId : null;
+  const project = projects.data?.find((item) => item.id === own) ?? projects.data?.[0];
   return { ready: !projects.isPending, project: project ? { id: project.id, name: project.displayName || project.name || project.id } : null };
 }
 
@@ -75,9 +77,12 @@ export function AppCheckRunner() {
   const { apps, drafts } = useApps(client);
   // Each registered version is tried once per window, also when its result could not be delivered.
   const [tried, setTried] = useState<readonly string[]>([]);
+  // A version a tab starts is tested there: a preview the member watches while the agent changes it starts once, not twice.
+  const inTabs = useSyncExternalStore(subscribeAppsInTabs, appsInTabs, appsInTabs);
+  const untested = (app: AppSummary) => app.health === "unchecked" && !tried.includes(app.digest) && !inTabs.has(appVersionKey(app.id, app.digest));
   // Previews first: an agent is waiting to hear whether what it just built starts.
-  const preview = drafts.find((app) => app.health === "unchecked" && !tried.includes(app.digest));
-  const next = preview ?? apps.find((app) => app.health === "unchecked" && !tried.includes(app.digest));
+  const preview = drafts.find(untested);
+  const next = preview ?? apps.find(untested);
   const { ready, project } = useCheckProject(client, next);
   const idle = useIdleStart();
   if (!client || !next || !ready || !idle) return null;

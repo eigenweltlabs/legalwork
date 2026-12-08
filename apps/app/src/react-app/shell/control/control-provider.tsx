@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { integrationsRoute } from "../workspace-routes";
 
 export type LegalworkControlSideEffect = "none" | "navigation" | "mutation" | "external";
 
@@ -566,7 +567,7 @@ export function LegalworkRouteControlActions() {
       label: t("control.open_mcp_settings"),
       description: "Navigate to extension and MCP settings.",
       sideEffect: "navigation",
-      execute: () => navigate("/settings/extensions"),
+      execute: () => navigate(integrationsRoute()),
     },
     {
       id: "route.settings.skills",

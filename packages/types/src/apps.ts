@@ -9,6 +9,7 @@ import {
   type BackOfficeModel,
   type BackOfficeObject,
 } from "./back-office.js";
+import { CalendarDaySchema, CalendarValueSchema } from "./calendar.js";
 
 /**
  * LegalWork Apps: small web apps a member (usually through their agent) writes
@@ -86,6 +87,13 @@ export const AppObjectSchema = z.strictObject({
 export type AppField = z.infer<typeof AppFieldSchema>;
 export type AppObject = z.infer<typeof AppObjectSchema>;
 
+/** How far an app reaches into one of LegalWork's own areas. Writing includes reading. */
+export const AppAccessSchema = z.enum(["none", "read", "write"]);
+export type AppAccess = z.infer<typeof AppAccessSchema>;
+/** The areas of LegalWork besides Back Office that an app can ask for. */
+export const APP_AREAS = ["tasks", "calendar"] as const;
+export type AppArea = (typeof APP_AREAS)[number];
+
 export const AppPermissionsSchema = z.strictObject({
   backOffice: z.strictObject({
     read: z.array(identifier).max(100).default([])
@@ -93,13 +101,22 @@ export const AppPermissionsSchema = z.strictObject({
     write: z.array(identifier).max(100).default([])
       .describe("Back Office object IDs the app may create, change and archive records of. Writing includes reading."),
   }).default({ read: [], write: [] }),
+  tasks: AppAccessSchema.default("none")
+    .describe("The member's tasks. \"read\": list and read them. \"write\": also create and change them. Leave it out for an app that uses no tasks."),
+  calendar: AppAccessSchema.default("none")
+    .describe("The member's calendar: the calendars of their projects and the entries that belong to no project. \"read\": list entries. \"write\": also add, change, confirm and remove entries and deadlines. Leave it out for an app that uses no calendar. The deadline calculator itself needs no permission."),
 });
 export type AppPermissions = z.infer<typeof AppPermissionsSchema>;
+/** An app that touches nothing. */
+export const APP_NO_PERMISSIONS: AppPermissions = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" };
+
+/** How long an app's name may be. */
+export const APP_NAME_MAX = 60;
 
 export const AppManifestSchema = z.strictObject({
   id: AppIdSchema
     .describe("Stable ID: 3 to 64 lowercase letters, digits and hyphens. It names the app in the library, the sidebar and the Firm Hub."),
-  name: z.string().trim().min(1).max(60).describe("Name shown in the app library, the sidebar tooltip and the tab."),
+  name: z.string().trim().min(1).max(APP_NAME_MAX).describe("Name shown in the app library, the sidebar tooltip and the tab."),
   description: z.string().trim().max(300).default("").describe("One or two sentences on what the app is for."),
   version: z.string().regex(/^\d+\.\d+\.\d+$/).describe("Version as major.minor.patch. Raise it when you register a changed app."),
   runtime: z.literal(APP_RUNTIME).describe("The LegalWork app runtime this app is written for. Always 1."),
@@ -108,7 +125,7 @@ export const AppManifestSchema = z.strictObject({
   category: AppCategorySchema.default("other").describe("What the app is for; the App library sorts apps by it. intake: taking on clients and matters. matters: working a matter. deadlines: deadlines, dates and tasks. documents: drafting and document handling. compliance: KYC, conflicts, risk. billing: time, fees and invoices. clients: clients and contacts. calculators: calculations. knowledge: know-how and research. firm: running the firm. other: none of these."),
   surfaces: z.array(AppSurfaceSchema).min(1).max(2).default(["page"])
     .describe("Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With \"page\" it can also open as a page of its own, from the sidebar and the App library. List only \"project\" for an app that makes no sense without a project."),
-  permissions: AppPermissionsSchema.default({ backOffice: { read: [], write: [] } })
+  permissions: AppPermissionsSchema.default(APP_NO_PERMISSIONS)
     .describe("What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do."),
   data: z.strictObject({
     objects: z.array(AppObjectSchema).max(20).default([])
@@ -151,6 +168,10 @@ export function appCanRead(permissions: AppPermissions, objectId: string): boole
 export function appCanWrite(permissions: AppPermissions, objectId: string): boolean {
   return permissions.backOffice.write.includes(objectId);
 }
+/** Whether the app may read, or write, the member's tasks or the projects' calendars. */
+export function appMay(permissions: AppPermissions, area: AppArea, access: "read" | "write"): boolean {
+  return permissions[area] === "write" || (access === "read" && permissions[area] === "read");
+}
 
 /** Something the registry or the running app found: what is wrong, where, and how to put it right. */
 export const AppIssueSchema = z.strictObject({
@@ -170,7 +191,7 @@ export function appIssue(severity: AppIssue["severity"], code: string, message: 
 }
 
 /**
- * local: registered from a folder on this computer. firm: installed from the Firm Hub.
+ * local: the member's own, saved to their App library on this computer. firm: installed from the Firm App Store.
  * builtin: ships with LegalWork (listed by the app, never by the registry).
  */
 export const AppOriginSchema = z.enum(["local", "firm"]);
@@ -193,14 +214,22 @@ export const AppSummarySchema = z.strictObject({
   permissions: AppPermissionsSchema,
   data: z.strictObject({ objects: z.array(AppObjectSchema) }),
   origin: AppOriginSchema,
-  /** The folder a local app was registered from, to register it again after a change. */
-  sourcePath: z.string().nullable(),
   registeredAt: z.string().datetime(),
   health: AppHealthSchema,
   /** Warnings from registering it and what its mounts reported since. */
   issues: z.array(AppIssueSchema),
-  /** The Firm Hub item behind it: a firm app, or a local one its author shared. */
-  hub: z.strictObject({ id: z.string(), version: z.number().int().nonnegative() }).nullable(),
+  /** The Firm App Store item behind it: a firm app, or a local one its author published. */
+  hub: z.strictObject({
+    id: z.string(),
+    version: z.number().int().nonnegative(),
+    /**
+     * A local app's: the digest of the saved version it published. Another
+     * digest than the app's own means the saved app changed since and can be
+     * republished; null where that is not known (a firm app, or a publication
+     * from before this was recorded).
+     */
+    digest: z.string().regex(/^[a-f0-9]{64}$/).nullable().default(null),
+  }).nullable(),
 });
 export type AppSummary = z.infer<typeof AppSummarySchema>;
 
@@ -213,16 +242,62 @@ export type AppSummary = z.infer<typeof AppSummarySchema>;
 export const AppDraftSchema = AppSummarySchema.extend({
   /** The project the agent built it in: its preview opens there. */
   workspaceId: z.string().nullable(),
+  /** Its working copy, relative to that project, while LegalWork watches one: where an agent changes it. */
+  path: z.string().nullable().optional(),
 });
 export type AppDraft = z.infer<typeof AppDraftSchema>;
 
-export const AppListSchema = z.strictObject({ apps: z.array(AppSummarySchema), drafts: z.array(AppDraftSchema).default([]) });
+/** A working copy's path as the agent names it: relative to the project, forward slashes, no ./ and no trailing slash. */
+export function appCopyPath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "") || ".";
+}
+/** Where LegalWork writes a preview's log, in its working copy. Hidden: no part of the app, never synced, never a change to build. */
+export const APP_PREVIEW_LOG = ".legalwork/preview.log";
+/** The log of the preview built from the working copy at `path`, relative to the project. */
+export const appPreviewLog = (path: string) => `${appCopyPath(path)}/${APP_PREVIEW_LOG}`;
+
+/**
+ * A working copy LegalWork watches while an agent changes it: a moment after
+ * its files stop changing, it is checked again and becomes the preview. The
+ * latest of those builds, and where its log is.
+ */
+export const AppBuildSchema = z.strictObject({
+  /** The app the working copy holds. */
+  id: z.string(),
+  workspaceId: z.string(),
+  /** The working copy, relative to its project. */
+  path: z.string(),
+  /** What each build and each start of the preview found, and what the preview wrote to its console: a file of the working copy, relative to the project. */
+  log: z.string(),
+  /** building: being checked now. built: the latest check passed and is the preview (or what the library has). failed: the latest check did not pass, and the preview stays as it was. */
+  state: z.enum(["building", "built", "failed"]),
+  /** What the latest check found. */
+  issues: z.array(AppIssueSchema),
+  /** The app's files that changed since the build before, relative to the working copy, as the file system reported them. */
+  files: z.array(z.string()),
+  /** When the latest build started. */
+  at: z.string(),
+});
+export type AppBuild = z.infer<typeof AppBuildSchema>;
+
+export const AppListSchema = z.strictObject({ apps: z.array(AppSummarySchema), drafts: z.array(AppDraftSchema).default([]), builds: z.array(AppBuildSchema).default([]) });
 /**
  * What a frame needs to mount an app or its preview: the summary, the module
  * it starts (the manifest's `entry`) and the compiled modules.
  */
 export const AppBundleSchema = z.strictObject({ app: z.union([AppDraftSchema, AppSummarySchema]), entry: AppPathSchema, code: z.string() });
 export type AppBundle = z.infer<typeof AppBundleSchema>;
+
+/**
+ * The app folders a project holds under `Apps/`, whether LegalWork shows them
+ * or not: a preview the member discarded, or an app that came with the project.
+ * `id` and `name` are what its app.json says, null where that cannot be read.
+ */
+export const APPS_FOLDER = "Apps";
+export const AppFolderListSchema = z.strictObject({
+  folders: z.array(z.strictObject({ path: z.string(), id: z.string().nullable(), name: z.string().nullable() })),
+});
+export type AppFolderList = z.infer<typeof AppFolderListSchema>;
 
 /** `path` is absolute (from the app itself), or relative to the project `workspaceId` names (from an agent). */
 export const AppRegisterInputSchema = z.strictObject({
@@ -243,6 +318,38 @@ export const AppRegisterResultSchema = z.strictObject({
 });
 export type AppRegisterResult = z.infer<typeof AppRegisterResultSchema>;
 
+/**
+ * A working copy of a saved app, for the agent to change: the saved files
+ * written to a folder of the project (`Apps/<id>` unless `path` says
+ * otherwise). The member's Save makes a preview of it the new version, as
+ * long as nobody saved the app since the copy was made.
+ */
+export const AppCopyInputSchema = z.strictObject({
+  workspaceId: z.string().min(1).max(200),
+  /** Relative to the project. */
+  path: z.string().min(1).max(4096).optional(),
+  /** Overwrite a folder that holds other files. */
+  replace: z.boolean().default(false),
+  /** The chat whose agent changes the copy: its changes become a preview there. */
+  sessionId: z.string().min(1).max(200).optional(),
+});
+export const AppCopyResultSchema = z.strictObject({
+  app: AppSummarySchema,
+  /** The folder, relative to the project. */
+  path: z.string(),
+  files: z.number().int().nonnegative(),
+  /** The folder held other files, which the saved version replaced. */
+  replaced: z.boolean(),
+});
+export type AppCopyResult = z.infer<typeof AppCopyResultSchema>;
+
+/** Whether the firm has the saved version of a local app: not published, published and current, published with changes since, or not known. */
+export function publication(app: Pick<AppSummary, "origin" | "digest" | "hub">): "none" | "current" | "changed" | "unknown" {
+  if (app.origin !== "local" || !app.hub) return "none";
+  if (app.hub.digest === null) return "unknown";
+  return app.hub.digest === app.digest ? "current" : "changed";
+}
+
 /** What a mount of a registered snapshot found. `check` mounts are hidden and write nothing. */
 export const AppMountReportSchema = z.strictObject({
   digest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -251,6 +358,20 @@ export const AppMountReportSchema = z.strictObject({
   issues: z.array(AppIssueSchema).max(50),
 });
 export type AppMountReport = z.infer<typeof AppMountReportSchema>;
+
+/** What a running app wrote to its console, in order. */
+export const AppLogEntrySchema = z.strictObject({
+  level: z.enum(["debug", "log", "info", "warn", "error"]),
+  text: z.string(),
+});
+export type AppLogEntry = z.infer<typeof AppLogEntrySchema>;
+/** A preview's console, as its frames heard it: written to the preview's log for the agent that builds it. */
+export const AppLogInputSchema = z.strictObject({
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  mode: z.enum(["check", "live"]),
+  entries: z.array(AppLogEntrySchema).min(1),
+});
+export type AppLogInput = z.infer<typeof AppLogInputSchema>;
 
 /** An app's files as the Firm Hub carries them: sources only, checked and compiled again by every computer that installs it. */
 export const AppPackageSchema = z.strictObject({
@@ -297,6 +418,127 @@ export const AppContextSchema = z.strictObject({
 });
 export type AppContext = z.infer<typeof AppContextSchema>;
 
+// What the bridge carries of LegalWork's own areas. Each is the area's record as an app needs it:
+// nothing of how LegalWork syncs or stores it.
+
+export const AppTaskStatusSchema = z.enum(["open", "in_progress", "done", "cancelled"]);
+export type AppTaskStatus = z.infer<typeof AppTaskStatusSchema>;
+export const AppTaskSchema = z.strictObject({
+  id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  status: AppTaskStatusSchema,
+  /** 0 none, 1 urgent, 2 high, 3 medium, 4 low. */
+  priority: z.number().int().min(0).max(4),
+  tags: z.array(z.string()),
+  /** A day (YYYY-MM-DD) or an ISO date-time; null for none. */
+  dueDate: z.string().nullable(),
+  assigneeUserId: z.string().nullable(),
+  assigneeName: z.string().nullable(),
+  /** The project the task belongs to; null for one in the member's inbox. */
+  projectId: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AppTask = z.infer<typeof AppTaskSchema>;
+/** The fields of a task an app sets. Only those given change. */
+export const AppTaskValuesSchema = z.strictObject({
+  title: z.string().trim().min(1).max(1000).optional(),
+  description: z.string().max(20000).optional(),
+  status: AppTaskStatusSchema.optional(),
+  priority: z.number().int().min(0).max(4).optional(),
+  tags: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+  dueDate: z.string().min(1).max(40).nullable().optional(),
+  assigneeUserId: z.string().min(1).max(200).nullable().optional(),
+  projectId: z.string().min(1).max(200).nullable().optional(),
+});
+export type AppTaskValues = z.infer<typeof AppTaskValuesSchema>;
+
+/**
+ * What the deadline calculator takes: the rule and the facts it needs. The
+ * calculator itself (apps/server/src/calendar/deadline-rules.ts) checks them
+ * and says which are missing, so the bridge passes them as they are.
+ */
+export const AppDeadlineInputSchema = z.record(z.string().min(1).max(60), z.json());
+export type AppDeadlineInput = z.infer<typeof AppDeadlineInputSchema>;
+/** A calculated deadline with how it was reached: the steps, the sources and the rules' version. */
+export const AppDeadlineCalculationSchema = z.strictObject({
+  rule: z.string(),
+  /** The last day of the period. */
+  deadlineDay: CalendarDaySchema,
+  /** The instant the deadline passes, as an ISO date-time. */
+  cutoff: z.string(),
+  timeZone: z.string(),
+  /** How the day was reached, step by step. */
+  trace: z.array(z.string()),
+  /** The statutes and official calendars the rule rests on. */
+  sources: z.array(z.string()),
+  /** The tested rules that calculated it, and their version. */
+  skill: z.string(),
+  version: z.string(),
+  input: AppDeadlineInputSchema,
+});
+export type AppDeadlineCalculation = z.infer<typeof AppDeadlineCalculationSchema>;
+export const AppDeadlineRuleSchema = z.strictObject({
+  rule: z.string(),
+  jurisdiction: z.string(),
+  /** The time zone the rule always uses; null where the court's zone must be given. */
+  timeZone: z.string().nullable(),
+  sources: z.array(z.string()),
+});
+export type AppDeadlineRule = z.infer<typeof AppDeadlineRuleSchema>;
+
+/** What the calendar holds in a span of days: entries and deadlines, and tasks that are due. */
+export const AppCalendarEntrySchema = z.strictObject({
+  /** This occurrence. A repeating entry has one per day it falls on. */
+  id: z.string(),
+  /** The calendar entry (or task) behind it. */
+  itemId: z.string(),
+  kind: z.enum(["event", "deadline", "journal", "freebusy", "task"]),
+  title: z.string(),
+  start: z.string(),
+  end: z.string().nullable(),
+  allDay: z.boolean(),
+  timeZone: z.string(),
+  status: z.string(),
+  projectId: z.string().nullable(),
+  projectName: z.string(),
+  /** An entry that belongs to no project: it is kept with the member's assistant and shows in the Calendar like every other. */
+  general: z.boolean(),
+  /** A member confirmed the entry. A deadline an app adds starts unconfirmed. */
+  verified: z.boolean(),
+  recurring: z.boolean(),
+  /** How often the entry was saved: a change names the revision it was made from. Null for a due task, which is changed as a task. */
+  revision: z.number().int().nonnegative().nullable(),
+  /** calculated: by the deadline calculator, with its calculation. manual: entered. imported: from a calendar file. task: a task's due date. */
+  origin: z.enum(["calculated", "manual", "imported", "task"]),
+  calculation: AppDeadlineCalculationSchema.nullable(),
+});
+export type AppCalendarEntry = z.infer<typeof AppCalendarEntrySchema>;
+/** The project whose calendar an entry goes to. Left out: the project of the app's tab. Null, or left out on a page of its own: no project. */
+const calendarProject = z.string().min(1).max(200).nullable().optional();
+/** The entry a change is made to, as the app last read it. */
+const calendarTarget = { itemId: z.string().uuid(), projectId: z.string().min(1).max(200), revision: z.number().int().nonnegative() };
+/** The fields of a calendar entry an app changes. Only those given change. */
+export const AppCalendarValuesSchema = z.strictObject({
+  title: z.string().trim().min(1).max(1000).optional(),
+  description: z.string().max(20000).optional(),
+  start: CalendarValueSchema.optional(),
+  end: CalendarValueSchema.nullable().optional(),
+  timeZone: z.string().min(1).max(100).optional(),
+  /** Minutes before the entry at which LegalWork reminds. */
+  reminders: z.array(z.number().int().min(0).max(525600)).max(20).optional(),
+  status: z.enum(["active", "completed", "cancelled"]).optional(),
+  /** Why a calculated deadline gets another day by hand: LegalWork asks for it and keeps it with the entry. */
+  reason: z.string().trim().min(1).max(4000).optional(),
+  /** The calculator calculates the deadline again from these facts; its day and time zone are then the calculator's. */
+  input: AppDeadlineInputSchema.optional(),
+});
+export type AppCalendarValues = z.infer<typeof AppCalendarValuesSchema>;
+/** A project of the member, as an app offers it for choosing. */
+export const AppProjectSchema = z.strictObject({ id: z.string(), name: z.string() });
+export type AppProject = z.infer<typeof AppProjectSchema>;
+
 export const AppBridgeParams = {
   "context.get": z.strictObject({}),
   "db.schema": z.strictObject({}),
@@ -319,9 +561,68 @@ export const AppBridgeParams = {
     tone: z.enum(["neutral", "success", "warning", "danger"]).default("neutral"),
   }),
   "ui.openRecord": z.strictObject({ objectId: identifier, id: z.string().uuid() }),
+  /** Text for the chat beside the app's tab. It lands in the message box; the member sends it. */
+  "ui.askAssistant": z.strictObject({ prompt: z.string().trim().min(1) }),
+  /** The Back Office records the project of the app's tab is assigned to (its matter, its client), as far as the app may read them. */
+  "project.records": z.strictObject({}),
+  /** Every task (with `projectId`: that project's), whatever its status unless `statuses` names some. */
+  "tasks.list": z.strictObject({
+    projectId: z.string().min(1).max(200).optional(),
+    statuses: z.array(AppTaskStatusSchema).min(1).max(4).optional(),
+  }),
+  "tasks.get": z.strictObject({ id: z.string().min(1).max(200) }),
+  "tasks.save": z.strictObject({
+    id: z.string().min(1).max(200),
+    /** A new task: `id` is the UUID the app chose, so a retry creates nothing twice. */
+    create: z.boolean().default(false),
+    values: AppTaskValuesSchema,
+  }),
+  "ui.openTask": z.strictObject({ id: z.string().min(1).max(200) }),
+  "deadlines.rules": z.strictObject({}),
+  /** Calculates and stores nothing. */
+  "deadlines.calculate": z.strictObject({ input: AppDeadlineInputSchema }),
+  /** The member's projects, for an app that lets them choose one. */
+  "projects.list": z.strictObject({}),
+  /** `projectId`: that project's calendar. Else `scope` "project": the calendar of the project the app's tab is in; "all": everything. Both left out: the project's in a project tab, everything on a page of its own. */
+  "calendar.list": z.strictObject({ from: CalendarDaySchema, to: CalendarDaySchema, scope: z.enum(["project", "all"]).optional(), projectId: z.string().min(1).max(200).optional() }),
+  /** An entry in the calendar. `id` is the UUID the app chose. */
+  "calendar.add": z.strictObject({
+    id: z.string().uuid(),
+    projectId: calendarProject,
+    title: z.string().trim().min(1).max(1000),
+    description: z.string().max(20000).default(""),
+    kind: z.enum(["event", "deadline"]).default("deadline"),
+    start: CalendarValueSchema,
+    end: CalendarValueSchema.nullable().optional(),
+    timeZone: z.string().min(1).max(100).optional(),
+    /** Minutes before the entry at which LegalWork reminds. */
+    reminders: z.array(z.number().int().min(0).max(525600)).max(20).optional(),
+  }),
+  /** A deadline the calculator calculates from `input` and enters with that calculation. */
+  "calendar.addDeadline": z.strictObject({
+    id: z.string().uuid(),
+    projectId: calendarProject,
+    title: z.string().trim().min(1).max(1000),
+    description: z.string().max(20000).default(""),
+    input: AppDeadlineInputSchema,
+    reminders: z.array(z.number().int().min(0).max(525600)).max(20).optional(),
+  }),
+  /** Changes an entry. Refused with "conflict" when it was saved since the app read it. */
+  "calendar.update": z.strictObject({ ...calendarTarget, values: AppCalendarValuesSchema }),
+  /** The member confirms the entry: it no longer needs review. */
+  "calendar.confirm": z.strictObject(calendarTarget),
+  /** Moves the entry to the Calendar's trash, where the member can restore it. */
+  "calendar.remove": z.strictObject(calendarTarget),
 } as const;
 export type AppBridgeMethod = keyof typeof AppBridgeParams;
-export const APP_BRIDGE_METHODS: readonly AppBridgeMethod[] = ["context.get", "db.schema", "db.list", "db.get", "db.save", "ui.toast", "ui.openRecord"];
+/** Every call of the bridge. The request schema below takes exactly these. */
+const BRIDGE_METHODS = [
+  "context.get", "db.schema", "db.list", "db.get", "db.save", "ui.toast", "ui.openRecord", "ui.askAssistant",
+  "project.records", "tasks.list", "tasks.get", "tasks.save", "ui.openTask",
+  "deadlines.rules", "deadlines.calculate", "calendar.list", "calendar.add", "calendar.addDeadline",
+  "calendar.update", "calendar.confirm", "calendar.remove", "projects.list",
+] as const satisfies readonly AppBridgeMethod[];
+export const APP_BRIDGE_METHODS: readonly AppBridgeMethod[] = BRIDGE_METHODS;
 
 export const AppBridgeResults = {
   "context.get": AppContextSchema,
@@ -338,21 +639,36 @@ export const AppBridgeResults = {
   "db.save": z.strictObject({ record: BackOfficeRecordSchema }),
   "ui.toast": z.null(),
   "ui.openRecord": z.null(),
-} as const;
+  "ui.askAssistant": z.null(),
+  "project.records": z.strictObject({ records: z.array(BackOfficeRecordSchema) }),
+  "tasks.list": z.strictObject({ tasks: z.array(AppTaskSchema) }),
+  "tasks.get": z.strictObject({ task: AppTaskSchema.nullable() }),
+  "tasks.save": z.strictObject({ task: AppTaskSchema }),
+  "ui.openTask": z.null(),
+  "deadlines.rules": z.strictObject({ rules: z.array(AppDeadlineRuleSchema) }),
+  "deadlines.calculate": z.strictObject({ calculation: AppDeadlineCalculationSchema }),
+  "calendar.list": z.strictObject({ entries: z.array(AppCalendarEntrySchema) }),
+  "calendar.add": z.strictObject({ entry: AppCalendarEntrySchema }),
+  "calendar.addDeadline": z.strictObject({ entry: AppCalendarEntrySchema }),
+  "calendar.update": z.strictObject({ entry: AppCalendarEntrySchema }),
+  "calendar.confirm": z.strictObject({ entry: AppCalendarEntrySchema }),
+  "calendar.remove": z.null(),
+  "projects.list": z.strictObject({ projects: z.array(AppProjectSchema) }),
+} as const satisfies Record<AppBridgeMethod, z.ZodType>;
 
 export const AppBridgeErrorCodeSchema = z.enum([
-  /** The manifest does not list the object under permissions.backOffice. */
+  /** The manifest does not ask for it: the object under permissions.backOffice, or permissions.tasks or .calendar. */
   "scope",
   /** The member may not do this in Back Office. */
   "forbidden",
   "not_found",
-  /** The same field changed elsewhere since the app read it; details: { record, fields }. */
+  /** Changed elsewhere since the app read it. A record: the same field, details: { record, fields }. A calendar entry: read it again. */
   "conflict",
-  /** Back Office refused the values; the message says which. */
+  /** LegalWork refused the values, or the calculator the facts given; the message says which. */
   "invalid",
   /** A check mount: nothing is written. */
   "dry_run",
-  /** Back Office cannot be reached or is not set up. */
+  /** LegalWork cannot do this now or here: Back Office cannot be reached, or the call needs the project of a tab and the app is on a page of its own. */
   "unavailable",
   "bad_request",
   "unknown",
@@ -369,7 +685,7 @@ export type AppBridgeError = z.infer<typeof AppBridgeErrorSchema>;
 export const AppBridgeRequestSchema = z.strictObject({
   lw: z.literal(APP_BRIDGE),
   id: z.number().int().nonnegative(),
-  method: z.enum(["context.get", "db.schema", "db.list", "db.get", "db.save", "ui.toast", "ui.openRecord"]),
+  method: z.enum(BRIDGE_METHODS),
   params: z.unknown(),
 });
 export type AppBridgeRequest = z.infer<typeof AppBridgeRequestSchema>;
@@ -384,6 +700,7 @@ export const AppBridgeNoticeSchema = z.discriminatedUnion("notice", [
   z.strictObject({ lw: z.literal(APP_BRIDGE), notice: z.literal("ready") }),
   z.strictObject({ lw: z.literal(APP_BRIDGE), notice: z.literal("issue"), issue: AppIssueSchema }),
   z.strictObject({ lw: z.literal(APP_BRIDGE), notice: z.literal("title"), title: z.string().max(120) }),
+  z.strictObject({ lw: z.literal(APP_BRIDGE), notice: z.literal("log"), entries: z.array(AppLogEntrySchema).min(1) }),
 ]);
 export type AppBridgeNotice = z.infer<typeof AppBridgeNoticeSchema>;
 
@@ -432,9 +749,13 @@ export const AppBridgeAnswerSchema = z.union([
 ]);
 export type AppBridgeAnswer = z.infer<typeof AppBridgeAnswerSchema>;
 
+/** What an app reads through the bridge and is told about when it changes. `project`: what the project of its tab is assigned to. */
+export const AppDataAreaSchema = z.enum(["records", "tasks", "calendar", "project"]);
+export type AppDataArea = z.infer<typeof AppDataAreaSchema>;
+
 export const AppBridgeEventSchema = z.discriminatedUnion("event", [
-  /** Records changed (here or through sync): re-read what is on screen. */
-  z.strictObject({ lw: z.literal(APP_BRIDGE), event: z.literal("db.changed") }),
+  /** Data changed (here or through sync): re-read what is on screen. `areas` names what changed; left out, everything may have. */
+  z.strictObject({ lw: z.literal(APP_BRIDGE), event: z.literal("db.changed"), areas: z.array(AppDataAreaSchema).min(1).optional() }),
   z.strictObject({ lw: z.literal(APP_BRIDGE), event: z.literal("context.changed"), context: AppContextSchema }),
 ]);
 export type AppBridgeEvent = z.infer<typeof AppBridgeEventSchema>;

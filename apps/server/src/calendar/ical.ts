@@ -244,6 +244,10 @@ export function seriesStartBefore(component: ICAL.Component, start: ICAL.Time, d
   }
   return null;
 }
+/** Whether the entry is a series that falls on more than one day. */
+export function repeats(item: CalendarItem): boolean {
+  return expandableCalendar(item).masters.some(master => master.kind !== "due" && master.kind !== "single");
+}
 export function occurrences(item: CalendarItem, projectName: string, from: string, to: string, worker?: CalendarWorker, options: { fromSeriesStart?: boolean } = {}): CalendarOccurrence[] {
   if (item.deletedAt || item.status === "cancelled") return [];
   const { masters, todo } = expandableCalendar(item);
@@ -288,7 +292,7 @@ export function occurrences(item: CalendarItem, projectName: string, from: strin
     const title = c.getFirstPropertyValue("summary");
     result.push({ id: `${item.id}:${identity}`, itemId: item.id, uid: item.uid, projectId: item.projectId, projectName, kind: item.kind,
       title: typeof title === "string" ? title : item.title, start: startValue, end: endValue, allDay: start.isDate, timeZone: item.timeZone,
-      status: item.status, assigneeUserId: item.assigneeUserId, provenance: item.provenance, verified: item.verified, recurring,
+      status: item.status, assigneeUserId: item.assigneeUserId, provenance: item.provenance, verified: item.verified, recurring, revision: item.revision,
       ...(worker ? { participantUserId: worker.userId } : {}) });
   }
 }

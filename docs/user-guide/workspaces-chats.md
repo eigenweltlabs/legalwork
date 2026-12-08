@@ -114,7 +114,7 @@ After the agent finishes, background browser pages and their preview tiles stay 
 
 Reloading the LegalWork window keeps its browser pages and text you have entered open. Closing the app can still discard unsaved website changes; save those changes on the website before quitting.
 
-Connect cloud storage and other services through **Settings > Integrations**. Their account permissions apply separately from local folder permissions. A separately operated LegalWork server uses its own URL and access token and must remain reachable; its credentials and files belong to that server. Adding a remote agent as a workspace is no longer supported. Treat connection tokens as credentials.
+Connect cloud storage and other services through **App library > Integrations**. Their account permissions apply separately from local folder permissions. A separately operated LegalWork server uses its own URL and access token and must remain reachable; its credentials and files belong to that server. Adding a remote agent as a workspace is no longer supported. Treat connection tokens as credentials.
 
 ## Keyboard shortcuts
 

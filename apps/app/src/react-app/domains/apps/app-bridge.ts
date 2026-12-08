@@ -1,7 +1,7 @@
 import { BackOfficeModelSchema, BackOfficeRecordSchema, z } from "@legalwork/types/back-office";
 import {
-  APP_BRIDGE, AppBridgeParams, AppBridgeRequestSchema, appCanRead, appCanWrite,
-  type AppBridgeError, type AppBridgeRequest, type AppBridgeResponse, type AppContext, type AppSummary,
+  APP_BRIDGE, AppBridgeParams, AppBridgeRequestSchema, AppBridgeResults, appCanRead, appCanWrite, appMay,
+  type AppArea, type AppBridgeError, type AppBridgeRequest, type AppBridgeResponse, type AppContext, type AppDataArea, type AppSummary,
 } from "@legalwork/types/apps";
 
 import { LegalworkServerError, LegalworkTransportError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -10,19 +10,24 @@ import { t } from "@/i18n";
 /**
  * The host side of an app's bridge: every call an app's frame makes arrives
  * here as a message, is checked against the contract and the app's declared
- * permissions, and only then forwarded to the Back Office routes the app
- * window itself uses. The frame never sees the server, a token or an object
- * of this window; it gets plain data back.
+ * permissions, and only then forwarded: records to the Back Office routes the
+ * app window itself uses, tasks, the calendar and the deadline calculator to
+ * the app's own routes. The server checks the same permissions again. The
+ * frame never sees the server, a token or an object of this window; it gets
+ * plain data back.
  */
 export type AppBridgeHost = {
-  client: Pick<LegalworkServerClient, "backOffice">;
+  client: Pick<LegalworkServerClient, "backOffice" | "appData">;
   app: Pick<AppSummary, "id" | "permissions">;
   mode: AppContext["mode"];
   context: () => AppContext;
   toast: (message: string, tone: z.infer<(typeof AppBridgeParams)["ui.toast"]>["tone"]) => void;
   openRecord: (objectId: string, id: string) => void;
-  /** A record was written through this bridge. */
-  onSaved: () => void;
+  openTask: (id: string, title: string) => void;
+  /** Puts the text into the message box of the chat beside the app. False when there is no such chat. */
+  askAssistant: (prompt: string) => boolean;
+  /** Something was written through this bridge: a record, a task or a calendar entry. */
+  onSaved: (area: AppDataArea) => void;
 };
 
 /** What the schema read answers, as far as apps need it. */
@@ -47,10 +52,10 @@ class BridgeFailure extends Error {
   }
 }
 
-/** A Back Office reply the bridge relies on. One that does not fit is LegalWork's problem, never the app's `bad_request`. */
+/** A reply of the server the bridge relies on. One that does not fit is LegalWork's problem, never the app's `bad_request`. */
 function reply<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new BridgeFailure({ code: "unknown", message: "Back Office answered in a form LegalWork does not know." });
+  if (!parsed.success) throw new BridgeFailure({ code: "unknown", message: "LegalWork's server answered in a form the app window does not know." });
   return parsed.data;
 }
 
@@ -65,6 +70,19 @@ export function appScopeError(app: Pick<AppSummary, "id" | "permissions">, acces
   };
 }
 
+const AREA: Record<AppArea, string> = { tasks: "tasks", calendar: "the calendar" };
+
+/** Null when the app asked for this much of the area; otherwise the refusal, naming the app.json key to set. */
+export function appAreaError(app: Pick<AppSummary, "id" | "permissions">, area: AppArea, access: "read" | "write"): AppBridgeError | null {
+  if (appMay(app.permissions, area, access)) return null;
+  return {
+    code: "scope",
+    message: access === "read"
+      ? `The app "${app.id}" may not read ${AREA[area]}. Set permissions.${area} to "read" (or "write") in app.json and register the app again.`
+      : `The app "${app.id}" may not change ${AREA[area]}. Set permissions.${area} to "write" in app.json and register the app again.`,
+  };
+}
+
 /** A failed call as the app sees it. Server messages are written for members, so they pass through. */
 export function appBridgeError(error: unknown): AppBridgeError {
   if (error instanceof BridgeFailure) return error.failure;
@@ -73,13 +91,18 @@ export function appBridgeError(error: unknown): AppBridgeError {
   if (error instanceof LegalworkTransportError) return { code: "unavailable", message: t("apps.bridge.unavailable") };
   if (!(error instanceof LegalworkServerError)) return { code: "unknown", message: error instanceof Error ? error.message : String(error) };
   const { status, code, message } = error;
+  // The server's own check of what the app asks for in its app.json.
+  if (code === "app_scope") return { code: "scope", message };
   if (DIRECTORY_MOVED.includes(code) || [408, 429, 502, 503, 504].includes(status)) return { code: "unavailable", message: t("apps.bridge.unavailable") };
+  // The deadline calculator refuses what its rules do not cover: `details.reason` says which way (missing_inputs, unsupported_rule, unsupported_scenario, outside_coverage).
+  if (status === 422) return { code: "invalid", message, details: { reason: code } };
   if (status === 409) {
     const details = code === "back_office_field_conflict" ? FieldConflictSchema.safeParse(error.details) : null;
     return { code: "conflict", message, ...(details?.success ? { details: details.data } : {}) };
   }
   if (status === 401 || status === 403) return { code: "forbidden", message };
-  if (status === 404) return { code: "not_found", message };
+  // 410: a calendar entry that is in the trash.
+  if (status === 404 || status === 410) return { code: "not_found", message };
   if (status === 400) return { code: "invalid", message };
   return { code: "unknown", message };
 }
@@ -93,6 +116,20 @@ export function createAppBridge(host: AppBridgeHost) {
     const refusal = appScopeError(app, access, objectId);
     if (refusal) throw new BridgeFailure(refusal);
   };
+  const requireArea = (area: AppArea, access: "read" | "write") => {
+    const refusal = appAreaError(app, area, access);
+    if (refusal) throw new BridgeFailure(refusal);
+  };
+  const requireLive = () => {
+    if (host.mode === "check") throw new BridgeFailure({ code: "dry_run", message: "LegalWork is test-mounting the app: nothing is written." });
+  };
+  /** The project the app's tab is in, for a call that asks for exactly that one. */
+  const requireProject = () => {
+    const project = host.context().project;
+    if (!project) throw new BridgeFailure({ code: "unavailable", message: t("apps.bridge.no_project") });
+    return project;
+  };
+  const readTask = async (id: string) => reply(AppBridgeResults["tasks.get"], await client.appData(app.id, `/tasks/${encodeURIComponent(id)}`)).task;
   const readDirectory = async () => {
     const directory = reply(AppDirectorySchema, await client.backOffice("?schema=1", { app: app.id }));
     if (!directory.directoryId) throw new BridgeFailure({ code: "unavailable", message: t("apps.bridge.unavailable") });
@@ -131,7 +168,7 @@ export function createAppBridge(host: AppBridgeHost) {
       case "db.save": {
         const params = AppBridgeParams["db.save"].parse(request.params);
         requireScope("write", params.objectId);
-        if (host.mode === "check") throw new BridgeFailure({ code: "dry_run", message: "LegalWork is test-mounting the app: nothing is written." });
+        requireLive();
         const post = async () => reply(RecordReplySchema, await client.backOffice("/records", {
           method: "POST",
           app: app.id,
@@ -152,7 +189,7 @@ export function createAppBridge(host: AppBridgeHost) {
           directoryId = null;
           return post();
         });
-        host.onSaved();
+        host.onSaved("records");
         return saved;
       }
       case "ui.toast": {
@@ -164,6 +201,111 @@ export function createAppBridge(host: AppBridgeHost) {
         const params = AppBridgeParams["ui.openRecord"].parse(request.params);
         if (host.mode === "live") host.openRecord(params.objectId, params.id);
         return null;
+      }
+      case "ui.askAssistant": {
+        const params = AppBridgeParams["ui.askAssistant"].parse(request.params);
+        if (host.mode === "live" && !host.askAssistant(params.prompt))
+          throw new BridgeFailure({ code: "unavailable", message: t(host.context().project ? "apps.bridge.ask_no_chat" : "apps.bridge.ask_no_project") });
+        return null;
+      }
+      case "project.records": {
+        AppBridgeParams["project.records"].parse(request.params);
+        const project = host.context().project;
+        // A page of its own belongs to no project, so no records are assigned.
+        if (!project) return { records: [] };
+        const assigned = reply(AppBridgeResults["project.records"], await client.appData(app.id, `/project-records?workspaceId=${encodeURIComponent(project.id)}`));
+        return { records: assigned.records.filter((record) => appCanRead(app.permissions, record.objectId)) };
+      }
+      case "tasks.list": {
+        const params = AppBridgeParams["tasks.list"].parse(request.params);
+        requireArea("tasks", "read");
+        const query = new URLSearchParams();
+        if (params.projectId) query.set("projectId", params.projectId);
+        for (const status of params.statuses ?? []) query.append("status", status);
+        return reply(AppBridgeResults["tasks.list"], await client.appData(app.id, `/tasks${query.size ? `?${query}` : ""}`));
+      }
+      case "tasks.get": {
+        const params = AppBridgeParams["tasks.get"].parse(request.params);
+        requireArea("tasks", "read");
+        return { task: await readTask(params.id) };
+      }
+      case "tasks.save": {
+        const params = AppBridgeParams["tasks.save"].parse(request.params);
+        requireArea("tasks", "write");
+        requireLive();
+        const saved = reply(AppBridgeResults["tasks.save"], await client.appData(app.id, "/tasks", { method: "POST", body: params }));
+        host.onSaved("tasks");
+        return saved;
+      }
+      case "ui.openTask": {
+        const params = AppBridgeParams["ui.openTask"].parse(request.params);
+        requireArea("tasks", "read");
+        if (host.mode !== "live") return null;
+        const task = await readTask(params.id);
+        if (!task) throw new BridgeFailure({ code: "not_found", message: t("apps.bridge.no_task") });
+        host.openTask(task.id, task.title);
+        return null;
+      }
+      case "deadlines.rules":
+        AppBridgeParams["deadlines.rules"].parse(request.params);
+        return reply(AppBridgeResults["deadlines.rules"], await client.appData(app.id, "/deadline-rules"));
+      case "deadlines.calculate": {
+        const params = AppBridgeParams["deadlines.calculate"].parse(request.params);
+        // In a project's tab the project's own rules count too, as they do for its calendar.
+        return reply(AppBridgeResults["deadlines.calculate"], await client.appData(app.id, "/deadline", { method: "POST", body: { workspaceId: host.context().project?.id ?? null, input: params.input } }));
+      }
+      case "calendar.list": {
+        const params = AppBridgeParams["calendar.list"].parse(request.params);
+        requireArea("calendar", "read");
+        const projectId = params.projectId ?? ((params.scope ?? (host.context().project ? "project" : "all")) === "project" ? requireProject().id : null);
+        const query = new URLSearchParams({ from: params.from, to: params.to, ...(projectId ? { workspaceId: projectId } : {}) });
+        return reply(AppBridgeResults["calendar.list"], await client.appData(app.id, `/calendar?${query}`));
+      }
+      case "calendar.add":
+      case "calendar.addDeadline": {
+        const { projectId, ...entry } = request.method === "calendar.add" ? AppBridgeParams["calendar.add"].parse(request.params) : AppBridgeParams["calendar.addDeadline"].parse(request.params);
+        requireArea("calendar", "write");
+        requireLive();
+        // The project the app names; else the one of its tab; on a page of its own, none: the entry then belongs to no project.
+        const workspaceId = projectId === undefined ? host.context().project?.id ?? null : projectId;
+        const added = reply(AppBridgeResults[request.method], await client.appData(app.id, "/calendar", { method: "POST", body: { ...entry, workspaceId } }));
+        host.onSaved("calendar");
+        return added;
+      }
+      case "calendar.update": {
+        const params = AppBridgeParams["calendar.update"].parse(request.params);
+        requireArea("calendar", "write");
+        requireLive();
+        const saved = reply(AppBridgeResults["calendar.update"], await client.appData(app.id, `/calendar/${encodeURIComponent(params.itemId)}`, {
+          method: "PATCH", body: { workspaceId: params.projectId, revision: params.revision, values: params.values },
+        }));
+        host.onSaved("calendar");
+        return saved;
+      }
+      case "calendar.confirm": {
+        const params = AppBridgeParams["calendar.confirm"].parse(request.params);
+        requireArea("calendar", "write");
+        requireLive();
+        const saved = reply(AppBridgeResults["calendar.confirm"], await client.appData(app.id, `/calendar/${encodeURIComponent(params.itemId)}/confirm`, {
+          method: "POST", body: { workspaceId: params.projectId, revision: params.revision },
+        }));
+        host.onSaved("calendar");
+        return saved;
+      }
+      case "calendar.remove": {
+        const params = AppBridgeParams["calendar.remove"].parse(request.params);
+        requireArea("calendar", "write");
+        requireLive();
+        await client.appData(app.id, `/calendar/${encodeURIComponent(params.itemId)}/remove`, { method: "POST", body: { workspaceId: params.projectId, revision: params.revision } });
+        host.onSaved("calendar");
+        return null;
+      }
+      case "projects.list": {
+        AppBridgeParams["projects.list"].parse(request.params);
+        // A project's name is in every task and calendar entry: an app that reads either may list the projects.
+        if (!appMay(app.permissions, "tasks", "read") && !appMay(app.permissions, "calendar", "read"))
+          throw new BridgeFailure({ code: "scope", message: `The app "${app.id}" may not list the projects. Set permissions.calendar or permissions.tasks to "read" (or "write") in app.json and register the app again.` });
+        return reply(AppBridgeResults["projects.list"], await client.appData(app.id, "/projects"));
       }
     }
   }
@@ -183,22 +325,27 @@ export function createAppBridge(host: AppBridgeHost) {
   };
 }
 
-// Every mounted app frame hears that records changed: after a save through any
+// Every mounted app frame hears that data changed: after a save through any
 // bridge of this window, and when the server announces a change. A burst (a
-// save and the server's announcement of it) reaches the frames once.
-const dataListeners = new Set<() => void>();
+// save and the server's announcement of it) reaches the frames once, with
+// every area that changed in it.
+const dataListeners = new Set<(areas: AppDataArea[]) => void>();
 let dataChange: ReturnType<typeof setTimeout> | null = null;
+const changedAreas = new Set<AppDataArea>();
 
-export function onAppDataChanged(listener: () => void): () => void {
+export function onAppDataChanged(listener: (areas: AppDataArea[]) => void): () => void {
   dataListeners.add(listener);
   return () => {
     dataListeners.delete(listener);
   };
 }
 
-export function announceAppDataChanged(): void {
+export function announceAppDataChanged(...areas: AppDataArea[]): void {
+  for (const area of areas) changedAreas.add(area);
   dataChange ??= setTimeout(() => {
     dataChange = null;
-    for (const listener of dataListeners) listener();
+    const changed = [...changedAreas];
+    changedAreas.clear();
+    if (changed.length) for (const listener of dataListeners) listener(changed);
   }, 150);
 }

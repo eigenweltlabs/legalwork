@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { Loader2 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { z } from "@legalwork/types/back-office";
 
-import type { AppDraft } from "@legalwork/types/apps";
+import type { AppBuild, AppDraft } from "@legalwork/types/apps";
 
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,8 @@ import { useAppMutations, useApps } from "./app-queries";
 /**
  * An app as a tab of a project. The tab is named by the app, or after it.
  * While the app has a preview (an agent built or changed it and the member has
- * not saved that yet), the tab shows the preview, with the way to save it.
+ * not saved that yet), the tab shows the preview, with the way to save it,
+ * and follows it while the agent changes it.
  */
 export function AppProjectTab({ client, scope, tab, project }: {
   client: LegalworkServerClient;
@@ -25,10 +27,18 @@ export function AppProjectTab({ client, scope, tab, project }: {
   tab: AppPanelTab;
   project: { id: string; name: string } | null;
 }) {
-  const { apps, drafts } = useApps(client);
+  const { apps, drafts, builds } = useApps(client);
   const draft = drafts.find((app) => app.id === tab.appId);
   const saved = apps.find((app) => app.id === tab.appId);
+  const build = builds.find((each) => each.id === tab.appId && each.workspaceId === workspaceOfPanel(scope));
   const name = (draft ?? saved)?.name;
+  // A preview that is discarded (here, in the App library or by another window) takes its tab with it, unless a
+  // saved version is left to show: an empty tab that says the app is not available helps nobody.
+  const previewed = useRef(false);
+  useEffect(() => {
+    if (draft) previewed.current = true;
+    else if (previewed.current && !saved) usePanelTabStore.getState().closeTab(scope, tab.id);
+  }, [draft, saved, scope, tab.id]);
   const titled = useRef(false);
   useEffect(() => {
     if (name && !titled.current) usePanelTabStore.getState().updateTabLabel(scope, tab.id, name);
@@ -39,7 +49,7 @@ export function AppProjectTab({ client, scope, tab, project }: {
   }, [name, scope, tab.id]);
   return (
     <div className="flex size-full min-h-0 flex-col">
-      {draft ? <AppPreviewBar client={client} draft={draft} update={saved !== undefined} /> : null}
+      {draft ? <AppPreviewBar client={client} draft={draft} update={saved !== undefined} build={build} /> : null}
       <div className="min-h-0 flex-1">
         <AppFrame client={client} appId={tab.appId} surface="project" project={project} workspaceId={workspaceOfPanel(scope)} draft={draft !== undefined} onTitle={onTitle} />
       </div>
@@ -47,14 +57,25 @@ export function AppProjectTab({ client, scope, tab, project }: {
   );
 }
 
-/** Above a preview: what the member is looking at, and Save, which makes it their app or its new version. */
-function AppPreviewBar({ client, draft, update }: { client: LegalworkServerClient; draft: AppDraft; update: boolean }) {
+/**
+ * Above a preview: what the member is looking at, and Save, which makes it
+ * their app or its new version. While the agent changes the app, a quiet word
+ * of the build under way, or of a change that does not build yet (the
+ * preview shows the state before it).
+ */
+function AppPreviewBar({ client, draft, update, build }: { client: LegalworkServerClient; draft: AppDraft; update: boolean; build: AppBuild | undefined }) {
   const { saveDraft, discardDraft } = useAppMutations(client);
   const busy = saveDraft.isPending || discardDraft.isPending;
   const failed = (error: unknown) => toast.error(error instanceof Error ? error.message : t("apps.action_failed"));
+  const errors = build?.issues.filter((issue) => issue.severity === "error").length ?? 0;
   return (
     <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-muted/40 px-3 py-1.5 text-[13px]">
-      <span className="min-w-0 flex-1 text-muted-foreground">{t(update ? "apps.preview.changed" : "apps.preview.new")}</span>
+      <span className="min-w-0 flex-1 text-muted-foreground">
+        {t(update ? "apps.preview.changed" : "apps.preview.new")}
+        {build?.state === "building"
+          ? <span className="ml-2 inline-flex items-center gap-1"><Loader2 className="size-3 animate-spin" />{t("apps.preview.building")}</span>
+          : build?.state === "failed" ? <span className="ml-2">{t("apps.preview.build_failed", { count: errors })}</span> : null}
+      </span>
       <Button variant="ghost" size="sm" disabled={busy} onClick={() => discardDraft.mutate(draft.id, { onSuccess: () => toast(t("apps.preview.discarded")), onError: failed })}>{t("apps.preview.discard")}</Button>
       <Button size="sm" disabled={busy} aria-busy={saveDraft.isPending}
         onClick={() => saveDraft.mutate(draft.id, { onSuccess: () => toast.success(t("apps.preview.saved", { name: draft.name })), onError: failed })}>
@@ -67,17 +88,17 @@ function AppPreviewBar({ client, draft, update }: { client: LegalworkServerClien
 /** The project whose workbench a panel belongs to; null for any other panel. */
 const workspaceOfPanel = (scope: string) => (scope.startsWith("workspace:") ? scope.slice("workspace:".length) : null);
 
-const previewState = (draft: Pick<AppDraft, "id" | "digest">) => `${draft.id}:${draft.digest}`;
-
-/** The previews of `here` that are new or changed since `before` was noted; none when nothing was noted yet. */
-export function previewsToShow<T extends Pick<AppDraft, "id" | "digest">>(before: ReadonlySet<string> | null, here: readonly T[]): T[] {
-  return before ? here.filter((draft) => !before.has(previewState(draft))) : [];
+/** The previews of `here` that are new since `before` was noted; none when nothing was noted yet. */
+export function previewsToShow<T extends Pick<AppDraft, "id">>(before: ReadonlySet<string> | null, here: readonly T[]): T[] {
+  return before ? here.filter((draft) => !before.has(draft.id)) : [];
 }
 
 /**
- * A preview an agent just made in this project opens beside the chat, and
- * comes to the front again each time the agent changes it. Previews that were
- * already there when the project was opened stay as the member left them.
+ * A preview an agent just made in this project opens beside the chat. A
+ * change to it does not bring it to the front again: LegalWork builds it anew
+ * after every change the agent makes, and the member may be reading something
+ * else meanwhile (the chat's card opens it again). Previews that were already
+ * there when the project was opened stay as the member left them.
  */
 export function useAppPreviewTabs(client: LegalworkServerClient | null, workspaceId: string | null, onShow: () => void) {
   const { drafts, isLoading } = useApps(client);
@@ -88,7 +109,7 @@ export function useAppPreviewTabs(client: LegalworkServerClient | null, workspac
     if (!workspaceId || isLoading) return;
     const here = drafts.filter((draft) => draft.workspaceId === workspaceId);
     const before = shown.current?.workspaceId === workspaceId ? shown.current.states : null;
-    shown.current = { workspaceId, states: new Set(here.map(previewState)) };
+    shown.current = { workspaceId, states: new Set(here.map((draft) => draft.id)) };
     for (const draft of previewsToShow(before, here)) {
       usePanelTabStore.getState().openTab(workspacePanelKey(workspaceId), appPanelTab(draft.id, draft.name), undefined, undefined, { besideChat: true });
       show.current();

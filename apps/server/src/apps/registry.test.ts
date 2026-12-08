@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 
 import { defaultBackOfficeModel } from "../back-office/schema.js";
 import { AppRegistry } from "./registry.js";
-import { AppBundleSchema, type AppIssue } from "./schema.js";
+import { AppBundleSchema, publication, type AppIssue } from "./schema.js";
 
 const roots: string[] = [];
 afterAll(async () => {
@@ -45,7 +45,9 @@ describe("the app registry", () => {
     const first = await registry.registerApp(source, { origin: "local" });
     expect(first.ok).toBe(true);
     if (!first.app) throw new Error("not registered");
-    expect(first.app).toMatchObject({ id: "demo-app", name: "Demo", origin: "local", sourcePath: source, health: "unchecked", hub: null });
+    expect(first.app).toMatchObject({ id: "demo-app", name: "Demo", origin: "local", health: "unchecked", hub: null });
+    // Where the app was built is nobody's business: the library keeps the app, not a folder.
+    expect(JSON.stringify(first.app)).not.toContain(source);
     // A warning is kept with the app: the icon is not square.
     expect(first.issues.map((each) => each.code)).toEqual(["icon_not_square"]);
     expect(first.app.issues).toEqual(first.issues);
@@ -57,7 +59,8 @@ describe("the app registry", () => {
     expect(bundle?.app).toEqual(first.app);
     expect(bundle?.code).toContain('__legalworkApp.define("src/App.tsx"');
     expect(bundle?.entry).toBe("src/App.tsx");
-    expect((await registry.appFiles("demo-app"))?.map((file) => file.path).sort()).toEqual(["app.json", "icon.svg", "src/App.tsx"]);
+    expect((await registry.appFiles("demo-app"))?.files.map((file) => file.path).sort()).toEqual(["app.json", "icon.svg", "src/App.tsx"]);
+    expect((await registry.appFiles("demo-app"))?.digest).toBe(first.app.digest);
     expect(await snapshots("demo-app")).toEqual([first.app.digest]);
 
     // Registering a changed folder replaces the snapshot.
@@ -76,7 +79,7 @@ describe("the app registry", () => {
     expect(failed.ok).toBe(false);
     expect(failed.app).toEqual(second.app);
     expect(failed.issues.map((each) => each.code)).toContain("compile_error");
-    // Even when app.json no longer parses, the app registered from this folder answers.
+    // Even when app.json no longer parses, the app this folder is a working copy of answers.
     await write("Apps/demo", { "app.json": "{" });
     expect((await registry.registerApp(source, { origin: "local" })).app).toEqual(second.app);
     expect(await registry.listApps()).toEqual([second.app]);
@@ -139,7 +142,7 @@ describe("the app registry", () => {
 
     // Saved, it is the app, with its health; the preview is gone.
     const saved = await registry.saveDraft("demo-app");
-    expect(saved).toMatchObject({ id: "demo-app", digest, health: "ok", sourcePath: source });
+    expect(saved).toMatchObject({ id: "demo-app", digest, health: "ok" });
     expect(await registry.listApps()).toEqual(saved ? [saved] : []);
     expect(await registry.listDrafts()).toEqual([]);
     expect(await registry.saveDraft("demo-app")).toBeNull();
@@ -263,40 +266,210 @@ describe("the app registry", () => {
     expect((await registry.getApp("demo-app"))?.health).toBe("ok");
   });
 
-  test("one ID namespace: id_taken across folders and between the member's and the firm's apps", async () => {
+  test("one ID namespace: a saved app changes only through its working copies, and the member's and the firm's apps keep their IDs", async () => {
     const { registry, write, folder } = await setup();
     const first = await registry.registerApp(await folder("Apps/one"), { origin: "local" });
-    const second = await registry.registerApp(await folder("Apps/two"), { origin: "local" });
+    // Another folder with the same ID is not a working copy of the saved app.
+    const second = await registry.registerApp(await folder("Apps/two", "demo-app", "Demo two"), { origin: "local", preview: { workspaceId: "ws_1" } });
     expect(second.ok).toBe(false);
     expect(second.app).toEqual(first.app);
-    expect(second.issues[0]).toMatchObject({ severity: "error", code: "id_taken", file: "app.json" });
-    expect(second.issues[0]?.message).toContain(join("Apps", "one"));
-
-    // Once the first folder is another app (or gone), the ID moves with the app.
-    await write("Apps/one", { "app.json": JSON.stringify({ id: "renamed-app", name: "Renamed", version: "1.0.0", runtime: 1 }) });
-    const moved = await registry.registerApp(join(dirname(first.app?.sourcePath ?? ""), "two"), { origin: "local" });
-    expect(moved.ok).toBe(true);
-    expect(await registry.listApps()).toHaveLength(1);
+    expect(second.issues[0]).toMatchObject({ severity: "error", code: "app_exists", file: "app.json" });
+    expect(second.issues[0]?.hint).toContain("legalwork_app_copy");
+    // The same files as the saved app are that app, wherever they are.
+    const identical = await registry.registerApp(await folder("Apps/three"), { origin: "local", preview: { workspaceId: "ws_1" } });
+    expect([identical.ok, identical.preview, identical.app?.digest]).toEqual([true, false, first.app?.digest]);
+    // Renamed, it is a new app.
+    await write("Apps/two", { "app.json": JSON.stringify({ id: "renamed-app", name: "Renamed", version: "1.0.0", runtime: 1 }) });
+    expect((await registry.registerApp(join(dirname(await folder("Apps/one")), "two"), { origin: "local" })).ok).toBe(true);
+    expect(await registry.listApps()).toHaveLength(2);
 
     // The firm's app of the same ID is not installed over the member's own, and the other way round.
-    const firm = await registry.registerApp(await folder("firm/demo"), { origin: "firm", hub: { id: "hub-1", version: 1 } });
+    const firm = await registry.registerApp(await folder("firm/demo"), { origin: "firm", hub: { id: "hub-1", version: 1, digest: null } });
     expect(firm.ok).toBe(false);
     expect(firm.issues[0]?.code).toBe("id_taken");
-    const firmOnly = await registry.registerApp(await folder("firm/other", "firm-app", "Firm app"), { origin: "firm", hub: { id: "hub-2", version: 3 } });
-    expect(firmOnly.app).toMatchObject({ id: "firm-app", origin: "firm", sourcePath: null, hub: { id: "hub-2", version: 3 } });
-    const local = await registry.registerApp(await folder("Apps/three", "firm-app"), { origin: "local" });
+    const firmOnly = await registry.registerApp(await folder("firm/other", "firm-app", "Firm app"), { origin: "firm", hub: { id: "hub-2", version: 3, digest: null } });
+    expect(firmOnly.app).toMatchObject({ id: "firm-app", origin: "firm", hub: { id: "hub-2", version: 3, digest: null } });
+    const local = await registry.registerApp(await folder("Apps/four", "firm-app"), { origin: "local" });
     expect(local.ok).toBe(false);
     expect(local.issues[0]?.code).toBe("id_taken");
     expect(local.app).toEqual(firmOnly.app);
   });
 
-  test("a shared local app keeps its Firm Hub item across registrations until it is unshared", async () => {
+  test("a working copy: written from the saved app, changed and saved as its next version; a copy that is behind is refused", async () => {
+    const { root, registry, write, folder } = await setup();
+    const saved = await registry.registerApp(await folder("Projects/a/Apps/demo"), { origin: "local" });
+    const v1 = saved.app?.digest ?? "";
+
+    // Copied into another project: the saved files, nothing else.
+    const copyB = join(root, "Projects/b/Apps/demo");
+    const copied = await registry.copyApp("demo-app", copyB);
+    expect([copied.app.id, copied.files, copied.replaced]).toEqual(["demo-app", 3, false]);
+    expect((await readdir(copyB, { recursive: true })).sort()).toEqual(["app.json", "icon.svg", "src", join("src", "App.tsx")]);
+    expect(await readFile(join(copyB, "src/App.tsx"), "utf8")).toBe(app("Demo"));
+    // A copy of a copy is the same copy: nothing is written again.
+    expect((await registry.copyApp("demo-app", copyB)).replaced).toBe(false);
+    // A second working copy, made at the same time.
+    const copyC = join(root, "Projects/c/Apps/demo");
+    await registry.copyApp("demo-app", copyC);
+
+    // Changed in B, previewed and saved: the next version.
+    await write("Projects/b/Apps/demo", { "src/App.tsx": app("Demo from B") });
+    const preview = await registry.registerApp(copyB, { origin: "local", preview: { workspaceId: "ws_b" } });
+    expect([preview.ok, preview.preview]).toEqual([true, true]);
+    const v2 = (await registry.saveDraft("demo-app"))?.digest ?? "";
+    expect(v2).not.toBe(v1);
+    // B starts from what it saved: it goes on changing the app.
+    await write("Projects/b/Apps/demo", { "src/App.tsx": app("Demo from B, again") });
+    expect((await registry.registerApp(copyB, { origin: "local", preview: { workspaceId: "ws_b" } })).ok).toBe(true);
+    expect(await registry.discardDraft("demo-app")).toBe(true);
+
+    // C started from version one: its changes would undo B's, so they are refused until C is a fresh copy.
+    await write("Projects/c/Apps/demo", { "src/App.tsx": app("Demo from C") });
+    const behind = await registry.registerApp(copyC, { origin: "local", preview: { workspaceId: "ws_c" } });
+    expect([behind.ok, behind.issues[0]?.code, behind.app?.digest]).toEqual([false, "app_changed", v2]);
+    // A fresh copy over C's changed files only when asked.
+    await expect(registry.copyApp("demo-app", copyC)).rejects.toMatchObject({ status: 409, code: "app_copy_exists" });
+    expect(await readFile(join(copyC, "src/App.tsx"), "utf8")).toBe(app("Demo from C"));
+    expect((await registry.copyApp("demo-app", copyC, { replace: true })).replaced).toBe(true);
+    expect(await readFile(join(copyC, "src/App.tsx"), "utf8")).toBe(app("Demo from B"));
+    await write("Projects/c/Apps/demo", { "src/App.tsx": app("Demo from C") });
+    expect((await registry.registerApp(copyC, { origin: "local", preview: { workspaceId: "ws_c" } })).ok).toBe(true);
+    // One preview per app: B's next change waits until the member saved or dropped C's.
+    await write("Projects/b/Apps/demo", { "src/App.tsx": app("Demo from B, third") });
+    const waiting = await registry.registerApp(copyB, { origin: "local", preview: { workspaceId: "ws_b" } });
+    expect([waiting.ok, waiting.issues[0]?.code]).toEqual([false, "id_taken"]);
+    expect((await registry.saveDraft("demo-app"))?.digest).not.toBe(v2);
+
+    // An app that is not saved cannot be copied; removed, its copies are folders like any other.
+    await expect(registry.copyApp("missing-app", join(root, "Projects/b/Apps/missing"))).rejects.toMatchObject({ status: 404 });
+    await registry.removeApp("demo-app");
+    const again = await registry.registerApp(copyB, { origin: "local", preview: { workspaceId: "ws_b" } });
+    expect([again.ok, again.preview]).toEqual([true, true]);
+  });
+
+  test("the member renames their app: the saved version, its preview and its working copies carry the name, and the next change is not refused as behind", async () => {
+    const { root, registry, write, folder, snapshots, announced } = await setup();
+    const source = await folder("Projects/a/Apps/demo");
+    const saved = await registry.registerApp(source, { origin: "local" });
+    const v1 = saved.app?.digest ?? "";
+    await registry.setAppHub("demo-app", { id: "hub_1", version: 1, digest: v1 });
+    const copy = join(root, "Projects/b/Apps/demo");
+    await registry.copyApp("demo-app", copy);
+    const told = announced();
+
+    const renamed = await registry.renameApp("demo-app", "Deadlines");
+    if (!renamed) throw new Error("not renamed");
+    // The name is part of the app: another version of the same code, with the icon and what the app is published as.
+    expect([renamed.name, renamed.version, renamed.hub?.id]).toEqual(["Deadlines", "1.0.0", "hub_1"]);
+    expect(renamed.digest).not.toBe(v1);
+    expect(await registry.getApp("demo-app")).toEqual(renamed);
+    expect(announced()).toBe(told + 1);
+    expect(await snapshots("demo-app")).toEqual([renamed.digest]);
+    const files = await registry.appFiles("demo-app");
+    expect(files?.digest).toBe(renamed.digest);
+    expect(JSON.parse(files?.files.find((file) => file.path === "app.json")?.content.toString("utf8") ?? "")).toEqual({ id: "demo-app", name: "Deadlines", version: "1.0.0", runtime: 1 });
+    expect((await registry.appBundle("demo-app"))?.code).toContain('__legalworkApp.define("src/App.tsx"');
+    // What the firm has is the version from before: the library offers to publish again.
+    expect(publication(renamed)).toBe("changed");
+
+    // Both working copies say the new name and start from the renamed version: a change in either is the app's next version.
+    for (const each of [source, copy]) expect(JSON.parse(await readFile(join(each, "app.json"), "utf8")).name).toBe("Deadlines");
+    await write("Projects/b/Apps/demo", { "src/App.tsx": app("Demo, changed") });
+    const preview = await registry.registerApp(copy, { origin: "local", preview: { workspaceId: "ws_b" } });
+    expect([preview.ok, preview.preview, preview.app?.name]).toEqual([true, true, "Deadlines"]);
+
+    // Renamed while that preview waits: the preview and the saved app both carry the name, and the preview still saves.
+    const again = await registry.renameApp("demo-app", "Court deadlines");
+    expect(again?.name).toBe("Court deadlines");
+    expect((await registry.getDraft("demo-app"))?.name).toBe("Court deadlines");
+    expect(JSON.parse(await readFile(join(copy, "app.json"), "utf8")).name).toBe("Court deadlines");
+    // The copy holds what the preview is: registering it again changes nothing.
+    const same = await registry.registerApp(copy, { origin: "local", preview: { workspaceId: "ws_b" } });
+    expect([same.ok, same.app?.digest]).toEqual([true, (await registry.getDraft("demo-app"))?.digest]);
+    const next = await registry.saveDraft("demo-app");
+    expect(next?.name).toBe("Court deadlines");
+    expect((await registry.appBundle("demo-app"))?.code).toContain("Demo, changed");
+    expect(await snapshots("demo-app")).toEqual([next?.digest ?? ""]);
+
+    // The same name again changes nothing; a folder that holds another app by now is left alone.
+    const before = announced();
+    expect((await registry.renameApp("demo-app", "Court deadlines"))?.digest).toBe(next?.digest);
+    expect(announced()).toBe(before);
+    await write("Projects/a/Apps/demo", { "app.json": JSON.stringify({ id: "other-app", name: "Other", version: "1.0.0", runtime: 1 }) });
+    await registry.renameApp("demo-app", "Deadlines");
+    expect(JSON.parse(await readFile(join(source, "app.json"), "utf8")).name).toBe("Other");
+
+    // A new app that is only a preview is renamed the same way; an app of the firm's is not the member's to name.
+    const fresh = await folder("Projects/a/Apps/fresh", "fresh-app", "Fresh");
+    await registry.registerApp(fresh, { origin: "local", preview: { workspaceId: "ws_a" } });
+    expect((await registry.renameApp("fresh-app", "Intake"))?.name).toBe("Intake");
+    expect([(await registry.getDraft("fresh-app"))?.name, await registry.getApp("fresh-app")]).toEqual(["Intake", null]);
+    expect((await registry.saveDraft("fresh-app"))?.name).toBe("Intake");
+    await registry.registerApp(await folder("Hub/firm", "firm-app", "Firm"), { origin: "firm", hub: { id: "hub_2", version: 1, digest: null } });
+    await expect(registry.renameApp("firm-app", "Mine")).rejects.toMatchObject({ status: 409, code: "app_from_firm" });
+    expect(await registry.renameApp("missing-app", "Nothing")).toBeNull();
+  });
+
+  test("a preview is not saved over a version saved after its copy was made", async () => {
+    const { root, registry, write, folder } = await setup();
+    const source = await folder("Apps/demo");
+    await registry.registerApp(source, { origin: "local", preview: { workspaceId: "ws_1" } });
+    await registry.saveDraft("demo-app");
+    await write("Apps/demo", { "src/App.tsx": app("Demo, changed") });
+    await registry.registerApp(source, { origin: "local", preview: { workspaceId: "ws_1" } });
+    // The index as it may stand: the preview started from a version that is no longer the one saved.
+    const indexPath = join(root, "registry", "index.json");
+    const index = JSON.parse(await readFile(indexPath, "utf8")) as { drafts: { base: string }[] };
+    index.drafts[0]!.base = "f".repeat(64);
+    await writeFile(indexPath, JSON.stringify(index));
+    const reopened = new AppRegistry(join(root, "registry"), { model: async () => defaultBackOfficeModel() });
+    await expect(reopened.saveDraft("demo-app")).rejects.toMatchObject({ status: 409, code: "app_changed" });
+    expect((await reopened.listDrafts()).map((each) => each.id)).toEqual(["demo-app"]);
+  });
+
+  test("apps saved while the registry named their folder: the folder becomes a working copy of the saved version, and no path is shown", async () => {
+    const { root, registry, write, folder } = await setup();
+    const source = await folder("Apps/demo");
+    const saved = await registry.registerApp(source, { origin: "local" });
+    const other = await folder("Apps/other", "other-app", "Other");
+    await registry.registerApp(other, { origin: "local", preview: { workspaceId: "ws_1" } });
+    // The index as the version before working copies wrote it.
+    const indexPath = join(root, "registry", "index.json");
+    const index = JSON.parse(await readFile(indexPath, "utf8")) as { apps: { app: Record<string, unknown> }[]; drafts: Record<string, unknown>[]; copies?: unknown };
+    for (const stored of index.apps) stored.app.sourcePath = source;
+    for (const draft of index.drafts) {
+      (draft.app as Record<string, unknown>).sourcePath = other;
+      delete draft.folder;
+      delete draft.base;
+    }
+    delete index.copies;
+    await writeFile(indexPath, JSON.stringify(index));
+
+    const reopened = new AppRegistry(join(root, "registry"), { model: async () => defaultBackOfficeModel() });
+    expect(await reopened.listApps()).toEqual(saved.app ? [saved.app] : []);
+    expect(JSON.stringify([await reopened.listApps(), await reopened.listDrafts()])).not.toContain("sourcePath");
+    // The old folder goes on: its next change is a preview of the saved app.
+    await write("Apps/demo", { "src/App.tsx": app("Demo, changed") });
+    expect((await reopened.registerApp(source, { origin: "local", preview: { workspaceId: "ws_1" } })).preview).toBe(true);
+    // The old preview keeps its folder and is saved as the new app it is.
+    await write("Apps/other", { "src/App.tsx": app("Other, changed") });
+    expect((await reopened.registerApp(other, { origin: "local", preview: { workspaceId: "ws_1" } })).ok).toBe(true);
+    expect((await reopened.saveDraft("other-app"))?.id).toBe("other-app");
+  });
+
+  test("a published local app keeps its Firm Hub item and the version it published across saves until it is unpublished", async () => {
     const { registry, write, folder } = await setup();
     const source = await folder("Apps/demo");
-    await registry.registerApp(source, { origin: "local" });
-    expect((await registry.setAppHub("demo-app", { id: "hub-1", version: 2 }))?.hub).toEqual({ id: "hub-1", version: 2 });
+    const first = await registry.registerApp(source, { origin: "local" });
+    const published = { id: "hub-1", version: 2, digest: first.app?.digest ?? null };
+    expect((await registry.setAppHub("demo-app", published))?.hub).toEqual(published);
+    expect(publication((await registry.getApp("demo-app"))!)).toBe("current");
     await write("Apps/demo", { "src/App.tsx": app("Version two") });
-    expect((await registry.registerApp(source, { origin: "local" })).app?.hub).toEqual({ id: "hub-1", version: 2 });
+    const second = await registry.registerApp(source, { origin: "local" });
+    expect(second.app?.hub).toEqual(published);
+    // Saved again: the firm has the version before, so it can be republished.
+    expect(publication(second.app!)).toBe("changed");
+    expect(publication({ ...second.app!, hub: { ...published, digest: null } })).toBe("unknown");
     expect((await registry.setAppHub("demo-app", null))?.hub).toBeNull();
     expect(await registry.setAppHub("missing-app", null)).toBeNull();
   });

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { ApiError } from "../errors.js";
-import { refusal, standing } from "./firm.js";
+import { publishedAs, refusal, standing } from "./firm.js";
 import type { AppSummary } from "./schema.js";
 
 // What eigenwelt-hub.ts makes of the data service's answers to `POST /api/hub` (data-service/core/src/routes/hub/route.ts).
@@ -54,6 +54,20 @@ describe("which item stands for an app ID shared by several members", () => {
     expect(standing(items, [], "user_anna").get("fristen-rechner")?.id).toBe("hub-1");
     expect(standing(items, apps(local), "user_anna").get("fristen-rechner")?.id).toBe("hub-2");
     // A local app shared from here is that item's source, whoever the hub names.
-    expect(standing(items, apps({ ...local, hub: { id: "hub-3", version: 1 } }), "user_dora").get("fristen-rechner")?.id).toBe("hub-3");
+    expect(standing(items, apps({ ...local, hub: { id: "hub-3", version: 1, digest: null } }), "user_dora").get("fristen-rechner")?.id).toBe("hub-3");
+  });
+});
+
+describe("what a local app knows of what it published", () => {
+  const digest = "a".repeat(64);
+  const app: Pick<AppSummary, "id" | "origin" | "hub"> = { id: "fristen-rechner", origin: "local", hub: { id: "hub-1", version: 2, digest } };
+
+  test("the saved version it published, while the firm has that version; unknown once another is the firm's; nothing once the item is gone", () => {
+    expect(publishedAs(app, { id: "hub-1", version: 2 })).toEqual({ id: "hub-1", version: 2, digest });
+    // Published again from another computer, or the item replaced: which saved version the firm has is not known here.
+    expect(publishedAs(app, { id: "hub-1", version: 3 })).toEqual({ id: "hub-1", version: 3, digest: null });
+    expect(publishedAs(app, { id: "hub-9", version: 2 })).toEqual({ id: "hub-9", version: 2, digest: null });
+    expect(publishedAs({ ...app, hub: null }, { id: "hub-1", version: 2 })).toEqual({ id: "hub-1", version: 2, digest: null });
+    expect(publishedAs(app, undefined)).toBeNull();
   });
 });

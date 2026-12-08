@@ -9,8 +9,8 @@ import { bundleModules, compileModule, lineOf, literalAt, type AppModule } from 
 import { issue } from "./issues.js";
 import {
   APP_ALLOWED_IMPORTS, APP_ASSET_EXTENSIONS, APP_CODE_EXTENSIONS, APP_ICON_MAX_BYTES, APP_KIT_EXPORTS, APP_KIT_MODULE,
-  APP_MANIFEST_FILE, APP_MAX_BYTES, APP_MAX_FILES, AppManifestSchema, AppPathSchema, appCanRead, appCanWrite,
-  appModelAdditions, appReadableObjects, nearestKitExports, resolveAppImport, type AppIconStyle, type AppIssue, type AppManifest,
+  APP_MANIFEST_FILE, APP_MAX_BYTES, APP_MAX_FILES, AppManifestSchema, AppPathSchema, appCanRead, appCanWrite, appMay,
+  appModelAdditions, appReadableObjects, nearestKitExports, resolveAppImport, type AppArea, type AppIconStyle, type AppIssue, type AppManifest,
 } from "./schema.js";
 
 export { APP_ISSUE_CODES } from "./issues.js";
@@ -259,6 +259,45 @@ const SHOWN: Record<string, { list: string; count: number }> = {
 };
 const WRITES = "create|update|archive|restore";
 
+type AreaUse = { area: AppArea; write: boolean; by: string; file: string; line: number; /** The member's projects: reading tasks is enough as well. */ projects?: true };
+/** How a module reaches tasks and the calendar through the kit: the export, the calls that write, and the ones that read. */
+const AREA_USES: { area: AppArea; adapter: string; writes: string; reads: string; hooks: string }[] = [
+  { area: "tasks", adapter: "tasks", writes: "create|update", reads: "list|get", hooks: "useTasks" },
+  { area: "calendar", adapter: "calendar", writes: "add|addDeadline|update|confirm|remove", reads: "list", hooks: "useCalendar" },
+];
+
+/** Where a module uses tasks or the calendar. Only a name it takes from the kit counts: a variable of its own called `tasks` is no use. */
+function areaUses({ path: file, code, masked, kitImports }: AppModule): AreaUse[] {
+  const uses: AreaUse[] = [];
+  const takes = (name: string) => kitImports.some((taken) => taken.name === name);
+  for (const { area, adapter, writes, reads, hooks } of AREA_USES) {
+    if (takes(adapter)) {
+      for (const match of masked.matchAll(new RegExp(`(?<![\\w$])${adapter}\\s*\\.\\s*(${writes}|${reads})\\s*\\(`, "g"))) {
+        const write = new RegExp(`^(?:${writes})$`).test(match[1] ?? "");
+        uses.push({ area, write, by: write ? "changes" : "reads", file, line: lineOf(code, match.index) });
+      }
+    }
+    if (takes(hooks)) {
+      for (const match of masked.matchAll(new RegExp(`(?<![\\w$])${hooks}\\s*(?:\\.\\s*call\\s*\\(|\\()`, "g")))
+        uses.push({ area, write: false, by: "reads", file, line: lineOf(code, match.index) });
+    }
+  }
+  // The projects' names are in every task and calendar entry: an app that reads either may list them.
+  if (takes("projects")) {
+    for (const match of masked.matchAll(/(?<![\w$])projects\s*\.\s*list\s*\(/g)) uses.push({ area: "calendar", write: false, by: "lists", file, line: lineOf(code, match.index), projects: true });
+  }
+  if (takes("useProjects")) {
+    for (const match of masked.matchAll(/(?<![\w$])useProjects\s*(?:\.\s*call\s*\(|\()/g)) uses.push({ area: "calendar", write: false, by: "lists", file, line: lineOf(code, match.index), projects: true });
+  }
+  // ui.openTask reads the task it opens.
+  if (takes("ui")) {
+    for (const match of masked.matchAll(/(?<![\w$])ui\s*\.\s*openTask\s*\(/g)) uses.push({ area: "tasks", write: false, by: "reads", file, line: lineOf(code, match.index) });
+  }
+  return uses;
+}
+
+const AREA_NAMES: Record<AppArea, string> = { tasks: "tasks", calendar: "the calendar" };
+
 /** The Back Office objects and fields a module names with plain strings. */
 function recordUses({ path: file, code, masked }: AppModule): { objects: ObjectUse[]; fields: FieldUse[]; shown: ShownUse[] } {
   const objects: ObjectUse[] = [];
@@ -275,7 +314,7 @@ function recordUses({ path: file, code, masked }: AppModule): { objects: ObjectU
     objects.push({ objectId: literal.value, write, by: write ? `changes records of` : "reads", file, line: lineOf(code, match.index) });
   }
   // useRecords("matters"), which sucrase writes as _appkit.useRecords.call(void 0, "matters").
-  for (const match of masked.matchAll(/(?<![\w$])(?:useRecords|useRecord|useObject)\s*(?:\.\s*call\s*\(\s*void 0\s*,|\()\s*(?=["'`])/g)) {
+  for (const match of masked.matchAll(/(?<![\w$])(?:useRecords|useRecord|useObject|useProjectRecords)\s*(?:\.\s*call\s*\(\s*void 0\s*,|\()\s*(?=["'`])/g)) {
     const literal = literalAt(code, match.index + match[0].length);
     if (literal) objects.push({ objectId: literal.value, write: false, by: "reads", file, line: lineOf(code, match.index) });
   }
@@ -390,10 +429,25 @@ function modelIssues(manifest: AppManifest, model: BackOfficeModel, fields: read
 }
 
 /** SHA-256 over every accepted file, by path: what LegalWork mounts is what was checked. */
-function digestOf(files: readonly AppFile[]): string {
+export function digestOf(files: readonly AppFile[]): string {
   const hash = createHash("sha256");
   for (const file of [...files].sort(byPath)) hash.update(`${file.path}\0${file.content.length}\0`).update(file.content);
   return hash.digest("hex");
+}
+
+/**
+ * A fingerprint of what the folder holds for an app now: the files a check
+ * would read, nothing compiled. Null when it is no folder. Equal fingerprints,
+ * equal check.
+ */
+export async function folderFingerprint(folder: string): Promise<string | null> {
+  const read = await readFolder(folder);
+  return read ? digestOf(read.files) : null;
+}
+
+/** Whether a path inside an app folder can change what a check reads: not a hidden file, not under a folder a check leaves out. */
+export function appFileMatters(path: string): boolean {
+  return path.split(/[\\/]/).every((segment, index, all) => !segment.startsWith(".") && (index === all.length - 1 || !Object.hasOwn(SKIPPED_FOLDERS, segment)));
 }
 
 export async function validateAppFolder(folder: string, options: { model: BackOfficeModel | null }): Promise<AppValidation> {
@@ -503,6 +557,24 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
         hint: use.write
           ? `Add "${use.objectId}" to permissions.backOffice.write in ${APP_MANIFEST_FILE}.`
           : `Add "${use.objectId}" to permissions.backOffice.read in ${APP_MANIFEST_FILE} (or to .write if the app also changes its records).`,
+      }));
+    }
+    for (const use of modules.filter((module) => module.kind === "code").flatMap(areaUses)) {
+      if (appMay(manifest.permissions, use.area, use.write ? "write" : "read")) continue;
+      if (use.projects) {
+        if (appMay(manifest.permissions, "tasks", "read")) continue;
+        issues.push(issue("scope_undeclared", `${use.file} lists the member's projects, but ${APP_MANIFEST_FILE} asks for neither the calendar nor tasks.`, {
+          file: use.file, line: use.line,
+          hint: `Set "calendar" (or "tasks") to "read" or "write" under permissions in ${APP_MANIFEST_FILE}, whichever the app uses the projects for.`,
+        }));
+        continue;
+      }
+      const them = use.area === "tasks" ? "them" : "it";
+      issues.push(issue("scope_undeclared", `${use.file} ${use.by} ${AREA_NAMES[use.area]}, but ${APP_MANIFEST_FILE} does not ${use.write ? `allow the app to change ${them}` : `ask for ${them}`}.`, {
+        file: use.file, line: use.line,
+        hint: use.write
+          ? `Set "${use.area}": "write" under permissions in ${APP_MANIFEST_FILE}.`
+          : `Set "${use.area}": "read" under permissions in ${APP_MANIFEST_FILE} (or "write" if the app also changes ${them}).`,
       }));
     }
     if (options.model) issues.push(...modelIssues(manifest, options.model, uses.flatMap((each) => each.fields), uses.flatMap((each) => each.shown)));

@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import legalworkMarkDark from "@/assets/legalwork-mark-dark.svg";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { DEFAULT_SHELL_CONFIG, reorderRail, unpinApp, useShellConfig, type RailKey, type ShellNavKey, type ChatSectionKey, type ProjectNavKey } from "../../../shell/shell-config";
+import { DEFAULT_SHELL_CONFIG, isFixedNavKey, reorderRail, unpinApp, useShellConfig, type RailKey, type ShellNavKey, type ChatSectionKey, type ProjectNavKey } from "../../../shell/shell-config";
 import { AppIcon } from "../../apps/app-icon";
 import { useApps } from "../../apps/app-queries";
 import { isAppRailKey, railAppId } from "../../apps/app-rail";
@@ -61,7 +61,8 @@ export function SidebarCustomization({ client, workspaceId, assistantIcon, onDon
   // does not have, Requests without access) is not listed, and keeps its place.
   const rail = config.navOrder.filter(key => isAppRailKey(key) ? apps.some(app => app.id === railAppId(key)) : key !== "navRequests" || requestsAvailable);
   const option = (key: RailKey | ChatSectionKey | ProjectNavKey, onMove: (direction: number) => void) => {
-    if (!isAppRailKey(key)) return <NavigationOption key={key} navKey={key} assistantIcon={assistantIcon} checked={key === "projectSessions" ? config.collapseProjectSessions : config[key]} onCheckedChange={checked => update(key === "projectSessions" ? { collapseProjectSessions: checked } : { [key]: checked })} onMove={onMove} />;
+    // Home, Projects, Workflows, Scheduled and Back Office are always on the rail: they move, and cannot be switched off.
+    if (!isAppRailKey(key)) return <NavigationOption key={key} navKey={key} assistantIcon={assistantIcon} locked={isFixedNavKey(key)} checked={key === "projectSessions" ? config.collapseProjectSessions : config[key]} onCheckedChange={checked => update(key === "projectSessions" ? { collapseProjectSessions: checked } : { [key]: checked })} onMove={onMove} />;
     const app = apps.find(item => item.id === railAppId(key));
     // Switching a pinned app off takes it off the rail; "Add apps…" leads to the App library, which pins it again.
     return app ? <OptionRow key={key} value={key} label={app.name} icon={<AppIcon app={app} />} checked onCheckedChange={() => update(unpinApp(config, app.id))} onMove={onMove} /> : null;
@@ -165,11 +166,13 @@ function NavigationOption(props: {
   navKey: ShellNavKey | ChatSectionKey | ProjectNavKey;
   assistantIcon?: AssistantIcon;
   checked: boolean;
+  /** Always shown: the row says so and cannot be switched. */
+  locked?: boolean;
   onCheckedChange: (checked: boolean) => void;
   onMove?: (direction: number) => void;
 }) {
   const Icon = props.navKey === "navAssistant" ? null : SIDEBAR_ITEMS[props.navKey].icon;
-  return <OptionRow value={props.navKey} label={t(SIDEBAR_ITEMS[props.navKey].label)} checked={props.checked} onCheckedChange={props.onCheckedChange} onMove={props.onMove}
+  return <OptionRow value={props.navKey} label={t(SIDEBAR_ITEMS[props.navKey].label)} checked={props.checked} locked={props.locked} onCheckedChange={props.onCheckedChange} onMove={props.onMove}
     icon={Icon ? <Icon className="size-[18px] shrink-0" strokeWidth={1.5} /> : <AssistantAvatar icon={props.assistantIcon} className="size-[18px]" />} />;
 }
 
@@ -178,6 +181,7 @@ function OptionRow(props: {
   label: string;
   icon: ReactNode;
   checked: boolean;
+  locked?: boolean;
   onCheckedChange: (checked: boolean) => void;
   onMove?: (direction: number) => void;
 }) {
@@ -186,7 +190,7 @@ function OptionRow(props: {
 
   return (
     <Reorder.Item value={props.value} dragListener={false} dragControls={dragControls} dragElastic={0} className="relative flex h-10 items-center gap-1 rounded-lg bg-background pr-1" whileDrag={{ boxShadow: "0 3px 12px rgb(0 0 0 / 0.12)" }}>
-      <VisibilityToggle checked={props.checked} onCheckedChange={props.onCheckedChange}>
+      <VisibilityToggle checked={props.checked} locked={props.locked} onCheckedChange={props.onCheckedChange}>
         {props.icon}
         <span className="truncate">{label}</span>
       </VisibilityToggle>
@@ -202,10 +206,12 @@ function OptionRow(props: {
   );
 }
 
-function VisibilityToggle({ checked, onCheckedChange, children }: { checked: boolean; onCheckedChange: (checked: boolean) => void; children: ReactNode }) {
-  return <Button variant="ghost" role="checkbox" aria-checked={checked} onClick={() => onCheckedChange(!checked)} className="h-10 w-full min-w-0 flex-1 justify-start gap-2.5 px-2 font-normal text-foreground">
-    <span aria-hidden="true" className={cn("flex size-4 shrink-0 items-center justify-center rounded-full border", checked ? "border-blue-9 bg-blue-9 text-white" : "border-muted-foreground/60 bg-transparent")}>
-      {checked ? <Check className="size-3" strokeWidth={3} /> : null}
+function VisibilityToggle({ checked, locked = false, onCheckedChange, children }: { checked: boolean; locked?: boolean; onCheckedChange: (checked: boolean) => void; children: ReactNode }) {
+  return <Button variant="ghost" role="checkbox" aria-checked={locked || checked} aria-disabled={locked || undefined} title={locked ? t("sidebar.always_shown") : undefined}
+    onClick={locked ? undefined : () => onCheckedChange(!checked)}
+    className={cn("h-10 w-full min-w-0 flex-1 justify-start gap-2.5 px-2 font-normal text-foreground", locked && "cursor-default hover:bg-transparent active:bg-transparent")}>
+    <span aria-hidden="true" className={cn("flex size-4 shrink-0 items-center justify-center rounded-full border", locked ? "border-transparent bg-muted-foreground/35 text-white" : checked ? "border-blue-9 bg-blue-9 text-white" : "border-muted-foreground/60 bg-transparent")}>
+      {locked || checked ? <Check className="size-3" strokeWidth={3} /> : null}
     </span>
     {children}
   </Button>;

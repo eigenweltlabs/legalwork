@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppIdSchema } from "@legalwork/types/apps";
-import { DEFAULT_SHELL_CONFIG, ShellConfigProvider, isAppPinned, pinApp, reorderRail, unpinApp, useShellConfig, type ShellConfig } from "../src/react-app/shell/shell-config";
+import { DEFAULT_SHELL_CONFIG, ShellConfigProvider, isAppPinned, isFixedNavKey, pinApp, reorderRail, unpinApp, useShellConfig, type ShellConfig } from "../src/react-app/shell/shell-config";
 
 function readConfig(saved: object | null) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -142,6 +142,15 @@ test("reordering the listed entries leaves a pinned app that is not listed in it
   expect(reorderRail(order, order)).toEqual(order);
 });
 
+test("Evaluations starts off for a new profile only; the question after the update is answered once", () => {
+  expect(readConfig(null)?.navEvaluations).toBe(false);
+  expect(readConfig({})?.navEvaluations).toBe(true);
+  expect(readConfig({ navEvaluations: false })?.navEvaluations).toBe(false);
+  expect(readConfig(null)?.sidebarAppsAsked).toBe(false);
+  expect(readConfig({ sidebarAppsAsked: true })?.sidebarAppsAsked).toBe(true);
+  expect(readConfig({ sidebarAppsAsked: "yes" })?.sidebarAppsAsked).toBe(false);
+});
+
 test("only a profile without a saved sidebar is asked to choose one", () => {
   expect(readConfig(null)?.sidebarChosen).toBe(false);
   expect(readConfig({})?.sidebarChosen).toBe(true);
@@ -149,4 +158,15 @@ test("only a profile without a saved sidebar is asked to choose one", () => {
   // Saved by this version before the member chose, and after.
   expect(readConfig({ ...DEFAULT_SHELL_CONFIG })?.sidebarChosen).toBe(false);
   expect(readConfig({ ...DEFAULT_SHELL_CONFIG, sidebarChosen: true })?.sidebarChosen).toBe(true);
+});
+
+test("Home, Projects, Workflows, Scheduled and Back Office are always on the rail, whatever a profile saved", () => {
+  const fixed = ["navHome", "navProjects", "navWorkflows", "navScheduled", "navBackOffice"] as const;
+  expect(DEFAULT_SHELL_CONFIG.navOrder.filter(isFixedNavKey)).toEqual(["navHome", "navProjects", "navScheduled", "navWorkflows", "navBackOffice"]);
+  // Switched off before they became fixed: back on, in their saved places; what is the member's choice stays theirs.
+  const savedOrder = ["navBackOffice", ...DEFAULT_SHELL_CONFIG.navOrder.filter(key => key !== "navBackOffice")];
+  const config = readConfig({ navOrder: savedOrder, navHome: false, navProjects: false, navWorkflows: false, navScheduled: false, navBackOffice: false, navCalendar: false });
+  for (const key of fixed) expect(config?.[key]).toBe(true);
+  expect(config?.navCalendar).toBe(false);
+  expect(config?.navOrder).toEqual(savedOrder);
 });

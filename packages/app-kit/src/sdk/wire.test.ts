@@ -2,8 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { AppBridgeParams, AppBridgeResults, AppContextSchema } from "@legalwork/types/apps";
 import { BackOfficeObjectSchema, BackOfficeRecordSchema } from "@legalwork/types/back-office";
 import { money } from "./money";
+import { taskFilter } from "./store";
+import { given } from "./tasks";
+import type { CalendarEntryValues, DeadlineInput, TaskValues } from "../types";
 import {
-  archiveParams, changedValues, conflictDetails, createParams, isAppContext, isWireRecord, readResult, sameValue, toAppRecord, toObjectDef, updateParams,
+  archiveParams, changedAreas, changedValues, conflictDetails, createParams, isAppContext, isWireRecord, readResult, sameValue, toAppRecord, toObjectDef, updateParams,
   type WireRecord,
 } from "./wire";
 
@@ -52,6 +55,8 @@ describe("what the kit sends", () => {
     expect(AppBridgeParams["db.get"].safeParse({ objectId: "matters", id: ID }).success).toBe(true);
     expect(AppBridgeParams["db.schema"].safeParse({}).success).toBe(true);
     expect(AppBridgeParams["ui.openRecord"].safeParse({ objectId: "matters", id: ID }).success).toBe(true);
+    expect(AppBridgeParams["ui.askAssistant"].safeParse({ prompt: "Draft the engagement letter" }).success).toBe(true);
+    expect(AppBridgeParams["ui.askAssistant"].safeParse({ prompt: " " }).success).toBe(false);
     for (const tone of ["neutral", "success", "warning", "danger"]) expect(AppBridgeParams["ui.toast"].safeParse({ message: "Saved", tone }).success).toBe(true);
   });
 
@@ -113,5 +118,98 @@ describe("what the kit reads", () => {
     expect(record.values).not.toBe(stored.values);
     expect(toAppRecord(stored)).toBe(record);
     expect(toAppRecord({ ...stored, archivedAt: "2026-03-01T00:00:00.000Z" }).archived).toBe(true);
+  });
+});
+
+describe("tasks, the calendar and deadlines", () => {
+  const task = {
+    id: "t1", title: "File the appeal", description: "", status: "open", priority: 2, tags: ["appeal"], dueDate: "2026-03-02", assigneeUserId: null, assigneeName: null,
+    projectId: "ws_1", createdAt: "2026-02-13T09:00:00.000Z", updatedAt: "2026-02-13T09:00:00.000Z",
+  };
+  const calculation = {
+    rule: "de-zpo-517", deadlineDay: "2026-03-13", cutoff: "2026-03-13T23:00:00.000Z", timeZone: "Europe/Berlin", trace: ["Start on 2026-02-14."],
+    sources: ["https://www.gesetze-im-internet.de/zpo/__517.html"], skill: "de-civil-deadlines", version: "2026.10.04.1", input: { rule: "de-zpo-517", triggerDate: "2026-02-13" },
+  };
+  const entry = {
+    id: "c1", itemId: "c1", kind: "deadline", title: "Appeal", start: "2026-03-13", end: null, allDay: true, timeZone: "Europe/Berlin", status: "active",
+    projectId: "ws_1", projectName: "Alpha lease", general: false, verified: false, recurring: false, origin: "calculated", revision: 1, calculation,
+  };
+  const target = { itemId: ID, projectId: "ws_1", revision: 1 };
+  const facts = { rule: "de-zpo-517" as const, triggerDate: "2026-02-13", source: "Acknowledgement of receipt" };
+
+  test("what the host answers reads as the kit expects", () => {
+    expect(readResult["tasks.list"](AppBridgeResults["tasks.list"].parse({ tasks: [task] })).tasks[0]?.title).toBe("File the appeal");
+    expect(readResult["tasks.get"](AppBridgeResults["tasks.get"].parse({ task: null }))).toEqual({ task: null });
+    expect(readResult["tasks.save"](AppBridgeResults["tasks.save"].parse({ task })).task.status).toBe("open");
+    expect(readResult["deadlines.calculate"](AppBridgeResults["deadlines.calculate"].parse({ calculation })).calculation.deadlineDay).toBe("2026-03-13");
+    expect(readResult["deadlines.rules"](AppBridgeResults["deadlines.rules"].parse({ rules: [{ rule: "us-frcp-6-days", jurisdiction: "US-FED", timeZone: null, sources: [] }] })).rules[0]?.timeZone).toBeNull();
+    expect(readResult["calendar.list"](AppBridgeResults["calendar.list"].parse({ entries: [entry, { ...entry, id: "c2", origin: "manual", calculation: null }] })).entries.map((each) => each.origin)).toEqual(["calculated", "manual"]);
+    expect(readResult["calendar.addDeadline"](AppBridgeResults["calendar.addDeadline"].parse({ entry })).entry.calculation?.rule).toBe("de-zpo-517");
+    // An entry of no project is kept with the assistant's; a due task has no revision to change it by.
+    expect(readResult["calendar.add"](AppBridgeResults["calendar.add"].parse({ entry: { ...entry, general: true, projectName: "Assistant" } })).entry.general).toBe(true);
+    expect(readResult["calendar.list"](AppBridgeResults["calendar.list"].parse({ entries: [{ ...entry, kind: "task", revision: null, calculation: null, origin: "manual" }] })).entries[0]?.revision).toBeNull();
+    expect(readResult["calendar.update"](AppBridgeResults["calendar.update"].parse({ entry: { ...entry, revision: 2 } })).entry.revision).toBe(2);
+    expect(readResult["calendar.confirm"](AppBridgeResults["calendar.confirm"].parse({ entry: { ...entry, verified: true, revision: 2 } })).entry.verified).toBe(true);
+    expect(readResult["calendar.remove"](AppBridgeResults["calendar.remove"].parse(null))).toBeNull();
+    expect(readResult["projects.list"](AppBridgeResults["projects.list"].parse({ projects: [{ id: "ws_1", name: "Alpha lease" }] })).projects).toEqual([{ id: "ws_1", name: "Alpha lease" }]);
+    expect(readResult["project.records"](AppBridgeResults["project.records"].parse({ records: [stored] })).records[0]?.id).toBe(ID);
+  });
+
+  test("an answer of another shape is refused, never passed on half-read", () => {
+    const { dueDate: _dueDate, ...withoutDue } = task;
+    expect(() => readResult["tasks.list"]({ tasks: [withoutDue] })).toThrow(/tasks.list/);
+    expect(() => readResult["tasks.save"]({ task: { ...task, tags: "appeal" } })).toThrow(/tasks.save/);
+    expect(() => readResult["deadlines.calculate"]({ calculation: { ...calculation, trace: "one step" } })).toThrow(/deadlines.calculate/);
+    expect(() => readResult["calendar.list"]({ entries: [{ ...entry, verified: "no" }] })).toThrow(/calendar.list/);
+    expect(() => readResult["calendar.add"]({ entry: { ...entry, calculation: { deadlineDay: "2026-03-13" } } })).toThrow(/calendar.add/);
+    const { revision: _revision, ...withoutRevision } = entry;
+    expect(() => readResult["calendar.update"]({ entry: withoutRevision })).toThrow(/calendar.update/);
+    expect(() => readResult["calendar.confirm"]({ entry: { ...entry, general: "no" } })).toThrow(/calendar.confirm/);
+    expect(() => readResult["projects.list"]({ projects: [{ id: "ws_1" }] })).toThrow(/projects.list/);
+  });
+
+  test("what the kit sends passes the host's schemas; a key given as undefined is a key not given", () => {
+    const values: TaskValues = given({ title: "File the appeal", dueDate: "2026-03-02", projectId: undefined, description: undefined });
+    expect(values).toEqual({ title: "File the appeal", dueDate: "2026-03-02" });
+    expect(AppBridgeParams["tasks.save"].parse({ id: ID, create: true, values })).toEqual({ id: ID, create: true, values });
+    // null clears; it is kept.
+    expect<TaskValues>(given({ dueDate: null, assigneeUserId: undefined })).toEqual({ dueDate: null });
+    // The facts of a deadline: the ones left open are left out, so the calculator asks for them.
+    const input: DeadlineInput = given({ ...facts, region: undefined, judgmentComplete: true });
+    expect(input).toEqual({ ...facts, judgmentComplete: true });
+    expect<unknown>(AppBridgeParams["deadlines.calculate"].parse({ input })).toEqual({ input });
+    expect(AppBridgeParams["calendar.addDeadline"].parse({ id: ID, title: "Appeal", input })).toMatchObject({ id: ID, title: "Appeal", input, description: "" });
+    // A day of the app's own beside the facts is no call the host knows.
+    expect(AppBridgeParams["calendar.addDeadline"].safeParse({ id: ID, title: "Appeal", input, start: "2026-04-01" }).success).toBe(false);
+    expect(AppBridgeParams["calendar.add"].parse({ id: ID, title: "Hearing", start: "2026-05-04" })).toMatchObject({ kind: "deadline", description: "" });
+    // Where an entry belongs: a project the app names, no project (null), or left to where the app is open.
+    expect(AppBridgeParams["calendar.add"].parse({ id: ID, title: "Hearing", start: "2026-05-04", projectId: null }).projectId).toBeNull();
+    expect(AppBridgeParams["calendar.addDeadline"].parse({ id: ID, title: "Appeal", input, projectId: "ws_2" }).projectId).toBe("ws_2");
+    expect("projectId" in AppBridgeParams["calendar.addDeadline"].parse({ id: ID, title: "Appeal", input })).toBe(false);
+    expect(AppBridgeParams["calendar.list"].parse({ from: "2026-01-01", to: "2027-01-01", projectId: "ws_2" })).toMatchObject({ projectId: "ws_2" });
+    // A change names the entry as it was read; only the fields passed are sent.
+    const change: CalendarEntryValues = given({ title: "Appeal (second instance)", status: undefined, end: null });
+    expect(change).toEqual({ title: "Appeal (second instance)", end: null });
+    expect<unknown>(AppBridgeParams["calendar.update"].parse({ ...target, values: change })).toEqual({ ...target, values: change });
+    expect<unknown>(AppBridgeParams["calendar.update"].parse({ ...target, values: { input } })).toEqual({ ...target, values: { input } });
+    expect(AppBridgeParams["calendar.update"].safeParse({ ...target, values: { verified: true } }).success).toBe(false);
+    expect(AppBridgeParams["calendar.update"].safeParse({ itemId: ID, projectId: "ws_1", values: change }).success).toBe(false);
+    expect(AppBridgeParams["calendar.confirm"].parse(target)).toEqual(target);
+    expect(AppBridgeParams["calendar.remove"].parse(target)).toEqual(target);
+    expect(AppBridgeParams["calendar.remove"].safeParse({ ...target, restore: true }).success).toBe(false);
+    expect(AppBridgeParams["projects.list"].parse({})).toEqual({});
+  });
+
+  test("a list of tasks is asked for the same way however its options are written", () => {
+    expect(taskFilter({})).toEqual({});
+    expect(taskFilter({ status: "open" })).toEqual({ statuses: ["open"] });
+    expect(taskFilter({ projectId: "ws_1", status: ["open", "done", "open"] })).toEqual({ projectId: "ws_1", statuses: ["done", "open"] });
+    expect(AppBridgeParams["tasks.list"].parse(taskFilter({ projectId: "ws_1", status: ["in_progress"] }))).toEqual({ projectId: "ws_1", statuses: ["in_progress"] });
+  });
+
+  test("a change names what changed; one that names nothing is everything", () => {
+    expect(changedAreas(["tasks", "calendar"])).toEqual(["tasks", "calendar"]);
+    expect(changedAreas(["calendar", "something new"])).toEqual(["calendar"]);
+    expect(changedAreas(undefined)).toEqual(["records", "tasks", "calendar", "project"]);
   });
 });

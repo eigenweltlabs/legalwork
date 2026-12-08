@@ -40,6 +40,6 @@ This manual is bundled with the app. Ask the assistant a question about LegalWor
 
 ## Navigation
 
-The sidebar and navigation rail open the available app pages. Open **Projects**, project pages, **Calendar**, **Scheduled**, **Wiki**, a dedicated Recorder page and the other apps you added to the sidebar. Everything in the navigation rail is an app; choose which ones under **Customize navigation** ([Apps](apps.md)). Select the intended folder/project before starting matter work. Memory Drive and document tabs keep files beside the conversation. Settings contains an overview and the sections listed in [Settings and privacy](settings-privacy.md).
+The sidebar and navigation rail open the available app pages. Open **Projects**, project pages, **Calendar**, **Scheduled**, **Wiki**, a dedicated Recorder page and the other apps you added to the sidebar. **Home**, **Projects**, **Workflows**, **Scheduled** and **Back Office** are always in the navigation rail; everything else there is an app, and you choose which ones in the **App library** or under **Customize navigation** ([Apps](apps.md)). Select the intended folder/project before starting matter work. Memory Drive and document tabs keep files beside the conversation. Settings contains an overview and the sections listed in [Settings and privacy](settings-privacy.md).
 
 English labels in this manual identify controls. Their exact translations are in the bundled i18n reference. A translation key by itself is not evidence that a feature is exposed: some keys belong to older or hidden screens.

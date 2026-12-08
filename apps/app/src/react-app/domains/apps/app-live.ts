@@ -30,6 +30,40 @@ export function addLiveApp(app: LiveApp): () => void {
   };
 }
 
+// The versions of apps that tabs of this window start or run. Such a mount reports what it finds like a
+// hidden test mount would (app-check-runner.tsx), so the version is not mounted a second time to test it.
+const inTabs = new Map<string, number>();
+let inTabsNow: ReadonlySet<string> = new Set();
+const inTabsListeners = new Set<() => void>();
+const inTabsChanged = () => {
+  inTabsNow = new Set(inTabs.keys());
+  for (const listener of [...inTabsListeners]) listener();
+};
+export const appVersionKey = (appId: string, digest: string) => `${appId}:${digest}`;
+
+/** A tab starts this version of the app; the returned function ends that. */
+export function addAppInTab(appId: string, digest: string): () => void {
+  const key = appVersionKey(appId, digest);
+  inTabs.set(key, (inTabs.get(key) ?? 0) + 1);
+  inTabsChanged();
+  return () => {
+    const count = (inTabs.get(key) ?? 1) - 1;
+    if (count > 0) inTabs.set(key, count);
+    else inTabs.delete(key);
+    inTabsChanged();
+  };
+}
+
+export function subscribeAppsInTabs(listener: () => void): () => void {
+  inTabsListeners.add(listener);
+  return () => {
+    inTabsListeners.delete(listener);
+  };
+}
+
+/** The versions tabs start or run now, as appVersionKey names them. */
+export const appsInTabs = (): ReadonlySet<string> => inTabsNow;
+
 /** The running apps of a project, in the order they came up. */
 export function liveApps(workspaceId: string): LiveApp[] {
   return [...live].filter((app) => app.workspaceId === workspaceId);

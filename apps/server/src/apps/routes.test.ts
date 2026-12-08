@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -10,7 +10,7 @@ import { readOpenApps } from "../opencode-plugins/legalwork-app-tools.js";
 import ProjectPlugin from "../opencode-plugins/legalwork-project-tools.js";
 import { startServer } from "../server.js";
 import { previewFailureNote } from "./routes.js";
-import { AppBundleSchema, AppListSchema, AppRegisterResultSchema, AppSummarySchema, FirmAppListSchema } from "./schema.js";
+import { APP_NO_PERMISSIONS, AppBundleSchema, AppCopyResultSchema, AppListSchema, AppRegisterResultSchema, AppSummarySchema, FirmAppListSchema } from "./schema.js";
 
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16"/></svg>';
 const intake = (id: string) => ({
@@ -55,14 +55,15 @@ test("the apps HTTP API: register by project path, refuse folders outside it, bu
   };
   try {
     expect((await fetch(`${base}/apps`)).status).toBe(401);
-    expect(AppListSchema.parse(await (await call("/apps")).json())).toEqual({ apps: [], drafts: [] });
+    expect(AppListSchema.parse(await (await call("/apps")).json())).toEqual({ apps: [], drafts: [], builds: [] });
 
     // An agent names the folder relative to its project.
     const registered = await register({ path: "Apps/intake", workspaceId: "ws_1" });
     expect(registered.status).toBe(200);
     const result = AppRegisterResultSchema.parse(registered.json);
     expect(result.ok).toBe(true);
-    expect(result.app).toMatchObject({ id: "intake-app", origin: "local", sourcePath: join(workspace, "Apps/intake"), health: "unchecked" });
+    expect(result.app).toMatchObject({ id: "intake-app", origin: "local", health: "unchecked" });
+    expect(JSON.stringify(result.app)).not.toContain(workspace);
 
     // A folder that is not there is an issue to fix, answered with HTTP 200.
     const missing = AppRegisterResultSchema.parse((await register({ path: "Apps/nothing", workspaceId: "ws_1" })).json);
@@ -79,7 +80,23 @@ test("the apps HTTP API: register by project path, refuse folders outside it, bu
     expect((await register({ path: "" })).status).toBe(400);
     expect((await register({ path: "Apps/intake", workspaceId: "ws_1", extra: true })).status).toBe(400);
     const fromHost = AppRegisterResultSchema.parse((await register({ path: join(root, "outside/app") }, true)).json);
-    expect(fromHost.app).toMatchObject({ id: "outside-app", sourcePath: join(root, "outside/app") });
+    expect(fromHost.app).toMatchObject({ id: "outside-app", origin: "local" });
+
+    // A working copy of a saved app in a project: the agent's way to read and change it.
+    const copy = async (id: string, body: unknown) => {
+      const response = await call(`/apps/${id}/copy`, { body });
+      return { status: response.status, json: await response.json() };
+    };
+    const copied = await copy("outside-app", { workspaceId: "ws_1" });
+    expect(copied.status).toBe(200);
+    expect(AppCopyResultSchema.parse(copied.json)).toMatchObject({ app: { id: "outside-app" }, path: "Apps/outside-app", files: 3, replaced: false });
+    expect(await readFile(join(workspace, "Apps/outside-app/app.json"), "utf8")).toBe(intake("outside-app")["app.json"]);
+    // Into a folder that holds other work only when asked; never over the project, never outside it.
+    expect([(await copy("outside-app", { workspaceId: "ws_1", path: "Apps/intake" })).json.code]).toEqual(["app_copy_exists"]);
+    for (const path of [".", ""]) expect((await copy("outside-app", { workspaceId: "ws_1", path })).status).toBe(400);
+    expect((await copy("outside-app", { workspaceId: "ws_1", path: "../elsewhere" })).json.code).toBe("app_path_outside");
+    expect((await copy("no-such-app", { workspaceId: "ws_1" })).status).toBe(404);
+    expect((await copy("outside-app", {})).status).toBe(400);
 
     const listed = AppListSchema.parse(await (await call("/apps")).json()).apps;
     expect(listed.map((each) => each.id).sort()).toEqual(["intake-app", "outside-app"]);
@@ -160,7 +177,7 @@ test("the agent's tools show an app from the session's project as a preview, rep
   };
   const { tool, close } = await nativePluginTools(ProjectPlugin, { directory: workspace });
   try {
-    for (const name of ["legalwork_app_register", "legalwork_app_list", "legalwork_app_issues", "legalwork_app_view", "legalwork_app_use"]) expect(tool).toHaveProperty(name);
+    for (const name of ["legalwork_app_register", "legalwork_app_copy", "legalwork_app_list", "legalwork_app_issues", "legalwork_app_view", "legalwork_app_use"]) expect(tool).toHaveProperty(name);
     const register = async (path: string) => ToolResultSchema.parse(JSON.parse(await tool.legalwork_app_register.execute({ path })));
 
     // What fails comes back as an ordinary result the agent can act on.
@@ -184,9 +201,13 @@ test("the agent's tools show an app from the session's project as a preview, rep
     const full = AppListSchema.parse(await (await fetch(`${base}/apps`, { headers: host })).json());
     expect([lean.drafts.map((each) => each.icon), full.drafts.map((each) => each.icon), lean.drafts.map((each) => each.iconStyle)]).toEqual([[""], [ICON], ["glyph"]]);
     // A preview is not in the library, and an agent cannot put it there.
-    const List = z.object({ apps: z.array(z.object({ id: z.string(), health: z.string() })), previews: z.array(z.object({ id: z.string(), health: z.string(), origin: z.string(), errors: z.number() })) });
+    const List = z.object({ apps: z.array(z.object({ id: z.string(), health: z.string(), change: z.string() })), previews: z.array(z.object({ id: z.string(), health: z.string(), origin: z.string(), errors: z.number(), change: z.string() })), notShown: z.array(z.object({ id: z.string().nullable(), name: z.string().nullable(), change: z.string() })) });
     const listed = List.parse(JSON.parse(await tool.legalwork_app_list.execute({})));
-    expect([listed.apps, listed.previews]).toEqual([[], [expect.objectContaining({ id: "intake-app", health: "ok", origin: "local", errors: 0 })]]);
+    // The agent finds the preview's files by itself: nobody tells it where an app is.
+    expect([listed.apps, listed.previews]).toEqual([[], [expect.objectContaining({ id: "intake-app", health: "ok", origin: "local", errors: 0, change: "to change it, change the files in Apps/intake of this project" })]]);
+    expect(lean.drafts.map((each) => each.path)).toEqual(["Apps/intake"]);
+    // An app folder of the project that LegalWork does not show is named too, with how to show it.
+    expect(listed.notShown).toEqual([{ id: "broken-app", name: "Intake", change: "to show it again, legalwork_app_register with path Apps/broken; to change it, change the files there first" }]);
     expect(JSON.parse(await tool.legalwork_app_issues.execute({ id: "intake-app" }))).toMatchObject({ ok: true, saved: false, app: { health: "ok" }, issues: [] });
     expect(JSON.parse(await tool.legalwork_app_issues.execute({ id: "no-such-app" }))).toMatchObject({ ok: false });
     const agent = { authorization: "Bearer token", "content-type": "application/json" };
@@ -200,7 +221,7 @@ test("the agent's tools show an app from the session's project as a preview, rep
     expect(z.object({ app: AppSummarySchema }).parse(await saved.json()).app).toMatchObject({ id: "intake-app", health: "ok" });
     expect((await fetch(`${base}/apps/intake-app/save`, { method: "POST", headers: host })).status).toBe(404);
     const after = List.parse(JSON.parse(await tool.legalwork_app_list.execute({})));
-    expect([after.apps.map((each) => each.id), after.previews]).toEqual([["intake-app"], []]);
+    expect([after.apps.map((each) => [each.id, each.change]), after.previews]).toEqual([[["intake-app", "to change it, first legalwork_app_copy"]], []]);
     // An app is used in the window it runs in. Without one there is nothing to read or fill, and the agent hears why.
     await expect(tool.legalwork_app_view.execute({ app: "intake-app" })).rejects.toThrow("UI bridge not available");
     await expect(tool.legalwork_app_use.execute({ app: "intake-app", set: { Name: "Acme" }, press: "Open" })).rejects.toThrow("UI bridge not available");
@@ -208,7 +229,44 @@ test("the agent's tools show an app from the session's project as a preview, rep
     expect(await readOpenApps("ses_fixture", workspace)).toBeNull();
     // The same folder again: nothing new to preview.
     expect(JSON.parse(await tool.legalwork_app_register.execute({ path: "Apps/intake" }))).toMatchObject({ ok: true, saved: true });
+    // The member names their app in the App library: never an agent's call, and only a name an app may have.
+    const rename = (name: string, headers: Record<string, string> = host, id = "intake-app") => fetch(`${base}/apps/${id}/rename`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ name }) });
+    expect((await rename("Client intake", agent)).status).toBe(403);
+    expect([(await rename("  ")).status, (await rename("x".repeat(61))).status, (await rename("Client intake", host, "no-such-app")).status]).toEqual([400, 400, 404]);
+    expect(z.object({ app: AppSummarySchema }).parse(await (await rename(" Client intake ")).json()).app.name).toBe("Client intake");
+    // The files in the project carry the name too: the agent's next look at them finds the app as the library has it.
+    expect(JSON.parse(await readFile(join(workspace, "Apps/intake/app.json"), "utf8")).name).toBe("Client intake");
+    expect(JSON.parse(await tool.legalwork_app_register.execute({ path: "Apps/intake" }))).toMatchObject({ ok: true, saved: true });
+    expect(AppListSchema.parse(await (await fetch(`${base}/apps`, { headers: host })).json()).apps.map((each) => each.name)).toEqual(["Client intake"]);
     expect(List.parse(JSON.parse(await tool.legalwork_app_list.execute({}))).previews).toEqual([]);
+    // The member's own apps say whether the Firm App Store has them.
+    expect(JSON.parse(await tool.legalwork_app_list.execute({})).apps[0]).toMatchObject({ id: "intake-app", origin: "local", firmAppStore: "not published" });
+
+    // To change the saved app, the agent copies it into a folder of the project, changes it there and registers that folder.
+    const copied = z.object({ ok: z.boolean(), path: z.string(), files: z.number(), note: z.string() }).parse(JSON.parse(await tool.legalwork_app_copy.execute({ id: "intake-app", path: "Apps/intake-next" })));
+    expect([copied.ok, copied.path, copied.files]).toEqual([true, "Apps/intake-next", 3]);
+    expect(copied.note).toContain("legalwork_app_register");
+    await write(join(workspace, "Apps/intake-next"), { "src/App.tsx": intake("intake-app")["src/App.tsx"] + "// next\n" });
+    const [next] = await Promise.all([register("Apps/intake-next"), window({ ok: true, issues: [] })]);
+    expect([next.ok, next.app?.id]).toEqual([true, "intake-app"]);
+    // The saved app now has a preview, and that is what the user means: the list sends the agent to its folder.
+    const changing = List.parse(JSON.parse(await tool.legalwork_app_list.execute({})));
+    expect([changing.apps.map((each) => each.change), changing.previews.map((each) => each.change)]).toEqual([["it has a preview: see previews"], ["to change it, change the files in Apps/intake-next of this project"]]);
+    // What it tells the user is about the app, never about folders or registering.
+    expect(next.note).toContain("Never mention folders, files, paths, registering");
+    // Another folder with the app's ID is not a copy of it.
+    await write(join(workspace, "Apps/stranger"), { ...intake("intake-app"), "src/App.tsx": intake("intake-app")["src/App.tsx"] + "// stranger\n" });
+    expect((await register("Apps/stranger")).issues.map((each) => each.code)).toEqual(["app_exists"]);
+    await expect(tool.legalwork_app_copy.execute({ id: "intake-app", path: "Apps/stranger" })).rejects.toThrow("already holds other files");
+
+    // The member discards the preview: nothing of the app's files is lost, and the agent can show it again.
+    expect((await fetch(`${base}/apps/intake-app/draft`, { method: "DELETE", headers: host })).status).toBe(200);
+    const discarded = List.parse(JSON.parse(await tool.legalwork_app_list.execute({})));
+    expect(discarded.previews).toEqual([]);
+    expect(discarded.notShown.map((each) => each.change)).toContain("to show it again, legalwork_app_register with path Apps/intake-next; to change it, change the files there first");
+    const [again] = await Promise.all([register("Apps/intake-next"), window({ ok: true, issues: [] })]);
+    expect([again.ok, again.app?.id, again.app?.health]).toEqual([true, "intake-app", "ok"]);
+    expect(List.parse(JSON.parse(await tool.legalwork_app_list.execute({}))).previews.map((each) => each.change)).toEqual(["to change it, change the files in Apps/intake-next of this project"]);
   } finally {
     await close();
     await server.stop();
@@ -225,7 +283,7 @@ test("the agent's tools show an app from the session's project as a preview, rep
 test("what the building agent is told about a preview that fails: the errors with where and how, as reference data", () => {
   const note = previewFailureNote({
     id: "deadline-tracker", name: "Deadline tracker", description: "", version: "1.2.0", icon: ICON, iconStyle: "glyph", category: "deadlines", surfaces: ["page", "project"],
-    permissions: { backOffice: { read: [], write: [] } }, data: { objects: [] }, digest: "a".repeat(64), origin: "local", sourcePath: null,
+    permissions: APP_NO_PERMISSIONS, data: { objects: [] }, digest: "a".repeat(64), origin: "local",
     registeredAt: "2026-12-04T10:00:00.000Z", health: "failing", hub: null, workspaceId: "ws_1",
     issues: [
       { severity: "warning", code: "values_packed", message: "Not an error." },

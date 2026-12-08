@@ -1,5 +1,5 @@
 // The app-facing types, as KIT_TYPES in catalog.ts shows them to an app's author.
-import type { KitIconName } from "./catalog";
+import type { KitDeadlineRule, KitIconName } from "./catalog";
 
 export type Money = { amountMinor: number; currency: string };
 export type Link = { label: string; url: string };
@@ -52,6 +52,121 @@ export type AppContext = {
   locale: string;
   mode: "live" | "check";
 };
+
+export type TaskStatus = "open" | "in_progress" | "done" | "cancelled";
+export type Task = {
+  id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: number;
+  tags: string[];
+  dueDate: string | null;
+  assigneeUserId: string | null;
+  assigneeName: string | null;
+  projectId: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+export type TaskValues = {
+  title?: string;
+  description?: string;
+  status?: TaskStatus;
+  priority?: number;
+  tags?: string[];
+  dueDate?: string | null;
+  assigneeUserId?: string | null;
+  projectId?: string | null;
+};
+export type TaskListOptions = { projectId?: string; status?: TaskStatus | TaskStatus[] };
+
+export type DeadlineInput = {
+  rule: KitDeadlineRule;
+  triggerDate: string;
+  source: string;
+  duration?: number;
+  unit?: "days" | "weeks" | "months" | "years";
+  direction?: "after" | "before";
+  region?: string;
+  municipality?: string;
+  catholicMunicipality?: boolean;
+  localCorpusChristi?: boolean;
+  appliesFinalDayAdjustment?: boolean;
+  pronouncementDate?: string;
+  judgmentComplete?: boolean;
+  supplementaryJudgment?: boolean;
+  extensionGrantedDate?: string;
+  extensionSource?: string;
+  filing?: "electronic" | "court-office" | "service";
+  cutoffTime?: string;
+  triggerType?: "event" | "service";
+  endIsEvent?: boolean;
+  serviceMethod?: "electronic" | "personal" | "mail" | "clerk" | "consented-other";
+  additionalHolidays?: string[];
+  holidaySource?: string;
+  court?: string;
+  courtCalendarConfirmed?: boolean;
+  stateHolidays?: string[];
+  courtClosedDates?: string[];
+  specialRuleOrOrder?: boolean;
+  timeZone?: string;
+};
+export type DeadlineCalculation = {
+  rule: string;
+  deadlineDay: string;
+  cutoff: string;
+  timeZone: string;
+  trace: string[];
+  sources: string[];
+  skill: string;
+  version: string;
+  input: Record<string, unknown>;
+};
+export type DeadlineRule = { rule: string; jurisdiction: string; timeZone: string | null; sources: string[] };
+
+export type CalendarEntry = {
+  id: string;
+  itemId: string;
+  kind: "event" | "deadline" | "journal" | "freebusy" | "task";
+  title: string;
+  start: string;
+  end: string | null;
+  allDay: boolean;
+  timeZone: string;
+  status: string;
+  projectId: string | null;
+  projectName: string;
+  general: boolean;
+  verified: boolean;
+  recurring: boolean;
+  revision: number | null;
+  origin: "calculated" | "manual" | "imported" | "task";
+  calculation: DeadlineCalculation | null;
+};
+export type CalendarRange = { from: string; to: string; scope?: "project" | "all"; projectId?: string };
+export type CalendarEntryInput = {
+  title: string;
+  start: string;
+  end?: string | null;
+  kind?: "event" | "deadline";
+  description?: string;
+  timeZone?: string;
+  reminders?: number[];
+  projectId?: string | null;
+};
+export type CalendarDeadlineInput = { title: string; input: DeadlineInput; description?: string; reminders?: number[]; projectId?: string | null };
+export type CalendarEntryValues = {
+  title?: string;
+  description?: string;
+  start?: string;
+  end?: string | null;
+  timeZone?: string;
+  reminders?: number[];
+  status?: "active" | "completed" | "cancelled";
+  reason?: string;
+  input?: DeadlineInput;
+};
+export type Project = { id: string; name: string };
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 export type IconName = KitIconName;

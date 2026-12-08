@@ -17,6 +17,7 @@ import { openSqlite } from "../runtime-db.js";
 import { createConnectorRequest } from "./request.js";
 import { gmailAdapter, outlookAdapter, mailDraftInput, mailListInput } from "./mail.js";
 import { startServer } from "../server.js";
+import { scheduleFirmHubSync } from "../firm-hub.js";
 import { EnvService } from "../env-file.js";
 import { connectorRuntimeCapability } from "./capability.js";
 import { applyMailOrganization, previewMailOrganization, listMailContainers, createMailContainer, mailContainerCreateInput, mailContainersInput, mailOrganizeInput } from "./mail-organization.js";
@@ -928,6 +929,8 @@ test("Outlook listing accepts unsent drafts with no sender", async () => {
 test("HTTP routes and tool calls deny personal account access to collaborators and viewers", async () => {
   const server = await startServer(config);
   stops.push(() => server.stop());
+  // The server reads the firm's hub when it starts (its skills, then its apps): over before requests are counted.
+  await scheduleFirmHubSync(config);
   const base = `http://127.0.0.1:${server.port}`;
   expect((await nativeFetch(`${base}/connectors`)).status).toBe(401);
   for (const token of [config.token, "owt_retired_viewer"]) {

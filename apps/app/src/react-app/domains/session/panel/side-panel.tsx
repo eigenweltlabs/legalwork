@@ -1284,7 +1284,7 @@ function SidePanelContent({
           : tab.type === "browser" ? <BrowserPanelContent tab={tab} visible={visible} onClose={() => closeDocumentTab(tab)} />
           : tab.type === "recording" ? <RecordingTranscriptPanel sessionId={sessionId} tab={tab} onClose={() => closeDocumentTab(tab)} />
           : tab.type === "requests" ? renderRequests?.(tab.query,visible)
-          : tab.type === "app" ? (client ? <AppProjectTab client={client} scope={sessionId} tab={tab} project={projectId ? { id: projectId, name: projects?.find(project => project.id === projectId)?.name ?? "" } : null} /> : null)
+          : tab.type === "app" ? (client ? <AppProjectTab client={client} scope={sessionId} tab={tab} project={projectId ? { id: workspaceId ?? projectId, name: projects?.find(project => project.id === projectId)?.name ?? "" } : null} /> : null)
           : tab.type === "task" ? <TaskPanel projects={projects} sessionId={sessionId} tab={tab} client={client} workspaceId={workspaceId} onClose={() => closeDocumentTab(tab)} />
           : tab.type === "review" && client && workspaceId ? <ProjectReviews client={client} workspaceId={workspaceId} projectName="" reviewId={tab.reviewId} onTitleChange={label => usePanelTabStore.getState().updateTabLabel(sessionId, tab.id, label)} onClose={() => closeDocumentTab(tab)} onOpenSession={id => onFocusChat?.(id)} />
           : tab.type === "workflow" ? <WorkflowEditorPanel id={tab.id} onClose={() => closeDocumentTab(tab)} />

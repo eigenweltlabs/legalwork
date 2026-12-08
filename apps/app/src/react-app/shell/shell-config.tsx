@@ -15,6 +15,16 @@ export type RailKey = ShellNavKey | AppRailKey;
 
 export const DEFAULT_NAV_ORDER: ShellNavKey[] = ["navHome", "navAssistant", "navProjects", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations", "navTimeTracking", "navBackOffice", "navRequests"];
 
+/**
+ * The entries that are always on the rail: the member moves them, and cannot
+ * take them off. Everything else of LegalWork's own is an app they choose.
+ */
+const FIXED_NAV = { navHome: true, navProjects: true, navWorkflows: true, navScheduled: true, navBackOffice: true } as const satisfies Partial<Record<ShellNavKey, true>>;
+export type FixedNavKey = keyof typeof FIXED_NAV;
+export function isFixedNavKey(key: string): key is FixedNavKey {
+  return Object.hasOwn(FIXED_NAV, key);
+}
+
 export type ChatSectionKey = "navNewChat" | "sectionPinned" | "sectionPinnedProjects" | "sectionSharedProjects" | "sectionProjects" | "sectionRecent";
 export type ProjectNavKey = "projectCalendar" | "projectHome" | "projectReviews" | "projectTasks" | "projectFiles" | "projectSessions";
 const DEFAULT_CHAT_ORDER: ChatSectionKey[] = ["navNewChat", "sectionPinned", "sectionPinnedProjects", "sectionSharedProjects", "sectionProjects", "sectionRecent"];
@@ -45,6 +55,8 @@ export type ShellConfig = {
   navOrder: RailKey[];
   /** The member chose their rail entries in onboarding. Profiles from before that step count as having chosen. */
   sidebarChosen: boolean;
+  /** The member was asked once which apps to keep in the sidebar, in onboarding or right after the update that made the five fixed entries. */
+  sidebarAppsAsked: boolean;
   navNewChat: boolean;
   navAssistant: boolean;
   navTasks: boolean;
@@ -89,6 +101,7 @@ export const DEFAULT_SHELL_CONFIG: ShellConfig = {
   newWindowBehavior: "ask",
   navOrder: DEFAULT_NAV_ORDER,
   sidebarChosen: false,
+  sidebarAppsAsked: false,
   navHome: true,
   navCalendar: true,
   navScheduled: true,
@@ -116,7 +129,8 @@ export const DEFAULT_SHELL_CONFIG: ShellConfig = {
   navBackOffice: true,
   navTimeTracking: true,
   navRequests: true,
-  navEvaluations: true,
+  // Few members compare models; it is one switch away in the App library.
+  navEvaluations: false,
   appName: "LegalWork",
   sidebarBrandName: "LegalWork",
   sidebarBrandLogoDataUrl: "",
@@ -219,10 +233,15 @@ export function readShellConfig(): ShellConfig {
     }
     return {
       ...next,
+      // A profile that switched one of them off before they became fixed gets it back.
+      ...FIXED_NAV,
       newWindowBehavior: next.newWindowBehavior === "empty" || next.newWindowBehavior === "copy" ? next.newWindowBehavior : "ask",
       navOrder,
       // A config saved before onboarding asked belongs to someone who already uses LegalWork.
       sidebarChosen: parsed?.sidebarChosen !== false,
+      sidebarAppsAsked: parsed?.sidebarAppsAsked === true,
+      // Evaluations starts off for new members only: a saved config from before keeps it as it was.
+      navEvaluations: parsed?.navEvaluations !== false,
       chatSectionOrder,
       projectNavOrder: readOrder(next.projectNavOrder, DEFAULT_PROJECT_ORDER),
       projectSessions: true,
@@ -268,7 +287,7 @@ export function ShellConfigProvider({ children }: { children: ReactNode }) {
 
   const update = useCallback((patch: Partial<ShellConfig>) => {
     setConfig((prev) => {
-      const next: ShellConfig = { ...prev, ...patch, projectSessions: true };
+      const next: ShellConfig = { ...prev, ...patch, ...FIXED_NAV, projectSessions: true };
       writeShellConfig(next);
       return next;
     });

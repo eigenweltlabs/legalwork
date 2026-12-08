@@ -1,8 +1,8 @@
-import type { AppIssue } from "@legalwork/types/apps";
+import type { AppIssue, AppLogEntry } from "@legalwork/types/apps";
 import { strings } from "./i18n";
 import { APP_BRIDGE, ISSUE_MESSAGE_MAX } from "./protocol";
 import { AppError, ConflictError, appErrorCode } from "./sdk/errors";
-import { type BridgeMethod, type BridgeParams, type BridgeResults, conflictDetails, isAppContext, isObject, readResult, toAppRecord } from "./sdk/wire";
+import { type BridgeMethod, type BridgeParams, type BridgeResults, type DataArea, changedAreas, conflictDetails, isAppContext, isObject, readResult, toAppRecord } from "./sdk/wire";
 import type { AppContext } from "./types";
 
 // The frame's side of the bridge: the only way an app reaches anything.
@@ -11,8 +11,8 @@ import type { AppContext } from "./types";
 // can be imported where there is none.
 
 export type { AppIssue };
-export type HostEvent = { event: "db.changed" } | { event: "context.changed"; context: AppContext };
-type Notice = { notice: "ready" } | { notice: "issue"; issue: AppIssue } | { notice: "title"; title: string };
+export type HostEvent = { event: "db.changed"; areas: DataArea[] } | { event: "context.changed"; context: AppContext };
+type Notice = { notice: "ready" } | { notice: "issue"; issue: AppIssue } | { notice: "title"; title: string } | { notice: "log"; entries: AppLogEntry[] };
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -83,7 +83,7 @@ function onMessage(event: MessageEvent): void {
     if (data.ok) request.resolve(data.result);
     else request.reject(bridgeError(data.error));
   } else if (typeof data.ask === "number" && typeof data.method === "string") void answer(data.ask, data.method, data.params);
-  else if (data.event === "db.changed") emit({ event: "db.changed" });
+  else if (data.event === "db.changed") emit({ event: "db.changed", areas: changedAreas(data.areas) });
   else if (data.event === "context.changed" && isAppContext(data.context)) emit({ event: "context.changed", context: data.context });
 }
 

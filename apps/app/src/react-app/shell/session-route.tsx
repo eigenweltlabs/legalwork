@@ -194,7 +194,7 @@ import { AudioStep } from "@/react-app/domains/onboarding/audio-step";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
 import { ResearchDatabasesStep } from "@/react-app/domains/onboarding/research-databases";
 import { PermissionsStep } from "@/react-app/domains/onboarding/permissions-step";
-import { SidebarStep } from "@/react-app/domains/onboarding/sidebar-step";
+import { SidebarSetupDialog, SidebarStep } from "@/react-app/domains/onboarding/sidebar-step";
 import {
   ensureTemplateWorkflowWatcher,
   useHiddenTemplateWorkspaceIds,
@@ -214,7 +214,6 @@ import {
   invalidateEigenweltEntitlements,
   useEigenweltEntitlements,
 } from "@/react-app/domains/connections/eigenwelt-entitlements";
-import { AssistantIntroDialog } from "./assistant-intro";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { useBootState } from "./boot-state";
 import { removeProjectFromSidebar } from "./project-removal";
@@ -258,7 +257,7 @@ import { useSessionGroupSync } from "./use-session-group-sync";
 import { useWorkspaceRouteState } from "./use-workspace-route-state";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { useSessionControlActions } from "@/react-app/domains/session/control/session-control-actions";
-import { wikiWorkspaceRoute, composerSettingsPath, homeRoute, homeProjectIdFromSearch, isSessionIndexRoute, workspaceProjectRoute, workspaceSessionRoute, workspaceSettingsRoute, workspaceTasksRoute, type ComposerSettingsSection } from "./workspace-routes";
+import { wikiWorkspaceRoute, composerSettingsPath, integrationsRoute, homeRoute, homeProjectIdFromSearch, isSessionIndexRoute, workspaceProjectRoute, workspaceSessionRoute, workspaceSettingsRoute, workspaceTasksRoute, type ComposerSettingsSection } from "./workspace-routes";
 import { SettingsSurface } from "./settings-route";
 import { loadPluginSelectionContext } from "@/react-app/domains/session/surface/composer/plugin-selection";
 import { WorkspaceProvider } from "./workspace-provider";
@@ -1581,7 +1580,8 @@ export function SessionRoute() {
       providerConnectedCount: usableProviderCount,
       onOpenSettingsSection: (section: ComposerSettingsSection) => {
         const path = composerSettingsPath(section);
-        if (section === "workflows") navigate(path);
+        // Workflows and Integrations are pages of their own, not settings.
+        if (section === "workflows" || path.startsWith("/apps")) navigate(path);
         else handleOpenSettings(path);
       },
       onSendDraft: async (draft: ComposerDraft, sessionId: string, options?: { waitForCompletion?: boolean; queue?: Omit<QueueInput, "execution">; modelSelection?: { model: ModelRef; variant: string | null } }) => {
@@ -2936,20 +2936,17 @@ export function SessionRoute() {
             onModelVariantChange={homeModel.onVariantChange}
           />
         ) : mainPage === "apps" ? (
-          <AppsPage client={client} workspaceId={selectedWorkspaceId} assistantIcon={assistant.data?.profile.icon} openBuiltin={{
-            // What each built-in's button in the navigation rail does.
-            navHome: () => navigate("/home"),
+          <AppsPage client={client} workspaceId={selectedWorkspaceId} assistantIcon={assistant.data?.profile.icon}
+            integrations={(section) => <SettingsSurface embedded singleView initialPath={section === "all" ? "extensions" : `extensions/${section}`} workspaceId={selectedWorkspaceId} />}
+            openBuiltin={{
+            // What the button of each of LegalWork's apps in the navigation rail does.
             navAssistant: assistantDisabled ? undefined : () => { void openAssistant(); },
-            navProjects: () => navigate("/projects"),
             navCalendar: () => navigate("/calendar"),
             navTasks: showTasksPane,
-            navScheduled: () => navigate("/scheduled"),
-            navWorkflows: showWorkflowsPane,
             navRecorder: showRecorderPane,
             navWikis: () => preferredWiki ? openWikiWorkspace(preferredWiki) : navigate("/wikis"),
             navEvaluations: showEvalsPane,
             navTimeTracking: () => navigate("/time"),
-            navBackOffice: () => navigate("/back-office/matters"),
             navRequests: () => navigate("/requests"),
           }} />
         ) : showWorkflows ? (
@@ -3024,8 +3021,8 @@ export function SessionRoute() {
         onShowWikis: () => preferredWiki ? openWikiWorkspace(preferredWiki) : navigate("/wikis"),
         onShowEvals: showEvalsPane,
         onShowWorkflows: showWorkflowsPane,
-        onShowExtensions: () => navigate(`/workspace/${encodeURIComponent(selectedWorkspaceId)}/settings/extensions/mcp`),
-        onShowFileStorage: () => navigate(`/workspace/${encodeURIComponent(selectedWorkspaceId)}/settings/extensions/storage`),
+        onShowExtensions: () => navigate(integrationsRoute("mcp")),
+        onShowFileStorage: () => navigate(integrationsRoute("storage")),
         onShowRecorder: showRecorderPane,
         // Tasks live on this machine, so the surface exists for everyone — a
         // connected firm additionally syncs them with its Eigenwelt account.
@@ -3227,7 +3224,7 @@ export function SessionRoute() {
       onOpenResult={openSearchResult}
     />
     <AssistantUpgradeModal open={assistantUpgrade === "intro" && !assistantIncluded} onDismiss={() => { pendingAssistantOpen.current = false; setAssistantUpgrade("closed"); }} onUpgrade={() => setAssistantUpgrade("plans")} />
-    <AssistantIntroDialog ready={announcementsReady && Boolean(assistant.data)} onOpenAssistant={() => void openAssistant()} />
+    <SidebarSetupDialog ready={announcementsReady} client={client} assistantIcon={assistant.data?.profile.icon} />
     {/* Premium upsell challenge + keeps the recorder gate synced to the sub. */}
     <PremiumUpsellHost
       client={client}

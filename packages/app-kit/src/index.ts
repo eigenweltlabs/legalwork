@@ -3,9 +3,12 @@
 // catalog is where each one's signature and purpose are written down.
 
 export { db } from "./sdk/db";
+export { tasks } from "./sdk/tasks";
+export { calendar, deadlines } from "./sdk/calendar";
+export { projects } from "./sdk/projects";
 export { ui } from "./sdk/ui";
 export { AppError, ConflictError } from "./sdk/errors";
-export { useObject, useRecord, useRecords } from "./sdk/hooks";
+export { useCalendar, useObject, useProjectRecords, useProjects, useRecord, useRecords, useTasks } from "./sdk/hooks";
 export { useAppContext } from "./sdk/context";
 export { money, moneyAmount } from "./sdk/money";
 export { cn, formatDate, formatMoney, recordName } from "./sdk/format";
@@ -26,5 +29,6 @@ export { RecordForm } from "./components/record-form";
 export { RecordTable } from "./components/record-table";
 
 export type {
-  AppContext, AppErrorCode, AppRecord, FieldDef, FileRef, IconName, Link, ListOptions, Money, ObjectDef, Option, Tone, Value, Where,
+  AppContext, AppErrorCode, AppRecord, CalendarDeadlineInput, CalendarEntry, CalendarEntryInput, CalendarEntryValues, CalendarRange, DeadlineCalculation, DeadlineInput, DeadlineRule,
+  FieldDef, FileRef, IconName, Link, ListOptions, Money, ObjectDef, Option, Project, Task, TaskListOptions, TaskStatus, TaskValues, Tone, Value, Where,
 } from "./types";

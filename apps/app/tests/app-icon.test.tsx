@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { AppIcon, AppTile, GlyphTile, appIconUrl } from "../src/react-app/domains/apps/app-icon";
+import { APP_ICON_SHAPE, AppIcon, AppTile, GlyphTile, appIconUrl, appTileStops } from "../src/react-app/domains/apps/app-icon";
 
 const GLYPH = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16"/></svg>';
 const FULL = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#1f4fd8"/><path d="M152 256h208" stroke="#fff" stroke-width="40"/></svg>';
@@ -28,15 +28,35 @@ describe("an app's icon", () => {
     expect(full).not.toContain("<rect");
   });
 
-  test("in the library every icon is a tile: a full icon fills it, a glyph gets a colour of its app's own", () => {
+  test("in the library every icon is a tile in the outline of a system app icon, lit along its edge, with no shadow", () => {
     const full = renderToStaticMarkup(<AppTile app={{ icon: FULL, iconStyle: "full" }} seed="kyc-check" />);
     expect(full).toContain("<img");
-    expect(full).not.toContain("linear-gradient");
     const glyph = renderToStaticMarkup(<AppTile app={{ icon: GLYPH, iconStyle: "glyph" }} seed="kyc-check" />);
-    expect(glyph).toContain("linear-gradient");
-    expect(glyph).toContain("bg-white");
     expect(renderToStaticMarkup(<AppTile app={{ icon: GLYPH }} seed="kyc-check" />)).toBe(glyph);
     expect(renderToStaticMarkup(<AppTile app={{ icon: GLYPH }} seed="fee-calculator" />)).not.toBe(glyph);
-    expect(renderToStaticMarkup(<GlyphTile><svg /></GlyphTile>)).toContain("bg-foreground");
+    const own = renderToStaticMarkup(<GlyphTile color="red"><svg /></GlyphTile>);
+    for (const tile of [full, glyph, own]) {
+      // Cut to the outline, and the same outline drawn as the rim.
+      expect(tile).toContain("mask-image:url(");
+      expect(tile).toContain(`d="${APP_ICON_SHAPE}"`);
+      expect(tile).not.toContain("shadow");
+      expect(tile).not.toContain("bg-foreground");
+    }
+  });
+
+  test("a tile is filled from top to bottom in its colour, the glyph in white; a white tile leaves a picture as it is", () => {
+    const [top, bottom] = appTileStops("red");
+    const red = renderToStaticMarkup(<GlyphTile color="red"><svg /></GlyphTile>);
+    expect(red).toContain(`linear-gradient(${top}, ${bottom})`);
+    expect(red).toContain("text-white");
+    const white = renderToStaticMarkup(<GlyphTile color="white"><img alt="" /></GlyphTile>);
+    expect(white).toContain(`linear-gradient(${appTileStops("white").join(", ")})`);
+    expect(white).not.toContain("text-white");
+    // A white tile is outlined with a hairline, so it does not vanish into a white page.
+    expect(white).toContain('stroke="black"');
+    expect(red).toContain('stroke="white"');
+    // Without a colour, the seed picks one, and always the same.
+    const seeded = renderToStaticMarkup(<GlyphTile seed="kyc-check"><svg /></GlyphTile>);
+    expect(renderToStaticMarkup(<GlyphTile seed="kyc-check"><svg /></GlyphTile>)).toBe(seeded);
   });
 });

@@ -25,8 +25,8 @@ import {
  * like a local folder (checked and compiled again here), and takes them away
  * when the item goes, the member removes it, or they sign out.
  *
- * The same ID can be shared by several members. One item stands for it here:
- * the member's own share, where their local registration is the app, and
+ * The same ID can be published by several members. One item stands for it here:
+ * the member's own, where their saved app is the source, and
  * otherwise the first the hub lists (pinned, then newest). The others are
  * listed with the reason.
  */
@@ -101,9 +101,21 @@ const addedIds = (state: State, orgId: string) => new Set(state.added?.orgId ===
 
 type Registered = Pick<AppSummary, "id" | "origin" | "hub">;
 
-/** The local registration an item is the share of: it was shared from here, or by this member under this ID. */
+/** The saved app an item was published from: from here, or by this member under this ID. */
 const sourceOf = (item: Item, apps: readonly Registered[], userId: string) =>
   apps.find((app) => app.origin === "local" && app.id === item.name && (app.hub?.id === item.id || item.createdByUserId === userId));
+
+/**
+ * What a local app knows of the item it was published as: which, which version,
+ * and the saved version it published, known while the item is the version
+ * published from here. A version published elsewhere, or by an older LegalWork,
+ * leaves that unknown.
+ */
+export function publishedAs(app: Registered, item: Pick<Item, "id" | "version"> | undefined): AppSummary["hub"] {
+  if (!item) return null;
+  const same = app.hub?.id === item.id && app.hub.version === item.version;
+  return { id: item.id, version: item.version, digest: same ? app.hub?.digest ?? null : null };
+}
 
 /** The item that stands for each app ID on this computer. */
 export function standing(items: readonly Item[], apps: readonly Registered[], userId: string): Map<string, Item> {
@@ -147,7 +159,7 @@ async function install(config: ServerConfig, item: Item): Promise<AppIssue[] | "
   } catch {
     return "unreachable";
   }
-  const reshare = "Whoever shared it registers the app again in their LegalWork and shares it once more.";
+  const reshare = "Whoever published it fixes the app in their LegalWork and publishes it again.";
   const parsed = AppPackageSchema.safeParse(detail.payload);
   if (!parsed.success) return [issue("package_invalid", `The firm's item "${item.name}" is not an app's files.`, { hint: reshare })];
   if (parsed.data.files.reduce((bytes, file) => bytes + Math.floor((file.contentBase64.length * 3) / 4), 0) > APP_MAX_BYTES)
@@ -157,14 +169,14 @@ async function install(config: ServerConfig, item: Item): Promise<AppIssue[] | "
   try {
     id = z.object({ id: z.string() }).parse(JSON.parse(Buffer.from(manifest?.contentBase64 ?? "", "base64").toString("utf8"))).id;
   } catch {
-    // Reported below: an app is shared under the ID its manifest carries.
+    // Reported below: an app is published under the ID its manifest carries.
   }
   if (id !== item.name)
-    return [issue("package_invalid", `The firm shares this app as "${item.name}", but its ${APP_MANIFEST_FILE} ${id === null ? "has no ID" : `says "${id}"`}.`, { hint: reshare })];
+    return [issue("package_invalid", `The firm publishes this app as "${item.name}", but its ${APP_MANIFEST_FILE} ${id === null ? "has no ID" : `says "${id}"`}.`, { hint: reshare })];
   const staging = join(hubDir(config), "apps", randomUUID());
   try {
     await installFolderFiles(staging, parsed.data.files);
-    const result = await appRegistry(config).registerApp(staging, { origin: "firm", hub: { id: item.id, version: detail.version } });
+    const result = await appRegistry(config).registerApp(staging, { origin: "firm", hub: { id: item.id, version: detail.version, digest: null } });
     return result.ok ? [] : result.issues;
   } catch (error) {
     return [issue("package_invalid", `The firm's app "${item.name}" could not be unpacked: ${error instanceof Error ? error.message : String(error)}`, { hint: reshare })];
@@ -194,8 +206,7 @@ async function follow(config: ServerConfig): Promise<Followed> {
     if (app.origin === "firm" && !wanted.some((item) => item.id === app.hub?.id)) await registry.removeApp(app.id);
     if (app.origin !== "local") continue;
     // A local app is the source of the firm's item for as long as that item is there.
-    const shared = state.items.find((item) => item.name === app.id && sourceOf(item, [app], userId));
-    await registry.setAppHub(app.id, shared ? { id: shared.id, version: shared.version } : null);
+    await registry.setAppHub(app.id, publishedAs(app, state.items.find((item) => item.name === app.id && sourceOf(item, [app], userId))));
   }
   for (const item of wanted) {
     const installed = apps.find((app) => app.origin === "firm" && app.hub?.id === item.id);
@@ -232,7 +243,7 @@ export async function readFirmApps(config: ServerConfig): Promise<FirmAppList> {
       const taken = used && used.id !== item.id
         ? [issue("id_taken", sourceOf(used, apps, account.userId)
             ? `Your own app with the ID "${item.name}" is the one used on this computer.`
-            : `${used.sharedBy ?? "Another member"} shared an app with the same ID ("${item.name}"), and that one is used on this computer.`)]
+            : `${used.sharedBy ?? "Another member"} published an app with the same ID ("${item.name}"), and that one is used on this computer.`)]
         : null;
       return {
         hubId: item.id, id: item.name, description: item.description, version: item.version, installation: item.installation,
@@ -266,17 +277,17 @@ export function refusal(error: unknown): unknown {
   const upstream = upstreamOf(error);
   const said = error.message.replace(/\.$/, "");
   if (upstream?.code === "org_policy_hub_admins_only")
-    return new ApiError(403, "org_policy_hub_admins_only", "Your firm lets only its admins share to the Firm Hub. Ask an admin to share this app.");
+    return new ApiError(403, "org_policy_hub_admins_only", "Your firm lets only its admins publish to the Firm App Store. Ask an admin to publish this app.");
   if (upstream?.code === "invalid_payload" || upstream?.code === "invalid_app_manifest" || upstream?.code === "app_id_mismatch")
-    return new ApiError(400, upstream.code, `Your firm's server did not accept the app (${said}). Register it again, then share it once more.`);
+    return new ApiError(400, upstream.code, `Your firm's server did not accept the app (${said}). Ask the assistant to fix the app, save it, then publish it again.`);
   // 413 in plain text: the item ("payload too large", "request body too large"), or the firm's room ("… limit reached").
   if (error.status === 413) {
     return /limit reached/i.test(said)
       ? new ApiError(413, "app_share_hub_full", `Your firm's Firm Hub is full (${said}). An admin can remove items the firm no longer needs.`)
-      : new ApiError(413, "app_share_too_large", `This app is too large to share (${said}).`);
+      : new ApiError(413, "app_share_too_large", `This app is too large to publish (${said}).`);
   }
   if (upstream?.status === 400 && /secret/i.test(said))
-    return new ApiError(400, "secret_in_payload", `The Firm Hub did not take the app because something in it looks like a password or key (${said}). Remove it from the app, register it again, then share it once more.`);
+    return new ApiError(400, "secret_in_payload", `The Firm Hub did not take the app because something in it looks like a password or key (${said}). Ask the assistant to remove it from the app, save it, then publish it again.`);
   if (upstream?.status === 400) return new ApiError(400, "app_share_refused", `Your firm's server did not accept the app (${said}).`);
   return error;
 }
@@ -284,11 +295,11 @@ export function refusal(error: unknown): unknown {
 async function shareable(config: ServerConfig, id: string): Promise<AppSummary> {
   const app = await appRegistry(config).getApp(id);
   if (!app) throw new ApiError(404, "app_not_found", "This app is not registered on this computer.");
-  if (app.origin !== "local") throw new ApiError(409, "app_not_yours", "This app comes from your firm. Only whoever shared it can change that.");
+  if (app.origin !== "local") throw new ApiError(409, "app_not_yours", "This app comes from your firm. Only whoever published it can change that.");
   return app;
 }
 
-/** Publish the registered snapshot's source files as the firm's app with this ID. */
+/** Publishes the saved app's source files as the firm's app with this ID, or as its new version. */
 export async function shareApp(config: ServerConfig, id: string): Promise<AppSummary> {
   const registry = appRegistry(config);
   const app = await shareable(config, id);
@@ -296,32 +307,32 @@ export async function shareApp(config: ServerConfig, id: string): Promise<AppSum
   // Known from listing, never guessed from the share's own answer: an older server refuses a share like a bad name.
   if ((await followFirmApps(config)) === "unavailable")
     throw new ApiError(409, "apps_not_available", "Your firm's server does not offer apps yet. Ask your admin to update it.");
-  const files = await registry.appFiles(id);
-  if (!files?.length) throw new ApiError(409, "app_snapshot_missing", "Register this app again before sharing it.");
+  const saved = await registry.appFiles(id);
+  if (!saved?.files.length) throw new ApiError(409, "app_snapshot_missing", "The saved files of this app are missing on this computer. Ask the assistant to save it again, then publish it.");
   let shared: { id: string; version: number };
   try {
     shared = await hubCreate(client, {
       kind: "app", name: app.id, description: app.description || undefined,
-      payload: { files: files.map((file) => ({ path: file.path, contentBase64: file.content.toString("base64") })) },
+      payload: { files: saved.files.map((file) => ({ path: file.path, contentBase64: file.content.toString("base64") })) },
     });
   } catch (error) {
     throw refusal(error);
   }
-  const linked = await registry.setAppHub(id, shared);
+  const linked = await registry.setAppHub(id, { ...shared, digest: saved.digest });
   await followFirmApps(config);
   return (await registry.getApp(id)) ?? linked ?? app;
 }
 
-/** Take the app back from the firm. The local registration stays. */
+/** Takes the app back from the Firm App Store. The saved app stays. */
 export async function unshareApp(config: ServerConfig, id: string): Promise<AppSummary> {
   const registry = appRegistry(config);
   const app = await shareable(config, id);
-  if (!app.hub) throw new ApiError(409, "app_not_shared", "This app is not shared with your firm.");
+  if (!app.hub) throw new ApiError(409, "app_not_shared", "This app is not published in your Firm App Store.");
   try {
     await hubDelete(await hubClient(config), app.hub.id);
   } catch (error) {
     if (error instanceof ApiError && error.code === "hub_forbidden")
-      throw new ApiError(403, "app_unshare_forbidden", "Only whoever shared this app, or an admin of your firm, can stop sharing it.");
+      throw new ApiError(403, "app_unshare_forbidden", "Only whoever published this app, or an admin of your firm, can unpublish it.");
     // Already gone from the hub: what was asked for.
     if (!(error instanceof ApiError && error.status === 404)) throw refusal(error);
   }

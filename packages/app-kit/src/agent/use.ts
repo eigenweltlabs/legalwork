@@ -114,6 +114,7 @@ function describe(activity: BridgeActivity): string | null {
     return `${created ? "Created" : "Saved"} the record${title} of ${JSON.stringify(object)} in Back Office (id ${named(record, "id") || named(activity.params, "id")}).`;
   }
   if (activity.call === "ui.toast") return `The app told the member: ${JSON.stringify(named(activity.params, "message"))}${named(activity.params, "tone") === "danger" ? " (as an error)" : ""}`;
+  if (activity.call === "ui.askAssistant") return activity.ok ? "The app put a prompt into the member's message box in this chat; the member decides whether to send it." : `Handing a prompt to the chat failed: ${activity.error.message}`;
   if (activity.call === "ui.openRecord") return `The app opened a record of ${JSON.stringify(object)} in Back Office (id ${named(activity.params, "id")}).`;
   if (!activity.ok && (activity.call === "db.list" || activity.call === "db.get" || activity.call === "db.schema")) return `Reading ${object ? JSON.stringify(object) : "the Back Office model"} failed: ${activity.error.message}`;
   return null;

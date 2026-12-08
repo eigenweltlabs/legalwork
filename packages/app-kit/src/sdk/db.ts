@@ -5,17 +5,8 @@ import { appLocale } from "./context";
 import { AppError, ConflictError } from "./errors";
 import { type QueryLookup, applyList } from "./query";
 import { store } from "./store";
+import { uuid } from "./uuid";
 import { type SaveParams, type WireRecord, archiveParams, changedValues, conflictDetails, createParams, toAppRecord, toObjectDef, updateParams } from "./wire";
-
-function uuid(): string {
-  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  // randomUUID exists only where the page counts as secure; random values exist everywhere.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 /** The record as the app last read it, read now if it never was. */
 async function baseOf(objectId: string, id: string): Promise<WireRecord> {

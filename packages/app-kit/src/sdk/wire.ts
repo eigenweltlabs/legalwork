@@ -1,4 +1,6 @@
-import type { AppContext, AppRecord, FieldDef, FieldType, ObjectDef, Value } from "../types";
+import type {
+  AppContext, AppRecord, CalendarEntry, CalendarEntryValues, DeadlineCalculation, DeadlineInput, DeadlineRule, FieldDef, FieldType, ObjectDef, Project, Task, TaskStatus, TaskValues, Value,
+} from "../types";
 
 // What travels over the bridge, as far as the kit reads it. The contract is
 // @legalwork/types/apps; wire.test.ts holds these shapes to its schemas.
@@ -38,7 +40,24 @@ export type BridgeParams = {
   "db.save": SaveParams;
   "ui.toast": { message: string; tone: ToastTone };
   "ui.openRecord": { objectId: string; id: string };
+  "ui.askAssistant": { prompt: string };
+  "project.records": Record<string, never>;
+  "tasks.list": { projectId?: string; statuses?: TaskStatus[] };
+  "tasks.get": { id: string };
+  "tasks.save": { id: string; create?: boolean; values: TaskValues };
+  "ui.openTask": { id: string };
+  "deadlines.rules": Record<string, never>;
+  "deadlines.calculate": { input: DeadlineInput };
+  "calendar.list": { from: string; to: string; scope?: "project" | "all"; projectId?: string };
+  "calendar.add": { id: string; title: string; start: string; end?: string | null; kind?: "event" | "deadline"; description?: string; timeZone?: string; reminders?: number[]; projectId?: string | null };
+  "calendar.addDeadline": { id: string; title: string; input: DeadlineInput; description?: string; reminders?: number[]; projectId?: string | null };
+  "calendar.update": CalendarTarget & { values: CalendarEntryValues };
+  "calendar.confirm": CalendarTarget;
+  "calendar.remove": CalendarTarget;
+  "projects.list": Record<string, never>;
 };
+/** The calendar entry a change is made to, as the app last read it. */
+export type CalendarTarget = { itemId: string; projectId: string; revision: number };
 export type BridgeResults = {
   "context.get": AppContext;
   "db.schema": WireSchema;
@@ -47,8 +66,32 @@ export type BridgeResults = {
   "db.save": { record: WireRecord };
   "ui.toast": null;
   "ui.openRecord": null;
+  "ui.askAssistant": null;
+  "project.records": { records: WireRecord[] };
+  "tasks.list": { tasks: Task[] };
+  "tasks.get": { task: Task | null };
+  "tasks.save": { task: Task };
+  "ui.openTask": null;
+  "deadlines.rules": { rules: DeadlineRule[] };
+  "deadlines.calculate": { calculation: DeadlineCalculation };
+  "calendar.list": { entries: CalendarEntry[] };
+  "calendar.add": { entry: CalendarEntry };
+  "calendar.addDeadline": { entry: CalendarEntry };
+  "calendar.update": { entry: CalendarEntry };
+  "calendar.confirm": { entry: CalendarEntry };
+  "calendar.remove": null;
+  "projects.list": { projects: Project[] };
 };
 export type BridgeMethod = keyof BridgeParams;
+/** What LegalWork says changed. */
+export type DataArea = "records" | "tasks" | "calendar" | "project";
+const DATA_AREAS: readonly DataArea[] = ["records", "tasks", "calendar", "project"];
+
+/** The areas a `db.changed` event names; all of them when it names none. */
+export function changedAreas(areas: unknown): DataArea[] {
+  if (!Array.isArray(areas)) return [...DATA_AREAS];
+  return DATA_AREAS.filter((area) => areas.includes(area));
+}
 
 export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -64,6 +107,33 @@ function isWireObject(value: unknown): value is WireObject {
   return isObject(value) && typeof value.id === "string" && typeof value.label === "string" && typeof value.plural === "string"
     && Array.isArray(value.fields)
     && value.fields.every((field) => isObject(field) && typeof field.id === "string" && typeof field.label === "string" && typeof field.type === "string");
+}
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isTextOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
+const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
+
+export function isTask(value: unknown): value is Task {
+  return isObject(value) && isText(value.id) && isText(value.title) && isText(value.description) && isText(value.status)
+    && typeof value.priority === "number" && isTexts(value.tags) && isTextOrNull(value.dueDate) && isTextOrNull(value.assigneeUserId)
+    && isTextOrNull(value.assigneeName) && isTextOrNull(value.projectId) && isText(value.createdAt) && isText(value.updatedAt);
+}
+
+export function isDeadlineCalculation(value: unknown): value is DeadlineCalculation {
+  return isObject(value) && isText(value.rule) && isText(value.deadlineDay) && isText(value.cutoff) && isText(value.timeZone)
+    && isTexts(value.trace) && isTexts(value.sources) && isText(value.skill) && isText(value.version) && isObject(value.input);
+}
+
+function isDeadlineRule(value: unknown): value is DeadlineRule {
+  return isObject(value) && isText(value.rule) && isText(value.jurisdiction) && isTextOrNull(value.timeZone) && isTexts(value.sources);
+}
+
+export function isCalendarEntry(value: unknown): value is CalendarEntry {
+  return isObject(value) && isText(value.id) && isText(value.itemId) && isText(value.kind) && isText(value.title) && isText(value.start)
+    && isTextOrNull(value.end) && typeof value.allDay === "boolean" && isText(value.timeZone) && isText(value.status)
+    && isTextOrNull(value.projectId) && isText(value.projectName) && typeof value.general === "boolean" && typeof value.verified === "boolean"
+    && typeof value.recurring === "boolean" && (value.revision === null || typeof value.revision === "number")
+    && isText(value.origin) && (value.calculation === null || isDeadlineCalculation(value.calculation));
 }
 
 export function isAppContext(value: unknown): value is AppContext {
@@ -102,6 +172,26 @@ export const readResult: { [M in BridgeMethod]: (result: unknown) => BridgeResul
   "db.save": (result) => checked("db.save", result, (value): value is { record: WireRecord } => isObject(value) && isWireRecord(value.record)),
   "ui.toast": () => null,
   "ui.openRecord": () => null,
+  "ui.askAssistant": () => null,
+  "project.records": (result) => checked("project.records", result, (value): value is { records: WireRecord[] } =>
+    isObject(value) && Array.isArray(value.records) && value.records.every(isWireRecord)),
+  "tasks.list": (result) => checked("tasks.list", result, (value): value is { tasks: Task[] } => isObject(value) && Array.isArray(value.tasks) && value.tasks.every(isTask)),
+  "tasks.get": (result) => checked("tasks.get", result, (value): value is { task: Task | null } => isObject(value) && (value.task === null || isTask(value.task))),
+  "tasks.save": (result) => checked("tasks.save", result, (value): value is { task: Task } => isObject(value) && isTask(value.task)),
+  "ui.openTask": () => null,
+  "deadlines.rules": (result) => checked("deadlines.rules", result, (value): value is { rules: DeadlineRule[] } =>
+    isObject(value) && Array.isArray(value.rules) && value.rules.every(isDeadlineRule)),
+  "deadlines.calculate": (result) => checked("deadlines.calculate", result, (value): value is { calculation: DeadlineCalculation } =>
+    isObject(value) && isDeadlineCalculation(value.calculation)),
+  "calendar.list": (result) => checked("calendar.list", result, (value): value is { entries: CalendarEntry[] } =>
+    isObject(value) && Array.isArray(value.entries) && value.entries.every(isCalendarEntry)),
+  "calendar.add": (result) => checked("calendar.add", result, (value): value is { entry: CalendarEntry } => isObject(value) && isCalendarEntry(value.entry)),
+  "calendar.addDeadline": (result) => checked("calendar.addDeadline", result, (value): value is { entry: CalendarEntry } => isObject(value) && isCalendarEntry(value.entry)),
+  "calendar.update": (result) => checked("calendar.update", result, (value): value is { entry: CalendarEntry } => isObject(value) && isCalendarEntry(value.entry)),
+  "calendar.confirm": (result) => checked("calendar.confirm", result, (value): value is { entry: CalendarEntry } => isObject(value) && isCalendarEntry(value.entry)),
+  "calendar.remove": () => null,
+  "projects.list": (result) => checked("projects.list", result, (value): value is { projects: Project[] } =>
+    isObject(value) && Array.isArray(value.projects) && value.projects.every((project) => isObject(project) && isText(project.id) && isText(project.name))),
 };
 
 const appRecords = new WeakMap<WireRecord, AppRecord>();

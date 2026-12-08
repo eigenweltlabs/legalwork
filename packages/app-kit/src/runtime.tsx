@@ -8,6 +8,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import { createRoot } from "react-dom/client";
 import { answerAgent } from "./agent/use";
 import { connect, notify, onAsk, onHostEvent } from "./bridge";
+import { captureConsole } from "./console";
 import { Button } from "./components/controls";
 import { Alert } from "./components/layout";
 import { useStrings } from "./i18n";
@@ -245,6 +246,9 @@ function start(entry: string, context: AppContext): void {
 
 // --- What else can go wrong -------------------------------------------------------------------
 
+// Before the app's code runs: what it logs while it starts is heard too.
+captureConsole();
+
 /** Whatever its reason, a fetch in this frame fails because the frame has no network; the policy report says so better. */
 const blockedFetch = (reason: unknown) => reason instanceof TypeError && /fetch/i.test(reason.message);
 
@@ -300,7 +304,7 @@ document.addEventListener("click", (event) => {
 });
 
 onHostEvent((event) => {
-  if (event.event === "db.changed") store.invalidate();
+  if (event.event === "db.changed") store.changed(event.areas);
   else applyContext(event.context);
 });
 

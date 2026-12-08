@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { AppDraft, AppSummary, FirmApp } from "@legalwork/types/apps";
+import type { AppBuild, AppDraft, AppSummary, FirmApp } from "@legalwork/types/apps";
 
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 
@@ -15,6 +15,7 @@ export function firmAppsQueryKey(baseUrl: string) {
 
 const NO_APPS: AppSummary[] = [];
 const NO_DRAFTS: AppDraft[] = [];
+const NO_BUILDS: AppBuild[] = [];
 const NO_FIRM_APPS: FirmApp[] = [];
 
 /** A server from before apps answers 404: it has none. */
@@ -26,11 +27,12 @@ function unknownRoute(error: unknown): boolean {
  * The registered apps, read again whenever the server says its registry
  * changed (the window's one line to its server marks the "apps" queries
  * stale: kernel/sync-events.ts), and with them the previews: apps and new versions an agent built
- * that the member has not saved yet. A server that does not know apps yet has
- * none; any other failure also shows as none here (the library reports it
- * through `error`).
+ * that the member has not saved yet, and the latest build of each working copy
+ * LegalWork watches while an agent changes it. A server that does not know apps
+ * yet has none; any other failure also shows as none here (the library reports
+ * it through `error`).
  */
-export function useApps(client: LegalworkServerClient | null): { apps: AppSummary[]; drafts: AppDraft[]; isLoading: boolean; error: unknown } {
+export function useApps(client: LegalworkServerClient | null): { apps: AppSummary[]; drafts: AppDraft[]; builds: AppBuild[]; isLoading: boolean; error: unknown } {
   const baseUrl = client?.baseUrl ?? null;
   const query = useQuery({
     queryKey: appsQueryKey(baseUrl ?? ""),
@@ -40,12 +42,12 @@ export function useApps(client: LegalworkServerClient | null): { apps: AppSummar
       try {
         return await client.listAppsAndDrafts();
       } catch (error) {
-        if (unknownRoute(error)) return { apps: NO_APPS, drafts: NO_DRAFTS };
+        if (unknownRoute(error)) return { apps: NO_APPS, drafts: NO_DRAFTS, builds: NO_BUILDS };
         throw error;
       }
     },
   });
-  return { apps: query.data?.apps ?? NO_APPS, drafts: query.data?.drafts ?? NO_DRAFTS, isLoading: client !== null && query.isPending, error: query.error };
+  return { apps: query.data?.apps ?? NO_APPS, drafts: query.data?.drafts ?? NO_DRAFTS, builds: query.data?.builds ?? NO_BUILDS, isLoading: client !== null && query.isPending, error: query.error };
 }
 
 /** What the firm shares as apps. `available` is false without a firm (or on a server from before apps). */
@@ -91,6 +93,12 @@ export function useAppMutations(client: LegalworkServerClient | null) {
     /** A preview becomes the app, or its new version. */
     saveDraft: useMutation({ mutationFn: (id: string) => requireClient(client).saveAppDraft(id), onSettled }),
     discardDraft: useMutation({ mutationFn: (id: string) => requireClient(client).discardAppDraft(id), onSettled }),
+    /** A discarded preview comes back from its files in the project; `ok: false` carries why it cannot. */
+    showAgain: useMutation({
+      mutationFn: (input: { path: string; workspaceId: string; sessionId: string }) => requireClient(client).registerApp({ ...input, preview: true }),
+      onSettled,
+    }),
+    rename: useMutation({ mutationFn: (input: { id: string; name: string }) => requireClient(client).renameApp(input.id, input.name), onSettled }),
     share: useMutation({ mutationFn: (id: string) => requireClient(client).shareApp(id), onSettled }),
     unshare: useMutation({ mutationFn: (id: string) => requireClient(client).unshareApp(id), onSettled }),
     setFirmAppAdded: useMutation({

@@ -2,6 +2,11 @@
 
 Every version is released from `dev` with the tag `data-service-core-v<version>` (data-service/RELEASING.md). A version with a migration needs the same change as a platform migration where the platform takes it (model-api `docs/data-service.md`, "Taking a new version").
 
+## 0.5.0 (not released)
+
+- **LegalWork apps in the Firm Hub.** A hub item of the new kind `app` holds an app's source files (`{ files: [{ path, contentBase64 }] }`, `app.json` at the root, shared under the manifest's `id`). `POST /api/hub` checks that shape (`invalid_payload`, `invalid_app_manifest`, `app_id_mismatch`); `GET /api/hub?kind=app` lists them. `GET /api/hub?all=1` leaves them out, so a LegalWork from before apps never gets a kind it does not know.
+- **Migration** `0003_hub_apps.sql`: the value `app` in the enum `hub_item_kind`. Platform: the same value as its own migration. Going back to 0.4.0 needs no change (it refuses the kind and never lists it).
+
 ## 0.4.0 (not released)
 
 - **Pokes for the desktop state.** `/api/sync/events` passes the kinds `models`, `entitlements`, `settings` and `storage` (`{"models":true}` …), so a desktop can stop polling those parts of the platform's `GET /api/desktop/state`. `models` and `entitlements` come from the platform's own tables (its migration 0064). Desktops that do not know a kind ignore it.

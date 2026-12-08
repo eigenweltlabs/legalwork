@@ -1,42 +1,26 @@
-import { APP_CATEGORIES, type AppCategory, type AppDraft, type AppSummary, type FirmApp } from "@legalwork/types/apps";
+import { APP_CATEGORIES, publication, type AppCategory, type AppDraft, type AppSummary, type FirmApp } from "@legalwork/types/apps";
 
-import type { ShellNavKey } from "../../shell/shell-config";
 import type { BuiltinApp } from "./builtin-apps";
 
-// What the App library shows, as one list of things with a name, a category
-// and where they come from: the member's own apps and previews, their firm's
-// apps, and LegalWork's own pages. The page lays them out; this decides what
-// there is to lay out.
+// What the App library shows, as one list of things with a name and where
+// they come from. The firm's apps are the store; what is on this computer is
+// installed; LegalWork's own apps stand together. The page lays them out; this
+// decides what there is to lay out, and where each thing belongs.
 
-/** Where LegalWork's own pages belong among the categories apps are sorted by. */
-export const BUILTIN_CATEGORIES: Record<ShellNavKey, AppCategory> = {
-  navHome: "other",
-  navAssistant: "knowledge",
-  navProjects: "matters",
-  navCalendar: "deadlines",
-  navTasks: "deadlines",
-  navScheduled: "firm",
-  navWorkflows: "documents",
-  navRecorder: "documents",
-  navWikis: "knowledge",
-  navEvaluations: "knowledge",
-  navTimeTracking: "billing",
-  navBackOffice: "firm",
-  navRequests: "clients",
-};
-
-type Common = { key: string; name: string; description: string; category: AppCategory };
+type Common = { key: string; name: string; description: string };
+type Sorted = Common & { category: AppCategory };
 
 export type StoreItem =
-  /** An app in the member's library; `draft` is a change to it they have not saved yet. */
-  | (Common & { kind: "local"; app: AppSummary; draft: AppDraft | null })
+  /** An app made on this computer; `draft` is a change to it the member has not saved yet. */
+  | (Sorted & { kind: "local"; app: AppSummary; draft: AppDraft | null })
   /** A new app an agent built that was never saved. */
-  | (Common & { kind: "preview"; draft: AppDraft })
-  /** An app the firm shares; `app` is what this computer registered of it. */
-  | (Common & { kind: "firm"; firm: FirmApp; app: AppSummary | null })
+  | (Sorted & { kind: "preview"; draft: AppDraft })
+  /** An app the firm publishes; `app` is what this computer installed of it. */
+  | (Sorted & { kind: "firm"; firm: FirmApp; app: AppSummary | null })
+  /** One of LegalWork's own apps. They are not sorted into categories: they stand together. */
   | (Common & { kind: "builtin"; builtin: BuiltinApp });
 
-export type StoreSource = StoreItem["kind"];
+export type FirmItem = Extract<StoreItem, { kind: "firm" }>;
 
 export function storeItems(input: {
   apps: readonly AppSummary[];
@@ -58,9 +42,37 @@ export function storeItems(input: {
       return { kind: "firm", key: `firm:${firm.hubId}`, name: app?.name ?? firm.id, description: app?.description || firm.description, category: app?.category ?? "other", firm, app };
     }),
     ...input.builtin.map((builtin): StoreItem => ({
-      kind: "builtin", key: `builtin:${builtin.key}`, name: builtin.name, description: builtin.description, category: BUILTIN_CATEGORIES[builtin.key], builtin,
+      kind: "builtin", key: `builtin:${builtin.key}`, name: builtin.name, description: builtin.description, builtin,
     })),
   ];
+}
+
+/** The store: what the firm shares, as the firm lists it. */
+export function firmStore(items: readonly StoreItem[]): FirmItem[] {
+  return items.filter((item) => item.kind === "firm");
+}
+
+/**
+ * What is on this computer, in three groups: new apps waiting to be saved,
+ * the apps made here, and the firm's apps this computer installed. An app the
+ * member shared is theirs: it is listed among the ones made here.
+ */
+export function installedApps(items: readonly StoreItem[]): { previews: StoreItem[]; mine: StoreItem[]; firm: StoreItem[] } {
+  return {
+    previews: items.filter((item) => item.kind === "preview"),
+    mine: items.filter((item) => item.kind === "local"),
+    firm: items.filter((item) => item.kind === "firm" && item.firm.installed && !item.firm.own),
+  };
+}
+
+/** Waiting for the member: a preview to save, a change to save, or an app that fails. */
+export function needsAttention(item: StoreItem): boolean {
+  return item.kind === "preview" || (item.kind === "local" && (item.draft !== null || item.app.health === "failing" || publication(item.app) === "changed"));
+}
+
+/** Everything the search looks through. An app the member shared is found once, as theirs. */
+export function searchable(items: readonly StoreItem[]): StoreItem[] {
+  return items.filter((item) => !(item.kind === "firm" && item.firm.own));
 }
 
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}+/gu, "").toLocaleLowerCase();
@@ -72,25 +84,9 @@ export function matchesSearch(item: Pick<StoreItem, "name" | "description">, que
   return words.every((word) => text.includes(word));
 }
 
-/** The categories that have something in them, in the contract's order. */
-export function categoriesOf(items: readonly StoreItem[]): AppCategory[] {
-  return APP_CATEGORIES.filter((category) => items.some((item) => item.category === category));
-}
-
-/**
- * What the library puts up front: a new app waiting to be saved, else the
- * member's newest app, else something their firm offers that they have not
- * added. Null when there is nothing of their own or their firm's to show.
- */
-export function featuredItem(items: readonly StoreItem[]): StoreItem | null {
-  const newest = (left: string, right: string) => right.localeCompare(left);
-  const previews = items.filter((item) => item.kind === "preview").sort((a, b) => newest(a.draft.registeredAt, b.draft.registeredAt));
-  if (previews[0]) return previews[0];
-  const changed = items.filter((item) => item.kind === "local" && item.draft !== null);
-  if (changed[0]) return changed[0];
-  const mine = items.filter((item) => item.kind === "local").sort((a, b) => newest(a.app.registeredAt, b.app.registeredAt));
-  if (mine[0]) return mine[0];
-  return items.find((item) => item.kind === "firm" && item.firm.installation === "optional" && !item.firm.added) ?? items.find((item) => item.kind === "firm") ?? null;
+/** How many of the store's apps each category has, for every category of the contract in its order. */
+export function categoryCounts(store: readonly FirmItem[]): { category: AppCategory; count: number }[] {
+  return APP_CATEGORIES.map((category) => ({ category, count: store.filter((item) => item.category === category).length }));
 }
 
 /** The app an item stands for on this computer, where there is one: what has an icon, a page and a place in the sidebar. */

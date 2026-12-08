@@ -7,7 +7,8 @@
 //
 // Sources: AppManifestSchema and the limits (packages/types/src/apps.ts), the
 // frame's rules (packages/app-kit/src/document.ts), the registry's issue codes
-// (src/apps/issues.ts) and the kit catalog (packages/app-kit/src/catalog.ts).
+// (src/apps/issues.ts), the kit catalog (packages/app-kit/src/catalog.ts) and the
+// deadline calculator's rules (src/calendar/deadline-rules.ts).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +16,7 @@ import { APP_FRAME_CSP, APP_FRAME_SANDBOX } from "@legalwork/app-kit/document";
 import { z } from "zod";
 
 import { APP_ISSUE_CODES } from "../src/apps/issues.js";
+import { DEADLINE_SKILLS } from "../src/calendar/deadline-rules.js";
 import {
   APP_ALLOWED_IMPORTS, APP_ASSET_EXTENSIONS, APP_CODE_EXTENSIONS, APP_ICON_MAX_BYTES, APP_KIT_MODULE, APP_MANIFEST_FILE,
   APP_MAX_BYTES, APP_MAX_FILES, AppManifestSchema, KIT_ENTRIES, KIT_TYPES, type KitKind,
@@ -56,6 +58,39 @@ const FIELD_VALUES: Record<string, string> = {
   linkList: "`Link[]`: `{ label, url }`, in order",
   relation: "the related record's ID (string), or string[] when the field is `multiple`. Never a name.",
   file: "`FileRef[]`. Apps show files; they are attached and removed in Back Office.",
+};
+
+// What each rule of the deadline calculator works out and the facts it needs besides `rule`, `triggerDate` and `source`.
+// A rule without an entry stops the generator. The facts are the ones calculateDeadline() asks for (src/calendar/deadline-rules.ts).
+const DEADLINE_RULES: Record<string, { what: string; needs: string }> = {
+  "de-zpo-period": {
+    what: "A period of the ZPO that runs from service or another event (§ 222 ZPO with §§ 187(1), 188 BGB): a period to respond, to comment, to object. The day of the event is not counted; an end on a Saturday, Sunday or holiday moves to the next working day.",
+    needs: "`duration`, `unit`, `region`",
+  },
+  "de-bgb-event": {
+    what: "A period of the BGB that runs from an event (§ 187(1) BGB): the day of the event is not counted.",
+    needs: "`duration`, `unit`, `region`, `appliesFinalDayAdjustment` (whether § 193 BGB moves an end on a weekend or holiday)",
+  },
+  "de-bgb-beginning": {
+    what: "A period of the BGB that runs from the beginning of a day (§ 187(2) BGB): the first day is counted.",
+    needs: "`duration`, `unit`, `region`, `appliesFinalDayAdjustment`",
+  },
+  "de-zpo-517": {
+    what: "The period to appeal (Berufungsfrist, § 517 ZPO): one month from service of the complete judgment.",
+    needs: "`triggerDate` is the day of service; `pronouncementDate`, `judgmentComplete: true`, `region`. Refused with a supplementary judgment, and when service is five months or more after pronouncement.",
+  },
+  "de-zpo-520": {
+    what: "The period for the grounds of appeal (Berufungsbegründungsfrist, § 520 ZPO): two months from service of the complete judgment.",
+    needs: "As `de-zpo-517`. When the court extended the period: `extensionGrantedDate` (the day it extended the period to) and `extensionSource` (its order).",
+  },
+  "ew-cpr-clear-days": {
+    what: "Clear days under CPR 2.8: neither the day the period begins nor the day it ends on is counted; a period of five days or less counts working days only.",
+    needs: "`duration` in days, `filing` (`\"court-office\"` or `\"service\"`; `\"electronic\"` is refused), `cutoffTime`, and `endIsEvent` for a period that runs after the trigger",
+  },
+  "us-frcp-6-days": {
+    what: "A period counted in days under FRCP 6(a), with the three days Rule 6(d) adds after service by mail, by leaving with the clerk or by other means consented to.",
+    needs: "`duration` in days, `court`, `timeZone`, `triggerType`, `serviceMethod` when it runs from service, `courtCalendarConfirmed: true` with `holidaySource`, `filing`, and `cutoffTime` unless the filing is electronic",
+  },
 };
 
 const KINDS: Record<KitKind, string> = {
@@ -107,6 +142,15 @@ function rows(schema: JsonSchema, prefix = ""): string[] {
   });
 }
 
+/** One row per rule of the deadline calculator. */
+function deadlineRules(): string[] {
+  return DEADLINE_SKILLS.flatMap((skill) => skill.rules.map((rule) => {
+    const note = DEADLINE_RULES[rule];
+    if (!note) throw new Error(`Deadline rule "${rule}" has no entry in DEADLINE_RULES of scripts/gen-apps-skill.ts.`);
+    return `| \`${rule}\` | ${skill.jurisdiction} | ${cell(note.what)} | ${cell(note.needs)} |`;
+  }));
+}
+
 export function renderContract(): string {
   const manifest = Schema.parse(z.toJSONSchema(AppManifestSchema, { io: "input" }));
   const fieldTypes = manifest.properties?.data?.properties?.objects?.items?.properties?.fields?.items?.properties?.type?.enum ?? [];
@@ -155,11 +199,25 @@ LegalWork mounts the registered snapshot in a frame with \`sandbox="${APP_FRAME_
 ${APP_FRAME_CSP.split("; ").join(";\n")}
 \`\`\`
 
-- No network: \`fetch\`, \`XMLHttpRequest\`, \`WebSocket\`, \`EventSource\`, images, fonts or scripts from a URL all fail. Data comes from Back Office through \`db\` and the record hooks.
+- No network: \`fetch\`, \`XMLHttpRequest\`, \`WebSocket\`, \`EventSource\`, images, fonts or scripts from a URL all fail. Data comes from LegalWork: Back Office records through \`db\` and the record hooks, tasks through \`tasks\`, calendars through \`calendar\`, deadlines from \`deadlines\`.
 - No browser storage: \`localStorage\`, \`sessionStorage\`, \`indexedDB\` and \`document.cookie\` throw. Keep what the user is doing in React state and everything that must last in Back Office records.
 - No access to the LegalWork window, the user's files or other apps. The only way out is \`${APP_KIT_MODULE}\`.
-- The app reads only the objects under \`permissions.backOffice.read\` and \`.write\`, writes only those under \`.write\`, and never does more than the user may do in Back Office.
+- The app reads only the objects under \`permissions.backOffice.read\` and \`.write\` and writes only those under \`.write\`. It reads tasks and calendars only with \`permissions.tasks\` and \`permissions.calendar\`, and changes them only where that says \`"write"\`; with either it may list the user's projects. LegalWork checks every call against \`${APP_MANIFEST_FILE}\` again where the data is kept, and an app never does more than the user may do themselves.
 - Before an app is shown, LegalWork starts it once hidden (\`useAppContext().mode === "check"\`). Reads work; every write is refused with the \`AppError\` code \`dry_run\`. So write only in answer to something the user did, never while rendering or in an effect that runs on start.
+
+## Deadline rules
+
+What \`deadlines.calculate()\` and \`calendar.addDeadline()\` calculate with. Every rule needs \`rule\`, \`triggerDate\` and \`source\` (where the trigger date comes from); the last column lists what it needs besides.
+
+| Rule | Jurisdiction | What it calculates | Facts it needs |
+| --- | --- | --- | --- |
+${deadlineRules().join("\n")}
+
+- \`region\` is the Bundesland of the court that receives the filing: \`BW\`, \`BY\`, \`BE\`, \`BB\`, \`HB\`, \`HH\`, \`HE\`, \`MV\`, \`NI\`, \`NW\`, \`RP\`, \`SL\`, \`SN\`, \`ST\`, \`SH\`, \`TH\`. Where a holiday depends on the place, the calculator asks for it when the period ends on that day: \`municipality\` and \`catholicMunicipality\` in Bavaria (8 and 15 August), \`localCorpusChristi\` in Saxony and Thuringia.
+- The German rules calculate periods that run after the trigger. \`direction: "before"\` works with the CPR and FRCP rules.
+- Days the court is closed besides the statutory holidays go in \`additionalHolidays\`, with \`holidaySource\`. The CPR and FRCP rules also take \`courtClosedDates\`, the FRCP rule \`stateHolidays\`; a German rule refuses \`courtClosedDates\`.
+- The rules cover the years 2020 to 2035. \`specialRuleOrOrder: true\` is refused: a period under a special rule or a court order is a date the user gives, entered with \`calendar.add()\`.
+- When a fact is missing or no rule covers the case, the call rejects with the \`AppError\` code \`invalid\`. Its \`message\` says what is missing; \`details.reason\` is \`missing_inputs\`, \`unsupported_rule\`, \`unsupported_scenario\` or \`outside_coverage\`. Show the message and ask the user for the fact. Never fill one in and never fall back to a date calculated in the app.
 
 ## Issue codes
 

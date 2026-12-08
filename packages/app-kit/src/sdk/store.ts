@@ -1,12 +1,14 @@
 import { request } from "../bridge";
+import type { CalendarEntry, CalendarRange, DeadlineRule, Project, Task, TaskListOptions, TaskStatus } from "../types";
 import { type AppError, toAppError } from "./errors";
-import type { WireRecord, WireSchema } from "./wire";
+import type { DataArea, WireRecord, WireSchema } from "./wire";
 
 // What the app has read, shared by everything that shows it. Each list of
-// records (one per object and archive), each single record and the model are
-// read once however many components ask, re-read when LegalWork says records
-// changed and after every write of this app, and keep showing what they had
-// while a re-read is under way.
+// records (one per object and archive), each single record, the model, each
+// list of tasks and each span of a calendar are read once however many
+// components ask, re-read when LegalWork says they changed and after every
+// write of this app, and keep showing what they had while a re-read is under
+// way.
 
 export type Snapshot<T> = { data: T | undefined; error: AppError | null };
 
@@ -131,6 +133,32 @@ function sameList(left: WireRecord[], right: WireRecord[]): boolean {
   return left.length === right.length && left.every((record, index) => record === right[index]);
 }
 
+/** A fresh read with what did not change kept: an item that reads the same keeps its object, a list of the same items its array. */
+function settled<T extends { id: string }>(fresh: T[], previous: T[] | undefined): T[] {
+  if (!previous) return fresh;
+  const known = new Map(previous.map((item) => [item.id, item]));
+  const next = fresh.map((item) => {
+    const before = known.get(item.id);
+    return before && JSON.stringify(before) === JSON.stringify(item) ? before : item;
+  });
+  return next.length === previous.length && next.every((item, index) => item === previous[index]) ? previous : next;
+}
+
+/** Which tasks a list holds: a project's or everyone's, of some statuses or all. */
+export type TaskFilter = { projectId?: string; statuses?: TaskStatus[] };
+
+export function taskFilter(options: TaskListOptions): TaskFilter {
+  const statuses = options.status === undefined ? [] : [...new Set(Array.isArray(options.status) ? options.status : [options.status])].sort();
+  return { ...(options.projectId ? { projectId: options.projectId } : {}), ...(statuses.length ? { statuses } : {}) };
+}
+
+function taskBelongs(task: Task, filter: TaskFilter): boolean {
+  return (!filter.projectId || task.projectId === filter.projectId) && (!filter.statuses || filter.statuses.includes(task.status));
+}
+
+const taskLists = new Map<string, { filter: TaskFilter; resource: Resource<Task[]> }>();
+const calendars = new Map<string, Resource<CalendarEntry[]>>();
+
 export const store = {
   list(objectId: string, archived: boolean): Resource<WireRecord[]> {
     const key = `${archived ? "archived" : "active"}:${objectId}`;
@@ -153,6 +181,53 @@ export const store = {
   },
 
   schema: new Resource<WireSchema>(() => request("db.schema", {})),
+
+  /** The Back Office records the project of the app's tab is assigned to. */
+  projectRecords: new Resource<WireRecord[]>(
+    () => request("project.records", {}).then(({ records: assigned }) => assigned.map(remember)),
+    (fresh, previous) => (previous && sameList(previous, fresh) ? previous : fresh),
+  ),
+
+  tasks(filter: TaskFilter): Resource<Task[]> {
+    const key = JSON.stringify([filter.projectId ?? null, filter.statuses ?? null]);
+    let list = taskLists.get(key);
+    if (!list) {
+      list = { filter, resource: new Resource(() => request("tasks.list", filter).then(({ tasks }) => tasks), settled) };
+      taskLists.set(key, list);
+    }
+    return list.resource;
+  },
+
+  /** A task as LegalWork just returned it from a save: shown at once in every list it belongs to, then tasks and calendars are read again. */
+  absorbTask(task: Task): Task {
+    for (const { filter, resource } of taskLists.values()) {
+      resource.change((list) => {
+        const rest = list.filter((item) => item.id !== task.id);
+        if (!taskBelongs(task, filter)) return rest.length === list.length ? list : rest;
+        const index = list.findIndex((item) => item.id === task.id);
+        return index < 0 ? [...list, task] : list.map((item, at) => (at === index ? task : item));
+      });
+    }
+    store.changed(["tasks", "calendar"]);
+    return task;
+  },
+
+  calendar(range: CalendarRange): Resource<CalendarEntry[]> {
+    const key = JSON.stringify([range.from, range.to, range.scope ?? null, range.projectId ?? null]);
+    let resource = calendars.get(key);
+    if (!resource) {
+      const params = { from: range.from, to: range.to, ...(range.scope ? { scope: range.scope } : {}), ...(range.projectId ? { projectId: range.projectId } : {}) };
+      resource = new Resource(() => request("calendar.list", params).then(({ entries }) => entries), settled);
+      calendars.set(key, resource);
+    }
+    return resource;
+  },
+
+  /** The member's projects, for an app that lets them choose one. */
+  projects: new Resource<Project[]>(() => request("projects.list", {}).then(({ projects }) => projects), settled),
+
+  /** The rules the deadline calculator knows. They change with LegalWork, not while an app runs. */
+  deadlineRules: new Resource<DeadlineRule[]>(() => request("deadlines.rules", {}).then(({ rules }) => rules)),
 
   known(id: string): WireRecord | undefined {
     return records.get(id);
@@ -180,7 +255,17 @@ export const store = {
   invalidate(model = true): void {
     for (const resource of lists.values()) resource.invalidate();
     for (const resource of singles.values()) resource.invalidate();
+    store.projectRecords.invalidate();
     if (model) store.schema.invalidate();
+  },
+
+  /** What LegalWork says changed, or this app just wrote: what is on screen of it is read again. */
+  changed(areas: readonly DataArea[]): void {
+    if (areas.includes("records")) store.invalidate();
+    else if (areas.includes("project")) store.projectRecords.invalidate();
+    if (areas.includes("project")) store.projects.invalidate();
+    if (areas.includes("tasks")) for (const { resource } of taskLists.values()) resource.invalidate();
+    if (areas.includes("calendar")) for (const resource of calendars.values()) resource.invalidate();
   },
 };
 

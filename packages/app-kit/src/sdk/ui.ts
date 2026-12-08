@@ -50,6 +50,14 @@ export const ui = {
   openRecord(objectId: string, id: string): void {
     request("ui.openRecord", { objectId, id }).catch(ignore);
   },
+  /** Opens the task: beside the app in a project's tab, otherwise where LegalWork shows tasks. */
+  openTask(id: string): void {
+    request("ui.openTask", { id }).catch(ignore);
+  },
+  /** Puts the text into the message box of the project's chat beside the app; the member reads it and sends it. */
+  async askAssistant(prompt: string): Promise<void> {
+    await request("ui.askAssistant", { prompt: String(prompt) });
+  },
   setTitle(title: string): void {
     notify({ notice: "title", title: String(title).slice(0, TITLE_MAX) });
   },

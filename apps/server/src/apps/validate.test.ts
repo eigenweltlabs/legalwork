@@ -204,6 +204,65 @@ describe("checking an app folder", () => {
     expect(form[0]?.message).toContain("saves records of");
   });
 
+  test("scope_undeclared: tasks and the calendar used without asking for them, or changed with read only", async () => {
+    const using = (imports: string, body: string, permissions: Record<string, unknown> = {}) => check({
+      "app.json": manifest({ permissions: { backOffice: { read: ["matters"], write: [] }, ...permissions } }),
+      "src/App.tsx": `import { ${imports} } from "@legalwork/app-kit";\n${APP}\n${body}\n`,
+    });
+    const issues = (result: AppValidation) => result.issues.filter((each) => each.code === "scope_undeclared").map((each) => [each.line, each.message, each.hint]);
+
+    // Reading: the adapter's calls, the hook, and opening a task.
+    for (const [imports, body] of [["tasks", "export const all = () => tasks.list();"], ["tasks", "export const one = (id: string) => tasks.get(id);"],
+      ["useTasks", "export function Open() { return useTasks({ status: \"open\" }).tasks.length; }"], ["ui", "export const open = (id: string) => ui.openTask(id);"]] as const) {
+      const [issue] = found(await using(imports, body), "scope_undeclared");
+      expect([issue?.file, issue?.line, issue?.message, issue?.hint]).toEqual(["src/App.tsx", 8, "src/App.tsx reads tasks, but app.json does not ask for them.", expect.stringContaining('"tasks": "read"')]);
+      expect(codes(await using(imports, body, { tasks: "read" }))).toEqual([]);
+    }
+    for (const [imports, body] of [["calendar", "export const due = () => calendar.list({ from: \"2026-01-01\", to: \"2026-02-01\" });"],
+      ["useCalendar", "export function Due() { return useCalendar({ from: \"2026-01-01\", to: \"2026-02-01\" }).entries.length; }"]] as const) {
+      const [issue] = found(await using(imports, body), "scope_undeclared");
+      expect([issue?.line, issue?.message, issue?.hint]).toEqual([8, "src/App.tsx reads the calendar, but app.json does not ask for it.", expect.stringContaining('"calendar": "read"')]);
+      expect(codes(await using(imports, body, { calendar: "read" }))).toEqual([]);
+    }
+
+    // Writing needs "write"; "read" is not enough.
+    for (const [area, body, message] of [
+      ["tasks", "export const add = () => tasks.create({ title: \"Call the court\" });", "src/App.tsx changes tasks, but app.json does not allow the app to change them."],
+      ["tasks", "export const done = (id: string) => tasks.update(id, { status: \"done\" });", "src/App.tsx changes tasks, but app.json does not allow the app to change them."],
+      ["calendar", "export const add = () => calendar.add({ title: \"Hearing\", start: \"2026-05-04\" });", "src/App.tsx changes the calendar, but app.json does not allow the app to change it."],
+      ["calendar", "export const add = (input: DeadlineInput) => calendar.addDeadline({ title: \"Appeal\", input });", "src/App.tsx changes the calendar, but app.json does not allow the app to change it."],
+      ["calendar", "export const move = (entry: CalendarEntry) => calendar.update(entry, { status: \"completed\" });", "src/App.tsx changes the calendar, but app.json does not allow the app to change it."],
+      ["calendar", "export const confirm = (entry: CalendarEntry) => calendar.confirm(entry);", "src/App.tsx changes the calendar, but app.json does not allow the app to change it."],
+      ["calendar", "export const remove = (entry: CalendarEntry) => calendar.remove(entry);", "src/App.tsx changes the calendar, but app.json does not allow the app to change it."],
+    ] as const) {
+      const imports = body.includes("DeadlineInput") ? `${area}, type DeadlineInput` : body.includes("CalendarEntry") ? `${area}, type CalendarEntry` : area;
+      for (const permissions of [{}, { [area]: "read" }]) {
+        const [issue] = found(await using(imports, body, permissions), "scope_undeclared");
+        expect([issue?.message, issue?.hint]).toEqual([message, expect.stringContaining(`"${area}": "write"`)]);
+      }
+      expect(codes(await using(imports, body, { [area]: "write" }))).toEqual([]);
+    }
+
+    // The member's projects: an app that reads tasks or the calendar may list them, another may not.
+    for (const [imports, body] of [["projects", "export const all = () => projects.list();"],
+      ["useProjects", "export function Choice() { return useProjects().projects.length; }"]] as const) {
+      const [issue] = found(await using(imports, body), "scope_undeclared");
+      expect([issue?.line, issue?.message, issue?.hint]).toEqual([8, "src/App.tsx lists the member's projects, but app.json asks for neither the calendar nor tasks.", expect.stringContaining('"calendar" (or "tasks")')]);
+      for (const permissions of [{ calendar: "read" }, { calendar: "write" }, { tasks: "read" }, { tasks: "write" }]) expect(codes(await using(imports, body, permissions))).toEqual([]);
+    }
+
+    // The calculator needs no permission, and neither does a name of the app's own that only looks like the kit's.
+    expect(codes(await using("deadlines", "export const run = (input: Parameters<typeof deadlines.calculate>[0]) => deadlines.calculate(input);"))).toEqual([]);
+    expect(codes(await using("cn", "const tasks = { list: () => [1, 2] };\nconst calendar = { add: (title: string) => title };\nexport const own = () => [tasks.list(), calendar.add(\"x\"), cn(\"a\")];"))).toEqual([]);
+    // Text that mentions a call is no use of it.
+    expect(codes(await using("cn", "export const help = \"Call tasks.create() to add one\"; // calendar.add(entry)\nexport const classes = cn(\"a\");"))).toEqual([]);
+
+    // The project's matter is a read of that object.
+    const client = found(await using("useProjectRecords", "export function Client() { return useProjectRecords(\"clients\").records.length; }"), "scope_undeclared");
+    expect(client[0]).toMatchObject({ line: 8, hint: expect.stringContaining("permissions.backOffice.read") });
+    expect(codes(await using("useProjectRecords", "export function Matter() { return useProjectRecords(\"matters\").records.length; }"))).toEqual([]);
+  });
+
   test("object_unknown, field_unknown, relation_unreadable against the firm's model", async () => {
     found(await check({ "app.json": manifest({ permissions: { backOffice: { read: ["matters", "widgets"], write: [] } } }) }), "object_unknown");
     expect(found(await check({ "src/App.tsx": APP.replace("\"status\"", "\"stage\"") }), "field_unknown")[0]?.hint).toContain("\"status\"");
@@ -238,7 +297,7 @@ describe("checking an app folder", () => {
   });
 
   test("every issue code of the registry's table comes from a fixture here or in the registry and Firm Hub tests", () => {
-    const elsewhere = ["id_taken", "package_invalid"];
+    const elsewhere = ["id_taken", "app_exists", "app_changed", "package_invalid"];
     expect(Object.keys(APP_ISSUE_CODES).filter((code) => !covered.has(code) && !elsewhere.includes(code))).toEqual([]);
   });
 });
@@ -254,7 +313,7 @@ describe("the legalwork-app-icon skill's templates", () => {
     const skill = await readFile(new URL("../../resources/core-opencode/skills/legalwork-app-icon/SKILL.md", import.meta.url), "utf8");
     const icons = [...skill.matchAll(/^#### (.+)\n\n```svg\n([\s\S]*?)^```$/gm)].map((match) => ({ name: match[1] ?? "", svg: match[2] ?? "" }));
     expect(icons.map((icon) => icon.name)).toEqual([
-      "Shield with check, emerald", "Calendar, ink blue with a red header", "Document on paper: a light tile with a coloured symbol", "Percent sign, amber: a symbol drawn with strokes",
+      "Shield with check, green", "Calendar, white with a red header", "Documents, blue: depth from two layers of glass", "Percent sign, orange: a symbol drawn with strokes",
     ]);
     for (const icon of icons) {
       const result = await check({ "icon.svg": icon.svg });
@@ -271,15 +330,22 @@ describe("the legalwork-apps skill's examples", () => {
   test("register cleanly against the default Back Office model", async () => {
     const examples = await skillExamples();
     expect(Object.keys(examples).sort()).toEqual([
+      "Apps/conflict-checks/app.json", "Apps/conflict-checks/icon.svg", "Apps/conflict-checks/src/App.tsx",
       "Apps/deadline-tracker/app.json", "Apps/deadline-tracker/icon.svg", "Apps/deadline-tracker/src/App.tsx",
       "Apps/matter-intake/app.json", "Apps/matter-intake/icon.svg", "Apps/matter-intake/src/App.tsx",
     ]);
     const project = await folder(examples);
+    // Calculates with LegalWork and keeps its deadlines in the calendar: nothing to set up in Back Office.
     const tracker = await validateAppFolder(join(project, "Apps/deadline-tracker"), { model: defaultBackOfficeModel() });
-    expect(tracker.issues.map((each) => each.code)).toEqual(["data_setup_needed"]);
+    expect(tracker.issues).toEqual([]);
     expect(tracker.ok).toBe(true);
     // With a category, and an app icon rather than a line drawing.
     expect([tracker.manifest?.category, tracker.iconStyle]).toEqual(["deadlines", "full"]);
+    expect(tracker.manifest?.permissions).toEqual({ backOffice: { read: ["matters"], write: [] }, tasks: "write", calendar: "write" });
+    const register = await validateAppFolder(join(project, "Apps/conflict-checks"), { model: defaultBackOfficeModel() });
+    expect(register.issues.map((each) => each.code)).toEqual(["data_setup_needed"]);
+    expect(register.ok).toBe(true);
+    expect([register.manifest?.category, register.iconStyle]).toEqual(["compliance", "full"]);
     const intake = await validateAppFolder(join(project, "Apps/matter-intake"), { model: defaultBackOfficeModel() });
     expect(intake.issues).toEqual([]);
     expect(intake.ok).toBe(true);

@@ -17,10 +17,12 @@ At the top of the app folder. Unknown keys are refused.
 | `icon` | string matching `^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`, at most 200 characters | `"icon.svg"` | The app's icon: a square SVG. Either a full app icon with its own colours, drawn edge to edge (LegalWork rounds the corners), or a glyph in one colour (currentColor), which LegalWork draws in the sidebar's colour and puts on a tile in the App library. Design it with the legalwork-app-icon skill. |
 | `category` | `"intake"` or `"matters"` or `"deadlines"` or `"documents"` or `"compliance"` or `"billing"` or `"clients"` or `"calculators"` or `"knowledge"` or `"firm"` or `"other"` | `"other"` | What the app is for; the App library sorts apps by it. intake: taking on clients and matters. matters: working a matter. deadlines: deadlines, dates and tasks. documents: drafting and document handling. compliance: KYC, conflicts, risk. billing: time, fees and invoices. clients: clients and contacts. calculators: calculations. knowledge: know-how and research. firm: running the firm. other: none of these. |
 | `surfaces` | list of `"page"` or `"project"` (at least 1, at most 2) | `["page"]` | Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With "page" it can also open as a page of its own, from the sidebar and the App library. List only "project" for an app that makes no sense without a project. |
-| `permissions` | object | `{"backOffice":{"read":[],"write":[]}}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
+| `permissions` | object | `{"backOffice":{"read":[],"write":[]},"tasks":"none","calendar":"none"}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
 | `permissions.backOffice` | object | `{"read":[],"write":[]}` | The Back Office objects the app works with. |
 | `permissions.backOffice.read` | list of string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters (at most 100) | `[]` | Back Office object IDs the app may read, for example ["matters", "clients"]. |
 | `permissions.backOffice.write` | list of string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters (at most 100) | `[]` | Back Office object IDs the app may create, change and archive records of. Writing includes reading. |
+| `permissions.tasks` | `"none"` or `"read"` or `"write"` | `"none"` | The member's tasks. "read": list and read them. "write": also create and change them. Leave it out for an app that uses no tasks. |
+| `permissions.calendar` | `"none"` or `"read"` or `"write"` | `"none"` | The member's calendar: the calendars of their projects and the entries that belong to no project. "read": list entries. "write": also add, change, confirm and remove entries and deadlines. Leave it out for an app that uses no calendar. The deadline calculator itself needs no permission. |
 | `data` | object | `{"objects":[]}` | What the app needs in Back Office. |
 | `data.objects` | list of objects (at most 20) | `[]` | Back Office objects and fields the app needs. LegalWork offers to add what is missing; nothing existing is changed or removed. |
 | `data.objects[].id` | string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters | required | The object's ID. Use the ID of an object the firm already has to add fields to it; any other ID declares a new object. |
@@ -86,11 +88,31 @@ base-uri 'none';
 form-action 'none'
 ```
 
-- No network: `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, images, fonts or scripts from a URL all fail. Data comes from Back Office through `db` and the record hooks.
+- No network: `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, images, fonts or scripts from a URL all fail. Data comes from LegalWork: Back Office records through `db` and the record hooks, tasks through `tasks`, calendars through `calendar`, deadlines from `deadlines`.
 - No browser storage: `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie` throw. Keep what the user is doing in React state and everything that must last in Back Office records.
 - No access to the LegalWork window, the user's files or other apps. The only way out is `@legalwork/app-kit`.
-- The app reads only the objects under `permissions.backOffice.read` and `.write`, writes only those under `.write`, and never does more than the user may do in Back Office.
+- The app reads only the objects under `permissions.backOffice.read` and `.write` and writes only those under `.write`. It reads tasks and calendars only with `permissions.tasks` and `permissions.calendar`, and changes them only where that says `"write"`; with either it may list the user's projects. LegalWork checks every call against `app.json` again where the data is kept, and an app never does more than the user may do themselves.
 - Before an app is shown, LegalWork starts it once hidden (`useAppContext().mode === "check"`). Reads work; every write is refused with the `AppError` code `dry_run`. So write only in answer to something the user did, never while rendering or in an effect that runs on start.
+
+## Deadline rules
+
+What `deadlines.calculate()` and `calendar.addDeadline()` calculate with. Every rule needs `rule`, `triggerDate` and `source` (where the trigger date comes from); the last column lists what it needs besides.
+
+| Rule | Jurisdiction | What it calculates | Facts it needs |
+| --- | --- | --- | --- |
+| `de-zpo-period` | DE | A period of the ZPO that runs from service or another event (§ 222 ZPO with §§ 187(1), 188 BGB): a period to respond, to comment, to object. The day of the event is not counted; an end on a Saturday, Sunday or holiday moves to the next working day. | `duration`, `unit`, `region` |
+| `de-bgb-event` | DE | A period of the BGB that runs from an event (§ 187(1) BGB): the day of the event is not counted. | `duration`, `unit`, `region`, `appliesFinalDayAdjustment` (whether § 193 BGB moves an end on a weekend or holiday) |
+| `de-bgb-beginning` | DE | A period of the BGB that runs from the beginning of a day (§ 187(2) BGB): the first day is counted. | `duration`, `unit`, `region`, `appliesFinalDayAdjustment` |
+| `de-zpo-517` | DE | The period to appeal (Berufungsfrist, § 517 ZPO): one month from service of the complete judgment. | `triggerDate` is the day of service; `pronouncementDate`, `judgmentComplete: true`, `region`. Refused with a supplementary judgment, and when service is five months or more after pronouncement. |
+| `de-zpo-520` | DE | The period for the grounds of appeal (Berufungsbegründungsfrist, § 520 ZPO): two months from service of the complete judgment. | As `de-zpo-517`. When the court extended the period: `extensionGrantedDate` (the day it extended the period to) and `extensionSource` (its order). |
+| `ew-cpr-clear-days` | GB-EW | Clear days under CPR 2.8: neither the day the period begins nor the day it ends on is counted; a period of five days or less counts working days only. | `duration` in days, `filing` (`"court-office"` or `"service"`; `"electronic"` is refused), `cutoffTime`, and `endIsEvent` for a period that runs after the trigger |
+| `us-frcp-6-days` | US-FED | A period counted in days under FRCP 6(a), with the three days Rule 6(d) adds after service by mail, by leaving with the clerk or by other means consented to. | `duration` in days, `court`, `timeZone`, `triggerType`, `serviceMethod` when it runs from service, `courtCalendarConfirmed: true` with `holidaySource`, `filing`, and `cutoffTime` unless the filing is electronic |
+
+- `region` is the Bundesland of the court that receives the filing: `BW`, `BY`, `BE`, `BB`, `HB`, `HH`, `HE`, `MV`, `NI`, `NW`, `RP`, `SL`, `SN`, `ST`, `SH`, `TH`. Where a holiday depends on the place, the calculator asks for it when the period ends on that day: `municipality` and `catholicMunicipality` in Bavaria (8 and 15 August), `localCorpusChristi` in Saxony and Thuringia.
+- The German rules calculate periods that run after the trigger. `direction: "before"` works with the CPR and FRCP rules.
+- Days the court is closed besides the statutory holidays go in `additionalHolidays`, with `holidaySource`. The CPR and FRCP rules also take `courtClosedDates`, the FRCP rule `stateHolidays`; a German rule refuses `courtClosedDates`.
+- The rules cover the years 2020 to 2035. `specialRuleOrOrder: true` is refused: a period under a special rule or a court order is a date the user gives, entered with `calendar.add()`.
+- When a fact is missing or no rule covers the case, the call rejects with the `AppError` code `invalid`. Its `message` says what is missing; `details.reason` is `missing_inputs`, `unsupported_rule`, `unsupported_scenario` or `outside_coverage`. Show the message and ask the user for the fact. Never fill one in and never fall back to a date calculated in the app.
 
 ## Issue codes
 
@@ -113,7 +135,7 @@ What `legalwork_app_register` and `legalwork_app_issues` return. Every issue has
 | `import_dynamic` | error | import() or a computed require(): imports must be static. |
 | `kit_export_unknown` | error | A name taken from @legalwork/app-kit that the kit does not export. |
 | `storage_unavailable` | error | The code uses localStorage, sessionStorage, indexedDB or document.cookie. The app's frame has none of them and the access throws. |
-| `scope_undeclared` | error | The code reads or writes a Back Office object that app.json does not list under permissions.backOffice. |
+| `scope_undeclared` | error | The code reads or writes a Back Office object that app.json does not list under permissions.backOffice, or uses tasks or the calendar without permissions.tasks or permissions.calendar. |
 | `object_unknown` | error | permissions.backOffice lists an object the firm's Back Office does not have (or has archived) and data.objects does not declare. |
 | `field_unknown` | error | The code names a field the object does not have, neither in the firm's Back Office nor in data.objects. |
 | `data_relation_target` | error | A relation field declared in data.objects points at an object that neither exists nor is declared. |
@@ -121,7 +143,9 @@ What `legalwork_app_register` and `legalwork_app_issues` return. Every issue has
 | `data_object_archived` | error | data.objects declares an object the firm archived. |
 | `data_field_mismatch` | error | data.objects declares a field the firm already has with another type or relationship. |
 | `data_model` | error | The firm's Back Office model does not take the declared objects for another reason; the message says which. |
-| `id_taken` | error | Another app already uses this ID: an app of the firm, or one registered from another folder. |
+| `id_taken` | error | Another app already uses this ID: an app of the firm, or another working copy's preview that waits to be saved or discarded. |
+| `app_exists` | error | A saved app has this ID, and the folder is not a working copy of it. Change a saved app in a copy made with legalwork_app_copy; give a new app another ID. |
+| `app_changed` | error | The app was saved again after this working copy was made. Make a fresh copy with legalwork_app_copy and apply the changes there, so they do not undo the other ones. |
 | `package_invalid` | error | An app from the Firm Hub is not a package of files with the app's ID. |
 | `file_ignored` | warning | A file or folder was left out of the app: an unsupported file type, a link, node_modules, dist, or a .json file that is no JSON and that nothing imports. |
 | `icon_not_square` | warning | The icon's viewBox is not square, so it will look off-centre. |
@@ -190,6 +214,127 @@ type AppContext = {
   mode: "live" | "check";                            // "check": LegalWork is test-mounting the app; writes are refused
 };
 
+// A task of the member's task list (the Tasks page). Needs permissions.tasks in app.json.
+type TaskStatus = "open" | "in_progress" | "done" | "cancelled";
+type Task = {
+  id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: number;                // 0 none, 1 urgent, 2 high, 3 medium, 4 low
+  tags: string[];
+  dueDate: string | null;          // a day (YYYY-MM-DD) or an ISO date-time
+  assigneeUserId: string | null;
+  assigneeName: string | null;
+  projectId: string | null;        // the project it belongs to; null: the member's inbox
+  createdAt: string;
+  updatedAt: string;
+};
+// What create() and update() take. Only the keys given are set; null clears dueDate, assigneeUserId or projectId.
+type TaskValues = { title?: string; description?: string; status?: TaskStatus; priority?: number; tags?: string[]; dueDate?: string | null; assigneeUserId?: string | null; projectId?: string | null };
+type TaskListOptions = {
+  projectId?: string;              // only this project's tasks; left out: every project's and the inbox
+  status?: TaskStatus | TaskStatus[];   // only these; left out: all, done and cancelled too
+};
+
+// What the deadline calculator takes: the rule and the facts it needs. Which facts a rule needs is under
+// "Deadline rules" in this file. Ask the user for a fact you do not have; never fill one in yourself.
+type DeadlineInput = {
+  rule: "de-zpo-period" | "de-bgb-event" | "de-bgb-beginning" | "de-zpo-517" | "de-zpo-520" | "ew-cpr-clear-days" | "us-frcp-6-days";
+  triggerDate: string;             // YYYY-MM-DD: the day of service, of the event, or the first day of the period
+  source: string;                  // where the trigger date comes from, e.g. "Receipt of service of 3 March 2026"
+  duration?: number;               // how many units the period runs
+  unit?: "days" | "weeks" | "months" | "years";
+  direction?: "after" | "before";  // "after" unless the period runs back from the trigger
+  region?: string;                 // Germany: the Bundesland of the receiving court, e.g. "BY", "NW", "BE"
+  municipality?: string;           // Germany: the court's municipality, where a holiday depends on it
+  catholicMunicipality?: boolean;  // Bavaria: Assumption Day (15 August) is a holiday there
+  localCorpusChristi?: boolean;    // Saxony, Thuringia: Corpus Christi is a holiday there
+  appliesFinalDayAdjustment?: boolean;   // BGB periods: whether § 193 BGB applies
+  pronouncementDate?: string;      // §§ 517, 520 ZPO: the day the judgment was pronounced
+  judgmentComplete?: boolean;      // §§ 517, 520 ZPO: the judgment was served in complete form
+  supplementaryJudgment?: boolean; // §§ 517, 520 ZPO: a supplementary judgment exists (not supported)
+  extensionGrantedDate?: string;   // § 520 ZPO: the date to which the court extended the period
+  extensionSource?: string;        // § 520 ZPO: the order that granted the extension
+  filing?: "electronic" | "court-office" | "service";
+  cutoffTime?: string;             // HH:MM, where the filing is not electronic
+  triggerType?: "event" | "service";     // FRCP: what the period runs from
+  endIsEvent?: boolean;            // CPR: the period ends on an event (CPR 2.8(3))
+  serviceMethod?: "electronic" | "personal" | "mail" | "clerk" | "consented-other";   // FRCP 6(d)
+  additionalHolidays?: string[];   // days (YYYY-MM-DD) the court is closed besides the statutory ones; needs holidaySource
+  holidaySource?: string;          // the official source of those days
+  court?: string;                  // FRCP: the district court
+  courtCalendarConfirmed?: boolean;      // FRCP: the court's and state's holiday calendar was checked
+  stateHolidays?: string[];        // FRCP: state holidays
+  courtClosedDates?: string[];     // days the court office is closed
+  specialRuleOrOrder?: boolean;    // a special rule or court order applies (not supported: the calculator refuses)
+  timeZone?: string;               // the court's IANA time zone, where the rule has none of its own (FRCP)
+};
+// A calculated deadline and how it was reached. Show the trace and the sources with the day: they are the calculation.
+type DeadlineCalculation = {
+  rule: string;
+  deadlineDay: string;             // YYYY-MM-DD: the last day of the period
+  cutoff: string;                  // ISO date-time: the instant the deadline passes
+  timeZone: string;
+  trace: string[];                 // how the day was reached, step by step
+  sources: string[];               // the statutes and official calendars the rule rests on
+  skill: string;                   // the tested rules that calculated it
+  version: string;
+  input: Record<string, unknown>;  // the facts it was calculated from
+};
+type DeadlineRule = { rule: string; jurisdiction: string; timeZone: string | null; sources: string[] };
+
+// What the calendar holds on a day: an entry, a deadline, or a task that is due. Needs permissions.calendar.
+type CalendarEntry = {
+  id: string;                      // this occurrence; a repeating entry has one per day it falls on
+  itemId: string;                  // the entry (or task) behind it
+  kind: "event" | "deadline" | "journal" | "freebusy" | "task";
+  title: string;
+  start: string;                   // a day (YYYY-MM-DD) or a date-time
+  end: string | null;
+  allDay: boolean;
+  timeZone: string;
+  status: string;                  // an entry: "active", "completed" or "cancelled"; a due task: its task status
+  projectId: string | null;
+  projectName: string;
+  general: boolean;                // belongs to no project
+  verified: boolean;               // a member confirmed it; what an app adds says "Needs review" until then
+  recurring: boolean;
+  revision: number | null;         // what calendar.update, confirm and remove check; null for a due task
+  origin: "calculated" | "manual" | "imported" | "task";
+  calculation: DeadlineCalculation | null;   // for a calculated deadline: its calculation
+};
+type CalendarRange = {
+  from: string;                    // YYYY-MM-DD, included
+  to: string;                      // YYYY-MM-DD, not included; at most a year after from
+  scope?: "project" | "all";       // the project of the app's tab, or everything; left out: the project in a project tab, everything on a page of its own
+  projectId?: string;              // one project's calendar, whatever the app is open in
+};
+type CalendarEntryInput = {
+  title: string;
+  start: string;                   // a day (YYYY-MM-DD) for an all-day entry, or a date-time
+  end?: string | null;             // exclusive; the same kind of value as start
+  kind?: "event" | "deadline";     // "deadline" unless given
+  description?: string;
+  timeZone?: string;               // IANA; Europe/Berlin unless given
+  reminders?: number[];            // minutes before the entry; one day before unless given
+  projectId?: string | null;       // the project it belongs to; left out: the project of the app's tab, none on a page of its own; null: none
+};
+type CalendarDeadlineInput = { title: string; input: DeadlineInput; description?: string; reminders?: number[]; projectId?: string | null };
+// What calendar.update changes: only the keys you pass.
+type CalendarEntryValues = {
+  title?: string;
+  description?: string;
+  start?: string;                  // a calculated deadline moved by hand needs `reason`
+  end?: string | null;
+  timeZone?: string;
+  reminders?: number[];
+  status?: "active" | "completed" | "cancelled";   // "completed": done
+  reason?: string;                 // why a calculated deadline gets another day by hand; LegalWork keeps it with the entry
+  input?: DeadlineInput;           // calculate the deadline again from these facts; then leave out start, end, timeZone and reason
+};
+type Project = { id: string; name: string };
+
 type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 type IconName = "alert-triangle" | "archive" | "arrow-left" | "arrow-right" | "bell" | "book-open" | "briefcase" | "building" | "calendar" | "calendar-clock" | "check" | "check-circle" | "chevron-down" | "chevron-left" | "chevron-right" | "chevron-up" | "circle" | "clipboard-list" | "clock" | "copy" | "download" | "external-link" | "eye" | "file" | "file-text" | "filter" | "flag" | "folder" | "gavel" | "globe" | "handshake" | "hash" | "history" | "home" | "inbox" | "info" | "landmark" | "layers" | "link" | "list" | "list-checks" | "lock" | "mail" | "map-pin" | "message-square" | "more-horizontal" | "paperclip" | "pencil" | "phone" | "plus" | "refresh-cw" | "save" | "scale" | "search" | "send" | "settings" | "shield" | "sliders-horizontal" | "sparkles" | "star" | "table" | "tag" | "timer" | "trash" | "undo" | "upload" | "user" | "users" | "wallet" | "x" | "x-circle";
 ```
@@ -223,10 +368,53 @@ The Back Office adapter. Plain create, read, update and archive on the objects a
 ui.toast(message: string, tone?: "neutral" | "success" | "warning" | "danger"): void
 ui.confirm(options: { title: string; description?: string; confirmLabel?: string; destructive?: boolean }): Promise<boolean>
 ui.openRecord(objectId: string, id: string): void     // opens the record in Back Office
+ui.openTask(id: string): void                         // opens the task (needs permissions.tasks)
 ui.setTitle(title: string): void                      // names the app's tab
+ui.askAssistant(prompt: string): Promise<void>        // only when the user asked for it: text for the chat beside the app
 ```
 
-Things LegalWork does for the app: a toast in the app window, a confirmation dialog, opening a record in Back Office, naming the tab.
+Things LegalWork does for the app: a toast in the app window, a confirmation dialog, opening a record in Back Office or a task, naming the tab. askAssistant puts text into the message box of the project's chat beside the app; the member reads and sends it. Use it only when the user asked for the app to hand something to the assistant: an app does its own job itself (calculates, checks, tracks) and never sends the user back to the chat for it. It works in a project tab (useAppContext().project is set) and rejects with AppError "unavailable" elsewhere.
+
+#### `tasks`
+
+```ts
+tasks.list(options?: TaskListOptions): Promise<Task[]>
+tasks.get(id: string): Promise<Task | null>
+tasks.create(values: TaskValues & { title: string }): Promise<Task>
+tasks.update(id: string, patch: TaskValues): Promise<Task>   // only the keys you pass change
+```
+
+The member's tasks, the ones of LegalWork's Tasks page: every project's and the inbox. Needs `"tasks": "read"` under permissions in app.json, `"write"` to create and change. Use them for what the user has to do; never keep to-dos in a Back Office object of the app's own. In a project's tab, create() puts the task into that project unless `projectId` says otherwise (`null`: the inbox). A task is finished with `update(id, { status: "done" })`. Show tasks with useTasks.
+
+#### `deadlines`
+
+```ts
+deadlines.calculate(input: DeadlineInput): Promise<DeadlineCalculation>
+deadlines.rules(): Promise<DeadlineRule[]>
+```
+
+LegalWork's deadline calculator: tested rules for German (ZPO, BGB), English (CPR) and US federal (FRCP) civil deadlines, with weekends, the holidays of the court's place and the sources it rests on. Every legal deadline an app shows or saves is calculated here. Never calculate one with date arithmetic of your own: a period that ends on a holiday of the wrong Bundesland is a missed deadline. calculate() stores nothing and needs no permission. It rejects with AppError `invalid` when a fact is missing or no rule covers the case: show `message`, which says what is missing, and ask the user for it. Show the result with its `trace` and `sources`.
+
+#### `calendar`
+
+```ts
+calendar.list(range: CalendarRange): Promise<CalendarEntry[]>
+calendar.addDeadline(deadline: CalendarDeadlineInput): Promise<CalendarEntry>   // calculated by LegalWork from deadline.input
+calendar.add(entry: CalendarEntryInput): Promise<CalendarEntry>                 // a date the app gives
+calendar.update(entry: CalendarEntry, values: CalendarEntryValues): Promise<CalendarEntry>   // only the keys you pass change
+calendar.confirm(entry: CalendarEntry): Promise<CalendarEntry>                  // the member confirms it: no longer "Needs review"
+calendar.remove(entry: CalendarEntry): Promise<void>                            // to the Calendar's trash
+```
+
+The member's calendar: entries, deadlines and due tasks, of their projects and of no project. Needs `"calendar": "read"` under permissions in app.json, `"write"` to add, change, confirm and remove. addDeadline() is how a legal deadline gets into the calendar: LegalWork calculates it from the same `input` as deadlines.calculate() and enters it with that calculation, so the entry can never hold another day than the rules give. add() is for an appointment or a date someone set (a hearing, a date the court fixed). An entry goes to the project of the app's tab; on a page of its own it belongs to no project and shows in the Calendar all the same. `projectId` names another project (offer the choice with useProjects), `null` none. What an app adds says Needs review until the member confirms it, in the Calendar or with confirm(). update(), confirm() and remove() take the entry as the app read it and reject with AppError `conflict` when it was saved since: the list re-reads by itself, so tell the user to look again. A deadline is done with `update(entry, { status: "completed" })`. To correct the facts of a calculated deadline pass `input`: LegalWork calculates it again. A calculated deadline moved by hand (`start`) needs `reason`. A due task (`kind: "task"`) is changed with tasks.update(entry.itemId, …).
+
+#### `projects`
+
+```ts
+projects.list(): Promise<Project[]>
+```
+
+The member's projects, for letting them choose where an entry or a task belongs. Needs `"calendar"` or `"tasks"` under permissions in app.json. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.
 
 #### `AppError`
 
@@ -234,7 +422,7 @@ Things LegalWork does for the app: a toast in the app window, a confirmation dia
 class AppError extends Error { code: "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "bad_request" | "unknown"; details?: unknown }
 ```
 
-What db calls throw. `scope`: the object is missing from app.json permissions. `forbidden`: the member may not do this. `invalid`: Back Office refused the values; show `message` to the user.
+What the data calls throw. `scope`: app.json does not ask for it (the object under permissions.backOffice, or permissions.tasks or .calendar). `forbidden`: the member may not do this. `invalid`: LegalWork refused the values, or the deadline calculator the facts given; show `message` to the user. `conflict`: changed elsewhere since the app read it. `unavailable`: not now or not here, for example the calendar of the tab's project asked for on a page of its own.
 
 #### `ConflictError`
 
@@ -269,6 +457,38 @@ useObject(objectId: string): { object: ObjectDef | null; loading: boolean; error
 ```
 
 The object's current definition from the firm's model: field labels, types and select options. Use it instead of hard-coding options.
+
+#### `useTasks`
+
+```ts
+useTasks(options?: TaskListOptions): { tasks: Task[]; loading: boolean; error: AppError | null; reload(): void }
+```
+
+Live list of the member's tasks. Re-reads when tasks change, here or through team sync. For the tasks of the project the app is open in: `useTasks({ projectId: useAppContext().project?.id })`.
+
+#### `useCalendar`
+
+```ts
+useCalendar(range: CalendarRange): { entries: CalendarEntry[]; loading: boolean; error: AppError | null; reload(): void }
+```
+
+Live list of what the calendar holds in a span of days, in order of time. Re-reads when the calendar or a due task changes.
+
+#### `useProjects`
+
+```ts
+useProjects(): { projects: Project[]; loading: boolean; error: AppError | null }
+```
+
+Live list of the member's projects, for a picker: `<Combobox options={projects.map((project) => ({ value: project.id, label: project.name }))} … />`.
+
+#### `useProjectRecords`
+
+```ts
+useProjectRecords(objectId: string): { records: AppRecord[]; loading: boolean; error: AppError | null }
+```
+
+The records of an object that the project of the app's tab is assigned to: its matter with `useProjectRecords("matters")`, its client with `useProjectRecords("clients")`. Use it to start from the matter the user is working on instead of asking them to pick it. Empty on a page of its own. The object must be under permissions.backOffice.
 
 #### `useAppContext`
 
