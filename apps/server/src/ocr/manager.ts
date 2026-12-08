@@ -51,40 +51,47 @@ export class OcrManager {
     this.runtime = new OcrRuntime(root, download);
   }
   /** The member's settings with the firm's engines and default applied, and no own servers while the firm allows none. */
-  private async effective(): Promise<{ settings: OcrSettings; resolveApiKey: OcrSecretResolver; firmKeys: Map<string, "firm" | "member"> }> {
+  private async effective(): Promise<{ settings: OcrSettings; fallbackEngineId: string; resolveApiKey: OcrSecretResolver; firmKeys: Map<string, "firm" | "member"> }> {
     const settings = await this.store.read();
     const own: OcrSecretResolver = (reference) => this.vault.get(reference);
     const firm = await this.firm?.();
-    if (!firm) return { settings: { ...settings, defaultEngineId: await this.defaultFor(settings, null) }, resolveApiKey: own, firmKeys: new Map() };
+    if (!firm) {
+      const { defaultEngineId, fallbackEngineId } = await this.defaultFor(settings, null);
+      return { settings: { ...settings, defaultEngineId }, fallbackEngineId, resolveApiKey: own, firmKeys: new Map() };
+    }
     const engines = [
       // Cloud OCR is the firm's own subscription service, governed on the Eigenwelt platform, not a member-added provider.
       ...settings.engines.filter((engine) => (engine.kind === "local" || engine.kind === "cloud-ocr" || firm.allowCustom) && !firm.engines.some((each) => each.id === engine.id)),
       ...firm.engines.map(({ firmKey: _firmKey, ...engine }) => engine),
     ];
     const merged = { ...settings, engines };
+    const { defaultEngineId, fallbackEngineId } = await this.defaultFor(merged, firm.defaultEngineId);
     return {
-      settings: { ...merged, defaultEngineId: await this.defaultFor(merged, firm.defaultEngineId) },
+      settings: { ...merged, defaultEngineId }, fallbackEngineId,
       resolveApiKey: (reference) => (reference.startsWith("org:") ? firm.resolveFirmKey(reference.slice("org:".length)) : own(reference)),
       firmKeys: new Map(firm.engines.map((engine) => [engine.id, engine.firmKey])),
     };
   }
   /**
-   * The engine that reads scans now: the firm's default, else the member's own choice. Without a choice, or with a
-   * cloud model chosen, cloud OCR reads while the firm offers it, and the small local model whenever it cannot.
+   * The engine that reads scans now: the firm's default, else cloud OCR while the firm offers it, unless the member
+   * chose another model while it was. Whenever cloud OCR cannot read, the member's own model does: the one saved
+   * before they returned to cloud OCR, or the small local model.
    */
-  private async defaultFor(settings: OcrSettings, firmDefault: string | null): Promise<string> {
+  private async defaultFor(settings: OcrSettings, firmDefault: string | null) {
     const present = (id: string | null) => settings.engines.find((engine) => engine.id === id);
-    const chosen = present(firmDefault) ?? (automaticDefault(settings) ? undefined : present(settings.defaultEngineId));
-    if (chosen && chosen.kind !== "cloud-ocr") return chosen.id;
+    const own = present(settings.defaultEngineId);
+    const fallbackEngineId = own && own.kind !== "cloud-ocr" ? own.id : FALLBACK_OCR_ENGINE_ID;
+    const chosen = present(firmDefault) ?? (automaticDefault(settings) ? undefined : own);
+    if (chosen && chosen.kind !== "cloud-ocr") return { defaultEngineId: chosen.id, fallbackEngineId };
     // The platform offers at most its home region, so at most one cloud model is ready.
     for (const engine of settings.engines)
-      if (engine.kind === "cloud-ocr" && await this.cloudStatus(engine.model) === "ready") return engine.id;
-    return FALLBACK_OCR_ENGINE_ID;
+      if (engine.kind === "cloud-ocr" && await this.cloudStatus(engine.model) === "ready") return { defaultEngineId: engine.id, fallbackEngineId };
+    return { defaultEngineId: fallbackEngineId, fallbackEngineId };
   }
   /** The member's own settings, with the engine that reads scans now as the default. */
   async memberSettings(): Promise<OcrSettings> {
     const settings = await this.store.read();
-    return { ...settings, defaultEngineId: await this.defaultFor(settings, null) };
+    return { ...settings, defaultEngineId: (await this.defaultFor(settings, null)).defaultEngineId };
   }
   async service() {
     return (await this.serviceSnapshot()).service;
@@ -95,14 +102,15 @@ export class OcrManager {
       fingerprint: createHash("sha256").update(JSON.stringify(settings)).digest("hex") };
   }
   async view(readOnly = false): Promise<OcrSettingsView> {
-    const { settings, resolveApiKey, firmKeys } = await this.effective();
+    const { settings, fallbackEngineId, resolveApiKey, firmKeys } = await this.effective();
     const info = createConfiguredOcrService(settings, { localRuntime: this.runtime.local, resolveApiKey, cloudRuntime: this.cloud }).listEngines();
     const cloud = new Map<string, CloudOcrStatus>(await Promise.all(settings.engines.flatMap((engine) => engine.kind === "cloud-ocr"
       ? [this.cloudStatus(engine.model).then((status) => [engine.id, status] as const)] : [])));
     // The other region's cloud model is hidden; it is never the default, which falls back to the small local model.
     const engines = settings.engines.filter((engine) => cloud.get(engine.id) !== "not-offered");
+    const cloudDefault = settings.engines.some((engine) => engine.id === settings.defaultEngineId && engine.kind === "cloud-ocr");
     return {
-      defaultEngineId: settings.defaultEngineId, readOnly,
+      defaultEngineId: settings.defaultEngineId, fallbackEngineId: cloudDefault ? fallbackEngineId : undefined, readOnly,
       installerAvailable: await this.runtime.available(), installation: this.runtime.installation ?? (this.automaticPending ? { engineId: "local-fast", stage: "runtime" } : null),
       layout: { model: "pp-doclayout-v3-onnx", bytes: layoutModelAsset.bytes, status: await this.runtime.layoutReady() ? "ready" : "not-installed" },
       engines: await Promise.all(engines.map(async (engine) => {
@@ -145,9 +153,8 @@ export class OcrManager {
         throw new ApiError(400, "ocr_not_ready", "Download and finish setting up this model before using it as the default.");
       if (engine.kind !== "local" && engine.kind !== "cloud-ocr" && engine.apiKeyRef !== null && !await this.vault.get(engine.apiKeyRef))
         throw new ApiError(400, "ocr_key_required", "Add an API key before using this model as the default.");
-      // Choosing cloud OCR is the automatic default again: it reads while the firm offers it, the small local model otherwise.
-      await this.store.write(engine.kind === "cloud-ocr"
-        ? { ...settings, defaultEngineId: FALLBACK_OCR_ENGINE_ID, automaticDefault: true }
+      // Choosing cloud OCR keeps the member's own model as the one that reads whenever cloud OCR cannot.
+      await this.store.write(engine.kind === "cloud-ocr" ? { ...settings, automaticDefault: true }
         : { ...settings, defaultEngineId: id, automaticDefault: false });
     });
   }
@@ -189,7 +196,7 @@ export class OcrManager {
       const settings = await this.store.read();
       const engine = settings.engines.find((item) => item.id === id);
       if (!engine || engine.kind === "local" || engine.kind === "cloud-ocr") throw new ApiError(404, "ocr_not_found", "Custom OCR model not found.");
-      // Removing the chosen model leaves no choice: the automatic default applies again.
+      // Removing the member's own model: cloud OCR reads again, and the small local model whenever it cannot.
       const reset = settings.defaultEngineId === id ? { defaultEngineId: FALLBACK_OCR_ENGINE_ID, automaticDefault: true } : {};
       await this.store.write({ ...settings, ...reset, engines: settings.engines.filter((item) => item.id !== id) });
       if (engine.apiKeyRef) await this.vault.set(engine.apiKeyRef);

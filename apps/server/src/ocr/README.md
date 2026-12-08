@@ -220,10 +220,12 @@ key. Only 429, 502 and 503 are retried; the gateway answers those before chargin
 The result is text only, without regions.
 
 The default is resolved each time a service is built (`OcrManager.defaultFor`): the
-firm's policy default, else the member's own choice (`automaticDefault: false`).
-Without a choice, or with a cloud model chosen, the cloud model reads while its
-status is `ready`; otherwise `local-fast` does. Settings saved before this flag
-count `local-fast` as no choice and any other default as a choice.
+firm's policy default, else `defaultEngineId` when the member chose it while cloud
+OCR was offered (`automaticDefault: false`). Otherwise, or when the firm names a
+cloud model, the cloud model reads while its status is `ready`, and the member's
+own `defaultEngineId` (or `local-fast`) is the fallback that reads whenever it is
+not. Choosing a cloud model keeps `defaultEngineId` as that fallback. Settings
+saved before this flag read with cloud OCR too, their saved model as the fallback.
 
 Custom models support three explicit API types:
 

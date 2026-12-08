@@ -12,6 +12,8 @@ export type OcrServerInput = {
 
 export type OcrSettingsView = {
   defaultEngineId: string;
+  /** While cloud OCR is the default: the model that reads whenever it cannot. Absent otherwise and on older servers. */
+  fallbackEngineId?: string;
   autoDownload?: boolean;
   autoDownloadLocked?: boolean;
   readOnly: boolean;
