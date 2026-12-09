@@ -9,18 +9,19 @@ only.
 Sync rounds run every minute (every 5 minutes when the firm's service pushes
 changes). "Wait a round" means up to 5 minutes; restarting the app forces one.
 
-Ticked items were tested on 2026-12-09 with the two apps (**VM** as user A,
-**Mac** as user B), partly through the app's own API instead of clicks. Notes in
-italics say where the test differed. Retest them anyway.
+Items marked ✅ **Tested.** were tested on 2026-12-09 with the two apps
+(**VM** as user A, **Mac** as user B), partly through the app's own API instead
+of clicks. Notes in italics say where the test differed. All boxes are left for
+you to tick.
 
 ## 0. Setup
 
-- [x] Both apps run this branch's latest commit. The VM shuts itself down at
+- [ ] ✅ **Tested.** Both apps run this branch's latest commit. The VM shuts itself down at
   21:00 UTC.
-- [x] **VM** is signed in as user A, **Mac** as user B, both in the same firm.
+- [ ] ✅ **Tested.** **VM** is signed in as user A, **Mac** as user B, both in the same firm.
   The sharing tests need two different users. One user on both devices only
   tests the owner's side.
-- [x] Sync folders and drives available:
+- [ ] ✅ **Tested.** Sync folders and drives available:
   - **Mac**: LegalStorage, Nextcloud, Tresorit (sync folder).
   - **VM**: LegalStorage, Tresorit Drive (T:), network drive S: (a share on
     the VM itself, so the Mac can't reach it).
@@ -32,53 +33,53 @@ italics say where the test differed. Retest them anyway.
 
 ## 1. Creating projects
 
-- [x] **Mac**: **New project**, no folder. Expect **No folder chosen**; the
+- [ ] ✅ **Tested.** **Mac**: **New project**, no folder. Expect **No folder chosen**; the
   project gets a plain folder on this computer, shown **Only on this computer**. _Through the API. The row read "Only on this computer · On this computer"._
-- [x] **Mac**: **New project** with **Add folder…** > LegalStorage > a folder >
+- [ ] ✅ **Tested.** **Mac**: **New project** with **Add folder…** > LegalStorage > a folder >
   **Use "…"**. Expect it marked **Main**, location **LegalStorage › …**. _On the VM._
-- [x] **Mac**: add a second folder from Nextcloud and a third with **Choose a
+- [ ] ✅ **Tested.** **Mac**: add a second folder from Nextcloud and a third with **Choose a
   folder on this computer…** (e.g. in Documents). Expect three rows: Main
   (LegalStorage), **Nextcloud › …**, **Only on this computer › …**. _Main was the Tresorit folder, not LegalStorage._
-- [x] **VM**: **New project** with a folder on Tresorit Drive (e.g.
+- [ ] ✅ **Tested.** **VM**: **New project** with a folder on Tresorit Drive (e.g.
   `T:\<tresor>\Test-A`) and one on S:. Expect locations **Tresorit › …** and
   **S: / network drive › …**. _In two projects; the S: row reads just "S:"._
-- [x] New projects show no **Linked folders** on Home.
-- [x] **Make main folder** on another row: it moves to the top as **Main**; new
+- [ ] ✅ **Tested.** New projects show no **Linked folders** on Home.
+- [ ] ✅ **Tested.** **Make main folder** on another row: it moves to the top as **Main**; new
   files from a chat land there. _Both ways; files from a chat not tested._
-- [x] **Remove from project** asks **Remove "…" from the project?**; the folder
+- [ ] ✅ **Tested.** **Remove from project** asks **Remove "…" from the project?**; the folder
   stays on disk. The last folder can't be removed. _Only the app stops removing the last folder; the server allows it._
 
 ## 2. LegalStorage folders (both devices)
 
-- [x] Use a LegalStorage folder both users may edit (shared in LegalStorage
+- [ ] ✅ **Tested.** Use a LegalStorage folder both users may edit (shared in LegalStorage
   with **Can edit**). Add it to a project on **VM** and to one on **Mac**. Edit
   a file on **Mac**: expect the change on **VM** within about a minute, and back.
-- [x] Conflict: take **VM** offline (or quit the app), change the same file on
+- [ ] ✅ **Tested.** Conflict: take **VM** offline (or quit the app), change the same file on
   both, reconnect. Expect the firm's version under the name and the VM's as
   `<name> (<your name>, <date> <time>).<ext>` beside it, on both devices.
-- [x] Deletions: delete up to 10 files on **Mac**: they go at once, to
+- [ ] ✅ **Tested.** Deletions: delete up to 10 files on **Mac**: they go at once, to
   LegalStorage's Trash, and from **VM**. Then add 12 files, let them reach
   **Mac**, delete them there. Expect **12 deletions waiting**; **Allow** asks
   **Delete 12 files from "…" in LegalStorage?**; after confirming, they are in
   the Trash and gone on **VM**. (Held: more than 10 and more than half the
   folder.)
-- [x] View only: share a LegalStorage folder with user B as **Can view**; B adds
+- [ ] ✅ **Tested.** View only: share a LegalStorage folder with user B as **Can view**; B adds
   it on **Mac**. Expect **View only**; the assistant only reads it. Change a
   file there in Finder: it goes back to the firm's version, your change stays
   beside it as `<name> (<your name>, <date> <time>).<ext>`, nothing uploads. _The assistant not tested._
-- [x] No access: a LegalStorage folder B may not open, in a project A shares
+- [ ] ✅ **Tested.** No access: a LegalStorage folder B may not open, in a project A shares
   with B. Expect **No access** on **Mac** (see also 6).
 
 ## 3. Copy into LegalStorage
 
-- [x] **Mac**: on the **Only on this computer** row, **…** > **Copy into
+- [ ] ✅ **Tested.** **Mac**: on the **Only on this computer** row, **…** > **Copy into
   LegalStorage…**, pick a parent, keep the name, **Copy**. Expect **Copying
   into LegalStorage…**, then **"…" is now in LegalStorage**; the row is now
   LegalStorage, same place in the list; the original folder is unchanged;
   hidden files (e.g. `.DS_Store`) are not copied. _Through the API._
 - [ ] Stop it halfway (quit the app during a big copy), start again, copy again.
   Expect already copied files skipped.
-- [x] Rows in Nextcloud, Tresorit or S: offer no copy option. _Fixed: it was offered while the drives loaded._
+- [ ] ✅ **Tested.** Rows in Nextcloud, Tresorit or S: offer no copy option. _Fixed: it was offered while the drives loaded._
 
 ## 4. Connected storage stays online (the device with the WebDAV connection)
 
@@ -106,11 +107,11 @@ Projects owned by user A on **VM**, shared with B on **Mac**, unless noted.
 
 ### Found automatically by the marker
 
-- [x] **VM**: project with `T:\<tresor>\Test-A` (Tresorit Drive), share it
+- [ ] ✅ **Tested.** **VM**: project with `T:\<tresor>\Test-A` (Tresorit Drive), share it
   with B (**Folder connections**: on). Within a round expect
   `.legalwork-folder.json` in that folder on **VM** and, via Tresorit, in the
   Mac's Tresorit folder.
-- [x] **Mac**: the project arrives; the folder shows **Ready** (no **This may
+- [ ] ✅ **Tested.** **Mac**: the project arrives; the folder shows **Ready** (no **This may
   be it**) at the Mac's Tresorit path. Tresorit is not a "sure place", so this
   is the marker at work.
 - [ ] Ask the assistant on **Mac** to list and edit a file in it: changes reach
@@ -118,29 +119,29 @@ Projects owned by user A on **VM**, shared with B on **Mac**, unless noted.
 
 ### Marker hidden
 
-- [x] **VM**: on S:, share a project folder. Expect the marker hidden in
+- [ ] ✅ **Tested.** **VM**: on S:, share a project folder. Expect the marker hidden in
   Explorer (visible only with **Hidden items** on). _Checked by its file attributes._
-- [x] **VM**: on Tresorit Drive the marker stays visible. Expected: Tresorit
+- [ ] ✅ **Tested.** **VM**: on Tresorit Drive the marker stays visible. Expected: Tresorit
   Drive drops the hidden attribute after upload.
 - [ ] **Mac**: the marker is a dot file, hidden in Finder by default.
-- [x] Add the same S: folder to a second project shared with B. Expect the
+- [ ] ✅ **Tested.** Add the same S: folder to a second project shared with B. Expect the
   marker to list both connections and still be hidden.
 
 ### Marker missing or deleted
 
-- [x] **VM** (owner): delete the marker in a shared folder. Expect it back
+- [ ] ✅ **Tested.** **VM** (owner): delete the marker in a shared folder. Expect it back
   within a round, hidden again. _Back within 15 seconds._
 - [ ] A project shared before this update: expect a marker after the first
   round on the owner's device.
 
 ### Offered, not taken
 
-- [x] **Mac** as owner (user B): share a Nextcloud folder with A. **VM** has no
+- [ ] ✅ **Tested.** **Mac** as owner (user B): share a Nextcloud folder with A. **VM** has no
   Nextcloud: expect **Folder missing** with "Not found on this computer. Sync
   it or connect the drive, or choose where it is." and **Choose folder…**.
-- [x] **VM**: **Choose folder…** on any other folder. Expect "This is another
+- [ ] ✅ **Tested.** **VM**: **Choose folder…** on any other folder. Expect "This is another
   folder. Choose Nextcloud › … on this computer." _On the Mac, with the Tresorit folder: "This is another folder. Choose Tresorit › Test/QA1-A on this computer."_
-- [x] **VM** owner shares a folder on S:; on **Mac** expect **Folder missing**
+- [ ] ✅ **Tested.** **VM** owner shares a folder on S:; on **Mac** expect **Folder missing**
   (the Mac can't reach S:), never a wrong folder.
 - [ ] Optional (Nextcloud client on VM, or a second Mac user): the folder in a
   personal place with the same name but no marker shows **This may be it: …**
@@ -148,47 +149,47 @@ Projects owned by user A on **VM**, shared with B on **Mac**, unless noted.
 
 ### Moved or renamed
 
-- [x] **VM** (owner): rename `Test-A` to `Test-A renamed` in Tresorit. Expect on
+- [ ] ✅ **Tested.** **VM** (owner): rename `Test-A` to `Test-A renamed` in Tresorit. Expect on
   **VM** **Folder missing** with "The folder was moved, renamed or deleted.
   Choose where it is now." and **Choose folder…**.
-- [x] **Mac**: **Folder missing** too (it looks where the folder was). There,
+- [ ] ✅ **Tested.** **Mac**: **Folder missing** too (it looks where the folder was). There,
   **Choose folder…** on the renamed folder is accepted by its marker although
   the name differs; that choice stays on the Mac. (Or wait for the next step.) _Shown only after leaving and opening the page again (fixed: the list now refreshes every minute). Choosing by marker on the Mac not tested._
-- [x] **VM**: **Choose folder…** > the renamed folder. Expect **Ready**, same
+- [ ] ✅ **Tested.** **VM**: **Choose folder…** > the renamed folder. Expect **Ready**, same
   connection (no new row on **Mac**). On a Mac that didn't choose by hand, the
   folder is **Ready** at the new name within a round. _The Mac was Ready within about 3 minutes. Fixed: the folder kept its old name on both devices._
-- [x] **VM**: **Choose folder…** on a folder only on this computer (e.g.
+- [ ] ✅ **Tested.** **VM**: **Choose folder…** on a folder only on this computer (e.g.
   `C:\Users\…\Documents\x`). Expect "A folder only on this computer can't be
   shared. Choose the folder on its drive or in its sync app, or stop sharing it
   first."
-- [x] **VM**: **Choose folder…** on another folder of the same project. Expect
+- [ ] ✅ **Tested.** **VM**: **Choose folder…** on another folder of the same project. Expect
   "This folder is already connected to the project."
-- [x] Turn the folder's sharing off, then **Choose folder…** on a local folder:
+- [ ] ✅ **Tested.** Turn the folder's sharing off, then **Choose folder…** on a local folder:
   allowed now.
 
 ### Sharing switched off and removed
 
-- [x] **VM**: turn the folder off under **Folder connections**. Expect it to
+- [ ] ✅ **Tested.** **VM**: turn the folder off under **Folder connections**. Expect it to
   leave B's project on **Mac**; files stay in Tresorit; it stays on **VM**.
-- [x] **VM**: **Remove from project** a shared folder. Expect it gone on both;
+- [ ] ✅ **Tested.** **VM**: **Remove from project** a shared folder. Expect it gone on both;
   no file deleted anywhere.
 
 ### Other direction and mixed types
 
-- [x] **Mac** owner (B) shares a folder in the Mac's Tresorit sync folder with
+- [ ] ✅ **Tested.** **Mac** owner (B) shares a folder in the Mac's Tresorit sync folder with
   A. **VM** finds it on Tresorit Drive: **Ready**. (Tests sync folder ↔ Drive
   and whether a marker written on the Mac uploads.)
 
 ## 6. Share dialog
 
-- [x] **What is shared** lists **Folder connections** first, each with a switch
+- [ ] ✅ **Tested.** **What is shared** lists **Folder connections** first, each with a switch
   (on by default), then reviews, notes, recordings, calendar, tasks, details.
-- [x] Below it, always visible: "**"…" is only on this computer, so it isn't
+- [ ] ✅ **Tested.** Below it, always visible: "**"…" is only on this computer, so it isn't
   shared.**" with **Copy into LegalStorage…** for each local-only folder. _Fixed: folders on a drive or in a sync app were listed here too while the drives loaded._
-- [x] Choose B for a project with a LegalStorage folder B can't open. Expect
+- [ ] ✅ **Tested.** Choose B for a project with a LegalStorage folder B can't open. Expect
   "**Ben can't open "…". Share the folder in LegalStorage too.**" with **Share
   folder…**; after saving with the gap, the dialog stays open with the note. _Saving with the gap not tested._
-- [x] Folders outside LegalStorage show an **ⓘ**: "LegalWork can't see who can
+- [ ] ✅ **Tested.** Folders outside LegalStorage show an **ⓘ**: "LegalWork can't see who can
   open this folder…".
 
 ## 7. Recordings
@@ -214,7 +215,7 @@ Projects owned by user A on **VM**, shared with B on **Mac**, unless noted.
 
 - [ ] **Mac**: switch Wi-Fi off. LegalStorage rows show **Not connected**;
   edits go up after reconnecting.
-- [x] **Mac**: B uses **Leave project**. The copy goes; no file in Tresorit,
+- [ ] ✅ **Tested.** **Mac**: B uses **Leave project**. The copy goes; no file in Tresorit,
   Nextcloud or LegalStorage is deleted.
 - [ ] **Mac**: sign out of the firm with shared projects present. Project
   copies leave; files in sync-app folders and on drives stay untouched.
@@ -225,7 +226,7 @@ Projects owned by user A on **VM**, shared with B on **Mac**, unless noted.
 Write a shared folder's marker on one device and look for it on the other.
 Note the result in `docs/projects-and-legal-storage.md` (§3, Sharing).
 
-- [x] Tresorit Mac sync folder → VM Tresorit Drive (section 5, other direction).
+- [ ] ✅ **Tested.** Tresorit Mac sync folder → VM Tresorit Drive (section 5, other direction).
 - [ ] Nextcloud: expected to sync (default since 2018). Needs Nextcloud on VM.
 - [ ] OneDrive (built into Windows; needs a Microsoft account on both): hidden
   marker on **VM** → does it reach **Mac**? Sources disagree.
