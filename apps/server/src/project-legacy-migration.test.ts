@@ -9,6 +9,7 @@ import * as legalStorageMirrors from "./legal-storage/mirrors.js";
 import { LEGACY_PROJECT_BACKUP, migrateLegacyProject, migrateLegacyProjects } from "./project-legacy-migration.js";
 import { readProjectDetails } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
+import { startServer } from "./server.js";
 import { toRemoteFolder } from "./shared-folders.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
@@ -163,4 +164,24 @@ test("projects at the firm, not projects, and instructions in the folder stay as
     expect(await exists(join(project.home, ".legalwork", LEGACY_PROJECT_BACKUP))).toBe(false);
     expect(await readdir(join(project.content, "Notes"))).toEqual(["Termin-ee006b29.md"]);
   }
+});
+
+test("a project made from a chosen folder over HTTP is a record with that folder as its main connection", async () => {
+  const { root, config } = await computer();
+  const chosen = join(root, "Acme");
+  await mkdir(chosen, { recursive: true });
+  await writeFile(join(chosen, "AGENTS.md"), "Ein Dokument wie jedes andere.");
+  const server = await startServer(config);
+  cleanups.push(async () => { await server.stop?.(); });
+  const request = (path: string, body?: unknown) => fetch(`http://127.0.0.1:${server.port}${path}`, {
+    method: body === undefined ? "GET" : "POST", headers: { authorization: "Bearer legacy-owner", "x-legalwork-host-token": "legacy-host", "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const created = await request("/workspaces/local", { folderPath: chosen, name: "Acme", preset: "starter" });
+  expect(created.status).toBe(201);
+  const { activeId } = await created.json();
+  expect(await (await request(`/workspace/${activeId}/project/folders/v2`)).json()).toMatchObject({ layout: 2, folders: [{ kind: "local", name: "Acme", path: chosen, state: "ready" }] });
+  // The same folder again is the same project.
+  const again = await request("/workspaces/local", { folderPath: chosen, name: "Acme", preset: "starter" });
+  expect((await again.json()).activeId).toBe(activeId);
 });

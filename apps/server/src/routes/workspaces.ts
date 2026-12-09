@@ -25,6 +25,7 @@ import { addRoute, type RequestContext, type Route } from "./registry.js";
 import { initializeProjectFields, parseProjectFields, createDefaultProjectFolder, defaultProjectRoot, readProjectDetails, updateProjectDetails, updateProjectFieldValues } from "../project-store.js";
 import { WikiStore } from "../wiki/store.js";
 import { createProjectConnections } from "../project-connections.js";
+import { migrateLegacyProject } from "../project-legacy-migration.js";
 import { recordProject } from "../project-sync.js";
 import { revokeWikiProjectEverywhere } from "../wiki/project-access.js";
 import { assertProjectFolderIndependent } from "../wiki/workspace-safety.js";
@@ -363,7 +364,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       body.folderMode = "default";
       body.preset = "starter";
     }
-    // Layout 2: a record with folder connections (docs/projects-and-legal-storage.md). Projects in a folder chosen as their own stay legacy.
+    // Layout 2: a record with folder connections (docs/projects-and-legal-storage.md). A folder chosen as the project becomes its main connection below.
     const layoutTwo = body.folders !== undefined || body.folderMode === "default";
     const folderInputs = z.array(projectFolderInputSchema).max(30).optional().safeParse(body.folders);
     if (!folderInputs.success) throw new ApiError(400, "invalid_project_folders", "Choose up to 30 folders for the project.");
@@ -408,6 +409,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       throw new ApiError(400, "invalid_payload", "folderPath is required");
     }
 
+    const registeredBefore = new Set(config.workspaces.map((entry) => entry.id));
     let { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields });
     if (layoutTwo) {
       const cloud = options.projectFolders?.reference;
@@ -423,6 +425,16 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     if (preparedFolders?.length || initializeFromFolders)
       await options.projectFolders?.attach(workspace, preparedFolders ?? [], initializeFromFolders);
     if (localFolders.length) await options.connectProjectFolders?.(ctx, workspace, localFolders);
+    // No new project keeps the legacy layout: a folder chosen as the project is its main folder connection, with
+    // what an older app kept for it there. One the firm knows already (its data says so) stays as the firm has it.
+    if (!layoutTwo) {
+      const created = !registeredBefore.has(workspace.id);
+      const moved = await migrateLegacyProject(config, workspace, { created });
+      if (moved) {
+        workspace = moved;
+        await recordProject(config, workspace);
+      }
+    }
     onWorkspacesChanged();
 
     await recordAudit(workspace.path, {
