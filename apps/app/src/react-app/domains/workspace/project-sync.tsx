@@ -609,16 +609,13 @@ function ProjectShareDialog(props: {
   const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents") : SCOPE_ROWS;
   // A folder only on this computer has no connection to share: it shows apart, always, with Copy into LegalStorage.
   const connected = (folders ?? []).filter((folder) => !onlyHere(legalStorage.drives, folder));
-  const included = connected.filter(sharedNow).length;
   // Without a folder of documents, reviews go alone; a project with folder connections names its calendar plainly.
   const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && (documentsDisabled || folders)
     ? t("project_sync.scope_reviews_without_documents") : row.key === "calendar" && folders ? t("calendar.title") : row.label();
-  // One short line: the folder connections included, then the content, or "all project content" when all of it goes.
+  // One short line for the content, or "all project content" when all of it goes. Folder connections show apart, each with its switch.
   const contentOn = settings ? scopeRows.filter((row) => settings.scope[row.key] && !blocked(row.key)) : [];
-  const listed = new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format([
-    ...(included ? [t("project_sync.scope_folders", { count: included })] : []),
-    ...(folders && contentOn.length === scopeRows.length ? [t("project_sync.scope_all_content")] : contentOn.map(scopeLabel)),
-  ]);
+  const listed = new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(
+    folders && contentOn.length === scopeRows.length ? [t("project_sync.scope_all_content")] : contentOn.map(scopeLabel));
   const scopeSummary = !settings ? "" : listed ? listed.charAt(0).toLocaleUpperCase(currentLocale()) + listed.slice(1) : t("project_sync.scope_none");
 
   return (
@@ -755,38 +752,42 @@ function ProjectShareDialog(props: {
                   {t(fileBlock === "network_folder" ? "project_sync.network_folder_files_disabled" : "project_sync.cloud_folder_files_disabled")}
                 </p>
               ) : null}
-              <Collapsible className="rounded-xl border border-border">
-                <CollapsibleTrigger className="group flex min-h-12 w-full items-center gap-3 rounded-xl px-4 py-2.5 text-start text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring">
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground" title={scopeSummary}>{scopeSummary}</span>
-                  <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
-                </CollapsibleTrigger>
-                <CollapsibleContent className="border-t border-border">
-                  {connected.length ? <FolderConnectionRows client={props.client} workspaceId={props.workspaceId} folders={connected} drives={legalStorage.drives} draft={folderDraft} isOwner={isOwner}
-                    disabled={busy || !data.connected} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} /> : null}
-                  {connected.length ? <GroupLabel className="border-t border-border">{t("project_sync.scope_content")}</GroupLabel> : null}
-                  <ul className="divide-y divide-border">
-                    {scopeRows.map((row) => (
-                      <li key={row.key}>
-                        <label className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
-                          <RowIcon>{row.icon}</RowIcon>
-                          <span className="min-w-0 flex-1">{scopeLabel(row)}</span>
-                          {isOwner ? (
-                            <Switch
-                              checked={blocked(row.key) ? false : settings.scope[row.key] !== false}
-                              disabled={!data.connected || blocked(row.key)}
-                              onCheckedChange={(checked) => update({ scope: { ...settings.scope, [row.key]: checked } })}
-                            />
-                          ) : (
-                            <span className="text-xs text-muted-foreground">
-                              {t(settings.scope[row.key] ? "project_sync.included" : "project_sync.not_included")}
-                            </span>
-                          )}
-                        </label>
-                      </li>
-                    ))}
-                  </ul>
-                </CollapsibleContent>
-              </Collapsible>
+              <div className="rounded-xl border border-border">
+                {/* Each folder connection with its switch, always in view: one not shared yet is not hidden in a summary. */}
+                {connected.length ? <FolderConnectionRows client={props.client} workspaceId={props.workspaceId} folders={connected} drives={legalStorage.drives} draft={folderDraft} isOwner={isOwner}
+                  disabled={busy || !data.connected} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} /> : null}
+                {connected.length ? <GroupLabel className="border-t border-border">{t("project_sync.scope_content")}</GroupLabel> : null}
+                <Collapsible>
+                  <CollapsibleTrigger className={cn("group flex min-h-12 w-full items-center gap-3 px-4 py-2.5 text-start text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
+                    connected.length ? "rounded-b-xl data-[panel-open]:rounded-b-none" : "rounded-xl")}>
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground" title={scopeSummary}>{scopeSummary}</span>
+                    <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
+                  </CollapsibleTrigger>
+                  <CollapsibleContent className="border-t border-border">
+                    <ul className="divide-y divide-border">
+                      {scopeRows.map((row) => (
+                        <li key={row.key}>
+                          <label className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
+                            <RowIcon>{row.icon}</RowIcon>
+                            <span className="min-w-0 flex-1">{scopeLabel(row)}</span>
+                            {isOwner ? (
+                              <Switch
+                                checked={blocked(row.key) ? false : settings.scope[row.key] !== false}
+                                disabled={!data.connected || blocked(row.key)}
+                                onCheckedChange={(checked) => update({ scope: { ...settings.scope, [row.key]: checked } })}
+                              />
+                            ) : (
+                              <span className="text-xs text-muted-foreground">
+                                {t(settings.scope[row.key] ? "project_sync.included" : "project_sync.not_included")}
+                              </span>
+                            )}
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  </CollapsibleContent>
+                </Collapsible>
+              </div>
             </section> : null}
 
             {folders ? <FolderSharingNotices client={props.client} workspaceId={props.workspaceId} folders={folders} drives={legalStorage.drives} canCopy={isOwner && legalStorage.available}

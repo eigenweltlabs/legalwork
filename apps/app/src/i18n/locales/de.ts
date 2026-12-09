@@ -3339,8 +3339,6 @@ const de = {
   "project_sync.included": "Geteilt",
   "project_sync.not_included": "Nicht geteilt",
   "project_sync.scope_none": "Nur der Projektname",
-  "project_sync.scope_folders_one": "{count} Ordnerverbindung",
-  "project_sync.scope_folders_other": "{count} Ordnerverbindungen",
   "project_sync.unshare_notice": "Außer Ihnen hat jetzt niemand Zugriff. Wenn Sie speichern, wird das Projekt nicht mehr geteilt. Es bleibt mit allen Inhalten auf diesem Computer.",
   "project_sync.leave": "Projekt verlassen",
   "project_sync.leave_title": "„{name}“ verlassen?",

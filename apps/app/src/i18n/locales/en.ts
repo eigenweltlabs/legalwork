@@ -3337,8 +3337,6 @@ export default {
   "project_sync.included": "Shared",
   "project_sync.not_included": "Not shared",
   "project_sync.scope_none": "Only the project name",
-  "project_sync.scope_folders_one": "{count} folder connection",
-  "project_sync.scope_folders_other": "{count} folder connections",
   "project_sync.unshare_notice": "No one else has access now. When you save, the project is no longer shared. It stays on this computer with everything in it.",
   "project_sync.leave": "Leave project",
   "project_sync.leave_title": "Leave “{name}”?",
