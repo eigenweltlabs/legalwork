@@ -1037,8 +1037,13 @@ export function SessionPage(props: SessionPageProps) {
     });
   }, [props.sidebar.workspaceSessionGroups]);
 
-  const openProjectWindow = useCallback((workspaceId: string, page: "home" | "calendar" | "reviews" | "tasks" | "files") => {
+  const openProjectWindow = useCallback((workspaceId: string, page: "workspace" | "home" | "calendar" | "reviews" | "tasks" | "files") => {
     if (!isElectronRuntime()) return;
+    // A project opens on its workspace, with the tabs it already has.
+    if (page === "workspace") {
+      void openWorkspaceWindow(workspaceId).catch(() => toast.error(t("projects.open_in_new_window_failed")));
+      return;
+    }
     const title = t(page === "calendar" ? "calendar.title" : page === "reviews" ? "projects.tab_review" : page === "tasks" ? "projects.tasks" : page === "files" ? "projects.files" : "projects.home");
     void desktopBridge.openProjectWindow({ workspaceId, page, title }).catch(() => {
       toast.error(t("projects.open_in_new_window_failed"));

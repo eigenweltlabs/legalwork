@@ -12,7 +12,7 @@ export type SidebarContextValue = {
   onOpenProjectPage: (workspaceId: string, page: ProjectView) => Promise<void>;
   onOpenProjectFiles: (workspaceId: string) => void;
   projectFilesOpen?: boolean;
-  onOpenProjectWindow?: (workspaceId: string, page: "home" | "calendar" | "reviews" | "tasks" | "files") => void;
+  onOpenProjectWindow?: (workspaceId: string, page: "workspace" | "home" | "calendar" | "reviews" | "tasks" | "files") => void;
   developerMode: boolean;
   showSessionActions?: boolean;
   sessionStatusById?: Record<string, string>;
