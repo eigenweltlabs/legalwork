@@ -2676,6 +2676,7 @@ export default {
   "project_folders.only_here_notice": "“{name}” is only on this computer, so it isn't shared.",
   "project_folders.access_unchecked_label": "Who can open this folder",
   "project_folders.here_missing": "Not found on this computer. Sync it or connect the drive, or choose where it is.",
+  "project_folders.here_moved": "The folder was moved, renamed or deleted. Choose where it is now.",
   "project_folders.here_found": "This may be it: {path}",
   "project_folders.here_connected": "“{name}” is connected on this computer.",
   "project_folders.here_choose_title": "Where is “{name}” on this computer?",

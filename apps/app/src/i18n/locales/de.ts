@@ -2680,6 +2680,7 @@ const de = {
   "project_folders.only_here_notice": "„{name}“ ist nur auf diesem Computer und wird daher nicht geteilt.",
   "project_folders.access_unchecked_label": "Wer diesen Ordner öffnen kann",
   "project_folders.here_missing": "Auf diesem Computer nicht gefunden. Synchronisieren Sie ihn oder verbinden Sie das Laufwerk, oder wählen Sie, wo er ist.",
+  "project_folders.here_moved": "Der Ordner wurde verschoben, umbenannt oder gelöscht. Wählen Sie, wo er jetzt ist.",
   "project_folders.here_found": "Das könnte er sein: {path}",
   "project_folders.here_connected": "„{name}“ ist auf diesem Computer verbunden.",
   "project_folders.here_choose_title": "Wo ist „{name}“ auf diesem Computer?",

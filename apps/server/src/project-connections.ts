@@ -365,6 +365,7 @@ export async function setConnectionShared(config: ServerConfig, workspace: Works
  */
 export async function chooseConnectionFolder(config: ServerConfig, workspace: WorkspaceInfo, id: string, input: string): Promise<WorkspaceInfo> {
   const folder = (await layoutTwo(workspace))?.folders?.find((entry) => entry.id === id);
+  if (folder?.kind === "local") return moveLocalConnection(config, workspace, folder, input);
   const reference = folder?.kind === "cloud" ? sharedFolderOf(folder.remote) : undefined;
   if (!reference) throw notFound();
   const path = await canonicalFilePath(input.trim()).catch(() => "");
@@ -372,6 +373,21 @@ export async function chooseConnectionFolder(config: ServerConfig, workspace: Wo
   if (!sameSharedFolder(reference, await folderLocation(path)) && !(await folderMarker(path)).includes(id))
     throw new ApiError(400, "project_shared_folder_mismatch", `This is another folder. Choose ${sharedAddress(reference)} on this computer.`);
   return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, path } : entry));
+}
+
+/**
+ * A folder of this computer's own that was moved or renamed: the connection
+ * takes it where it is now, same id. Shared, it must still be on a drive or
+ * in a sync app, and colleagues get its new place (and it its marker).
+ */
+async function moveLocalConnection(config: ServerConfig, workspace: WorkspaceInfo, folder: ProjectFolder, input: string): Promise<WorkspaceInfo> {
+  const path = await localFolder(workspace, input);
+  const folders = (await layoutTwo(workspace))?.folders ?? [];
+  if (folders.some((entry) => entry.id !== folder.id && entry.kind === "local" && entry.path === path))
+    throw new ApiError(409, "project_folder_connected", "This folder is already connected to the project.");
+  if (folder.shared && !await driveReference(path, folder.id, false))
+    throw new ApiError(400, "project_folder_local", "A folder only on this computer can't be shared. Choose the folder on its drive or in its sync app, or stop sharing it first.");
+  return change(config, workspace, (current) => current.map((entry) => entry.id === folder.id ? { ...entry, path } : entry), folder.shared ? { put: [folder.id] } : {});
 }
 
 /** The user confirmed the many deletions a Legal storage folder's mirror held back: they go to the firm's trash now. */

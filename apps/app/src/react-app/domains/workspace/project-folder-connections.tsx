@@ -97,18 +97,20 @@ export function InfoNote({ label, children, inRow = false }: { label: string; ch
  * Under a colleague's folder on a network drive or in a sync app that this
  * computer doesn't have where they do: Use this folder for one found elsewhere
  * here that may be it, or Choose folder… The choice stays on this computer.
+ * Under a folder of this computer's own that was moved or renamed: Choose
+ * folder… to say where it is now.
  */
 export function MissingDriveFolder(props: { client: LegalworkServerClient; workspaceId: string; folder: ProjectFolderStatus; className?: string }) {
   const { change, busy } = useChangeProjectFolders(props.client, props.workspaceId);
   const { folder } = props;
-  if (folder.state !== "missing" || folder.kind !== "cloud" || folder.remote?.connectionId !== SHARED_FOLDER_CONNECTION) return null;
+  if (folder.state !== "missing" || !(folder.kind === "local" || (folder.kind === "cloud" && folder.remote?.connectionId === SHARED_FOLDER_CONNECTION))) return null;
   const use = (path: string) => void change(() => props.client.chooseProjectFolderHere(props.workspaceId, folder.id, path), t("project_folders.here_connected", { name: folder.name }));
   const choose = async () => {
     const picked = await pickDirectory({ title: t("project_folders.here_choose_title", { name: folder.name }) });
     if (typeof picked === "string" && picked) use(picked);
   };
   return <div className={cn("flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-muted-foreground", props.className)}>
-    <span className="min-w-0 flex-1 truncate" title={folder.found}>{folder.found ? t("project_folders.here_found", { path: folder.found }) : t("project_folders.here_missing")}</span>
+    <span className="min-w-0 flex-1 truncate" title={folder.found}>{folder.found ? t("project_folders.here_found", { path: folder.found }) : folder.kind === "local" ? t("project_folders.here_moved") : t("project_folders.here_missing")}</span>
     {folder.found ? <Button variant="outline" size="xs" className="shrink-0" disabled={busy} onClick={() => use(folder.found ?? "")}>{t("folders.use_folder")}</Button> : null}
     {isDesktopRuntime() ? <Button variant={folder.found ? "ghost" : "outline"} size="xs" className="shrink-0" disabled={busy} onClick={() => void choose()}>{t("project_folders.here_choose")}</Button> : null}
   </div>;

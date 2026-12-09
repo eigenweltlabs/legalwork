@@ -2413,8 +2413,21 @@ describe("projects with folder connections (layout 2)", () => {
     expect((await projectFolderStatuses(member.config, registered(member.config, copy.id))).folders.map((folder) => [folder.state, folder.localPath])).toEqual([["ready", bens]]);
     expect(await stat(join(copy.path, "Notes", "Idee-ee006b31.md")).catch(() => null)).toBeNull();
 
-    // Shared no more, it leaves Ben's copy and stays on Anna's computer.
+    // Anna renames her folder: she says where it is now, and colleagues get its new place; one only on her computer can't take its place.
     listed.mockResolvedValue([roots[0]]);
+    const moved = join(roots[0].root, "Mandate", "Acme 2024");
+    await rename(annas, moved);
+    expect((await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0]).toMatchObject({ kind: "local", state: "missing" });
+    await expect(chooseConnectionFolder(owner.config, registered(owner.config, akte.id), acme.id, papers)).rejects.toMatchObject({ code: "project_folder_connected" });
+    const elsewhere = join(owner.dir, "Elsewhere");
+    await mkdir(elsewhere);
+    await expect(chooseConnectionFolder(owner.config, registered(owner.config, akte.id), acme.id, elsewhere)).rejects.toMatchObject({ code: "project_folder_local" });
+    await chooseConnectionFolder(owner.config, registered(owner.config, akte.id), acme.id, moved);
+    await runProjectSync(owner.config, { platform });
+    expect([...stored.connections.values()]).toMatchObject([{ id: acme.id, remote: { folder: { path: "Mandate/Acme 2024" } } }]);
+    expect(await readFile(join(moved, FOLDER_MARKER), "utf8")).toContain(acme.id);
+
+    // Shared no more, it leaves Ben's copy and stays on Anna's computer.
     await setConnectionShared(owner.config, registered(owner.config, akte.id), acme.id, false);
     await runProjectSync(owner.config, { platform });
     expect(stored.connections.size).toBe(0);
