@@ -109,7 +109,6 @@ export function SidebarCustomization({ client, workspaceId, assistantIcon, onDon
             <VisibilityToggle checked={config.navNewChat} onCheckedChange={navNewChat => update({ navNewChat })}>
               <SquarePen className="size-[18px] shrink-0" strokeWidth={1.5} /><span className="truncate">{t("projects.new_chat")}</span>
             </VisibilityToggle>)}
-          {options(config.projectNavOrder, projectNavOrder => update({ projectNavOrder }), t("sidebar.project_items"))}
         </LazyMotion>
         </div>
       </div>

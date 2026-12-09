@@ -39,7 +39,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Columns2, Folder, MessageSquare, PanelsTopLeft, Plus, Settings2, X, Zap } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns2, Folder, MessageSquare, PanelsTopLeft, Plus, Settings2, X, Zap } from "lucide-react";
 
 import { t } from "../../../../i18n";
 import { ReconnectNotice, type ReconnectNoticeProps } from "@/components/chat/reconnect-notice";
@@ -1362,11 +1362,12 @@ export function SessionPage(props: SessionPageProps) {
       >
         <header data-panel-rail={shellConfig.panelRail && (!hasMainView || panelStateSessionId === EVALS_PANEL_SESSION_ID)} className="lw-window-topbar absolute inset-x-0 top-0 z-30 flex items-center electron:titlebar-drag">
           <div className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2">
-            <div className="lw-window-navigation flex h-6 shrink-0 items-center gap-1 border-r border-border/60 px-3" style={{ width: sidebarVisible ? "var(--sidebar-width)" : undefined }}>
-              <Button variant="ghost" size="icon-sm" className="titlebar-no-drag text-muted-foreground" aria-label={t("sidebar.go_back")} title={t("sidebar.go_back")} onClick={() => navigate(-1)}><ArrowLeft className="size-4" /></Button>
-              <Button variant="ghost" size="icon-sm" className="titlebar-no-drag text-muted-foreground" aria-label={t("sidebar.go_forward")} title={t("sidebar.go_forward")} onClick={() => navigate(1)}><ArrowRight className="size-4" /></Button>
+            <div className="lw-window-navigation flex h-6 shrink-0 items-center gap-1 px-3" style={{ width: sidebarVisible ? "var(--sidebar-width)" : undefined }}>
               {wikiWorkspace ? <SidebarTrigger className="titlebar-no-drag text-muted-foreground" aria-label={t("wiki.toggle_navigation")} title={t("wiki.toggle_navigation")} aria-expanded={wikiNavigationOpen} onToggleSidebar={toggleWikiNavigation} /> : shellConfig.sidebar && !props.titlebarControlsHidden && (mobile || (!topLevelPage && !assistantActive)) && <SidebarTrigger className="titlebar-no-drag text-muted-foreground" />}
               <WindowMenubar />
+              <span className="flex-1" />
+              <Button variant="ghost" size="icon-sm" className="titlebar-no-drag text-muted-foreground" aria-label={t("sidebar.go_back")} title={t("sidebar.go_back")} onClick={() => navigate(-1)}><ChevronLeft className="size-4" /></Button>
+              <Button variant="ghost" size="icon-sm" className="titlebar-no-drag text-muted-foreground" aria-label={t("sidebar.go_forward")} title={t("sidebar.go_forward")} onClick={() => navigate(1)}><ChevronRight className="size-4" /></Button>
             </div>
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <h1 className={page ? "sr-only" : "truncate text-[13px] font-medium tracking-[-0.01em]"}>{windowTitle}</h1>

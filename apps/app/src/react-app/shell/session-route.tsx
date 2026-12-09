@@ -2292,6 +2292,8 @@ export function SessionRoute() {
     }
     useSearchNavigation.getState().setTarget(result.messageId || result.kind === "files" ? result : null);
     if (result.kind === "sessions") navigateToWorkspaceSession(result.workspaceId, result.id);
+    // A project opens its workspace, as a click on it in the sidebar does.
+    else if (result.kind === "projects") navigate(workspaceSessionRoute(result.workspaceId) + "?view=workspace");
     else navigate(workspaceProjectRoute(result.workspaceId));
   }, [navigate, navigateToWorkspaceSession]);
 

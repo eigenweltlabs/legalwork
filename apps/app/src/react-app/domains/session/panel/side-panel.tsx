@@ -1124,7 +1124,7 @@ function SidePanelContent({
       const current = usePanelTabStore.getState().sessions[sessionId];
       const destination = current?.panes.find(item => item.id === pane.id);
       if (destination) reorderTabs(insertTabBefore(current.tabs.filter(tab => destination.tabIds.includes(tab.id)).map(tab => tab.id), id, beforeId));
-    }} onFileDrop={client && workspaceId ? openFilesInViewer : undefined} className={cn("shrink-0 titlebar-no-drag", docked ? "h-full" : "bg-muted/35")}>
+    }} onFileDrop={client && workspaceId ? openFilesInViewer : undefined} className={cn("shrink-0 titlebar-no-drag", docked ? "h-full" : "lw-pane-tabstrip bg-muted/35", !docked && pane.id === orderedPanes[0]?.id && "lw-pane-tabstrip-first")}>
       <div data-window-caption-controls={docked && pane.id === controlsPane} className={cn("flex items-center gap-1 px-2", docked ? "h-full" : "h-11 border-b border-border/70")}>
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <PanelTabList values={paneTabs.map(tab => tab.id)} onReorder={reorderTabs}>
@@ -1197,6 +1197,7 @@ function SidePanelContent({
             </>}
           </DropdownMenuContent>
         </DropdownMenu>
+        <div className="ms-auto flex shrink-0 items-center" data-pane-strip-actions={pane.id} />
         {pane.id === controlsPane && workspaceControls}
       </div>
     </TabDropZone>;

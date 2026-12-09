@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Globe, RotateCcw, Shield, ShieldOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,7 @@ export function SessionSandbox({ client, workspaceId, sessionId }: { client: Leg
   const state = query.isError ? undefined : query.data;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const stripSlot = usePaneStripSlot();
   const save = async (settings: { enabled: boolean; networkMode: "allow" | "block" | "approve" } | null) => {
     setBusy(true); setError(null);
     try {
@@ -37,10 +39,8 @@ export function SessionSandbox({ client, workspaceId, sessionId }: { client: Leg
   ];
   const Icon = state?.enabled === false ? ShieldOff : Shield;
   const disabled = busy || !client.canApprove;
-  return <div className="pointer-events-none absolute right-0 top-0 z-20 h-24 w-28">
-    <div aria-hidden className="absolute inset-0 bg-dls-surface backdrop-blur-sm [mask-image:radial-gradient(ellipse_at_top_right,#000_35%,transparent_75%)]" />
-    <DropdownMenu onOpenChange={open => { if (open) void query.refetch(); }}>
-    <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="pointer-events-auto absolute right-3 top-2" aria-label={t("sandbox.session_title")} title={state ? `${t("sandbox.session_title")}: ${state.enabled ? t("sandbox.on") : t("sandbox.off")}` : t("sandbox.session_title")} />}>
+  const menu = <DropdownMenu onOpenChange={open => { if (open) void query.refetch(); }}>
+    <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className={stripSlot.slot ? "text-muted-foreground hover:text-foreground" : "pointer-events-auto absolute right-3 top-2"} aria-label={t("sandbox.session_title")} title={state ? `${t("sandbox.session_title")}: ${state.enabled ? t("sandbox.on") : t("sandbox.off")}` : t("sandbox.session_title")} />}>
       <Icon size={16} aria-hidden />
     </DropdownMenuTrigger>
     <DropdownMenuContent side="bottom" align="end" className="w-88 max-w-[calc(100vw-2rem)]">
@@ -67,5 +67,31 @@ export function SessionSandbox({ client, workspaceId, sessionId }: { client: Leg
       <p className="px-3 py-2 text-xs leading-relaxed text-muted-foreground">{t("sandbox.session_scope")}</p>
       {error ? <p role="alert" className="px-3 py-2 text-sm text-destructive">{error}</p> : null}
     </DropdownMenuContent>
-  </DropdownMenu></div>;
+  </DropdownMenu>;
+  // In a tab bar the control sits at its right end; a chat shown without one keeps the corner.
+  return <>
+    <span ref={stripSlot.probe} hidden />
+    {stripSlot.slot ? createPortal(menu, stripSlot.slot) : <div className="pointer-events-none absolute right-0 top-0 z-20 h-24 w-28">
+      <div aria-hidden className="absolute inset-0 bg-dls-surface backdrop-blur-sm [mask-image:radial-gradient(ellipse_at_top_right,#000_35%,transparent_75%)]" />
+      {menu}
+    </div>}
+  </>;
+}
+
+/** The actions slot in the tab bar of the pane this chat is shown in. */
+function usePaneStripSlot() {
+  const probe = useRef<HTMLSpanElement>(null);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const find = () => {
+      const pane = probe.current?.closest<HTMLElement>("[data-document-pane]")?.dataset.documentPane;
+      const next = pane ? document.querySelector<HTMLElement>(`[data-pane-strip-actions="${CSS.escape(pane)}"]`) : null;
+      setSlot(current => current === next ? current : next);
+    };
+    find();
+    const observer = new MutationObserver(find);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
+  return { probe, slot };
 }
