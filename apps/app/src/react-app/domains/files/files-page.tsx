@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { FolderLink, StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { storageDisplayPath } from "@/app/lib/storage-display-path";
 import { readStorageDrop, storageUploadFiles, uploadStorageBatch, type StorageUploadBatch } from "@/app/lib/storage-upload";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -185,7 +186,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
     if (trash) crumbs.push({ label: t("files.trash.title"), onClick: () => go(root, "", "trash") });
     else path.split("/").filter(Boolean).forEach((part, index, parts) => {
       const partPath = parts.slice(0, index + 1).join("/");
-      crumbs.push({ label: part, onClick: () => go(root, partPath) });
+      crumbs.push({ label: storageDisplayPath(root, part), onClick: () => go(root, partPath) });
     });
   }
   const loading = roots.isPending || (root && (search ? results.isFetching && !results.data : children.isPending));
@@ -254,7 +255,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
                   // Who did what in it: for the folder's managers.
                   ...(root.kind === "firm" && entry.kind === "folder" && entry.permission === "manager" ? [{ label: t("files.activity.action"), icon: <Activity />, onClick: () => setActivity({ path: entry.path, name: entry.name }) }] : []),
                 ]}>
-                <div role="button" tabIndex={0} draggable={root.writable && !entry.limited} title={entry.limited ? t("files.limited_hint") : entry.localPath ?? entry.path}
+                <div role="button" tabIndex={0} draggable={root.writable && !entry.limited} title={entry.limited ? t("files.limited_hint") : entry.localPath ?? storageDisplayPath(root, entry.path)}
                   onClick={() => open(entry)} onKeyDown={(event) => { if (event.key === "Enter") open(entry); }}
                   onDragStart={(event) => { dragged.current = entry; event.dataTransfer.effectAllowed = "move"; }}
                   onDragEnd={() => { dragged.current = null; setDropTarget(null); }}
@@ -269,7 +270,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
                   <EntryIcon entry={entry} />
                   <span className="min-w-0">
                     <span className="block truncate">{entry.name}</span>
-                    {search ? <span className="block truncate text-[11px] text-muted-foreground">{entry.path.split("/").slice(0, -1).join(" › ")}</span>
+                    {search ? <span className="block truncate text-[11px] text-muted-foreground">{storageDisplayPath(root, entry.path).split("/").slice(0, -1).join(" › ")}</span>
                       : entry.limited && <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground"><Lock className="size-3 shrink-0" />{t("files.limited")}</span>}
                   </span>
                   {/* Linked to a Back Office client or matter. */}
