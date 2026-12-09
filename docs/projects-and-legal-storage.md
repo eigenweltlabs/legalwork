@@ -156,8 +156,11 @@ an older app kept for it there carries over.
 ### Connections API (local server, `/workspace/:id/project/folders/v2`)
 
 - `GET` → `{ folders: ProjectFolderStatus[] }` (connection + `localPath?`
-  (where the agent reads it) + `location` label + `state: "ready"|"syncing"|"no-access"|"missing"|"offline"`).
+  (where the agent reads it) + `location` label + `state: "ready"|"online"|"syncing"|"copying"|"no-access"|"missing"|"offline"`).
 - `POST` `{ folder: ProjectFolderInput }` add; `DELETE /:folderId`; `POST /:folderId/main` make main.
+- `POST /:folderId/here` `{ path }`: where this computer has the folder: a
+  colleague's drive or sync-app folder (kept on this computer only), or the
+  owner's own `local` folder after a move or rename.
 - `POST /:folderId/copy-to-legal-storage` `{ parentId: string | null, name }`:
   creates the Legal storage folder, uploads everything (recursively, skipping
   hidden and temp files), seeds the mirror with what it uploaded, replaces the
@@ -215,8 +218,24 @@ folder. A local folder in a sync app's
 folder or on a network drive can be shared: it goes to the firm as a `cloud`
 connection whose remote is a shared-folder reference
 (`legalwork:shared-folder`, service or server/share plus path, never files),
-and a colleague's computer opens it where it has the same folder
-(`findSharedFolder`), else "missing". For each shared Legal storage folder
+and a colleague's computer opens it where it has the same folder, else
+"missing". Matching (`shared-folders.ts` `locateSharedFolder`): only the same
+service (OneDrive and SharePoint as one: Windows names a synced SharePoint
+library OneDrive's); Google Drive's top folder (My Drive, Shared drives) in
+any language, so the path below it is compared. A folder is used on its own
+(`at`) only when it is surely that folder: its marker names the connection,
+or it is at a place that is the same for everyone (a share, a SharePoint
+library, a Google shared drive: `certainPlace`). Else a folder that may be it
+is offered (`found`, "This may be it"), e.g. one of that name in a personal
+area. The marker: the owner's computer writes `.legalwork-folder.json`
+(connection ids) into a folder shared from a drive or sync app when it pushes
+the connection (best effort; hidden, so never synced or copied as a document).
+A colleague's hand-chosen folder must match by place or by marker. The owner
+whose own `local` folder was moved or renamed picks it again (`POST …/:id/here`,
+same id; shared, it must still be on a drive or in a sync app, and the new
+place is pushed). Limits: some sync apps skip hidden files (Nextcloud by
+default, unverified), a read-only folder takes no marker, and a DFS path and
+the server behind it are not matched. For each shared Legal storage folder
 the dialog asks the firm who of the project's people can open it
 (`POST /folders/:id/access`) and notes: "Ben can't open “Acme”. Share the
 folder in Legal storage too." with **Share folder…** (the folder's own share
