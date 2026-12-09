@@ -84,7 +84,7 @@ test("a recording still being worked on waits, and one of a colleague's taken of
   const metaPath = path.join(anna.recordingsDir, id, "meta.json");
   const meta = JSON.parse(await fsp.readFile(metaPath, "utf8"));
   await fsp.writeFile(metaPath, JSON.stringify({ ...meta, summaryProcessing: true }));
-  anna.summaryJobs.set(id, { controller: new AbortController() });
+  anna.summaryJobs.set(id, { controller: new AbortController(), promise: Promise.resolve() });
   assert.deepEqual(await anna.shareProjectRecordings("anna-project", annas, [], "Anna"), []);
   anna.summaryJobs.delete(id);
   await fsp.writeFile(metaPath, JSON.stringify(meta));
