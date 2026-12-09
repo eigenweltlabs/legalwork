@@ -80,6 +80,15 @@ test("assistant HTTP provisioning, scheduling, source scope, delegation and perm
       entitlements: { ...entitlement, plan, subscriptionStatus },
     });
     try {
+      // Setup runs in the Assistant's project before any plan: it is made without a chat, by the host only.
+      const setupCall = () => fetch(base + "/assistant/workspace", { method: "POST", headers: { "x-legalwork-host-token": "host" } });
+      const setup = await setupCall();
+      assert.equal(setup.status, 200);
+      const setupProject = (await setup.json()).workspace;
+      assert.equal(setupProject.preset, "main-assistant");
+      assert.equal(sessions.size, 0, "Setup must not create an Assistant chat");
+      assert.equal((await (await setupCall()).json()).workspace.id, setupProject.id, "Setup reuses the Assistant's project");
+      assert.equal((await call("/assistant/workspace", "POST", {})).status, 401, "A client token cannot create the Assistant's project");
       const unpaid = await call("/assistant/current", "POST", {});
       assert.equal(unpaid.status, 403); assert.equal((await unpaid.json()).code, "assistant_subscription_required");
       assert.equal(sessions.size, 0, "Unpaid visits must not create an Assistant chat");

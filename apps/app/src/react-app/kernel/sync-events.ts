@@ -89,6 +89,9 @@ export function useSyncEvents(client: LegalworkServerClient | null): void {
               ...(poke.sessions || poke.resync ? ["scheduled-tasks", "scheduled-task", "workday-active-chats"] : []),
               ...(poke.sandbox || poke.policy || poke.reload || poke.resync ? ["sandbox-default", "session-sandbox"] : []),
               ...(poke.reload || poke.hub || poke.resync ? ["settings"] : []),
+              // The app registry (apps and previews), and what the firm shares as apps.
+              ...(poke.apps || poke.resync ? ["apps"] : []),
+              ...(poke.apps || poke.hub || poke.resync ? ["apps-firm"] : []),
             ];
             for (const root of roots) void getReactQueryClient().invalidateQueries({ queryKey: [root] });
             for (const listener of listeners) listener(poke);

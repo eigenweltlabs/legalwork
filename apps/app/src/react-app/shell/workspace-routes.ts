@@ -4,12 +4,24 @@ import type { SettingsTab } from "../../app/types";
 export type ComposerToolSection = "workflows" | "skills" | "integrations";
 export type ComposerSettingsSection = ComposerToolSection | "plugins" | "connectors" | "providers" | "account";
 
+export type IntegrationsSection = "all" | "mcp" | "plugins" | "storage";
+
+/** Integrations are a page of the App library; a section opens it on that part. */
+export function integrationsRoute(section?: IntegrationsSection) {
+  return `/apps?view=integrations${section && section !== "all" ? `&section=${section}` : ""}`;
+}
+
+export function integrationsSectionFromSearch(search: string): IntegrationsSection {
+  const section = new URLSearchParams(search).get("section");
+  return section === "mcp" || section === "plugins" || section === "storage" ? section : "all";
+}
+
 export function composerSettingsPath(section: ComposerSettingsSection) {
   switch (section) {
     case "workflows": return "/workflows";
-    case "integrations": return "/settings/extensions";
-    case "plugins": return "/settings/extensions/plugins";
-    case "connectors": return "/settings/extensions/mcp";
+    case "integrations": return integrationsRoute();
+    case "plugins": return integrationsRoute("plugins");
+    case "connectors": return integrationsRoute("mcp");
     case "skills": return "/settings/workflows/skills";
     case "providers": return "/settings/ai";
     case "account": return "/settings/account";
@@ -104,6 +116,7 @@ export function projectViewFromPath(pathname: string): ProjectView | undefined {
 /** Routed main panes are derived synchronously so content and sidebar cannot disagree. */
 export function sessionMainPage(pathname: string) {
   if (pathname.startsWith("/wikis/")) return "wikis";
+  if (pathname.startsWith("/apps/")) return "apps";
   switch (pathname) {
     case "/projects": return "projects";
     case "/requests": return "requests";
@@ -113,7 +126,13 @@ export function sessionMainPage(pathname: string) {
     case "/workflows": return "workflows";
     case "/recorder": return "recorder";
     case "/wikis": return "wikis";
+    case "/apps": return "apps";
     case "/evals": return "evals";
     default: return /^\/workspace\/[^/]+\/evals$/.test(pathname) ? "evals" : null;
   }
+}
+
+/** The app a `/apps/:appId` page shows; null on the App library itself. */
+export function appPageId(pathname: string) {
+  return /^\/apps\/([^/]+)\/?$/.exec(pathname)?.[1] ?? null;
 }

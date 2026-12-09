@@ -582,6 +582,96 @@ describe("a firm's own data service", () => {
     expect(foreign.headers.get("access-control-allow-origin")).toBeNull();
   });
 
+  it("names, in the signed Back Office history, the member and the app or agent a change came through", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const memberToken = await token(member);
+    const directory = await call("GET", "/api/back-office", memberToken);
+    expect(directory.status, await directory.clone().text()).toBe(200);
+    const { model, cursor } = await directory.json();
+    const now = new Date().toISOString();
+    const record = (name: string) => ({ id: randomUUID(), objectId: "clients", values: { name }, revision: 0, schemaRevision: model.revision,
+      access: "org", members: [], ownerId: member, createdAt: now, updatedAt: now, archivedAt: null });
+    const change = (data: ReturnType<typeof record>, agentId?: string) => ({ id: randomUUID(), kind: "record", baseRevision: 0, schemaRevision: model.revision, data, ...(agentId ? { agentId } : {}) });
+    const viaApp = record("Mandant über die App"), viaAgent = record("Mandant über den Agenten"), own = record("Mandant selbst");
+    const synced = await call("POST", "/api/back-office", memberToken, { protocol: 1, cursor,
+      changes: [change(viaApp, "app:fristen-rechner"), change(viaAgent, "back-office"), change(own)] });
+    expect(synced.status, await synced.clone().text()).toBe(200);
+    expect((await synced.json()).conflicts).toEqual([]);
+
+    const author = async (id: string) => {
+      const history = await call("GET", `/api/back-office/history?type=record&id=${id}`, memberToken);
+      expect(history.status, await history.clone().text()).toBe(200);
+      return (await history.json()).items.map((item: { actor: { id: string; kind: string; agentId: string | null } }) => item.actor);
+    };
+    expect(await author(viaApp.id)).toEqual([expect.objectContaining({ id: member, kind: "agent", agentId: "app:fristen-rechner" })]);
+    expect(await author(viaAgent.id)).toEqual([expect.objectContaining({ id: member, kind: "agent", agentId: "back-office" })]);
+    expect(await author(own.id)).toEqual([expect.objectContaining({ id: member, kind: "user", agentId: null })]);
+
+    // Only LegalWork's own agents and apps are named: anything else is refused, and nothing is written.
+    const refused = await call("POST", "/api/back-office", memberToken, { protocol: 1, cursor, changes: [change(record("Unbekannt"), "Robert'); DROP")] });
+    expect(refused.status).toBe(400);
+  });
+
+  it("keeps the apps LegalWork shares, lists them only to who asks for apps, and refuses what is none", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const memberToken = await token(member);
+    const file = (path: string, content: string) => ({ path, contentBase64: Buffer.from(content).toString("base64") });
+    const app = { files: [
+      file("app.json", JSON.stringify({ id: "fristen-rechner", name: "Fristenrechner", version: "1.0.0", runtime: 1 })),
+      file("icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"/>"),
+      file("src/App.tsx", "export default function App() { return null; }\n"),
+      file("src/skeleton-loader.tsx", "export const SkeletonLoader = () => null;\n"),
+    ] };
+    const share = (name: string, payload: unknown) => call("POST", "/api/hub", memberToken, { kind: "app", name, description: "Fristen berechnen", payload });
+
+    const shared = await share("fristen-rechner", app);
+    expect(shared.status, await shared.clone().text()).toBe(200);
+    const { id } = await shared.json();
+    // Shared again by its author: the same item, a version on.
+    expect(await (await share("fristen-rechner", app)).json()).toEqual({ id, version: 2 });
+    const skill = await call("POST", "/api/hub", memberToken, { kind: "skill", name: "nda-review", payload: { files: [file("SKILL.md", "# NDA")] } });
+    expect(skill.status, await skill.clone().text()).toBe(200);
+
+    // Listed to who asks for apps; never among what `?all=1` hands a LegalWork from before apps.
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([expect.objectContaining({
+      id, kind: "app", name: "fristen-rechner", description: "Fristen berechnen", version: 2, installation: "optional", pinned: false,
+      createdByUserId: member, createdByName: "Max Member", hasSecret: false,
+    })]);
+    expect((await (await call("GET", "/api/hub?all=1", memberToken)).json()).items).toEqual([expect.objectContaining({ kind: "skill", name: "nda-review" })]);
+    // A kind this version does not know, as `app` is to one from before apps: LegalWork tells by this answer.
+    const unknown = await call("GET", "/api/hub?kind=widget", memberToken);
+    expect([unknown.status, await unknown.text()]).toEqual([400, "invalid kind"]);
+    // A colleague's LegalWork installs it from its files.
+    expect(await (await call("GET", `/api/hub/${id}`, await token(admin))).json()).toMatchObject({ id, kind: "app", name: "fristen-rechner", version: 2, payload: app });
+
+    // What is not an app's files, has no manifest, or goes by another name than its manifest's id.
+    const refused = async (name: string, payload: unknown) => {
+      const answer = await share(name, payload);
+      return [answer.status, (await answer.json()).error];
+    };
+    expect(await refused("fristen-rechner", { files: [...app.files, file("../outside.ts", "")] })).toEqual([400, "invalid_payload"]);
+    expect(await refused("fristen-rechner", { files: app.files.slice(1) })).toEqual([400, "invalid_app_manifest"]);
+    expect(await refused("anderer-name", app)).toEqual([400, "app_id_mismatch"]);
+    // A secret-shaped field is refused as in every share.
+    const leaking = await share("fristen-rechner", { ...app, apiKey: "0123456789" });
+    expect([leaking.status, await leaking.text()]).toEqual([400, "payload contains a secret-shaped field ($.apiKey); strip secrets before sharing"]);
+
+    // On the platform an admin sees and pins it, but neither adds an app nor decides who gets one.
+    const adminToken = await token(admin, { via: "browser" });
+    expect((await (await call("GET", "/api/hub/listing?kind=app", adminToken)).json()).items).toEqual([expect.objectContaining({ id, name: "fristen-rechner", sharerName: "Max Member" })]);
+    expect(await (await call("PATCH", `/api/hub/${id}`, adminToken, { pinned: true })).json()).toEqual({ ok: true, pinned: true });
+    const decided = await call("PATCH", `/api/hub/${id}`, adminToken, { installation: "automatic" });
+    expect([decided.status, await decided.json()]).toEqual([400, { error: "invalid_kind" }]);
+    const added = await call("POST", "/api/hub", adminToken, { kind: "app", name: "fristen-rechner", payload: app, installation: "automatic" });
+    expect([added.status, await added.json()]).toEqual([400, { error: "invalid_kind" }]);
+
+    // Its author takes it back.
+    expect((await call("DELETE", `/api/hub/${id}`, memberToken)).status).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([]);
+  });
+
   it("lets one replica at a time talk to Eigenwelt, and the others serve what it stored", async () => {
     const first = await tryLead(() => {});
     expect(first).not.toBeNull();

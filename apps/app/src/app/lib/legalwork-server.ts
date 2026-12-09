@@ -42,6 +42,7 @@ import type { SystemOneConfiguration, SystemOneOptions, SystemOneProviderInput, 
 import type { DesktopActivitySample, CaptureAction, CaptureState, CaptureProposal, GuidelineRuleSuggestions, WorkdayModel, StopwatchAction, StopwatchState } from "@legalwork/types/time-capture";
 import type { OcrServerInput, OcrSettingsView } from "@legalwork/types/ocr";
 import { serverSentEvents, syncPokeOf, type LiveSubscriptionRequest, type SyncPoke } from "@legalwork/types/sync-events";
+import { AppBundleSchema, AppListSchema, AppRegisterResultSchema, AppSummarySchema, FirmAppListSchema, type AppLogInput, type AppMountReport } from "@legalwork/types/apps";
 import type { StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
 import type { ConnectorStatus, ConnectorConnect, ConnectorFlow, ConnectorOAuthClient, ConnectorOAuthClientInput } from "@legalwork/types/connectors";
 import { storageTransferEventSchema, type StorageInput, type StorageTeamStatus, type StorageWorkingCopy, type StorageConnection, type StorageRoot, type StoragePage, type StorageFilenameSearch, type StorageFilenameSearchPage, type StorageFile, type StorageTransfer, type StorageTransferProgress } from "@legalwork/types/file-storage";
@@ -1761,7 +1762,29 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
   };
 
   return {
-    backOffice: (path = "", options: { method?: string; body?: unknown; team?: boolean; timeoutMs?:number } = {}) => requestJson<unknown>(baseUrl, `/back-office${path}${path.includes("?") ? "&" : "?"}scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: options.timeoutMs ?? timeouts.binary, identifyTransportError: true }),
+    /** `app`: the registered app the call comes through; the server journals its writes as that app's. */
+    backOffice: (path = "", options: { method?: string; body?: unknown; team?: boolean; timeoutMs?:number; app?: string } = {}) => requestJson<unknown>(baseUrl, `/back-office${path}${path.includes("?") ? "&" : "?"}scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}${options.app ? `&app=${encodeURIComponent(options.app)}` : ""}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: options.timeoutMs ?? timeouts.binary, identifyTransportError: true }),
+    // LegalWork Apps: the registry of the native server (apps/server/src/apps).
+    listApps: async () => AppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps", { token, hostToken, timeoutMs: timeouts.config })).apps,
+    /** The saved apps and the previews that wait for the member to save them. */
+    listAppsAndDrafts: async () => AppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps", { token, hostToken, timeoutMs: timeouts.config })),
+    saveAppDraft: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/save`, { token, hostToken, method: "POST", timeoutMs: timeouts.config })).app),
+    /** The member's own name for their app: the saved app and its preview carry it from then on. */
+    renameApp: async (id: string, name: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/rename`, { token, hostToken, method: "POST", body: { name }, timeoutMs: timeouts.config })).app),
+    discardAppDraft: (id: string) => requestJson<{ ok: boolean }>(baseUrl, `/apps/${encodeURIComponent(id)}/draft`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
+    /** Checks a folder of a project and shows it as a preview. A folder that does not pass comes back as `ok: false` with what to fix. */
+    registerApp: async (input: { path: string; workspaceId: string; sessionId?: string }) => AppRegisterResultSchema.parse(await requestJson<unknown>(baseUrl, "/apps/register", { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.binary })),
+    appBundle: async (id: string, draft = false) => AppBundleSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/bundle${draft ? "?draft=1" : ""}`, { token, hostToken, timeoutMs: timeouts.binary })),
+    removeApp: (id: string) => requestJson<{ ok: true }>(baseUrl, `/apps/${encodeURIComponent(id)}`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
+    reportAppMount: async (id: string, report: AppMountReport) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/report`, { token, hostToken, method: "POST", body: report, timeoutMs: timeouts.config })).app),
+    // What an app's frame asks for through its bridge, besides Back Office records: the app's own routes, which hold it to its app.json.
+    appData: (id: string, path: string, options: { method?: string; body?: unknown } = {}) =>
+      requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/data${path}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: timeouts.binary, identifyTransportError: true }),
+    appLog: async (id: string, input: AppLogInput) => { await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/log`, { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.config }); },
+    firmApps: async () => FirmAppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps/firm", { token, hostToken, timeoutMs: timeouts.accountRead })),
+    setFirmAppAdded: async (hubId: string, added: boolean) => FirmAppListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/firm/${encodeURIComponent(hubId)}`, { token, hostToken, method: "POST", body: { added }, timeoutMs: timeouts.accountRead })),
+    shareApp: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/share`, { token, hostToken, method: "POST", timeoutMs: timeouts.accountRead })).app),
+    unshareApp: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/share`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.accountRead })).app),
     downloadTimesheetAdjustment: (id: string, scope: string) => requestBinary(baseUrl, `/back-office/timesheet/adjustments/${encodeURIComponent(id)}/document?scope=${encodeURIComponent(scope)}`, { token, hostToken, timeoutMs: timeouts.binary }),
     downloadBackOfficeFile: (recordId: string, fieldId: string, fileId: string, options: { team?: boolean; eventId?: string } = {}) => requestBinary(baseUrl, `/back-office/records/${encodeURIComponent(recordId)}/files/${encodeURIComponent(fieldId)}/${encodeURIComponent(fileId)}?scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}${options.eventId ? `&eventId=${encodeURIComponent(options.eventId)}` : ""}`, { token, hostToken, timeoutMs: timeouts.binary }),
     uploadBackOfficeFile: (recordId: string, fieldId: string, name: string, data: ArrayBuffer, objectId: string) => requestJson<unknown>(baseUrl, `/back-office/records/${encodeURIComponent(recordId)}/files/${encodeURIComponent(fieldId)}?scope=auto`, { token, hostToken, method: "POST", body: { name, dataBase64: arrayBufferToBase64(data), objectId }, timeoutMs: timeouts.binary }),
@@ -2964,6 +2987,8 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     updateAssistantProfile: (profile: AssistantProfile) => requestJson<{ profile: AssistantProfile }>(baseUrl, "/assistant/profile", { token, hostToken, method: "PATCH", body: profile }),
     // Explicit initialization can check, recover and create a chat. Its engine
     // calls each have a 10s deadline; don't race that deadline in the renderer.
+    /** The Assistant's project, without a chat: setup runs in it before the member's first project. */
+    mainAssistantWorkspace: () => requestJson<{ workspace: LegalworkWorkspaceInfo }>(baseUrl, "/assistant/workspace", { token, hostToken, method: "POST", timeoutMs: 30_000 }),
     mainAssistantCurrent: (projectFields?: ProjectField[]) => requestJson<{ workspace: LegalworkWorkspaceInfo; day: { date: string; sessionId: string }; profile: AssistantProfile }>(baseUrl, "/assistant/current", { token, hostToken, method: "POST", body: { projectFields }, timeoutMs: 30_000 }),
     mainAssistantHistory: (before?: string, limit = 14, after?: string) => requestJson<{ days: { date: string; sessionId: string }[]; nextBefore: string | null }>(baseUrl, `/assistant/history?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}${after ? `&after=${encodeURIComponent(after)}` : ""}`, { token, hostToken }),
     scheduledTasks: () => requestJson<{ tasks: ScheduledTask[] }>(baseUrl, "/scheduled-tasks", { token, hostToken }),

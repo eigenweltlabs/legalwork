@@ -12,6 +12,13 @@ use their existing scopes.
   back to the owning package's portable suite. Shared types select their consumers. Broad server changes use Bun’s
   deterministic two-runner sharding. Each selected file runs once, including
   the isolated startup fixtures.
+- The app kit (`packages/app-kit`) type-checks and runs its own tests in
+  `portable (app-kit)`. A changed kit test selects nothing else. A changed kit
+  source starts the app or server job only when that app imports or URL-loads
+  it, judged by the same graph that selects their tests. A test that reads a
+  file of the same name counts only if it names the kit. A deleted kit file, a
+  kit manifest or an unreadable graph runs the consumers' suites. Shared types
+  the kit imports also run its job, as do lockfile changes.
 - Engine test discovery follows runtime imports and fixture helpers, including
   URL-loaded inputs. Type-only imports do not declare an engine requirement.
   Native relevance uses the reviewed component contracts in

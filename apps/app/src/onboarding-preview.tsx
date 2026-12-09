@@ -12,10 +12,13 @@ import { legalResearchProviders } from "@legalwork/types/legal-research";
 import { ResearchDatabasesStep } from "@/react-app/domains/onboarding/research-databases";
 import { setLocale, t } from "@/i18n";
 import { EigenweltSignInTimeoutError } from "@/app/lib/eigenwelt-sign-in";
-import { WelcomePage, type ProjectCreatePhase } from "@/react-app/domains/onboarding/welcome-page";
+import { ProjectStep, WelcomePage, type ProjectCreatePhase } from "@/react-app/domains/onboarding/welcome-page";
+import { isOnboardingStage, nextOnboardingStage, onboardingProgress, previousOnboardingStage, type OnboardingStage } from "@/react-app/domains/onboarding/onboarding-steps";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
 import { AudioStep } from "@/react-app/domains/onboarding/audio-step";
 import { PermissionsStep } from "@/react-app/domains/onboarding/permissions-step";
+import { SidebarSetupModal, SidebarStep } from "@/react-app/domains/onboarding/sidebar-step";
+import { ShellConfigProvider } from "@/react-app/shell/shell-config";
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
 import { SyncProviderSetup } from "@/react-app/domains/connections/provider-auth/sync-provider-setup";
 import ProviderAuthModal from "@/react-app/domains/connections/provider-auth/provider-auth-modal";
@@ -78,24 +81,63 @@ function OnboardingPreview() {
   const signInAttempt = useRef(0);
   const [analytics, setAnalytics] = useState(true);
   const [phase, setPhase] = useState<ProjectCreatePhase | null>(null);
-  const [step, setStep] = useState(params.get("step") ?? "welcome");
+  const [step, setStep] = useState<"welcome" | OnboardingStage>(() => {
+    const requested = params.get("step");
+    return requested === "welcome" || isOnboardingStage(requested) ? requested : "welcome";
+  });
+  const [recorder, setRecorder] = useState(!params.has("no-recorder"));
   const [researchCountry, setResearchCountry] = useState(params.get("country") ?? "");
+  const flow = { desktop: !params.has("web"), recorder };
+  const progress = (stage: "welcome" | OnboardingStage) => onboardingProgress(stage, flow);
+  const next = (from: OnboardingStage, options = flow) => {
+    const stage = nextOnboardingStage(from, options);
+    if (stage === "done") toast.success("Preview: setup done", { description: "LegalWork would open in the new project." });
+    else setStep(stage);
+  };
+  const back = (from: OnboardingStage) => {
+    const stage = previousOnboardingStage(from, flow);
+    return stage ? () => setStep(stage) : undefined;
+  };
   const previewAction = () => toast.info("Preview only", { description: "Account and device settings are unchanged." });
   return (
     <>
       <div className="fixed right-6 top-5 z-50 rounded-full border border-border bg-background/90 px-3 py-1 text-[10px] text-muted-foreground">Preview · Simulated setup</div>
-      {step === "ai" && params.has("sync-flow") ? <SyncFlowPreview />
-      : step === "research" ? <ResearchDatabasesStep client={permissionsClient} workspaceId="preview" totalSteps={params.has("web") ? 4 : 7} initialCountry={researchCountry} onCountryChange={setResearchCountry} onBack={() => setStep("permissions")} onDone={previewAction} />
-      : step === "office" ? <OfficeStep onBack={() => setStep("welcome")} onDone={() => setStep("audio")} />
-      : step === "audio" || step === "dictation" ? <AudioStep feature={step === "audio" ? "meetings" : "dictation"} legalworkClient={null} workspaceId={null} onBack={() => setStep(step === "dictation" ? "audio" : "office")} onDone={() => setStep(step === "audio" ? "dictation" : "ai")} />
-      : step === "permissions" ? <PermissionsStep totalSteps={params.has("web") ? 4 : 7} legalworkClient={permissionsClient} runtimeWorkspaceId="preview" onConfigUpdated={() => {}} onBack={params.has("web") ? undefined : () => setStep("dictation")} onDone={() => setStep("research")} />
+      {params.has("existing") ? <ExistingMemberPreview />
+      : step === "ai" && params.has("sync-flow") ? <SyncFlowPreview />
+      : step === "research" ? <ResearchDatabasesStep client={permissionsClient} workspaceId="preview" progress={progress("research")} initialCountry={researchCountry} onCountryChange={setResearchCountry} onBack={back("research")} onDone={() => next("research")} />
+      : step === "sidebar" ? <SidebarStep client={permissionsClient} progress={progress("sidebar")} onBack={back("sidebar")} onDone={choice => {
+        const options = { ...flow, recorder: choice.navRecorder !== false };
+        setRecorder(options.recorder);
+        if (!options.recorder) toast.info("Preview: cloud dictation", { description: "Chat dictation would use your firm's cloud transcription." });
+        next("sidebar", options);
+      }} />
+      : step === "office" ? <OfficeStep progress={progress("office")} onBack={back("office")} onDone={() => next("office")} />
+      : step === "audio" || step === "dictation" ? <AudioStep feature={step === "audio" ? "meetings" : "dictation"} legalworkClient={null} workspaceId={null} progress={progress(step)} onBack={back(step) ?? (() => undefined)} onDone={() => next(step)} />
+      : step === "permissions" ? <PermissionsStep progress={progress("permissions")} legalworkClient={permissionsClient} runtimeWorkspaceId="preview" onConfigUpdated={() => {}} onDone={() => next("permissions")} />
+      : step === "project" ? <ProjectStep
+        client={permissionsClient}
+        progress={progress("project")}
+        busy={phase !== null}
+        busyPhase={phase}
+        error={params.has("error") ? t("projects.create_folder_failed") : null}
+        onPickFolder={params.has("web") ? undefined : async () => "/Users/you/Documents/Contract review"}
+        onBack={back("project")}
+        onCreateProject={async (input) => {
+          setPhase("project");
+          await delay();
+          setPhase("engine");
+          await delay();
+          setPhase(null);
+          toast.success(`Preview: ${input.name}`, { description: "No project was created." });
+          next("project");
+        }}
+      />
       : step === "ai" ? <AiPlansOverlay
-        totalSteps={params.has("web") ? 4 : 7}
+        progress={progress("ai")}
         mode="onboarding"
         variant="new"
         account={null}
         serverReady
-        onBack={params.has("web") ? undefined : () => setStep("dictation")}
         onStartSignIn={async options => {
           if (!params.has("signin-timeout")) throw new Error("Sign-in is disabled in this preview.");
           const sessionId = `preview-timeout-${++signInAttempt.current}`;
@@ -106,33 +148,43 @@ function OnboardingPreview() {
           if (params.has("signin-timeout")) throw new EigenweltSignInTimeoutError(t("providers.eigenwelt_signin_timeout"));
           return { connected: false, cancelled: true };
         }}
-        onSignedIn={() => setStep("permissions")}
-        onBringOwnModel={() => setStep("permissions")}
+        onSignedIn={() => next("ai")}
+        onBringOwnModel={() => next("ai")}
         onOpenBilling={previewAction}
         onCheckModels={async () => false}
       />
       : <WelcomePage
-        client={permissionsClient}
-        totalSteps={params.has("web") ? 4 : 7}
+        connected
+        progress={progress("welcome")}
         analyticsEnabled={analytics}
         onAnalyticsChange={setAnalytics}
         busy={phase !== null}
-        busyPhase={phase}
-        error={params.has("error") ? t("projects.create_folder_failed") : null}
-        onPickFolder={params.has("web") ? undefined : async () => "/Users/you/Documents/Contract review"}
-        onCreateProject={async (input) => {
-          setPhase("project");
-          await delay();
+        error={params.has("error") ? t("welcome.start_failed") : null}
+        onStart={async () => {
           setPhase("engine");
           await delay();
           setPhase(null);
-          toast.success(`Preview: ${input.name}`, { description: "No project was created." });
-          setStep(params.has("web") ? "ai" : "office");
+          setStep("ai");
         }}
       />}
       <Toaster />
     </>
   );
+}
+
+// The question a member who set LegalWork up before gets once after the update.
+function ExistingMemberPreview() {
+  const [open, setOpen] = useState(true);
+  return <>
+    <div className="p-12 text-sm text-muted-foreground">LegalWork, as an existing member sees it after the update.</div>
+    {!open && <button className="fixed bottom-6 right-6 rounded-full border bg-background px-4 py-2 text-sm" onClick={() => setOpen(true)}>Ask again</button>}
+    <SidebarSetupModal open={open} client={permissionsClient} onClose={choice => {
+      setOpen(false);
+      if (!choice) toast.info("Preview: kept as it was");
+      else if (choice.navRecorder === false) toast.info("Preview: cloud dictation", { description: "Chat dictation would use your firm's cloud transcription." });
+      else toast.success("Preview: apps saved");
+    }} />
+  </>;
 }
 
 // Explicit, local-only checkout/sign-in simulation. No account or payment API is called.
@@ -196,7 +248,8 @@ function SyncFlowPreview() {
     <p className="fixed bottom-4 left-4 text-xs text-muted-foreground">Preview OAuth starts: {oauthStarts}</p>
     {providerAuth && <ProviderAuthModal open loading={false} submitting={false} error={null}
       preferredProviderId={providerAuth.preferredProviderId} startOAuth={providerAuth.startOAuth}
-      workerType={params.get("worker") === "remote" ? "remote" : "local"}
+      workerType="local"
+      allowChatGptSubscription
       providers={[{ id: "openai", name: "OpenAI", env: [] }, { id: "anthropic", name: "Anthropic", env: [] }]}
       connectedProviderIds={[]}
       authMethods={{
@@ -221,4 +274,4 @@ function SyncFlowPreview() {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Preview root element not found");
-createRoot(root).render(<StrictMode><QueryClientProvider client={queryClient}><TooltipProvider><OnboardingPreview /></TooltipProvider></QueryClientProvider></StrictMode>);
+createRoot(root).render(<StrictMode><QueryClientProvider client={queryClient}><ShellConfigProvider><TooltipProvider><OnboardingPreview /></TooltipProvider></ShellConfigProvider></QueryClientProvider></StrictMode>);

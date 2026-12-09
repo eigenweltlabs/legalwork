@@ -158,6 +158,16 @@
       "source": "apps/app/src/react-app/shell/app-root.tsx"
     },
     {
+      "path": "/apps",
+      "guide": "apps.md",
+      "source": "apps/app/src/react-app/shell/app-root.tsx"
+    },
+    {
+      "path": "/apps/:appId",
+      "guide": "apps.md",
+      "source": "apps/app/src/react-app/shell/app-root.tsx"
+    },
+    {
       "path": "/back-office/*",
       "guide": "back-office.md",
       "source": "apps/app/src/react-app/shell/app-root.tsx"

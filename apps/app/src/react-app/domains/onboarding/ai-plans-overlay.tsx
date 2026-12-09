@@ -64,6 +64,7 @@ import { cn } from "@/lib/utils";
 import { StepDots } from "./onboarding-cover";
 import { PlanConfirmation } from "./plan-confirmation";
 import "./ai-plans-transition.css";
+import type { OnboardingProgress } from "./onboarding-steps";
 
 type SignInResult = {
   connected: boolean;
@@ -78,8 +79,8 @@ export type AiPlansAccount = { email: string | null; firmName: string | null };
 type AiPlansChoice = "own_model" | EigenweltPlanId | "sign_in";
 
 export type AiPlansOverlayProps = {
-  /** Desktop has six onboarding steps; the web has three. */
-  totalSteps?: number;
+  /** Where sign-in stands among the setup steps; absent outside setup. */
+  progress?: OnboardingProgress;
   /** Assistant requires an AI subscription, even when an own model is connected. */
   assistantUpgrade?: boolean;
   /** "onboarding": connect an AI provider (step dots, Back). "gate": no model is usable. */
@@ -649,7 +650,7 @@ export function AiPlansOverlay(props: AiPlansOverlayProps) {
   const stepDots =
     mode === "onboarding" ? (
       <div className="flex justify-center [&>div]:mb-4">
-        <StepDots step={(props.totalSteps ?? 7) - 2} total={props.totalSteps ?? 7} />
+        {props.progress ? <StepDots step={props.progress.step} total={props.progress.total} /> : null}
       </div>
     ) : null;
 

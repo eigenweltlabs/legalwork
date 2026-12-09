@@ -38,6 +38,7 @@ import { PluginImportDialog } from "./plugin-import-dialog";
 import { PluginDetailsDialog, type PluginDetailsAccess } from "./plugin-details-dialog";
 import { pluginImportName, pluginImportConnectorName, importedConnectorPlugin } from "./plugin-import-presentation";
 import { PluginsView } from "./plugins-view";
+import { LibraryFrame } from "../../apps/library-frame";
 import { FirmConnectorRow, firmConnectorName } from "./firm-connectors";
 import { ResearchConnectionDialog } from "./research-connection-dialog";
 import { connectorCategories, connectorCategory, popularConnector, type ConnectorCategory } from "./connector-categories";
@@ -120,7 +121,7 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
   const [removing, setRemoving] = useState(false);
   const [customOpen, setCustomOpen] = useState(false), [importOpen, setImportOpen] = useState(false), [engineOpen, setEngineOpen] = useState(false);
   const [, setVersion] = useState(0);
-  const body = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLElement>(null);
   const storageForbidden = useOrgPolicyForbids("storage.allowPersonal");
   const connectorsForbidden = useOrgPolicyForbids("connectors.allowCustom");
   const pluginsForbidden = useOrgPolicyForbids("plugins.allowCustom");
@@ -297,17 +298,8 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
   const loading = accounts.isLoading || storage.isLoading || passwords.isLoading || packages.isLoading;
   const errors = [accounts.error, storage.error, providers.error, passwords.error, packages.error, team.error].filter(Boolean);
 
-  return <div className="@container/integrations flex h-full min-h-0 w-full min-w-0 overflow-hidden bg-background" data-testid="connector-browser">
-    <aside className="flex w-56 shrink-0 flex-col gap-6 overflow-y-auto border-r border-border/60 bg-muted/15 px-3 py-6 max-sm:hidden" aria-label={t("catalog.installed")}>
-      <div className="px-2 text-sm font-semibold">{t("extensions.eyebrow_integrations")}</div>
-      <button type="button" className={cn("flex items-center gap-2 rounded-lg px-2.5 py-2 text-sm hover:bg-muted", !selectedId && "bg-muted font-medium")} onClick={() => { select(null); setCategory(null); setSearch(""); }}><Grid2X2 className="size-4" />{t("catalog.browse")}</button>
-      <div><h2 className="mb-2 px-2.5 text-xs text-muted-foreground">{t("catalog.installed")}</h2>
-        {installed.sort((a, b) => a.name.localeCompare(b.name)).map(item => <button key={item.id} type="button" aria-current={selectedId === item.id ? "page" : undefined} title={item.name} onClick={() => select(item.id)} className={cn("flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-start text-xs hover:bg-muted", selectedId === item.id && "bg-muted font-medium")}><span className="shrink-0 [&>span]:size-6 [&_img]:size-4 [&_svg]:size-4">{item.icon}</span><span className="min-w-0 truncate">{item.name}</span></button>)}
-        {!installed.length ? <p className="px-2.5 py-2 text-xs leading-5 text-muted-foreground">{t(loading ? "common.loading" : "catalog.no_connections")}</p> : null}
-      </div>
-    </aside>
-    <main ref={body} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-8 @min-[1100px]/integrations:px-12">
-      <div className="mx-auto w-full max-w-5xl space-y-8 pb-12">
+  return <>
+    <LibraryFrame current="integrations" testId="connector-browser" mainRef={body} page={<div className="space-y-8">
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div>{selectedId ? <Button variant="ghost" size="sm" className="-ml-2 mb-3 text-muted-foreground" onClick={() => select(null)}><ArrowLeft className="size-4" />{t("catalog.browse")}</Button> : <><h1 className="text-2xl font-semibold tracking-tight">{t("extensions.eyebrow_integrations")}</h1><p className="mt-2 text-sm text-muted-foreground">{t("catalog.description")}</p></>}</div>
           {!selectedId ? <div className="flex items-center gap-2"><div className="w-56"><IntegrationSearch value={search} onChange={setSearch} label={t("catalog.search")} /></div><Button variant="ghost" size="icon-sm" aria-label={t("common.refresh")} onClick={refresh}><RefreshCw className="size-4" /></Button><DropdownMenu><DropdownMenuTrigger render={<Button size="sm" />}><Plus className="size-4" />{t("common.add")}</DropdownMenuTrigger><DropdownMenuContent align="end" className="w-max min-w-64 max-w-(--available-width)"><DropdownMenuItem disabled={connectorsForbidden || props.busy} onClick={async () => { if (await orgPolicyAllows("connectors.allowCustom")) setCustomOpen(true); }}><Plug />{t("catalog.custom_connection")}</DropdownMenuItem><DropdownMenuItem disabled={!client?.canApprove || !workspaceId} onClick={() => setResearchEditor({})}><Globe />{t("catalog.method_website_automation")}</DropdownMenuItem><DropdownMenuItem disabled={!props.pluginImports || !props.canEditPlugins || !props.canUseGlobalScope || pluginsForbidden} onClick={() => setImportOpen(true)}><Download />{t("catalog.import")}</DropdownMenuItem>{props.developerMode ? <DropdownMenuItem onClick={() => setEngineOpen(true)}><Settings2 />{t("extensions.engine_plugins")}</DropdownMenuItem> : null}</DropdownMenuContent></DropdownMenu></div> : null}
@@ -341,12 +333,20 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
           {related.length ? <section className="space-y-3 border-t border-border/60 pt-6"><h2 className="text-sm font-medium">{t(target?.kind === "research" ? "catalog.your_logins" : "catalog.your_connections")}</h2>{related.map(row)}</section> : null}
         </article> : selectedId ? <p role="status" className="text-sm text-muted-foreground">{t(loading ? "common.loading" : "catalog.not_found")}</p> : <>
           <nav aria-label={t("catalog.categories")} className="-mx-3 flex flex-wrap gap-1 px-3"><Button size="sm" variant={category === null ? "secondary" : "ghost"} className="shrink-0 rounded-full" onClick={() => setCategory(null)}>{t("catalog.all")}</Button>{connectorCategories.map(value => <Button key={value} size="sm" variant={category === value ? "secondary" : "ghost"} className="shrink-0 rounded-full" onClick={() => setCategory(value)}>{categoryLabel(value)}</Button>)}</nav>
-          <div className="sm:hidden"><h2 className="mb-2 text-sm font-medium">{t("catalog.installed")}</h2>{installed.filter(matches).map(row)}</div>
-          {sections.map(value => { const items = visibleCatalog.filter(item => value === "popular" ? item.popular : item.category === value).sort((a, b) => Number(b.target.kind === "research") - Number(a.target.kind === "research")); if (!items.length) return null; const displayed = category || query ? items : items.slice(0, 6); return <section key={value} className="space-y-3"><button type="button" onClick={() => setCategory(value)} className="flex items-center gap-1 text-sm font-medium">{categoryLabel(value)}<ChevronRight className="size-3.5 text-muted-foreground" /></button>{value === "legal" ? <p className="max-w-2xl text-sm leading-6 text-muted-foreground">{t("catalog.research_description")}</p> : null}<div className="grid grid-cols-1 gap-x-12 gap-y-2 @min-[850px]/integrations:grid-cols-2">{displayed.map(row)}</div>{items.length > displayed.length ? <Button variant="link" size="sm" className="px-0 text-muted-foreground" onClick={() => setCategory(value)}>{t("catalog.see_all", { count: items.length })}</Button> : null}</section>; })}
+          <div className="@3xl/library:hidden"><h2 className="mb-2 text-sm font-medium">{t("catalog.installed")}</h2>{installed.filter(matches).map(row)}</div>
+          {sections.map(value => { const items = visibleCatalog.filter(item => value === "popular" ? item.popular : item.category === value).sort((a, b) => Number(b.target.kind === "research") - Number(a.target.kind === "research")); if (!items.length) return null; const displayed = category || query ? items : items.slice(0, 6); return <section key={value} className="space-y-3"><button type="button" onClick={() => setCategory(value)} className="flex items-center gap-1 text-sm font-medium">{categoryLabel(value)}<ChevronRight className="size-3.5 text-muted-foreground" /></button>{value === "legal" ? <p className="max-w-2xl text-sm leading-6 text-muted-foreground">{t("catalog.research_description")}</p> : null}<div className="grid grid-cols-1 gap-x-12 gap-y-2 @min-[850px]/library:grid-cols-2">{displayed.map(row)}</div>{items.length > displayed.length ? <Button variant="link" size="sm" className="px-0 text-muted-foreground" onClick={() => setCategory(value)}>{t("catalog.see_all", { count: items.length })}</Button> : null}</section>; })}
           {!visibleCatalog.some(item => !category || category === "popular" ? !category || item.popular : item.category === category) ? <p className="py-12 text-center text-sm text-muted-foreground">{t("catalog.no_matches")}</p> : null}
         </>}
+    </div>}>
+      {/* What is installed, under the switch; a narrow window lists it on the page instead. */}
+      <div className="hidden flex-col gap-6 @3xl/library:flex">
+      <button type="button" className={cn("flex items-center gap-2 rounded-lg px-2.5 py-2 text-sm hover:bg-muted", !selectedId && "bg-muted font-medium")} onClick={() => { select(null); setCategory(null); setSearch(""); }}><Grid2X2 className="size-4" />{t("catalog.browse")}</button>
+      <div><h2 className="mb-2 px-2.5 text-xs text-muted-foreground">{t("catalog.installed")}</h2>
+        {installed.sort((a, b) => a.name.localeCompare(b.name)).map(item => <button key={item.id} type="button" aria-current={selectedId === item.id ? "page" : undefined} title={item.name} onClick={() => select(item.id)} className={cn("flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-start text-xs hover:bg-muted", selectedId === item.id && "bg-muted font-medium")}><span className="shrink-0 [&>span]:size-6 [&_img]:size-4 [&_svg]:size-4">{item.icon}</span><span className="min-w-0 truncate">{item.name}</span></button>)}
+        {!installed.length ? <p className="px-2.5 py-2 text-xs leading-5 text-muted-foreground">{t(loading ? "common.loading" : "catalog.no_connections")}</p> : null}
       </div>
-    </main>
+      </div>
+    </LibraryFrame>
     {quickSetup ? <Dialog open onOpenChange={open => { if (!open) setQuickSetupId(null); }}><DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t("catalog.connect_named", { name: quickSetup.name })}</DialogTitle><DialogDescription>{quickSetup.description}</DialogDescription></DialogHeader>
       {quickSetup.target.kind === "native" ? <>{customService(quickSetup.target.id) ? <ConnectionMethodPicker name={quickSetup.name} onCustom={() => { const custom = customService(quickSetup.target.kind === "native" ? quickSetup.target.id : undefined); if (custom) openCustomService(custom); }} /> : null}{nativeConfig(quickSetup.target.id)}</> : quickSetup.target.kind === "service" && !disabled(quickSetup) ? mcp.configSlotForEntry?.(quickSetup.target.entry) : quickSetup.target.kind === "team" ? teamConfig(quickSetup.target.item) : null}
     </DialogContent></Dialog> : null}
@@ -360,5 +360,5 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
     {importOpen && props.pluginImports ? <PluginImportDialog connectionsOnly store={props.pluginImports} onClose={() => setImportOpen(false)} canImportPlugins={props.canEditPlugins && !pluginsForbidden} canImportSkills={false} canImportLocalSkills={false} onImported={() => { setImportOpen(false); refresh(); }} /> : null}
     {engineOpen && props.developerMode ? <Dialog open onOpenChange={setEngineOpen}><DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>{t("extensions.engine_plugins")}</DialogTitle><DialogDescription>{t("plugins.desc")}</DialogDescription></DialogHeader><PluginsView extensions={props.extensions} busy={props.busy} selectedWorkspaceRoot={props.selectedWorkspaceRoot} canEditPlugins={props.canEditPlugins} canUseGlobalScope={props.canUseGlobalScope} accessHint={props.accessHint} suggestedPlugins={props.suggestedPlugins} /></DialogContent></Dialog> : null}
     <ConfirmModal open={Boolean(remove)} title={t("catalog.remove_named", { name: remove?.name ?? "" })} message={t(remove?.target.kind === "research" ? "catalog.remove_login_hint" : "catalog.remove_hint")} pending={removing} confirmLabel={t(removing ? "catalog.removing" : "common.remove")} cancelLabel={t("common.cancel")} confirmButtonVariant="destructive" onCancel={() => { if (!removing) setRemove(null); }} onConfirm={() => void removeSelected()} />
-  </div>;
+  </>;
 }

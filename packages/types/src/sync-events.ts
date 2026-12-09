@@ -61,6 +61,8 @@ const SyncPokeSchema = z.object({
   connection: z.string().optional(),
   /** Which things changed; see SyncScope. */
   scopes: z.array(SyncScopeSchema).optional(),
+  /** The app registry changed: an app was registered, removed, or its health changed. */
+  apps: z.boolean().optional(),
 });
 export type SyncPoke = z.infer<typeof SyncPokeSchema>;
 

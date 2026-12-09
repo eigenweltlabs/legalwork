@@ -1,0 +1,122 @@
+/*
+ * Plain CSS of an app's frame, after the tokens and the font (boot.styles).
+ * The layer order is Tailwind's, so its utilities win over these rules. The
+ * material classes follow apps/app/src/styles/design-system.css.
+ */
+@layer theme, base, components, utilities;
+
+@layer base {
+  body {
+    margin: 0;
+    font-family: var(--lw-font-sans);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    letter-spacing: -0.011em;
+    color: var(--lw-text-primary);
+    background: transparent;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  /* Popups and dialogs portal to <body>; the app's own stacking stays below them. */
+  #root {
+    isolation: isolate;
+  }
+  :where(h1, h2, h3, h4) {
+    letter-spacing: -0.022em;
+  }
+  ::selection {
+    background: var(--lw-text-selection-bg);
+    color: var(--lw-text-selection-fg);
+  }
+  :focus-visible {
+    outline: 2px solid var(--lw-focus-ring);
+    outline-offset: 2px;
+  }
+  button,
+  [role="button"],
+  input[type="checkbox"],
+  input[type="radio"],
+  select {
+    cursor: pointer;
+  }
+  button:disabled,
+  [role="button"][aria-disabled="true"],
+  input:disabled,
+  select:disabled {
+    cursor: not-allowed;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--lw-border-strong) transparent;
+  }
+}
+
+@layer components {
+  .lw-control,
+  .lw-field {
+    transition-property: background-color, border-color, color, box-shadow, opacity, transform;
+    transition-duration: var(--lw-duration-fast);
+    transition-timing-function: var(--lw-ease-standard);
+  }
+  .lw-control:not(:disabled):not([aria-disabled="true"]):active {
+    transform: translateY(0.5px);
+  }
+  .lw-field {
+    background-color: var(--lw-surface);
+    box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.025);
+  }
+  .lw-field:hover:not(:disabled):not(:focus-within) {
+    border-color: var(--lw-border-strong);
+  }
+  .lw-panel {
+    background-color: var(--lw-surface);
+  }
+  .lw-popover {
+    background: var(--lw-glass-strong);
+    backdrop-filter: blur(var(--lw-glass-blur));
+    box-shadow: var(--lw-shadow-pop), inset 0 1px 0 var(--lw-glass-highlight);
+    transition-timing-function: var(--lw-ease-out);
+  }
+  .lw-icon-tile {
+    background: linear-gradient(155deg, var(--lw-surface), var(--lw-sunken));
+    box-shadow: inset 0 1px 0 var(--lw-glass-highlight);
+  }
+}
+
+/* Until the app's first render is styled (the runtime then posts "ready"), nothing transitions from unstyled. */
+[data-lw-starting] *,
+[data-lw-starting] *::before,
+[data-lw-starting] *::after {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+  .lw-control:active {
+    transform: none !important;
+  }
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .lw-popover {
+    background: var(--lw-surface);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --lw-border: var(--lw-text-secondary);
+    --lw-border-subtle: var(--lw-text-tertiary);
+    --lw-glass: var(--lw-surface);
+    --lw-glass-strong: var(--lw-surface);
+  }
+}

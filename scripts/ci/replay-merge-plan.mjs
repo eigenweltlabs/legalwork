@@ -1,7 +1,7 @@
 // Input is a frozen set of GitHub PR number/base/head triples. No workflow dispatch or checkout.
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { mergeDiff, mergePlan, portableAreas, hostChecks } from './merge-plan.mjs';
+import { mergeDiff, mergePlan, packageReach, portableAreas, hostChecks } from './merge-plan.mjs';
 import { standaloneEngineTestFiles } from './sandbox-test-files.mjs';
 import { engineTestSelection } from './run-engine-tests.mjs';
 import { isTestInput } from './test-dependencies.mjs';
@@ -21,7 +21,7 @@ const rows = cases.map(({ number, base, head }) => {
   const { fullEngine, targets, focused } = mergePlan(files, { engineDepsChanged, ...selection });
   const nativeCount = fullEngine && !dependencyAnalysis ? engineTestSelection([],{ref:head}).realTests.length : selection.realTests.length;
   const host = hostChecks(files);
-  return { number, base, head, areas: portableAreas(files), fullEngine, targets, focused,
+  return { number, base, head, areas: portableAreas(files, packageReach(files, { ref: head })), fullEngine, targets, focused,
     engine: fullEngine || targets.some(target => target !== 'win32') || focused.length > 0 || host.length > 0,
     hostChecks: host, realTests: nativeCount, dependencyAnalysis, unknownInputs: selection.engineInputsUnknown ?? false,
     unknownEngineInputs:selection.unknownEngineInputs??[] };

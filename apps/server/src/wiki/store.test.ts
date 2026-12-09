@@ -487,7 +487,10 @@ test("full text search ranks titles, finds deep body passages, phrases, prefixes
 
 test("search stops at 500 ranked pages, cuts excerpts only for them and returns the snapshot's resolved pages", async () => {
   const { store } = await fixture(), wiki = await store.create({ name: "Large search", template: "blank" });
-  for (let i = 0; i < 620; i++) await store.write(wiki.id, `Pages/P${String(i).padStart(3, "0")}.md`, `# Page ${i}\n\nAudit clause ${i}. See [[Pages/P000]].\n`, "");
+  // The pages arrive in the folder, as from a synced or copied wiki: saving 620 pages one by one through
+  // the store took this test over its time limit on a slow runner, and saving is not what it checks.
+  await mkdir(join(wiki.root, "Pages"), { recursive: true });
+  for (let i = 0; i < 620; i++) await writeFile(join(wiki.root, `Pages/P${String(i).padStart(3, "0")}.md`), `# Page ${i}\n\nAudit clause ${i}. See [[Pages/P000]].\n`);
   const hits = await store.search(wiki.id, "audit");
   expect(hits).toHaveLength(500);
   expect(hits.every(hit => hit.excerpt.includes("Audit clause"))).toBe(true);
