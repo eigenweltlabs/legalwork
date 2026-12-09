@@ -74,6 +74,8 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
   const [copying, setCopying] = useState<ProjectFolderStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const picker = useFolderPicker({ client, workspaceId, onPick: (folder) => void change(() => client.addProjectFolderConnection(workspaceId, folder.input), t("project_folders.added")) });
+  // Until this computer's drives are known, no folder is called only on this computer, nor placed on one.
+  const drives = picker.places.loading ? undefined : picker.places.drives;
   const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose };
   const main = folders.at(0);
   // The folders first, whatever their number: a folder opens when chosen, and stays open while the panel is.
@@ -100,7 +102,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
       onClick: () => void openDesktopPath(folder.localPath ?? "").catch((error: unknown) => toast.error(projectErrorMessage(error))) }] : []),
     ...(index > 0 ? [{ label: t("project_folders.make_main"), icon: <Star />, disabled: busy,
       onClick: () => void change(() => client.makeMainProjectFolderConnection(workspaceId, folder.id), t("project_folders.made_main", { name: folder.name })) }] : []),
-    ...(onlyHere(picker.places.drives, folder) && picker.places.legalStorage ? [{ label: t("project_folders.copy_action"), icon: <CloudUpload />, disabled: folder.state === "copying", onClick: () => setCopying(folder) }] : []),
+    ...(onlyHere(drives, folder) && picker.places.legalStorage ? [{ label: t("project_folders.copy_action"), icon: <CloudUpload />, disabled: folder.state === "copying", onClick: () => setCopying(folder) }] : []),
     ...(folders.length > 1 ? [{ label: t("folders.remove"), icon: <Unlink />, destructive: true, disabled: busy, onClick: () => setRemoving(folder) }] : []),
   ];
 
@@ -120,8 +122,9 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
         // The main folder always opens, as the project's own folder; the others where this computer has them or online.
         const openable = index === 0 || Boolean(folder.localPath || (folder.remote && !isDriveFolder(folder)));
         const drive = folderDrive(picker.places.drives, folder);
-        const here = onlyHere(picker.places.drives, folder);
-        const detail = [here ? t("project_folders.only_here") : null, folderPlace(folder, drive)].filter(Boolean).join(" · ");
+        const here = onlyHere(drives, folder);
+        const placed = drives !== undefined || (folder.kind !== "local" && !isDriveFolder(folder));
+        const detail = [here ? t("project_folders.only_here") : null, placed ? folderPlace(folder, drive) : null].filter(Boolean).join(" · ");
         const error = syncError(folder);
         return <Fragment key={folder.id}><FileEntryActions name={folder.name} actions={actions(folder, index)}>
           <FileBrowserRow title={`${folder.name}\n${detail}`} disabled={!openable} onClick={() => setOpened(folder.id)} className="min-h-12 disabled:cursor-default"

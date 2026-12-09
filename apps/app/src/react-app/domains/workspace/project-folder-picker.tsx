@@ -67,9 +67,11 @@ export function driveOf(drives: StorageRoot[], path: string | undefined): Storag
  * Whether a project's folder is only on this computer: not in LegalStorage or
  * connected storage, nor in a sync app's folder or on a network drive, which
  * share it already. Only such a folder is copied into LegalStorage to share it.
+ * Not claimed while this computer's drives are not known yet (`undefined`),
+ * nor for a shared folder: only a folder on a drive or in a sync app is shared.
  */
-export function onlyHere(drives: StorageRoot[], folder: Pick<ProjectFolder, "kind" | "path">): boolean {
-  return folder.kind === "local" && !driveOf(drives, folder.path);
+export function onlyHere(drives: StorageRoot[] | undefined, folder: Pick<ProjectFolder, "kind" | "path" | "shared">): boolean {
+  return drives !== undefined && folder.kind === "local" && !folder.shared && !driveOf(drives, folder.path);
 }
 
 /** A colleague's folder on a network drive or in a sync app, shared as where it is: it opens where this computer has it. */

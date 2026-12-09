@@ -59,21 +59,15 @@ try {
   await act(async () => open.click());
   await settle();
 
-  // Folder connections are part of What is shared, counted in its summary; there is no Folders section of their own.
+  // Folder connections are part of What is shared, each in view with its switch; there is no Folders section of their own.
   const titles = [...document.querySelectorAll("h3")].map((heading) => heading.textContent);
   assert.ok(titles.includes(t("project_sync.scope_title")));
   assert.ok(!titles.includes(t("project_folders.title")) && !titles.includes(t("project_folders.connections_title")));
-  assert.ok(text().includes(t("project_sync.scope_folders", { count: 2 })), "The summary counts the included folder connections");
   // Always in sight: the folder only on this computer, with its copy, and who can't open the LegalStorage folder.
   assert.ok(text().includes(t("project_folders.only_here_notice", { name: "Unterlagen" })));
   assert.ok([...document.querySelectorAll("button")].some((button) => button.textContent === t("project_folders.copy_action")));
   assert.ok([...document.querySelectorAll("button")].some((button) => button.textContent === t("project_folders.share_folder")), "Share folder… beside who can't open it");
-  assert.equal(byLabel(t("project_folders.include_named", { name: "1001-00002" })), null, "The connections wait in the closed list");
 
-  const expand = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes(t("project_sync.scope_folders", { count: 2 })));
-  assert.ok(expand);
-  await act(async () => expand.click());
-  await settle();
   assert.ok(text().includes(t("project_folders.connections_title")));
   assert.ok(byLabel(t("project_folders.include_named", { name: "1001-00002" })));
   assert.ok(byLabel(t("project_folders.include_named", { name: "10002" })));
@@ -100,6 +94,24 @@ try {
   assert.deepEqual(chosen, ["/Users/ben/Nextcloud/Acme"]);
   await act(async () => root.render(<QueryClientProvider client={cache}><MissingDriveFolder client={bens} workspaceId="workspace-1" folder={{ ...missing, state: "ready" }} /></QueryClientProvider>));
   assert.ok(!text().includes(t("folders.use_folder")), "Nothing to do once it is here");
+
+  // Before this computer's drives are known, no folder is called only on this computer: the Tresorit one stays a connection.
+  const roots = await client.storageRoots();
+  let release: () => void = () => {};
+  const slow = { ...client, storageRoots: () => new Promise<typeof roots>((resolve) => { release = () => resolve(roots); }) };
+  cache.clear();
+  await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter>
+    <ProjectShareButton client={slow} workspaceId="workspace-1" projectName="Akte" />
+  </MemoryRouter></QueryClientProvider>));
+  await settle();
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')?.click());
+  await settle();
+  assert.ok(byLabel(t("project_folders.include_named", { name: "1001-00002" })), "A shared folder is a connection while drives load");
+  assert.ok(!text().includes(t("project_folders.only_here_notice", { name: "1001-00002" })));
+  assert.ok(!text().includes(t("project_folders.only_here_notice", { name: "Unterlagen" })), "Not claimed before the drives are known");
+  await act(async () => release());
+  await settle();
+  assert.ok(text().includes(t("project_folders.only_here_notice", { name: "Unterlagen" })), "Claimed once they are");
   console.log("Project share folders flow passed");
 } finally {
   await act(async () => root.unmount());

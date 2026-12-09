@@ -608,7 +608,9 @@ function ProjectShareDialog(props: {
   // A project with folder connections shares them, each with its own switch, instead of documents.
   const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents") : SCOPE_ROWS;
   // A folder only on this computer has no connection to share: it shows apart, always, with Copy into LegalStorage.
-  const connected = (folders ?? []).filter((folder) => !onlyHere(legalStorage.drives, folder));
+  // Until this computer's drives are known, no folder is called only on this computer.
+  const drives = legalStorage.loading ? undefined : legalStorage.drives;
+  const connected = (folders ?? []).filter((folder) => !onlyHere(drives, folder));
   // Without a folder of documents, reviews go alone; a project with folder connections names its calendar plainly.
   const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && (documentsDisabled || folders)
     ? t("project_sync.scope_reviews_without_documents") : row.key === "calendar" && folders ? t("calendar.title") : row.label();
@@ -790,7 +792,7 @@ function ProjectShareDialog(props: {
               </div>
             </section> : null}
 
-            {folders ? <FolderSharingNotices client={props.client} workspaceId={props.workspaceId} folders={folders} drives={legalStorage.drives} canCopy={isOwner && legalStorage.available}
+            {folders ? <FolderSharingNotices client={props.client} workspaceId={props.workspaceId} folders={folders} drives={drives} canCopy={isOwner && legalStorage.available}
               disabled={busy || !data.connected} members={everyone} gaps={gaps} /> : null}
 
             {shared && isOwner && alone && dirty ? (
@@ -898,7 +900,7 @@ function FolderSharingNotices(props: {
   client: LegalworkServerClient;
   workspaceId: string;
   folders: ProjectFolderStatus[];
-  drives: StorageRoot[];
+  drives: StorageRoot[] | undefined;
   canCopy: boolean;
   disabled: boolean;
   members: LegalworkTaskMember[];
