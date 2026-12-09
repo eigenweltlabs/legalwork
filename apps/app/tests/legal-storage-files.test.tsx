@@ -50,6 +50,14 @@ test("Legal storage versions: newest first, current marked, Restore asks and mak
   expect(new TextDecoder().decode(result.stdout)).toContain("Legal storage versions flow passed");
 }, 30_000);
 
+test("Files page: a file chosen with Upload is uploaded, in the dev app's StrictMode too", () => {
+  const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL("./fixtures/files-page-upload.tsx", import.meta.url))], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe",
+  });
+  if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+  expect(new TextDecoder().decode(result.stdout)).toContain("Files page upload flow passed");
+}, 30_000);
+
 describe("Legal storage activity", () => {
   const entry = (id: string, action: string, fields: Partial<DmsActivityEntry> = {}): DmsActivityEntry => ({
     id, at: "2026-12-03T10:00:00Z", userId: "u1", action, folderId: "d1", fileId: null, revision: null, details: {}, item: "Court/Klage.docx", ...fields,

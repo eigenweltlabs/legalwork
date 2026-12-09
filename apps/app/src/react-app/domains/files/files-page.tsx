@@ -64,8 +64,13 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const [activity, setActivity] = useState<{ path: string; name: string } | null>(null);
   const dragged = useRef<StorageEntry | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
+  // Whether the page is still open, so an upload stops when it closes. Set again on every start:
+  // React starts a page twice in development (StrictMode), stopping it in between.
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
   const scope = filesPanelKey(workspaceId ?? "");
   const panel = useSessionPanelState(scope);
   const panelOpen = useUiStateStore((state) => state.sidePanelState[scope] === "panel");
