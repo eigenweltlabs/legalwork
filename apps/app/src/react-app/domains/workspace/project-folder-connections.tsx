@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, AlertTriangle, Cloud, CloudOff, Eye, Info, Loader2, Plug, Trash2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, Cloud, CloudOff, Eye, FolderPlus, Info, Loader2, Plug, Trash2, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import type { StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolderStatus } from "@legalwork/types/workspace";
@@ -196,7 +196,30 @@ export function CopyToLegalStorageDialog(props: { client: LegalworkServerClient;
   // The top of Legal storage takes anyone's folders; a folder only when the user may add to it.
   const allowed = Boolean(listing.data && !here?.limited && (!open || (open.id && canAddTo(here?.permission))));
   const invalid = Boolean(name) && !validFolderName(name);
-  const usable = allowed && validFolderName(name);
+  // New folder, where the user may add folders, as in the project's folder picker: the copy then goes into it.
+  const [naming, setNaming] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const namingHint = useId();
+  const namingInvalid = Boolean(naming) && naming !== null && !validFolderName(naming);
+  const usable = allowed && naming === null && validFolderName(name);
+  const go = (next: FolderCrumb[]) => { setTrail(next); setNaming(null); setFailed(null); };
+  const create = async () => {
+    const made = naming?.trim().normalize("NFC") ?? "";
+    if (creating || !validFolderName(made)) return;
+    setCreating(true);
+    setFailed(null);
+    try {
+      await client.createStorageFolder(workspaceId, LEGAL_STORAGE, open ? `${open.path}/${made}` : made);
+      const entry = ((await listing.refetch()).data?.pages ?? []).flatMap((page) => page.entries).find((item) => item.kind === "folder" && item.name.normalize("NFC") === made);
+      setNaming(null);
+      if (entry) setTrail([...trail, { path: entry.path, name: entry.name, id: entry.id }]);
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : t("storage.failed"));
+    } finally {
+      setCreating(false);
+    }
+  };
   const start = () => {
     if (!usable) return;
     const key = connectionsKey(client, workspaceId);
@@ -222,8 +245,21 @@ export function CopyToLegalStorageDialog(props: { client: LegalworkServerClient;
       </DialogHeader>
       <section className="min-w-0 space-y-2">
         <h3 className="text-sm font-medium">{t("project_folders.copy_where")}</h3>
-        <StorageFolderPicker client={client} workspaceId={workspaceId} storageId={LEGAL_STORAGE} name={t("files.legalwork_storage")} trail={trail} onChange={setTrail} />
-        {listing.data && !here?.limited && !allowed && <p className="text-xs text-muted-foreground">{t("project_folders.copy_not_here")}</p>}
+        <StorageFolderPicker client={client} workspaceId={workspaceId} storageId={LEGAL_STORAGE} name={t("files.legalwork_storage")} trail={trail} onChange={go}
+          action={allowed && naming === null ? <Button type="button" variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => { setNaming(""); setFailed(null); }}>
+            <FolderPlus />{t("files.new_folder")}
+          </Button> : null}>
+          {naming !== null && <form className="mb-1 flex items-center gap-2 rounded-lg bg-muted px-3 py-1.5" onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); void create(); }}>
+            <FolderPlus className="size-5 shrink-0 text-muted-foreground" />
+            <Input autoFocus value={naming} maxLength={120} disabled={creating} aria-label={t("folders.new_folder_name")} placeholder={t("folders.new_folder_name")}
+              aria-invalid={namingInvalid} aria-describedby={namingInvalid ? namingHint : undefined} className="h-8 bg-background" onChange={(event) => { setNaming(event.target.value); setFailed(null); }} />
+            <Button type="submit" size="sm" disabled={creating || !validFolderName(naming)} aria-busy={creating}>{creating ? <Loader2 className="animate-spin" /> : null}{t("files.create")}</Button>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={t("common.cancel")} disabled={creating} onClick={() => { setNaming(null); setFailed(null); }}><X /></Button>
+          </form>}
+        </StorageFolderPicker>
+        {namingInvalid ? <p id={namingHint} role="alert" className="text-xs text-destructive">{t("storage.invalid_name")}</p>
+          : failed ? <p role="alert" className="text-xs text-destructive">{failed}</p>
+          : listing.data && !here?.limited && !allowed && <p className="text-xs text-muted-foreground">{t("project_folders.copy_not_here")}</p>}
       </section>
       <section className="space-y-2">
         <label htmlFor="copy-folder-name" className="text-sm font-medium">{t("folders.new_folder_name")}</label>

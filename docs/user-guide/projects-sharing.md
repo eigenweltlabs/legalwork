@@ -127,7 +127,7 @@ A folder only on this computer stays there: it is never shared with the project.
 To copy a folder:
 
 1. In **Folders**, open the folder's **…** menu and choose **Copy into LegalStorage…**. The Share dialog offers the same button below the list of what is shared, beside **“…” is only on this computer, so it isn't shared.**
-2. Under **Where in LegalStorage**, open the folder the copy should go into: the top of LegalStorage, or a folder you can add to. A folder you can only view takes no copy.
+2. Under **Where in LegalStorage**, open the folder the copy should go into: the top of LegalStorage, or a folder you can add to. A folder you can only view takes no copy. To put it in a new folder, choose **New folder**, type its name and choose **Create**: the new folder opens.
 3. Check **Name of the new folder**. It starts with the folder's own name.
 4. Choose **Copy**.
 
