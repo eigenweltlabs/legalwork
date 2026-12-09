@@ -16,7 +16,7 @@ import { flushSync } from "react-dom";
 /** @jsxImportSource react */
 import { type ReactNode, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, ExternalLink, FolderOpen, X } from "lucide-react";
+import { CheckCheck, Download, ExternalLink, FolderOpen, X } from "lucide-react";
 
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { getDesktopFileIcon, openDesktopPath, revealDesktopItemInDir } from "@/app/lib/desktop";
@@ -46,6 +46,7 @@ import { FileCopyPanel } from "../../workspace/file-copy-job";
 import { useDocumentPreferences } from "./document-preferences";
 import { loadMarkdownDraft, savedMarkdownDraft, type MarkdownDraft } from "./markdown-draft";
 import { useTextAutosave } from "./use-text-autosave";
+import { useRequestPanelTab } from "../panel/panel-tab-destination";
 import { loadedEditors, loadMarkdownPanel, loadSpreadsheetEditor, loadTextEditor } from "./file-editor-preload";
 
 const ArtifactTextEditor = lazy(() => loadTextEditor().then((module) => ({ default: module.ArtifactTextEditor })));
@@ -66,6 +67,8 @@ const StorageFilePanel = lazy(() => import("../panel/storage-file-panel").then((
 const SearchSourcePanel = lazy(() => import("../../../shell/search-source-panel").then(module => ({ default: module.SearchSourcePanel })));
 const ReviewSourcePanel = lazy(() => import("../../reviews/review-source-panel").then(module => ({ default: module.ReviewSourcePanel })));
 const ReviewRecognitionPanel = lazy(() => import("../../reviews/review-recognition-panel").then(module => ({ default: module.ReviewRecognitionPanel })));
+const CiteCheckPanel = lazy(() => import("../../reviews/cite-check-panel").then(module => ({ default: module.CiteCheckPanel })));
+const CiteCheckSourcePanel = lazy(() => import("../../reviews/cite-check-source-panel").then(module => ({ default: module.CiteCheckSourcePanel })));
 
 export type ArtifactPanelProps = {
   sessionId: string;
@@ -120,7 +123,7 @@ function isTextContent(target: OpenTarget): boolean {
 export function ArtifactPanel(input: ArtifactPanelProps) {
   useTabOpenGuard(input.tab.id);
   const props = input.tab.source ? { ...input, workspaceId: input.tab.source.workspaceId, workspaceRoot: input.tab.source.workspaceRoot, isRemoteWorkspace: false } : input;
-  if (props.tab.wikiSource || props.tab.pendingImportId || props.tab.sourceProject || props.tab.searchSources || props.tab.reviewCitation || props.tab.reviewRecognition || !props.client || !props.workspaceId) return <ArtifactPanelContent {...props} />;
+  if (props.tab.wikiSource || props.tab.pendingImportId || props.tab.sourceProject || props.tab.searchSources || props.tab.reviewCitation || props.tab.reviewRecognition || props.tab.citeCheckDraft || props.tab.citeCheckSource || !props.client || !props.workspaceId) return <ArtifactPanelContent {...props} />;
   return <PersistentArtifactPanel {...props} />;
 }
 
@@ -181,6 +184,12 @@ export function ArtifactPanelContent({ sessionId, tab, client, workspaceId, work
   if (tab.reviewCitation) return <OfficeEditorBoundary key={tab.id}><Suspense fallback={<PreviewLoading />}>
     <ReviewSourcePanel client={client} workspaceId={workspaceId} citation={tab.reviewCitation} name={tab.label} onClose={onClose} />
   </Suspense></OfficeEditorBoundary>;
+  if (tab.citeCheckDraft) return <OfficeEditorBoundary key={tab.id}><Suspense fallback={<PreviewLoading />}>
+    <CiteCheckPanel client={client} workspaceId={workspaceId} draftPath={tab.citeCheckDraft} name={tab.label} onClose={onClose} />
+  </Suspense></OfficeEditorBoundary>;
+  if (tab.citeCheckSource) return <OfficeEditorBoundary key={tab.id}><Suspense fallback={<PreviewLoading />}>
+    <CiteCheckSourcePanel client={client} workspaceId={workspaceId} reference={tab.citeCheckSource} initialPage={tab.sourcePage ?? 1} name={tab.label} onClose={onClose} />
+  </Suspense></OfficeEditorBoundary>;
   if (tab.reviewRecognition) return <OfficeEditorBoundary key={tab.id}><Suspense fallback={<PreviewLoading />}>
     <ReviewRecognitionPanel client={client} workspaceId={workspaceId} reference={tab.reviewRecognition} name={tab.label} onClose={onClose} />
   </Suspense></OfficeEditorBoundary>;
@@ -222,6 +231,7 @@ function stringProperty(value: Record<string, unknown>, key: string) {
 }
 
 export function ArtifactPanelView({ loadFile, sourcePage, localReadOnly = false, saveActions, sessionId, client, workspaceId, workspaceRoot, isRemoteWorkspace = false, target, onClose }: ArtifactPanelViewProps) {
+  const requestPanelTab = useRequestPanelTab();
   const taskActive = useDocumentTaskActive();
   const runtimeEntry = useDocumentRuntimeEntry();
   const controlSessionIds = useDocumentControlSessions(sessionId);
@@ -773,6 +783,10 @@ export function ArtifactPanelView({ loadFile, sourcePage, localReadOnly = false,
           </span>}
         </>}
         actions={<>
+          {target.kind === "file" && ["word", "markdown", "text"].includes(target.preview) && !localReadOnly && access.editable && <Tooltip>
+            <TooltipTrigger render={<Button variant="outline" size="sm" onClick={() => requestPanelTab({ id: `cite-check:${workspaceId}:${target.value}`, type: "artifact", label: t("cite_check.title", { name: target.name }), value: target.value, preview: target.preview, citeCheckDraft: target.value }, { besideChat: true })}><CheckCheck className="size-4" />{t("cite_check.open")}</Button>} />
+            <TooltipContent>{t("cite_check.open_hint")}</TooltipContent>
+          </Tooltip>}
           {canAutosave && access.editable && <label className="me-3 flex shrink-0 items-center gap-1.5 text-xs" title={t("artifact.autosave_description")}>
             <Switch size="sm" checked={autosave} onCheckedChange={(enabled) => useDocumentPreferences.getState().setAutosave(autosaveKey, enabled)} />
             {t("artifact.autosave")}

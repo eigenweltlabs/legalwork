@@ -1,5 +1,13 @@
 # Files and document editors
 
+## Check citations in a draft
+
+Open a saved Word, Markdown or plain-text draft in the project file panel and select **Cite Check**. Ask the assistant to propose citation anchors and supporting passages from the project sources, or add an item yourself. Review each draft statement and citation, choose its type, then select an enabled project integration. Set app defaults by citation type, override them for this draft, or choose a different integration for one citation.
+
+Add a source by browsing project files or uploading a file. Enter the exact source passage and, for paginated documents, its page. LegalWork marks a quote verified only when the exact passage appears uniquely in the pinned source version. For PDFs and images, select the source item to open its pinned page and highlighted passage; OCR matches are labelled for visual inspection. Ambiguous or unmatched evidence stays unresolved. If the draft or source changes, its current verification becomes stale.
+
+After reviewing the source, record **Yes**, **No** or **Yes + note**. Decisions are append-only and include the acting client and time; a later decision does not erase earlier events. Cite Check data is stored in the project under `.opencode/legalwork/cite-check/`.
+
 ## Find and open a file
 
 Use **Memory Drive** to browse workspace files and configured storage roots. Open a file into the side panel, or attach it to the composer so the assistant has a concrete target. File links in chat also open supported artifacts. Tabs allow documents to stay beside the conversation. Available context-menu actions depend on the file and runtime, including opening externally, revealing the file, downloading or saving a copy.

@@ -10,9 +10,14 @@ import { ReviewSettingsSchema } from "../reviews/schema.js";
 import { reviewWorkerContract, submitReviewWorker } from "../reviews/worker-authority.js";
 import { authenticateWikiAgentRequest } from "../wiki/agent-access.js";
 import { reviewExecutionActor } from "../reviews/execution-actor.js";
+import { CiteCheckDefaultsStore, CiteCheckStore } from "../reviews/cite-check.js";
+import { CreateCiteCheckItemSchema, RecordCiteCheckDecisionSchema, SaveCiteCheckProviderDefaultsSchema } from "@legalwork/types/cite-check";
+import type { DocumentPreparation } from "../document-preparation/service.js";
+import { runtimeStorageDir } from "../runtime-opencode-config-store.js";
 
 export function registerReviewRoutes(options: {
   routes: Route[]; config: ServerConfig; reviews: ReviewService; corpus?: CorpusService; reviewSessions: ReviewSessions;
+  preparation: DocumentPreparation;
   corpusFolders?: (ctx: RequestContext, workspace: WorkspaceInfo) => CorpusFolderApproval;
   jsonResponse: (data: unknown, status?: number) => Response;
   readJsonBodyLimited: (request: Request, maxBytes: number) => Promise<Record<string, unknown>>;
@@ -21,6 +26,8 @@ export function registerReviewRoutes(options: {
   resolveWorkspace: (config: ServerConfig, id: string) => Promise<WorkspaceInfo>;
 }) {
   const { reviews } = options, library = new ReviewLibrary(options.config);
+  const citeCheckDefaults = new CiteCheckDefaultsStore(runtimeStorageDir(options.config));
+  const citeCheck = (workspace: WorkspaceInfo) => new CiteCheckStore(workspace.path, options.preparation, workspace.contentPath);
   const body = (ctx: RequestContext) => options.readJsonBodyLimited(ctx.request, 2 * 1024 * 1024);
   const route = (method: string, path: string, action: (ctx: RequestContext, workspace: WorkspaceInfo) => Promise<unknown>, readOnly = method === "GET") => {
     addRoute(options.routes, method, `/workspace/:id/reviews${path}`, "client", async ctx => {
@@ -77,6 +84,16 @@ export function registerReviewRoutes(options: {
   route("GET", "", async (_ctx, workspace) => ({ reviews: await reviews.list(workspace) }));
   route("POST", "/wait", async (ctx, workspace) => reviews.wait(workspace, await body(ctx), ctx.request.signal), true);
   route("POST", "", async (ctx, workspace) => reviews.create(workspace, await body(ctx)));
+  route("GET", "/cite-check/defaults", () => citeCheckDefaults.read());
+  route("PUT", "/cite-check/defaults", async ctx => citeCheckDefaults.save(SaveCiteCheckProviderDefaultsSchema.parse(await body(ctx))));
+  route("GET", "/cite-check", async (ctx, workspace) => {
+    const draftPath = z.string().min(1).max(4096).parse(ctx.url.searchParams.get("draftPath"));
+    return citeCheck(workspace).getOrCreate(draftPath);
+  }, false);
+  route("GET", "/cite-check/:document/items/:item/source", async (ctx, workspace) => {
+    const page = z.coerce.number().int().positive().parse(ctx.url.searchParams.get("page"));
+    return citeCheck(workspace).sourcePage(ctx.params.document, ctx.params.item, page, ctx.request.signal);
+  });
   route("GET", "/:review", (ctx, workspace) => reviews.get(workspace, ctx.params.review));
   route("GET", "/:review/updates", (ctx, workspace) => reviews.changes(workspace, ctx.params.review,
     ctx.url.searchParams.has("revision") ? z.coerce.number().int().nonnegative().parse(ctx.url.searchParams.get("revision")) : undefined));
@@ -110,4 +127,18 @@ export function registerReviewRoutes(options: {
   route("GET", "/:review/source/:document/:column/:citation", (ctx, workspace) => reviews.citationPage(workspace, ctx.params.review, ctx.params.document, ctx.params.column,
     z.coerce.number().int().nonnegative().parse(ctx.params.citation), z.coerce.number().int().nonnegative().parse(ctx.url.searchParams.get("completedAt")), ctx.request.signal,
     ctx.url.searchParams.has("page") ? z.coerce.number().int().positive().parse(ctx.url.searchParams.get("page")) : undefined));
+
+  route("POST", "/cite-check/:document/items", async (ctx, workspace) => {
+    const input = CreateCiteCheckItemSchema.parse(await body(ctx));
+    return citeCheck(workspace).addItem(ctx.params.document, input);
+  });
+  route("POST", "/cite-check/:document/decisions", async (ctx, workspace) => {
+    const input = RecordCiteCheckDecisionSchema.parse(await body(ctx));
+    const actor = ctx.actor?.clientId || ctx.actor?.type || "unknown reviewer";
+    return citeCheck(workspace).decide(ctx.params.document, input.itemId, input.decision, input.note, actor);
+  });
+  route("PUT", "/cite-check/:document/providers", async (ctx, workspace) => {
+    const input = SaveCiteCheckProviderDefaultsSchema.parse(await body(ctx));
+    return citeCheck(workspace).saveProviders(ctx.params.document, input);
+  });
 }
