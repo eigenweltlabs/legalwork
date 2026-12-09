@@ -236,18 +236,19 @@ export async function renameRegisteredWorkspace(config: ServerConfig, id: string
 }
 
 /** Take a workspace out of the registry (its folder stays) and persist it. */
-export async function unregisterWorkspace(config: ServerConfig, workspace: WorkspaceInfo): Promise<{ deleted: boolean; persisted: boolean }> {
-  const before = config.workspaces.length;
-  revokeWikiProjectEverywhere(config, workspace.id);
-  config.workspaces = config.workspaces.filter((entry) => entry.id !== workspace.id);
-  const deleted = before !== config.workspaces.length;
-  if (deleted) forgetCloudFolderAnswers();
-  if (deleted && workspace.workspaceType === "local") {
-    // Only remove exact matches; authorizedRoots can contain broader entries.
-    config.authorizedRoots = config.authorizedRoots.filter((root) => resolve(root) !== resolve(workspace.path));
-  }
+export const unregisterWorkspace = (config: ServerConfig, workspace: WorkspaceInfo) => unregisterWorkspaces(config, [workspace]);
+
+/** Take workspaces out of the registry (their folders stay): one write, one engine update. */
+export async function unregisterWorkspaces(config: ServerConfig, workspaces: WorkspaceInfo[]): Promise<{ deleted: boolean; persisted: boolean }> {
+  const registered = workspaces.filter((workspace) => config.workspaces.some((entry) => entry.id === workspace.id));
+  for (const workspace of workspaces) revokeWikiProjectEverywhere(config, workspace.id);
+  config.workspaces = config.workspaces.filter((entry) => !workspaces.some((workspace) => workspace.id === entry.id));
+  if (registered.length > 0) forgetCloudFolderAnswers();
+  // Only remove exact matches; authorizedRoots can contain broader entries.
+  const roots = registered.filter((workspace) => workspace.workspaceType === "local").map((workspace) => resolve(workspace.path));
+  if (roots.length > 0) config.authorizedRoots = config.authorizedRoots.filter((root) => !roots.includes(resolve(root)));
   const persisted = await commitRegisteredEngineProjects(config, () => persistServerWorkspaceState(config));
-  return { deleted, persisted };
+  return { deleted: registered.length > 0, persisted };
 }
 
 export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions): void {

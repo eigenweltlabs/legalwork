@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ApiError } from "./errors.js";
-import { nativeDeliveryRejection, nativeResponseError } from "./native-delivery.js";
+import { nativeDeliveryRejection, nativeHandlerMissing, nativeResponseError } from "./native-delivery.js";
 import { SessionMessageQueue } from "./session-message-queue.js";
 
 test("queued admission preserves rejection details without declaring transport/server errors rejected", () => {
@@ -14,6 +14,18 @@ test("queued admission preserves rejection details without declaring transport/s
   expect(nativeDeliveryRejection(nativeResponseError(500, { message: "unknown" }))).toBeUndefined();
   expect(nativeDeliveryRejection(new ApiError(503, "opencode_unavailable", "Lost response"))).toBeUndefined();
   expect(nativeDeliveryRejection(new DOMException("Timed out", "TimeoutError"))).toBeUndefined();
+});
+
+test("an engine without a handler for the request is told apart from one that is unreachable or failing", () => {
+  const unavailable = nativeResponseError(400, { _tag: "RpcError", type: "rpc.unavailable", message: "RPC is unavailable: legalwork.managed-settings" });
+  expect(nativeHandlerMissing(unavailable)).toBe(true);
+  expect(nativeHandlerMissing(new Error("ClientError", { cause: unavailable }))).toBe(true);
+  expect(nativeHandlerMissing(nativeResponseError(404, { message: "Not found" }))).toBe(true);
+  // These may pass on a later try.
+  expect(nativeHandlerMissing(nativeResponseError(400, { _tag: "RpcError", type: "rpc.invalid_input", message: "Invalid input" }))).toBe(false);
+  expect(nativeHandlerMissing(nativeResponseError(500, { message: "unknown" }))).toBe(false);
+  expect(nativeHandlerMissing(new ApiError(503, "opencode_unavailable", "The agent engine is unreachable.", undefined))).toBe(false);
+  expect(nativeHandlerMissing(new DOMException("Timed out", "TimeoutError"))).toBe(false);
 });
 
 test("a refused queued prompt stays editable with its draft and never retries automatically", async () => {

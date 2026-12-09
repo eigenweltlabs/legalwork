@@ -32,7 +32,7 @@ import { scopesOf } from "@legalwork/types/sync-events";
 import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import type { UIMessage } from "ai";
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import type { SessionStatus } from "@opencode/client";
 import { TriangleAlert } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -131,6 +131,10 @@ import {
   seedSessionState,
   seedTodoState,
   captureRunOutcome,
+  acceptPromptSuggestion,
+  dismissPromptSuggestion,
+  promptSuggestionKey,
+  type PromptSuggestion,
   snapshotKey as reactSnapshotKey,
   statusKey as reactStatusKey,
   transcriptKey as reactTranscriptKey,
@@ -1032,6 +1036,12 @@ export function SessionSurface(props: SessionSurfaceProps) {
     }
   }, [renderedMessages, outgoingMessages, outgoingScope, sharedQueue.state]);
   const queryClient = useQueryClient();
+  const { data: promptSuggestion } = useQuery<PromptSuggestion | null>({
+    queryKey: promptSuggestionKey(props.workspaceId, props.sessionId),
+    queryFn: skipToken,
+    subscribed: props.active !== false && !onboardingNeeded,
+    gcTime: Infinity,
+  });
   const openTargets = useMemo(() => deriveOpenTargets(history.messages), [history.messages]);
   const openTargetsFingerprint = useMemo(
     () => openTargets.map((target) => `${target.kind}:${target.value}:${target.confidence}`).join("|"),
@@ -1173,6 +1183,10 @@ export function SessionSurface(props: SessionSurfaceProps) {
     return result;
   };
 
+  const handleDismissPromptSuggestion = useCallback(() => {
+    dismissPromptSuggestion(props.workspaceId, props.sessionId);
+  }, [props.workspaceId, props.sessionId]);
+
   const handleComposerDraftChange = useCallback((value: string) => {
     setComposerDraft(props.sessionId, value);
   }, [props.sessionId, setComposerDraft]);
@@ -1187,6 +1201,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
 
   // Send an idle-session prompt. Busy-session input is queued below.
   const sendDraft = useCallback(async (nextDraft: ComposerDraft, draftAttachments: ComposerAttachment[]) => {
+    handleDismissPromptSuggestion();
     setError(null);
     // Record the prompt for Up/Down recall in the composer (#2012).
     appendComposerHistory(props.sessionId, nextDraft.text);
@@ -1211,7 +1226,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
       setSending(false);
       throw nextError;
     }
-  }, [appendComposerHistory, props.onSendDraft, props.sessionId, props.workspaceId, renderedMessages, setComposerDraft]);
+  }, [appendComposerHistory, handleDismissPromptSuggestion, props.onSendDraft, props.sessionId, props.workspaceId, renderedMessages, setComposerDraft]);
 
   const clearComposer = useCallback(() => {
     clearComposerSession(props.sessionId);
@@ -1222,6 +1237,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const queueDraft = async (text: string) => {
     if (props.assistantOnboarding?.state.needed && props.assistantOnboarding.state.step === "avatar") return;
     if ((!text && attachments.length === 0) || queueSubmitting.current) return;
+    handleDismissPromptSuggestion();
     queueSubmitting.current = true; setQueueSaving(true);
     const editor = useComposerStateStore.getState().sessions[props.sessionId] ?? { draft: text, attachments, mentions, pasteParts };
     let outgoingId: string | undefined;
@@ -2228,6 +2244,9 @@ export function SessionSurface(props: SessionSurfaceProps) {
           assistantName={props.assistantDate ? props.assistantName ?? t("assistant.title") : undefined}
           active={props.active}
           draft={draft}
+          suggestion={props.active !== false && !onboardingNeeded && !props.activePermission && !props.activeQuestion ? promptSuggestion?.text ?? undefined : undefined}
+          onAcceptSuggestion={(text) => acceptPromptSuggestion(props.workspaceId, props.sessionId, text)}
+          onDismissSuggestion={handleDismissPromptSuggestion}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
         onSend={handleSend}

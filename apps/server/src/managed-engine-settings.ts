@@ -63,18 +63,25 @@ export async function readManagedEngineSettings(path: string, directory: string)
     if (!root) { root = realpath(candidate).catch(() => resolve(candidate)); parsed.roots.set(candidate, root); }
     return root;
   };
-  const candidates = Object.values(parsed.file.workspaces);
-  const roots = await Promise.all(candidates.map(candidate => rootOf(candidate.directory)));
-  let selected: z.infer<typeof entry> | undefined, selectedLength = -1;
-  for (const [index, candidate] of candidates.entries()) {
+  const candidates = Object.entries(parsed.file.workspaces);
+  const roots = await Promise.all(candidates.map(([, candidate]) => rootOf(candidate.directory)));
+  let selected: z.infer<typeof entry> | undefined, id = "", selectedLength = -1;
+  for (const [index, [key, candidate]] of candidates.entries()) {
     const root = roots[index] ?? resolve(candidate.directory);
     const path = relative(root, actual);
     if (path === ".." || path.startsWith("../") || path.startsWith("..\\") || isAbsolute(path) || root.length <= selectedLength) continue;
-    selected = candidate; selectedLength = root.length;
+    selected = candidate; id = key; selectedLength = root.length;
   }
   if (!selected) throw new ManagedSettingsWorkspaceMissingError("This engine location is not registered with LegalWork. Register the project before loading managed capabilities.");
   parsed.sharedConfiguration ??= Schema.decodeUnknownSync(Config.Info)(parsed.file.sharedConfiguration, { onExcessProperty: "error" });
-  return { ...selected, configuration: Schema.decodeUnknownSync(Config.Info)(selected.configuration, { onExcessProperty: "error" }),
+  return { ...selected, id, configuration: Schema.decodeUnknownSync(Config.Info)(selected.configuration, { onExcessProperty: "error" }),
     sharedConfiguration: parsed.sharedConfiguration };
 }
 export type ManagedEngineSettings = Awaited<ReturnType<typeof readManagedEngineSettings>>;
+
+/** The project an engine folder belongs to, or nothing when the engine was started without the file or does not list the folder. */
+export async function managedSettingsProjectId(path: unknown, directory: string): Promise<string | undefined> {
+  if (typeof path !== "string") return undefined;
+  try { return (await readManagedEngineSettings(path, directory)).id; }
+  catch (error) { if (error instanceof ManagedSettingsWorkspaceMissingError) return undefined; throw error; }
+}

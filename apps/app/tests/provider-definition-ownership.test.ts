@@ -29,7 +29,7 @@ test("only explicit app-owned provider metadata enables editing; authored provid
     providers: () => providers, providerDefaults: () => ({}), providerConnectedIds: () => [], disabledProviders: () => [],
     selectedWorkspaceDisplay: () => ({ id: "matter", name: "Matter", path: "/preview", workspaceType: "local" }), selectedWorkspaceRoot: () => "/preview", runtimeWorkspaceId: () => "matter",
     legalworkServer: { getSnapshot: () => ({ legalworkServerStatus: "connected", legalworkServerClient: legalworkClient, legalworkServerCapabilities: { config: { read: true, write: true } } }) },
-    setProviders: value => { providers = value; }, setProviderDefaults: () => {}, setProviderConnectedIds: () => {}, setDisabledProviders: () => {}, markOpencodeConfigReloadRequired: () => {},
+    setProviders: value => { providers = value; }, setProviderDefaults: () => {}, setProviderConnectedIds: () => {}, setDisabledProviders: () => {}, markOpencodeConfigReloadRequired: () => {}, reportEngineReloadFailure: () => {},
   });
   await store.refreshProviders();
   const visibleIDs = providers.map(item => item.id);

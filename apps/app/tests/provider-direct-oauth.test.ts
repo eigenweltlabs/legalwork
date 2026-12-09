@@ -16,7 +16,7 @@ function providerStore(failMethods = false) {
     selectedWorkspaceDisplay: () => ({ id: "preview", name: "Preview", path: "/preview", preset: "local", workspaceType: "local" }),
     selectedWorkspaceRoot: () => "/preview", runtimeWorkspaceId: () => null,
     legalworkServer: { getSnapshot: () => ({ legalworkServerStatus: "disconnected", legalworkServerClient: null, legalworkServerCapabilities: null }) },
-    setProviders: () => {}, setProviderDefaults: () => {}, setProviderConnectedIds: () => {}, setDisabledProviders: () => {}, markOpencodeConfigReloadRequired: () => {},
+    setProviders: () => {}, setProviderDefaults: () => {}, setProviderConnectedIds: () => {}, setDisabledProviders: () => {}, markOpencodeConfigReloadRequired: () => {}, reportEngineReloadFailure: () => {},
   });
   return { ...fixture, store };
 }

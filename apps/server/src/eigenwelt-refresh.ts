@@ -148,8 +148,22 @@ export function onDataTargetChange(handler: (config: ServerConfig) => void): () 
   };
 }
 
+/** `signal`: a caller that was stopped stops waiting; the refresh goes on for everyone else. */
 export async function ensureFreshPlatformToken(config: ServerConfig,
-  options?: { force?: boolean }): Promise<string | null> {
+  options?: { force?: boolean; signal?: AbortSignal }): Promise<string | null> {
+  const signal = options?.signal;
+  if (!signal) return freshPlatformToken(config, options);
+  signal.throwIfAborted();
+  let stop = () => {};
+  const stopped = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+  });
+  try { return await Promise.race([freshPlatformToken(config, options), stopped]); }
+  finally { signal.removeEventListener("abort", stop); }
+}
+
+async function freshPlatformToken(config: ServerConfig, options?: { force?: boolean }): Promise<string | null> {
   const conn = await readEigenweltConnection(config);
   if (!conn.refreshToken) return conn.platformToken;
   // The firm's data token runs out with the platform token or before it; either needs a refresh.

@@ -64,6 +64,9 @@ type ComposerProps = {
   assistantName?: string;
   active?: boolean;
   draft: string;
+  suggestion?: string;
+  onAcceptSuggestion?: (text: string) => boolean;
+  onDismissSuggestion?: () => void;
   mentions: Record<string, ComposerMentionKind>;
   onDraftChange: (value: string) => void;
   onSend: () => void | Promise<void>;
@@ -601,6 +604,10 @@ export function ReactSessionComposer(props: ComposerProps) {
     };
   }, [props.onDraftChange]);
 
+  const suggestion = !props.draft && !props.attachments.length && !props.pastedText.length &&
+    !props.busy && !props.disabled && !props.queuedCount && !props.uploading && !dictation.active &&
+    !toolMenuOpen && !activeMenu ? props.suggestion : undefined;
+
   const handleKeyDownCapture: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
     if (dictation.active) return;
     if (event.target instanceof Element && event.target.closest("[data-message-queue]")) return;
@@ -616,6 +623,14 @@ export function ReactSessionComposer(props: ComposerProps) {
     // Escape can still close menus. First press arms a confirmation prompt
     // for 3s; a second Escape within that window stops the agent.
     const anyMenuOpen = toolMenuOpen || Boolean(activeMenu);
+    if (suggestion && !imeActive && event.target instanceof HTMLElement && event.target.isContentEditable &&
+      event.target.closest("[data-lexical-editor='true']")?.textContent === "" &&
+      (event.key === "Escape" || (event.key === "Tab" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey))) {
+      if (event.key === "Tab" && !props.onAcceptSuggestion?.(suggestion)) return;
+      event.preventDefault();
+      if (event.key === "Escape") props.onDismissSuggestion?.();
+      return;
+    }
     if (event.key === "Escape" && props.busy && !anyMenuOpen) {
       event.preventDefault();
       if (escapeArmed) {
@@ -837,7 +852,7 @@ export function ReactSessionComposer(props: ComposerProps) {
           data-workspace-file-intake="composer"
           className={`${
             props.fusionEnabled ? "fusion-rainbow-border border-transparent" : "border-dls-border"
-          } ${panelRoundedClass}`}
+          } ${panelRoundedClass} ${props.assistantName ? "" : "shadow-sm"}`}
         >
           {props.topAccessory ? <div className="relative z-10">{props.topAccessory}</div> : null}
 
@@ -910,7 +925,7 @@ export function ReactSessionComposer(props: ComposerProps) {
             </div>
           ) : null}
 
-          <div className={props.assistantName ? "flex items-end gap-1.5 p-2" : "px-4 pt-4 pb-3 sm:px-5"} data-assistant-composer={props.assistantName ? "" : undefined}>
+          <div className={props.assistantName ? "flex items-end gap-1.5 p-2" : "px-4 pt-3 pb-2 sm:px-5"} data-assistant-composer={props.assistantName ? "" : undefined}>
             {/* Editor */}
             <LexicalPromptEditor
               ref={editorRef}
@@ -921,6 +936,7 @@ export function ReactSessionComposer(props: ComposerProps) {
               submitDisabled={props.disabled || dictation.active}
               compact={Boolean(props.assistantName)}
               placeholder={props.assistantName ? t("assistant.message_placeholder", { name: props.assistantName }) : t("composer.placeholder")}
+              suggestion={suggestion}
               ariaLabel={props.assistantName ? t("assistant.message_placeholder", { name: props.assistantName }) : undefined}
               onChange={props.onDraftChange}
               onSubmit={handleEditorSubmit}
@@ -1051,7 +1067,7 @@ export function ReactSessionComposer(props: ComposerProps) {
 
             {/* Action row — attachments, quick actions, model controls, and send */}
             {dictation.active ? <ComposerDictationBar dictation={dictation} sendDisabled={props.disabled || props.inputDisabled || props.uploading || !props.onSendDictation} /> : (
-            <div className={props.assistantName ? "contents" : "mt-3 flex flex-wrap items-end justify-between gap-2 border-t border-[var(--lw-border-subtle)] pt-2"}>
+            <div className={props.assistantName ? "contents" : "mt-2 flex flex-wrap items-center justify-between gap-2"}>
               <div className={props.assistantName ? "contents" : "flex min-w-0 flex-1 flex-wrap items-center gap-1.5"}>
                 <input
                   ref={fileInput}

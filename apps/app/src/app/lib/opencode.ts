@@ -15,7 +15,7 @@ const DEFAULT_OPENCODE_REQUEST_TIMEOUT_MS = 10_000;
 const ENGINE_BOOTSTRAP_TIMEOUT_MS = 90_000;
 const OAUTH_OPENCODE_REQUEST_TIMEOUT_MS = 5 * 60_000;
 const MCP_AUTH_OPENCODE_REQUEST_TIMEOUT_MS = 90_000;
-const SESSION_LONG_RUNNING_URL_RE = /\/session\/[^/?#]+\/(?:command|prompt|synthetic|shell|compact|wait)(?:[?#]|$)/;
+const SESSION_LONG_RUNNING_URL_RE = /\/session\/[^/?#]+\/(?:command|prompt|generate|synthetic|shell|compact|wait)(?:[?#]|$)/;
 
 function getRequestUrl(input: RequestInfo | URL): string {
   if (typeof input === "string") return input;

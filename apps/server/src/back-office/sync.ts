@@ -277,10 +277,17 @@ export async function signOutBackOffice(
   }
   const replicaId = store.replicaId(scope);
   const principalKey = backOfficePrincipalKey(connection.platformURL, scope, account.userId);
-  if (!options.skipSync) await syncBackOffice(config, { uploadOnly: true });
+  const actor: BackOfficeActor = { userId: account.userId, principalKey, edit: false, model: false, finance: false };
+  if (!options.skipSync) {
+    // A round already running (the sign-out stopped it) ends first. Then only
+    // what still waits goes up: with nothing to send, no round and no request.
+    await rounds.wait(`${config.configPath}:${principalKey}`);
+    let waiting = true;
+    try { waiting = store.accountPendingCount(scope, actor) > 0; } catch { /* Another account's cache: the round sorts it out, as before. */ }
+    if (waiting) await syncBackOffice(config, { uploadOnly: true });
+  }
   if (await connectedBackOfficePrincipal(config) !== principalKey) return 0;
   if (store.replicaId(scope) !== replicaId) return 0;
-  const actor: BackOfficeActor = { userId: account.userId, principalKey, edit: false, model: false, finance: false };
   const pending = store.accountPendingCount(scope, actor);
   if (pending && !options.force) return pending;
   if (options.apply) store.clearTeam(scope, actor);

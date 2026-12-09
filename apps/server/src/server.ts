@@ -9,7 +9,8 @@ import { assistantRouteRequiresSubscription, requireAssistantSubscription, requi
 import { createAssistantRuntime } from "./assistant-runtime.js";
 import { registerBrowserConnectionRoutes } from "./routes/browser-passwords.js";
 import { createNodeRawHttpTransport } from "./agent-sandbox/raw-http-node.js";
-import { isRpcError } from "@opencode/client";
+import { nativeHandlerMissing } from "./native-delivery.js";
+import { pendingRetry } from "./pending-retry.js";
 import { createToolImageRaster } from "./tool-image-raster.js";
 import { resolveNodeToolImageRasterRuntime } from "./tool-image-raster-runtime.js";
 import { registerToolImageOriginalRoutes } from "./routes/tool-image-originals.js";
@@ -118,7 +119,7 @@ import { ensureDir, exists, hashToken, shortId, tokensMatch } from "./utils.js";
 import { ensureWorkspaceFiles, readRawOpencodeConfig } from "./workspace-init.js";
 import { sanitizeCommandName, validateMcpName } from "./validators.js";
 import { TokenService } from "./tokens.js";
-import { authenticateWikiAgentRequest, configureWikiAgentSessionLookup, grantWikiAgentSession } from "./wiki/agent-access.js";
+import { authenticateWikiAgentRequest, configureWikiAgentSessionLookup, engineLocationRequest, grantWikiAgentSession } from "./wiki/agent-access.js";
 import { EnvService } from "./env-file.js";
 import { discoverPluginImports, parsePluginImportRequest, resolvePluginImports, withPluginImportLock } from "./plugin-imports.js";
 import { createdPluginId, parsePluginCreateRequest, planPluginCreation, pluginCreateOptions } from "./plugin-create.js";
@@ -758,6 +759,11 @@ export function createServerLogger(config: ServerConfig): ServerLogger {
 }
 
 const SLOW_REQUEST_MS = 10_000;
+/** A sign-out with nothing left to send takes a few seconds; past this its steps are logged. */
+const SLOW_SIGN_OUT_MS = 5_000;
+/** Saving a sign-in and reloading an engine take a second or two; past this their steps are logged. */
+const SLOW_SIGN_IN_MS = 3_000;
+const SLOW_ENGINE_RELOAD_MS = 3_000;
 
 function logRequest(input: {
   logger: ServerLogger;
@@ -1237,8 +1243,12 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
                 : undefined);
         const workspaceId = route.params.id ?? route.params.workspaceId;
         const metadataOnly = url.pathname === "/session-inbox" || url.pathname === "/session-groups/events" || /^\/workspace\/[^/]+\/(?:events|session-groups(?:\/.*)?)$/.test(url.pathname);
-        if (workspaceId) await guardWikiWorkspace(actor, workspaceId, request.method, metadataOnly, readWikis);
-        await guardWikiDirectory(actor, request, url, readWikis);
+        // Who may see a Timekeeping project or a wiki is a rule for people. The engine opening
+        // its own project is not one of them (engineLocationRequest says what it may read).
+        if (!engineLocationRequest(config, request)) {
+          if (workspaceId) await guardWikiWorkspace(actor, workspaceId, request.method, metadataOnly, readWikis);
+          await guardWikiDirectory(actor, request, url, readWikis);
+        }
         if (assistantRouteRequiresSubscription(request.method, url.pathname)) await requireAssistantSubscription(config);
         let response = await route.handler({
           request,
@@ -3301,6 +3311,11 @@ function createRoutes(
     if (!primary) return;
     const before = await readEngineEigenweltProvider(config);
     await writeLegalworkRuntimeConfigFile(config, primary).catch(() => undefined);
+    // The server wrote these files itself and the reloads they need are done
+    // here and by the app. Reported as a change by the file watcher, the write
+    // made the window reload the engine once more.
+    const refreshBaseline = reloadBaselineRefreshers.get(config);
+    await Promise.all(activeEngineProjects(config).map((project) => refreshBaseline?.(project.id, ["config"])));
     if ((await readEngineEigenweltProvider(config)) !== before) {
       reloadIdleWorkspaceEngines(config, origin);
     }
@@ -3375,6 +3390,11 @@ function createRoutes(
           ? body.platformToken
           : null;
 
+    // How long each step took: logged when signing out or in is slow.
+    const started = Date.now(), steps: string[] = [];
+    let at = started;
+    const lap = (step: string) => { steps.push(`${step} ${Date.now() - at}ms`); at = Date.now(); };
+
     // Sign-out (explicit): revoke the refresh-token family + clear the
     // connection AND the global paid-provider manifest, so the eigenwelt
     // provider drops out of every workspace's engine config. The firm's
@@ -3385,9 +3405,9 @@ function createRoutes(
         const force = body.force === true;
         // Every check first, then anything leaves: synced project copies go
         // only once the tasks may go too.
-        const directoryPending = await signOutBackOffice(config, { force, apply: false });
-        const projects = await signOutOfFirmProjects(config, { force, apply: false });
-        const tasks = await signOutOfFirmTasks(config, { force });
+        const directoryPending = await signOutBackOffice(config, { force, apply: false }); lap("back office check");
+        const projects = await signOutOfFirmProjects(config, { force, apply: false }); lap("projects check");
+        const tasks = await signOutOfFirmTasks(config, { force }); lap("tasks");
         const pending = directoryPending + (projects.ok ? 0 : projects.pending) + (tasks.ok ? 0 : tasks.pending);
         if (pending > 0) {
           throw new ApiError(
@@ -3397,15 +3417,17 @@ function createRoutes(
             { pending },
           );
         }
-        await signOutBackOffice(config, { force: true, apply: true, skipSync: true });
-        await signOutOfFirmProjects(config, { force: true, skipSync: true });
-        await revokeEigenweltConnection(config);
+        await signOutBackOffice(config, { force: true, apply: true, skipSync: true }); lap("back office");
+        await signOutOfFirmProjects(config, { force: true, skipSync: true, lap }); lap("projects");
+        await revokeEigenweltConnection(config); lap("revoke");
         await refreshFirmMcp();
         // The firm's settings stay, and enforced settings unlock; what its hub installed goes.
-        await scheduleOrgPolicySync(config, { force: true });
-        await scheduleFirmHubSync(config, { force: true });
-        await rebuildEngineConfigFile(workspace);
+        await scheduleOrgPolicySync(config, { force: true }); lap("policy");
+        await scheduleFirmHubSync(config, { force: true }); lap("hub");
+        await rebuildEngineConfigFile(workspace); lap("engine config");
         return jsonResponse(await readEigenweltEntitlementsView(config));
+      }).finally(() => {
+        if (Date.now() - started >= SLOW_SIGN_OUT_MS) console.warn(`[legalwork-server] Slow sign-out (${Date.now() - started}ms): ${steps.join(", ")}`);
       });
     }
 
@@ -3446,19 +3468,20 @@ function createRoutes(
         });
       }
       return view;
-    });
+    }); lap("account");
     if (view.connected) scheduleProjectSync(config, 0);
     // Global credential commits must not hold the account lock while scanning
     // projects or checking remote model readiness. Those reads may themselves
     // need token refresh. Publications read the latest committed credentials.
     if (typeof body.baseURL === "string" && body.baseURL && typeof body.apiKey === "string" && body.apiKey) {
-      await rebuildEngineConfigFile(workspace);
+      await rebuildEngineConfigFile(workspace); lap("engine config");
     }
     if (view.connected) {
       void scheduleOrgPolicySync(config, { force: true });
       void scheduleFirmHubSync(config, { force: true });
     }
-    await refreshFirmMcp();
+    await refreshFirmMcp(); lap("firm connection");
+    if (Date.now() - started >= SLOW_SIGN_IN_MS) console.warn(`[legalwork-server] Slow sign-in save (${Date.now() - started}ms): ${steps.join(", ")}`);
     return jsonResponse(view);
   });
 
@@ -6017,9 +6040,7 @@ async function refreshManagedEngineLocation(config: ServerConfig, workspace: Wor
       return;
     } catch (error) {
       if (delay === 600) throw error;
-      const api = findApiError(error);
-      const details = api?.details;
-      if (api?.status === 404 || (isRecord(details) && isRpcError(details.detail) && details.detail.type === "rpc.unavailable")) {
+      if (nativeHandlerMissing(error)) {
         // Catalog reads initialize native registrations. Wait for the handler to
         // become available before treating an unopened project as a failure.
         await client.model.list({ location });
@@ -6039,7 +6060,15 @@ async function refreshManagedEngineLocation(config: ServerConfig, workspace: Wor
   }
 }
 async function reloadOpencodeEngine(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
-  await refreshManagedEngineLocation(config, workspace);
+  // Our configuration write and the engine's answer, apart: logged when a reload is slow.
+  const started = Date.now();
+  await writeLegalworkRuntimeConfigFile(config, workspace.id);
+  const published = Date.now();
+  try {
+    await refreshManagedEngineLocation(config, workspace, undefined, true);
+  } finally {
+    if (Date.now() - started >= SLOW_ENGINE_RELOAD_MS) console.warn(`[legalwork-server] Slow engine reload (${Date.now() - started}ms): configuration ${published - started}ms, engine ${Date.now() - published}ms`);
+  }
 }
 
 // Reload the engine instance of every other local workspace, one at a time and
@@ -6066,41 +6095,37 @@ function reloadIdleWorkspaceEngines(config: ServerConfig, origin: WorkspaceInfo)
 // an engine instance built later reads the new file anyway.
 const ORG_POLICY_RELOAD_RETRY_MS = 30_000;
 const ORG_POLICY_RELOAD_ATTEMPTS = 60;
-const orgPolicyReloads = new WeakMap<ServerConfig, { pending: Set<string>; attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
+const orgPolicyReloads = new WeakMap<ServerConfig, ReturnType<typeof pendingRetry>>();
 
 function applyOrgPolicyToEngines(config: ServerConfig): void {
-  const primary = config.workspaces?.[0]?.id;
-  const state = orgPolicyReloads.get(config) ?? { pending: new Set<string>(), attempts: 0, timer: null };
-  orgPolicyReloads.set(config, state);
-  for (const workspace of activeEngineProjects(config)) state.pending.add(workspace.id);
-  state.attempts = 0;
-  const run = () => {
-    state.timer = null;
-    idleWorkspaceReloads = idleWorkspaceReloads.then(async () => {
-      if (primary) await writeLegalworkRuntimeConfigFile(config, primary).catch(() => undefined);
-      let reloaded = false;
-      for (const id of [...state.pending]) {
-        const workspace = config.workspaces.find((candidate) => candidate.id === id);
-        try {
-          if (workspace && await workspaceEngineBusy(config, workspace)) continue;
-          if (workspace) await reloadOpencodeEngine(config, workspace);
-          state.pending.delete(id);
-          reloaded = true;
-        } catch {
-          // Unreachable now: tried again with the busy ones.
+  let reloads = orgPolicyReloads.get(config);
+  if (!reloads) {
+    reloads = pendingRetry({ retryMs: ORG_POLICY_RELOAD_RETRY_MS, attempts: ORG_POLICY_RELOAD_ATTEMPTS,
+      enqueue: pass => { idleWorkspaceReloads = idleWorkspaceReloads.then(pass); },
+      pass: async pending => {
+        const primary = config.workspaces?.[0]?.id;
+        if (primary) await writeLegalworkRuntimeConfigFile(config, primary).catch(() => undefined);
+        let reloaded = false;
+        for (const id of [...pending]) {
+          const workspace = config.workspaces.find((candidate) => candidate.id === id);
+          try {
+            if (workspace && await workspaceEngineBusy(config, workspace)) continue;
+            if (workspace) await reloadOpencodeEngine(config, workspace);
+            pending.delete(id);
+            reloaded = true;
+          } catch (error) {
+            // Unreachable now: tried again with the busy ones. Not a project whose engine has
+            // nothing that takes the refresh: it answers the same in half a minute, and if its
+            // settings do load later they are read from the new file.
+            if (nativeHandlerMissing(error) && pending.delete(id)) console.warn(`[legalwork-server] The engine of project ${id} takes no settings refresh; not trying again.`);
+          }
         }
-      }
-      // The windows re-read what the engine offers (the firm's providers, its rules).
-      if (reloaded) announceSyncChange(config, "policy");
-      state.attempts += 1;
-      if (state.pending.size > 0 && state.attempts < ORG_POLICY_RELOAD_ATTEMPTS) {
-        state.timer = setTimeout(run, ORG_POLICY_RELOAD_RETRY_MS);
-        state.timer.unref?.();
-      }
-    });
-  };
-  if (state.timer) clearTimeout(state.timer);
-  run();
+        // The windows re-read what the engine offers (the firm's providers, its rules).
+        if (reloaded) announceSyncChange(config, "policy");
+      } });
+    orgPolicyReloads.set(config, reloads);
+  }
+  reloads.add(activeEngineProjects(config).map(workspace => workspace.id));
 }
 
 // Whether a session in the workspace's engine instance is running (busy or

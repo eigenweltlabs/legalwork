@@ -26,6 +26,24 @@ test("only saved internal document extractors skip unrelated app guidance and re
     expect(reads).toBe(2);
   } finally { stop(); await runtime.close(); }
 });
+test("generation from a chat gets the chat's guidance; internal one-off generation does not", async () => {
+  const runtime = nativePluginTestRuntime();
+  runtime.sessions.set("chat", { agent: "legalwork" });
+  runtime.sessions.set("timesheet", { agent: "legalwork", metadata: { legalworkInternal: "workday" } });
+  const registration = await registerPrimaryContext(runtime.ctx, event => { event.system.push({ type: "text", text: "Normal capabilities" }); });
+  try {
+    for (const [sessionID, parts] of [["chat", 1], ["timesheet", 0]] as const) {
+      const generate = { sessionID, agent: "legalwork", system: [] };
+      await runtime.hook("session", "generate", generate);
+      expect(generate.system).toHaveLength(parts);
+    }
+    await registration.dispose();
+    const after = { sessionID: "chat", agent: "legalwork", system: [] };
+    await runtime.hook("session", "generate", after);
+    await runtime.hook("session", "context", after);
+    expect(after.system).toHaveLength(0);
+  } finally { await runtime.close(); }
+});
 test("bounded retries never turn a worker's existing no-retry decision back on", async () => {
   const runtime = nativePluginTestRuntime(); await registerBoundedProviderRetries(runtime.ctx);
   const event = { attempt: 1, error: { message: "503 temporarily unavailable" }, decision: { retry: false } };
