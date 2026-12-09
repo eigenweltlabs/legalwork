@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
-import { basename, join, posix, relative, resolve, win32 } from "node:path";
+import { basename, posix, relative, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { ProjectFolderLocation } from "@legalwork/types/workspace";
 import { cloudPlace, cloudRoots, isCloudFolder } from "./cloud-folder.js";
-import { isTresoritDrive, recentAnswer } from "./cloud-folder-windows.js";
+import { isTresoritDrive } from "./cloud-folder-windows.js";
+import { windowsNative } from "./windows-native/index.js";
 
 const exec = promisify(execFile);
 
@@ -61,37 +62,8 @@ async function unixLocation(path: string): Promise<ProjectFolderLocation> {
   return located(share, relative(mounted.mount, path).split("\\").join("/"), basename(mounted.mount) || share.share);
 }
 
-// Fixed code only. The drive letter travels as JSON on stdin, never as PowerShell.
-const driveScript = String.raw`
-$ErrorActionPreference='Stop'
-$ProgressPreference='SilentlyContinue'
-[Console]::InputEncoding=[Text.Encoding]::UTF8
-[Console]::OutputEncoding=[Text.Encoding]::UTF8
-$drive=ConvertFrom-Json ([Console]::In.ReadToEnd())
-if ($drive -notmatch '^[A-Za-z]:$') { exit 1 }
-$disk=Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='" + $drive + "'")
-if ($disk -and $disk.DriveType -eq 4) { $disk.ProviderName }
-`;
-const drivesScript = String.raw`
-$ErrorActionPreference='Stop'
-$ProgressPreference='SilentlyContinue'
-[Console]::OutputEncoding=[Text.Encoding]::UTF8
-Get-CimInstance Win32_LogicalDisk -Filter "DriveType=4" | ForEach-Object { $_.DeviceID + '|' + $_.ProviderName }
-`;
-
-function powershell(script: string, input = ""): Promise<string> {
-  const executable = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  return new Promise<string>((resolveOutput, reject) => {
-    const child = execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-      { windowsHide: true, timeout: 15_000, encoding: "utf8" },
-      (error, output) => error ? reject(error) : resolveOutput(output.trim()));
-    child.stdin?.on("error", reject);
-    child.stdin?.end(input);
-  });
-}
-
-const drives = new Map<string, { at: number; value: Promise<string> }>();
-const mappedDrive = (drive: string) => recentAnswer(drives, drive, () => powershell(driveScript, JSON.stringify(drive)));
+/** The mapped network drives here, each with the address Windows has for it. */
+const networkDrives = () => windowsNative()?.networkDrives() ?? [];
 
 /** `\\server\share\rest` as a share, for UNC paths and the provider names of mapped drives. */
 export function shareFromUnc(unc: string): Share | null {
@@ -104,7 +76,7 @@ async function windowsLocation(path: string): Promise<ProjectFolderLocation> {
   if (unc) return located(unc, "", unc.share);
   const drive = /^([A-Za-z]:)(?:\\(.*))?$/.exec(path);
   if (!drive) return { kind: "local" };
-  const share = shareFromUnc(await mappedDrive(drive[1].toUpperCase()));
+  const share = shareFromUnc(networkDrives().find((mapped) => mapped.drive === drive[1].toUpperCase())?.address ?? "");
   return share ? located(share, (drive[2] ?? "").split("\\").join("/"), drive[1].toUpperCase()) : { kind: "local" };
 }
 
@@ -142,7 +114,7 @@ async function volumeLocation(canonical: string, maxAgeMs = 0): Promise<ProjectF
 
 /**
  * Whether a folder is on a network share, without the cloud check. Sync asks
- * every round, and the lookup starts a process (PowerShell on Windows), so
+ * every round, and the lookup starts a process (`df`, outside Windows), so
  * an answer this recent is reused.
  */
 export async function isNetworkFolder(path: string, maxAgeMs = 60_000): Promise<boolean> {
@@ -161,10 +133,9 @@ export async function isNetworkFolder(path: string, maxAgeMs = 60_000): Promise<
 export async function networkMounts(): Promise<{ share: Share; root: string; volume: string; service?: string }[]> {
   try {
     if (process.platform === "win32") {
-      return (await recentAnswer(drives, "*", () => powershell(drivesScript))).split(/\r?\n/).flatMap((line) => {
-        const [drive, provider] = line.trim().split("|");
-        const share = /^[A-Za-z]:$/.test(drive ?? "") && provider ? shareFromUnc(provider) : null;
-        return share ? [{ share, root: `${drive.toUpperCase()}\\`, volume: drive.toUpperCase(), ...(isTresoritDrive(provider) ? { service: "Tresorit" } : {}) }] : [];
+      return networkDrives().flatMap(({ drive, address }) => {
+        const share = shareFromUnc(address);
+        return share ? [{ share, root: `${drive}\\`, volume: drive, ...(isTresoritDrive(address) ? { service: "Tresorit" } : {}) }] : [];
       });
     }
     const { stdout } = await exec("/bin/df", ["-P"], { timeout: 5_000 });

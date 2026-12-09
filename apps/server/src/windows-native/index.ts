@@ -1,7 +1,7 @@
 /**
  * Direct Windows API calls for the desktop app and its embedded server.
  *
- * Every Windows fact LegalWork needs (cloud sync roots, offline pins, paste
+ * Every Windows fact LegalWork needs (cloud sync roots, mapped drives, offline pins, paste
  * keystrokes, power throttling, the focused window) is read here through
  * Koffi instead of starting PowerShell and compiling C# per request. Koffi is
  * loaded only on Windows; elsewhere `windowsNative()` is null and callers keep
@@ -35,6 +35,8 @@ export type WindowsNative = {
   keepProcessAtFullSpeed(pid: number): boolean;
   /** Bounds of the foreground window in physical pixels, or null when there is none. */
   foregroundWindowBounds(): WindowBounds | null;
+  /** This sign-in's mapped network drives: each letter (`T:`) and the address Windows has for it, also while its server is away. */
+  networkDrives(): { drive: string; address: string }[];
 };
 
 const require = createRequire(import.meta.url);
@@ -62,6 +64,7 @@ const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_MORE_DATA = 234;
 const ERROR_NO_MORE_ITEMS = 259;
+const ERROR_CONNECTION_UNAVAIL = 1201;
 const REG_SZ = 1;
 const REG_EXPAND_SZ = 2;
 // HRESULT_FROM_WIN32 for: not under a sync root, file or path missing, and
@@ -101,6 +104,7 @@ function createBindings(koffi: Koffi): WindowsNative {
   const user32 = koffi.load("user32.dll");
   let cldapi: KoffiModule.LibraryHandle | undefined;
   const cloudFiles = () => cldapi ??= koffi.load("cldapi.dll");
+  let mpr: KoffiModule.LibraryHandle | undefined;
 
   const RECT = koffi.struct("LW_RECT", { left: "int32", top: "int32", right: "int32", bottom: "int32" });
   const KEYBDINPUT = koffi.struct("LW_KEYBDINPUT", { wVk: "uint16", wScan: "uint16", dwFlags: "uint32", time: "uint32", dwExtraInfo: "uintptr_t" });
@@ -114,6 +118,7 @@ function createBindings(koffi: Koffi): WindowsNative {
     kernel32.func("intptr_t __stdcall CreateFileW(str16 path, uint32 access, uint32 share, void *security, uint32 disposition, uint32 flags, intptr_t template)");
   const GetCurrentProcess: () => number = kernel32.func("intptr_t __stdcall GetCurrentProcess()");
   const GetLastError: () => number = kernel32.func("uint32 __stdcall GetLastError()");
+  const GetLogicalDrives: () => number = kernel32.func("uint32 __stdcall GetLogicalDrives()");
   const LocalFree: (memory: Pointer) => Pointer | null = kernel32.func("void * __stdcall LocalFree(void *memory)");
   const OpenProcess: (access: number, inherit: number, pid: number) => number = kernel32.func("intptr_t __stdcall OpenProcess(uint32 access, int inherit, uint32 pid)");
   const SetProcessInformation: (process: number, informationClass: number, state: { Version: number; ControlMask: number; StateMask: number }, size: number) => number =
@@ -141,6 +146,7 @@ function createBindings(koffi: Koffi): WindowsNative {
 
   let CfGetSyncRootInfoByPath: ((path: string, infoClass: number, info: Buffer, length: number, returned: [number]) => number) | undefined;
   let CfSetPinState: ((handle: number, state: number, flags: number, overlapped: null) => number) | undefined;
+  let WNetGetConnectionW: ((local: string, remote: Buffer, length: [number]) => number) | undefined;
 
   function withKey<T>(root: RegistryRoot, key: string, read: (handle: number) => T): T | null {
     const handle: [number] = [0];
@@ -248,6 +254,26 @@ function createBindings(koffi: Koffi): WindowsNative {
       if (!GetWindowRect(window, rect)) return null;
       const { left = 0, top = 0, right = 0, bottom = 0 } = rect;
       return { x: left, y: top, width: right - left, height: bottom - top };
+    },
+
+    networkDrives() {
+      WNetGetConnectionW ??= (mpr ??= koffi.load("mpr.dll")).func("uint32 __stdcall WNetGetConnectionW(str16 local, void *remote, _Inout_ uint32 *length)");
+      const drives: { drive: string; address: string }[] = [];
+      const letters = GetLogicalDrives();
+      for (let index = 0; index < 26; index++) {
+        if (!(letters & (1 << index))) continue;
+        const drive = `${String.fromCharCode(65 + index)}:`;
+        let remote = Buffer.alloc(1024);
+        for (;;) {
+          // In characters; a local drive answers ERROR_NOT_CONNECTED.
+          const length: [number] = [remote.length / 2];
+          const status = WNetGetConnectionW(drive, remote, length);
+          if (status === ERROR_MORE_DATA) { remote = Buffer.alloc((length[0] + 1) * 2); continue; }
+          if (status === ERROR_SUCCESS || status === ERROR_CONNECTION_UNAVAIL) drives.push({ drive, address: remote.toString("utf16le").replace(/\0[\s\S]*$/, "") });
+          break;
+        }
+      }
+      return drives;
     },
   };
 }

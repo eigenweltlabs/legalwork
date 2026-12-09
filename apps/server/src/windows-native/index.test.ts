@@ -42,4 +42,6 @@ test.skipIf(process.platform !== "win32")("reads Windows facts without starting 
     expect(() => native.pinCloudEntry(join(local, "missing"))).toThrow();
   } finally { await rm(local, { recursive: true, force: true }); }
   expect(native.keepProcessAtFullSpeed(0)).toBe(false);
+  // Local drives are no mapped network drives.
+  expect(native.networkDrives().some(({ drive }) => drive === "C:")).toBe(false);
 });
