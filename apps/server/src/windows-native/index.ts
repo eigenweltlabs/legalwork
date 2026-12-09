@@ -37,6 +37,8 @@ export type WindowsNative = {
   foregroundWindowBounds(): WindowBounds | null;
   /** This sign-in's mapped network drives: each letter (`T:`) and the address Windows has for it, also while its server is away. */
   networkDrives(): { drive: string; address: string }[];
+  /** Hides a file from Explorer (or shows it again). Whether it is so now; false when Windows refused or the file is gone. */
+  setFileHidden(path: string, hidden: boolean): boolean;
 };
 
 const require = createRequire(import.meta.url);
@@ -65,6 +67,9 @@ const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_MORE_DATA = 234;
 const ERROR_NO_MORE_ITEMS = 259;
 const ERROR_CONNECTION_UNAVAIL = 1201;
+const FILE_ATTRIBUTE_HIDDEN = 0x2;
+const FILE_ATTRIBUTE_NORMAL = 0x80;
+const INVALID_FILE_ATTRIBUTES = 0xffffffff;
 const REG_SZ = 1;
 const REG_EXPAND_SZ = 2;
 // HRESULT_FROM_WIN32 for: not under a sync root, file or path missing, and
@@ -119,6 +124,8 @@ function createBindings(koffi: Koffi): WindowsNative {
   const GetCurrentProcess: () => number = kernel32.func("intptr_t __stdcall GetCurrentProcess()");
   const GetLastError: () => number = kernel32.func("uint32 __stdcall GetLastError()");
   const GetLogicalDrives: () => number = kernel32.func("uint32 __stdcall GetLogicalDrives()");
+  const GetFileAttributesW: (path: string) => number = kernel32.func("uint32 __stdcall GetFileAttributesW(str16 path)");
+  const SetFileAttributesW: (path: string, attributes: number) => number = kernel32.func("int __stdcall SetFileAttributesW(str16 path, uint32 attributes)");
   const LocalFree: (memory: Pointer) => Pointer | null = kernel32.func("void * __stdcall LocalFree(void *memory)");
   const OpenProcess: (access: number, inherit: number, pid: number) => number = kernel32.func("intptr_t __stdcall OpenProcess(uint32 access, int inherit, uint32 pid)");
   const SetProcessInformation: (process: number, informationClass: number, state: { Version: number; ControlMask: number; StateMask: number }, size: number) => number =
@@ -274,6 +281,15 @@ function createBindings(koffi: Koffi): WindowsNative {
         }
       }
       return drives;
+    },
+
+    setFileHidden(path, hidden) {
+      const attributes = GetFileAttributesW(path) >>> 0;
+      if (attributes === INVALID_FILE_ATTRIBUTES) return false;
+      if (Boolean(attributes & FILE_ATTRIBUTE_HIDDEN) === hidden) return true;
+      // NORMAL stands alone: it is what a file without any other attribute has.
+      const next = hidden ? (attributes & ~FILE_ATTRIBUTE_NORMAL) | FILE_ATTRIBUTE_HIDDEN : (attributes & ~FILE_ATTRIBUTE_HIDDEN) || FILE_ATTRIBUTE_NORMAL;
+      return SetFileAttributesW(path, next >>> 0) !== 0;
     },
   };
 }

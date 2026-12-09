@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ProjectFolderLocation, ProjectRemote, ProjectRemoteFolder, ProjectSharedFolder } from "@legalwork/types/workspace";
 import { cloudPlace, cloudRoots, type CloudRoot } from "./cloud-folder.js";
 import { folderLocation, networkMounts, type Share } from "./folder-location.js";
+import { windowsNative } from "./windows-native/index.js";
 import { projectSharedFolderSchema, SHARED_FOLDER_CONNECTION } from "./project-schema.js";
 import { readProjectDetails, updateProjectSharedFolders } from "./project-store.js";
 import { workspaceContentPath } from "./project-storage.js";
@@ -260,15 +261,26 @@ export async function folderMarker(path: string): Promise<string[]> {
   }
 }
 
+/**
+ * Keeps a folder's marker out of sight in Explorer, where a leading dot does
+ * not hide a file. Some sync apps then leave it out (shared-folders docs);
+ * colleagues' computers find such a folder by where it is.
+ */
+export function hideFolderMarker(path: string): void {
+  windowsNative()?.setFileHidden(join(path, FOLDER_MARKER), true);
+}
+
 /** Marks a folder shared from this computer as the connection's. Best effort: a folder that takes no marker is still found by where it is. */
 export async function markSharedFolder(path: string, connectionId: string): Promise<void> {
   const known = await folderMarker(path);
-  if (known.includes(connectionId)) return;
+  if (known.includes(connectionId)) return hideFolderMarker(path);
   const temporary = join(path, `${FOLDER_MARKER}.${randomUUID()}.tmp`);
   try {
     const marker = { about: "LegalWork recognizes this shared folder on colleagues' computers by this file. Leave it in place.", connections: [...known, connectionId].slice(-50) };
     await writeFile(temporary, `${JSON.stringify(marker, null, 2)}\n`, { flag: "wx" });
+    // The new file replaces a hidden one but comes visible.
     await rename(temporary, join(path, FOLDER_MARKER));
+    hideFolderMarker(path);
   } finally {
     await rm(temporary, { force: true });
   }
@@ -297,7 +309,12 @@ export async function locateSharedFolder(folder: ProjectSharedFolder, places?: P
   const found: string[] = [];
   for (const candidate of await candidatesOf(folder, known)) if (await isDirectory(candidate)) found.push(candidate);
   const likely = await likelySharedFolders(folder, known);
-  for (const candidate of [...found, ...likely]) if ((await folderMarker(candidate)).includes(folder.id)) return { at: candidate };
+  for (const candidate of [...found, ...likely]) {
+    if (!(await folderMarker(candidate)).includes(folder.id)) continue;
+    // A marker arrives from a Mac as a plain file: out of sight here too.
+    hideFolderMarker(candidate);
+    return { at: candidate };
+  }
   const at = found.find((candidate) => certainHere(folder, candidate, known));
   if (at) return { at };
   const maybe = found[0] ?? likely[0];
