@@ -9,6 +9,8 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { useLocale } from "../../i18n/use-locale";
 import { captureAnalyticsEvent, initAnalytics } from "../../app/lib/analytics";
 import { captureRelayedAppError, initErrorAnalytics } from "../../app/lib/app-error";
+import { AppAgentActions } from "../domains/apps/app-agent";
+import { AppCheckRunner } from "../domains/apps/app-check-runner";
 import { AppErrorBoundary } from "./app-error-boundary";
 import { NewProvidersListener } from "./new-providers-listener";
 import { OrgPolicyRoot } from "../domains/connections/org-policy-ui";
@@ -99,6 +101,8 @@ export function AppRoot() {
               <Route path="/wikis" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
               <Route path="/wikis/:workspaceId" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
               <Route path="/wikis/:workspaceId/session/:sessionId" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
+              <Route path="/apps" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
+              <Route path="/apps/:appId" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
               <Route
                 path="/evals"
                 element={
@@ -183,6 +187,7 @@ export function AppRoot() {
               <Route path="/" element={<Navigate to="/home" replace />} />
               <Route path="*" element={<Navigate to="/home" replace />} />
           </Routes>
+          <AppAgentActions />
           </DocumentRuntimeProvider>
         </LegalworkControlProvider>
         </AppMenuProvider>
@@ -198,6 +203,7 @@ export function AppRoot() {
         true app-level signal.
       */}
       <NewProvidersListener />
+      <AppCheckRunner />
       <TaskNotificationsListener />
       <RequestNotificationsListener />
       <OrgPolicyRoot />

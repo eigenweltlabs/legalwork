@@ -32,7 +32,9 @@ export type EigenweltHubKind =
   | "plugin"
   | "integration"
   | "preset"
-  | "review_set";
+  | "review_set"
+  // A LegalWork app (apps/firm.ts): listed only by its own kind, never with `?all=1`.
+  | "app";
 
 export type EigenweltHubItem = {
   id: string;
@@ -467,8 +469,10 @@ async function hubRequest(
   const json: unknown = text ? safeParseJson(text) : null;
   if (!response.ok) {
     const detail = errorMessageFrom(json) || (json === null ? text.trim().slice(0, 500) : "");
+    // What the hub answered, for a caller that tells its refusals apart.
+    const upstream = { status: response.status, code: errorCodeFrom(json) };
     if (response.status === 403) {
-      throw new ApiError(403, "hub_forbidden", detail || "Your firm's subscription does not allow this hub action.");
+      throw new ApiError(403, "hub_forbidden", detail || "Your firm's subscription does not allow this hub action.", upstream);
     }
     if (response.status === 413) {
       throw new ApiError(413, "hub_payload_too_large", detail || "The hub item is too large (limit 20 MiB).");
@@ -479,7 +483,7 @@ async function hubRequest(
     if (response.status === 429) {
       throw new ApiError(429, "hub_rate_limited", detail || "Too many hub requests. Please try again shortly.");
     }
-    throw new ApiError(502, "hub_request_failed", detail || `The hub request failed (HTTP ${response.status}).`);
+    throw new ApiError(502, "hub_request_failed", detail || `The hub request failed (HTTP ${response.status}).`, upstream);
   }
   return json;
 }
@@ -490,6 +494,11 @@ function safeParseJson(text: string): unknown {
   } catch {
     return null;
   }
+}
+
+function errorCodeFrom(json: unknown): string | null {
+  const code: unknown = json && typeof json === "object" ? Reflect.get(json, "code") ?? Reflect.get(json, "error") : null;
+  return typeof code === "string" ? code : null;
 }
 
 function errorMessageFrom(json: unknown): string {

@@ -85,6 +85,7 @@
     "smb3-client": "0.2.0",
     "smol-toml": "1.8.0",
     "ssh2-sftp-client": "^12.1.1",
+    "sucrase": "3.35.1",
     "tldts": "7.0.30",
     "webdav": "^5.10.0",
     "ws": "^8.19.0",

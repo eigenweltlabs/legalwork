@@ -30,7 +30,7 @@ import {
 } from "../contract/index.ts";
 import { parentRecords, readSyncPage, recordsById } from "./sync-page.ts";
 import { syncProjection, supportsLegacyField, viewUsesOrderedLists } from "./sync-compatibility.ts";
-import { withBackOfficeRevisions } from "./revision-history.ts";
+import { attributeToAgent, withBackOfficeRevisions } from "./revision-history.ts";
 import {
   backOfficeFiles,
   backOfficeModels,
@@ -162,6 +162,7 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
     const accepted: string[] = [],
       conflicts: { id: string; message: string }[] = [];
     for (const change of input.changes) {
+      await attributeToAgent(tx, change.agentId ?? null);
       const hash = createHash("sha256")
         .update(JSON.stringify(change))
         .digest("hex");
@@ -510,6 +511,8 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
         break;
       }
     }
+    // The model and views are written once for the whole batch, as the member's.
+    if (input.changes.length) await attributeToAgent(tx, null);
     if (accepted.length || model.revision !== root.revision)
       await tx
         .update(backOfficeModels)

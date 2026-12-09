@@ -20,7 +20,7 @@ import type { ServerConfig } from "./types.js";
  * watches that end when its stream ends (live-subscriptions.ts).
  */
 
-type Change = "backOffice" | "projects" | "projectNotes" | "tasks" | "policy" | "hub" | "sessions" | "approvals" | "groups" | "reload" | "reviews" | "suggestions" | "sandbox" | "views" | "queues" | "engine" | "files" | "wiki" | "reminders" | "stopwatch";
+type Change = "backOffice" | "projects" | "projectNotes" | "tasks" | "policy" | "hub" | "sessions" | "approvals" | "groups" | "reload" | "reviews" | "suggestions" | "sandbox" | "views" | "queues" | "engine" | "files" | "wiki" | "reminders" | "stopwatch" | "apps";
 
 /** Changes close together go as one event: a round that brought ten notes reloads once. */
 const COALESCE_MS = 250;

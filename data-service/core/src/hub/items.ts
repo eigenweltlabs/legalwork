@@ -6,6 +6,8 @@
 // the way a share from LegalWork does: the whole server entry, secret
 // included, which LegalWork installs. The payload says how members get in
 // (`access`), so the secret is read back when the rest of it changes.
+//
+// And the one shape checked on a share from LegalWork: an app's.
 import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -13,6 +15,7 @@ import { db, type db as Db } from "../db/client.ts";
 import { dataDirUsers, hubItems, hubSecrets } from "../db/schema.ts";
 import { HUB_MAX_ITEMS_PER_ORG, HUB_MAX_PAYLOAD_BYTES, HUB_MAX_STORAGE_BYTES_PER_ORG, formatMiB } from "./limits.ts";
 import type { AddableKind } from "./kinds.ts";
+import { decodeJsonBody } from "./request.ts";
 import { findSecretInPayload } from "./sanitize.ts";
 import { encryptSecret, normalizeAllow } from "../secrets/crypto.ts";
 
@@ -50,6 +53,39 @@ const SkillSchema = z.object({
 const PromptSetSchema = z.object({
   set: z.object({ name: z.string().min(1), language: z.enum(["en", "de"]), columns: z.array(z.unknown()).min(1) }).passthrough(),
 });
+// A LegalWork app: its source files, the manifest `app.json` at the root. As
+// AppPackageSchema and AppIdSchema of LegalWork's packages/types (apps.ts).
+const APP_MAX_FILES = 200;
+const AppPackageSchema = z.strictObject({
+  files: z.array(z.strictObject({
+    path: z.string().max(200).regex(/^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/),
+    contentBase64: z.string(),
+  })).min(1).max(APP_MAX_FILES),
+});
+const AppManifestSchema = z.object({ id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/) });
+
+/**
+ * Refuses an app LegalWork shares unless it is its files with one manifest at
+ * the root, whose `id` is the item's name. Only its structure: every LegalWork
+ * that installs it checks and compiles it again.
+ */
+export function requireAppPackage(name: string, payload: unknown): void {
+  const parsed = AppPackageSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new HubItemError(400, "invalid_payload", `an app is { files: [{ path, contentBase64 }] } with 1 to ${APP_MAX_FILES} files, each at a relative path`);
+  }
+  const manifests = parsed.data.files.filter((file) => file.path === "app.json");
+  if (manifests.length !== 1) throw new HubItemError(400, "invalid_app_manifest", "an app has exactly one app.json, at its root");
+  let manifest: z.infer<typeof AppManifestSchema>;
+  try {
+    manifest = AppManifestSchema.parse(decodeJsonBody(Buffer.from(manifests[0].contentBase64, "base64")));
+  } catch {
+    throw new HubItemError(400, "invalid_app_manifest", "app.json is not a JSON object with the app's id (3 to 64 lowercase letters, digits and hyphens)");
+  }
+  if (manifest.id !== name) {
+    throw new HubItemError(400, "app_id_mismatch", `an app is shared under its id: app.json says "${manifest.id}", the item is named "${name}"`);
+  }
+}
 
 /** A connector's payload, or null when it is none (a share from LegalWork it cannot read). */
 export function connectorOf(payload: unknown): Connector | null {

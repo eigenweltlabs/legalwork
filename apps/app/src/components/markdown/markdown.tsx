@@ -2,7 +2,7 @@ import { useViewPortals } from "@/react-app/domains/views/view-portals";
 import { useViewHost } from "@/react-app/domains/views/view-host";
 import { parseViewReference, viewPanelTab } from "@/react-app/domains/views/view-reference";
 import { usePanelTabDestination, useRequestOpenTask, useRequestPanelTab } from "@/react-app/domains/session/panel/panel-tab-destination";
-import { projectViewTab } from "@/react-app/domains/session/panel/panel-tab-store";
+import { appPanelTab, projectViewTab } from "@/react-app/domains/session/panel/panel-tab-store";
 import { isBackOfficePath } from "@/react-app/domains/back-office/back-office-navigation";
 /** @jsxImportSource react */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
@@ -41,7 +41,7 @@ import {
 } from "./legalmemory-ref";
 import { t } from "@/i18n";
 import { parseTaskLink } from "@/react-app/domains/tasks/task-reference";
-import { parseWorkspaceSessionLink } from "@/react-app/shell/workspace-routes";
+import { appPageId, parseWorkspaceSessionLink } from "@/react-app/shell/workspace-routes";
 import { parseAppLink, requestAppLink } from "@/lib/app-link";
 
 function escapeHtml(value: string) {
@@ -445,9 +445,12 @@ function MarkdownBlockInner({
         event.preventDefault(); event.stopPropagation();
         const href = appLink.dataset.legalworkAppLink ?? "";
         const path = parseAppLink(href);
+        const appId = path ? appPageId(path) : null;
         if (workspaceDestination && path && isBackOfficePath(path)) {
           requestViewTab(projectViewTab("back-office", t("sidebar.backOffice"), path), { besideChat: true });
-        } else requestAppLink(href);
+          // In a project an app opens beside the chat, like a record; its page of its own is for the sidebar and the App library.
+        } else if (workspaceDestination && appId) requestViewTab(appPanelTab(appId, appLink.textContent?.trim() || appId), { besideChat: true });
+        else requestAppLink(href);
         return;
       }
 

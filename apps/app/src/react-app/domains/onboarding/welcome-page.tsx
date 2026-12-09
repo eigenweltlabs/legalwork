@@ -13,23 +13,65 @@ import { FolderKindIcon, driveOf, useFolderPicker, type PickedFolder } from "../
 import { useProjectTemplateCatalog } from "../workspace/project-template-catalog";
 import { ProjectTemplateSelect } from "../workspace/project-template-select";
 import { useProjectDefaultsStore } from "../workspace/project-defaults-store";
-import { StepDots } from "./onboarding-cover";
+import { CoverBackButton, StepDots } from "./onboarding-cover";
+import type { OnboardingProgress } from "./onboarding-steps";
 
 export type ProjectCreatePhase = "project" | "engine";
 
-type WelcomePageProps = {
-  client?: LegalworkServerClient | null;
+/** The first screen: what follows, and the analytics choice. */
+export function WelcomePage(props: {
+  onStart: () => Promise<void>;
   onRetryConnection?: () => void;
+  connected: boolean;
+  busy?: boolean;
+  error?: string | null;
+  progress: OnboardingProgress;
+  analyticsEnabled: boolean;
+  onAnalyticsChange: (enabled: boolean) => void;
+}) {
+  return (
+    <Page className="fixed inset-0 z-40 h-dvh overflow-y-auto bg-background" data-testid="welcome-onboarding">
+      <PageTitlebarRegion />
+      <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col px-6 pb-6 pt-12 sm:pb-8">
+        <main className="mx-auto flex w-full max-w-[400px] flex-1 items-center py-12">
+          <div className="w-full">
+            <StepDots step={props.progress.step} total={props.progress.total} />
+            <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.title")}</h1>
+            <p className="mt-3 text-[14px] leading-[1.6] text-dls-secondary">{t("welcome.intro")}</p>
+            {props.error ? <p role="alert" className="mt-6 text-sm leading-relaxed text-destructive">{props.error}{!props.connected && props.onRetryConnection ? <Button type="button" variant="link" onClick={props.onRetryConnection}>{t("projects.templates.reload")}</Button> : null}</p> : null}
+            <div className="mt-8">
+              <Button type="button" size="lg" className="h-11 w-full justify-center rounded-lg" disabled={props.busy} onClick={() => void props.onStart()}>
+                {props.busy ? <><Loader2 className="animate-spin" />{t("welcome.preparing")}</> : t("welcome.get_started")}
+              </Button>
+              <p role="status" aria-live="polite" className={props.busy ? "mt-3 text-center text-xs leading-5 text-muted-foreground" : "sr-only"}>
+                {props.busy ? t("welcome.project_preparing") : null}
+              </p>
+            </div>
+          </div>
+        </main>
+        <footer className="flex justify-center">
+          <label className="flex cursor-pointer items-start gap-3 text-xs leading-5 text-muted-foreground">
+            <Switch aria-label={t("welcome.analytics_aria")} checked={props.analyticsEnabled} onCheckedChange={props.onAnalyticsChange} disabled={props.busy} className="data-checked:border-transparent data-checked:bg-foreground" />
+            {t("welcome.analytics_body")}
+          </label>
+        </footer>
+      </div>
+    </Page>
+  );
+}
+
+type ProjectStepProps = {
+  client?: LegalworkServerClient | null;
   onCreateProject: (input: CreateProjectInput) => Promise<void>;
+  onBack?: () => void;
   busy?: boolean;
   busyPhase?: ProjectCreatePhase | null;
   error?: string | null;
-  totalSteps: number;
-  analyticsEnabled: boolean;
-  onAnalyticsChange: (enabled: boolean) => void;
+  progress: OnboardingProgress;
 };
 
-export function WelcomePage(props: WelcomePageProps) {
+/** The last step: the member's first project, where LegalWork then opens. */
+export function ProjectStep(props: ProjectStepProps) {
   const id = useId();
   const catalog = useProjectTemplateCatalog(props.client ?? null);
   const defaultTemplateId = useProjectDefaultsStore((state) => state.defaultTemplateId);
@@ -50,13 +92,12 @@ export function WelcomePage(props: WelcomePageProps) {
   return (
     <Page className="fixed inset-0 z-40 h-dvh overflow-y-auto bg-background" data-testid="project-onboarding">
       <PageTitlebarRegion />
-      <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col px-6 pb-6 pt-12 sm:pb-8">
-        <main className="mx-auto flex w-full max-w-[400px] flex-1 items-center py-12">
+      <div className="mx-auto flex min-h-full w-full max-w-[448px] flex-col px-6 pb-6 pt-12 sm:pb-8">
+        <main className="flex w-full flex-1 items-center py-12">
           <div className="w-full">
-            <div aria-label={t("welcome.project_step", { total: String(props.totalSteps) })}>
-              <StepDots step={1} total={props.totalSteps} />
-            </div>
+            <StepDots step={props.progress.step} total={props.progress.total} />
             <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.project_title")}</h1>
+            <p className="mt-3 text-[14px] leading-[1.6] text-dls-secondary">{t("welcome.project_description")}</p>
             <form className="mt-8 space-y-6" aria-busy={props.busy} onSubmit={(event) => {
               event.preventDefault();
               if (disabled || !catalog.ready || !name.trim()) return;
@@ -93,7 +134,7 @@ export function WelcomePage(props: WelcomePageProps) {
               </fieldset>
               {props.client && picker.dialog}
               {catalog.isError ? <p role="alert" className="text-sm text-destructive">{t("projects.templates.load_failed")} <Button type="button" variant="link" onClick={() => void catalog.refetch()}>{t("projects.templates.reload")}</Button></p> : null}
-              {error ? <p role="alert" className="text-sm leading-relaxed text-destructive">{error}{!props.client && props.onRetryConnection ? <Button type="button" variant="link" onClick={props.onRetryConnection}>{t("projects.templates.reload")}</Button> : null}</p> : null}
+              {error ? <p role="alert" className="text-sm leading-relaxed text-destructive">{error}</p> : null}
               <div className="pt-2">
                 <Button type="submit" size="lg" className="h-11 w-full justify-center rounded-lg" disabled={disabled || !catalog.ready || !name.trim()}>
                   {props.busy ? <><Loader2 className="animate-spin" />{t("projects.creating")}</> : t("welcome.project_create")}
@@ -105,12 +146,11 @@ export function WelcomePage(props: WelcomePageProps) {
             </form>
           </div>
         </main>
-        <footer className="flex justify-center">
-          <label className="flex cursor-pointer items-start gap-3 text-xs leading-5 text-muted-foreground">
-            <Switch aria-label={t("welcome.analytics_aria")} checked={props.analyticsEnabled} onCheckedChange={props.onAnalyticsChange} disabled={disabled} className="data-checked:border-transparent data-checked:bg-foreground" />
-            {t("welcome.analytics_body")}
-          </label>
-        </footer>
+        {props.onBack ? (
+          <footer className="flex min-h-9 items-center">
+            <CoverBackButton label={t("onboarding.back")} disabled={disabled} onClick={props.onBack} />
+          </footer>
+        ) : null}
       </div>
     </Page>
   );

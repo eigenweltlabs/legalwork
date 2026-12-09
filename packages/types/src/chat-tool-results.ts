@@ -12,6 +12,9 @@ import { AssistantDelegationResultSchema, AssistantNameResultSchema, AssistantRe
 const callSchema = z.object({ tool: z.string(), status: z.enum(["running", "completed", "error"]), input: z.unknown().optional() });
 const email = z.object({ draft: EmailDraftSchema.extend({ subject: EmailDraftSchema.shape.subject.unwrap() }) });
 const calendar = z.object({ draft: CalendarEventDraftSchema });
+// An app the agent builds or changes: the card reads where it stands from the registry, so the result needs only the app.
+const appBrief = z.object({ id: z.string().min(1), name: z.string() });
+const appIssues = z.array(z.object({ severity: z.enum(["error", "warning"]), code: z.string(), message: z.string() }));
 const schemas: Record<string, z.ZodType> = {
   legalwork_assistant_share_file: AssistantSharedFileResultSchema,
   legalwork_assistant_delegate: AssistantDelegationResultSchema,
@@ -26,7 +29,11 @@ const schemas: Record<string, z.ZodType> = {
   legalwork_task_create: z.object({ ok: z.literal(true), task: z.object({ id: z.string().min(1), title: z.string().nullable().optional(), origin: z.enum(["desktop", "intake"]) }) }),
   wiki_suggest: z.object({ suggestion: WikiSuggestionSchema }), wiki_suggestion_update: z.object({ suggestion: WikiSuggestionSchema }), wiki_write: z.object({ suggestion: WikiSuggestionSchema }),
   view_create: ViewPreviewSchema, view_update: ViewPreviewSchema, view_read: z.object({ view: ViewRecordSchema }),
+  legalwork_app_register: z.object({ ok: z.boolean(), saved: z.boolean().optional(), app: appBrief.nullable(), issues: appIssues }),
+  legalwork_app_copy: z.object({ ok: z.literal(true), app: appBrief, path: z.string() }),
 };
+/** Tools whose card shows a call that did not succeed too: what is wrong, not a success. */
+const CARDS_OF_FAILURES = ["legalwork_assistant_delegate", "legalwork_app_register"];
 
 function schemaFor(tool: string, input: unknown) {
   if (tool === "legalwork_assistant_briefing") return z.object({ action: z.literal("create") }).safeParse(input).success ? z.object({ task: ScheduledTaskSchema }) : undefined;
@@ -44,7 +51,7 @@ export function chatToolResult(tool: string, input: unknown, output: unknown): u
   if (payload && typeof payload === "object" && "result" in payload) payload = payload.result;
   const failed = Boolean(output && typeof output === "object" && "ok" in output && output.ok === false)
     || Boolean(payload && typeof payload === "object" && "ok" in payload && payload.ok === false);
-  if (failed && tool !== "legalwork_assistant_delegate") return;
+  if (failed && !CARDS_OF_FAILURES.includes(tool)) return;
   const schema = tool === "legalwork_assistant_react" ? AssistantReactionResultSchema : schemaFor(tool, input);
   const parsed = schema?.safeParse(payload);
   return parsed?.success ? parsed.data : undefined;
@@ -92,7 +99,7 @@ export function codeModeWidgetResults(callId: string, metadata: Record<string, u
       // An unconfirmed delegation has a real created chat and a warning card.
       // Other failed results must never become successful-looking widgets.
       const index = calls.findIndex(call => call.status === "completed"
-        && (!failed || call.tool === "legalwork_assistant_delegate" && payload && typeof payload === "object" && "ok" in payload && payload.ok === false)
+        && (!failed || CARDS_OF_FAILURES.includes(call.tool) && payload && typeof payload === "object" && "ok" in payload && payload.ok === false)
         && schemaFor(call.tool, call.input)?.safeParse(payload).success);
       if (index < 0) continue;
       const [call] = calls.splice(index, 1);

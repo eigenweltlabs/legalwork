@@ -17,7 +17,7 @@ const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { defaultProjectTemplates } = await import("@legalwork/types/workspace");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
-const { WelcomePage } = await import("../../src/react-app/domains/onboarding/welcome-page");
+const { ProjectStep } = await import("../../src/react-app/domains/onboarding/welcome-page");
 const { useProjectDefaultsStore } = await import("../../src/react-app/domains/workspace/project-defaults-store");
 const { t, setLocale } = await import("../../src/i18n");
 
@@ -50,7 +50,7 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
   const root = createRoot(host);
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter>
-    <WelcomePage client={client} totalSteps={7} analyticsEnabled={false} onAnalyticsChange={() => {}} onCreateProject={async (input) => { created.push(input); }} />
+    <ProjectStep client={client} progress={{ step: 7, total: 7 }} onCreateProject={async (input) => { created.push(input); }} />
   </MemoryRouter></QueryClientProvider>));
   await settle();
   await act(async () => {

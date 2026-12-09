@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AudioStep } from "../src/react-app/domains/onboarding/audio-step";
 import { RecorderFlow, type RecorderFeature } from "../src/react-app/domains/onboarding/recorder-flow";
 import { useRecorderStore } from "../src/react-app/domains/recorder/recorder-store";
+import { onboardingProgress } from "../src/react-app/domains/onboarding/onboarding-steps";
 
 test("Recorder introduction keeps setup and permissions inside its dialog", () => {
   const initial = useRecorderStore.getInitialState();
@@ -48,16 +49,17 @@ test("configured recording setup remains reopenable without resetting permission
   expect(requirements.every(item => item.ready)).toBe(true);
 });
 
-const featureSteps: { feature: RecorderFeature; step: number; heading: string }[] = [
-  { feature: "meetings", step: 3, heading: "Record meetings." },
-  { feature: "dictation", step: 4, heading: "Dictate anywhere" },
+const featureSteps: { feature: RecorderFeature; stage: "audio" | "dictation"; step: number; heading: string }[] = [
+  { feature: "meetings", stage: "audio", step: 5, heading: "Record meetings." },
+  { feature: "dictation", stage: "dictation", step: 6, heading: "Dictate anywhere" },
 ];
-for (const { feature, step, heading } of featureSteps) {
-  test(`${feature} has its own progress point in the seven-step onboarding`, () => {
+for (const { feature, stage, step, heading } of featureSteps) {
+  test(`${feature} has its own progress point after the app choice`, () => {
     const html = renderToStaticMarkup(<RecorderFlow feature={feature} demo loading={false}
+      progress={onboardingProgress(stage, { desktop: true, recorder: true })}
       meetingRequirements={[]} dictationRequirements={[]} onBack={() => {}} onDone={() => {}} />);
     expect(html).toContain(heading);
-    expect(html).toContain('aria-valuemax="7"');
+    expect(html).toContain('aria-valuemax="9"');
     expect(html).toContain(`aria-valuenow="${step}"`);
   });
 }
