@@ -1,7 +1,7 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as os from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -19,6 +19,7 @@ import * as fileSync from "./project-file-sync.js";
 import type { IntakeClient } from "./eigenwelt-intake.js";
 import type { RemoteProject, RemoteProjectConnection } from "./eigenwelt-projects.js";
 import { ApiError } from "./errors.js";
+import { FOLDER_MARKER } from "./shared-folders.js";
 import { syncEventStream } from "./app-sync-events.js";
 import { checkCondition, conflict, entry, type StorageAdapter } from "./file-storage/common.js";
 import * as legalStorageClient from "./legal-storage/client.js";
@@ -2398,8 +2399,9 @@ describe("projects with folder connections (layout 2)", () => {
     expect(stored.items.size).toBe(0);
     expect([...stored.connections.values()]).toMatchObject([{ id: acme.id, kind: "cloud", name: "Acme",
       remote: { connectionId: "legalwork:shared-folder", connectionName: "Nextcloud", folder: { path: "Mandate/Acme" } } }]);
-    // On Anna's computer it stays her own folder.
+    // On Anna's computer it stays her own folder, marked for her colleagues' computers.
     expect((await readProjectDetails(akte.path)).folders?.[0]).toMatchObject({ kind: "local", path: annas, shared: true });
+    expect(JSON.parse(await readFile(join(annas, FOLDER_MARKER), "utf8"))).toMatchObject({ connections: [acme.id] });
 
     listed.mockResolvedValue([roots[1]]);
     await runProjectSync(member.config, { platform });
@@ -2451,6 +2453,12 @@ describe("projects with folder connections (layout 2)", () => {
     for (const wrong of [other, outside]) {
       await expect(chooseConnectionFolder(member.config, registered(member.config, copy.id), missing.id, wrong)).rejects.toMatchObject({ code: "project_shared_folder_mismatch" });
     }
+    // Renamed by someone since, it is still that folder by the marker Anna's computer wrote, which Nextcloud carried along.
+    const renamed = join(roots[1].root, "Acme (alt)");
+    await mkdir(renamed);
+    await copyFile(join(annas, FOLDER_MARKER), join(renamed, FOLDER_MARKER));
+    await chooseConnectionFolder(member.config, registered(member.config, copy.id), missing.id, renamed);
+    expect((await readProjectDetails(copy.path)).folders?.[0]).toMatchObject({ path: renamed });
     await chooseConnectionFolder(member.config, registered(member.config, copy.id), missing.id, bens);
     expect((await projectFolderStatuses(member.config, registered(member.config, copy.id))).folders).toMatchObject([{ state: "ready", localPath: bens }]);
     // The next round keeps Ben's choice; the firm never hears where his folder is.

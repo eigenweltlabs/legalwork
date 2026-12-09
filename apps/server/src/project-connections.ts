@@ -19,7 +19,7 @@ import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { noteConnectionChanges } from "./project-sync.js";
-import { driveReference, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
+import { driveReference, folderMarker, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
 import { folderLocation } from "./folder-location.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
@@ -360,7 +360,8 @@ export async function setConnectionShared(config: ServerConfig, workspace: Works
 /**
  * A colleague's folder on a network drive or in a sync app, on this computer:
  * the folder the user chose or confirmed, kept here only. It must be that
- * folder, by where it is in the drive or the sync app.
+ * folder: by where it is in the drive or the sync app, or by its marker
+ * (shared-folders.ts), which a folder moved or renamed since still has.
  */
 export async function chooseConnectionFolder(config: ServerConfig, workspace: WorkspaceInfo, id: string, input: string): Promise<WorkspaceInfo> {
   const folder = (await layoutTwo(workspace))?.folders?.find((entry) => entry.id === id);
@@ -368,7 +369,7 @@ export async function chooseConnectionFolder(config: ServerConfig, workspace: Wo
   if (!reference) throw notFound();
   const path = await canonicalFilePath(input.trim()).catch(() => "");
   if (!isAbsolute(path) || !(await isDirectory(path))) throw new ApiError(400, "project_folder_unavailable", "Choose an existing folder on this computer.");
-  if (!sameSharedFolder(reference, await folderLocation(path)))
+  if (!sameSharedFolder(reference, await folderLocation(path)) && !(await folderMarker(path)).includes(id))
     throw new ApiError(400, "project_shared_folder_mismatch", `This is another folder. Choose ${sharedAddress(reference)} on this computer.`);
   return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, path } : entry));
 }

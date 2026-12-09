@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { remoteFolderSchema, type ProjectSharedFolder } from "@legalwork/types/workspace";
 import { cloudPlace, cloudService } from "./cloud-folder.js";
-import { certainPlace, joinProjectRemote, locateSharedFolder, networkAddress, sameSharedFolder, sharedAddress, sharedFolderCandidates, sharedReference, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
+import { certainPlace, FOLDER_MARKER, folderMarker, joinProjectRemote, locateSharedFolder, markSharedFolder, networkAddress, sameSharedFolder, sharedAddress, sharedFolderCandidates, sharedReference, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
 
 function reference(location: Parameters<typeof sharedReference>[0], main: boolean): ProjectSharedFolder {
   const folder = sharedReference(location, main);
@@ -112,3 +112,27 @@ test("a folder is found only in the same service; Google Drive's top folder in a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a marked folder is surely the shared one, even in a personal place or under another name; marking adds, never doubles", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-shared-folders-")));
+  try {
+    const nextcloud = join(root, "Nextcloud-ben");
+    const places = { mounts: [], clouds: [{ service: "Nextcloud", root: nextcloud }] };
+    const acmeHere = reference({ kind: "cloud", service: "Nextcloud", path: "Mandate/Acme" }, true);
+    const here = join(nextcloud, "Mandate", "Acme"), alone = join(nextcloud, "Acme");
+    await mkdir(here, { recursive: true });
+    await mkdir(alone, { recursive: true });
+    expect(await locateSharedFolder(acmeHere, places)).toEqual({ maybe: here });
+    // The one shared on its own at the top of Ben's Nextcloud carries the marker: that one, for sure.
+    await markSharedFolder(alone, acmeHere.id);
+    expect(await locateSharedFolder(acmeHere, places)).toEqual({ at: alone });
+    await markSharedFolder(alone, acmeHere.id);
+    await markSharedFolder(alone, "another-connection");
+    expect(await folderMarker(alone)).toEqual([acmeHere.id, "another-connection"]);
+    expect(JSON.parse(await readFile(join(alone, FOLDER_MARKER), "utf8")).about).toContain("LegalWork");
+    expect(await folderMarker(here)).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+

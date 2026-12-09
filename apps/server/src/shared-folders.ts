@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { lstat, readdir, stat } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { z } from "zod";
 import type { ProjectFolderLocation, ProjectRemote, ProjectRemoteFolder, ProjectSharedFolder } from "@legalwork/types/workspace";
@@ -242,6 +242,39 @@ export async function findSharedFolder(folder: ProjectSharedFolder, places?: Pla
 }
 
 /**
+ * A shared folder's marker: a small hidden file LegalWork writes into a
+ * folder shared from a drive or sync app, naming the connections it is. The
+ * drive or sync app carries it to every colleague, so their computers know
+ * the folder for sure, wherever it is there and whatever its top folders are
+ * called. Not a document: never synced as one (hidden), never read as one.
+ */
+export const FOLDER_MARKER = ".legalwork-folder.json";
+const markerSchema = z.object({ connections: z.array(z.string().max(100)).max(200) });
+
+/** The connections a folder's marker names; none without a (readable) marker. */
+export async function folderMarker(path: string): Promise<string[]> {
+  try {
+    return markerSchema.parse(JSON.parse(await readFile(join(path, FOLDER_MARKER), "utf8"))).connections;
+  } catch {
+    return [];
+  }
+}
+
+/** Marks a folder shared from this computer as the connection's. Best effort: a folder that takes no marker is still found by where it is. */
+export async function markSharedFolder(path: string, connectionId: string): Promise<void> {
+  const known = await folderMarker(path);
+  if (known.includes(connectionId)) return;
+  const temporary = join(path, `${FOLDER_MARKER}.${randomUUID()}.tmp`);
+  try {
+    const marker = { about: "LegalWork recognizes this shared folder on colleagues' computers by this file. Leave it in place.", connections: [...known, connectionId].slice(-50) };
+    await writeFile(temporary, `${JSON.stringify(marker, null, 2)}\n`, { flag: "wx" });
+    await rename(temporary, join(path, FOLDER_MARKER));
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+/**
  * Whether a folder found where the reference points is surely that folder:
  * a share, or a firm-wide cloud area (certainPlace) on this computer too. A
  * personal area may hold someone else's folder of that name.
@@ -256,16 +289,18 @@ function certainHere(folder: ProjectSharedFolder, candidate: string, places: Pla
 
 /**
  * Where this computer has a colleague's folder: `at` when it is surely that
- * folder (a place that is the same for everyone), else `maybe`, a folder to
- * offer that may be it.
+ * folder (its marker names the connection, or it is at a place that is the
+ * same for everyone), else `maybe`, a folder to offer that may be it.
  */
 export async function locateSharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<{ at?: string; maybe?: string }> {
   const known = places ?? await sharedPlaces();
   const found: string[] = [];
   for (const candidate of await candidatesOf(folder, known)) if (await isDirectory(candidate)) found.push(candidate);
+  const likely = await likelySharedFolders(folder, known);
+  for (const candidate of [...found, ...likely]) if ((await folderMarker(candidate)).includes(folder.id)) return { at: candidate };
   const at = found.find((candidate) => certainHere(folder, candidate, known));
   if (at) return { at };
-  const maybe = found[0] ?? await likelySharedFolder(folder, known);
+  const maybe = found[0] ?? likely[0];
   return maybe ? { maybe } : {};
 }
 
@@ -275,16 +310,21 @@ export async function locateSharedFolder(folder: ProjectSharedFolder, places?: P
  * colleague's Nextcloud, say. Only to offer: it may be another of that name.
  */
 export async function likelySharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<string | undefined> {
-  if (folder.kind !== "cloud") return undefined;
+  return (await likelySharedFolders(folder, places))[0];
+}
+
+async function likelySharedFolders(folder: ProjectSharedFolder, places?: Places): Promise<string[]> {
+  if (folder.kind !== "cloud") return [];
   const wanted = segments(folder.path);
   const roots = (places ?? await sharedPlaces()).clouds.filter((cloud) => sameService(cloud.service, folder.service));
+  const found: string[] = [];
   for (let start = 1; start < wanted.length; start++) {
     for (const { root } of roots) {
       const candidate = join(root, ...wanted.slice(start));
-      if (await stat(candidate).then((info) => info.isDirectory(), () => false)) return candidate;
+      if (await isDirectory(candidate)) found.push(candidate);
     }
   }
-  return undefined;
+  return found;
 }
 
 /** LegalWork data an older app kept inside the folder. Such a folder is never taken over unasked: registering it would copy that data. */

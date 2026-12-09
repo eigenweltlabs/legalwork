@@ -27,7 +27,7 @@ import { isNetworkFolder } from "./folder-location.js";
 import { stopMirrors } from "./legal-storage/mirrors.js";
 import { connectionsChanged, layoutTwo, reviewDocumentPaths, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
 import { projectItemsStorage, type ProjectItemsIndex, type ReviewPaths } from "./project-items-storage.js";
-import { driveReference, findSharedProjectFolder, joinProjectRemote, shareProjectFolders, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
+import { driveReference, findSharedProjectFolder, joinProjectRemote, markSharedFolder, shareProjectFolders, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
 import { hashInWorker } from "./file-hash-worker.js";
@@ -461,6 +461,8 @@ async function pushConnection(config: ServerConfig, platform: ProjectSyncPlatfor
   if (!workspace || !folder?.shared) return;
   // A folder on a network drive or in a sync app goes as where it is, never its files: colleagues open it there.
   const reference = folder.kind === "local" && folder.path ? await driveReference(folder.path, id, position === 0) : undefined;
+  // Marked for colleagues' computers, which then know the folder for sure (shared-folders.ts).
+  if (reference && folder.path) await markSharedFolder(folder.path, id).catch((error: unknown) => console.warn("[project-sync] The shared folder could not be marked; colleagues find it by where it is.", error instanceof Error ? error.message : error));
   const connection: RemoteProjectConnection | undefined = folder.kind !== "local"
     ? { id, position, kind: folder.kind, name: folder.name, folderId: folder.folderId ?? null, remote: folder.remote ?? null }
     : reference ? { id, position, kind: "cloud", name: folder.name, folderId: null, remote: toRemoteFolder(reference) } : undefined;
