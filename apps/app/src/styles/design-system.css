@@ -372,9 +372,10 @@ html.legalwork-electron.legalwork-platform-mac .lw-window-navigation {
   border-right: 0;
   background: var(--lw-chat-sidebar-fill);
 }
-/* The right file sidebar mirrors the left one: same fill, type and ink, and the
-   white content gets rounded inner corners where it meets the panel. */
+/* The right file sidebar: white like the content, the left sidebar's type, and
+   a plain line between them. */
 .lw-workspace-shell .lw-right-sidebar {
+  --lw-right-sidebar-fill: var(--lw-canvas);
   position: relative;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   /* File names read in full ink; sizes and secondary labels one step softer. */
@@ -383,31 +384,24 @@ html.legalwork-electron.legalwork-platform-mac .lw-window-navigation {
   --muted-foreground: color-mix(in srgb, var(--lw-text-primary) 62%, var(--lw-chat-sidebar-fill));
   --sidebar-accent: color-mix(in srgb, var(--lw-text-primary) 5%, var(--lw-chat-sidebar-fill));
   --accent: var(--sidebar-accent);
-  --background: var(--lw-chat-sidebar-fill);
+  --background: var(--lw-right-sidebar-fill);
   color: var(--sidebar-foreground);
-  background: var(--lw-chat-sidebar-fill);
+  background: var(--lw-right-sidebar-fill);
 }
 .lw-workspace-shell .lw-right-sidebar > [data-file-sidebar] {
-  background: var(--lw-chat-sidebar-fill);
+  background: var(--lw-right-sidebar-fill);
 }
 /* "Add files" sits on the panel without a rule above it. */
 .lw-workspace-shell .lw-right-sidebar [data-file-sidebar-footer] {
   border-top-color: transparent;
 }
-/* One rounded box on the panel's left edge, reaching 1px past the surface's
-   top and bottom lines so the surface clips its straight edges away. */
 .lw-workspace-shell .lw-right-sidebar::before {
   content: "";
   position: absolute;
-  top: -1px;
-  bottom: -1px;
-  left: calc(1px - var(--lw-window-curve));
-  width: var(--lw-window-curve);
-  border: 1px solid var(--lw-border);
-  border-left: 0;
-  border-radius: 0 var(--lw-window-curve) var(--lw-window-curve) 0;
-  box-shadow: 0 0 0 var(--lw-window-curve) var(--lw-chat-sidebar-fill);
-  clip-path: inset(0);
+  inset-block: 0;
+  left: 0;
+  width: 1px;
+  background: var(--lw-border);
   pointer-events: none;
   z-index: 1;
 }
