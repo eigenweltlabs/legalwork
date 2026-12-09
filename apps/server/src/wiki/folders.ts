@@ -23,11 +23,20 @@ export const wikiFolderSchema = z.discriminatedUnion("kind", [z.object({ id, ...
 export const wikiFolderInputSchema = z.discriminatedUnion("kind", [z.object({ id: id.optional(), ...local }).strict(), z.object({ id: id.optional(), ...storage }).strict()]);
 export const MAX_WIKI_FOLDERS = 50;
 
-/** The folders as the agent uses them: one here by its real path, in a storage as chosen; each once, none in the wiki itself. */
-export async function settleWikiFolders(wiki: Pick<WikiRegistration, "root">, inputs: WikiFolderInput[]): Promise<WikiFolder[]> {
+/**
+ * The folders as the agent uses them: one here by its real path, in a storage as chosen; each once, none in the wiki itself.
+ * A folder the wiki has, unchanged, stays as it is, also while its drive is not connected.
+ */
+export async function settleWikiFolders(wiki: Pick<WikiRegistration, "root" | "folders">, inputs: WikiFolderInput[]): Promise<WikiFolder[]> {
   const wikiRoot = await realpath(wiki.root).catch(() => wiki.root);
   const settled: WikiFolder[] = [];
   for (const input of inputs.slice(0, MAX_WIKI_FOLDERS)) {
+    const kept = wiki.folders?.find((folder) => folder.id === input.id && folder.kind === input.kind && folder.path === input.path
+      && (folder.kind === "local" || (input.kind === "storage" && folder.rootId === input.rootId)));
+    if (kept) {
+      if (!settled.some((item) => item.id === kept.id)) settled.push({ ...kept, name: input.name });
+      continue;
+    }
     const folderId = input.id ?? randomUUID();
     if (input.kind === "storage") {
       const path = input.path.split("/").filter(Boolean).join("/");

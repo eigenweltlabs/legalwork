@@ -554,6 +554,12 @@ describe("A wiki's folders", () => {
     expect(kept.folders).toEqual([saved.folders![1]]);
     expect((await store.get(wiki.id)).folders).toEqual([saved.folders![1]]);
     await expect(store.update(wiki.id, { folders: [{ kind: "local", name: "Seiten", path: wiki.root }] })).rejects.toMatchObject({ code: "wiki_folder_in_wiki" });
+    // A folder the wiki has stays while its drive is away, so the other settings still save.
+    const away = join(root, "Laufwerk");
+    await mkdir(away);
+    const [onDrive] = (await store.update(wiki.id, { folders: [{ kind: "local", name: "Laufwerk", path: away }] })).folders!;
+    await rm(away, { recursive: true });
+    expect((await store.update(wiki.id, { folders: [onDrive], requireAgentApproval: false })).folders).toEqual([onDrive]);
     await expect(store.update(wiki.id, { folders: [{ kind: "local", name: "Fehlt", path: join(root, "Fehlt") }] })).rejects.toMatchObject({ code: "wiki_folder_missing" });
 
     await store.update(wiki.id, { folders: [{ kind: "local", name: "Quellen", path: sources }] });
