@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { changeScope } from './change-scope.mjs';
 import { changedPaths } from './sandbox-changes.mjs';
 import { engineTestFiles, engineTestSelection } from './run-engine-tests.mjs';
-import { isTestInput } from './test-dependencies.mjs';
+import { isTestFile, isTestInput, testDependencies } from './test-dependencies.mjs';
 
 const platforms = ['linux', 'darwin', 'win32'];
 const engineImplementation = /^(?:packages\/opencode-release\/|(?:docs\/)?patches\/[^/]*opencode|scripts\/ci\/(?:[^/]*(?:opencode|mac-engine|engine-reuse|engine-tests|production-engine)[^/]*)|\.github\/(?:workflows\/ci-(?:opencode|engine-tests)|actions\/setup-opencode\/)|apps\/server\/src\/(?:managed-opencode|engine-client|opencode-(?:connection|engine|proxy|client))(?:[./-]|$))/;
@@ -23,7 +23,7 @@ const macFile = /macos|darwin|entitlements\.plist$/;
 const linuxFile = /linux/;
 
 export function mergePlan(files, { engineDepsChanged = true, realTests = [], affectedEngineTests = [], engineInputsUnknown = false } = {}) {
-  const knownWorkspace = /^(?:apps\/(?:app|server|desktop|orchestrator)|packages\/(?:actaport-mcp|legalwork-ui-mcp|openui|types|ui|opencode-release))\//;
+  const knownWorkspace = /^(?:apps\/(?:app|server|desktop|orchestrator)|packages\/(?:actaport-mcp|app-kit|legalwork-ui-mcp|openui|types|ui|opencode-release))\//;
   const fallback = files === null || files.some(file => /^(?:apps|packages)\//.test(file) && !knownWorkspace.test(file));
   const paths = files ?? [];
   const fullEngine = fallback || engineInputsUnknown || paths.some(file => !file.endsWith('.md') && (engineImplementation.test(file)
@@ -83,26 +83,51 @@ export function hostChecks(files) {
   return [...checks].sort();
 }
 
-export function portableAreas(files) {
+/**
+ * `reaches(area, file)` says whether a changed workspace package file reaches the app
+ * (`app`, `server`) or the app kit (`app-kit`), from the graph that selects each app's
+ * tests (`packageReach`). Without it, every package file reaches all of them.
+ */
+export function portableAreas(files, reaches = () => true) {
   const areas = new Set();
   const add = (...items) => items.forEach(item => areas.add(item));
   for (const file of files) {
     if (file.endsWith('.md') || file === 'apps/server/src/core-skills.ts'
       || file.startsWith('docs/user-guide/')) continue;
     if (file.startsWith('packages/openui/')) add('openui');
+    // The kit compiles against the shared packages it depends on.
+    if (/^packages\/(?:types|ui)\//.test(file) && reaches('app-kit', file)) add('app-kit');
     if (file.startsWith('apps/app/') || file.startsWith('packages/ui/') || file.startsWith('packages/openui/')) add('app');
     else if (file.startsWith('apps/server/')) add('server');
     else if (file.startsWith('apps/desktop/') || file.startsWith('packages/actaport-mcp/')) add('desktop');
     else if (file.startsWith('apps/orchestrator/')) add('orchestrator');
     else if (file.startsWith('packages/types/')) add('app', 'server', 'desktop');
+    // The kit's own job type-checks it and runs its tests. The app and the server run only
+    // when they import or load the changed file; nothing outside the kit uses its tests.
+    else if (file.startsWith('packages/app-kit/')) add('app-kit', ...isTestFile(file) ? [] : ['app', 'server'].filter(area => reaches(area, file)));
     else if (file.startsWith('scripts/') || file.startsWith('.github/') || file.startsWith('packages/opencode-release/')) add('tooling');
-    else if (Object.values(changeScope([file])).every(Boolean)) add('app', 'server', 'desktop', 'orchestrator', 'tooling');
+    else if (Object.values(changeScope([file])).every(Boolean)) add('app', 'app-kit', 'server', 'desktop', 'orchestrator', 'tooling');
   }
   return [...areas].sort();
 }
 
-export function portableJobs(files) {
-  const areas = portableAreas(files);
+/**
+ * The `reaches` of `portableAreas` for these files, or none when they need no graph or it cannot be
+ * read. `ref` reads the graph at that revision, as the replay does for each historical PR head.
+ */
+export function packageReach(files, { root = process.cwd(), ref } = {}) {
+  if (!files.some(file => /^packages\/(?:app-kit|types|ui)\//.test(file) && !(file.startsWith('packages/app-kit/') && isTestFile(file)))) return undefined;
+  try {
+    const app = testDependencies('app', { root, ref }), server = testDependencies('server', { root, ref });
+    return (area, file) => area === 'app-kit' ? app.reaches(file, 'packages/app-kit/') : (area === 'app' ? app : server).reaches(file, `apps/${area}/`);
+  } catch (error) {
+    console.warn(`Cannot read the workspace graph, so changed packages select all their consumers: ${error.message}`);
+    return undefined;
+  }
+}
+
+export function portableJobs(files, reaches) {
+  const areas = portableAreas(files, reaches);
   const serverInputs = files.filter(file => /^(?:apps\/server\/|packages\/types\/)/.test(file));
   // Individual TS fixes normally have a small test set. Package and broad
   // changes can reach the entire portable suite. Each file runs on just one host.
@@ -143,7 +168,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     linux_arm: linuxArm,
     docx: docxDepsChanged || has(/(?:apps\/app\/.*(?:docx|word-addin|office-editor-boundary)|scripts\/docx|\.docx$|\.github\/workflows\/ci-docx|patches\/[^/]*docx)/),
     docs: has(/^(?:docs\/user-guide\/|scripts\/(?:gen-core-skills|help-)|apps\/server\/(?:src\/core-skills\.ts|resources\/core-opencode\/))/),
-    areas: JSON.stringify(portableJobs(files)), full_engine: plan.fullEngine, engine: native, sandbox: plan.targets.length > 0, targets: JSON.stringify(plan.targets),
+    areas: JSON.stringify(portableJobs(files, packageReach(files))), full_engine: plan.fullEngine, engine: native, sandbox: plan.targets.length > 0, targets: JSON.stringify(plan.targets),
     focused: JSON.stringify(plan.focused), host_checks: JSON.stringify(host),
     renderer: electron.includes('renderer'), electron: JSON.stringify(electron),
     windows_drafts: has(/(?:apps\/server\/src\/(?:email-drafts|calendar-event-drafts)\/|apps\/desktop\/.*(?:outlook|mail-draft|support-bundle|windows-update)|scripts\/test-drafts|scripts\/release\/windows-signing)/),

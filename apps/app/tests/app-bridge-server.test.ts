@@ -10,7 +10,8 @@ import { join } from "node:path";
 // database and task list are this test's and nobody else's.
 test("an app's calls reach LegalWork through the kit, the window's bridge and the server: deadlines, the calendar, tasks, the project's matter", async () => {
   const root = await mkdtemp(join(tmpdir(), "legalwork-app-e2e-")), script = join(root, "check.mjs");
-  const source = (path: string) => JSON.stringify(new URL(path, import.meta.url).href);
+  // Each module as a literal URL, so CI's test selection sees what this test loads (scripts/ci/test-dependencies.mjs).
+  const source = (url: URL) => JSON.stringify(url.href);
   await writeFile(script, `
     import { mkdir, writeFile } from "node:fs/promises";
     import { dirname, join } from "node:path";
@@ -28,18 +29,17 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
     } };
     globalThis.window = { parent, addEventListener: (type, listener) => { if (type === "message") listeners.add(listener); }, removeEventListener: (_type, listener) => listeners.delete(listener) };
 
-    const { startServer } = await import(${source("../../server/src/server.ts")});
-    const { createAppBridge } = await import(${source("../src/react-app/domains/apps/app-bridge.ts")});
-    const { createLegalworkServerClient } = await import(${source("../src/app/lib/legalwork-server.ts")});
-    const kit = ${source("../../../packages/app-kit/src/")};
-    const { connect, request } = await import(kit + "bridge.ts");
-    const { setContext } = await import(kit + "sdk/context.ts");
-    const { AppError } = await import(kit + "sdk/errors.ts");
-    const { db } = await import(kit + "sdk/db.ts");
-    const { tasks } = await import(kit + "sdk/tasks.ts");
-    const { calendar, deadlines } = await import(kit + "sdk/calendar.ts");
-    const { projects } = await import(kit + "sdk/projects.ts");
-    const { ui } = await import(kit + "sdk/ui.ts");
+    const { startServer } = await import(${source(new URL("../../server/src/server.ts", import.meta.url))});
+    const { createAppBridge } = await import(${source(new URL("../src/react-app/domains/apps/app-bridge.ts", import.meta.url))});
+    const { createLegalworkServerClient } = await import(${source(new URL("../src/app/lib/legalwork-server.ts", import.meta.url))});
+    const { connect, request } = await import(${source(new URL("../../../packages/app-kit/src/bridge.ts", import.meta.url))});
+    const { setContext } = await import(${source(new URL("../../../packages/app-kit/src/sdk/context.ts", import.meta.url))});
+    const { AppError } = await import(${source(new URL("../../../packages/app-kit/src/sdk/errors.ts", import.meta.url))});
+    const { db } = await import(${source(new URL("../../../packages/app-kit/src/sdk/db.ts", import.meta.url))});
+    const { tasks } = await import(${source(new URL("../../../packages/app-kit/src/sdk/tasks.ts", import.meta.url))});
+    const { calendar, deadlines } = await import(${source(new URL("../../../packages/app-kit/src/sdk/calendar.ts", import.meta.url))});
+    const { projects } = await import(${source(new URL("../../../packages/app-kit/src/sdk/projects.ts", import.meta.url))});
+    const { ui } = await import(${source(new URL("../../../packages/app-kit/src/sdk/ui.ts", import.meta.url))});
     connect();
 
     const root = process.env.XDG_CONFIG_HOME, folder = join(root, "project"), assistant = join(root, "assistant");

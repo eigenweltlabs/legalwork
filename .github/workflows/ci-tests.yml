@@ -397,7 +397,7 @@ jobs:
           bun-version: 1.4.4
       - uses: ./.github/actions/install-dependencies
         with:
-          filter: ${{ (matrix.area == 'app' || matrix.area == 'openui' || startsWith(matrix.area, 'server')) && fromJSON('"@legalwork/app...\nlegalwork-server..."') || '' }}
+          filter: ${{ (matrix.area == 'app' || matrix.area == 'app-kit' || matrix.area == 'openui' || startsWith(matrix.area, 'server')) && fromJSON('"@legalwork/app...\nlegalwork-server..."') || '' }}
       - name: Provide the Word-to-PDF renderer for invoice tests
         if: startsWith(matrix.area, 'server')
         run: |
@@ -414,6 +414,10 @@ jobs:
         run: node scripts/gen-core-skills.mjs --check
       - if: matrix.area == 'openui'
         run: bun test ./packages/openui/src
+      - if: matrix.area == 'app-kit'
+        run: |
+          pnpm --filter @legalwork/app-kit typecheck
+          pnpm --filter @legalwork/app-kit test
       - if: matrix.area == 'app'
         run: |
           pnpm --filter @legalwork/app typecheck
@@ -611,7 +615,9 @@ jobs:
 
       - name: Typecheck app
         if: (runner.os == 'Linux') && (needs.changes.outputs.app == 'true')
-        run: pnpm --filter @legalwork/app typecheck
+        run: |
+          pnpm --filter @legalwork/app typecheck
+          pnpm --filter @legalwork/app-kit typecheck
 
       - name: Build server and native plugins
         if: needs.changes.outputs.engine == 'true'
@@ -623,7 +629,9 @@ jobs:
 
       - name: Run app unit tests
         if: needs.changes.outputs.app == 'true'
-        run: pnpm --filter @legalwork/app test
+        run: |
+          pnpm --filter @legalwork/app test
+          pnpm --filter @legalwork/app-kit test
 
       - uses: actions/download-artifact@v4
         if: (runner.os == 'macOS') && (needs.changes.outputs.app == 'true' || needs.changes.outputs.desktop == 'true')

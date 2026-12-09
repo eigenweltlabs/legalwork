@@ -2,6 +2,7 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { changedPaths, needsSandboxRuntime } from './sandbox-changes.mjs';
+import { isTestFile } from './test-dependencies.mjs';
 
 export const scopeNames = ['app', 'server', 'desktop', 'tooling', 'docs', 'engine', 'sandbox',
   'windows_meetings', 'windows_drafts', 'docx', 'i18n', 'ui_mcp', 'alpha', 'units', 'data_service'];
@@ -12,8 +13,15 @@ export function changeScope(paths) {
   if (paths === null) return Object.fromEntries(scopeNames.map(name => [name, true]));
   for (const file of paths) {
     if (/^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|constants\.json|\.npmrc)$/.test(file)
-      || /^(patches\/|packages\/(?!legalwork-ui-mcp\/|opencode-release\/))/.test(file)) {
+      || /^(patches\/|packages\/(?!legalwork-ui-mcp\/|opencode-release\/|app-kit\/))/.test(file)) {
       return changeScope(null);
+    }
+    // What agent-built apps run on: the app window builds its frame runtime from the kit,
+    // and the server checks apps against its catalog. The merge plan selects their tests
+    // by what they import, and runs the kit's own tests in a job of its own.
+    if (file.startsWith('packages/app-kit/')) {
+      if (!isTestFile(file)) enable('app', 'server', 'alpha');
+      continue;
     }
     if (file.startsWith('apps/app/')) {
       enable('app', 'docs', 'alpha');

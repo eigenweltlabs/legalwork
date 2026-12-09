@@ -30,6 +30,14 @@ test('the data service workspace runs only its own checks', () => {
   assert.equal(changeScope(['apps/server/src/index.ts']).data_service, false);
 });
 
+test('the app kit runs its consumers for its sources, and its own tests need no other check', () => {
+  const runs = file => Object.entries(changeScope([file])).filter(([, run]) => run).map(([name]) => name);
+  assert.deepEqual(runs('packages/app-kit/src/sdk/wire.test.ts'), []);
+  for (const file of ['packages/app-kit/src/components/table.tsx', 'packages/app-kit/package.json']) {
+    assert.deepEqual(runs(file), ['app', 'server', 'engine', 'alpha', 'units']);
+  }
+});
+
 test('real consumer and platform dependencies retain their checks', () => {
   assert.equal(changeScope(['apps/app/src/react-app/domains/session/send.ts']).engine, true);
   assert.equal(changeScope(['apps/app/scripts/_util.mjs']).engine, true);

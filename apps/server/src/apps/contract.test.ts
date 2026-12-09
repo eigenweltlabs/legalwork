@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 
 test("the legalwork-apps skill's contract reference is generated from the current contract", () => {
   const server = fileURLToPath(new URL("../..", import.meta.url));
-  const check = spawnSync(process.execPath, ["scripts/gen-apps-skill.ts", "--check"], { cwd: server, encoding: "utf8" });
+  // A literal URL, so CI selects this test when the generator or its kit sources change (scripts/ci/test-dependencies.mjs).
+  const generator = fileURLToPath(new URL("../../scripts/gen-apps-skill.ts", import.meta.url));
+  const check = spawnSync(process.execPath, [generator, "--check"], { cwd: server, encoding: "utf8" });
   expect(`${check.stdout}${check.stderr}`).toContain("is current");
   expect(check.status).toBe(0);
 });
