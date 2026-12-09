@@ -230,13 +230,27 @@ is offered (`found`, "This may be it"), e.g. one of that name in a personal
 area. The marker: the owner's computer writes `.legalwork-folder.json`
 (connection ids) into each folder a synced project shares from a drive or sync
 app, in its sync round, so folders shared before markers get one too (best
-effort; hidden, so never synced or copied as a document).
+effort; a dot file, so never synced or copied as a document). On Windows it
+also gets the hidden attribute (`windows-native` `setFileHidden`), there and
+on each colleague's computer where the folder resolves; a rewrite (by
+rename: Node can't overwrite a hidden file in place) is hidden again. Hidden
+in sight is preferred over synced: a sync app that skips hidden files leaves
+the folder to be found by where it is. Tresorit Drive drops the attribute once
+the file is uploaded, so there it stays visible, and it syncs (tested
+2026-12-09: VM's Tresorit Drive → Mac's Tresorit folder in ~10 s).
 A colleague's hand-chosen folder must match by place or by marker. The owner
 whose own `local` folder was moved or renamed picks it again (`POST …/:id/here`,
 same id; shared, it must still be on a drive or in a sync app, and the new
-place is pushed). Limits: some sync apps skip hidden files (Nextcloud by
-default, unverified), a read-only folder takes no marker, and a DFS path and
-the server behind it are not matched. For each shared Legal storage folder
+place is pushed). Which sync apps carry the marker (research 2026-12-09;
+"hidden" means a leading dot or, on Windows, the hidden attribute; none keeps
+the attribute on other computers, so each hides it there itself):
+Nextcloud yes (default since 2018); Dropbox yes; Tresorit Drive yes (tested,
+attribute dropped on upload); Google Drive for desktop dot files yes, hidden
+attribute unknown; OneDrive unclear (Microsoft says hidden files don't sync,
+users report they do); ownCloud no by default; Box Drive and Synology Drive
+never. Without it the folder is found by where it is. Further limits: a
+read-only folder takes no marker, and a DFS path and the server behind it are
+not matched. For each shared Legal storage folder
 the dialog asks the firm who of the project's people can open it
 (`POST /folders/:id/access`) and notes: "Ben can't open “Acme”. Share the
 folder in Legal storage too." with **Share folder…** (the folder's own share
