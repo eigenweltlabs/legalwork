@@ -29,7 +29,7 @@ Select **App library**, the grid icon with a plus at the end of the apps in the 
 
 - **Firm App Store** holds the apps your firm publishes. **Categories** at the top lists every category, for example **Deadlines & tasks**, **Compliance** or **Time & billing**, with how many apps each has; choose one to see its apps. Below, the apps follow grouped by category, each group with **See all**. When your firm has not published an app yet, the page says so. When you are not signed in to a firm that publishes apps, the library opens on **Installed**.
 - **Installed** is what is on this computer: **Waiting to be saved** (previews the assistant built that are not in your library yet), **Made on this computer** and **From your firm** (firm apps you have). The number beside **Installed** counts apps that wait for you: a preview to save, changes to save, changes to publish, or an app that needs attention.
-- **LegalWork** holds all of LegalWork's own apps in one place: Your assistant, Calendar, Tasks, Recorder, Wiki, Evaluations, Time tracking and Requests. Each row says **In sidebar** or offers **Add to sidebar**; select it to switch.
+- **LegalWork** holds all of LegalWork's own apps in one place: Your assistant, Files, Calendar, Tasks, Recorder, Wiki, Evaluations, Time tracking and Requests. Each row says **In sidebar** or offers **Add to sidebar**; select it to switch.
 - **Search apps** at the top finds an app by its name or description, in every section.
 
 Each app is a row with its icon, its name and one button: **Open**, **Add** for an app your firm offers, **Save** for a preview, or **View** for an app that opens only inside a project. The line under the name says **Not saved yet**, **Changes not saved yet** or **Needs attention** when that applies.
