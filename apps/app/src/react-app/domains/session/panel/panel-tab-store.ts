@@ -12,6 +12,7 @@ import type { SearchSourceReference } from "@legalwork/types/search";
 import type { AssistantFileSource } from "@legalwork/types/main-assistant";
 import { create } from "zustand";
 import type { ReviewSourceReference } from "@legalwork/types/reviews";
+import type { CiteCheckSourceReference } from "@legalwork/types/cite-check";
 import { hasUnsavedSessionDocument, confirmDiscardSessionDocuments } from "../artifacts/docx-document-state";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 
@@ -81,6 +82,8 @@ export type ArtifactPanelTab = {
   sourcePage?: number;
   searchSources?: SearchSourceReference[];
   reviewCitation?: ReviewSourceReference;
+  citeCheckDraft?: string;
+  citeCheckSource?: CiteCheckSourceReference;
   /** A review document's recognized pages; without a page, the first page that needs review. */
   reviewRecognition?: { reviewId: string; documentId: string; page?: number };
 }

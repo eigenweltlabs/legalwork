@@ -227,6 +227,7 @@ export type ReviewSourceReference = { reviewId: string; documentId: string; colu
 export type ReviewSourcePage = {
   name: string; path: string; page: number; pageCount: number; quote: string;
   image: string; width: number; height: number;
+  verificationSource?: "native" | "ocr";
   regions: Array<{ x: number; y: number; width: number; height: number }>;
   structure?: PageStructure;
   relatedPassages?: Array<{ relation: DocumentRelation; direction: "outgoing" | "incoming"; page: number; region: DocumentRegion }>;

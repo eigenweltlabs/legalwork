@@ -14,6 +14,7 @@ import { registerAppStateReminders } from "./native-app-state-reminders.js";
 import { reviewExportData } from "./review-export.js";
 import { ReportEvidenceIndexSchema, ReportEvidenceSchema, ReportTemplateFieldsSchema, reportClassText, reportDraftData, reportPacketFiles, reportSourceText, reviewReportData } from "../reviews/report-data.js";
 import { ReviewLibraryEntrySchema, reviewLibraryKind } from "@legalwork/types/reviews";
+import { CiteCheckCategorySchema, CiteCheckProviderDefaultsSchema } from "@legalwork/types/cite-check";
 import { CreateReviewSchema, EditReviewSchema, QueryReviewResultsSchema, RunReviewSchema, SaveReviewLibrarySchema, SavedReviewSchema, WaitReviewsSchema } from "../reviews/schema.js";
 import { findWorkspaceForDirectory, resolveWorkspaceId, serverToken, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 
@@ -65,6 +66,19 @@ const reportArgs = z.strictObject({
   templateFields: z.string().min(1).max(4096).optional().describe("Optional project-relative template field map. Creates draft.json with measured coverage fields already filled; no template probing needed."),
   outputPrefix: z.string().min(1).max(4096).default("reports/dd-report-data").refine(path => path.startsWith("reports/") && !path.split(/[\\/]/).includes(".."), "Save report data below reports/."),
 });
+const citeCheckSuggestArgs = z.strictObject({
+  draftPath: z.string().min(1).max(4096).describe("Project-relative path to the single saved draft being reviewed."),
+  items: z.array(z.strictObject({
+    anchor: z.string().trim().min(1).max(12000).describe("Exact statement or sentence in the draft."),
+    citation: z.string().trim().min(1).max(4000).describe("Citation as written in the draft."),
+    category: CiteCheckCategorySchema,
+    sourcePath: z.string().min(1).max(4096).nullable().default(null).describe("Project-relative supporting source path when identified."),
+    sourceQuote: z.string().max(12000).default("").describe("Exact passage from the source, never a paraphrase."),
+    page: z.number().int().positive().nullable().default(null).describe("Source page pinpoint when known."),
+    integrationId: z.string().min(1).max(200).nullable().default(null).describe("Optional enabled integration override for this citation."),
+  })).max(100),
+});
+const citeCheckSettingsArgs = z.strictObject({ draftPath: z.string().min(1).max(4096).optional() });
 
 // Stable per session and exact request, including across engine restarts and a
 // lost HTTP response. The model never has to generate or preserve a UUID.
@@ -194,6 +208,7 @@ await registerPrimaryContext(ctx,event=>{event.system.push({type:"text",text:[
       "A quick question such as Which contracts in this folder contain X? is semantic file search, not tabular review. If legalwork_jev_corpus_question is exposed, call it directly with the folder and a question about ONE document, applied independently to EACH member: Does this document contain X? Do not first call review settings, review lists, prompt libraries or extension discovery. Filter the returned file results and open only relevant sources. To inspect a qualified file without loading it all, reuse the query jobId with evidencePath and evidenceChunk from its source references; page through evidenceOffset if needed. The returned context preserves pages and OCR regions and runs no new inference. Never call hidden tools. If the provider fails, report the blocker briefly; do not automatically read the entire corpus as a fallback.",
       `For Jev search, use the narrowest folder explicitly requested by the user, not the project root when a particular corpus/subfolder was named. Resolve the name from the available folder paths in the project folders reminder. If the path is unknown or ambiguous, browse only the necessary parent with legalwork_review_files. For a large collection such as a DMS or a large folder, first check its structure and pass only the subfolders or files that can hold the answer (e.g. engagement letters to find a party). Search all files only if every file really needs to be checked; 'all matters' does not mean every document. Passing '.' or the project root searches ALL files. Do not read every document or generate manifests to set up the search. One selected folder is ONE job regardless of its document count; the service batches work internally. Never split it into arbitrary 250/500-file jobs. Do not fall back to review setup, settings or libraries.`,
       "For tabular review use the legalwork_review_* tools. Read legalwork_review_settings BEFORE proposing or creating columns; the user's mode is mandatory.",
+      "For a citation check, start from the one saved draft the user named or opened. First read legalwork_cite_check_settings for the app and draft integration defaults. Use an enabled configured integration selected for each citation type when doing external lookup; do not hardwire CourtListener or assume a jurisdiction. Use legalwork_cite_check_suggest to propose exact draft anchors, citations and source passages from the selected project source documents. The server independently pins hashes and verifies exact text/locators. Never call the tool to record Yes/No or Yes + note; only the human reviewer records decisions in the Cite Check panel. Missing, ambiguous, OCR-only or unmatched evidence stays unresolved for the reviewer.",
       "Only JEV: every question is a yes/no predicate or fixed-choice classification with defined answer options. No free-text, arbitrary numbers, scores, LLM review calls or invented answers. Mixed: JEV for yes_no and classification; LLM for text, date, number, currency, percentage and multi_select. Date is one exact calendar date; currency includes the amount and currency. Use separate columns for separate dates or amounts. Only LLM: no JEV review inference. The server routes and enforces all review calls.",
       "Use legalwork_review_library to find saved column prompts and review sets. Reuse their exact definitions, including fixed options. Ask before reformulating incompatible saved prompts or changing scope. Never change the user's review mode to work around a validation error.",
       "Use the exact attached/named file paths directly; only if source discovery is needed use legalwork_review_files and follow nextCursor. Do not call legalwork_project_list or display a project inventory for review setup. Create with legalwork_review_create, then start with the returned id and revision using legalwork_review_start. Creation IDs and retry protection are automatic; never invent UUIDs or use shell commands to generate them. Retry identical creation arguments after a transport failure, or find the saved review.",
@@ -208,6 +223,33 @@ await registerPrimaryContext(ctx,event=>{event.system.push({type:"text",text:[
       "For a report across saved reviews, call legalwork_review_report_prepare once with the review IDs and saved evidence indexes. It exports all exact grids and unresolved cells internally and writes full-scope distributions, bounded class reading aids and source references. Read those class files, then write the report content directly with write/edit. Do not recreate CSV aggregation, evidence joins or template inspection in Python. Uncertain answers can remain explicit outstanding questions in a draft; do not automatically re-review every uncertain cell. Inspect further original evidence only for a material assertion that cannot be supported by the supplied passages. Cite sourceRef/page/exact quote; the report helper expands source paths and hashes internally. Populate the template once and verify the saved report once. A short chat summary follows the report.",
     ].join("\n")});});
 await ctx.tool.transform(editor=>{
+editor.add(nativeTool(ctx,{name:"legalwork_cite_check_settings",description:"Read the app-wide integration defaults for citation types and, when draftPath is provided, this draft's overrides. Use the effective integration for each type when doing external citation lookup; integrations remain user-configurable and jurisdiction is not assumed.",
+schema: citeCheckSettingsArgs,
+execute: (raw: unknown, ctx: OpenCodeContext) => execute(async () => {
+        const input = citeCheckSettingsArgs.parse(raw);
+        const appDefaults = await call(ctx, "/cite-check/defaults");
+        if (!appDefaults.ok) return appDefaults;
+        const document = input.draftPath ? await call(ctx, `/cite-check?draftPath=${encodeURIComponent(input.draftPath)}`) : undefined;
+        if (document && !document.ok) return document;
+        const providerDefaults = CiteCheckProviderDefaultsSchema.parse(appDefaults.data);
+        const draftDefaults = document ? z.object({ providerDefaults: CiteCheckProviderDefaultsSchema }).parse(document.data).providerDefaults : {};
+        return { ok: true, appDefaults: providerDefaults, draftOverrides: draftDefaults, effectiveDefaults: { ...providerDefaults, ...draftDefaults } };
+      })}));
+editor.add(nativeTool(ctx,{name:"legalwork_cite_check_suggest",description:"Save model-proposed citation anchors and candidate passages for one saved draft. Starts from a single draft and references supporting project files. The server checks the draft anchor and source quote against pinned document versions; evidence is verified only for a unique exact match with its locator. This tool cannot record human decisions. Leave sourcePath null and sourceQuote empty when no source was found; unresolved items remain visible for the reviewer.",
+schema: citeCheckSuggestArgs,
+execute: (raw: unknown, ctx: OpenCodeContext) => execute(async () => {
+        const input = citeCheckSuggestArgs.parse(raw);
+        const opened = await call(ctx, `/cite-check?draftPath=${encodeURIComponent(input.draftPath)}`);
+        if (!opened.ok) return opened;
+        const documentId = z.object({ id }).parse(opened.data).id;
+        let latest: Awaited<ReturnType<typeof call>> = opened;
+        for (const item of input.items) {
+          latest = await call(ctx, `/cite-check/${documentId}/items`, "POST", item);
+          if (!latest.ok) return latest;
+        }
+        const saved = z.object({ items: z.array(z.object({ verification: z.enum(["unresolved", "verified", "stale"]) })) }).parse(latest.data);
+        return { ok: true, workspaceId: opened.workspaceId, documentId, proposed: input.items.length, verified: saved.items.filter(item => item.verification === "verified").length, unresolved: saved.items.filter(item => item.verification !== "verified").length, instruction: "Open the Cite Check panel on the draft for pinpoint review and human decisions." };
+      })}));
 editor.add(nativeTool(ctx,{name:"legalwork_review_report_prepare",description: "Prepare a report from all settled native reviews in one call, without inference or clearing uncertainty. Saves exact grids/manifests, all unresolved cells, full-scope answer distributions, source references, and bounded class drafting files with original page-labelled excerpts. Uses saved evidence indexes; no generated file-ID lists, Python aggregation or repeated extraction. Returns counts and project file links only. Write legal prose directly after reading the class files; open questions may remain in a draft.",
 schema: reportArgs,
 execute: (raw: unknown, ctx: OpenCodeContext) => execute(async () => {
