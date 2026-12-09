@@ -4,7 +4,7 @@ Open in LegalWork: [Projects](legalwork://app/projects).
 
 A project is the working context for a matter or other body of work: its details, notes, tasks, reviews, calendar and chats, and the folders it works with. Use the visible project navigation to choose the available surface.
 
-A project is not a folder. It is connected to one or more folders: in **LegalStorage** (your firm's folders), in connected storage such as SharePoint or Google Drive, or on this computer. The first folder is the project's **main folder**: the assistant saves new files there. The project's name and the folders' names are independent, so renaming one does not rename the other.
+A project is not a folder. It is connected to one or more folders: in **LegalStorage** (your firm's folders), in connected storage such as SharePoint or Google Drive, or on this computer. The first folder is the project's **main folder**: the assistant saves new files there. The assistant looks in the project's folders first; it can also use the storage under **File integrations** in Memory Drive when you ask or the project's folders don't have what it needs. The project's name and the folders' names are independent, so renaming one does not rename the other.
 
 ## Create and set up a project
 
