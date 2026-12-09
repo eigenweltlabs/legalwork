@@ -1830,7 +1830,9 @@ describe("project sync rounds", () => {
     } finally {
       fetchSpy.mockRestore();
     }
-    // That round, here with the fake firm, settles it: theirs keeps the name, this computer's version is kept beside it.
+    // The next round, here with the fake firm, settles it: theirs keeps the name, this computer's version is kept beside it.
+    // The follow-up may still be running; a round started meanwhile would join it, so it ends first.
+    await runProjectSync(owner.config, { platform });
     await runProjectSync(owner.config, { platform });
     expect(await read(akte, "Notiz.txt")).toBe("Ben");
     const status = await projectSyncStatus(owner.config, akte);
