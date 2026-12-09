@@ -405,19 +405,32 @@ describe("project sync between computers", () => {
     const project = await localProject(owner.config, "PERF announced rounds");
     await saveProjectSyncSettings(owner.config, project, settings({ memberIds: [member.userId] }));
     await write(project, "a.txt", "one");
+    // What a window open during one round hears. A round that announced something reaches the window
+    // with the stream's next batch, so the test waits for that batch, not for a fixed time: the fixed
+    // waits of all rounds together took this test over its time limit on a slow runner.
     const heard = async (config: ServerConfig) => {
       const window = new AbortController();
-      const response = syncEventStream(config, window.signal);
-      expect((await runProjectSync(config, { platform })).error).toBeNull();
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      const reader = syncEventStream(config, window.signal).body!.getReader();
+      const decoder = new TextDecoder();
+      let text = "", announced = false;
+      const stopListening = onSyncChange(config, (change) => { if (change === "projects") announced = true; });
+      try { expect((await runProjectSync(config, { platform })).error).toBeNull(); }
+      finally { stopListening(); }
+      while (announced && !text.includes('"projects":true')) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
       window.abort();
-      return response.text();
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) text += decoder.decode(chunk.value, { stream: true });
+      return text;
     };
     expect(await heard(owner.config)).toContain('"projects":true');
     expect(await heard(member.config)).toContain('"projects":true');
-    // Let the rounds settle (the member's first round confirms its copy), then nothing changes anywhere: rounds are quiet.
+    // Let the rounds settle (the member's first round confirms its copy) and the copy's files age past
+    // the settle time, then nothing changes anywhere: rounds are quiet.
     await heard(owner.config); await heard(member.config);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await settleFiles(projectsOf(member.config)[0]);
     expect(await heard(owner.config)).not.toContain('"projects":true');
     expect(await heard(member.config)).not.toContain('"projects":true');
     // A change uploaded by the owner is announced where it arrives.
