@@ -399,8 +399,8 @@ Known limits:
 - Admin takeover of a departed owner's folders and a purge
   or retention policy are not built.
 - `0005_legal_storage.sql` deletes `kind='folder'` project rows and drops
-  `projects.parent_id`: safe only because 0003's folders never left this
-  branch. Check before merging that no firm database has real 0003 data.
+  `projects.parent_id`: safe because 0004 and 0005 ship together in core
+  0.2.0, so no firm database ever holds 0004's folder rows.
 
 ## 9. Moving legacy projects to folder connections
 
