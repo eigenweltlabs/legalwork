@@ -377,9 +377,10 @@ html.legalwork-electron.legalwork-platform-mac .lw-window-navigation {
 .lw-workspace-shell .lw-right-sidebar {
   position: relative;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --sidebar-foreground: color-mix(in srgb, var(--lw-text-primary) 77%, var(--lw-chat-sidebar-fill));
+  /* File names read in full ink; sizes and secondary labels one step softer. */
+  --sidebar-foreground: var(--lw-text-primary);
   --foreground: var(--sidebar-foreground);
-  --muted-foreground: color-mix(in srgb, var(--lw-text-primary) 48%, var(--lw-chat-sidebar-fill));
+  --muted-foreground: color-mix(in srgb, var(--lw-text-primary) 62%, var(--lw-chat-sidebar-fill));
   --sidebar-accent: color-mix(in srgb, var(--lw-text-primary) 5%, var(--lw-chat-sidebar-fill));
   --accent: var(--sidebar-accent);
   --background: var(--lw-chat-sidebar-fill);
@@ -388,6 +389,10 @@ html.legalwork-electron.legalwork-platform-mac .lw-window-navigation {
 }
 .lw-workspace-shell .lw-right-sidebar > [data-file-sidebar] {
   background: var(--lw-chat-sidebar-fill);
+}
+/* "Add files" sits on the panel without a rule above it. */
+.lw-workspace-shell .lw-right-sidebar [data-file-sidebar-footer] {
+  border-top-color: transparent;
 }
 /* One rounded box on the panel's left edge, reaching 1px past the surface's
    top and bottom lines so the surface clips its straight edges away. */
