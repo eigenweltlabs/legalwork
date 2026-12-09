@@ -54,12 +54,16 @@
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:gcs": "node --env-file=.env.gcs-test.local ./node_modules/vitest/vitest.mjs run src/storage/object-store-google.test.ts"
+    "test:gcs": "node --env-file=.env.gcs-test.local ./node_modules/vitest/vitest.mjs run src/storage/object-store-google.test.ts",
+    "test:azure": "node --env-file=.env.azure-test.local ./node_modules/vitest/vitest.mjs run src/storage/object-store-azure.test.ts",
+    "test:azurite": "AZURITE_BLOB_URL=http://127.0.0.1:10000/devstoreaccount1 vitest run src/storage/object-store-azure.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1140.0",
     "@aws-sdk/lib-storage": "^3.1140.0",
     "@aws-sdk/s3-request-presigner": "^3.1140.0",
+    "@azure/identity": "^4.14.1",
+    "@azure/storage-blob": "^12.34.0",
     "drizzle-orm": "^0.45.2",
     "google-auth-library": "^11.1.0",
     "ical.js": "2.2.1",

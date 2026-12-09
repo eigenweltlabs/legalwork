@@ -1,6 +1,7 @@
-// File contents (project documents, task attachments) live in S3-compatible
-// object storage: Google Cloud Storage, MinIO, AWS S3, or any other provider
-// that speaks the S3 API.
+// File contents (project documents, task attachments) live in object
+// storage: S3-compatible (Google Cloud Storage, MinIO, AWS S3, or any other
+// provider that speaks the S3 API), or Azure Blob Storage natively
+// (object-store-azure.ts).
 //
 // Portable on purpose. Only put, get, head, copy and delete of single
 // objects, multipart upload of a large stream, and signed links for
@@ -24,6 +25,13 @@
 // STORAGE_GCS_SERVICE_ACCOUNT). Requests carry its token instead of an S3
 // signature, and Google signs the links for it. Organizations that forbid
 // service account keys need nothing else.
+//
+// Azure Blob Storage instead of S3, keyless with the managed identity
+// (object-store-azure.ts):
+//
+//   STORAGE_AZURE_ACCOUNT_URL         e.g. https://<account>.blob.core.windows.net
+//   STORAGE_AZURE_CONTAINER
+//   STORAGE_AZURE_CONNECTION_STRING   only for local tests against Azurite, instead of the URL
 
 import { createHash, randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
@@ -66,16 +74,21 @@ const SETTINGS = {
 } as const;
 type S3Settings = Record<keyof typeof SETTINGS, string>;
 const GOOGLE_SERVICE_ACCOUNT = "STORAGE_GCS_SERVICE_ACCOUNT";
+const AZURE_SETTINGS = {
+  accountUrl: "STORAGE_AZURE_ACCOUNT_URL",
+  connectionString: "STORAGE_AZURE_CONNECTION_STRING",
+  container: "STORAGE_AZURE_CONTAINER",
+} as const;
 const GOOGLE_HOST = "storage.googleapis.com";
 
 /** Part size of a streamed upload; smaller streams go up in one request. */
-const STREAM_PART_BYTES = 16 * 1024 * 1024;
+export const STREAM_PART_BYTES = 16 * 1024 * 1024;
 /** Deletes in flight at once; one request each, as not every provider has the batch call. */
-const DELETE_CONCURRENCY = 8;
+export const DELETE_CONCURRENCY = 8;
 /** How long an upload link works: one chunk on a slow line. Links are handed out a few at a time. */
-const UPLOAD_LINK_SECONDS = 5 * 60;
+export const UPLOAD_LINK_SECONDS = 5 * 60;
 /** How long a download link works: every chunk of a file is fetched with the links of one request. */
-const DOWNLOAD_LINK_SECONDS = 15 * 60;
+export const DOWNLOAD_LINK_SECONDS = 15 * 60;
 
 let cached: { signature: string; store: ObjectStore } | null = null;
 
@@ -83,6 +96,7 @@ const env = (name: string) => process.env[name]?.trim() ?? "";
 
 /** The configured store. Every file content lives there, so it is required. */
 export function objectStore(): ObjectStore {
+  if (Object.values(AZURE_SETTINGS).some((name) => env(name) !== "")) return azureObjectStore();
   const keyless = env(SETTINGS.accessKeyId) === "" && env(SETTINGS.secretAccessKey) === "";
   const google = keyless && isGoogleEndpoint(env(SETTINGS.endpoint));
   const names = Object.values(SETTINGS);
@@ -105,6 +119,44 @@ export function objectStore(): ObjectStore {
         },
         google ? googleIdentity(env(GOOGLE_SERVICE_ACCOUNT)) : null,
       ),
+    };
+  }
+  return cached.store;
+}
+
+/**
+ * Azure Blob Storage, with its SDK loaded at the first call: a data service
+ * or platform on S3 never loads it.
+ */
+function azureObjectStore(): ObjectStore {
+  const s3 = Object.values(SETTINGS).filter((name) => env(name) !== "");
+  if (s3.length > 0) {
+    throw new Error(`Object storage: Azure Blob Storage and S3 are both configured; remove ${s3.join(", ")} (docs/data-service.md, Object storage).`);
+  }
+  const settings = { accountUrl: env(AZURE_SETTINGS.accountUrl), connectionString: env(AZURE_SETTINGS.connectionString), container: env(AZURE_SETTINGS.container) };
+  if (settings.container === "") throw new Error(`Object storage is not configured: ${AZURE_SETTINGS.container} missing (docs/data-service.md, Object storage).`);
+  if ((settings.accountUrl === "") === (settings.connectionString === "")) {
+    throw new Error(`Object storage: set ${AZURE_SETTINGS.accountUrl}, or for local tests ${AZURE_SETTINGS.connectionString}, not both (docs/data-service.md, Object storage).`);
+  }
+  if (settings.accountUrl !== "" && !(URL.canParse(settings.accountUrl) && new URL(settings.accountUrl).protocol === "https:")) {
+    throw new Error(`Object storage: ${AZURE_SETTINGS.accountUrl} must be the account's https:// address (docs/data-service.md, Object storage).`);
+  }
+  const signature = ["azure", settings.accountUrl, settings.connectionString, settings.container].join("\n");
+  if (cached?.signature !== signature) {
+    let loaded: Promise<ObjectStore> | null = null;
+    const store = () => (loaded ??= import("./object-store-azure.ts").then((azure) => azure.azureStore(settings)));
+    cached = {
+      signature,
+      store: {
+        put: async (key, bytes) => (await store()).put(key, bytes),
+        putStream: async (key, body) => (await store()).putStream(key, body),
+        get: async (key) => (await store()).get(key),
+        size: async (key) => (await store()).size(key),
+        copy: async (from, to) => (await store()).copy(from, to),
+        remove: async (keys, signal) => (await store()).remove(keys, signal),
+        uploadLink: async (key, size, seconds) => (await store()).uploadLink(key, size, seconds),
+        downloadLink: async (key) => (await store()).downloadLink(key),
+      },
     };
   }
   return cached.store;
