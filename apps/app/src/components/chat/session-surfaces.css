@@ -62,7 +62,8 @@
 
   .lw-session-welcome {
     width: 100%;
-    padding: clamp(28px, 8vh, 88px) 12px 24px;
+    /* Slightly more room below than above: the column centres it a touch above the middle. */
+    padding: 24px 12px 40px;
   }
 
   .lw-session-welcome-heading { margin-bottom: 38px; }
