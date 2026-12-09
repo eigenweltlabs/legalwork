@@ -1478,7 +1478,11 @@ function stateOf(
 }
 
 export async function projectSyncStatus(config: ServerConfig, workspace: WorkspaceInfo): Promise<ProjectSyncStatus> {
-  const fileSharingDisabledReason = await fileSharingBlock(workspace);
+  // A copy that just left the project has no folder left to look at.
+  const fileSharingDisabledReason = await fileSharingBlock(workspace).catch(async (error: unknown) => {
+    if (await folderAvailable(workspace.path)) throw error;
+    return undefined;
+  });
   const store = await projectSyncStore(config);
   const { orgId, userId } = await connectedOrg(config);
   const link = store.linkByWorkspace(workspace.id);

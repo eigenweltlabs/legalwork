@@ -2199,6 +2199,19 @@ describe("projects with folder connections (layout 2)", () => {
     expect(await readFile(join(keptCopy.path, "Notes", "Idee-ee006b31.md"), "utf8")).toBe("# Idee\n");
   });
 
+  test("a colleague who leaves a copy with nothing of their own in it gets an answer, and the copy's folder is gone", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const project = await layoutTwoProject(owner.config, "Gone");
+    await saveProjectSyncSettings(owner.config, project, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const copy = projectsOf(member.config).find((workspace) => workspace.name === "Gone")!;
+    expect((await resolveProjectSync(member.config, copy, { action: "remove", force: true })).mode).toBe("local");
+    expect(await stat(copy.path).catch(() => null)).toBeNull();
+  });
+
   test("copying into Legal storage: one folder for two requests, same files skipped, other content left and the copy not done", async () => {
     const legal = fakeLegalStorage();
     const owner = await machine("user_anna", "Anna");
