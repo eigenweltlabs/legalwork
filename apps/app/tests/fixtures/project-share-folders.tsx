@@ -15,11 +15,11 @@ for (const [key, value] of Object.entries({
 })) Object.defineProperty(globalThis, key, { value, configurable: true });
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { MemoryRouter, useLocation } = await import("react-router-dom");
+const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
 const { ProjectShareButton } = await import("../../src/react-app/domains/workspace/project-sync");
-const { FolderStateChip, MissingDriveFolder, NotConnectedFolder } = await import("../../src/react-app/domains/workspace/project-folder-connections");
+const { connectService, FolderStateChip, MissingDriveFolder } = await import("../../src/react-app/domains/workspace/project-folder-connections");
 const { t } = await import("../../src/i18n");
 
 // Anna's project, shared with Ben: a folder in Tresorit, one in LegalStorage Ben can't open, and one only on her computer.
@@ -95,24 +95,16 @@ try {
   await act(async () => root.render(<QueryClientProvider client={cache}><MissingDriveFolder client={bens} workspaceId="workspace-1" folder={{ ...missing, state: "ready" }} /></QueryClientProvider>));
   assert.ok(!text().includes(t("folders.use_folder")), "Nothing to do once it is here");
 
-  // On Ben's computer, a folder in Anna's Google Drive: not connected, never a sync problem; it names Google Drive and opens it in File storage settings.
+  // On Ben's computer, a folder in Anna's Google Drive: not connected, never a sync problem; its menu's Connect Google Drive opens it in File storage settings.
   const sales: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "cloud", name: "Sales", shared: true, state: "no-access", notConnected: "service", location: ["Shared drives", "Sales"],
     remote: { id: crypto.randomUUID(), connectionId: "connector:google-drive:anna-account", connectionName: "Google Drive", connectionFingerprint: "a".repeat(64), folder: { path: "Sales", name: "Sales" } } };
-  let at = "";
-  const Where = () => { const location = useLocation(); at = location.pathname + location.search; return null; };
-  await act(async () => root.render(<MemoryRouter><FolderStateChip folder={sales} /><NotConnectedFolder workspaceId="workspace-1" folder={sales} /><Where /></MemoryRouter>));
+  await act(async () => root.render(<FolderStateChip folder={sales} />));
   assert.ok(text().includes(t("project_folders.state_not_connected")) && !text().includes(t("project_sync.state_error")));
-  assert.ok(text().includes(t("project_folders.not_connected", { name: "Google Drive" })));
-  const connect = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === t("project_folders.connect_service", { name: "Google Drive" }));
-  assert.ok(connect);
-  await act(async () => connect.click());
-  assert.equal(at, `/workspace/workspace-1/settings/extensions/storage?connection=${encodeURIComponent("native:google-drive")}`);
-  // With another Google Drive account connected here: said so, with its settings.
-  await act(async () => root.render(<MemoryRouter><NotConnectedFolder workspaceId="workspace-1" folder={{ ...sales, notConnected: "account" }} /></MemoryRouter>));
-  assert.ok(text().includes(t("project_folders.other_account", { name: "Google Drive" })));
-  assert.ok([...document.querySelectorAll("button")].some((button) => button.textContent === t("project_folders.open_service", { name: "Google Drive" })));
-  await act(async () => root.render(<MemoryRouter><NotConnectedFolder workspaceId="workspace-1" folder={{ ...sales, state: "online", notConnected: undefined }} /></MemoryRouter>));
-  assert.equal(text(), "", "Nothing once it opens");
+  assert.deepEqual(connectService("workspace-1", sales), { label: t("project_folders.connect_service", { name: "Google Drive" }),
+    route: `/workspace/workspace-1/settings/extensions/storage?connection=${encodeURIComponent("native:google-drive")}` });
+  // With another Google Drive account connected here: its settings.
+  assert.equal(connectService("workspace-1", { ...sales, notConnected: "account" })?.label, t("project_folders.open_service", { name: "Google Drive" }));
+  assert.equal(connectService("workspace-1", { ...sales, state: "online", notConnected: undefined }), undefined, "Nothing once it opens");
 
   // Before this computer's drives are known, no folder is called only on this computer: the Tresorit one stays a connection.
   const roots = await client.storageRoots();

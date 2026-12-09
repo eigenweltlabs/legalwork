@@ -1,6 +1,6 @@
 import { Fragment, useState, type ComponentProps, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ChevronRight, CloudUpload, FolderOpen, FolderPlus, FolderSearch, Loader2, PanelRightClose, RotateCw, Star, Unlink } from "lucide-react";
+import { AlertCircle, ChevronRight, CloudUpload, FolderOpen, FolderPlus, FolderSearch, Loader2, PanelRightClose, Plug, RotateCw, Star, Unlink } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { ProjectFolderStatus, UnconnectedProjectFolder } from "@legalwork/types/workspace";
@@ -29,7 +29,7 @@ import { WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
 import { ConnectFolderMenu, folderLocationLabel, folderLogo, useAnnounceConnectedFolders, useConnectSharedFolder, type FolderBrand } from "./connect-folder-menu";
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
-import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, MissingDriveFolder, NotConnectedFolder, syncError, UncheckedAccessNote, useChangeProjectFolders, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
+import { connectionsKey, connectService, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, MissingDriveFolder, syncError, UncheckedAccessNote, useChangeProjectFolders, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
 import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, isDriveFolder, onlyHere, useFolderPicker } from "./project-folder-picker";
 
 type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind: "remote"; id: string };
@@ -94,7 +94,8 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
     await queries.invalidateQueries({ queryKey: connectionsKey(client, workspaceId) });
     setRefreshing(false);
   };
-  const actions = (folder: ProjectFolderStatus, index: number): ComponentProps<typeof FileEntryActions>["actions"] => [
+  const actions = (folder: ProjectFolderStatus, index: number, connect = connectService(workspaceId, folder)): ComponentProps<typeof FileEntryActions>["actions"] => [
+    ...(connect ? [{ label: connect.label, icon: <Plug />, onClick: () => navigate(connect.route) }] : []),
     // Legal storage's copy here is the app's own: the folder opens where people know it, on the Files page.
     ...(folder.kind === "legal-storage" && folder.storagePath !== undefined ? [{ label: t("project_folders.open_in_files"), icon: <FolderSearch />,
       onClick: () => navigate(`/files?${new URLSearchParams({ root: LEGAL_STORAGE, path: folder.storagePath ?? "" })}`) }] : []),
@@ -138,8 +139,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
           </FileBrowserRow>
         </FileEntryActions>
         <HeldDeletions client={client} workspaceId={workspaceId} folder={folder} className="pb-1.5 pl-[42px] pr-2" />
-        <MissingDriveFolder client={client} workspaceId={workspaceId} folder={folder} className="pb-1.5 pl-[42px] pr-2" />
-        <NotConnectedFolder workspaceId={workspaceId} folder={folder} className="pb-1.5 pl-[42px] pr-2" /></Fragment>;
+        <MissingDriveFolder client={client} workspaceId={workspaceId} folder={folder} className="pb-1.5 pl-[42px] pr-2" /></Fragment>;
       })}
     </div>
     <ConfirmModal open={removing !== null} variant="danger" title={t("project_folders.remove_title", { name: removing?.name ?? "" })} message={t("project_folders.remove_body")}

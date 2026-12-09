@@ -1,7 +1,6 @@
 import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, AlertTriangle, Cloud, CloudOff, Eye, FolderPlus, Info, Loader2, Plug, Trash2, X } from "lucide-react";
-import { useNavigate } from "react-router-dom";
 import type { StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolderStatus } from "@legalwork/types/workspace";
 import { pickDirectory } from "@/app/lib/desktop";
@@ -103,22 +102,17 @@ export const serviceSetting = (connectionId: string) => {
 };
 
 /**
- * Under a folder in connected storage that this computer has no connection
- * for: which service it is in, and Connect, which opens that service in File
- * storage settings.
+ * For a folder in connected storage that this computer has no connection
+ * for: its row's menu item that opens that service in File storage settings
+ * (Connect Google Drive), or for another account than the one here, its settings.
  */
-export function NotConnectedFolder(props: { workspaceId: string; folder: ProjectFolderStatus; className?: string }) {
-  const navigate = useNavigate();
-  const { folder } = props;
-  if (!folder.notConnected || !folder.remote) return null;
-  const name = folder.remote.connectionName;
-  const other = folder.notConnected === "account";
+export function connectService(workspaceId: string, folder: ProjectFolderStatus): { label: string; route: string } | undefined {
+  if (!folder.notConnected || !folder.remote) return undefined;
   const setting = serviceSetting(folder.remote.connectionId);
-  const open = () => navigate(`${workspaceSettingsRoute(props.workspaceId, "extensions/storage")}${setting ? `?connection=${encodeURIComponent(setting)}` : ""}`);
-  return <div className={cn("flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-muted-foreground", props.className)}>
-    <span className="min-w-0 flex-1">{t(other ? "project_folders.other_account" : "project_folders.not_connected", { name })}</span>
-    <Button variant="outline" size="xs" className="shrink-0" onClick={open}><Plug />{t(other ? "project_folders.open_service" : "project_folders.connect_service", { name })}</Button>
-  </div>;
+  return {
+    label: t(folder.notConnected === "account" ? "project_folders.open_service" : "project_folders.connect_service", { name: folder.remote.connectionName }),
+    route: `${workspaceSettingsRoute(workspaceId, "extensions/storage")}${setting ? `?connection=${encodeURIComponent(setting)}` : ""}`,
+  };
 }
 
 /**
