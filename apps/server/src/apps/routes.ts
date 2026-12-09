@@ -108,19 +108,13 @@ export function registerAppRoutes(options: {
     return { apps: apps.map((app) => ({ ...app, icon: "" })), drafts: drafts.map((draft) => ({ ...draft, icon: "" })), builds };
   });
 
+  // A folder of a project, shown as a preview: how an agent shows what it built. Only the member saves it.
   // HTTP 200 also when the folder fails its checks: the issues are the answer.
   route("POST", "/apps/register", "collaborator", async (ctx) => {
     const input = AppRegisterInputSchema.parse(await body(ctx));
-    if (input.workspaceId !== undefined) {
-      const folder = await projectFolder(await options.resolveWorkspace(config, input.workspaceId), input.path);
-      // A preview's working copy is watched from now on: every change builds the preview again.
-      if (input.preview) return previews.register(folder, { id: null, workspaceId: input.workspaceId, sessionId: input.sessionId ?? null, path: appCopyPath(input.path) });
-      return registry.registerApp(folder, { origin: "local" });
-    }
-    // Any folder of this computer: only the app window itself, never an agent or a remote client.
-    if (ctx.actor?.type !== "host" || ctx.agentAccess) throw new ApiError(403, "app_path_project", "Name the project the app's folder is in.");
-    if (!isAbsolute(input.path)) throw new ApiError(400, "app_path", "Give the app folder's full path.");
-    return registry.registerApp(await canonical(resolve(input.path)), { origin: "local", ...(input.preview ? { preview: { workspaceId: null } } : {}) });
+    const folder = await projectFolder(await options.resolveWorkspace(config, input.workspaceId), input.path);
+    // The working copy is watched from now on: every change builds the preview again.
+    return previews.register(folder, { id: null, workspaceId: input.workspaceId, sessionId: input.sessionId ?? null, path: appCopyPath(input.path) });
   });
 
   // A working copy of a saved app in a project, to change it there: the agent's way to read and edit an app.

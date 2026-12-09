@@ -31,8 +31,8 @@ test("what an app may do is decided by its app.json on the server, call by call:
     for (const [id, permissions] of Object.entries(APPS)) {
       const files = { "app.json": JSON.stringify({ id, name: id, version: "1.0.0", runtime: 1, permissions }), "icon.svg": ICON, "src/App.tsx": CODE };
       for (const [path, content] of Object.entries(files)) {
-        await mkdir(dirname(join(root, "apps-src", id, path)), { recursive: true });
-        await writeFile(join(root, "apps-src", id, path), content);
+        await mkdir(dirname(join(folder, "Apps", id, path)), { recursive: true });
+        await writeFile(join(folder, "Apps", id, path), content);
       }
     }
 
@@ -52,9 +52,12 @@ test("what an app may do is decided by its app.json on the server, call by call:
     const refused = (result, status, code) => assert.deepEqual([result.status, result.json.code], [status, code], JSON.stringify(result.json));
     const uuid = () => crypto.randomUUID();
     try {
+      // As a member gets an app: the agent's preview from the project, saved by the member.
       for (const id of Object.keys(APPS)) {
-        const registered = await answer(await call("/apps/register", "POST", { path: join(root, "apps-src", id) }, true));
+        const registered = await answer(await call("/apps/register", "POST", { path: "Apps/" + id, workspaceId: "project" }));
         assert.equal(registered.json.ok, true, JSON.stringify(registered.json));
+        const saved = await answer(await call("/apps/" + id + "/save", "POST", undefined, true));
+        assert.equal(saved.status, 200, JSON.stringify(saved.json));
       }
 
       // --- Who may ask at all ---------------------------------------------------------------

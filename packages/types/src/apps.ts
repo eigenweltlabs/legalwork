@@ -299,12 +299,13 @@ export const AppFolderListSchema = z.strictObject({
 });
 export type AppFolderList = z.infer<typeof AppFolderListSchema>;
 
-/** `path` is absolute (from the app itself), or relative to the project `workspaceId` names (from an agent). */
+/**
+ * A folder of the project `workspaceId` names, `path` relative to it, shown as a preview. What passes is never
+ * saved by registering: saving it to the library is the member's choice (`POST /apps/:id/save`).
+ */
 export const AppRegisterInputSchema = z.strictObject({
   path: z.string().min(1).max(4096),
-  workspaceId: z.string().min(1).max(200).optional(),
-  /** Keep what passes as a preview for the member to look at and save, instead of saving it to the library. */
-  preview: z.boolean().default(false),
+  workspaceId: z.string().min(1).max(200),
   /** The chat whose agent built the preview: it is told when the preview fails while the agent is not at work. */
   sessionId: z.string().min(1).max(200).optional(),
 });

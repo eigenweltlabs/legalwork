@@ -387,7 +387,7 @@ export class AppRegistry {
       const replace = (list: Stored[], old: Stored | undefined) => (old ? list.map((each) => (each === old ? stored : each)) : [...list, stored]);
       await this.write(options.preview
         ? { apps, drafts: replace(drafts, pending), copies }
-        // Saved outright (a folder added from the library, or the firm's): a preview of the same app is of an older state.
+        // Saved outright (the firm's): a preview of the same app is of an older state.
         : {
           apps: replace(apps, existing), drafts: drafts.filter((each) => each.app.id !== manifest.id),
           copies: options.origin === "local" ? withCopy(copies, folder, manifest.id, digest) : copies,

@@ -222,7 +222,7 @@ export function appTools(ctx: Plugin.Context) {
       outputSchema: z.json(),
       execute: async (args, context) => {
         const workspaceId = await resolveWorkspaceId(context, { requireDirectory: true });
-        const result = AppRegisterResultSchema.parse(await call("/register", { path: args.path, workspaceId, preview: true, ...(context.sessionID ? { sessionId: context.sessionID } : {}) }));
+        const result = AppRegisterResultSchema.parse(await call("/register", { path: args.path, workspaceId, ...(context.sessionID ? { sessionId: context.sessionID } : {}) }));
         const log = appPreviewLog(args.path);
         if (!result.ok || !result.app) {
           return JSON.stringify({

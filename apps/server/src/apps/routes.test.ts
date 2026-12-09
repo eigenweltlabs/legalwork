@@ -31,10 +31,11 @@ async function write(root: string, files: Record<string, string>) {
   }
 }
 
-test("the apps HTTP API: register by project path, refuse folders outside it, bundle, report, remove; Back Office writes through an app", async () => {
+test("the apps HTTP API: a project folder becomes a preview the member saves, folders outside it and saving by registering are refused; bundle, report, remove; Back Office writes through an app", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-apps-http-")));
   const workspace = join(root, "project");
   await write(join(workspace, "Apps/intake"), intake("intake-app"));
+  await write(join(workspace, "Apps/second"), intake("second-app"));
   await write(join(root, "outside/app"), intake("outside-app"));
   await symlink(join(root, "outside/app"), join(workspace, "Apps/escape"));
   const config = backOfficeTestConfig(root, {
@@ -57,13 +58,23 @@ test("the apps HTTP API: register by project path, refuse folders outside it, bu
     expect((await fetch(`${base}/apps`)).status).toBe(401);
     expect(AppListSchema.parse(await (await call("/apps")).json())).toEqual({ apps: [], drafts: [], builds: [] });
 
-    // An agent names the folder relative to its project.
+    // An agent names the folder relative to its project, and the member sees a preview.
     const registered = await register({ path: "Apps/intake", workspaceId: "ws_1" });
     expect(registered.status).toBe(200);
     const result = AppRegisterResultSchema.parse(registered.json);
-    expect(result.ok).toBe(true);
+    expect([result.ok, result.preview]).toEqual([true, true]);
     expect(result.app).toMatchObject({ id: "intake-app", origin: "local", health: "unchecked" });
     expect(JSON.stringify(result.app)).not.toContain(workspace);
+    // Registering never saves: the library has nothing until the member saves the preview.
+    expect(AppListSchema.parse(await (await call("/apps")).json()).apps).toEqual([]);
+    const savePreview = async (id: string) => {
+      const response = await call(`/apps/${id}/save`, { method: "POST", host: true });
+      return { status: response.status, json: await response.json() };
+    };
+    expect((await call("/apps/intake-app/save", { method: "POST" })).status).toBe(403);
+    expect(z.object({ app: AppSummarySchema }).parse((await savePreview("intake-app")).json).app).toMatchObject({ id: "intake-app", origin: "local" });
+    expect(AppRegisterResultSchema.parse((await register({ path: "Apps/second", workspaceId: "ws_1" })).json).ok).toBe(true);
+    expect((await savePreview("second-app")).status).toBe(200);
 
     // A folder that is not there is an issue to fix, answered with HTTP 200.
     const missing = AppRegisterResultSchema.parse((await register({ path: "Apps/nothing", workspaceId: "ws_1" })).json);
@@ -74,32 +85,29 @@ test("the apps HTTP API: register by project path, refuse folders outside it, bu
       expect([path, refused.status, refused.json.code]).toEqual([path, 403, "app_path_outside"]);
     }
     expect((await register({ path: "Apps/intake", workspaceId: "ws_unknown" })).status).toBe(404);
-    // Any folder only from the app window itself (the host), and only by its full path.
-    expect((await register({ path: join(root, "outside/app") })).json.code).toBe("app_path_project");
-    expect((await register({ path: "outside/app" }, true)).status).toBe(400);
-    expect((await register({ path: "" })).status).toBe(400);
-    expect((await register({ path: "Apps/intake", workspaceId: "ws_1", extra: true })).status).toBe(400);
-    const fromHost = AppRegisterResultSchema.parse((await register({ path: join(root, "outside/app") }, true)).json);
-    expect(fromHost.app).toMatchObject({ id: "outside-app", origin: "local" });
+    // Only from a project: no folder of this computer by its full path, not even from the app window itself.
+    for (const host of [false, true]) expect((await register({ path: join(root, "outside/app") }, host)).json.code).toBe("app_input");
+    expect((await register({ path: "", workspaceId: "ws_1" })).status).toBe(400);
+    for (const extra of [{ extra: true }, { preview: false }]) expect((await register({ path: "Apps/intake", workspaceId: "ws_1", ...extra })).status).toBe(400);
 
     // A working copy of a saved app in a project: the agent's way to read and change it.
     const copy = async (id: string, body: unknown) => {
       const response = await call(`/apps/${id}/copy`, { body });
       return { status: response.status, json: await response.json() };
     };
-    const copied = await copy("outside-app", { workspaceId: "ws_1" });
+    const copied = await copy("second-app", { workspaceId: "ws_1" });
     expect(copied.status).toBe(200);
-    expect(AppCopyResultSchema.parse(copied.json)).toMatchObject({ app: { id: "outside-app" }, path: "Apps/outside-app", files: 3, replaced: false });
-    expect(await readFile(join(workspace, "Apps/outside-app/app.json"), "utf8")).toBe(intake("outside-app")["app.json"]);
+    expect(AppCopyResultSchema.parse(copied.json)).toMatchObject({ app: { id: "second-app" }, path: "Apps/second-app", files: 3, replaced: false });
+    expect(await readFile(join(workspace, "Apps/second-app/app.json"), "utf8")).toBe(intake("second-app")["app.json"]);
     // Into a folder that holds other work only when asked; never over the project, never outside it.
-    expect([(await copy("outside-app", { workspaceId: "ws_1", path: "Apps/intake" })).json.code]).toEqual(["app_copy_exists"]);
-    for (const path of [".", ""]) expect((await copy("outside-app", { workspaceId: "ws_1", path })).status).toBe(400);
-    expect((await copy("outside-app", { workspaceId: "ws_1", path: "../elsewhere" })).json.code).toBe("app_path_outside");
+    expect([(await copy("second-app", { workspaceId: "ws_1", path: "Apps/intake" })).json.code]).toEqual(["app_copy_exists"]);
+    for (const path of [".", ""]) expect((await copy("second-app", { workspaceId: "ws_1", path })).status).toBe(400);
+    expect((await copy("second-app", { workspaceId: "ws_1", path: "../elsewhere" })).json.code).toBe("app_path_outside");
     expect((await copy("no-such-app", { workspaceId: "ws_1" })).status).toBe(404);
-    expect((await copy("outside-app", {})).status).toBe(400);
+    expect((await copy("second-app", {})).status).toBe(400);
 
     const listed = AppListSchema.parse(await (await call("/apps")).json()).apps;
-    expect(listed.map((each) => each.id).sort()).toEqual(["intake-app", "outside-app"]);
+    expect(listed.map((each) => each.id).sort()).toEqual(["intake-app", "second-app"]);
     const bundle = AppBundleSchema.parse(await (await call("/apps/intake-app/bundle")).json());
     expect(bundle.app.id).toBe("intake-app");
     expect(bundle.code).toContain('__legalworkApp.define("src/App.tsx", function (require, module, exports) {');
@@ -131,8 +139,8 @@ test("the apps HTTP API: register by project path, refuse folders outside it, bu
     // Not signed in to a firm: nothing to list or share to.
     expect(FirmAppListSchema.parse(await (await call("/apps/firm")).json())).toEqual({ available: false, apps: [] });
 
-    expect(await (await call("/apps/outside-app", { method: "DELETE", host: true })).json()).toEqual({ ok: true });
-    expect((await call("/apps/outside-app", { method: "DELETE", host: true })).status).toBe(404);
+    expect(await (await call("/apps/second-app", { method: "DELETE", host: true })).json()).toEqual({ ok: true });
+    expect((await call("/apps/second-app", { method: "DELETE", host: true })).status).toBe(404);
     expect(AppListSchema.parse(await (await call("/apps")).json()).apps.map((each) => each.id)).toEqual(["intake-app"]);
   } finally {
     await server.stop();

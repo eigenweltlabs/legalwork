@@ -52,8 +52,8 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
     for (const [id, permissions] of [["planner-app", PLANNER], ["plain-app", NOTHING]]) {
       const files = { "app.json": JSON.stringify({ id, name: id, version: "1.0.0", runtime: 1, permissions }), "icon.svg": ICON, "src/App.tsx": CODE };
       for (const [path, content] of Object.entries(files)) {
-        await mkdir(dirname(join(root, "apps-src", id, path)), { recursive: true });
-        await writeFile(join(root, "apps-src", id, path), content);
+        await mkdir(dirname(join(folder, "Apps", id, path)), { recursive: true });
+        await writeFile(join(folder, "Apps", id, path), content);
       }
     }
     const config = { host: "127.0.0.1", port: 0, token: "test", hostToken: "host", configPath: join(root, "server.json"),
@@ -86,7 +86,11 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
     const project = { id: "project", name: "Alpha lease" };
     const facts = { rule: "de-zpo-period", region: "NW", triggerDate: "2026-01-31", duration: 1, unit: "months", source: "Court service record of 31 January 2026" };
     try {
-      for (const id of ["planner-app", "plain-app"]) assert.equal((await host("/apps/register", "POST", { path: join(root, "apps-src", id) })).ok, true);
+      // As a member gets an app: a preview from the project, saved by the member.
+      for (const id of ["planner-app", "plain-app"]) {
+        assert.equal((await host("/apps/register", "POST", { path: "Apps/" + id, workspaceId: "project" })).ok, true);
+        assert.equal((await host("/apps/" + id + "/save", "POST")).app?.id, id);
+      }
 
       // --- In a project's tab ---------------------------------------------------------------
       open("planner-app", PLANNER, project);

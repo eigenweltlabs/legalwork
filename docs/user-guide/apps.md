@@ -21,7 +21,7 @@ To change an app later, ask the assistant in any project: "In the deadline app, 
 
 A link to an app in a chat opens the app in a tab beside the chat. A link to a Back Office record inside an app opens the record in a tab too.
 
-If you already have an app folder, for example from a colleague, open **Installed** in the **App library**, choose **Add from folder…** and select it. LegalWork keeps a copy in your App library; the folder stays as it is. This is available in the desktop app.
+An app a colleague made reaches you through your firm: they publish it to the **Firm App Store**, and you add it there (see **Publish an app to your firm** below).
 
 ## The App library
 

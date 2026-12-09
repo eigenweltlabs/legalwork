@@ -2,15 +2,13 @@ import { useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AppWindow, ArrowDownToLine, BookOpen, Briefcase, Building2, Calculator, CalendarClock, Check, ChevronRight, ClipboardList, FileText,
-  FolderPlus, LayoutGrid, Loader2, Pencil, Plus, Receipt, Search, Shapes, ShieldCheck, Sparkles, Star, Trash2, Undo2, Upload, Users, type LucideIcon,
+  LayoutGrid, Loader2, Pencil, Plus, Receipt, Search, Shapes, ShieldCheck, Sparkles, Star, Trash2, Undo2, Upload, Users, type LucideIcon,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { APP_CATEGORIES, APP_NAME_MAX, publication, type AppCategory, type AppDraft, type AppSummary } from "@legalwork/types/apps";
 import type { AssistantIcon } from "@legalwork/types/main-assistant";
 
-import { pickDirectory } from "@/app/lib/desktop";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/sonner";
@@ -20,7 +18,6 @@ import { isAppPinned, pinApp, unpinApp, useShellConfig } from "../../shell/shell
 import { AppTile, GlyphTile, appTileColor, appTileStops, type AppTileColor, type AppTileSize } from "./app-icon";
 import { BuiltinAppIcon } from "./app-picker";
 import { refreshApps, useAppMutations, useApps, useFirmApps } from "./app-queries";
-import { useRegisterApp } from "./app-register";
 import { AppIssueList } from "./app-states";
 import { categoryCounts, firmStore, installedApps, itemApp, matchesSearch, needsAttention, searchable, storeItems, type FirmItem, type StoreItem } from "./app-store";
 import { BUILTIN_APPS, useUnavailableBuiltinApps, type BuiltinAppKey } from "./builtin-apps";
@@ -103,7 +100,6 @@ export function AppLibrary({ client, workspaceId, assistantIcon, openBuiltin }: 
   const { apps, drafts, isLoading, error } = useApps(client);
   const firm = useFirmApps(client);
   const unavailable = useUnavailableBuiltinApps(client, workspaceId);
-  const register = useRegisterApp(client);
   const { remove, rename, share, unshare, saveDraft, discardDraft, setFirmAppAdded } = useAppMutations(client);
   const [query, setQuery] = useState("");
 
@@ -136,11 +132,6 @@ export function AppLibrary({ client, workspaceId, assistantIcon, openBuiltin }: 
     if (shown) closeItem(true);
   };
 
-  const addFromFolder = async () => {
-    const selection = await pickDirectory({ title: t("apps.add_folder_title") }).catch(() => null);
-    const folder = Array.isArray(selection) ? selection[0] : selection;
-    if (typeof folder === "string" && folder) register.run(folder);
-  };
   const actions: StoreActions = {
     assistantIcon,
     open: (item) => {
@@ -225,13 +216,7 @@ export function AppLibrary({ client, workspaceId, assistantIcon, openBuiltin }: 
       const nothing = !installed.previews.length && !installed.mine.length && !installed.firm.length;
       return (
         <>
-          <LibraryTitle title={t("apps.installed")} description={t("apps.installed_description")}
-            action={isDesktopRuntime() && client ? (
-              <Button variant="outline" className="rounded-full" disabled={register.pending} aria-busy={register.pending} onClick={() => void addFromFolder()}>
-                {register.pending ? <Loader2 className="animate-spin" /> : <FolderPlus />}{t("apps.add_folder")}
-              </Button>
-            ) : null} />
-          {register.refused}
+          <LibraryTitle title={t("apps.installed")} description={t("apps.installed_description")} />
           {error && nothing ? (
             <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border px-4 py-3 text-sm">
               <span className="min-w-0 flex-1">{t("apps.load_failed")}</span>

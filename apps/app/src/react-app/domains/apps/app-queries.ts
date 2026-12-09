@@ -87,15 +87,13 @@ export function useAppMutations(client: LegalworkServerClient | null) {
   const queryClient = useQueryClient();
   const onSettled = () => (client ? refreshApps(queryClient, client.baseUrl) : undefined);
   return {
-    /** Check a folder and register it; `ok: false` carries what the folder still needs. */
-    register: useMutation({ mutationFn: (path: string) => requireClient(client).registerApp({ path }), onSettled }),
     remove: useMutation({ mutationFn: (id: string) => requireClient(client).removeApp(id), onSettled }),
     /** A preview becomes the app, or its new version. */
     saveDraft: useMutation({ mutationFn: (id: string) => requireClient(client).saveAppDraft(id), onSettled }),
     discardDraft: useMutation({ mutationFn: (id: string) => requireClient(client).discardAppDraft(id), onSettled }),
     /** A discarded preview comes back from its files in the project; `ok: false` carries why it cannot. */
     showAgain: useMutation({
-      mutationFn: (input: { path: string; workspaceId: string; sessionId: string }) => requireClient(client).registerApp({ ...input, preview: true }),
+      mutationFn: (input: { path: string; workspaceId: string; sessionId: string }) => requireClient(client).registerApp(input),
       onSettled,
     }),
     rename: useMutation({ mutationFn: (input: { id: string; name: string }) => requireClient(client).renameApp(input.id, input.name), onSettled }),

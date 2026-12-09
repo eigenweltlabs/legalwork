@@ -1772,8 +1772,8 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     /** The member's own name for their app: the saved app and its preview carry it from then on. */
     renameApp: async (id: string, name: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/rename`, { token, hostToken, method: "POST", body: { name }, timeoutMs: timeouts.config })).app),
     discardAppDraft: (id: string) => requestJson<{ ok: boolean }>(baseUrl, `/apps/${encodeURIComponent(id)}/draft`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
-    /** Checks a folder and registers it. A folder that does not pass comes back as `ok: false` with what to fix. */
-    registerApp: async (input: { path: string; workspaceId?: string; preview?: boolean; sessionId?: string }) => AppRegisterResultSchema.parse(await requestJson<unknown>(baseUrl, "/apps/register", { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.binary })),
+    /** Checks a folder of a project and shows it as a preview. A folder that does not pass comes back as `ok: false` with what to fix. */
+    registerApp: async (input: { path: string; workspaceId: string; sessionId?: string }) => AppRegisterResultSchema.parse(await requestJson<unknown>(baseUrl, "/apps/register", { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.binary })),
     appBundle: async (id: string, draft = false) => AppBundleSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/bundle${draft ? "?draft=1" : ""}`, { token, hostToken, timeoutMs: timeouts.binary })),
     removeApp: (id: string) => requestJson<{ ok: true }>(baseUrl, `/apps/${encodeURIComponent(id)}`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
     reportAppMount: async (id: string, report: AppMountReport) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/report`, { token, hostToken, method: "POST", body: report, timeoutMs: timeouts.config })).app),
