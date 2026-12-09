@@ -16,9 +16,10 @@ import { ToolPermissionsPanel } from "../settings/panels/tool-permissions-panel"
 import { ROUTE_LEGALWORK_CAPABILITIES } from "../../shell/legalwork-capabilities";
 
 import { CoverBackButton, OnboardingCover, StepDots } from "./onboarding-cover";
+import type { OnboardingProgress } from "./onboarding-steps";
 
 export type PermissionsStepProps = {
-  totalSteps?: number;
+  progress?: OnboardingProgress;
   legalworkClient: LegalworkServerClient | null;
   /** Server-side workspace id — the transport for the shared config. */
   runtimeWorkspaceId: string | null;
@@ -50,7 +51,7 @@ export function PermissionsStep(props: PermissionsStepProps) {
     >
       <div className="flex w-full max-w-md flex-col gap-7">
         <div>
-          <StepDots step={(props.totalSteps ?? 8) - 2} total={props.totalSteps ?? 8} />
+          {props.progress ? <StepDots step={props.progress.step} total={props.progress.total} /> : null}
           <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.04em] text-foreground">
             {t("onboarding_permissions.title")}
           </h1>

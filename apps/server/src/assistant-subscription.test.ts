@@ -25,6 +25,7 @@ test("Assistant routes gate work but leave saved history and stop controls reach
   for (const path of ["/assistant/projects", "/assistant/tasks", "/assistant/sessions/search"])
     expect(assistantRouteRequiresSubscription("GET", path)).toBe(true);
   expect(assistantRouteRequiresSubscription("POST", "/assistant/session-control")).toBe(false);
+  expect(assistantRouteRequiresSubscription("POST", "/assistant/workspace")).toBe(false);
   for (const path of ["/assistant", "/assistant/history", "/assistant/settings", "/assistant/activity", "/workspaces"])
     expect(assistantRouteRequiresSubscription("GET", path)).toBe(false);
 });

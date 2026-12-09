@@ -2987,6 +2987,8 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     updateAssistantProfile: (profile: AssistantProfile) => requestJson<{ profile: AssistantProfile }>(baseUrl, "/assistant/profile", { token, hostToken, method: "PATCH", body: profile }),
     // Explicit initialization can check, recover and create a chat. Its engine
     // calls each have a 10s deadline; don't race that deadline in the renderer.
+    /** The Assistant's project, without a chat: setup runs in it before the member's first project. */
+    mainAssistantWorkspace: () => requestJson<{ workspace: LegalworkWorkspaceInfo }>(baseUrl, "/assistant/workspace", { token, hostToken, method: "POST", timeoutMs: 30_000 }),
     mainAssistantCurrent: (projectFields?: ProjectField[]) => requestJson<{ workspace: LegalworkWorkspaceInfo; day: { date: string; sessionId: string }; profile: AssistantProfile }>(baseUrl, "/assistant/current", { token, hostToken, method: "POST", body: { projectFields }, timeoutMs: 30_000 }),
     mainAssistantHistory: (before?: string, limit = 14, after?: string) => requestJson<{ days: { date: string; sessionId: string }[]; nextBefore: string | null }>(baseUrl, `/assistant/history?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}${after ? `&after=${encodeURIComponent(after)}` : ""}`, { token, hostToken }),
     scheduledTasks: () => requestJson<{ tasks: ScheduledTask[] }>(baseUrl, "/scheduled-tasks", { token, hostToken }),

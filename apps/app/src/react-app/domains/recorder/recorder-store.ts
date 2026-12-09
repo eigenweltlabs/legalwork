@@ -1195,6 +1195,15 @@ export const useRecorderStore = create<RecorderState & RecorderActions>((set, ge
         throw new Error(t("recorder.stop_session_first"));
       }
       if (!isTranscriptionReady(get())) throw new Error(t("recorder.transcription_not_ready"));
+      // The first press asks for the microphone: a member who skipped the Recorder's setup was never asked.
+      await get().refreshPermissions();
+      if (signal?.aborted) return;
+      if (get().permissions?.microphone === "not-determined") {
+        await get().requestPermission("microphone");
+        if (signal?.aborted) return;
+      }
+      const microphone = get().permissions?.microphone;
+      if (microphone === "denied" || microphone === "restricted") throw new Error(t("composer.dictation_microphone_denied"));
       dictationCancelled = false;
       dictationShortPress = false;
       const epoch = suspendEpoch;

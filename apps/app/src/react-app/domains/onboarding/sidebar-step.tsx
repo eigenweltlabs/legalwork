@@ -24,6 +24,8 @@ import { appRailKey } from "../apps/app-rail";
 import { BUILTIN_APPS, useUnavailableBuiltinApps } from "../apps/builtin-apps";
 
 import { CoverBackButton, OnboardingCover, StepDots } from "./onboarding-cover";
+import type { OnboardingProgress } from "./onboarding-steps";
+import { chooseCloudDictation } from "./cloud-dictation";
 
 type Changes = Partial<Record<RailKey, boolean>>;
 
@@ -81,7 +83,7 @@ const firmApps = (app: AppSummary) => app.origin === "firm";
 export function SidebarStep(props: {
   client: LegalworkServerClient | null;
   assistantIcon?: AssistantIcon;
-  totalSteps: number;
+  progress: OnboardingProgress;
   onBack?: () => void;
   /** The chosen entries as a change to the shell config. */
   onDone: (choice: Partial<ShellConfig>) => void;
@@ -102,7 +104,7 @@ export function SidebarStep(props: {
     >
       <div className="flex w-full flex-col gap-7" data-testid="onboarding-sidebar">
         <div>
-          <StepDots step={props.totalSteps} total={props.totalSteps} />
+          <StepDots step={props.progress.step} total={props.progress.total} />
           <h1 id={titleId} className="text-[32px] font-medium leading-[1.15] tracking-[-0.04em] text-foreground">{t("onboarding.sidebar_title")}</h1>
           <p className="mt-3 max-w-md text-[14px] leading-[1.6] text-dls-secondary">{t("onboarding.sidebar_subtitle")}</p>
         </div>
@@ -171,6 +173,8 @@ export function SidebarSetupDialog({ ready, client, assistantIcon }: { ready: bo
     <SidebarSetupModal open={open} client={client} assistantIcon={assistantIcon} onClose={(choice) => {
       captureAnalyticsEvent(choice ? "sidebar_setup_saved" : "sidebar_setup_kept");
       update({ ...choice, sidebarAppsAsked: true });
+      // Without the Recorder, chat dictation still works: it uses the cloud unless a transcription is set up.
+      if (choice?.navRecorder === false) void chooseCloudDictation();
       setOpen(false);
     }} />
   );

@@ -63,7 +63,11 @@ step without stopping the current work. Other messages and the queue's pause
 state stay unchanged. See [Steer with a queued message](workspaces-chats.md#steer-with-a-queued-message).
 
 Use the microphone button beside **Send** to dictate a message. Stop dictation
-to review the text, or use its **Send** button to send it directly.
+to review the text, or use its **Send** button to send it directly. The first
+time you press it, LegalWork asks for microphone access. If access was refused,
+allow LegalWork under **System Settings > Privacy & Security > Microphone**.
+Dictation needs a transcription source: without Recorder set up, it uses your
+firm's cloud transcription.
 
 Hover over a message to see its time and copy button, or edit your own message.
 These controls appear below the message without shifting the conversation.

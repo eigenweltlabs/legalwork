@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import type { OnboardingStage } from "../domains/onboarding/onboarding-steps";
 import {
   useCallback,
   useEffect,
@@ -73,18 +74,16 @@ export type LocalPreferences = {
     microsandboxCreateSandbox: boolean;
   };
   /**
-   * Set to true after the user completes the welcome/onboarding flow
-   * (creates or connects their first workspace). When false and the
+   * Set to true once the user leaves the welcome screen. When false and the
    * workspace list is empty, the app redirects to /welcome.
    */
   hasCompletedOnboarding: boolean;
   /**
-   * Persisted so a reload or crash resumes the current step. Desktop order:
-   * office -> audio (meetings) -> dictation -> ai -> permissions -> research -> sidebar -> done.
-   * "setup" is a legacy value treated as "office". The welcome route starts
-   * at "office" on desktop and "ai" on the web.
+   * Persisted so a reload or crash resumes the current step. The order is in
+   * domains/onboarding/onboarding-steps.ts; the welcome route starts at "ai".
+   * "setup" is a legacy value treated as "office".
    */
-  onboardingStage: "ai" | "office" | "audio" | "dictation" | "permissions" | "research" | "sidebar" | "setup" | "done";
+  onboardingStage: OnboardingStage | "setup" | "done";
   researchCountry: string;
   /**
    * User preference committed from the welcome-screen toggle (nothing is

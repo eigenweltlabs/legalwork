@@ -9,6 +9,7 @@ import { appsQueryKey } from "../src/react-app/domains/apps/app-queries";
 import { BUILTIN_APPS } from "../src/react-app/domains/apps/builtin-apps";
 import { useOrgPolicyStore } from "../src/react-app/domains/connections/org-policy";
 import { SidebarStep, sidebarChoice, sidebarSetupDue, sidebarSetupOffers } from "../src/react-app/domains/onboarding/sidebar-step";
+import { onboardingProgress } from "../src/react-app/domains/onboarding/onboarding-steps";
 import { DEFAULT_NAV_ORDER, DEFAULT_SHELL_CONFIG, ShellConfigProvider, isFixedNavKey, pinApp } from "../src/react-app/shell/shell-config";
 
 const client = createLegalworkServerClient({ baseUrl: "http://fixture.invalid", token: "fixture", hostToken: "fixture-host" });
@@ -22,12 +23,12 @@ const app = (id: string, name: string, origin: AppSummary["origin"]): AppSummary
 // Requests is offered only where the member's firm has it; this fixture is signed in to none.
 const OFFERED = BUILTIN_APPS.filter((entry) => entry.key !== "navRequests");
 
-function render(apps: AppSummary[], totalSteps = 8) {
+function render(apps: AppSummary[], desktop = true) {
   const cache = new QueryClient();
   cache.setQueryData(appsQueryKey(client.baseUrl), { apps, drafts: [] });
   try {
     return renderToStaticMarkup(<QueryClientProvider client={cache}><ShellConfigProvider>
-      <SidebarStep client={client} totalSteps={totalSteps} onDone={() => {}} />
+      <SidebarStep client={client} progress={onboardingProgress("sidebar", { desktop, recorder: true })} onDone={() => {}} />
     </ShellConfigProvider></QueryClientProvider>);
   } finally { cache.clear(); }
 }
@@ -43,10 +44,11 @@ test("LegalWork's apps are in the catalogue once, in rail order, described in bo
   expect(new Set(BUILTIN_APPS.map((entry) => entry.descriptionKey)).size).toBe(BUILTIN_APPS.length);
 });
 
-test("the last onboarding step offers LegalWork's entries as the rail shows them by default", () => {
+test("the app choice after sign-in offers LegalWork's entries as the rail shows them by default", () => {
   const html = render([]);
-  expect(html).toContain("What do you want in your sidebar?");
-  expect(html).toContain('aria-valuenow="8"'); expect(html).toContain('aria-valuemax="8"');
+  expect(html).toContain("Which apps do you want to use?");
+  // Welcome, sign-in, permissions, then the apps.
+  expect(html).toContain('aria-valuenow="4"'); expect(html).toContain('aria-valuemax="9"');
   for (const entry of OFFERED) expect(html).toContain(en[entry.descriptionKey as keyof typeof en]);
   expect(html).not.toContain(en["apps.builtin.requests"]);
   expect(html.match(/role="checkbox"/g)).toHaveLength(OFFERED.length);
@@ -57,7 +59,7 @@ test("the last onboarding step offers LegalWork's entries as the rail shows them
   expect(html).not.toContain(">Your firm<");
   // Home, Projects, Workflows, Scheduled and Back Office are always in the sidebar: there is nothing to choose.
   for (const label of ["Home", "Projects", "Workflows", "Scheduled", "Back Office"]) expect(html).not.toContain(`>${label}<`);
-  expect(render([], 5)).toContain('aria-valuenow="5"');
+  expect(render([], false)).toContain('aria-valuemax="6"');
 });
 
 test("the firm's apps join the same list unselected, marked as the firm's; an app of the member's own is not offered", () => {
