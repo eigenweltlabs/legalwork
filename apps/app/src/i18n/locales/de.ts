@@ -4995,7 +4995,6 @@ const de = {
   "welcome.project_folders": "Ordner",
   "welcome.project_create": "Erstellen",
   "welcome.project_optional": "Bei Bedarf",
-  "welcome.project_folder_placeholder": "Absoluter Ordnerpfad auf dem Server",
   "welcome.project_pick_failed": "Die Ordnerauswahl konnte nicht geöffnet werden. Bitte versuchen Sie es erneut.",
   "welcome.project_step": "Schritt 1 von {total}",
   "welcome.project_creating": "Ihr Projekt wird erstellt…",

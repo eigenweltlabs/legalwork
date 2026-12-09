@@ -4869,7 +4869,6 @@ export default {
   "welcome.project_folders": "Folder",
   "welcome.project_create": "Create",
   "welcome.project_optional": "Optional",
-  "welcome.project_folder_placeholder": "Absolute folder path on the server",
   "welcome.project_pick_failed": "The folder picker could not open. Please try again.",
   "welcome.project_step": "Step 1 of {total}",
   "welcome.project_creating": "Creating your project…",

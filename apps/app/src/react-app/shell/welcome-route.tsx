@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { t } from "../../i18n";
-import { pickDirectory, resolveWorkspaceListSelectedId, workspaceSetRuntimeActive, workspaceSetSelected } from "../../app/lib/desktop";
+import { resolveWorkspaceListSelectedId, workspaceSetRuntimeActive, workspaceSetSelected } from "../../app/lib/desktop";
 import { isDesktopRuntime } from "../../app/utils";
 import { useLocal } from "../kernel/local-provider";
 import { WelcomePage, type ProjectCreatePhase } from "../domains/onboarding/welcome-page";
@@ -107,10 +107,6 @@ export function WelcomeRoute() {
       client={client}
       onRetryConnection={() => setConnectionAttempt((attempt) => attempt + 1)}
       onCreateProject={handleCreateProject}
-      onPickFolder={isDesktopRuntime() ? async () => {
-        const picked = await pickDirectory({ title: t("projects.location") });
-        return typeof picked === "string" ? picked : null;
-      } : undefined}
       busy={createPhase !== null}
       busyPhase={createPhase}
       error={error}
