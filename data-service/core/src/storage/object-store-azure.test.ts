@@ -8,7 +8,7 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import type { UserDelegationKey } from "@azure/storage-blob";
+import { BlobClient, RestError, type UserDelegationKey } from "@azure/storage-blob";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { objectStore, STREAM_PART_BYTES } from "./object-store.ts";
@@ -47,15 +47,21 @@ describe("choosing Azure Blob Storage", () => {
   });
 });
 
+/** A user delegation key as storage hands it out, for the identity `objectId`. */
+const delegationKey = (objectId: string) => async (startsOn: Date, expiresOn: Date): Promise<UserDelegationKey> => ({
+  signedObjectId: objectId, signedTenantId: "22222222-2222-2222-2222-222222222222",
+  signedStartsOn: startsOn, signedExpiresOn: expiresOn, signedService: "b", signedVersion: "2026-10-06",
+  value: Buffer.alloc(32, 7).toString("base64"),
+});
+const keyless = { accountUrl: "https://firm.blob.core.windows.net", connectionString: "", container: "firm-data" };
+
 describe("Azure links, keyless", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("upload one block of exactly the chunk's size, signed with a user delegation key", async () => {
     const now = new Date();
-    const asked = vi.fn(async (startsOn: Date, expiresOn: Date): Promise<UserDelegationKey> => ({
-      signedObjectId: "11111111-1111-1111-1111-111111111111", signedTenantId: "22222222-2222-2222-2222-222222222222",
-      signedStartsOn: startsOn, signedExpiresOn: expiresOn, signedService: "b", signedVersion: "2026-10-06",
-      value: Buffer.alloc(32, 7).toString("base64"),
-    }));
-    const store = azureStore({ accountUrl: "https://firm.blob.core.windows.net", connectionString: "", container: "firm-data" }, asked);
+    const asked = vi.fn(delegationKey("11111111-1111-1111-1111-111111111111"));
+    const store = azureStore(keyless, asked);
     const upload = new URL(await store.uploadLink("uploads/projects/p/abc/0/u1", 1234));
     const planned = new URL(await store.uploadLink("uploads/projects/p/abc/1/u2", 99, 900));
     const download = new URL(await store.downloadLink("projects/p/abc/0/u3"));
@@ -86,6 +92,27 @@ describe("Azure links, keyless", () => {
     const [startsOn, expiresOn] = asked.mock.calls[0];
     expect(startsOn.getTime()).toBeLessThan(now.getTime());
     expect(expiresOn.getTime() - now.getTime()).toBeGreaterThan(60 * 60_000);
+  });
+
+  it("signs with the old key while a new one cannot be had, as long as it outlasts the link", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const asked = vi.fn(delegationKey("old"));
+    const store = azureStore(keyless, asked);
+    const signedBy = async () => new URL(await store.downloadLink("projects/p/abc/0/u")).searchParams.get("skoid");
+    const unreachable = new Error("storage unreachable");
+    expect(await signedBy()).toBe("old");
+    // 20 minutes left: time for a new key, and the old one still outlasts a 15-minute link.
+    vi.setSystemTime(Date.now() + 100 * 60_000);
+    asked.mockRejectedValueOnce(unreachable);
+    expect(await signedBy()).toBe("old");
+    // 10 minutes left: a link signed with it would stop working early.
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    asked.mockRejectedValueOnce(unreachable);
+    await expect(signedBy()).rejects.toBe(unreachable);
+    asked.mockImplementation(delegationKey("new"));
+    expect(await signedBy()).toBe("new");
+    expect(await signedBy()).toBe("new");
+    expect(asked).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -136,6 +163,10 @@ function storeCalls({ settings, pinned, prepare }: NonNullable<ReturnType<typeof
     // A link still valid afterwards cannot change what was counted.
     await fetch(await store.uploadLink(v1.staged, 3), { method: "PUT", body: Buffer.from("new") });
     expect(await store.size(v1.staged)).toBe(bytes.byteLength);
+    // Removed, the next upload counts (Back Office removes bytes that do not match).
+    await store.remove([v1.staged]);
+    expect((await fetch(await store.uploadLink(v1.staged, 3), { method: "PUT", body: Buffer.from("new") })).status).toBe(201);
+    expect(await store.get(v1.staged)).toEqual(Buffer.from("new"));
 
     // The second version: the plan's method and headers.
     const v2 = key("v2");
@@ -158,6 +189,21 @@ function storeCalls({ settings, pinned, prepare }: NonNullable<ReturnType<typeof
     expect(download.status).toBe(200);
     expect(download.headers.get("content-disposition")).toBe("attachment");
     expect(Buffer.from(await download.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("counts an upload that a request at the same time committed first", async () => {
+    const store = objectStore();
+    const { staged } = key("race");
+    const bytes = Buffer.from("0123456789");
+    expect((await fetch(await store.uploadLink(staged, bytes.byteLength), { method: "PUT", body: bytes })).status).toBe(201);
+    expect(await store.size(staged)).toBe(bytes.byteLength);
+    // This request found no object yet; by its next look the other one has committed the block.
+    const late = vi.spyOn(BlobClient.prototype, "getProperties").mockRejectedValueOnce(new RestError("The specified blob does not exist.", { statusCode: 404 }));
+    try {
+      expect(await store.size(staged)).toBe(bytes.byteLength);
+    } finally {
+      late.mockRestore();
+    }
   });
 
   it("leaves a staged upload of the wrong size to the size check, and removes it whole", async () => {

@@ -43,6 +43,8 @@ export const UPLOAD_BLOCK_ID = Buffer.from("upload").toString("base64");
 const DELEGATION_KEY_MS = 2 * 60 * 60_000;
 /** A new key before the old one could expire under a link: longer than any link lasts. */
 const DELEGATION_KEY_RENEW_MS = 30 * 60_000;
+/** The longest link the data service signs (downloads, and uploads planned by sync v2). */
+const LONGEST_LINK_MS = DOWNLOAD_LINK_SECONDS * 1000;
 /** A key's start, early enough for storage's clock to be behind ours. */
 const CLOCK_SKEW_MS = 5 * 60_000;
 /** How long one remove() may take, sign-in included. */
@@ -153,7 +155,8 @@ async function commitUpload(target: BlockBlobClient): Promise<boolean> {
     if (notFound(error)) return false;
     throw error;
   }
-  if (!staged) return false;
+  // No block left: a request at the same time may have committed it since this one looked.
+  if (!staged) return target.exists();
   try {
     await target.commitBlockList([UPLOAD_BLOCK_ID], { conditions: { ifNoneMatch: "*" } });
   } catch (error) {
@@ -172,15 +175,23 @@ function linkSigner(service: BlobServiceClient, source: DelegationKeySource): (v
   if (credential instanceof StorageSharedKeyCredential) {
     return async (values) => generateBlobSASQueryParameters(values, credential).toString();
   }
-  let current: { expiresOn: number; key: Promise<UserDelegationKey> } | null = null;
+  type HeldKey = { expiresOn: number; key: Promise<UserDelegationKey> };
+  let current: HeldKey | null = null;
   const delegationKey = () => {
     const now = Date.now();
-    if (current === null || current.expiresOn - now < DELEGATION_KEY_RENEW_MS) {
-      const entry = { expiresOn: now + DELEGATION_KEY_MS, key: source(new Date(now - CLOCK_SKEW_MS), new Date(now + DELEGATION_KEY_MS)) };
-      current = entry;
-      entry.key.catch(() => { if (current === entry) current = null; });
-    }
-    return current.key;
+    const held = current;
+    if (held !== null && held.expiresOn - now >= DELEGATION_KEY_RENEW_MS) return held.key;
+    const entry: HeldKey = {
+      expiresOn: now + DELEGATION_KEY_MS,
+      // Should the renewal fail, the old key still signs while it outlasts any link; the next link tries again.
+      key: source(new Date(now - CLOCK_SKEW_MS), new Date(now + DELEGATION_KEY_MS)).catch((error: unknown) => {
+        if (current === entry) current = held;
+        if (held === null || held.expiresOn - Date.now() < LONGEST_LINK_MS) throw error;
+        return held.key;
+      }),
+    };
+    current = entry;
+    return entry.key;
   };
   return async (values) => generateBlobSASQueryParameters(values, await delegationKey(), service.accountName).toString();
 }
