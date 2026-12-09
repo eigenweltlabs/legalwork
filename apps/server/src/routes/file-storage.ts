@@ -10,7 +10,7 @@ import { bindDriveConnection, driveFolderHere, drivePlace, driveService } from "
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
 import { driveIcon } from "../file-storage/drive-icons.js";
-import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, writeFolderLink } from "../file-storage/disk-drive.js";
+import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, folderInside, writeFolderLink } from "../file-storage/disk-drive.js";
 import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
 import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
 import { registerCloudConnections } from "../file-storage/cloud-connections.js";
@@ -494,7 +494,9 @@ export function registerStorageRoutes({
     requireClientScope(ctx, "collaborator");
     ensureWritable(config);
     const firm = ctx.params.storageId === LEGALWORK_DRIVE_ID;
-    if (!firm && !isDrive(ctx.params.storageId)) throw new ApiError(400, "folder_link_unsupported", "Only folders in LegalStorage or on a drive on this computer can name a client or matter.");
+    const connection = firm || isDrive(ctx.params.storageId) ? null : await lookup(await workspace(ctx), ctx.params.storageId).catch(() => null);
+    if (!firm && !isDrive(ctx.params.storageId) && connection?.config.kind !== "drive") throw new ApiError(400, "folder_link_unsupported", "Only folders in LegalStorage or on a drive on this computer can name a client or matter.");
+    if (connection?.readOnly) throw new ApiError(403, "storage_read_only", "This connection is read-only.");
     const body = z.object({ path: z.string().max(4096), record: folderLinkSchema.nullable() }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
     if (!body.success) throw new ApiError(400, "invalid_folder_link", "Choose a client or matter for the folder.");
     await workspace(ctx);
@@ -502,7 +504,8 @@ export function registerStorageRoutes({
     if (firm) {
       const { storage, adapter } = await legalStorageHere();
       await storage.patchFolder(await legalStorageFolder(adapter, path), { record: record ? { kind: record.objectId === "matters" ? "matter" : "client", id: record.recordId } : null });
-    } else await writeFolderLink(await driveFolder(ctx.params.storageId, storagePath(path)), record);
+    } else if (connection?.config.kind === "drive") await writeFolderLink(await folderInside(await driveFolderHere(connection.config.place), storagePath(path)), record);
+    else await writeFolderLink(await driveFolder(ctx.params.storageId, storagePath(path)), record);
     return jsonResponse({ ok: true });
   });
   // Who has access to a folder of Legal storage, with which role, and what the folders above pass down.

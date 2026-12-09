@@ -23,7 +23,7 @@ Under **Folders**, choose the folders the project works with. If you choose none
 To add a folder, choose **Add folder…**, and for each further one **Add another folder…**. With LegalStorage or a connected storage, both open **Choose a folder**:
 
 1. Select **LegalStorage**. Click a folder to select it and choose **Use “…”**. To go into a folder, double-click it or choose the arrow at its end; **Use this folder** then takes the folder you are in. A folder you can only view can be used too: it shows **View only**, and the assistant only reads it. To make a new folder, choose **New folder** (at the top of LegalStorage or in a folder you can add to), enter its name and choose **Create**. The new folder is selected: use it, or open it to make another folder inside it.
-2. Or select a sync folder or network drive on this computer, such as Nextcloud, OneDrive or iCloud Drive, or a connected storage, such as SharePoint or Google Drive, and choose a folder the same way. **New folder** works there too.
+2. Or select a sync folder or network drive on this computer, such as Nextcloud, OneDrive or iCloud Drive, or a connected storage, such as SharePoint or Google Drive, and choose a folder the same way. **New folder** works there too. For a drive you haven't added yet, LegalWork asks whether to add it for every project: choose **Add …** to add it, so it shows in **Files** and Memory Drive and agents in every chat can use it, or **Only this folder**. The folder is used either way.
 3. Or select **Choose a folder on this computer…** and pick any folder, including folders on network drives and in cloud sync folders.
 
 Files in a folder show greyed below its folders, so you can tell which folder you are in. Only a folder can be chosen.

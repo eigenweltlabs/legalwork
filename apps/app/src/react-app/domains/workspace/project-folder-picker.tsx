@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Eye, FolderPlus, Laptop, Loader2, X } from "lucide-react";
 import type { StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolder, type ProjectFolderInput, type ProjectFolderStatus } from "@legalwork/types/workspace";
@@ -15,6 +15,7 @@ import { StorageFolderPicker, useStorageFolder, type FolderCrumb } from "../file
 import { DriveMark, LegalStorageMark, driveHint, driveName } from "../files/drive-mark";
 import { FolderLocationIcon, folderLogo } from "./connect-folder-menu";
 import { useRemoteFolderSources, type FolderSource } from "./remote-folder-picker";
+import { STORAGE_CHANGED_EVENT } from "../settings/pages/storage-providers";
 
 /** Legal storage's id among the storages of this computer. */
 export const LEGAL_STORAGE = "firm";
@@ -232,6 +233,7 @@ function PlaceBrowser(props: {
   const [naming, setNaming] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const [offer, setOffer] = useState<PickedFolder | null>(null);
   const hint = useId();
   const listing = useStorageFolder(props.client, storageWorkspace, storageId, trail.at(-1)?.path ?? "");
   const here = listing.data?.pages[0]?.folder;
@@ -273,13 +275,17 @@ function PlaceBrowser(props: {
     if (place.kind === "drive" && chosen && place.root.localPath) {
       // A folder on this computer, where the drive or sync app keeps it.
       const separator = place.root.localPath.includes("\\") ? "\\" : "/";
-      props.onPick({ ...computerFolder([place.root.localPath.replace(/[\\/]+$/, ""), ...chosen.path.split("/")].join(separator)), location: parents });
+      const folder = { ...computerFolder([place.root.localPath.replace(/[\\/]+$/, ""), ...chosen.path.split("/")].join(separator)), location: parents };
+      // A drive found here, not added yet: offered for every project first.
+      if (place.root.kind === "disk") setOffer(folder);
+      else props.onPick(folder);
     } else if (place.kind === "cloud" && chosen) {
       props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: chosen.path }, kind: "cloud", name: chosen.name, location: parents, provider: place.source.provider });
     } else if (chosen?.id) {
       props.onPick({ input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, storagePath: chosen.path, ...(readOnly ? { readOnly } : {}) });
     }
   };
+  if (offer && place.kind === "drive") return <AddDrive client={props.client} workspaceId={storageWorkspace} root={place.root} onDone={() => props.onPick(offer)} onBack={() => setOffer(null)} />;
   return <>
     <StorageFolderPicker client={props.client} workspaceId={storageWorkspace} storageId={storageId} name={rootName} trail={trail}
       onChange={go} onLeave={props.onBack} selected={selected?.path} onSelect={(folder) => setSelected(selected?.path === folder.path ? null : folder)}
@@ -300,6 +306,46 @@ function PlaceBrowser(props: {
     <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
       <Button type="button" variant="ghost" onClick={props.onCancel}>{t("common.cancel")}</Button>
       <Button type="button" disabled={!usable} onClick={use} className="max-w-64"><span className="truncate">{selected ? t("folders.use_named", { name: selected.name }) : t("folders.use_folder")}</span></Button>
+    </DialogFooter>
+  </>;
+}
+
+/**
+ * A folder chosen on a drive found here (S:, Tresorit…): the drive can be
+ * added as a connection, so it shows in Files and Memory Drive and agents in
+ * every project use it. Either way the folder is used.
+ */
+export function AddDrive(props: { client: LegalworkServerClient; workspaceId: string; root: StorageRoot; onDone: () => void; onBack: () => void }) {
+  const queryClient = useQueryClient();
+  const [adding, setAdding] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const name = driveName(props.root);
+  const add = async () => {
+    setAdding(true);
+    setFailed(null);
+    try {
+      await props.client.saveStorageConnection(props.workspaceId, { name, config: { kind: "drive", place: { kind: "local", path: props.root.localPath ?? "" } }, readOnly: false, enabled: true, secrets: {} });
+      await Promise.all([queryClient.invalidateQueries({ queryKey: ["files-roots"] }), queryClient.invalidateQueries({ queryKey: ["storage-roots"] }), queryClient.invalidateQueries({ queryKey: ["storage-connections"] })]);
+      window.dispatchEvent(new Event(STORAGE_CHANGED_EVENT));
+      props.onDone();
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : t("storage.failed"));
+      setAdding(false);
+    }
+  };
+  return <>
+    <div className="flex items-start gap-3 rounded-xl border border-border px-4 py-3">
+      <span className="flex size-6 shrink-0 items-center justify-center"><DriveMark root={props.root} /></span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">{t("project_folders.add_drive_title", { name })}</span>
+        <span className="block text-sm text-muted-foreground">{t("project_folders.add_drive_body", { name })}</span>
+      </span>
+    </div>
+    {failed ? <p role="alert" className="text-sm text-destructive">{failed}</p> : null}
+    <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
+      <Button type="button" variant="ghost" disabled={adding} onClick={props.onBack}>{t("common.back")}</Button>
+      <Button type="button" variant="outline" disabled={adding} onClick={props.onDone}>{t("project_folders.add_drive_no")}</Button>
+      <Button type="button" disabled={adding} aria-busy={adding} onClick={() => void add()}>{adding ? <Loader2 className="animate-spin" /> : null}{t("project_folders.add_drive_yes", { name })}</Button>
     </DialogFooter>
   </>;
 }

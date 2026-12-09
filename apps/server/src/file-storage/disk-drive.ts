@@ -148,7 +148,11 @@ export async function folderRecords(folder: string): Promise<{ matter?: FolderLi
 
 /** A folder on a drive here by its path there, for folder links. */
 export async function driveFolder(storageId: string, path: string): Promise<string> {
-  const root = await driveRootFolder(storageId);
+  return folderInside(await driveRootFolder(storageId), path);
+}
+
+/** A folder in a drive's folder here (a found drive's or a drive connection's), never outside it. */
+export async function folderInside(root: string | null | undefined, path: string): Promise<string> {
   if (!root) throw new ApiError(404, "storage_not_found", "This drive is not available on this computer.");
   const folder = await real(join(root, ...path.split("/").filter(Boolean)));
   if (!within(root, folder) || !(await isFolder(folder))) throw missing();

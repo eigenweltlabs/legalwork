@@ -94,8 +94,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
     queryFn: () => client!.storageRoots(workspaceId!),
     enabled: Boolean(client && workspaceId),
   });
-  // Linked project folders belong to their project; their connection shows them here already.
-  const locations = useMemo(() => (roots.data?.roots ?? []).filter((root) => root.kind !== "linked"), [roots.data]);
+  // What is installed: Legal storage and connections. A project's folders show in the project; a drive found here once added as a connection.
+  const locations = useMemo(() => (roots.data?.roots ?? []).filter((root) => root.kind !== "linked" && root.kind !== "disk"), [roots.data]);
   const root = locations.find((item) => item.id === rootId);
   const trash = root?.kind === "firm" && params.get("view") === "trash";
   useEffect(() => { setQuery(""); setSearch(""); }, [rootId, path, trash]);
@@ -190,7 +190,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   }
   const loading = roots.isPending || (root && (search ? results.isFetching && !results.data : children.isPending));
   const failed = roots.error ?? (search ? results.error : children.error);
-  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk") && entry.kind === "folder" && !entry.limited && canManage(entry));
+  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk" || root.kind === "drive") && entry.kind === "folder" && !entry.limited && canManage(entry));
 
   return <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"><ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
    <ResizablePanel id="files-browser" minSize={mobile ? "0px" : "360px"} className={cn("flex min-h-0 min-w-0 flex-col", mobile && viewing && "hidden")}>

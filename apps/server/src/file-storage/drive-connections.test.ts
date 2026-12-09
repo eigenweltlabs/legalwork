@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -83,6 +83,13 @@ test("agents see the drives added as connections, people every drive here, and a
   expect(forAgents.map((item) => item.id)).toContain(connection.id);
   const listed = await fetch(`${base}/workspace/project/storage/${encodeURIComponent(connection.id)}/children?path=Mandat`, { headers: agent });
   expect(listed.status).toBe(200);
+  // A drive added as a connection shows in Files instead of the drive found here: its folders name a client or matter there.
+  const link = { directoryId: "directory", objectId: "matters", recordId: "matter-1" };
+  const linked = await fetch(`${base}/workspace/project/storage/${encodeURIComponent(connection.id)}/folder-link`, { method: "PUT", headers: owner, body: JSON.stringify({ path: "Mandat", record: link }) });
+  expect(linked.status).toBe(200);
+  expect(JSON.parse(await readFile(join(folder, "Mandat", ".legalwork-folder.json"), "utf8"))).toMatchObject({ record: link });
+  const outside = await fetch(`${base}/workspace/project/storage/${encodeURIComponent(connection.id)}/folder-link`, { method: "PUT", headers: owner, body: JSON.stringify({ path: "../project", record: link }) });
+  expect(outside.status).toBe(400);
   // An agent cannot open a drive by its id here either.
   const anyDrive = `disk:${Buffer.from(folder).toString("base64url")}`;
   const refused = await fetch(`${base}/workspace/project/storage/${encodeURIComponent(anyDrive)}/children`, { headers: agent });

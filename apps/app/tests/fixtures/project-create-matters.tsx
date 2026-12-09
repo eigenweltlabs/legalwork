@@ -352,6 +352,9 @@ try {
   await act(async () => button("Akten").click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   await act(async () => button(t("folders.use_named", { name: "Akten" })).click());
+  // A drive found here, not added yet: offered for every project first; the folder is used either way.
+  assert.ok(document.body.textContent?.includes(t("project_folders.add_drive_title", { name: "Nextcloud" })), "The drive is offered for every project");
+  await act(async () => button(t("project_folders.add_drive_no")).click());
   assert.ok(document.body.textContent?.includes("Nextcloud"), "The folder shows where it is");
   await act(async () => button(t("projects.create")).click());
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten" }]);
