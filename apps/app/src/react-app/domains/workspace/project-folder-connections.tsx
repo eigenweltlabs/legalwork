@@ -31,11 +31,12 @@ export function useProjectFolderConnections(client: LegalworkServerClient | null
     queryFn: () => client!.projectFolderConnections(workspaceId!),
     enabled: Boolean(enabled && client && workspaceId),
     retry: false,
-    // Quickly while a folder syncs or copies; slowly while one has a sync problem, which takes a while to clear.
+    // Quickly while a folder syncs or copies; slowly while one has a sync problem, which takes a while to clear;
+    // else once a minute, as sync rounds run, so a folder moved, renamed or found shows while the page is open.
     refetchInterval: (query) => {
       const folders = query.state.data?.folders ?? [];
       if (folders.some((folder) => (folder.state === "syncing" || folder.state === "copying") && !syncError(folder))) return 2_000;
-      return folders.some((folder) => syncError(folder)) ? 30_000 : false;
+      return folders.some((folder) => syncError(folder)) ? 30_000 : 60_000;
     },
   });
 }
