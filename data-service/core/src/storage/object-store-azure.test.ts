@@ -8,21 +8,17 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import { BlobServiceClient, type UserDelegationKey } from "@azure/storage-blob";
+import type { UserDelegationKey } from "@azure/storage-blob";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { objectStore, STREAM_PART_BYTES } from "./object-store.ts";
 import { azureStore, UPLOAD_BLOCK_ID } from "./object-store-azure.ts";
+import { azureTestStorage, azuriteConnectionString } from "../testing/azure.ts";
 
 const STORAGE_SETTINGS = [
   "STORAGE_S3_ENDPOINT", "STORAGE_S3_REGION", "STORAGE_S3_BUCKET", "STORAGE_S3_ACCESS_KEY_ID", "STORAGE_S3_SECRET_ACCESS_KEY",
   "STORAGE_AZURE_ACCOUNT_URL", "STORAGE_AZURE_CONNECTION_STRING", "STORAGE_AZURE_CONTAINER",
 ];
-const env = (name: string) => process.env[name]?.trim() ?? "";
-/** Azurite's well-known development account; never a real one. */
-const AZURITE_KEY = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
-const azuriteConnection = (blobUrl: string) =>
-  `DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=${AZURITE_KEY};BlobEndpoint=${blobUrl};`;
 
 /** Only these storage settings, for the rest of the test. */
 function useSettings(settings: Record<string, string>) {
@@ -44,7 +40,7 @@ describe("choosing Azure Blob Storage", () => {
     expect(() => objectStore()).toThrow(/STORAGE_AZURE_CONTAINER missing/);
     useSettings({ STORAGE_AZURE_CONTAINER: "firm-data" });
     expect(() => objectStore()).toThrow(/STORAGE_AZURE_ACCOUNT_URL, or for local tests STORAGE_AZURE_CONNECTION_STRING/);
-    useSettings({ STORAGE_AZURE_ACCOUNT_URL: "https://firm.blob.core.windows.net", STORAGE_AZURE_CONNECTION_STRING: azuriteConnection("http://127.0.0.1:9/devstoreaccount1"), STORAGE_AZURE_CONTAINER: "firm-data" });
+    useSettings({ STORAGE_AZURE_ACCOUNT_URL: "https://firm.blob.core.windows.net", STORAGE_AZURE_CONNECTION_STRING: azuriteConnectionString("http://127.0.0.1:9/devstoreaccount1"), STORAGE_AZURE_CONTAINER: "firm-data" });
     expect(() => objectStore()).toThrow(/not both/);
     useSettings({ STORAGE_AZURE_ACCOUNT_URL: "http://firm.blob.core.windows.net", STORAGE_AZURE_CONTAINER: "firm-data" });
     expect(() => objectStore()).toThrow(/https:\/\/ address/);
@@ -68,7 +64,7 @@ describe("Azure links, keyless", () => {
     // A plain PUT, as LegalWork's first sync version makes it, is a Put Block of this one block.
     expect(upload.search.startsWith(`?comp=block&blockid=${UPLOAD_BLOCK_ID}&`)).toBe(true);
     expect(Object.fromEntries(upload.searchParams)).toMatchObject({
-      sp: "c", sr: "b", spr: "https", sks: "b", skoid: "11111111-1111-1111-1111-111111111111",
+      sp: "w", sr: "b", spr: "https", sks: "b", skoid: "11111111-1111-1111-1111-111111111111",
       // Storage refuses a request without exactly these: another size, another block, Put Blob or Put Block List.
       srh: "content-length", srq: "comp,blockid",
     });
@@ -94,7 +90,7 @@ describe("Azure links, keyless", () => {
 });
 
 /** Every call the data service makes, against one container. `pinned`: links refuse another size (keyless only). */
-function storeCalls(enabled: boolean, settings: () => Record<string, string>, pinned: boolean) {
+function storeCalls({ settings, pinned, prepare }: NonNullable<ReturnType<typeof azureTestStorage>>) {
   const run = randomUUID();
   const keys: string[] = [];
   const key = (name: string) => {
@@ -102,11 +98,12 @@ function storeCalls(enabled: boolean, settings: () => Record<string, string>, pi
     return { staged: `uploads/check/${run}/${name}`, stored: `projects/check/${run}/${name}` };
   };
 
-  beforeAll(() => {
-    if (enabled) useSettings(settings());
+  beforeAll(async () => {
+    useSettings(settings);
+    await prepare();
   });
   afterAll(async () => {
-    if (enabled) await objectStore().remove(keys);
+    await objectStore().remove(keys);
     vi.unstubAllEnvs();
   });
 
@@ -144,8 +141,17 @@ function storeCalls(enabled: boolean, settings: () => Record<string, string>, pi
     const v2 = key("v2");
     const planned = { method: "PUT", headers: { "content-length": String(bytes.byteLength) } };
     expect((await fetch(await store.uploadLink(v2.staged, bytes.byteLength, 900), { ...planned, body: bytes })).status).toBe(201);
-    await store.copy(v2.staged, v2.stored); // A commit copies without a size check first.
+    // A copy commits the upload too, if nothing looked at it before.
+    await store.copy(v2.staged, v2.stored);
     expect(await store.get(v2.stored)).toEqual(bytes);
+
+    // Back Office: LegalWork names the type too, and the data service reads the staged object itself.
+    const attachment = key("back-office");
+    const sent = await fetch(await store.uploadLink(attachment.staged, bytes.byteLength), {
+      method: "PUT", headers: { "Content-Type": "application/octet-stream", "Content-Length": String(bytes.byteLength) }, body: bytes,
+    });
+    expect(sent.status).toBe(201);
+    expect(await store.get(attachment.staged)).toEqual(bytes);
 
     // Downloads come as a file.
     const download = await fetch(await store.downloadLink(v1.stored));
@@ -187,15 +193,7 @@ function storeCalls(enabled: boolean, settings: () => Record<string, string>, pi
   });
 }
 
-const azurite = env("AZURITE_BLOB_URL");
-describe.runIf(azurite !== "")("Azure Blob Storage on Azurite, with a shared key", { timeout: 120_000 }, () => {
-  beforeAll(async () => {
-    await BlobServiceClient.fromConnectionString(azuriteConnection(azurite)).getContainerClient("firm-data").createIfNotExists();
-  });
-  storeCalls(azurite !== "", () => ({ STORAGE_AZURE_CONNECTION_STRING: azuriteConnection(azurite), STORAGE_AZURE_CONTAINER: "firm-data" }), false);
-});
-
-const account = env("STORAGE_AZURE_ACCOUNT_URL");
-describe.runIf(account !== "" && env("STORAGE_AZURE_CONTAINER") !== "")("an Azure storage account, keyless", { timeout: 120_000 }, () => {
-  storeCalls(account !== "", () => ({ STORAGE_AZURE_ACCOUNT_URL: account, STORAGE_AZURE_CONTAINER: env("STORAGE_AZURE_CONTAINER") }), true);
+const azure = azureTestStorage();
+describe.runIf(azure !== null)(azure?.pinned ? "an Azure storage account, keyless" : "Azure Blob Storage on Azurite, with a shared key", { timeout: 120_000 }, () => {
+  if (azure) storeCalls(azure);
 });

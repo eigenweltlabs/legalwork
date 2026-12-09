@@ -110,7 +110,7 @@ export function azureStore(settings: AzureSettings, delegationKey?: DelegationKe
       return link(
         key,
         {
-          permissions: BlobSASPermissions.parse("c"),
+          permissions: BlobSASPermissions.parse("w"),
           expiresOn: expiresIn(seconds),
           requestQueryParameters: { comp: "block", blockid: UPLOAD_BLOCK_ID },
           requestHeaders: { "content-length": String(size) },
