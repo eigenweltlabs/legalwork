@@ -23,7 +23,7 @@ Projects are not folders here. A project connects to the folders it works with, 
 
 ### Link a folder to a client or matter
 
-Right-click a folder or open its **…** menu and choose **Link to client or matter…**. Search, select the client or matter, then select **Link**. The folder shows the client or matter as a badge beside its name. To change it, use **Link to client or matter…** again; **Remove link** removes it. Linking doesn't change who can open the folder. This works in LegalStorage, on network drives and in sync folders.
+Right-click a folder or open its **…** menu and choose **Link to client…** or **Link to matter…**. Each lists only clients or only matters: search, select one, then select **Link**. The folder shows the client or matter as a badge beside its name. A folder links to one client or matter, so linking a matter replaces the folder's client, and the other way round. To change it, choose the same item again; **Remove link** removes it. Linking doesn't change who can open the folder. This works in LegalStorage and on network drives and in sync folders you added.
 
 ## LegalStorage
 

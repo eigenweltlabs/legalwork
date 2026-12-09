@@ -272,7 +272,7 @@ The `firm` root is served by `legalStorageAdapter` (a `StorageAdapter` over
 (`drive-sync.ts`), project folders in listings, the "Local projects" root and
 "Make this a project" go away. New on the Files page for Legal storage:
 **Versions** (list, download, restore) per file, **Trash** (restore), folder
-**Share…** and **Link to client or matter** backed by the DMS. Opening a file
+**Share…** and **Link to client** / **Link to matter** backed by the DMS. Opening a file
 uses the existing working copy flow (check out, save back as a new revision).
 
 ## 5. Local server routes the app calls

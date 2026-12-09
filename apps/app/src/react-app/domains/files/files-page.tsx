@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Link2, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
-import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
+import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
+import type { FolderLink, StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { readStorageDrop, storageUploadFiles, uploadStorageBatch, type StorageUploadBatch } from "@/app/lib/storage-upload";
 import { Badge } from "@/components/ui/badge";
@@ -58,7 +58,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState("");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [linking, setLinking] = useState<{ path: string; name: string } | null>(null);
+  const [linking, setLinking] = useState<{ path: string; name: string; kind: FolderLink["objectId"] } | null>(null);
   const [sharing, setSharing] = useState<{ path: string; name: string } | null>(null);
   const [versions, setVersions] = useState<{ path: string; name: string; editable: boolean } | null>(null);
   const [activity, setActivity] = useState<{ path: string; name: string } | null>(null);
@@ -245,7 +245,10 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
                 onOpen={() => open(entry)} onDeleted={refresh} actions={[
                   ...(entry.kind === "file" ? [{ label: t("files.open_in_app"), icon: <AppWindow />, onClick: () => void openStorageFileInApp(client!, workspaceId!, root, entry) }] : []),
                   ...(root.kind === "firm" && entry.kind === "file" ? [{ label: t("files.versions.action"), icon: <History />, onClick: () => setVersions({ path: entry.path, name: entry.name, editable: canEdit(entry) }) }] : []),
-                  ...(linkable(entry) ? [{ label: t("files.link_action"), icon: <Link2 />, onClick: () => setLinking({ path: entry.path, name: entry.name }) }] : []),
+                  ...(linkable(entry) ? [
+                    { label: t("files.link_client_action"), icon: <UserRound />, onClick: () => setLinking({ path: entry.path, name: entry.name, kind: "clients" }) },
+                    { label: t("files.link_matter_action"), icon: <Building2 />, onClick: () => setLinking({ path: entry.path, name: entry.name, kind: "matters" }) },
+                  ] : []),
                   // Legal storage's folders are shared at the firm.
                   ...(root.kind === "firm" && entry.kind === "folder" && !entry.limited ? [{ label: t("files.share_action"), icon: <Users />, onClick: () => setSharing({ path: entry.path, name: entry.name }) }] : []),
                   // Who did what in it: for the folder's managers.
@@ -295,7 +298,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
         </DialogFooter>
       </DialogContent>
     </Dialog>
-    {linking && root && client && workspaceId && <FolderLinkDialog client={client} workspaceId={workspaceId} root={root} path={linking.path} name={linking.name}
+    {linking && root && client && workspaceId && <FolderLinkDialog client={client} workspaceId={workspaceId} root={root} path={linking.path} name={linking.name} kind={linking.kind}
       current={entries.find((entry) => entry.path === linking.path)?.link}
       onClose={() => setLinking(null)} onSaved={() => { setLinking(null); refresh(); }} />}
     {sharing && root && client && workspaceId && <FolderShareDialog client={client} workspaceId={workspaceId} storageId={root.id} path={sharing.path} name={sharing.name} onClose={() => setSharing(null)} />}
