@@ -1,4 +1,5 @@
 import { ShareCloudStorageDialog } from "./share-cloud-storage-dialog";
+import { StorageDriveField } from "./storage-drive-field";
 import { CONNECTOR_SETTINGS_CHANGED } from "../connector-write-settings";
 /** @jsxImportSource react */
 import { IntegrationAddMenu, IntegrationMoreMenu, IntegrationLibraryRow, IntegrationLibraryHeader, IntegrationSearch, IntegrationGroupHeading, IntegrationEmptyState, useIntegrationAddRequest, useIntegrationLibraryLayout } from "./integration-library";
@@ -55,6 +56,7 @@ import {
   storageIcons,
   storageKinds,
   storageLabel,
+  driveAddress,
   storageSecretFields,
 } from "./storage-providers";
 import { StorageOAuthSignIn } from "./storage-oauth-signin";
@@ -104,7 +106,7 @@ export function FileStorageView({
     ? allConnections.filter(connection => source === "all" || (source === "team" ? Boolean(connection.team) : !connection.team))
     : storageConnectionsForScope(allConnections, scope);
   const nativeDefinition = (connection: StorageConnection) => connection.config.kind === "oauth" ? connectorDefinitions.find(provider => connection.config.kind === "oauth" && provider.id === connection.config.provider) : undefined;
-  const storageProviderName = (connection: StorageConnection) => nativeDefinition(connection)?.name ?? (connection.config.kind === "oauth" ? providers.data?.providers.find(provider => connection.config.kind === "oauth" && provider.id === connection.config.provider)?.name ?? connection.config.provider : storageLabel(connection.config.kind));
+  const storageProviderName = (connection: StorageConnection) => connection.config.kind === "drive" ? driveAddress(connection.config.place) : nativeDefinition(connection)?.name ?? (connection.config.kind === "oauth" ? providers.data?.providers.find(provider => connection.config.kind === "oauth" && provider.id === connection.config.provider)?.name ?? connection.config.provider : storageLabel(connection.config.kind));
   const nativeAccounts = useQuery({
     queryKey: ["storage-native-accounts", workspaceId],
     queryFn: () => client!.connectorSavedStatus(),
@@ -226,7 +228,7 @@ export function FileStorageView({
                   source={connection.team ? t("firm_hub.scope_team") : undefined} status={needsSignIn(connection) ? <ConnectorStatus state="needs_auth" /> : undefined} busy={busy} onOpen={() => (accountRoot || needsSignIn(connection)) && provider ? openNativeAccount(provider.id) : setDetailId(connection.id)}
                   onEdit={!connection.team && !accountRoot ? () => setEditor({ kind: connection.config.kind, connection }) : undefined}
                   onRemove={!connection.team && !accountRoot ? () => setRemoving(connection) : undefined}
-                  actions={!connection.team && provider ? <><DropdownMenuItem disabled={!connections.data?.team?.canManage} onClick={() => setSharing(connection)}>{t("storage.share_team")}</DropdownMenuItem>{accountRoot && canAdd ? <DropdownMenuItem onClick={() => openFolderView(connection)}><Plus />{t("storage.add_folder_view")}</DropdownMenuItem> : null}</> : connection.team && connection.teamInstallation === "optional" ? <DropdownMenuItem disabled={!connection.enabled && !connection.team.installed} onClick={() => void setTeamInstalled(connection)}>{t(connection.team.installed ? "storage.remove_local" : "storage.install")}</DropdownMenuItem> : undefined} />
+                  actions={!connection.team && (provider || (connection.config.kind === "drive" && connection.config.place.kind !== "local")) ? <><DropdownMenuItem disabled={!connections.data?.team?.canManage} onClick={() => setSharing(connection)}>{t("storage.share_team")}</DropdownMenuItem>{accountRoot && canAdd ? <DropdownMenuItem onClick={() => openFolderView(connection)}><Plus />{t("storage.add_folder_view")}</DropdownMenuItem> : null}</> : connection.team && connection.teamInstallation === "optional" ? <DropdownMenuItem disabled={!connection.enabled && !connection.team.installed} onClick={() => void setTeamInstalled(connection)}>{t(connection.team.installed ? "storage.remove_local" : "storage.install")}</DropdownMenuItem> : undefined} />
               );
             })}
           </div>
@@ -372,6 +374,7 @@ export function StorageConnectionDialog({
   useEffect(() => () => activeSave.current?.abort(), []);
   const initial = connection ?? account;
   const cloud = initial?.config.kind === "oauth" && Boolean(initial.config.accountId);
+  const drivePlace = initial?.config.kind === "drive" ? initial.config.place : undefined;
   const [name, setName] = useState(connection?.name ?? provider?.name ?? "");
   const [values, setValues] = useState<Record<string, string>>(() =>
     initial
@@ -394,7 +397,12 @@ export function StorageConnectionDialog({
   const submit = async (testing: boolean) => {
     setError("");
     setTested(false);
-    const config: Record<string, unknown> = { ...values, kind };
+    if (kind === "drive" && !values.path && !drivePlace) {
+      setError(t("storage.drive_required"));
+      return;
+    }
+    // A drive connection: the folder chosen here, where the server stores where it is; else the folder it has.
+    const config: Record<string, unknown> = kind === "drive" ? { kind, place: values.path ? { kind: "local", path: values.path } : drivePlace } : { ...values, kind };
     if (!config.endpoint) delete config.endpoint;
     for (const field of storageFields(kind)) if (field.type === "number") config[field.key] = Number(values[field.key]);
     if (kind === "s3") config.forcePathStyle = values.forcePathStyle === "true";
@@ -470,6 +478,8 @@ export function StorageConnectionDialog({
             />
             <FieldDescription>{t(cloud ? "storage.personal_view_hint" : "storage.name_help")}</FieldDescription>
           </Field>
+          {kind === "drive" && <StorageDriveField client={client} workspaceId={workspaceId} path={values.path ?? ""} place={drivePlace} disabled={Boolean(busy)}
+            onChange={(path, folder) => { change("path", path); if (!name.trim()) setName(folder); }} />}
           {kind === "oauth" && <Field>
             <FieldLabel htmlFor="storage-oauth-root">{t("storage.oauth_root")}</FieldLabel>
             <Input id="storage-oauth-root" value={values.root ?? ""} onChange={(event) => change("root", event.target.value)} placeholder={provider?.rootHint} />

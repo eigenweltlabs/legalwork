@@ -112,7 +112,9 @@ export class TeamStorage {
       response = await fetch(`${identity.platformURL}/api/storage-connections${suffix}`, {
         method,
         redirect: "error",
-        headers: { Authorization: `Bearer ${identity.token}`, "Content-Type": "application/json", "X-LegalWork-Storage-Capabilities": "native-cloud-sharing-v1" },
+        headers: { Authorization: `Bearer ${identity.token}`, "Content-Type": "application/json", "X-LegalWork-Storage-Capabilities": "native-cloud-sharing-v1",
+          // A header of its own: older firm servers compare the one above as a whole. Without it, drive connections are left out of the feed.
+          "X-LegalWork-Storage-Drive-Connections": "v1" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal,
       });

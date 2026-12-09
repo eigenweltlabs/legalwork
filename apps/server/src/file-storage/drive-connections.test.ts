@@ -1,0 +1,84 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import type { ServerConfig } from "../types.js";
+import { startServer } from "../server.js";
+import { ensureWikiAgentToken, grantWikiAgentSession } from "../wiki/agent-access.js";
+import { diskLocations } from "./disk-drive.js";
+import { bindDriveConnection, driveAddress, driveFolderHere, drivePlace } from "./drive-connections.js";
+import { withStorage } from "./service.js";
+
+const keys = ["LEGALWORK_TOKEN_STORE", "LEGALWORK_RUNTIME_DB", "LEGALWORK_ENV_STORE", "LEGALWORK_STORAGE_STORE", "LEGALWORK_DATA_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"];
+const prior = new Map(keys.map((key) => [key, process.env[key]]));
+let root: string, folder: string, config: ServerConfig;
+let server: Awaited<ReturnType<typeof startServer>> | undefined;
+const rootsSchema = z.object({ roots: z.array(z.object({ id: z.string(), kind: z.string(), localPath: z.string().optional(), service: z.string().optional() })) });
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "drive-connections-")));
+  for (const key of keys) process.env[key] = join(root, key);
+  const workspace = join(root, "project");
+  folder = join(root, "Akten");
+  await mkdir(workspace);
+  await mkdir(join(folder, "Mandat"), { recursive: true });
+  await writeFile(join(folder, "Mandat", "Vertrag.txt"), "Entwurf");
+  config = { host: "127.0.0.1", port: 0, token: "fixture-owner", hostToken: "fixture-host", configPath: join(root, "server.json"), approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: [],
+    workspaces: [{ id: "project", name: "Project", path: workspace, workspaceType: "local", preset: "default" }], authorizedRoots: [root], readOnly: false, startedAt: Date.now(),
+    tokenSource: "cli", hostTokenSource: "cli", logFormat: "pretty", logRequests: false };
+});
+afterEach(async () => {
+  await server?.stop(); server = undefined;
+  for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  await rm(root, { recursive: true, force: true });
+});
+
+test("a folder only on this computer keeps its path, is found while it is there and lists its files", async () => {
+  const place = await drivePlace({ kind: "local", path: join(folder, ".", "Mandat", "..") });
+  expect(place).toEqual({ kind: "local", path: folder });
+  expect(driveAddress(place)).toBe(folder);
+  expect(await driveFolderHere(place)).toBe(folder);
+  expect(await driveFolderHere({ kind: "local", path: join(root, "Fehlt") })).toBeUndefined();
+  await expect(drivePlace({ kind: "local", path: join(root, "Fehlt") })).rejects.toMatchObject({ code: "storage_drive_missing" });
+  const connection = bindDriveConnection(config, { name: "Akten", config: { kind: "drive" as const, place }, readOnly: false, enabled: true, secrets: {} });
+  const page = await withStorage(connection, (adapter) => adapter.list("Mandat"));
+  expect(page.entries.map((entry) => entry.name)).toEqual(["Vertrag.txt"]);
+  // Shares and sync apps are stored as where they are, the same for every computer.
+  expect(await drivePlace({ kind: "network", server: "srv", share: "Daten", path: "\\Mandate\\Acme\\" })).toEqual({ kind: "network", server: "srv", share: "Daten", path: "Mandate/Acme" });
+  expect(driveAddress({ kind: "cloud", service: "Tresorit", path: "Mandate" })).toBe("Tresorit › Mandate");
+});
+
+test("agents see the drives added as connections, people every drive here, and a folder only here is never shared with the team", async () => {
+  server = await startServer(config);
+  const base = `http://127.0.0.1:${server.port}`;
+  const owner = { Authorization: `Bearer ${config.token}`, "x-legalwork-host-token": config.hostToken, "Content-Type": "application/json" };
+  const saved = await fetch(`${base}/workspace/project/storage`, { method: "POST", headers: owner,
+    body: JSON.stringify({ name: "Akten", config: { kind: "drive", place: { kind: "local", path: folder } } }) });
+  expect(saved.status).toBe(201);
+  const { connection } = z.object({ connection: z.object({ id: z.string() }) }).parse(await saved.json());
+
+  const forPeople = rootsSchema.parse(await (await fetch(`${base}/workspace/project/storage/roots`, { headers: owner })).json()).roots;
+  expect(forPeople.find((item) => item.id === connection.id)).toMatchObject({ kind: "drive", localPath: folder, service: "This computer" });
+  const drivesHere = await diskLocations();
+  expect(forPeople.filter((item) => item.kind === "disk").length).toBe(drivesHere.length);
+
+  const token = await ensureWikiAgentToken(config);
+  await grantWikiAgentSession(config, { sessionId: "chat-1", directory: join(root, "project"), scope: "owner" });
+  const agent = { "x-legalwork-wiki-agent-token": token, "x-legalwork-wiki-agent-session": "chat-1", "x-legalwork-wiki-agent-directory": encodeURIComponent(join(root, "project")) };
+  const forAgents = rootsSchema.parse(await (await fetch(`${base}/workspace/project/storage/roots`, { headers: agent })).json()).roots;
+  expect(forAgents.some((item) => item.kind === "disk")).toBe(false);
+  expect(forAgents.map((item) => item.id)).toContain(connection.id);
+  const listed = await fetch(`${base}/workspace/project/storage/${encodeURIComponent(connection.id)}/children?path=Mandat`, { headers: agent });
+  expect(listed.status).toBe(200);
+  // An agent cannot open a drive by its id here either.
+  const anyDrive = `disk:${Buffer.from(folder).toString("base64url")}`;
+  const refused = await fetch(`${base}/workspace/project/storage/${encodeURIComponent(anyDrive)}/children`, { headers: agent });
+  expect(refused.status).toBe(404);
+  expect(await refused.json()).toMatchObject({ code: "storage_not_found" });
+
+  const shared = await fetch(`${base}/workspace/project/storage/team`, { method: "POST", headers: owner,
+    body: JSON.stringify({ name: "Akten", config: { kind: "drive", place: { kind: "local", path: folder } } }) });
+  expect(shared.status).toBe(400);
+  expect(await shared.json()).toMatchObject({ code: "storage_drive_not_shared" });
+});

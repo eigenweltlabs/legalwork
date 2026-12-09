@@ -5,6 +5,7 @@ Every version is released from `dev` with the tag `data-service-core-v<version>`
 ## 0.4.0 (not released)
 
 - **Pokes for the desktop state.** `/api/sync/events` passes the kinds `models`, `entitlements`, `settings` and `storage` (`{"models":true}` …), so a desktop can stop polling those parts of the platform's `GET /api/desktop/state`. `models` and `entitlements` come from the platform's own tables (its migration 0064). Desktops that do not know a kind ignore it.
+- **Drive connections for the team.** A team storage connection may be of kind `drive`: a network share (`server`, `share`, `path`) or a sync app's folder (`service`, `path`), which each member's computer finds itself; never a folder on one computer. `GET /api/storage-connections/sync` lists them only for desktops that send `X-LegalWork-Storage-Drive-Connections: v1`, as older desktops refuse a feed with a kind they do not know. No migration. Platform: the same schema and header.
 - **Migration** `0002_desktop_state_pokes.sql`: triggers `desktop_settings_sync_poke` (`settings`) and `org_storage_connections_sync_poke` (`storage`). Platform: the same two triggers as its own migration.
 
 ## 0.3.0 (not released)

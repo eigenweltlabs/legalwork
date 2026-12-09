@@ -10,7 +10,8 @@ async function GETWithDatabase(req: Request) {
       schemaVersion: 1,
       orgId: caller.orgId,
       canManage: caller.isAdmin,
-      connections: await syncStorageConnections(caller.orgId, req.headers.get("x-legalwork-storage-capabilities") === "native-cloud-sharing-v1"),
+      connections: await syncStorageConnections(caller.orgId, req.headers.get("x-legalwork-storage-capabilities") === "native-cloud-sharing-v1",
+        req.headers.get("x-legalwork-storage-drive-connections") === "v1"),
     });
   } catch (error) {
     return storageError(error);

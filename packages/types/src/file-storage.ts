@@ -20,6 +20,18 @@ const smbName = z
   .max(255)
   .regex(/^[^<>:"/\\|?*\x00-\x1f]+$/)
   .refine((v) => !/[. ]$/.test(v) && v !== "." && v !== "..");
+/**
+ * Where a drive connection's folder is, as every computer names it: a network
+ * share (server, share and the path inside it), a sync app's folder (its
+ * service and the path inside it) or, only for this computer, a folder here.
+ * A folder chosen here is sent as `local`; the server stores where it is.
+ */
+export const drivePlaceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("network"), server: z.string().min(1).max(253), share: z.string().min(1).max(1024), path: z.string().max(4096).default("") }),
+  z.object({ kind: z.literal("cloud"), service: z.string().min(1).max(100), path: z.string().max(4096).default("") }),
+  z.object({ kind: z.literal("local"), path: z.string().min(1).max(4096) }),
+]);
+export type DrivePlace = z.infer<typeof drivePlaceSchema>;
 const configSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("oauth"),
@@ -43,6 +55,8 @@ const configSchema = z.discriminatedUnion("kind", [
     encryption: z.enum(["required", "if-offered"]).default("if-offered"),
   }),
   z.object({ kind: z.literal("webdav"), endpoint, username: z.string().default("") }),
+  /** A network drive or a sync app's folder (Tresorit, OneDrive…), or a folder in it, found on each computer. */
+  z.object({ kind: z.literal("drive"), place: drivePlaceSchema }),
   z.object({
     kind: z.literal("s3"),
     endpoint: endpoint.optional(),
@@ -193,9 +207,9 @@ export type StorageRoot = {
    */
   kind: StorageKind | "linked" | "firm" | "disk";
   writable: boolean;
-  /** A drive on this computer: its folder here. */
+  /** A drive on this computer, or a drive connection's folder here: its folder here. */
   localPath?: string;
-  /** A `disk` drive's service: "Network drive", "Google Drive", "SharePoint"… */
+  /** A `disk` drive's or `drive` connection's service: "Network drive", "Google Drive", "SharePoint"… */
   service?: string;
   /** A `disk` sync folder's icon as Finder shows it (its sync app's), a PNG data URL, where this computer has one. */
   icon?: string;
@@ -256,7 +270,7 @@ export const storageFileSourceSchema = z.object({
   workspaceId: z.string(),
   root: z.object({
     id: z.string(), name: z.string(), writable: z.boolean(),
-    kind: z.enum(["oauth", "smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp", "linked", "firm", "disk"]),
+    kind: z.enum(["oauth", "smb", "webdav", "drive", "s3", "azure", "gcs", "sftp", "ftp", "linked", "firm", "disk"]),
     revision: z.string().optional(), sourceConnectionId: z.string().optional(), provider: z.string().optional(),
   }),
   file: z.object({

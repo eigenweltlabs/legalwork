@@ -11,8 +11,11 @@ export function LegalStorageMark({ className }: { className?: string }) {
   return <img src={legalStorageLogo} alt="" aria-hidden className={cn("size-6 shrink-0 object-contain", className)} />;
 }
 
+/** A network drive or sync folder here: found on this computer, or added as a drive connection. */
+const onDisk = (root: StorageRoot) => root.kind === "disk" || root.kind === "drive";
+
 /** The drives on this computer: Legal storage, network drives and sync folders. */
-export const isDrive = (root: StorageRoot) => root.kind === "firm" || root.kind === "disk";
+export const isDrive = (root: StorageRoot) => root.kind === "firm" || onDisk(root);
 
 export function driveName(root: StorageRoot): string {
   return root.kind === "firm" ? t("files.legalwork_storage") : root.name;
@@ -20,7 +23,7 @@ export function driveName(root: StorageRoot): string {
 
 export function driveHint(root: StorageRoot): string {
   if (root.kind === "firm") return t("files.legalwork_storage_hint");
-  if (root.kind === "disk") return root.service === "Network drive" ? t("files.network_drive_hint") : t("files.sync_folder_hint", { service: root.service ?? "" });
+  if (onDisk(root)) return root.service === "Network drive" ? t("files.network_drive_hint") : t("files.sync_folder_hint", { service: root.service ?? "" });
   return t("files.connected_storage");
 }
 
@@ -30,12 +33,12 @@ export function driveHint(root: StorageRoot): string {
  * have trimmed, so it is as large as the logos beside it.
  */
 export function DriveMark({ root, className }: { root: StorageRoot; className?: string }) {
-  const appIcon = useTrimmedIcon(root.kind === "disk" && root.appIcon ? root.icon : undefined);
+  const appIcon = useTrimmedIcon(onDisk(root) && root.appIcon ? root.icon : undefined);
   const box = cn("flex size-6 shrink-0 items-center justify-center", className);
   const image = (src: string | undefined) => <span className={box}>{src && <img src={src} alt="" aria-hidden className="size-5 object-contain" />}</span>;
   const glyph = (icon: ReactNode) => <span className={cn(box, "text-muted-foreground [&_svg]:size-4")}>{icon}</span>;
   if (root.kind === "firm") return image(legalStorageLogo);
-  if (root.kind === "disk") {
+  if (onDisk(root)) {
     // The logo the app ships for the service, else its sync app's icon as Finder shows it.
     const shipped = folderLogo(root.service ? { service: root.service } : undefined);
     if (shipped) return image(shipped);

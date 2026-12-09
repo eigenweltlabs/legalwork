@@ -101,8 +101,8 @@ export function useLegalStorage(client: LegalworkServerClient | null, workspaceI
   const roots = useQuery({ queryKey: ["files-roots", client?.baseUrl, browseWorkspace], queryFn: () => client!.storageRoots(browseWorkspace!), enabled: Boolean(enabled && client && browseWorkspace) });
   return {
     available: Boolean(roots.data?.roots.some((root) => root.id === LEGAL_STORAGE)),
-    /** Network drives and sync apps' folders here (Nextcloud, iCloud Drive…), browsed like a storage. */
-    drives: (roots.data?.roots ?? []).filter((root) => root.kind === "disk" && root.localPath),
+    /** Network drives and sync apps' folders here (Nextcloud, iCloud Drive…), found or added as drive connections, browsed like a storage. */
+    drives: (roots.data?.roots ?? []).filter((root) => (root.kind === "disk" || root.kind === "drive") && root.localPath),
     workspaceId: browseWorkspace, loading: any.isLoading || roots.isLoading,
   };
 }
