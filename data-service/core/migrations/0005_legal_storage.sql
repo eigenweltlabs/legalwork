@@ -3,7 +3,7 @@
 -- its notes and Tabular Reviews (docs/projects-and-legal-storage.md).
 
 -- Projects are records again, shared project by project (with roles, as
--- 0003 added); folders are Legal storage's own. 0003's folder rows were
+-- 0004 added); folders are Legal storage's own. 0004's folder rows were
 -- development data.
 UPDATE public.intake_tasks SET project_id = NULL WHERE project_id IN (SELECT id FROM public.projects WHERE kind = 'folder');
 DELETE FROM public.projects WHERE kind = 'folder';
