@@ -2655,8 +2655,6 @@ export default {
   "project_folders.empty_title": "No folders yet",
   "project_folders.empty_description": "Add a folder so the assistant can work with its files.",
   "project_folders.only_here": "Only on this computer",
-  "project_folders.state_online": "Online",
-  "project_folders.state_online_hint": "Not on this computer. The assistant reads and saves its files through the connection.",
   "project_folders.state_syncing": "Syncing…",
   "project_folders.state_copying": "Copying into LegalStorage…",
   "project_folders.state_no_access": "No access",

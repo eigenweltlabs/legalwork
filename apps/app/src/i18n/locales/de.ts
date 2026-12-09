@@ -2659,8 +2659,6 @@ const de = {
   "project_folders.empty_title": "Noch keine Ordner",
   "project_folders.empty_description": "Fügen Sie einen Ordner hinzu, damit der Assistent mit seinen Dateien arbeiten kann.",
   "project_folders.only_here": "Nur auf diesem Computer",
-  "project_folders.state_online": "Online",
-  "project_folders.state_online_hint": "Nicht auf diesem Computer. Der Assistent liest und speichert die Dateien über die Verbindung.",
   "project_folders.state_syncing": "Wird synchronisiert …",
   "project_folders.state_copying": "Wird in LegalStorage kopiert …",
   "project_folders.state_no_access": "Kein Zugriff",
