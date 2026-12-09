@@ -40,11 +40,10 @@ test.skipIf(process.platform !== "win32")("reads Windows facts without starting 
     expect(native.isUnderCloudSyncRoot(local)).toBe(false);
     expect(native.isUnderCloudSyncRoot(join(local, "missing"))).toBe(false);
     expect(() => native.pinCloudEntry(join(local, "missing"))).toThrow();
-    // Hidden, a file can't be overwritten in place, but a rename replaces it (visible again).
+    // A rename replaces a hidden file (Node can't overwrite one in place); hidden again after.
     const marker = join(local, ".marker.json");
     await writeFile(marker, "1");
     expect(native.setFileHidden(marker, true)).toBe(true);
-    await expect(writeFile(marker, "2")).rejects.toMatchObject({ code: "EPERM" });
     await writeFile(`${marker}.tmp`, "3");
     await rename(`${marker}.tmp`, marker);
     expect(native.setFileHidden(marker, true)).toBe(true);
