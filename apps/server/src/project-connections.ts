@@ -15,6 +15,7 @@ import { activeEngineProjects } from "./legalwork-runtime-config.js";
 import { hashFile, syncExcluded } from "./project-file-sync.js";
 import { moveFileAcrossVolumes } from "./project-storage-file-move.js";
 import { copyCloudFolder, openCloudConnection } from "./file-storage/cloud-connections.js";
+import { nativeDisplayPath } from "./file-storage/native-drive.js";
 import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
@@ -621,7 +622,8 @@ async function legalStoragePlace(config: ServerConfig, folder: ProjectFolder): P
 
 async function placeOf(config: ServerConfig, folder: ProjectFolder): Promise<Place> {
   if (folder.kind === "legal-storage") return legalStoragePlace(config, folder);
-  if (folder.kind === "cloud") return { location: (folder.remote?.folder.path ?? "").split("/").filter(Boolean) };
+  // A Google Drive or Microsoft folder's path carries each folder's identity: shown by their names.
+  if (folder.kind === "cloud") return { location: nativeDisplayPath(folder.remote?.folder.path ?? "") };
   const path = resolve(folder.path ?? "");
   // The project's own folder in the app's data: just "On this computer".
   if (config.projectsDirectory && within(resolve(config.projectsDirectory), path)) return { location: [] };
