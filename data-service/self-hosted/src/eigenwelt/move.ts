@@ -80,10 +80,13 @@ async function exportPage(platformUrl: string, table: string, offset: number, mo
 /** Serial columns continue after the copied ids. */
 async function advanceSequences(): Promise<void> {
   await ownerTransaction(async (client) => {
+    // Each row names its own schema: Postgres may call pg_get_serial_sequence
+    // before it filters on table_schema, and a catalog table such as pg_proc
+    // is not in public.
     const serials = await client.query<{ table_name: string; column_name: string; sequence: string }>(`
-      SELECT table_name, column_name, pg_get_serial_sequence(format('public.%I', table_name), column_name) AS sequence
+      SELECT table_name, column_name, pg_get_serial_sequence(format('%I.%I', table_schema, table_name), column_name) AS sequence
       FROM information_schema.columns
-      WHERE table_schema = 'public' AND pg_get_serial_sequence(format('public.%I', table_name), column_name) IS NOT NULL`);
+      WHERE table_schema = 'public' AND pg_get_serial_sequence(format('%I.%I', table_schema, table_name), column_name) IS NOT NULL`);
     for (const row of serials.rows) {
       await client.query(`SELECT setval($1, GREATEST((SELECT COALESCE(max(${ident(row.column_name)}), 0) FROM public.${ident(row.table_name)}), 1))`, [row.sequence]);
     }
