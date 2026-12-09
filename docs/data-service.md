@@ -114,7 +114,7 @@ It can run as several replicas. All of them serve requests. The one holding a lo
 - **Reachable without Google sign-in:** LegalWork calls it with data tokens only, which the data service checks itself. Use `--allow-unauthenticated`; where an organization policy refuses `allUsers` (domain restricted sharing), `--no-invoker-iam-check` on this service.
 
 **Azure Container Apps**, with Azure Database for PostgreSQL (flexible server) and Blob Storage:
-- **Always on:** `--min-replicas 1`, external ingress to port 8080 (`--ingress external --target-port 8080`). Container Apps ends a request after 240 seconds, so LegalWork's event stream reconnects about every 4 minutes. That is harmless.
+- **Always on:** `--min-replicas 1`, external ingress to port 8080 (`--ingress external --target-port 8080`). LegalWork's event stream stays open through the ingress: the data service sends a ping every 25 seconds and ends the stream itself after 14 minutes.
 - **Database:** PostgreSQL 16. Allow the extension first: server parameter `azure.extensions` set to `PGCRYPTO`. The server's admin login may create roles and serves as the owner in `DATABASE_URL`. For TLS, put Azure's root certificates (DigiCert Global Root G2, Microsoft RSA Root CA 2017, DigiCert Global Root CA) in `DATABASE_CA_PEM` and the server's name (`<server>.postgres.database.azure.com`) in `DATABASE_TLS_SERVER_NAME`. Allow access from Azure services in the server's networking.
 - **Storage without keys:** give the app a managed identity. For a user-assigned one, set `AZURE_CLIENT_ID` to its client ID. Set `AZURE_TOKEN_CREDENTIALS=ManagedIdentityCredential`. The identity needs two roles:
   - **Storage Blob Data Contributor** on the container, to read and write files.
@@ -124,6 +124,7 @@ It can run as several replicas. All of them serve requests. The one holding a lo
 - **Keys:** as Container Apps secrets (`--secrets`, passed as `secretref:`), or as Key Vault references read with the same identity.
 - **Image:** by digest, from ghcr.io or a copy in the firm's Azure Container Registry, pulled with the managed identity (`AcrPull`).
 - **Updates:** there is no updater for Container Apps. Install a release with `az containerapp update --image <image>@<digest> --set-env-vars DATA_SERVICE_VERSION=<version>`, using the values from the release notes.
+- **Backups:** a Container Apps job with the same image, identity, secrets and settings, and the argument `backup` (`az containerapp job create … --args backup`). Start it by hand (`--trigger-type Manual`) or on a schedule (`--trigger-type Schedule --cron-expression "0 2 * * *"`).
 - **Reachable without Entra sign-in:** leave the app's authentication (Easy Auth) off, for the same reason as on Cloud Run.
 
 **A single VM** with Docker Compose (`data-service/self-hosted/compose/` is a ready setup):
