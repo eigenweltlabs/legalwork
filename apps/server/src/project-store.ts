@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField, ProjectFolder, ProjectLocalFolder, ProjectSharedFolder, ProjectRemote, ProjectRemoteFolder } from "@legalwork/types/workspace";
-import { projectFolderSchema } from "./project-schema.js";
+import { projectFolderSchema, SHARED_FOLDER_CONNECTION } from "./project-schema.js";
 import { projectLocalFolderSchema, projectSharedFolderSchema, projectRemoteSchema, projectFieldsSchema, projectFieldValueSchema } from "./project-schema.js";
 import { ApiError } from "./errors.js";
 import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "./runtime-opencode-config-store.js";
@@ -290,21 +290,25 @@ export async function updateProjectRemovedSharedFolders(root: string, change: (i
   });
 }
 
-/** The project's storage links this computer uses: every one but those taken off here. */
+/**
+ * The project's storage links this computer uses: every one but those taken
+ * off here. A folder on a drive or in a sync app opens where this computer
+ * has it, through no connector: it is no storage link.
+ */
 export function projectLinkedFolders(details: Pick<ProjectDetails, "remote" | "removedSharedFolders">): ProjectRemoteFolder[] {
   const removed = new Set(details.removedSharedFolders ?? []);
-  return (details.remote?.folders ?? []).filter((folder) => !removed.has(folder.id));
+  return (details.remote?.folders ?? []).filter((folder) => !removed.has(folder.id) && folder.connectionId !== SHARED_FOLDER_CONNECTION);
 }
 
 /**
- * A layout 2 project's folder connections, main first. Its cloud connections
- * are its storage links too (`remote.folders`, same ids), so the agent's
- * online storage tools reach them as they reach any linked folder.
+ * A layout 2 project's folder connections, main first. Its connections to
+ * connected storage are its storage links too (`remote.folders`, same ids),
+ * so the agent's online storage tools reach them as any linked folder.
  */
 export async function updateProjectFolders(root: string, change: (folders: ProjectFolder[]) => ProjectFolder[]) {
   return writeProjectDetails(root, (current) => {
     const folders = z.array(projectFolderSchema).max(30, "Connect up to 30 folders.").parse(change(current.folders ?? []));
-    const links = folders.flatMap((folder) => folder.remote ? [{ ...folder.remote, id: folder.id }] : []);
+    const links = folders.flatMap((folder) => folder.remote && folder.remote.connectionId !== SHARED_FOLDER_CONNECTION ? [{ ...folder.remote, id: folder.id }] : []);
     return { ...current, layout: 2, folders, ...(links.length || current.remote ? { remote: { version: 1, folders: links, initialization: current.remote?.initialization ?? "none" } } : {}) };
   });
 }

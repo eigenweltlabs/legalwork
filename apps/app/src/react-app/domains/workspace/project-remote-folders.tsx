@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
+import { useProjectFolderConnections } from "./project-folder-connections";
 
 export function ProjectRemoteFolders({ client, workspaceId }: { client: LegalworkServerClient; workspaceId: string }) {
   const [open, setOpen] = useState(false);
@@ -17,6 +18,8 @@ export function ProjectRemoteFolders({ client, workspaceId }: { client: Legalwor
   const queries = useQueryClient();
   const details = useQuery({ queryKey: ["project", workspaceId], queryFn: () => client.getProjectDetails(workspaceId) });
   const linked = useQuery({ queryKey: ["project-remote-folders", workspaceId], queryFn: () => client.projectRemoteFolders(workspaceId), enabled: open, retry: false });
+  // A project with folder connections keeps all its folders there: linked folders are for projects made before folders.
+  const connections = useProjectFolderConnections(client, workspaceId);
   const refresh = async () => { await Promise.all([
     queries.invalidateQueries({ queryKey: ["project", workspaceId] }),
     queries.invalidateQueries({ queryKey: ["project-remote-folders", workspaceId] }),
@@ -28,6 +31,7 @@ export function ProjectRemoteFolders({ client, workspaceId }: { client: Legalwor
     catch (error) { toast.error(error instanceof Error ? error.message : t("projects.failed")); }
     finally { setBusy(false); }
   };
+  if (connections.isPending || connections.data?.layout === 2) return null;
   return <>
     <div className="border-t border-border/60 px-5 py-2"><Button variant="ghost" size="sm" onClick={() => setOpen(true)}><Link2 />{t("projects.remote.linked")} {details.data?.remote?.folders.length || ""}</Button></div>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="rounded-3xl sm:max-w-xl">
