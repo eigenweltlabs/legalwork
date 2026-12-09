@@ -256,15 +256,19 @@ async function localFolder(workspace: WorkspaceInfo, input: string): Promise<str
   return path;
 }
 
+/** A folder on this computer by its own name; the project's own files folder by the project's. */
+function localName(workspace: WorkspaceInfo, path: string): string {
+  return resolve(path) === resolve(workspace.path, "files") ? workspace.displayName?.trim() || workspace.name : basename(path);
+}
+
 /** A connection for what the user chose. */
 export async function resolveFolderInput(config: ServerConfig, workspace: WorkspaceInfo, input: ProjectFolderInput, cloud?: CloudReference): Promise<ProjectFolder> {
   switch (input.kind) {
     case "local": {
       const path = await localFolder(workspace, input.path);
-      const name = resolve(path) === resolve(workspace.path, "files") ? workspace.displayName?.trim() || workspace.name : basename(path);
       // One on a network drive or in a sync app goes with the project, as where it is, like the other connections.
       const id = randomUUID();
-      return { id, kind: "local", name, path, shared: Boolean(await driveReference(path, id, false)) };
+      return { id, kind: "local", name: localName(workspace, path), path, shared: Boolean(await driveReference(path, id, false)) };
     }
     case "legal-storage": {
       const { folder } = await (await requireLegalStorage(config)).folder(input.folderId);
@@ -380,7 +384,7 @@ export async function chooseConnectionFolder(config: ServerConfig, workspace: Wo
 
 /**
  * A folder of this computer's own that was moved or renamed: the connection
- * takes it where it is now, same id. Shared, it must still be on a drive or
+ * takes it where it is now, same id, and its name now. Shared, it must still be on a drive or
  * in a sync app, and colleagues get its new place (and it its marker).
  */
 async function moveLocalConnection(config: ServerConfig, workspace: WorkspaceInfo, folder: ProjectFolder, input: string): Promise<WorkspaceInfo> {
@@ -390,7 +394,7 @@ async function moveLocalConnection(config: ServerConfig, workspace: WorkspaceInf
     throw new ApiError(409, "project_folder_connected", "This folder is already connected to the project.");
   if (folder.shared && !await driveReference(path, folder.id, false))
     throw new ApiError(400, "project_folder_local", "A folder only on this computer can't be shared. Choose the folder on its drive or in its sync app, or stop sharing it first.");
-  return change(config, workspace, (current) => current.map((entry) => entry.id === folder.id ? { ...entry, path } : entry), folder.shared ? { put: [folder.id] } : {});
+  return change(config, workspace, (current) => current.map((entry) => entry.id === folder.id ? { ...entry, path, name: localName(workspace, path) } : entry), folder.shared ? { put: [folder.id] } : {});
 }
 
 /** The user confirmed the many deletions a Legal storage folder's mirror held back: they go to the firm's trash now. */

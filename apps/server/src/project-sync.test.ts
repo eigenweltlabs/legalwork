@@ -2459,8 +2459,13 @@ describe("projects with folder connections (layout 2)", () => {
     await expect(chooseConnectionFolder(owner.config, registered(owner.config, akte.id), acme.id, elsewhere)).rejects.toMatchObject({ code: "project_folder_local" });
     await chooseConnectionFolder(owner.config, registered(owner.config, akte.id), acme.id, moved);
     await runProjectSync(owner.config, { platform });
-    expect([...stored.connections.values()]).toMatchObject([{ id: acme.id, remote: { folder: { path: "Mandate/Acme 2024" } } }]);
+    expect([...stored.connections.values()]).toMatchObject([{ id: acme.id, name: "Acme 2024", remote: { folder: { path: "Mandate/Acme 2024" } } }]);
     expect(await readFile(join(moved, FOLDER_MARKER), "utf8")).toContain(acme.id);
+    // Ben's copy names it as it is called now.
+    listed.mockResolvedValue([roots[1]]);
+    await runProjectSync(member.config, { platform });
+    expect((await readProjectDetails(copy.path)).folders?.[0]).toMatchObject({ id: acme.id, name: "Acme 2024" });
+    listed.mockResolvedValue([roots[0]]);
 
     // Shared no more, it leaves Ben's copy and stays on Anna's computer.
     await setConnectionShared(owner.config, registered(owner.config, akte.id), acme.id, false);
@@ -2469,7 +2474,7 @@ describe("projects with folder connections (layout 2)", () => {
     listed.mockResolvedValue([roots[1]]);
     await runProjectSync(member.config, { platform });
     expect((await readProjectDetails(copy.path)).folders).toEqual([]);
-    expect((await readProjectDetails(akte.path)).folders?.map((folder) => [folder.name, folder.shared])).toEqual([["Acme", false], ["Unterlagen", false]]);
+    expect((await readProjectDetails(akte.path)).folders?.map((folder) => [folder.name, folder.shared])).toEqual([["Acme 2024", false], ["Unterlagen", false]]);
   });
 
   test("a colleague's folder in a sync app found elsewhere there is offered; one chosen by hand must be that folder and stays this computer's", async () => {

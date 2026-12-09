@@ -94,7 +94,7 @@ Select a folder to browse its files. If the list can't be loaded, choose **Try a
 | **Syncing…** | LegalWork is bringing the folder's files to this computer or sending your changes. |
 | **Copying into LegalStorage…** | The folder is being copied into LegalStorage. |
 | **No access** | You cannot open this LegalStorage folder; ask whoever manages it to share it with you. Or this computer doesn't have the connected storage the folder is in; for colleagues, an admin shares that storage with **Share with team** and each colleague signs in under **Settings > Integrations > Files & storage**. |
-| **Folder missing** | The folder was moved, renamed or deleted, or its drive is not connected. If you moved or renamed a folder of your own, choose **Choose folder…** below it and pick where it is now; the connection stays the same for everyone you share the project with. |
+| **Folder missing** | The folder was moved, renamed or deleted, or its drive is not connected. If you moved or renamed a folder of your own, choose **Choose folder…** below it and pick where it is now; the connection stays the same for everyone you share the project with, and shows the folder's new name. |
 | **Not connected** | Where the folder is can't be reached right now. Your changes are sent when you are back online. |
 | **View only** | You can read this LegalStorage folder but not change it, so the assistant only reads it too. |
 
