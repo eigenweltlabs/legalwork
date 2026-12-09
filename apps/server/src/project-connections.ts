@@ -168,7 +168,8 @@ export async function settleContentPath(config: ServerConfig, workspace: Workspa
   if (target === own) await mkdir(own, { recursive: true });
   const settled = workspace.contentPath && resolve(workspace.contentPath) === resolve(target) ? workspace : await relocateLocalProject(config, workspace, target);
   // What was saved in the stand-in meanwhile goes into the main folder, then the stand-in goes.
-  if (target !== own && !resolved?.readOnly && !details.folders?.some((folder) => folder.path && resolve(folder.path) === resolve(own))) {
+  // A main folder that holds the project's own data (a folder once chosen as the project) has no stand-in: its `files` is the user's.
+  if (target !== own && !within(target, own) && !resolved?.readOnly && !details.folders?.some((folder) => folder.path && resolve(folder.path) === resolve(own))) {
     await moveInto(own, target).catch((error: unknown) => console.warn("[project-folders] Files saved before the main folder was ready could not be moved there yet.", error instanceof Error ? error.message : error));
     await rmdir(own).catch(() => undefined);
   }

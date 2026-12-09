@@ -3,6 +3,7 @@ import { stopManagedOpencodeService } from "./managed-opencode-service.js";
 import { completeProjectMigrationProgress, localProjectsDirectory, prepareLocalProjects } from "./project-storage.js";
 import { updateMigrationProgress } from "./migration-progress.js";
 import { projectSessionMovesPending } from "./project-storage-sessions.js";
+import { migrateLegacyProjects } from "./project-legacy-migration.js";
 import { persistServerWorkspaceState } from "./routes/workspaces.js";
 
 import { mkdir } from "node:fs/promises";
@@ -163,6 +164,8 @@ const server = await startServer(config, { onListening: async (port) => {
     }
   }
   await completeProjectMigrationProgress(config);
+  // Projects made before folder connections move to them once, in the background (project-legacy-migration.ts).
+  void migrateLegacyProjects(config);
 } }).catch(async (error: unknown) => {
   if (config.migrationProgress) updateMigrationProgress(config, { status: "error" });
   await stopConfigRefresh?.();

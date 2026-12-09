@@ -306,9 +306,22 @@ export function projectLinkedFolders(details: Pick<ProjectDetails, "remote" | "r
  * so the agent's online storage tools reach them as any linked folder.
  */
 export async function updateProjectFolders(root: string, change: (folders: ProjectFolder[]) => ProjectFolder[]) {
-  return writeProjectDetails(root, (current) => {
-    const folders = z.array(projectFolderSchema).max(30, "Connect up to 30 folders.").parse(change(current.folders ?? []));
-    const links = folders.flatMap((folder) => folder.remote && folder.remote.connectionId !== SHARED_FOLDER_CONNECTION ? [{ ...folder.remote, id: folder.id }] : []);
-    return { ...current, layout: 2, folders, ...(links.length || current.remote ? { remote: { version: 1, folders: links, initialization: current.remote?.initialization ?? "none" } } : {}) };
-  });
+  return writeProjectDetails(root, (current) => withConnections(current, change(current.folders ?? [])));
+}
+
+function withConnections(current: ProjectDetails, input: ProjectFolder[]): ProjectDetails {
+  const folders = z.array(projectFolderSchema).max(30, "Connect up to 30 folders.").parse(input);
+  const links = folders.flatMap((folder) => folder.remote && folder.remote.connectionId !== SHARED_FOLDER_CONNECTION ? [{ ...folder.remote, id: folder.id }] : []);
+  return { ...current, layout: 2, folders, ...(links.length || current.remote ? { remote: { version: 1, folders: links, initialization: current.remote?.initialization ?? "none" } } : {}) };
+}
+
+/**
+ * A legacy project's record becomes one with folder connections, in one
+ * write: its further folders and colleagues' folder references are
+ * connections now, kept as they were only in its backup
+ * (project-legacy-migration.ts). One that is layout 2 already stays so.
+ */
+export async function convertProjectToConnections(root: string, folders: ProjectFolder[]) {
+  return writeProjectDetails(root, (current) => current.layout === 2 ? current
+    : withConnections({ ...current, localFolders: undefined, sharedFolders: undefined }, folders));
 }
