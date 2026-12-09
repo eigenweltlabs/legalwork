@@ -29,7 +29,7 @@ import { WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
 import { ConnectFolderMenu, folderLocationLabel, folderLogo, useAnnounceConnectedFolders, useConnectSharedFolder, type FolderBrand } from "./connect-folder-menu";
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
-import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, MissingDriveFolder, syncError, UncheckedAccessNote, useChangeProjectFolders, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
+import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, MissingDriveFolder, NotConnectedFolder, syncError, UncheckedAccessNote, useChangeProjectFolders, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
 import { FolderKindIcon, LEGAL_STORAGE, folderDrive, isDriveFolder, onlyHere, useFolderPicker } from "./project-folder-picker";
 
 type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind: "remote"; id: string };
@@ -137,7 +137,8 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
           </FileBrowserRow>
         </FileEntryActions>
         <HeldDeletions client={client} workspaceId={workspaceId} folder={folder} className="pb-1.5 pl-[42px] pr-2" />
-        <MissingDriveFolder client={client} workspaceId={workspaceId} folder={folder} className="pb-1.5 pl-[42px] pr-2" /></Fragment>;
+        <MissingDriveFolder client={client} workspaceId={workspaceId} folder={folder} className="pb-1.5 pl-[42px] pr-2" />
+        <NotConnectedFolder workspaceId={workspaceId} folder={folder} className="pb-1.5 pl-[42px] pr-2" /></Fragment>;
       })}
     </div>
     <ConfirmModal open={removing !== null} variant="danger" title={t("project_folders.remove_title", { name: removing?.name ?? "" })} message={t("project_folders.remove_body")}

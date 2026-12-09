@@ -38,7 +38,7 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 /** Builds a cloud connection's reference, as linking a remote folder does (routes/project-folders.ts). */
 export type CloudReference = (workspace: WorkspaceInfo, connectionId: string, path: string) => Promise<ProjectRemoteFolder>;
-type Resolved = Pick<ProjectFolderStatus, "state" | "localPath" | "readOnly" | "error" | "heldDeletions" | "found">;
+type Resolved = Pick<ProjectFolderStatus, "state" | "localPath" | "readOnly" | "error" | "heldDeletions" | "found" | "notConnected">;
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms).unref?.());
 const notFound = () => new ApiError(404, "project_folder_not_found", "This folder is no longer connected to the project.");
@@ -119,6 +119,9 @@ async function resolveConnection(config: ServerConfig, folder: ProjectFolder): P
       const connection = await openCloudConnection(config, folder.remote.connectionId);
       return { state: "online", ...(connection.readOnly ? { readOnly: true } : {}) };
     } catch (error) {
+      // No connection here to open it through: no sync problem, a service to connect, or another account of it.
+      if (error instanceof ApiError && error.code === "storage_other_account") return { state: "no-access", notConnected: "account" };
+      if (error instanceof ApiError && (error.code === "storage_not_found" || error.code === "storage_disconnected")) return { state: "no-access", notConnected: "service" };
       return { state: "no-access", error: error instanceof Error ? error.message : String(error) };
     }
   }

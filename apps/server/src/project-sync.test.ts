@@ -2334,7 +2334,9 @@ describe("projects with folder connections (layout 2)", () => {
     expect(copied).toEqual([]);
     // A computer without that connection has no access to it.
     await updateProjectFolders(akte.path, (folders) => folders.map((folder) => folder.remote ? { ...folder, remote: { ...folder.remote, connectionId: "elsewhere" } } : folder));
-    expect((await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0]).toMatchObject({ state: "no-access", error: expect.stringContaining("not set up") });
+    const elsewhere = (await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0];
+    expect(elsewhere).toMatchObject({ state: "no-access", notConnected: "service" });
+    expect(elsewhere.error).toBeUndefined();
     await updateProjectFolders(akte.path, (folders) => folders.map((folder) => folder.remote ? { ...folder, remote } : folder));
 
     await copyToLegalStorage(owner.config, registered(owner.config, akte.id), remote.id, { parentId: null, name: "Akten" });

@@ -147,12 +147,19 @@ export function registerStorageRoutes({
   const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed, projectRole });
   // A project's connected storage folder is reached through the connection wherever this computer has it set up (file-storage/cloud-connections.ts).
   registerCloudConnections(config, async (connectionId) => {
-    for (const candidate of config.workspaces.filter((entry) => entry.workspaceType === "local")) {
+    const candidates = config.workspaces.filter((entry) => entry.workspaceType === "local");
+    for (const candidate of candidates) {
       const item = await lookup(candidate.id, connectionId).catch(() => null);
       if (!item) continue;
       if (!item.enabled || item.team?.installed === false) throw new ApiError(409, "storage_disconnected", "Enable or install this connection in File storage settings.");
       if (!isCloudStorage(item.config)) oauth.bind(item.workspaceId, item.id, item);
       return item;
+    }
+    // A Google Drive or Microsoft folder of another account than the one connected here, a colleague's: only that account opens it.
+    const service = isConnectorStorageId(connectionId) ? connectionId.split(":")[1] : undefined;
+    for (const candidate of service ? candidates : []) {
+      if ((await personal(candidate.id).catch(() => [])).some((item) => item.id.startsWith(`connector:${service}:`)))
+        throw new ApiError(404, "storage_other_account", "This folder is in another account than the one connected on this computer.");
     }
     throw new ApiError(404, "storage_not_found", "This connection is not set up on this computer. Connect it in File storage settings.");
   });

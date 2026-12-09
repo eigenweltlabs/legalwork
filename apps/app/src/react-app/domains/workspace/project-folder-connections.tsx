@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, AlertTriangle, Cloud, CloudOff, Eye, Info, Loader2, Trash2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, Cloud, CloudOff, Eye, Info, Loader2, Plug, Trash2 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import type { StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolderStatus } from "@legalwork/types/workspace";
 import { pickDirectory } from "@/app/lib/desktop";
@@ -14,6 +15,7 @@ import { toast } from "@/components/ui/sonner";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { ConfirmModal } from "@/react-app/design-system/modals/confirm-modal";
+import { workspaceSettingsRoute } from "@/react-app/shell/workspace-routes";
 import { t } from "@/i18n";
 import { StorageFolderPicker, useStorageFolder, type FolderCrumb } from "../files/storage-folder-picker";
 import { projectErrorMessage } from "./project-errors";
@@ -94,6 +96,31 @@ export function InfoNote({ label, children, inRow = false }: { label: string; ch
   </Popover>;
 }
 
+/** Where File storage settings shows the service a folder is in: a Google or Microsoft account, a team connection; else the list. */
+export const serviceSetting = (connectionId: string) => {
+  const native = /^connector:([^:]+):/.exec(connectionId)?.[1];
+  return native ? `native:${native}` : connectionId.startsWith("team:") ? `saved-storage:${connectionId}` : undefined;
+};
+
+/**
+ * Under a folder in connected storage that this computer has no connection
+ * for: which service it is in, and Connect, which opens that service in File
+ * storage settings.
+ */
+export function NotConnectedFolder(props: { workspaceId: string; folder: ProjectFolderStatus; className?: string }) {
+  const navigate = useNavigate();
+  const { folder } = props;
+  if (!folder.notConnected || !folder.remote) return null;
+  const name = folder.remote.connectionName;
+  const other = folder.notConnected === "account";
+  const setting = serviceSetting(folder.remote.connectionId);
+  const open = () => navigate(`${workspaceSettingsRoute(props.workspaceId, "extensions/storage")}${setting ? `?connection=${encodeURIComponent(setting)}` : ""}`);
+  return <div className={cn("flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-muted-foreground", props.className)}>
+    <span className="min-w-0 flex-1">{t(other ? "project_folders.other_account" : "project_folders.not_connected", { name })}</span>
+    <Button variant="outline" size="xs" className="shrink-0" onClick={open}><Plug />{t(other ? "project_folders.open_service" : "project_folders.connect_service", { name })}</Button>
+  </div>;
+}
+
 /**
  * Under a colleague's folder on a network drive or in a sync app that this
  * computer doesn't have where they do: Use this folder for one found elsewhere
@@ -133,6 +160,10 @@ const STATE_LABELS: Partial<Record<ProjectFolderStatus["state"], () => string>> 
 
 /** What is going on with a folder, when anything is: online (connected storage), syncing, copying, no access, missing, offline; or that it is view only. */
 export function FolderStateChip({ folder }: { folder: ProjectFolderStatus }) {
+  // No sync problem: a service to connect, said under the folder.
+  if (folder.notConnected) return <Badge variant="secondary" className="h-5 shrink-0 gap-1 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground">
+    <Plug aria-hidden />{t(folder.notConnected === "account" ? "project_folders.state_other_account" : "project_folders.state_not_connected")}
+  </Badge>;
   const error = syncError(folder);
   if (error) return <Badge variant="destructive" title={error} className="h-5 shrink-0 gap-1 rounded-md px-1.5 text-[11px] font-normal">
     <AlertTriangle aria-hidden />{t("project_sync.state_error")}

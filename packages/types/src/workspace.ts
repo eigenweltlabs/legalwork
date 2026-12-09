@@ -163,6 +163,12 @@ export type ProjectFolderStatus = ProjectFolder & {
   readOnly?: boolean;
   /** Why it is not in step: its mirror's last round failed, or copying into it did. */
   error?: string;
+  /**
+   * cloud, no-access: no connection here opens it, which is no sync problem. `service`: `remote.connectionName` isn't
+   * set up, installed or turned on here; connecting it in File storage settings opens it. `account`: a Google Drive or
+   * Microsoft folder of another account than the one connected here (a colleague's); only that account opens it.
+   */
+  notConnected?: "service" | "account";
   /** legal-storage: deletions made here held back (many at once) until the user allows them (`.../allow-deletions`). */
   heldDeletions?: number;
   /** A colleague's folder on a drive, missing where they have it: a folder elsewhere here that may be it, to confirm (`.../here`). */
