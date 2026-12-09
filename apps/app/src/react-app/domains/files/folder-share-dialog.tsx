@@ -12,7 +12,7 @@ import { t } from "@/i18n";
 import { useTaskMembers } from "../tasks/tasks-queries";
 
 const ROLES: FolderRole[] = ["viewer", "editor", "manager"];
-const roleLabel = (role: FolderRole) => t(`files.share_role_${role}`);
+const roleLabel = (role: FolderRole) => ({ viewer: t("files.share_role_viewer"), editor: t("files.share_role_editor"), manager: t("files.share_role_manager") })[role];
 const roleOf = (value: unknown) => ROLES.find((role) => role === value);
 
 /**
