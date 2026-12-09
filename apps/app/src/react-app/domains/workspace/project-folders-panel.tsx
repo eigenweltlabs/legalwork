@@ -30,7 +30,7 @@ import { ConnectFolderMenu, folderLocationLabel, folderLogo, useAnnounceConnecte
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
 import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, MissingDriveFolder, NotConnectedFolder, syncError, UncheckedAccessNote, useChangeProjectFolders, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
-import { FolderKindIcon, LEGAL_STORAGE, folderDrive, isDriveFolder, onlyHere, useFolderPicker } from "./project-folder-picker";
+import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, isDriveFolder, onlyHere, useFolderPicker } from "./project-folder-picker";
 
 type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind: "remote"; id: string };
 /** Where the panel sits: the chat's side panel puts its header in the side panel's top bar and can close it. */
@@ -87,7 +87,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
   if (shown?.localPath) return <LocalFolderView client={client} workspaceId={workspaceId} root={shown.localPath} name={shown.name} back={back} chrome={chrome} onOpenFile={local.onOpenFile} />;
   // A cloud folder without a copy here is browsed online, only that folder; a colleague's on a drive only where this computer has it.
   if (shown?.remote && !isDriveFolder(shown)) return <RemoteFolderView client={client} workspaceId={workspaceId} back={back} chrome={chrome} onOpenFile={onOpenStorageFile} base={shown.remote.folder.path}
-    root={{ id: shown.remote.connectionId, name: shown.name, kind: "linked", writable: false, provider: shown.remote.folder.namespace?.split(":")[0] }} />;
+    root={{ id: shown.remote.connectionId, name: shown.name, kind: "linked", writable: false, provider: folderProvider(shown) }} />;
   const refresh = async () => {
     setRefreshing(true);
     await client.syncProjectFolderConnections(workspaceId).catch(() => undefined);
@@ -124,11 +124,12 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
         const drive = folderDrive(picker.places.drives, folder);
         const here = onlyHere(drives, folder);
         const placed = drives !== undefined || (folder.kind !== "local" && !isDriveFolder(folder));
-        const detail = [here ? t("project_folders.only_here") : null, placed ? folderPlace(folder, drive) : null].filter(Boolean).join(" · ");
+        // Only here: where on this computer, said once ("Only on this computer › Documents › …").
+        const detail = here ? [t("project_folders.only_here"), ...folder.location.slice(0, -1)].join(" › ") : placed ? folderPlace(folder, drive) : "";
         const error = syncError(folder);
         return <Fragment key={folder.id}><FileEntryActions name={folder.name} actions={actions(folder, index)}>
           <FileBrowserRow title={`${folder.name}\n${detail}`} disabled={!openable} onClick={() => setOpened(folder.id)} className="min-h-12 disabled:cursor-default"
-            icon={<FolderKindIcon kind={folder.kind} drive={drive} className="size-6" />}
+            icon={<FolderKindIcon kind={folder.kind} drive={drive} provider={folderProvider(folder)} className="size-6" />}
             trailing={openable && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50" />}>
             <span className="flex min-w-0 items-center gap-2"><span className="truncate">{folder.name}</span>
               {index === 0 && folders.length > 1 && <Badge variant="secondary" className="h-5 shrink-0 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground">{t("project_folders.main")}</Badge>}

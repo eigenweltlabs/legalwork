@@ -6,8 +6,8 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
-import { LegalStorageMark } from "../files/drive-mark";
-import { LEGAL_STORAGE, useFolderPicker, type PickedFolder } from "../workspace/project-folder-picker";
+import { DriveMark, LegalStorageMark } from "../files/drive-mark";
+import { FolderKindIcon, LEGAL_STORAGE, driveOf, useFolderPicker, type PickedFolder } from "../workspace/project-folder-picker";
 
 /** A folder chosen with the project folder picker, as a wiki keeps it: here by its path, else in its storage. */
 export function wikiFolderOf(picked: PickedFolder): WikiFolderInput {
@@ -30,11 +30,18 @@ export function WikiFoldersSection(props: { client: LegalworkServerClient; works
     onPick: (picked) => { const folder = wikiFolderOf(picked); if (!props.folders.some((item) => sameFolder(item, folder))) props.onChange([...props.folders, folder]); } });
   const roots = useQuery({ queryKey: ["files-roots", props.client.baseUrl, props.workspaceId], queryFn: () => props.client.storageRoots(props.workspaceId), enabled: props.folders.some((folder) => folder.kind === "storage") });
   const storageName = (rootId: string) => rootId === LEGAL_STORAGE ? t("files.legalwork_storage") : roots.data?.roots.find((root) => root.id === rootId)?.name ?? t("wiki.folders_storage");
+  // The same marks as a project's folders: its storage's or drive's logo.
+  const mark = (folder: WikiFolderInput) => {
+    if (folder.kind === "local") return <FolderKindIcon kind="local" drive={driveOf(picker.places.drives, folder.path)} className="size-5" />;
+    if (folder.rootId === LEGAL_STORAGE) return <LegalStorageMark className="size-5" />;
+    const root = roots.data?.roots.find((item) => item.id === folder.rootId);
+    return root ? <DriveMark root={root} className="size-5" /> : <FolderIcon className="size-5 shrink-0" cloud />;
+  };
   return <section className="space-y-3">
     <div><p className="text-sm font-medium">{t("wiki.folders")}</p><p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t("wiki.folders_hint")}</p></div>
     {props.folders.length ? <ul className="divide-y overflow-hidden rounded-xl border">
       {props.folders.map((folder, index) => <li key={folder.id ?? `${folder.kind}:${folder.kind === "storage" ? folder.rootId : ""}:${folder.path}`} className="flex items-center gap-3 px-4 py-2.5">
-        {folder.kind === "storage" && folder.rootId === LEGAL_STORAGE ? <LegalStorageMark className="size-5" /> : <FolderIcon className="size-5 shrink-0" cloud={folder.kind === "storage"} />}
+        {mark(folder)}
         <span className="min-w-0 flex-1"><span className="block truncate text-sm">{folder.name}</span>
           <span className="block truncate text-xs text-muted-foreground" title={folder.path}>{folder.kind === "local" ? folder.path : [storageName(folder.rootId), ...folder.path.split("/").filter(Boolean)].join(" › ")}</span></span>
         <Button type="button" size="icon-sm" variant="ghost" aria-label={t("wiki.folders_remove", { name: folder.name })} disabled={props.disabled}

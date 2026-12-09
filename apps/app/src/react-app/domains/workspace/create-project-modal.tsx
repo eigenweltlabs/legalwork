@@ -212,7 +212,7 @@ export function CreateProjectModal(props: {
               <ul className="divide-y divide-border rounded-xl border border-border">
                 {chosen.map((folder, index) => <FolderRow key={JSON.stringify(folder.input)} kind={folder.kind} main={index === 0 && chosen.length > 1} readOnly={folder.readOnly}
                 drive={folder.input.kind === "local" ? driveOf(picker.places.drives, folder.input.path) : undefined}
-                  name={folder.name} detail={folder.location}
+                  provider={folder.provider} name={folder.name} detail={folder.location}
                   onRemove={() => remove(folder)} />)}
               </ul>
               <div className="flex min-w-0 items-center justify-between gap-3">
@@ -261,9 +261,9 @@ export function CreateProjectModal(props: {
 }
 
 /** One of the new project's folders: what and where it is, Main on the first of several. */
-function FolderRow(props: { kind: PickedFolder["kind"]; drive?: StorageRoot; name: string; detail?: string; main: boolean; readOnly?: boolean; onRemove?: () => void }) {
+function FolderRow(props: { kind: PickedFolder["kind"]; drive?: StorageRoot; provider?: string; name: string; detail?: string; main: boolean; readOnly?: boolean; onRemove?: () => void }) {
   return <li className="flex min-h-14 min-w-0 items-center gap-3 py-2 pl-4 pr-2">
-    <FolderKindIcon kind={props.kind} drive={props.drive} className="size-6" />
+    <FolderKindIcon kind={props.kind} drive={props.drive} provider={props.provider} className="size-6" />
     <span className="min-w-0 flex-1">
       <span className="flex min-w-0 items-center gap-2">
         <span className="truncate text-sm" title={props.name}>{props.name}</span>

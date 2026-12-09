@@ -14,6 +14,7 @@ import { resolveBrandIconSrc } from "../../../design-system/extension-icon-src";
 import { StorageCloudLocations } from "./storage-cloud-locations";
 import { ConnectorStatus } from "./connector-status";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { DriveMark } from "../../files/drive-mark";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -94,6 +95,8 @@ export function FileStorageView({
     retry: false,
     refetchInterval: 30_000,
   });
+  // A drive connection's mark, as Files shows the drive: its sync app's logo where this computer has it.
+  const roots = useQuery({ queryKey: ["files-roots", client?.baseUrl, workspaceId], queryFn: () => client!.storageRoots(workspaceId!), enabled: Boolean(client && workspaceId) });
   const providers = useQuery({
     queryKey: ["storage-oauth-providers", workspaceId],
     queryFn: () => client!.storageOAuthProviders(workspaceId!),
@@ -222,9 +225,10 @@ export function FileStorageView({
               const provider = nativeDefinition(connection);
               const accountRoot = connection.id.startsWith("connector:");
               const icon = provider && resolveBrandIconSrc(undefined, provider.icon);
+              const drive = connection.config.kind === "drive" ? roots.data?.roots.find((root) => root.id === connection.id) : undefined;
               return (
                 <IntegrationLibraryRow key={connection.id} name={connection.name} description={`${storageProviderName(connection)} · ${t(connection.readOnly ? "storage.read_only" : "storage.read_write")}`}
-                  icon={icon ? <span className="grid size-9 shrink-0 place-items-center"><img src={icon} alt="" className="size-6 object-contain" /></span> : <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-border"><Icon className="size-4 text-muted-foreground" /></span>}
+                  icon={icon ? <span className="grid size-9 shrink-0 place-items-center"><img src={icon} alt="" className="size-6 object-contain" /></span> : drive ? <span className="grid size-9 shrink-0 place-items-center"><DriveMark root={drive} /></span> : <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-border"><Icon className="size-4 text-muted-foreground" /></span>}
                   source={connection.team ? t("firm_hub.scope_team") : undefined} status={needsSignIn(connection) ? <ConnectorStatus state="needs_auth" /> : undefined} busy={busy} onOpen={() => (accountRoot || needsSignIn(connection)) && provider ? openNativeAccount(provider.id) : setDetailId(connection.id)}
                   onEdit={!connection.team && !accountRoot ? () => setEditor({ kind: connection.config.kind, connection }) : undefined}
                   onRemove={!connection.team && !accountRoot ? () => setRemoving(connection) : undefined}

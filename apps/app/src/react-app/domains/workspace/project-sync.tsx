@@ -52,7 +52,7 @@ import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { FolderShareDialog } from "../files/folder-share-dialog";
 import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, InfoNote, syncError, UncheckedAccessNote, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
-import { FolderKindIcon, LEGAL_STORAGE, folderDrive, onlyHere, useLegalStorage } from "./project-folder-picker";
+import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, onlyHere, useLegalStorage } from "./project-folder-picker";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -872,7 +872,7 @@ function FolderConnectionRows(props: {
           const drive = folderDrive(props.drives, folder);
           return (
             <li key={folder.id} className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
-              <RowIcon><FolderKindIcon kind={folder.kind} drive={drive} className="size-5" /></RowIcon>
+              <RowIcon><FolderKindIcon kind={folder.kind} drive={drive} provider={folderProvider(folder)} className="size-5" /></RowIcon>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{folder.name}</span><FolderStateChip folder={folder} />
                   {on && folder.kind !== "legal-storage" ? <UncheckedAccessNote /> : null}</span>

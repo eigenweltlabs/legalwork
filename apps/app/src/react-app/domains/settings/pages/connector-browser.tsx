@@ -16,6 +16,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/sonner";
 import { cn } from "@/lib/utils";
+import { DriveMark } from "../../files/drive-mark";
 import { t } from "@/i18n";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { resolveBrandIconSrc } from "@/react-app/design-system/extension-icon-src";
@@ -127,6 +128,8 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
   const accounts = useQuery(connectorStatusQuery(client));
   const team = useFirmHub(client);
   const storage = useQuery({ queryKey: ["storage-connections", workspaceId], queryFn: () => { if (!client || !workspaceId) throw new Error(t("storage.connect_workspace")); return client.storageConnections(workspaceId); }, enabled: Boolean(client && workspaceId) });
+  // A drive connection's mark, as Files shows the drive: its sync app's logo where this computer has it.
+  const roots = useQuery({ queryKey: ["files-roots", client?.baseUrl, workspaceId], queryFn: () => client!.storageRoots(workspaceId!), enabled: Boolean(client && workspaceId) });
   const providers = useQuery({ queryKey: ["storage-oauth-providers", workspaceId], queryFn: () => { if (!client || !workspaceId) throw new Error(t("storage.connect_workspace")); return client.storageOAuthProviders(workspaceId); }, enabled: Boolean(client && workspaceId) });
   const oauthStorage = (storage.data?.connections ?? []).filter(connection => connection.config.kind === "oauth" && !connection.config.accountId);
   const oauthStatuses = useQueries({ queries: oauthStorage.map(connection => ({ queryKey: ["storage-oauth-status", workspaceId, connection.id, connection.updatedAt], queryFn: () => { if (!client || !workspaceId) throw new Error(t("storage.connect_workspace")); return client.storageOAuthStatus(workspaceId, connection.id); }, enabled: Boolean(client && workspaceId), refetchInterval: 5000 })) });
@@ -183,9 +186,10 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
     if (connection.id.startsWith("connector:")) continue;
     const provider = connection.config.kind === "oauth" ? providers.data?.providers.find(value => connection.config.kind === "oauth" && value.id === connection.config.provider) ?? connectorDefinitions.find(value => connection.config.kind === "oauth" && value.id === connection.config.provider) : undefined;
     const Icon = storageIcons[connection.config.kind];
+    const drive = connection.config.kind === "drive" ? roots.data?.roots.find((root) => root.id === connection.id) : undefined;
     const oauthQuery = oauthStatuses[oauthStorage.findIndex(item => item.id === connection.id)];
     const oauthStatus = oauthQuery?.data;
-    const value: Item = { id: `saved-storage:${connection.id}`, name: connection.name, description: provider?.name ?? storageLabel(connection.config.kind), category: "files", icon: provider ? <Brand name={provider.name} slug={provider.id} /> : <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted/60"><Icon className="size-5 text-muted-foreground" /></span>, target: { kind: "storage", storageKind: connection.config.kind, connection, provider: provider ? cloudProvider(provider) : undefined }, installed: connection.team?.installed !== false, team: Boolean(connection.team), status: !connection.enabled || connection.team?.installed === false ? "disabled" : oauthQuery?.isPending ? "pending" : oauthQuery?.isError ? "failed" : oauthStatus && !oauthStatus.connected ? "needs_auth" : undefined };
+    const value: Item = { id: `saved-storage:${connection.id}`, name: connection.name, description: provider?.name ?? storageLabel(connection.config.kind), category: "files", icon: provider ? <Brand name={provider.name} slug={provider.id} /> : drive ? <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-border/50 bg-background"><DriveMark root={drive} /></span> : <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted/60"><Icon className="size-5 text-muted-foreground" /></span>, target: { kind: "storage", storageKind: connection.config.kind, connection, provider: provider ? cloudProvider(provider) : undefined }, installed: connection.team?.installed !== false, team: Boolean(connection.team), status: !connection.enabled || connection.team?.installed === false ? "disabled" : oauthQuery?.isPending ? "pending" : oauthQuery?.isError ? "failed" : oauthStatus && !oauthStatus.connected ? "needs_auth" : undefined };
     if (value.installed) installed.push(value); else catalog.push(value);
   }
   for (const connection of passwords.data?.items ?? []) {

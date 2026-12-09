@@ -243,7 +243,7 @@ export function registerStorageRoutes({
   };
   addRoute(routes, "GET", "/storage/project-sources", "host", async (ctx) => {
     requireClientScope(ctx, "owner");
-    const sources: { sourceWorkspaceId: string; connectionId: string; name: string }[] = [];
+    const sources: { sourceWorkspaceId: string; connectionId: string; name: string; provider?: string }[] = [];
     const seen = new Set<string>();
     let error: string | undefined;
     const available = await Promise.all(config.workspaces.filter((item) => item.workspaceType === "local").map(async (workspace) => ({
@@ -256,7 +256,8 @@ export function registerStorageRoutes({
         if (!item.enabled || item.team?.installed === false || seen.has(item.id) || item.config.kind === "drive" || (isCloudStorage(item.config) && item.config.provider === "sharepoint-files" && !item.config.driveId)) continue;
         if (item.config.kind === "oauth" && !isCloudStorage(item.config) && !(await oauth.status(oauth.key(item.workspaceId, item.id, item))).connected) continue;
         seen.add(item.id);
-        sources.push({ sourceWorkspaceId: workspace.id, connectionId: item.id, name: item.name });
+        // Its provider, for its logo.
+        sources.push({ sourceWorkspaceId: workspace.id, connectionId: item.id, name: item.name, ...(item.config.kind === "oauth" ? { provider: item.config.provider } : {}) });
       }
     }
     return jsonResponse({ sources, ...(error ? { error } : {}) });

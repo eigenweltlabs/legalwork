@@ -13,7 +13,7 @@ import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { t } from "@/i18n";
 import { StorageFolderPicker, useStorageFolder, type FolderCrumb } from "../files/storage-folder-picker";
 import { DriveMark, LegalStorageMark, driveHint, driveName } from "../files/drive-mark";
-import { FolderLocationIcon } from "./connect-folder-menu";
+import { FolderLocationIcon, folderLogo } from "./connect-folder-menu";
 import { useRemoteFolderSources, type FolderSource } from "./remote-folder-picker";
 
 /** Legal storage's id among the storages of this computer. */
@@ -32,6 +32,8 @@ export type PickedFolder = {
   readOnly?: boolean;
   /** Legal storage: the folder's path there, as the storage tools reach it. */
   storagePath?: string;
+  /** Connected storage: its provider, for its logo. */
+  provider?: string;
 };
 
 /** A folder name every file system takes. */
@@ -47,11 +49,16 @@ export function computerFolder(path: string): PickedFolder {
   return { input: { kind: "local", path }, kind: "local", name, location: location || path };
 }
 
-/** A project folder's mark: Legal storage's, a cloud folder, or a folder on this computer. */
-export function FolderKindIcon({ kind, drive, className }: { kind: ProjectFolder["kind"]; drive?: StorageRoot; className?: string }) {
+/** A cloud folder's provider (google-drive…), from its connector reference, for its logo. */
+export const folderProvider = (folder: Pick<ProjectFolder, "remote">) => folder.remote?.folder.namespace?.split(":")[0];
+
+/** A project folder's mark: Legal storage's, its storage's or drive's logo, a cloud folder, or a folder on this computer. */
+export function FolderKindIcon({ kind, drive, provider, className }: { kind: ProjectFolder["kind"]; drive?: StorageRoot; provider?: string; className?: string }) {
   if (kind === "legal-storage") return <LegalStorageMark className={className} />;
   // A folder in a sync app's folder or on a network drive here: that location's logo.
   if (drive) return <DriveMark root={drive} />;
+  // A folder in connected storage: the provider's logo, as Files shows that storage.
+  if (kind === "cloud" && folderLogo({ provider })) return <DriveMark root={{ id: "", name: "", kind: "linked", writable: false, provider }} />;
   if (kind === "cloud") return <FolderIcon className={className} cloud />;
   return <span className="relative flex shrink-0">
     <FolderIcon className={className} />
@@ -177,7 +184,7 @@ function FolderPickerDialog(props: {
               : <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
                 {places.legalStorage && <PlaceRow icon={<LegalStorageMark />} name={t("files.legalwork_storage")} detail={t("project_folders.legal_storage_hint")} onClick={() => setPlace({ kind: "legal-storage" })} />}
                 {places.drives.map((root) => <PlaceRow key={root.id} icon={<DriveMark root={root} />} name={driveName(root)} detail={driveHint(root)} onClick={() => setPlace({ kind: "drive", root })} />)}
-                {places.sources.map((source) => <PlaceRow key={`${source.sourceWorkspaceId}:${source.connectionId}`} icon={<FolderLocationIcon kind="storage" className="size-5 text-muted-foreground" />}
+                {places.sources.map((source) => <PlaceRow key={`${source.sourceWorkspaceId}:${source.connectionId}`} icon={<FolderLocationIcon kind="storage" brand={{ provider: source.provider }} className="size-5 text-muted-foreground" />}
                   name={source.name} detail={t("project_folders.cloud_hint")} onClick={() => setPlace({ kind: "cloud", source })} />)}
                 {places.computer && <PlaceRow icon={<Laptop className="size-5 text-muted-foreground" />} name={t("folders.choose_on_computer")} detail={t("folders.on_computer_hint")} onClick={() => void fromComputer()} />}
               </div>}
@@ -268,7 +275,7 @@ function PlaceBrowser(props: {
       const separator = place.root.localPath.includes("\\") ? "\\" : "/";
       props.onPick({ ...computerFolder([place.root.localPath.replace(/[\\/]+$/, ""), ...chosen.path.split("/")].join(separator)), location: parents });
     } else if (place.kind === "cloud" && chosen) {
-      props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: chosen.path }, kind: "cloud", name: chosen.name, location: parents });
+      props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: chosen.path }, kind: "cloud", name: chosen.name, location: parents, provider: place.source.provider });
     } else if (chosen?.id) {
       props.onPick({ input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, storagePath: chosen.path, ...(readOnly ? { readOnly } : {}) });
     }
