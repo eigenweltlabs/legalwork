@@ -2404,8 +2404,11 @@ describe("projects with folder connections (layout 2)", () => {
     listed.mockResolvedValue([roots[1]]);
     await runProjectSync(member.config, { platform });
     const [copy] = projectsOf(member.config);
+    // Nextcloud is a personal area: a folder at the same place may be someone else's, so it is offered, and Ben confirms it.
     const { folders } = await projectFolderStatuses(member.config, registered(member.config, copy.id));
-    expect(folders.map((folder) => [folder.kind, folder.name, folder.state, folder.localPath])).toEqual([["cloud", "Acme", "ready", bens]]);
+    expect(folders.map((folder) => [folder.kind, folder.name, folder.state, folder.found])).toEqual([["cloud", "Acme", "missing", bens]]);
+    await chooseConnectionFolder(member.config, registered(member.config, copy.id), acme.id, bens);
+    expect((await projectFolderStatuses(member.config, registered(member.config, copy.id))).folders.map((folder) => [folder.state, folder.localPath])).toEqual([["ready", bens]]);
     expect(await stat(join(copy.path, "Notes", "Idee-ee006b31.md")).catch(() => null)).toBeNull();
 
     // Shared no more, it leaves Ben's copy and stays on Anna's computer.

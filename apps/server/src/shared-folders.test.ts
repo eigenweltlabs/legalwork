@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { remoteFolderSchema, type ProjectSharedFolder } from "@legalwork/types/workspace";
 import { cloudPlace, cloudService } from "./cloud-folder.js";
-import { certainPlace, joinProjectRemote, networkAddress, sameSharedFolder, sharedAddress, sharedFolderCandidates, sharedReference, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
+import { certainPlace, joinProjectRemote, locateSharedFolder, networkAddress, sameSharedFolder, sharedAddress, sharedFolderCandidates, sharedReference, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
 
 function reference(location: Parameters<typeof sharedReference>[0], main: boolean): ProjectSharedFolder {
   const folder = sharedReference(location, main);
@@ -83,4 +86,29 @@ test("another computer finds the folder under its own drive letter, mount point 
   expect(networkAddress(place, "win32")).toBe("\\\\fs01\\treasury\\Clients\\Acme");
   expect(networkAddress(place, "darwin")).toBe("smb://fs01/treasury/Clients/Acme");
   expect(networkAddress({ server: "nas", share: "/export/matters", path: "Acme" }, "linux")).toBe("nas:/export/matters/Acme");
+});
+
+test("a folder is found only in the same service; Google Drive's top folder in any language; a personal place only offered", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-shared-folders-")));
+  try {
+    const google = join(root, "GoogleDrive-ben@firm.example"), dropbox = join(root, "Dropbox");
+    const clouds = [{ service: "Google Drive", root: google }, { service: "Dropbox", root: dropbox }];
+    const places = { mounts: [], clouds };
+    // Ben's Drive for desktop is in German; Dropbox has a folder at the same path.
+    const shared = join(google, "Geteilte Ablagen", "Mandate", "Acme"), mine = join(google, "Meine Ablage", "Mandate", "Acme");
+    await mkdir(join(dropbox, "Shared drives", "Mandate", "Acme"), { recursive: true });
+    await mkdir(mine, { recursive: true });
+    // Only his own My Drive has such a folder: it may be someone else's, so it is only offered.
+    expect(await locateSharedFolder(drive, places)).toEqual({ maybe: mine });
+    await mkdir(shared, { recursive: true });
+    expect(await locateSharedFolder(drive, places)).toEqual({ at: shared });
+    expect(sameSharedFolder(drive, { kind: "cloud", service: "Google Drive", path: "Geteilte Ablagen/Mandate/Acme" })).toBe(true);
+    // Another service is never the same folder, whatever its path.
+    expect(sameSharedFolder(drive, { kind: "cloud", service: "Dropbox", path: "Shared drives/Mandate/Acme" })).toBe(false);
+    expect(await locateSharedFolder(drive, { mounts: [], clouds: [clouds[1]] })).toEqual({});
+    const tresor = reference({ kind: "cloud", service: "Tresorit", path: "Mandate/Acme" }, true);
+    expect(await locateSharedFolder(tresor, places)).toEqual({});
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

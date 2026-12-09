@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { lstat, stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { z } from "zod";
 import type { ProjectFolderLocation, ProjectRemote, ProjectRemoteFolder, ProjectSharedFolder } from "@legalwork/types/workspace";
-import { cloudRoots, type CloudRoot } from "./cloud-folder.js";
+import { cloudPlace, cloudRoots, type CloudRoot } from "./cloud-folder.js";
 import { folderLocation, networkMounts, type Share } from "./folder-location.js";
 import { projectSharedFolderSchema, SHARED_FOLDER_CONNECTION } from "./project-schema.js";
 import { readProjectDetails, updateProjectSharedFolders } from "./project-store.js";
@@ -29,6 +29,21 @@ type Places = { mounts: { share: Share; root: string }[]; clouds: CloudRoot[] };
 const segments = (path: string) => path.split(/[\\/]+/).filter(Boolean);
 const folded = (path: string) => segments(path).join("/").toLowerCase();
 const isAddress = (server: string) => /^[\d.]+$/.test(server) || server.includes(":");
+const isDirectory = (path: string) => stat(path).then((info) => info.isDirectory(), () => false);
+
+/** OneDrive and SharePoint are one service here: Windows names a synced SharePoint library OneDrive's. */
+const serviceFamily = (service: string) => /^(onedrive|sharepoint)$/i.test(service) ? "microsoft" : service.toLowerCase();
+export const sameService = (a: string, b: string) => serviceFamily(a) === serviceFamily(b);
+
+/** Google Drive's folder of shared drives, as Drive for desktop names it in its languages. */
+const SHARED_DRIVES = /^(shared drives|geteilte ablagen|drive partagés|unidades compartidas|drive condivisi|gedeelde drives)$/i;
+const isGoogleDrive = (service: string) => service === "Google Drive";
+/**
+ * The path that names a folder inside a service. Google Drive's top folder
+ * (My Drive, Shared drives…) is named in each computer's language, so a
+ * folder in Google Drive is named by the path below it.
+ */
+const pathInService = (service: string | undefined, path: string) => service && isGoogleDrive(service) && segments(path).length > 1 ? segments(path).slice(1).join("/") : path;
 
 /** The same folder on the same share. A server one computer reaches by its address may be the one another reaches by name. */
 export function sameNetworkFolder(a: NetworkPlace, b: NetworkPlace): boolean {
@@ -45,7 +60,8 @@ function samePathEnd(a: string, b: string): boolean {
 /** Whether a location (a folder on this computer) or another reference is this shared folder. */
 export function sameSharedFolder(folder: ProjectSharedFolder, other: ProjectSharedFolder | ProjectFolderLocation): boolean {
   if (folder.kind === "network") return other.kind === "network" && sameNetworkFolder(folder, other);
-  return other.kind === "cloud" && other.path !== undefined && samePathEnd(folder.path, other.path);
+  if (other.kind !== "cloud" || other.path === undefined || !other.service || !sameService(folder.service, other.service)) return false;
+  return samePathEnd(pathInService(folder.service, folder.path), pathInService(other.service, other.path));
 }
 
 /** One id for one folder on every computer, so the same folder shared from two computers is one reference. */
@@ -88,7 +104,8 @@ export function sharedAddress(folder: ProjectSharedFolder, platform: NodeJS.Plat
  */
 export function certainPlace(folder: ProjectSharedFolder | ProjectFolderLocation): boolean {
   if (folder.kind === "network") return true;
-  return folder.kind === "cloud" && (folder.service === "SharePoint" || /^(shared drives|geteilte ablagen|drive partagés|unidades compartidas|drive condivisi|gedeelde drives)\//i.test(folder.path ?? ""));
+  const parts = segments(folder.kind === "cloud" ? folder.path ?? "" : "");
+  return folder.kind === "cloud" && (folder.service === "SharePoint" || (parts.length > 1 && SHARED_DRIVES.test(parts[0])));
 }
 
 export function toRemoteFolder(folder: ProjectSharedFolder): ProjectRemoteFolder {
@@ -182,7 +199,7 @@ export function sharedFolderCandidates(folder: ProjectSharedFolder, places: Plac
   const wanted = segments(folder.path);
   if (folder.kind === "cloud") {
     // The path inside the service is the same everywhere; a sync app may start at its first folder (one SharePoint library).
-    return places.clouds.flatMap(({ root }) => [paths.join(root, ...wanted),
+    return places.clouds.filter(({ service }) => sameService(service, folder.service)).flatMap(({ root }) => [paths.join(root, ...wanted),
       ...(wanted.length > 1 && paths.basename(root).toLowerCase() === wanted[0].toLowerCase() ? [paths.join(root, ...wanted.slice(1))] : [])]);
   }
   const candidates = places.mounts.flatMap(({ share, root }) => {
@@ -201,12 +218,55 @@ export async function sharedPlaces(): Promise<Places> {
   return { mounts, clouds };
 }
 
+/** Where the folder may be here, Google Drive's top folder in this computer's language too. Names of top folders only, never documents. */
+async function candidatesOf(folder: ProjectSharedFolder, places: Places): Promise<string[]> {
+  const candidates = sharedFolderCandidates(folder, places);
+  const [top, ...rest] = segments(folder.path);
+  if (folder.kind === "cloud" && isGoogleDrive(folder.service) && rest.length) {
+    for (const { root, service } of places.clouds) {
+      if (!sameService(service, folder.service)) continue;
+      for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+        if (entry.isDirectory() && entry.name.toLowerCase() !== top.toLowerCase()) candidates.push(join(root, entry.name, ...rest));
+      }
+    }
+  }
+  return [...new Set(candidates)];
+}
+
 /** The folder on this computer, when its drive is connected or its sync app has it here now. */
 export async function findSharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<string | undefined> {
-  for (const candidate of sharedFolderCandidates(folder, places ?? await sharedPlaces())) {
-    if (await stat(candidate).then((info) => info.isDirectory(), () => false)) return candidate;
+  for (const candidate of await candidatesOf(folder, places ?? await sharedPlaces())) {
+    if (await isDirectory(candidate)) return candidate;
   }
   return undefined;
+}
+
+/**
+ * Whether a folder found where the reference points is surely that folder:
+ * a share, or a firm-wide cloud area (certainPlace) on this computer too. A
+ * personal area may hold someone else's folder of that name.
+ */
+function certainHere(folder: ProjectSharedFolder, candidate: string, places: Places): boolean {
+  if (folder.kind === "network") return true;
+  if (!certainPlace(folder)) return false;
+  if (!isGoogleDrive(folder.service)) return true;
+  const place = cloudPlace(candidate, places.clouds);
+  return Boolean(place && certainPlace({ kind: "cloud", ...place }));
+}
+
+/**
+ * Where this computer has a colleague's folder: `at` when it is surely that
+ * folder (a place that is the same for everyone), else `maybe`, a folder to
+ * offer that may be it.
+ */
+export async function locateSharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<{ at?: string; maybe?: string }> {
+  const known = places ?? await sharedPlaces();
+  const found: string[] = [];
+  for (const candidate of await candidatesOf(folder, known)) if (await isDirectory(candidate)) found.push(candidate);
+  const at = found.find((candidate) => certainHere(folder, candidate, known));
+  if (at) return { at };
+  const maybe = found[0] ?? await likelySharedFolder(folder, known);
+  return maybe ? { maybe } : {};
 }
 
 /**
@@ -217,7 +277,7 @@ export async function findSharedFolder(folder: ProjectSharedFolder, places?: Pla
 export async function likelySharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<string | undefined> {
   if (folder.kind !== "cloud") return undefined;
   const wanted = segments(folder.path);
-  const roots = (places ?? await sharedPlaces()).clouds.filter((cloud) => cloud.service.toLowerCase() === folder.service.toLowerCase());
+  const roots = (places ?? await sharedPlaces()).clouds.filter((cloud) => sameService(cloud.service, folder.service));
   for (let start = 1; start < wanted.length; start++) {
     for (const { root } of roots) {
       const candidate = join(root, ...wanted.slice(start));

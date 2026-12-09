@@ -19,7 +19,7 @@ import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { noteConnectionChanges } from "./project-sync.js";
-import { driveReference, findSharedFolder, isSharedFolderRemote, likelySharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
+import { driveReference, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
 import { folderLocation } from "./folder-location.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
@@ -84,8 +84,8 @@ const cloudRef = (remote: ProjectRemoteFolder) => ({ connectionId: remote.connec
 
 /**
  * Where this computer has a colleague's folder on a network drive or in a
- * sync app (`at`), or else a folder that may be it (`maybe`), asked at most
- * every 30 s.
+ * sync app (`at`, surely that folder), or else a folder that may be it
+ * (`maybe`, only offered), asked at most every 30 s.
  */
 type Found = { at?: string; maybe?: string };
 const drivesFound = new Map<string, { at: number; found: Found }>();
@@ -95,9 +95,7 @@ async function foundHere(remote: ProjectRemoteFolder): Promise<Found> {
   const key = JSON.stringify(reference);
   const known = drivesFound.get(key);
   if (known && Date.now() - known.at < 30_000) return known.found;
-  const at = await findSharedFolder(reference).catch(() => undefined);
-  const maybe = at ? undefined : await likelySharedFolder(reference).catch(() => undefined);
-  const found = { ...(at ? { at } : {}), ...(maybe ? { maybe } : {}) };
+  const found: Found = await locateSharedFolder(reference).catch(() => ({}));
   drivesFound.set(key, { at: Date.now(), found });
   return found;
 }
