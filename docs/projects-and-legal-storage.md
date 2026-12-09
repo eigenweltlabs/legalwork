@@ -228,8 +228,9 @@ or it is at a place that is the same for everyone (a share, a SharePoint
 library, a Google shared drive: `certainPlace`). Else a folder that may be it
 is offered (`found`, "This may be it"), e.g. one of that name in a personal
 area. The marker: the owner's computer writes `.legalwork-folder.json`
-(connection ids) into a folder shared from a drive or sync app when it pushes
-the connection (best effort; hidden, so never synced or copied as a document).
+(connection ids) into each folder a synced project shares from a drive or sync
+app, in its sync round, so folders shared before markers get one too (best
+effort; hidden, so never synced or copied as a document).
 A colleague's hand-chosen folder must match by place or by marker. The owner
 whose own `local` folder was moved or renamed picks it again (`POST …/:id/here`,
 same id; shared, it must still be on a drive or in a sync app, and the new

@@ -453,6 +453,22 @@ async function pushOne(
  * list. Gone or shared no more meanwhile, nothing goes: its own change
  * follows. Refused (not this member's to share), it stays on this computer.
  */
+/**
+ * This computer's own folders that a synced project shares from a drive or a
+ * sync app carry its marker, for colleagues' computers to know them by
+ * (shared-folders.ts); written once, also into folders shared before markers.
+ * Best effort: a folder that takes none is found by where it is.
+ */
+async function markSharedFolders(config: ServerConfig, link: ProjectLink): Promise<void> {
+  const workspace = config.workspaces.find((entry) => entry.id === link.workspaceId);
+  const details = workspace ? await readProjectDetails(workspace.path).catch(() => null) : null;
+  for (const folder of details?.layout === 2 ? details.folders ?? [] : []) {
+    if (folder.kind !== "local" || !folder.shared || !folder.path || !await folderAvailable(folder.path)) continue;
+    await markSharedFolder(folder.path, folder.id).catch((error: unknown) =>
+      console.warn("[project-sync] A shared folder could not be marked; colleagues find it by where it is.", error instanceof Error ? error.message : error));
+  }
+}
+
 async function pushConnection(config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, link: ProjectLink, id: string): Promise<void> {
   const workspace = workspaceOf(config, link.workspaceId);
   const folders = workspace ? (await readProjectDetails(workspace.path)).folders ?? [] : [];
@@ -461,8 +477,6 @@ async function pushConnection(config: ServerConfig, platform: ProjectSyncPlatfor
   if (!workspace || !folder?.shared) return;
   // A folder on a network drive or in a sync app goes as where it is, never its files: colleagues open it there.
   const reference = folder.kind === "local" && folder.path ? await driveReference(folder.path, id, position === 0) : undefined;
-  // Marked for colleagues' computers, which then know the folder for sure (shared-folders.ts).
-  if (reference && folder.path) await markSharedFolder(folder.path, id).catch((error: unknown) => console.warn("[project-sync] The shared folder could not be marked; colleagues find it by where it is.", error instanceof Error ? error.message : error));
   const connection: RemoteProjectConnection | undefined = folder.kind !== "local"
     ? { id, position, kind: folder.kind, name: folder.name, folderId: folder.folderId ?? null, remote: folder.remote ?? null }
     : reference ? { id, position, kind: "cloud", name: folder.name, folderId: null, remote: toRemoteFolder(reference) } : undefined;
@@ -1242,6 +1256,7 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
         try { await syncProjectCalendar(config, client, link, local); }
         catch (error) { if (!(error instanceof ApiError && error.status === 404)) throw error; /* An older platform may not have the calendar API yet. Keep the outbox and continue document sync. */ }
       }
+      await markSharedFolders(config, link);
       const settled = await syncDocuments(config, platform, client, store, link, runner, local, tracked);
       followUp.stale ||= settled.stale;
       followUp.waiting ||= settled.waiting;
