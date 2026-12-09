@@ -136,7 +136,8 @@ function LegalMemoryFilesPanelContent({
   const allStorageRoots = storageRoots.data?.roots ?? [];
   const unavailableStorageRoots = storageRoots.data?.unavailableRoots ?? [];
   // Linked folders scope the agent's tools; don't duplicate their source tree or search results.
-  const browserRoots = allStorageRoots.filter((root) => !root.sourceConnectionId || !allStorageRoots.some((source) => source.id === root.sourceConnectionId));
+  // Drives found on this computer show once added as connections, as agents see them; Files lists them all.
+  const browserRoots = allStorageRoots.filter((root) => root.kind !== "disk" && (!root.sourceConnectionId || !allStorageRoots.some((source) => source.id === root.sourceConnectionId)));
   const storageCatalogRevision = JSON.stringify(browserRoots.map((root) => [root.id, root.revision, root.writable]));
   const storageRefreshKey = `${storageRevision}:${storageCatalogRevision}`;
   const hasStorage = browserRoots.length > 0 || unavailableStorageRoots.length > 0;

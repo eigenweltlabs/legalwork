@@ -25,7 +25,7 @@ export { SHARED_FOLDER_CONNECTION };
 const NAMESPACE = "shared:";
 
 type NetworkPlace = { server: string; share: string; path: string };
-type Places = { mounts: { share: Share; root: string }[]; clouds: CloudRoot[] };
+export type Places = { mounts: { share: Share; root: string }[]; clouds: CloudRoot[] };
 
 const segments = (path: string) => path.split(/[\\/]+/).filter(Boolean);
 const folded = (path: string) => segments(path).join("/").toLowerCase();

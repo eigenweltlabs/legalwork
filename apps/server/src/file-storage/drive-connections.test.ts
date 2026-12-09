@@ -7,7 +7,8 @@ import type { ServerConfig } from "../types.js";
 import { startServer } from "../server.js";
 import { ensureWikiAgentToken, grantWikiAgentSession } from "../wiki/agent-access.js";
 import { diskLocations } from "./disk-drive.js";
-import { bindDriveConnection, driveAddress, driveFolderHere, drivePlace } from "./drive-connections.js";
+import { bindDriveConnection, driveAddress, driveFolderHere, drivePlace, wholeService } from "./drive-connections.js";
+import { findSharedFolder } from "../shared-folders.js";
 import { withStorage } from "./service.js";
 
 const keys = ["LEGALWORK_TOKEN_STORE", "LEGALWORK_RUNTIME_DB", "LEGALWORK_ENV_STORE", "LEGALWORK_STORAGE_STORE", "LEGALWORK_DATA_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"];
@@ -47,6 +48,17 @@ test("a folder only on this computer keeps its path, is found while it is there 
   // Shares and sync apps are stored as where they are, the same for every computer.
   expect(await drivePlace({ kind: "network", server: "srv", share: "Daten", path: "\\Mandate\\Acme\\" })).toEqual({ kind: "network", server: "srv", share: "Daten", path: "Mandate/Acme" });
   expect(driveAddress({ kind: "cloud", service: "Tresorit", path: "Mandate" })).toBe("Tresorit › Mandate");
+});
+
+test("a sync app as a whole is its folder with every folder, a folder in it the synced one", async () => {
+  const synced = join(root, "Tresorit");
+  const drive = join(root, "Tresorit Drive");
+  for (const path of [join(synced, "Mandate"), join(drive, "Mandate"), join(drive, "Archiv")]) await mkdir(path, { recursive: true });
+  const places = { mounts: [], clouds: [{ service: "Tresorit", root: synced, partial: true as const }, { service: "Tresorit", root: drive }] };
+  const whole = { kind: "cloud" as const, service: "Tresorit", path: "" };
+  const inside = { kind: "cloud" as const, service: "Tresorit", path: "Mandate" };
+  expect(await findSharedFolder({ ...whole, id: "", main: false, name: "" }, wholeService(whole, places))).toBe(drive);
+  expect(await findSharedFolder({ ...inside, id: "", main: false, name: "" }, wholeService(inside, places))).toBe(join(synced, "Mandate"));
 });
 
 test("agents see the drives added as connections, people every drive here, and a folder only here is never shared with the team", async () => {

@@ -2,7 +2,7 @@ import { realpath, stat } from "node:fs/promises";
 import type { DrivePlace, StorageInput } from "@legalwork/types/file-storage";
 import { ApiError } from "../errors.js";
 import { folderLocation } from "../folder-location.js";
-import { findSharedFolder, networkAddress } from "../shared-folders.js";
+import { findSharedFolder, networkAddress, sharedPlaces, type Places } from "../shared-folders.js";
 import type { ServerConfig } from "../types.js";
 import { diskDriveAdapter } from "./disk-drive.js";
 import { adapterBindings } from "./service.js";
@@ -43,6 +43,16 @@ export function driveAddress(place: DrivePlace): string {
   return place.path;
 }
 
+/**
+ * A sync app as a whole is its folder with all of its folders (Tresorit Drive),
+ * before a sync folder with only those chosen for this computer (Tresorit's).
+ * A folder in it is the same in both, so the synced one stays first there.
+ */
+export function wholeService(place: DrivePlace, places: Places): Places {
+  if (place.kind !== "cloud" || place.path) return places;
+  return { ...places, clouds: [...places.clouds].sort((a, b) => Number(Boolean(a.partial)) - Number(Boolean(b.partial))) };
+}
+
 const found = new Map<string, { at: number; value: Promise<string | undefined> }>();
 
 /** The folder on this computer, when its drive is connected or its sync app has it here now. */
@@ -52,9 +62,9 @@ export function driveFolderHere(place: DrivePlace): Promise<string | undefined> 
   if (cached && Date.now() - cached.at < 30_000) return cached.value;
   const value = place.kind === "local"
     ? isFolder(place.path).then((folder) => folder ? place.path : undefined)
-    : findSharedFolder(place.kind === "network"
+    : sharedPlaces().then((places) => findSharedFolder(place.kind === "network"
       ? { kind: "network", id: "", main: false, name: "", server: place.server, share: place.share, path: place.path }
-      : { kind: "cloud", id: "", main: false, name: "", service: place.service, path: place.path })
+      : { kind: "cloud", id: "", main: false, name: "", service: place.service, path: place.path }, wholeService(place, places)))
       .then((path) => path ? realpath(path).catch(() => path) : undefined);
   found.set(key, { at: Date.now(), value });
   return value;

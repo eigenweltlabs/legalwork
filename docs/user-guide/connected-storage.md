@@ -24,13 +24,13 @@ SMB accesses the share directly without mounting it. Access to RA-MICRO folders 
 
 ### Drives and sync folders
 
-Network drives (such as **S:**) and sync apps' folders (Tresorit, OneDrive, Nextcloud…) on this computer show in **Files** by themselves. Agents do not use them until you add them as a connection:
+Network drives (such as **S:**) and sync apps' folders (Tresorit, OneDrive, Nextcloud…) on this computer show in **Files** by themselves. They show under **File integrations** in Memory Drive, and agents use them, once you add them as a connection:
 
 1. Open **Settings > Integrations > Files & storage** and choose **Add**, then **Drive or sync folder**.
 2. Choose one of the drives listed, or **Choose folder…** to pick a folder in one.
 3. Name it, choose read-only or write access, and save.
 
-The drive then shows once in **Files**, and agents in every chat can find and use it, within your own rights there. A drive or folder you have not added stays visible to you, but not to agents. LegalWork stores where the folder is for everyone, such as the share's server and name, or the sync app and the path in it. That way each computer finds it on its own drive letter or in its own sync folder. A folder that is only on this computer stays a personal connection.
+The drive then shows once in **Files** and under **File integrations**, and agents in every chat can find and use it, within your own rights there. A drive or folder you have not added stays visible to you in **Files**, but not to agents. A connection to all of Tresorit opens Tresorit Drive, with all your tresors, where this computer has it; otherwise the tresors synced here. LegalWork stores where the folder is for everyone, such as the share's server and name, or the sync app and the path in it. That way each computer finds it on its own drive letter or in its own sync folder. A folder that is only on this computer stays a personal connection.
 
 ## Browse, search and upload
 
