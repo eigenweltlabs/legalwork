@@ -3,7 +3,7 @@ import type { DrivePlace, StorageKind, StorageSecretKey } from "@legalwork/types
 import { t } from "@/i18n";
 
 export const STORAGE_CHANGED_EVENT = "legalwork:file-storage-changed";
-export const storageKinds: StorageKind[] = ["drive", "smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp"];
+export const storageKinds: StorageKind[] = ["smb", "webdav", "drive", "s3", "azure", "gcs", "sftp", "ftp"];
 export const storageIcons = {
   oauth: Cloud,
   drive: FolderSync,
