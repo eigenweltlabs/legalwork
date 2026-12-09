@@ -26,7 +26,7 @@ async function offer(answer: string) {
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><AddDrive client={client} workspaceId="workspace" root={drive} onDone={() => { used++; }} onBack={() => {}} /></QueryClientProvider>));
-  expect(container.textContent).toContain("Add S: for every project?");
+  expect(container.textContent).toContain("Add S: as a global integration?");
   const button = [...container.querySelectorAll("button")].find((item) => item.textContent === answer);
   await act(async () => { button?.click(); });
   await act(async () => root.unmount());
@@ -34,10 +34,10 @@ async function offer(answer: string) {
 }
 
 test("a folder on a drive found here offers the drive for every project, and is used either way", async () => {
-  const added = await offer("Add S:");
+  const added = await offer("Add integration");
   expect(added.saved).toEqual([{ name: "S:", config: { kind: "drive", place: { kind: "local", path: "S:\\" } }, readOnly: false, enabled: true, secrets: {} }]);
   expect(added.used).toBe(1);
-  const only = await offer("Only this folder");
+  const only = await offer("Not now");
   expect(only.saved).toEqual([]);
   expect(only.used).toBe(1);
 });
