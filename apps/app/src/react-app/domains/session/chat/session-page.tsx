@@ -1562,7 +1562,7 @@ export function SessionPage(props: SessionPageProps) {
               <ResizableHandle />
             </> : null}
             <ResizablePanel id="session-content" minSize="360px" className="min-w-0">
-              <main className="flex h-full min-w-0 flex-col overflow-hidden border-r border-border">
+              <main className={cn("flex h-full min-w-0 flex-col overflow-hidden", !fileSidebar && "border-r border-border")}>
                 {!canRenderWorkspace && reconnectNotice}
                 {props.legalworkServerClient && props.runtimeWorkspaceId ? <EngineProjectRecovery client={props.legalworkServerClient} workspaceId={props.runtimeWorkspaceId} /> : null}
 
