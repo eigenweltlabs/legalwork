@@ -49,6 +49,8 @@ const knownOf = (config: ServerConfig) => {
   knownByServer.set(runtimeDbPath(config), found);
   return found;
 };
+/** The folders the last arrangement reached, by runtime DB (`resolveMirror` learns folders too, outside it). */
+const reachedByServer = new Map<string, Set<string>>();
 
 async function learn(config: ServerConfig, storage: LegalStorage, id: string): Promise<Known> {
   const info = await storage.folder(id);
@@ -139,8 +141,9 @@ export function setMirrorDemand(config: ServerConfig, folderIds: string[]): bool
   const set = mirrorSet(legalStorageKind, config);
   const ids = [...new Set(folderIds)].sort();
   const demand = JSON.stringify(ids);
-  // Unchanged, and every folder in reach: nothing to arrange. One out of reach (no access yet) is tried again.
-  if (demand === set.demand && ids.every((id) => knownOf(config).has(id))) return false;
+  // Unchanged, and every folder in reach when last arranged: nothing to arrange. One out of reach then (no access yet) is tried again.
+  const reached = reachedByServer.get(runtimeDbPath(config));
+  if (demand === set.demand && ids.every((id) => reached?.has(id))) return false;
   rearrange(legalStorageKind, config, demand, async () => {
     const store = await mirrorStore(config);
     // Nothing connected needs the firm here: mirrors left over push in their own rounds.
@@ -152,6 +155,7 @@ export function setMirrorDemand(config: ServerConfig, folderIds: string[]): bool
       if (folder) known.set(id, folder);
     }
     for (const [id, folder] of known) knownOf(config).set(id, folder);
+    reachedByServer.set(runtimeDbPath(config), new Set(known.keys()));
     // A mirror for each connected folder that no other connected folder holds.
     return new Set([...known.values()].filter((folder) => !folder.chain.slice(0, -1).some((id, at) => known.has(id) && holds(folder, at, known.get(id) ?? null))).map((folder) => folder.id));
   });

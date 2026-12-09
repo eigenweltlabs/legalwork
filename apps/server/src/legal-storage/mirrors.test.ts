@@ -260,6 +260,8 @@ test("a folder shared with this user later is mirrored once it can be opened, wi
   const folder = dms.folders.get(brief);
   if (!folder) throw new Error("No folder");
   folder.permission = "editor";
+  // The project's folder list asks for its state before the next sync round.
+  expect(await resolveMirror(config, brief)).toMatchObject({ state: "syncing" });
   await mirrored([brief]);
   expect(await readFile(join(await localPath(brief), "Klage.txt"), "utf8")).toBe("Klage");
 });
