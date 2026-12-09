@@ -13,8 +13,9 @@ import type { ServerConfig } from "../types.js";
 import { ensureDir } from "../utils.js";
 
 /**
- * Folders mirrored on this computer for the agent, whatever their source:
- * Legal storage (mirrors.ts) and connected cloud storage (cloud-mirrors.ts).
+ * Legal storage folders mirrored on this computer for the agent (mirrors.ts).
+ * Connected storage is never mirrored (file-storage/cloud-connections.ts);
+ * the cloud tables below stay only so older databases open unchanged.
  * No sync engine of its own: a round is `syncProjectFiles` over the
  * source's view of the folder, then the folders likewise; one round at a
  * time per mirror (timer, watcher and explicit triggers queue behind each

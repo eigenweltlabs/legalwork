@@ -90,21 +90,22 @@ Select a folder to browse its files. If the list can't be loaded, choose **Try a
 
 | Mark | Meaning |
 | --- | --- |
+| **Online** | The folder is in connected storage, such as SharePoint or Google Drive, and stays there: it is not copied to this computer. The assistant reads and saves its files through the connection. |
 | **Syncing…** | LegalWork is bringing the folder's files to this computer or sending your changes. |
 | **Copying into LegalStorage…** | The folder is being copied into LegalStorage. |
-| **No access** | You cannot open this LegalStorage folder. Ask whoever manages it to share it with you. |
+| **No access** | You cannot open this LegalStorage folder; ask whoever manages it to share it with you. Or this computer doesn't have the connected storage the folder is in; for colleagues, an admin shares that storage with **Share with team** and each colleague signs in under **Settings > Integrations > Files & storage**. |
 | **Folder missing** | The folder was moved or deleted, or its drive is not connected. |
 | **Not connected** | Where the folder is can't be reached right now. Your changes are sent when you are back online. |
 | **View only** | You can read this LegalStorage folder but not change it, so the assistant only reads it too. |
 
-The assistant works with the files of every connected folder. A folder in LegalStorage or in connected storage, such as SharePoint or Google Drive, is kept in sync on this computer while a project connects it, so the assistant can read it and your changes go back to where the folder is.
+The assistant works with the files of every connected folder. A folder in LegalStorage is kept in sync on this computer while a project connects it, so the assistant can read it and your changes go back to LegalStorage. A folder in connected storage, such as SharePoint or Google Drive, stays online: the assistant reads it through the connection, works on a copy in the project, and saves the result back into that folder. To have its files on this computer, install the service's own sync app and connect the synced folder instead.
 
 To add a folder, choose **Add folder** in **Folders** and pick one in **Choose a folder**, as when creating a project.
 
 Open a folder's **…** menu (or right-click it) for more:
 
 - **Open in Files**, for a LegalStorage folder, opens it on the **Files** page, with its versions, trash and sharing.
-- **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer or in connected storage, opens it (or its synced copy) on this computer.
+- **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer or in LegalStorage, opens it (or its synced copy) on this computer.
 - **Make main folder** makes it the project's main folder. New files go there from now on.
 - **Copy into LegalStorage…**, for a folder only on this computer. See below.
 - **Remove from project** asks **Remove “…” from the project?** first. The folder and its files stay where they are; the assistant stops working with them in this project. A project keeps at least one folder.

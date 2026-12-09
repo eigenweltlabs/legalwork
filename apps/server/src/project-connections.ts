@@ -14,7 +14,7 @@ import { commitRegisteredEngineProjects } from "./project-engine-registration.js
 import { activeEngineProjects } from "./legalwork-runtime-config.js";
 import { hashFile, syncExcluded } from "./project-file-sync.js";
 import { moveFileAcrossVolumes } from "./project-storage-file-move.js";
-import { allowCloudMirrorDeletions, cloudMirrorHeldDeletions, cloudMirrorPending, resolveCloudMirror, setCloudMirrorDemand, syncCloudMirrors } from "./legal-storage/cloud-mirrors.js";
+import { copyCloudFolder, openCloudConnection } from "./file-storage/cloud-connections.js";
 import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
@@ -30,8 +30,9 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
  * A layout 2 project's folder connections on this computer
  * (docs/projects-and-legal-storage.md §3, §6). Each connection resolves to a
  * folder here: a local folder is itself, a Legal storage folder its mirror.
- * The main connection's folder is the project's content path, so everything
- * that works with a project's folder keeps working.
+ * A folder of connected storage has none: the agent reaches it through the
+ * connection. The main connection's folder is the project's content path, so
+ * everything that works with a project's folder keeps working.
  */
 
 /** Builds a cloud connection's reference, as linking a remote folder does (routes/project-folders.ts). */
@@ -78,29 +79,8 @@ async function mirrorOf(config: ServerConfig, folderId: string) {
   return Promise.race([asked, pause(2_000).then(() => resolveMirror(config, folderId, { offline: true }))]);
 }
 
-/** A cloud folder's mirror reference: its connection and the folder's path there. */
+/** A connected storage folder: its connection and the folder's path there. */
 const cloudRef = (remote: ProjectRemoteFolder) => ({ connectionId: remote.connectionId, path: remote.folder.path });
-const cloudMirrors = new WeakMap<ServerConfig, Map<string, { at: number; mirror: Awaited<ReturnType<typeof resolveCloudMirror>> }>>();
-
-/** A cloud folder's mirror, asked at most every 30 s; a first answer slower than 2 s is "offline" for now. */
-async function cloudMirrorOf(config: ServerConfig, remote: ProjectRemoteFolder) {
-  const resolved = cloudMirrors.get(config) ?? new Map<string, { at: number; mirror: Awaited<ReturnType<typeof resolveCloudMirror>> }>();
-  cloudMirrors.set(config, resolved);
-  const key = JSON.stringify(cloudRef(remote));
-  const known = resolved.get(key);
-  if (known && Date.now() - known.at < 30_000) return known.mirror;
-  const asked = resolveCloudMirror(config, cloudRef(remote)).then((mirror) => {
-    resolved.set(key, { at: Date.now(), mirror });
-    return mirror;
-  });
-  if (known) {
-    known.at = Date.now();
-    void asked.catch(() => undefined);
-    return known.mirror;
-  }
-  const offline: Awaited<ReturnType<typeof resolveCloudMirror>> = { state: "offline" };
-  return Promise.race([asked.catch(() => offline), pause(2_000).then(() => offline)]);
-}
 
 /**
  * Where this computer has a colleague's folder on a network drive or in a
@@ -131,12 +111,14 @@ async function resolveConnection(config: ServerConfig, folder: ProjectFolder): P
     const found = await foundHere(folder.remote);
     return found.at ? { state: "ready", localPath: found.at } : { state: "missing", ...(found.maybe ? { found: found.maybe } : {}) };
   }
+  // Connected storage stays where it is, reached through its connection: online, when this computer has that connection.
   if (folder.kind === "cloud" && folder.remote) {
-    const mirror = await cloudMirrorOf(config, folder.remote);
-    const error = "error" in mirror ? mirror.error : undefined;
-    const state = mirror.state === "syncing" && error ? "offline" : mirror.state;
-    const held = cloudMirrorHeldDeletions(config, cloudRef(folder.remote));
-    return { state, ...("localPath" in mirror ? { localPath: mirror.localPath, ...(mirror.readOnly ? { readOnly: true } : {}) } : {}), ...(error ? { error } : {}), ...(held ? { heldDeletions: held } : {}) };
+    try {
+      const connection = await openCloudConnection(config, folder.remote.connectionId);
+      return { state: "online", ...(connection.readOnly ? { readOnly: true } : {}) };
+    } catch (error) {
+      return { state: "no-access", error: error instanceof Error ? error.message : String(error) };
+    }
   }
   if (!folder.folderId) return { state: "ready" };
   const mirror = await mirrorOf(config, folder.folderId);
@@ -227,12 +209,6 @@ export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
   }
   // Arranged again when it changed, after the mirrors stopped, or while a folder is out of reach.
   if (setMirrorDemand(config, [...ids])) mirrors.delete(config);
-  // Cloud folders' mirrors too, a cloud folder being copied into Legal storage included.
-  const refs = new Map<string, ReturnType<typeof cloudRef>>();
-  for (const workspace of config.workspaces) {
-    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.remote && !isSharedFolderRemote(folder.remote)) refs.set(JSON.stringify(cloudRef(folder.remote)), cloudRef(folder.remote));
-  }
-  if (setCloudMirrorDemand(config, [...refs.values()])) cloudMirrors.delete(config);
 }
 
 /**
@@ -402,9 +378,8 @@ export async function chooseConnectionFolder(config: ServerConfig, workspace: Wo
 /** The user confirmed the many deletions a Legal storage folder's mirror held back: they go to the firm's trash now. */
 export async function allowConnectionDeletions(config: ServerConfig, workspace: WorkspaceInfo, id: string): Promise<WorkspaceInfo> {
   const folder = (await layoutTwo(workspace))?.folders?.find((entry) => entry.id === id);
-  if (folder?.kind === "cloud" && folder.remote) await allowCloudMirrorDeletions(config, cloudRef(folder.remote));
-  else if (folder?.folderId) await allowMirrorDeletions(config, folder.folderId);
-  else throw notFound();
+  if (!folder?.folderId) throw notFound();
+  await allowMirrorDeletions(config, folder.folderId);
   return workspace;
 }
 
@@ -417,8 +392,7 @@ export async function syncBeforeTurn(config: ServerConfig, workspace: WorkspaceI
 export async function syncProjectMirrors(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
   const folders = (await layoutTwo(workspace))?.folders ?? [];
   const ids = folders.flatMap((folder) => folder.kind === "legal-storage" && folder.folderId ? [folder.folderId] : []);
-  const refs = folders.flatMap((folder) => folder.kind === "cloud" && folder.remote && !isSharedFolderRemote(folder.remote) ? [cloudRef(folder.remote)] : []);
-  await Promise.all([ids.length ? syncMirrors(config, ids) : undefined, refs.length ? syncCloudMirrors(config, refs) : undefined]);
+  if (ids.length) await syncMirrors(config, ids);
 }
 
 // --- Copy into Legal storage ------------------------------------------------------------
@@ -459,11 +433,12 @@ const copyRuns = new Map<string, number>();
 const COPY_RUNS = 5;
 
 /**
- * The copy of a local folder into the Legal storage folder that replaced its
- * connection: into the mirror, which uploads it. The connection keeps the
- * folder's path until everything arrived at the firm, so an interrupted copy
- * resumes (`resumeCopies`); it is done only when nothing was left over and
- * the connection is still that folder.
+ * The copy of a local or connected storage folder into the Legal storage
+ * folder that replaced its connection: into the mirror, which uploads it. A
+ * connected folder is read through its connection, once per run. The
+ * connection keeps where it copies from until everything arrived at the
+ * firm, so an interrupted copy resumes (`resumeCopies`); it is done only when
+ * nothing was left over and the connection is still that folder.
  */
 function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: ProjectFolder): Promise<void> {
   const running = copies.get(folder.id);
@@ -471,15 +446,15 @@ function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: Project
   const { folderId, path, remote } = folder;
   if (copyErrors.has(folder.id)) return Promise.resolve();
   const job = (async () => {
+    let downloaded = false;
     for (let attempt = 0; attempt < 30; attempt++) {
-      // From the folder on this computer, or from the cloud folder's mirror once it has everything.
-      const from = remote ? await resolveCloudMirror(config, cloudRef(remote)) : null;
-      const source = path ?? (remote && from?.state === "ready" && "localPath" in from && cloudMirrorPending(config, cloudRef(remote)) === 0 ? from.localPath : null);
       const mirror = await resolveMirror(config, folderId);
       if (mirror.state === "no-access" || mirror.state === "missing" || ("readOnly" in mirror && mirror.readOnly)) break;
-      if ("localPath" in mirror && source) {
+      if ("localPath" in mirror) {
         await mkdir(mirror.localPath, { recursive: true });
-        const differing = await copyMissing(source, mirror.localPath);
+        // From the folder on this computer each time; from connected storage once, then it waits for the upload.
+        const differing = path ? await copyMissing(path, mirror.localPath) : downloaded || !remote ? 0 : await copyCloudFolder(config, cloudRef(remote), mirror.localPath);
+        downloaded = true;
         await syncMirrors(config, [folderId]);
         if (differing === 0 && mirrorPending(config, folderId) === 0) {
           await updateProjectFolders(workspace.path, (folders) => folders.map((entry) =>
@@ -526,7 +501,7 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
     if (current.kind === "legal-storage" || (current.kind === "local" ? !current.path : !current.remote))
       throw new ApiError(400, "project_folder_not_copyable", "Only folders on this computer or in a cloud storage can be copied into LegalStorage.");
     const created = await (await requireLegalStorage(config)).createFolder({ parentId: input.parentId, name: input.name, unique: true });
-    // While it copies, the connection keeps where it copies from: the folder here, or the cloud folder (whose mirror stays meanwhile).
+    // While it copies, the connection keeps where it copies from: the folder here, or the connected storage folder.
     // Copied to be shared, it goes with the project at once, like any LegalStorage folder.
     const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, ...(current.path ? { path: current.path } : {}), ...(current.remote ? { remote: current.remote } : {}), shared: true };
     const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder), { put: [id] });

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectDetails, ProjectRemoteFolder, ProjectSharedFolder } from "@legalwork/types/workspace";
 
-import * as cloudMirrors from "./legal-storage/cloud-mirrors.js";
 import * as legalStorageMirrors from "./legal-storage/mirrors.js";
 import { LEGACY_PROJECT_BACKUP, migrateLegacyProject, migrateLegacyProjects } from "./project-legacy-migration.js";
 import { readProjectDetails } from "./project-store.js";
@@ -25,7 +24,6 @@ async function computer() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-legacy-migration-")));
   const spies = [
     spyOn(legalStorageMirrors, "setMirrorDemand").mockImplementation(() => false),
-    spyOn(cloudMirrors, "setCloudMirrorDemand").mockImplementation(() => false),
   ];
   cleanups.push(async () => {
     for (const spy of spies) spy.mockRestore();

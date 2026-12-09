@@ -170,9 +170,16 @@ Each connection resolves to a folder on this computer: `local` → its path;
 `legal-storage` → its mirror. The engine gets an `external_directory` allow
 rule for each resolved path (`buildLegalworkRuntimeSettings`), and the app
 state reminder lists the project's folders (name, kind, path) so the agent
-knows where to look. `cloud` connections get a mirror too
-(`legal-storage/cloud-mirrors.ts`, the same sync over the connector's
-`StorageAdapter`); until it is ready the agent uses the online storage tools.
+knows where to look. A `cloud` connection to connected storage (SharePoint,
+OneDrive, Google Drive via a connector) is never copied to this computer: it
+shows as `online` when this computer has that connection
+(`file-storage/cloud-connections.ts`), else `no-access`. The agent browses and
+reads it with the storage tools (`project:<id>`), works on a downloaded copy
+and saves back with `storage_write_file`. Whoever wants its files on disk
+uses the service's own sync app and connects that folder instead (a `local`
+connection in a sync app). A `cloud` connection to a colleague's drive or
+sync-app folder (`legalwork:shared-folder`) opens where this computer has
+that folder (§4).
 
 Legal storage mirror (`apps/server/src/legal-storage/mirror.ts`): one mirror
 per Legal storage folder per computer at `<runtime dir>/Legal storage/<name> (<id8>)/`.
@@ -308,8 +315,8 @@ Local server:
 - Notes and reviews sync with the existing notes and review sync code over an
   items `StorageAdapter` (version = body sha256).
 - Routes take `:connectionId`. Cloud input is `{ kind: "cloud", connectionId, path }`.
-- Copy into Legal storage: local and cloud folders (a cloud folder is copied
-  from its mirror; the original stays untouched); idempotent (re-run skips
+- Copy into Legal storage: local and cloud folders (a cloud folder is
+  downloaded through its connection once; the original stays untouched); idempotent (re-run skips
   what is already there by name and sha); the connection shows `copying`
   while it runs.
 
@@ -320,8 +327,9 @@ Local server:
    model): legacy projects move to layout 2 in four steps, §9.
 3. Default folder: the project's own folder on this computer, `<home>/files`
    (no folder is made in Legal storage unless one is chosen).
-4. Cloud connections are mirrored like Legal storage folders and can be
-   copied into Legal storage.
+4. ~~Cloud connections are mirrored like Legal storage folders.~~ Replaced
+   (the user's call): connected storage stays online, reached through its
+   connection; it can still be copied into Legal storage.
 5. No purge/retention yet: trash and revisions are kept forever.
 6. No admin takeover of an owner's folders yet (an owner who leaves keeps them).
 7. The audit log is written and shown to a folder's managers under **Activity…**.
@@ -346,7 +354,7 @@ Known limits:
 - Tabular Reviews sync as items with portable document references
   (`lw-folder:<connectionId>/<path>`); a reference into a folder a colleague
   doesn't have stays unavailable for them.
-- Cloud mirrors are tested live with WebDAV only, not with SharePoint or Google Drive accounts.
+- Online connected storage is not tested live with SharePoint or Google Drive accounts.
 - Projects made before this change move to layout 2 only when not at the
   firm (§9, steps 1–2 built); those at the firm, shared or not, wait for the
   guided migration (step 3).
@@ -403,8 +411,7 @@ The user decided (2026-12-09) that only layout 2 remains. Four steps:
    - **`AGENTS.md` in the content folder** of an existing project: legacy
      reads it as instructions, layout 2 never reads a folder as instructions.
    After the switch the project is recorded at the firm as a private record
-   on the next sync round (`recordProject`), like every new layout 2 project,
-   and its cloud connections get mirrors.
+   on the next sync round (`recordProject`), like every new layout 2 project.
 3. **Guided migration for projects at the firm** (later, to discuss): the
    owner copies the documents into LegalStorage or picks a drive folder, then
    the project switches for everyone; colleagues keep their local copy as

@@ -147,7 +147,7 @@ export const projectFolderInputSchema = z.discriminatedUnion("kind", [
 export type ProjectFolderInput = z.infer<typeof projectFolderInputSchema>;
 
 export type ProjectFolderStatus = ProjectFolder & {
-  /** Where the agent reads it on this computer (local path or mirror). */
+  /** Where the agent reads it on this computer (local path or mirror); none for connected storage. */
   localPath?: string;
   /**
    * Where it is, for people: its folder names below the root the app names by
@@ -157,7 +157,8 @@ export type ProjectFolderStatus = ProjectFolder & {
   location: string[];
   /** legal-storage: its path in the Files page's `firm` storage. */
   storagePath?: string;
-  state: "ready" | "syncing" | "copying" | "no-access" | "missing" | "offline";
+  /** `online`: a folder of connected storage, never copied here; the agent reaches it through the connection. */
+  state: "ready" | "online" | "syncing" | "copying" | "no-access" | "missing" | "offline";
   /** legal-storage: the caller may only read it, so the agent may only read it too. */
   readOnly?: boolean;
   /** Why it is not in step: its mirror's last round failed, or copying into it did. */

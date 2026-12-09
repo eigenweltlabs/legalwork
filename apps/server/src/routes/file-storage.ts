@@ -12,7 +12,7 @@ import { driveIcon } from "../file-storage/drive-icons.js";
 import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, writeFolderLink } from "../file-storage/disk-drive.js";
 import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
 import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
-import { registerCloudConnections } from "../legal-storage/cloud-mirrors.js";
+import { registerCloudConnections } from "../file-storage/cloud-connections.js";
 import { openLegalStorageFile } from "../project-connections.js";
 import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
@@ -145,7 +145,7 @@ export function registerStorageRoutes({
     if (isCloudStorage(item.config) && !personalOwner(ctx)) throw new ApiError(403, "storage_personal_account", "Only the server owner or their managed agent can use personal cloud accounts.");
   };
   const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed, projectRole });
-  // Cloud mirrors reach a connection wherever this computer has it set up (legal-storage/cloud-mirrors.ts).
+  // A project's connected storage folder is reached through the connection wherever this computer has it set up (file-storage/cloud-connections.ts).
   registerCloudConnections(config, async (connectionId) => {
     for (const candidate of config.workspaces.filter((entry) => entry.workspaceType === "local")) {
       const item = await lookup(candidate.id, connectionId).catch(() => null);

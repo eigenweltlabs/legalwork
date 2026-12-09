@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, AlertTriangle, CloudOff, Eye, Info, Loader2, Trash2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, Cloud, CloudOff, Eye, Info, Loader2, Trash2 } from "lucide-react";
 import type { StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolderStatus } from "@legalwork/types/workspace";
 import { pickDirectory } from "@/app/lib/desktop";
@@ -120,6 +120,7 @@ export function UncheckedAccessNote({ inRow = false }: { inRow?: boolean }) {
 }
 
 const STATE_LABELS: Partial<Record<ProjectFolderStatus["state"], () => string>> = {
+  online: () => t("project_folders.state_online"),
   syncing: () => t("project_folders.state_syncing"),
   copying: () => t("project_folders.state_copying"),
   "no-access": () => t("project_folders.state_no_access"),
@@ -127,7 +128,7 @@ const STATE_LABELS: Partial<Record<ProjectFolderStatus["state"], () => string>> 
   offline: () => t("project_folders.state_offline"),
 };
 
-/** What is going on with a folder, when anything is: syncing, copying, no access, missing, offline; or that it is view only. */
+/** What is going on with a folder, when anything is: online (connected storage), syncing, copying, no access, missing, offline; or that it is view only. */
 export function FolderStateChip({ folder }: { folder: ProjectFolderStatus }) {
   const error = syncError(folder);
   if (error) return <Badge variant="destructive" title={error} className="h-5 shrink-0 gap-1 rounded-md px-1.5 text-[11px] font-normal">
@@ -137,15 +138,15 @@ export function FolderStateChip({ folder }: { folder: ProjectFolderStatus }) {
   if (!label) return null;
   const working = folder.state === "syncing" || folder.state === "copying";
   const problem = folder.state === "no-access" || folder.state === "missing";
-  const Icon = working ? Loader2 : folder.state === "offline" ? CloudOff : problem ? AlertCircle : Eye;
-  return <Badge variant={problem ? "destructive" : "secondary"} className="h-5 shrink-0 gap-1 rounded-md px-1.5 text-[11px] font-normal">
+  const Icon = working ? Loader2 : folder.state === "offline" ? CloudOff : folder.state === "online" ? Cloud : problem ? AlertCircle : Eye;
+  return <Badge variant={problem ? "destructive" : "secondary"} title={folder.state === "online" ? t("project_folders.state_online_hint") : undefined} className="h-5 shrink-0 gap-1 rounded-md px-1.5 text-[11px] font-normal">
     <Icon aria-hidden className={working ? "animate-spin" : undefined} />{label}
   </Badge>;
 }
 
 /**
- * Copies a folder on this computer, or a cloud folder (from its synced copy
- * here), into a new folder of Legal storage, where it can be shared; the
+ * Copies a folder on this computer, or a folder of connected storage
+ * (through its connection), into a new folder of Legal storage, where it can be shared; the
  * project then works with the copy. The copy runs on
  * after the dialog closes: the folder shows Copying until it is done.
  */
