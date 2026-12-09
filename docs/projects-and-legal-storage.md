@@ -195,8 +195,12 @@ inside), and removed after a last push when none does. Sync: on start, every
 the last synced revision (local state in `runtime.sqlite`, table
 `legal_storage_mirror_files`): only remote changed → download; only local
 changed → upload as a new revision (`ifRevision`); both → keep the firm's,
-upload ours as `<name> (conflict <date>).<ext>`; local delete → trash at the
-firm; remote delete → remove locally (if unchanged here, else re-upload).
+upload ours beside it as `<name> (<member's name>, <YYYY-MM-DD HH.MM>).<ext>`;
+local delete → trash at the firm, but more than 10 at once (and more than half
+the folder) wait until the user allows them (`.../allow-deletions`); remote
+delete → remove locally (if unchanged here, else re-upload). A folder the user
+may only view uploads nothing: a file changed here goes back to the firm's and
+the change stays here beside it, named as in a conflict.
 Hidden files, `~$*` and `.DS_Store` are skipped.
 
 ### Sharing (project scoped)

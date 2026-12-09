@@ -50,13 +50,18 @@ changes). "Wait a round" means up to 5 minutes; restarting the app forces one.
   with **Can edit**). Add it to a project on **VM** and to one on **Mac**. Edit
   a file on **Mac**: expect the change on **VM** within about a minute, and back.
 - [ ] Conflict: take **VM** offline (or quit the app), change the same file on
-  both, reconnect. Expect the firm's version under the name and yours as
-  `<name> (conflict <date>).<ext>` beside it.
-- [ ] Deletions: delete 3 files in the folder on **Mac**. Expect **3 deletions
-  waiting**; **Allow** asks **Delete … from "…" in LegalStorage?**; after
-  confirming, they are in LegalStorage's Trash and gone on **VM**.
+  both, reconnect. Expect the firm's version under the name and the VM's as
+  `<name> (<your name>, <date> <time>).<ext>` beside it, on both devices.
+- [ ] Deletions: delete up to 10 files on **Mac**: they go at once, to
+  LegalStorage's Trash, and from **VM**. Then add 12 files, let them reach
+  **Mac**, delete them there. Expect **12 deletions waiting**; **Allow** asks
+  **Delete 12 files from "…" in LegalStorage?**; after confirming, they are in
+  the Trash and gone on **VM**. (Held: more than 10 and more than half the
+  folder.)
 - [ ] View only: share a LegalStorage folder with user B as **Can view**; B adds
-  it on **Mac**. Expect **View only**; the assistant only reads it.
+  it on **Mac**. Expect **View only**; the assistant only reads it. Change a
+  file there in Finder: it goes back to the firm's version, your change stays
+  beside it as `<name> (<your name>, <date> <time>).<ext>`, nothing uploads.
 - [ ] No access: a LegalStorage folder B may not open, in a project A shares
   with B. Expect **No access** on **Mac** (see also 6).
 
@@ -152,7 +157,7 @@ Projects owned by user A on **VM**, shared with B on **Mac**, unless noted.
   `C:\Users\…\Documents\x`). Expect "A folder only on this computer can't be
   shared. Choose the folder on its drive or in its sync app, or stop sharing it
   first."
-- [ ] **VM**: **Choose folder…** on a folder already in the project. Expect
+- [ ] **VM**: **Choose folder…** on another folder of the same project. Expect
   "This folder is already connected to the project."
 - [ ] Turn the folder's sharing off, then **Choose folder…** on a local folder:
   allowed now.
