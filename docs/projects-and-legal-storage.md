@@ -138,7 +138,8 @@ Layout 2 projects have **no content folder** (`contentPath` unset). The home
 and `Notes/` (notes live here now, synced to the firm as `project_items`).
 Tabular Reviews stay in `.opencode/legalwork/reviews/` and sync as
 `project_items`. Projects without `layout: 2` keep working as before (legacy):
-their content folder shows as their main folder, read-only in shape.
+their content folder shows as their main folder, read-only in shape. They
+move to layout 2 as §9 describes.
 
 ### Creating
 
@@ -146,7 +147,11 @@ their content folder shows as their main folder, read-only in shape.
 (`{ kind: "legal-storage", folderId } | { kind: "legal-storage-new", parentId?: string | null, name } | { kind: "local", path } | { kind: "cloud", remote }`).
 None given → the default, as on dev: the project's own plain folder on this
 computer, `<home>/files`, whether or not it is signed in to a firm. Create
-project shows no folder until one is added. The new project is layout 2.
+project shows no folder until one is added. The new project is layout 2. A
+bare `folderPath` (older callers, Templates → workflows, a desktop config
+import) is layout 2 too: the folder is registered as before and then
+converted like a legacy project (§9), so it is the main connection and what
+an older app kept for it there carries over.
 
 ### Connections API (local server, `/workspace/:id/project/folders/v2`)
 
@@ -311,7 +316,8 @@ Local server:
 ## 7. Decisions taken without the user (review in the morning)
 
 1. Notes and reviews: local files in the engine folder, rows at the firm.
-2. Existing projects are not migrated (legacy layout keeps syncing as before).
+2. ~~Existing projects are not migrated.~~ Replaced (the user wants one
+   model): legacy projects move to layout 2 in four steps, §9.
 3. Default folder: the project's own folder on this computer, `<home>/files`
    (no folder is made in Legal storage unless one is chosen).
 4. Cloud connections are mirrored like Legal storage folders and can be
@@ -341,10 +347,83 @@ Known limits:
   (`lw-folder:<connectionId>/<path>`); a reference into a folder a colleague
   doesn't have stays unavailable for them.
 - Cloud mirrors are tested live with WebDAV only, not with SharePoint or Google Drive accounts.
-- Projects made before this change keep the legacy layout; they are not
-  migrated.
+- Projects made before this change move to layout 2 only when not at the
+  firm (§9, steps 1–2 built); those at the firm, shared or not, wait for the
+  guided migration (step 3).
 - Admin takeover of a departed owner's folders and a purge
   or retention policy are not built.
 - `0004_legal_storage.sql` deletes `kind='folder'` project rows and drops
   `projects.parent_id`: safe only because 0003's folders never left this
   branch. Check before merging that no firm database has real 0003 data.
+
+## 9. Moving legacy projects to folder connections
+
+The user decided (2026-12-09) that only layout 2 remains. Four steps:
+
+1. **No new legacy projects.** Built. Every creation path makes layout 2: the
+   dialogs, onboarding and the Word add-in send `folders`; a bare
+   `folderPath` on `POST /workspaces/local` is registered and then converted
+   as in step 2 (`migrateLegacyProject(…, { created: true })`), so the same
+   folder again is still the same project.
+2. **Automatic migration on the owner's computer.** Built
+   (`apps/server/src/project-legacy-migration.ts`), for every legacy project
+   that is **not at the firm**: no sync link on this computer, no
+   `syncProjectId` in its record, no pending offer. Not projects (wikis, the
+   assistant, time keeping) never move. It runs once per project in the
+   background after start (`startEmbeddedServer`, `cli.ts`), when project
+   homes are prepared and the engine runs; the engine's rules follow through
+   `connectionsChanged`. No file moves:
+   - the content folder → the main `local` connection (same path; `shared`
+     when it is on a network drive or in a sync app, as `resolveFolderInput`);
+   - `localFolders` → `local` connections (same ids);
+   - `remote.folders` storage links (not taken off here) → `cloud`
+     connections with the same ids and `remote`;
+   - colleagues' `sharedFolders` (not taken off here, not one of this
+     computer's own folders) → `cloud` connections with the shared-folder
+     reference;
+   - more than 30 together → it stays legacy.
+   Notes: legacy notes are `<content>/Notes/*.md`, layout 2 reads
+   `<home>/Notes`. From the project's own folder (`<home>/files`) they move;
+   from a folder the user chose they are copied, so nothing leaves a folder
+   the user or a colleague on the same drive sees; a note of the same name
+   with other content is kept as `<name> (2).md`. A project whose folder is
+   its home (registered without a projects directory) has them there already.
+   The old record stays as `.legalwork/project.legacy.json` (the file as it
+   was). Order: backup, notes, then the record in one write; a run cut short
+   before that write starts over at the next start, after it the project is
+   layout 2. A main folder that holds the project's own data (home == main
+   folder) gets no `<home>/files` stand-in moved into it (`settleContentPath`).
+   Left legacy on purpose:
+   - **At the firm** (shared or not): the firm sets a project's `layout` when
+     it is created and never changes it (`data-service/core/src/routes/projects/route.ts`),
+     and a legacy project's notes, reviews and recordings sync as
+     `project_files` even with the documents scope off. Switching only the
+     owner's computer would split them: the owner would sync `project_items`
+     and connections the colleagues' legacy copies never read. Step 3.
+   - **`AGENTS.md` in the content folder** of an existing project: legacy
+     reads it as instructions, layout 2 never reads a folder as instructions.
+   After the switch the project is recorded at the firm as a private record
+   on the next sync round (`recordProject`), like every new layout 2 project,
+   and its cloud connections get mirrors.
+3. **Guided migration for projects at the firm** (later, to discuss): the
+   owner copies the documents into LegalStorage or picks a drive folder, then
+   the project switches for everyone; colleagues keep their local copy as
+   their own folder. Needs the firm to change a project's layout.
+4. **Remove the legacy code paths** (later): `localFolders`,
+   `sharedFolders`, `remote.folders` as links, `project_files` document sync,
+   the legacy branches of the project and Files routes.
+
+Open for steps 3 and 4:
+- The firm needs a way to switch a project's `layout` (owner only), and
+  colleagues' computers must convert their legacy copy when it arrives as
+  layout 2 (`applyRemote` today ignores a changed layout).
+- What becomes of a project's `project_files` at the firm (documents, notes,
+  reviews, recordings) after the switch: notes and reviews to
+  `project_items`, documents into the chosen LegalStorage or drive folder.
+- `AGENTS.md` in a legacy project's folder: carry it into the project's
+  instructions, or keep reading it from the main folder.
+- Utility workspaces made through `POST /workspaces/local` (Templates →
+  workflows) are ordinary projects to the server: as layout 2 they are
+  recorded at the firm and appear on the owner's other computers. A marker
+  (a preset) would keep them local.
+
