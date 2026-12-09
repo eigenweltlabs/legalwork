@@ -19,7 +19,7 @@ import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { noteConnectionChanges } from "./project-sync.js";
-import { driveReference, folderMarker, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
+import { driveReference, folderMarker, hideFolderMarker, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
 import { folderLocation } from "./folder-location.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
@@ -105,9 +105,12 @@ async function resolveConnection(config: ServerConfig, folder: ProjectFolder): P
   // A colleague's folder on a network drive or in a sync app opens where this computer has it, their drive's, never a mirror:
   // the folder chosen here, else at its place; one that may be it elsewhere is only offered.
   if (folder.kind === "cloud" && isSharedFolderRemote(folder.remote)) {
-    if (folder.path && await isDirectory(folder.path)) return { state: "ready", localPath: folder.path };
-    const found = await foundHere(folder.remote);
-    return found.at ? { state: "ready", localPath: found.at } : { state: "missing", ...(found.maybe ? { found: found.maybe } : {}) };
+    const at = folder.path && await isDirectory(folder.path) ? folder.path : undefined;
+    const found = at ? {} : await foundHere(folder.remote);
+    const localPath = at ?? found.at;
+    // Its marker arrives from a Mac, or from Windows through a sync app, as a plain file: out of sight here too.
+    if (localPath) hideFolderMarker(localPath);
+    return localPath ? { state: "ready", localPath } : { state: "missing", ...(found.maybe ? { found: found.maybe } : {}) };
   }
   // Connected storage stays where it is, reached through its connection: online, when this computer has that connection.
   if (folder.kind === "cloud" && folder.remote) {

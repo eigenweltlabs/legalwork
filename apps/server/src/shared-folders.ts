@@ -310,10 +310,7 @@ export async function locateSharedFolder(folder: ProjectSharedFolder, places?: P
   for (const candidate of await candidatesOf(folder, known)) if (await isDirectory(candidate)) found.push(candidate);
   const likely = await likelySharedFolders(folder, known);
   for (const candidate of [...found, ...likely]) {
-    if (!(await folderMarker(candidate)).includes(folder.id)) continue;
-    // A marker arrives from a Mac as a plain file: out of sight here too.
-    hideFolderMarker(candidate);
-    return { at: candidate };
+    if ((await folderMarker(candidate)).includes(folder.id)) return { at: candidate };
   }
   const at = found.find((candidate) => certainHere(folder, candidate, known));
   if (at) return { at };
