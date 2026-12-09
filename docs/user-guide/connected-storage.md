@@ -22,6 +22,16 @@ Account-based storage uses your own sign-in on this device. File-server and buck
 
 SMB accesses the share directly without mounting it. Access to RA-MICRO folders provides files, not automatic access to its databases or E-Akte registration. Provider permissions continue to apply.
 
+### Drives and sync folders
+
+Network drives (such as **S:**) and sync apps' folders (Tresorit, OneDrive, Nextcloud…) on this computer show in **Files** by themselves. Agents do not use them until you add them as a connection:
+
+1. Open **Settings > Integrations > Files & storage** and choose **Add**, then **Drive or sync folder**.
+2. Choose one of the drives listed, or **Choose folder…** to pick a folder in one.
+3. Name it, choose read-only or write access, and save.
+
+The drive then shows once in **Files**, and agents in every chat can find and use it, within your own rights there. A drive or folder you have not added stays visible to you, but not to agents. LegalWork stores where the folder is for everyone, such as the share's server and name, or the sync app and the path in it. That way each computer finds it on its own drive letter or in its own sync folder. A folder that is only on this computer stays a personal connection.
+
 ## Browse, search and upload
 
 Expand a root or folder to fetch its contents. Load additional pages when available. Search behavior is provider-dependent: filename searches and native provider search are different from full-text indexing. The returned search scope matters, especially for network shares. These connections do not automatically index their files in LegalMemory.
@@ -67,5 +77,7 @@ In the desktop app, Memory Drive can still refresh through LegalWork's local ser
 Connections shared by your firm appear alongside your other connections and are marked **Firm managed** on their detail page. Personal connections are marked **My own**. The detail page shows status, ownership and access together, with **File Storage Integration** identifying the connection type. Admins can share a connection and choose whether everyone receives it automatically or members add it themselves with **Add to Memory Drive**. Removing it from one workspace differs from removing the team's connection. Team features depend on sign-in, entitlements and role. Local connection credentials belong to the LegalWork installation running the connection. A separately operated LegalWork server has its own credentials.
 
 When an admin shares a Google Drive, OneDrive or SharePoint location with **Share with team**, only the location and its settings are shared, never the admin's account. Each member signs in with their own account under **Settings > Integrations > Files & storage** and sees the files that account can access.
+
+An admin can share a drive or sync folder the same way: choose **Share with team** beside it. Each member's computer finds it where its network drive or sync app has it, so members need the same drive or sync app on their computer. Older LegalWork apps do not show shared drives until they are updated.
 
 Related: [Files](files-documents.md), [Integrations and LegalMemory](integrations.md), [Permissions](settings-privacy.md).
