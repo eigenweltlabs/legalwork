@@ -63,7 +63,7 @@ export function engineLocationHeaders(): Record<string, string> {
 
 const fileWorkspaceSchema = z.object({
   workspaceId: z.string().min(1).nullable(),
-  wiki: z.object({ root: z.string().min(1), engineDirectory: z.string().min(1) }).nullable(),
+  wiki: z.object({ root: z.string().min(1), engineDirectory: z.string().min(1), folders: z.array(z.string().min(1)).default([]) }).nullable(),
 });
 
 export async function sessionFileWorkspace(context: OpenCodeContext) {

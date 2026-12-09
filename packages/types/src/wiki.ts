@@ -41,6 +41,19 @@ export type WikiSyncStatus = {
   error: string | null;
   conflicts: string[];
 };
+/**
+ * A folder the wiki's agent works with besides the wiki, chosen in the wiki's
+ * Agent access settings: on this computer (on a drive or in a sync app's
+ * folder too), by its path, or in a storage (a connection or Legal storage),
+ * by the storage's id and the path in it.
+ */
+export type WikiFolder =
+  | { id: string; kind: "local"; name: string; path: string }
+  | { id: string; kind: "storage"; name: string; rootId: string; path: string };
+/** A folder as the settings send it: one the wiki has keeps its id, a new one gets one. */
+export type WikiFolderInput =
+  | { id?: string; kind: "local"; name: string; path: string }
+  | { id?: string; kind: "storage"; name: string; rootId: string; path: string };
 export type WikiRegistration = {
   id: string;
   name: string;
@@ -53,6 +66,8 @@ export type WikiRegistration = {
   requireAgentApproval?: boolean;
   /** Omitted/null permits all projects; an array restricts project tool access. */
   projectWorkspaceIds?: string[] | null;
+  /** Folders the wiki's agent reads and writes without asking; the wiki's own folder is always its. */
+  folders?: WikiFolder[];
   sync: WikiSyncSettings | null;
 };
 export type WikiVault = WikiRegistration & {
@@ -122,4 +137,4 @@ export type WikiCreateInput = {
   sync?: WikiSyncSettings | null;
   sharing?: WikiSharingInput;
 };
-export type WikiUpdateInput = { name?: string; allowInProjects?: boolean; requireAgentApproval?: boolean; projectWorkspaceIds?: string[] | null; sync?: WikiSyncSettings | null };
+export type WikiUpdateInput = { name?: string; allowInProjects?: boolean; requireAgentApproval?: boolean; projectWorkspaceIds?: string[] | null; folders?: WikiFolderInput[]; sync?: WikiSyncSettings | null };

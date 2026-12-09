@@ -190,6 +190,7 @@ import { registerViewRoutes } from "./routes/views.js";
 import { WikiStore } from "./wiki/store.js";
 import { WikiSync } from "./wiki/sync.js";
 import { assertWikiWorkspaceAccess, ownsWikis, wikiForDirectory, wikiAgentCanAccess } from "./wiki/access.js";
+import { wikiLocalFolders } from "./wiki/folders.js";
 import { registerSupportRoutes } from "./routes/support.js";
 import { registerCoreRoutes } from "./routes/core.js";
 import { registerFileRoutes } from "./routes/files.js";
@@ -2232,7 +2233,7 @@ function createRoutes(
     }
     return jsonResponse({
       workspaceId: wiki?.workspaceId ?? workspace?.id ?? null,
-      wiki: wiki ? { root: wiki.root, engineDirectory: config.workspaces.find(item => item.id === wiki.workspaceId)?.path || wiki.root } : null,
+      wiki: wiki ? { root: wiki.root, engineDirectory: config.workspaces.find(item => item.id === wiki.workspaceId)?.path || wiki.root, folders: wikiLocalFolders(wiki) } : null,
     });
   });
   registerWikiRoutes({ routes, config, store: wikiStore, jsonResponse, readJsonBodyLimited, ensureWritable, requireApproval, requireClientScope,

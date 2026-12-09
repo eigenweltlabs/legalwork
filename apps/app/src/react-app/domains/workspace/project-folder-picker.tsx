@@ -30,6 +30,8 @@ export type PickedFolder = {
   records?: NonNullable<StorageFolder["records"]>;
   /** Legal storage: the user may only view it, so the assistant only reads it. */
   readOnly?: boolean;
+  /** Legal storage: the folder's path there, as the storage tools reach it. */
+  storagePath?: string;
 };
 
 /** A folder name every file system takes. */
@@ -268,7 +270,7 @@ function PlaceBrowser(props: {
     } else if (place.kind === "cloud" && chosen) {
       props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: chosen.path }, kind: "cloud", name: chosen.name, location: parents });
     } else if (chosen?.id) {
-      props.onPick({ input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, ...(readOnly ? { readOnly } : {}) });
+      props.onPick({ input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, storagePath: chosen.path, ...(readOnly ? { readOnly } : {}) });
     }
   };
   return <>
