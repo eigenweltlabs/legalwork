@@ -6,12 +6,21 @@ import { ChatWorkspaceContext } from "./chat-workspace-context"
 import { useMessageList } from "@/components/chat/message-list-provider"
 import { TaskSuggestions } from "@/components/chat/task-suggestions"
 import { t } from "@/i18n";
+import legalworkMark from "@/assets/legalwork-mark-dark.svg"
 import "./session-surfaces.css"
+
+const LETTER_MS = 36
 
 export function WelcomeHeading({ variant }: { variant?: "support" } = {}) {
   const wiki = useContext(ChatWorkspaceContext) === "wiki"
   const support = variant === "support"
   const headline = t(support ? "support.welcome_headline" : wiki ? "session_welcome.wiki_headline" : "session_welcome.headline")
+  const greeting = t(support ? "support.welcome_greeting" : "session_welcome.greeting")
+  // One typing pass: the greeting, a short beat, then the headline.
+  const letters = (text: string, start: number) => Array.from(text, (letter, index) => (
+    <span key={index} className="lw-welcome-letter" style={{ animationDelay: `${start + index * LETTER_MS}ms` }}>{letter}</span>
+  ))
+  const headlineStart = 300 + Array.from(greeting).length * LETTER_MS + 300
   return (
     <motion.div
       className="lw-session-welcome-heading"
@@ -20,18 +29,12 @@ export function WelcomeHeading({ variant }: { variant?: "support" } = {}) {
         visible: { opacity: 1, y: 0, transition: { duration: 0.42, ease: "easeOut" } },
       }}
     >
+      <img src={legalworkMark} alt="" aria-hidden="true" className="lw-session-welcome-logo" />
       <h2 className="lw-session-welcome-title">
-        {t(support ? "support.welcome_greeting" : "session_welcome.greeting")}{" "}
-        <span className="sr-only">{headline}</span>
-        <span aria-hidden="true">
-          {Array.from(headline, (letter, index) => (
-            <span key={index} className="lw-welcome-letter" style={{ animationDelay: `${500 + index * 40}ms` }}>{letter}</span>
-          ))}
-        </span>
+        <span className="sr-only">{greeting} {headline}</span>
+        <span aria-hidden="true" className="lw-welcome-greeting">{letters(greeting, 300)}</span>{" "}
+        <span aria-hidden="true">{letters(headline, headlineStart)}</span>
       </h2>
-      <p className="lw-session-welcome-description">
-        {t(support ? "support.welcome_subtitle" : wiki ? "session_welcome.wiki_subtitle" : "session_welcome.subtitle")}
-      </p>
     </motion.div>
   )
 }
