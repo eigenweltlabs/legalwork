@@ -32,8 +32,7 @@ import {
   AppWindowMac,
   Tag,
   UserPlus,
-  Users,
-} from "lucide-react";
+  Users, House } from "lucide-react";
 import { LazyMotion, Reorder, domMax, m, useDragControls } from "motion/react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
@@ -457,6 +456,11 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
         }
       />
       <DropdownMenuContent align="end" side="bottom" sideOffset={4} className="w-56">
+        <DropdownMenuItem onClick={() => void ctx.onOpenProjectTab(workspace.id, "home", t("projects.home"))}>
+          <House className="size-4" />
+          {t("sidebar.project_overview")}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => toggleFavorite(workspace.id)}>
           {pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
           {t(pinned ? "sidebar.unpin_project" : "sidebar.pin_project")}
@@ -799,6 +803,11 @@ function AppSidebarContent(props: AppSidebarProps) {
     onOpenProjectPage: async (workspaceId, page) => {
       if (await props.onSelectWorkspace(workspaceId) === false) return;
       navigate(workspaceViewRoute(workspaceId, page));
+    },
+    onOpenProjectTab: async (workspaceId, page, label) => {
+      if (await props.onSelectWorkspace(workspaceId) === false) return;
+      usePanelTabStore.getState().openTab(workspacePanelKey(workspaceId), projectViewTab(page, label));
+      navigate(workspaceSessionRoute(workspaceId) + "?view=workspace");
     },
     onOpenProjectFiles: props.onOpenProjectFiles,
     projectFilesOpen: props.projectFilesOpen,

@@ -6033,6 +6033,7 @@ export default {
   "workspace_list.show_less": "Show less",
   "sidebar.chat_short": "Chat",
   "sidebar.project_short": "Project",
+  "sidebar.project_overview": "Project overview",
   "workspace_list.show_more_fallback": "Show more",
   "workspace_list.loading_remote_tasks": "Loading chats from remote worker...",
   "workspace_list.test_connection": "Test connection",
