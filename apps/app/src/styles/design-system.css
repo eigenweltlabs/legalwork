@@ -422,6 +422,13 @@ html.legalwork-electron.legalwork-platform-mac .lw-window-navigation {
 .lw-workspace-shell .lw-chat-sidebar [data-active]:not([data-active="false"]) {
   color: var(--lw-text-primary);
 }
+/* A highlighted chat already says where you are: its project row then stays an
+   ordinary row (hover still applies). A chat hidden behind "show more" or a
+   collapsed project leaves the project highlighted. */
+.lw-chat-sidebar [data-sidebar-project]:has([data-sidebar="menu-sub-button"][data-active]:not([data-active="false"])) [data-sidebar="menu-button"][data-active]:not([data-active="false"]):not(:hover) {
+  background: transparent;
+  color: var(--sidebar-foreground);
+}
 .lw-workspace-surface {
   overflow: hidden;
   border-radius: 0 var(--lw-window-curve) var(--lw-window-curve) 0;
