@@ -31,6 +31,7 @@ import { driveReference, findSharedProjectFolder, joinProjectRemote, markSharedF
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
 import { hashInWorker } from "./file-hash-worker.js";
+import { platformBusyMs } from "./platform-answer-timeout.js";
 import { eigenweltProjectStorage, type RemoteFileIndex } from "./eigenwelt-project-storage.js";
 import {
   createRemoteProject,
@@ -205,6 +206,9 @@ const trees = new Map<string, Map<string, LocalTree>>();
 const pushOnly = new Map<string, boolean>();
 /** The round waiting to start is a retry for these projects only; absent: for all of them. */
 const retryOnly = new Map<string, Set<string>>();
+/** The firm's address as the last round knew it: whether it asked to be left alone (429) is kept by address. */
+const addresses = new Map<string, string>();
+const busyMs = (key: string) => platformBusyMs(addresses.get(key) ?? "");
 /** Rounds in a row that left something to retry. */
 const retries = new Map<string, number>();
 /**
@@ -1258,6 +1262,7 @@ async function runRound(
   const local = uploadOnly || push;
   try {
     const client: IntakeClient = { ...requireIntakeClient(connection), signal };
+    addresses.set(key, client.platformURL);
     // A round outlives a token: each request asks for the current one, a 401 refreshes it once.
     client.renew = async (force) => {
       await ensureFreshPlatformToken(config, { force });
@@ -1378,7 +1383,8 @@ export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHAN
       return;
     }
     void runProjectSync(config, { push: pushing, tracked: true, only: scope }).catch(() => undefined);
-  }, delayMs);
+  // The firm said it is busy (429): no background round before the time it named.
+  }, Math.max(delayMs, busyMs(key)));
   timer.unref?.();
   pendingRounds.set(key, timer);
 }
@@ -1459,6 +1465,7 @@ export function startProjectSyncTimer(
     // While pokes come the timer is a safety net; a round that failed is tried again at the usual pace.
     const last = roundStates.get(key);
     if (poked.get(key) && last?.error === null && Date.now() - (last.at ?? 0) < POKED_INTERVAL_MS) return;
+    if (busyMs(key) > 0) return;
     void runProjectSync(config, { tracked: true }).catch(() => undefined);
   }, intervalMs);
   timer.unref?.();

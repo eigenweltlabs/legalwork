@@ -51,6 +51,7 @@ import {
   stopProjectSync,
   type ProjectSyncPlatform,
 } from "./project-sync.js";
+import { notePlatformBusy } from "./platform-answer-timeout.js";
 import { ReviewStore } from "./reviews/storage.js";
 import { createLocalProjectFolder, moveLocalProjectFolder, registerLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
@@ -1870,6 +1871,32 @@ describe("project sync rounds", () => {
     await runProjectSync(owner.config, { platform, push: true });
     expect(atTheFirm()).toEqual(["a.txt", "b.txt"]);
   });
+
+  test("after the firm said it is busy (429), background rounds wait the time it named", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    const requests: number[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("https://platform.test/")) requests.push(Date.now());
+      return new Response("unavailable", { status: 503 });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    try {
+      const asked = Date.now();
+      notePlatformBusy("https://platform.test/api/projects", "2");
+      scheduleProjectSync(owner.config, 0);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(requests).toEqual([]);
+      for (let waited = 0; requests.length === 0 && waited < 4_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect((requests[0] ?? 0) - asked).toBeGreaterThanOrEqual(1_900);
+    } finally {
+      // The round that went to the firm itself ends before the folder is removed.
+      await runProjectSync(owner.config, { platform });
+      fetchSpy.mockRestore();
+    }
+  }, 15_000);
 });
 
 describe("what the app hears", () => {

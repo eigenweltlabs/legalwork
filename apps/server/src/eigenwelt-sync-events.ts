@@ -4,7 +4,7 @@ import { serverSentEvents, syncPokeOf, type SyncPoke } from "./sync-events.js";
 import { readEigenweltConnection, runtimeDbPath } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient } from "./eigenwelt-intake.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
-import { notePlatformAnswer } from "./platform-answer-timeout.js";
+import { notePlatformAnswer, notePlatformBusy, platformBusyMs } from "./platform-answer-timeout.js";
 import { scheduleFirmHubSync } from "./firm-hub.js";
 import { scheduleOrgPolicySync } from "./org-policy.js";
 import { scheduleProjectSync, setProjectSyncPoked } from "./project-sync.js";
@@ -193,14 +193,17 @@ export function startSyncEvents(
         clearTimeout(silence);
         silence = setTimeout(() => silent.abort(), silenceMs);
       };
+      let address = "";
       try {
         const client = requireIntakeClient(await readEigenweltConnection(config));
         const url = `${client.platformURL}/api/sync/events`;
+        address = url;
         const response = await (options.fetch ?? fetch)(url, {
           headers: { Authorization: `Bearer ${client.platformToken}`, Accept: "text/event-stream" },
           signal: AbortSignal.any([signal, silent.signal]),
         });
         notePlatformAnswer(url);
+        if (response.status === 429) notePlatformBusy(url, response.headers.get("retry-after"));
         if (!response.ok || !response.body) throw new Error(`sync events: HTTP ${response.status}`);
         open = true;
         if (unpoked) clearTimeout(unpoked);
@@ -236,7 +239,8 @@ export function startSyncEvents(
       // Told to follow the firm's data elsewhere: connect there now, without backing off.
       const steady = heard && Date.now() - openedAt >= STEADY_MS;
       backoff = steady || woken ? 1_000 : Math.min(backoff * 2, MAX_BACKOFF_MS);
-      if (!woken) await sleep(steady ? backoff + Math.random() * RECONNECT_SPREAD_MS : backoff, signal);
+      // Told it is busy (429): not before the time it named.
+      if (!woken) await sleep(Math.max(steady ? backoff + Math.random() * RECONNECT_SPREAD_MS : backoff, platformBusyMs(address)), signal);
     }
   })();
   return () => {

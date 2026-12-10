@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createServer, type RequestListener } from "node:http";
 
-import { fetchAnswerWithin } from "./platform-answer-timeout.js";
+import { fetchAnswerWithin, notePlatformBusy, platformBusyMs } from "./platform-answer-timeout.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()?.(); });
@@ -42,5 +42,27 @@ describe("platform calls that get no answer", () => {
     const pending = fetchAnswerWithin(url, { signal: cancel.signal }, 5_000);
     cancel.abort(new Error("signed out"));
     await expect(pending).rejects.toThrow("signed out");
+  });
+});
+
+describe("a platform that says it is busy (429)", () => {
+  test("is left alone for the time it names, or a minute, at that address only", async () => {
+    const busy = await serve((req, res) => { req.resume(); res.writeHead(429, { "Retry-After": "7" }).end(); });
+    const other = await serve((req, res) => { req.resume(); res.writeHead(200).end("ok"); });
+    expect(platformBusyMs(`${busy}/api/projects`)).toBe(0);
+    expect((await fetchAnswerWithin(`${busy}/api/projects`, {}, 2_000)).status).toBe(429);
+    await fetchAnswerWithin(`${other}/api/projects`, {}, 2_000);
+    const wait = platformBusyMs(`${busy}/api/sync/events`);
+    expect(wait).toBeGreaterThan(6_000);
+    expect(wait).toBeLessThanOrEqual(7_000);
+    expect(platformBusyMs(`${other}/api/sync/events`)).toBe(0);
+    // No time named: a minute. A shorter one named later does not end the wait early; a very long one is capped.
+    notePlatformBusy(`${other}/x`);
+    expect(platformBusyMs(other)).toBeGreaterThan(59_000);
+    notePlatformBusy(`${other}/x`, "1");
+    expect(platformBusyMs(other)).toBeGreaterThan(59_000);
+    notePlatformBusy(`${other}/x`, "86400");
+    expect(platformBusyMs(other)).toBeLessThanOrEqual(5 * 60_000);
+    expect(platformBusyMs(other)).toBeGreaterThan(4 * 60_000);
   });
 });
