@@ -1,17 +1,17 @@
-import { join } from "node:path";
 import { z } from "zod";
 
-import { OAuthVault, vaultLock } from "../file-storage/oauth/vault.js";
-import { runtimeStorageDir } from "../runtime-opencode-config-store.js";
+import { OAuthVault, oauthVaultPath, vaultLock } from "../file-storage/oauth/vault.js";
 import type { ServerConfig } from "../types.js";
 import { AppSecretHostSchema, AppSecretNameSchema } from "./schema.js";
 
 /**
  * The values of app secrets the member entered on this computer, by app and
- * name, with the addresses each may be sent to. Kept encrypted (the vault
- * LegalWork keeps sign-ins in), read only by the server when it sends a
- * request an app makes (secrets.ts) or publishes a value the member shares
- * with the firm (firm.ts). No route answers with a value.
+ * name, with the addresses each may be sent to. A namespace of its own in the
+ * encrypted vault that also keeps the browser passwords and storage sign-ins
+ * of Settings > Credentials (one key, AES-256-GCM): never the environment
+ * variables there, which every process of the assistant gets. Read only by the
+ * server when it sends a request an app makes (secrets.ts) or publishes a
+ * value the member shares with the firm (firm.ts). No route answers with a value.
  */
 
 const StoredSecretSchema = z.strictObject({
@@ -25,7 +25,7 @@ type Entry = z.infer<typeof EntrySchema>;
 const ENTRY = "app-secrets";
 
 export class AppSecretStore {
-  constructor(private readonly vault: OAuthVault) {}
+  constructor(readonly vault: OAuthVault) {}
 
   private async all(): Promise<Entry> {
     return (await this.vault.getEntry(ENTRY, EntrySchema)) ?? {};
@@ -82,9 +82,9 @@ export class AppSecretStore {
 
 const stores = new Map<string, AppSecretStore>();
 
-/** This computer's app secrets, beside its runtime database. */
-export function appSecretStore(config: ServerConfig): AppSecretStore {
-  const path = join(runtimeStorageDir(config), "app-secrets.vault");
+/** This computer's app secrets, in its credentials vault. */
+export function appSecretStore(config: Pick<ServerConfig, "configPath">): AppSecretStore {
+  const path = oauthVaultPath(config);
   let store = stores.get(path);
   if (!store) {
     store = new AppSecretStore(new OAuthVault(path));

@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ApiError } from "../errors.js";
-import { OAuthVault } from "../file-storage/oauth/vault.js";
+import { browserPasswords } from "../browser-passwords.js";
+import { oauthVaultPath } from "../file-storage/oauth/vault.js";
 import { sharedSecretsOf } from "./firm.js";
-import { AppSecretStore } from "./secret-store.js";
+import { appSecretStore } from "./secret-store.js";
 import { appWebRequest, redactedAnswer, type AppWebInput, type ResolvedSecret } from "./secrets.js";
 
 const roots: string[] = [];
@@ -101,17 +102,22 @@ describe("a request an app sends with its secrets", () => {
 });
 
 describe("the secrets a member enters", () => {
-  test("add, change where it goes, change the value, remove, forget, all encrypted on disk", async () => {
+  test("add, change where it goes, change the value, remove, forget: in the credentials vault beside the browser passwords, encrypted", async () => {
     const root = await mkdtemp(join(tmpdir(), "legalwork-app-secrets-"));
     roots.push(root);
-    const store = new AppSecretStore(new OAuthVault(join(root, "app-secrets.vault")));
+    const config = { configPath: join(root, "server.json") };
+    const store = appSecretStore(config);
+    const login = await browserPasswords(config).save({ label: "beck-online", origin: "https://beck-online.beck.de", username: "kanzlei", password: "pw-9f2c41e7" });
 
     expect(await store.own("pep")).toEqual({});
     // Only where it goes, with no value yet: nothing to change.
     expect(await store.set("pep", "PEP_API_KEY", { hosts: ["api.pep-check.example"] })).toBe(false);
     expect(await store.set("pep", "PEP_API_KEY", { value: KEY, hosts: ["api.pep-check.example", "api.pep-check.example"] })).toBe(true);
     expect(await store.own("pep")).toMatchObject({ PEP_API_KEY: { value: KEY, hosts: ["api.pep-check.example"] } });
-    expect((await readFile(join(root, "app-secrets.vault"))).toString("latin1")).not.toContain(KEY);
+    // One file, one key, as Settings > Credentials keeps sign-ins: neither value in the clear.
+    expect(store.vault.path).toBe(oauthVaultPath(config));
+    expect((await readFile(oauthVaultPath(config))).toString("latin1")).not.toContain(KEY);
+    expect((await readFile(oauthVaultPath(config))).toString("latin1")).not.toContain("pw-9f2c41e7");
 
     expect(await store.set("pep", "PEP_API_KEY", { hosts: ["eu.pep-check.example"] })).toBe(true);
     expect((await store.own("pep")).PEP_API_KEY).toMatchObject({ value: KEY, hosts: ["eu.pep-check.example"] });
@@ -126,6 +132,8 @@ describe("the secrets a member enters", () => {
     await store.forget("pep");
     expect(await store.own("pep")).toEqual({});
     expect(Object.keys(await store.own("other"))).toEqual(["OTHER_KEY"]);
+    // The browser password beside them was never touched.
+    expect((await browserPasswords(config).get(login.id)).password).toBe("pw-9f2c41e7");
   });
 });
 
