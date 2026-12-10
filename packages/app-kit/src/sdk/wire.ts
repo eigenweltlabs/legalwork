@@ -1,5 +1,5 @@
 import type {
-  AppContext, AppRecord, CalendarEntry, CalendarEntryValues, DeadlineCalculation, DeadlineInput, DeadlineRule, FieldDef, FieldType, ObjectDef, Project, Task, TaskStatus, TaskValues, Value, WebMethod,
+  AppContext, AppRecord, CalendarEntry, CalendarEntryValues, DeadlineCalculation, DeadlineInput, DeadlineRule, FieldDef, FieldType, ObjectDef, Project, ProjectDetails, ProjectField, Task, TaskStatus, TaskValues, Value, WebMethod,
 } from "../types";
 
 // What travels over the bridge, as far as the kit reads it. The contract is
@@ -42,6 +42,7 @@ export type BridgeParams = {
   "ui.openRecord": { objectId: string; id: string };
   "ui.askAssistant": { prompt: string };
   "project.records": Record<string, never>;
+  "project.details": Record<string, never>;
   "tasks.list": { projectId?: string; statuses?: TaskStatus[] };
   "tasks.get": { id: string };
   "tasks.save": { id: string; create?: boolean; values: TaskValues };
@@ -69,6 +70,7 @@ export type BridgeResults = {
   "ui.openRecord": null;
   "ui.askAssistant": null;
   "project.records": { records: WireRecord[] };
+  "project.details": { project: ProjectDetails | null };
   "tasks.list": { tasks: Task[] };
   "tasks.get": { task: Task | null };
   "tasks.save": { task: Task };
@@ -113,6 +115,11 @@ function isWireObject(value: unknown): value is WireObject {
 }
 
 const isText = (value: unknown): value is string => typeof value === "string";
+const isProjectField = (value: unknown): value is ProjectField =>
+  isObject(value) && isText(value.id) && isText(value.label) && ["text", "number", "date", "select", "record"].includes(String(value.type))
+  && (value.value === null || isText(value.value) || typeof value.value === "number")
+  && Array.isArray(value.records) && value.records.every((record) => isObject(record) && isText(record.objectId) && isText(record.id) && isText(record.name))
+  && typeof value.unavailable === "number";
 const isTextOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
 const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
 
@@ -178,6 +185,9 @@ export const readResult: { [M in BridgeMethod]: (result: unknown) => BridgeResul
   "ui.askAssistant": () => null,
   "project.records": (result) => checked("project.records", result, (value): value is { records: WireRecord[] } =>
     isObject(value) && Array.isArray(value.records) && value.records.every(isWireRecord)),
+  "project.details": (result) => checked("project.details", result, (value): value is { project: ProjectDetails | null } =>
+    isObject(value) && (value.project === null || (isObject(value.project) && isText(value.project.id) && isText(value.project.name)
+      && Array.isArray(value.project.fields) && value.project.fields.every(isProjectField)))),
   "tasks.list": (result) => checked("tasks.list", result, (value): value is { tasks: Task[] } => isObject(value) && Array.isArray(value.tasks) && value.tasks.every(isTask)),
   "tasks.get": (result) => checked("tasks.get", result, (value): value is { task: Task | null } => isObject(value) && (value.task === null || isTask(value.task))),
   "tasks.save": (result) => checked("tasks.save", result, (value): value is { task: Task } => isObject(value) && isTask(value.task)),

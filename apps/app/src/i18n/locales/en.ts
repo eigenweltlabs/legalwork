@@ -6367,6 +6367,8 @@ export default {
   "apps.store.tasks_write": "Reads, creates and changes your tasks",
   "apps.store.calendar_read": "Reads your calendar",
   "apps.store.calendar_write": "Reads your calendar and adds, changes and removes entries and deadlines",
+  "apps.store.access_project": "Project",
+  "apps.store.project_read": "Reads what you filled in about the project it is open in, such as the matter number, court and client",
   "apps.store.access_internet": "Internet",
   "apps.store.internet_note": "Has access",
   "apps.store.internet": "Loads data from the internet and can send data from the app there",

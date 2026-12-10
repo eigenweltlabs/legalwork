@@ -165,8 +165,12 @@ test("an app's page says what the app may touch: Back Office objects, tasks, the
   const nothing = open({ backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" });
   expect(access(nothing)).toBeNull();
   expect(facts(nothing)).not.toContain(">Internet<");
+  // Reading the project's details shows under Access.
+  expect(access(open({ backOffice: { read: [], write: [] }, tasks: "none", calendar: "none", project: "read", internet: false }))).toEqual([
+    ["Project", "Reads what you filled in about the project it is open in, such as the matter number, court and client"],
+  ]);
   // Internet access shows among the facts at the top, and what it means under Access.
-  const online = open({ backOffice: { read: [], write: [] }, tasks: "none", calendar: "none", internet: true });
+  const online = open({ backOffice: { read: [], write: [] }, tasks: "none", calendar: "none", project: "none", internet: true });
   expect(access(online)).toEqual([["Internet", "Loads data from the internet and can send data from the app there"]]);
   expect(facts(online)).toMatch(/>Internet<\/dt>[\s\S]*?<svg[\s\S]*?>Has access<\/dd>/);
 });

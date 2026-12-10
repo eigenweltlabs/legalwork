@@ -9,7 +9,7 @@ export { projects } from "./sdk/projects";
 export { secret, web } from "./sdk/web";
 export { ui } from "./sdk/ui";
 export { AppError, ConflictError } from "./sdk/errors";
-export { useCalendar, useObject, useProjectRecords, useProjects, useRecord, useRecords, useTasks } from "./sdk/hooks";
+export { useCalendar, useObject, useProject, useProjectRecords, useProjects, useRecord, useRecords, useTasks } from "./sdk/hooks";
 export { useAppContext } from "./sdk/context";
 export { money, moneyAmount } from "./sdk/money";
 export { cn, formatDate, formatMoney, recordName } from "./sdk/format";
@@ -31,5 +31,5 @@ export { RecordTable } from "./components/record-table";
 
 export type {
   AppContext, AppErrorCode, AppRecord, CalendarDeadlineInput, CalendarEntry, CalendarEntryInput, CalendarEntryValues, CalendarRange, DeadlineCalculation, DeadlineInput, DeadlineRule,
-  FieldDef, FileRef, IconName, Link, ListOptions, Money, ObjectDef, Option, Project, Task, TaskListOptions, TaskStatus, TaskValues, Tone, Value, WebMethod, WebRequest, WebResponse, Where,
+  FieldDef, FileRef, IconName, Link, ListOptions, Money, ObjectDef, Option, Project, ProjectDetails, ProjectField, Task, TaskListOptions, TaskStatus, TaskValues, Tone, Value, WebMethod, WebRequest, WebResponse, Where,
 } from "./types";

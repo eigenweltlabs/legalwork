@@ -1,5 +1,5 @@
 import { request } from "../bridge";
-import type { CalendarEntry, CalendarRange, DeadlineRule, Project, Task, TaskListOptions, TaskStatus } from "../types";
+import type { CalendarEntry, CalendarRange, DeadlineRule, Project, ProjectDetails, Task, TaskListOptions, TaskStatus } from "../types";
 import { type AppError, toAppError } from "./errors";
 import type { DataArea, WireRecord, WireSchema } from "./wire";
 
@@ -223,6 +223,12 @@ export const store = {
     return resource;
   },
 
+  /** The project the app is open in, with its fields; null on a page of its own. */
+  project: new Resource<ProjectDetails | null>(
+    () => request("project.details", {}).then(({ project }) => project),
+    (fresh, previous) => (previous !== undefined && JSON.stringify(previous) === JSON.stringify(fresh) ? previous : fresh),
+  ),
+
   /** The member's projects, for an app that lets them choose one. */
   projects: new Resource<Project[]>(() => request("projects.list", {}).then(({ projects }) => projects), settled),
 
@@ -263,6 +269,8 @@ export const store = {
   changed(areas: readonly DataArea[]): void {
     if (areas.includes("records")) store.invalidate();
     else if (areas.includes("project")) store.projectRecords.invalidate();
+    // A record a field names may have been renamed.
+    if (areas.includes("project") || areas.includes("records")) store.project.invalidate();
     if (areas.includes("project")) store.projects.invalidate();
     if (areas.includes("tasks")) for (const { resource } of taskLists.values()) resource.invalidate();
     if (areas.includes("calendar")) for (const resource of calendars.values()) resource.invalidate();

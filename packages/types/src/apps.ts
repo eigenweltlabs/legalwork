@@ -90,8 +90,8 @@ export type AppObject = z.infer<typeof AppObjectSchema>;
 /** How far an app reaches into one of LegalWork's own areas. Writing includes reading. */
 export const AppAccessSchema = z.enum(["none", "read", "write"]);
 export type AppAccess = z.infer<typeof AppAccessSchema>;
-/** The areas of LegalWork besides Back Office that an app can ask for. */
-export const APP_AREAS = ["tasks", "calendar"] as const;
+/** The areas of LegalWork besides Back Office that an app can ask for. An app only reads the project it is open in. */
+export const APP_AREAS = ["tasks", "calendar", "project"] as const;
 export type AppArea = (typeof APP_AREAS)[number];
 
 export const AppPermissionsSchema = z.strictObject({
@@ -105,12 +105,14 @@ export const AppPermissionsSchema = z.strictObject({
     .describe("The member's tasks. \"read\": list and read them. \"write\": also create and change them. Leave it out for an app that uses no tasks."),
   calendar: AppAccessSchema.default("none")
     .describe("The member's calendar: the calendars of their projects and the entries that belong to no project. \"read\": list entries. \"write\": also add, change, confirm and remove entries and deadlines. Leave it out for an app that uses no calendar. The deadline calculator itself needs no permission."),
+  project: z.enum(["none", "read"]).default("none")
+    .describe("\"read\": the app reads what the member filled in about the project it is open in (its fields: matter number, court, client and so on) with useProject. Leave it out for an app that does not show them."),
   internet: z.boolean().default(false)
     .describe("true lets the app's code request other services over HTTPS (fetch, XMLHttpRequest, WebSocket, EventSource), for example a public API for exchange rates or the weather. The member and the firm see it in the App Store. Set it only when the app needs another service's data; leave it out otherwise. Scripts, styles, fonts and images still never load from a URL."),
 });
 export type AppPermissions = z.infer<typeof AppPermissionsSchema>;
 /** An app that touches nothing. */
-export const APP_NO_PERMISSIONS: AppPermissions = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none", internet: false };
+export const APP_NO_PERMISSIONS: AppPermissions = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none", project: "none", internet: false };
 
 /**
  * App secrets: named values an app uses, like environment variables (an API
@@ -202,7 +204,7 @@ export function appCanRead(permissions: AppPermissions, objectId: string): boole
 export function appCanWrite(permissions: AppPermissions, objectId: string): boolean {
   return permissions.backOffice.write.includes(objectId);
 }
-/** Whether the app may read, or write, the member's tasks or the projects' calendars. */
+/** Whether the app may read, or write, the member's tasks or the projects' calendars, or read its project's details. */
 export function appMay(permissions: AppPermissions, area: AppArea, access: "read" | "write"): boolean {
   return permissions[area] === "write" || (access === "read" && permissions[area] === "read");
 }
@@ -621,6 +623,25 @@ export type AppCalendarValues = z.infer<typeof AppCalendarValuesSchema>;
 export const AppProjectSchema = z.strictObject({ id: z.string(), name: z.string() });
 export type AppProject = z.infer<typeof AppProjectSchema>;
 
+/**
+ * One field of what the member filled in about a project, as an app reads it.
+ * A field that names Back Office records gives their names: the records
+ * themselves an app reads only with permissions.backOffice.
+ */
+export const AppProjectFieldSchema = z.strictObject({
+  id: z.string(),
+  label: z.string(),
+  type: z.enum(["text", "number", "date", "select", "record"]),
+  /** A date as YYYY-MM-DD; for "record" the records' names, joined. Null when the member left it empty. */
+  value: z.union([z.string(), z.number(), z.null()]),
+  records: z.array(z.strictObject({ objectId: z.string(), id: z.string(), name: z.string() })),
+  /** "record": how many records it names that the member cannot open here (another directory, removed). */
+  unavailable: z.number().int().min(0),
+});
+export type AppProjectField = z.infer<typeof AppProjectFieldSchema>;
+export const AppProjectDetailsSchema = AppProjectSchema.extend({ fields: z.array(AppProjectFieldSchema) });
+export type AppProjectDetails = z.infer<typeof AppProjectDetailsSchema>;
+
 export const AppBridgeParams = {
   "context.get": z.strictObject({}),
   "db.schema": z.strictObject({}),
@@ -647,6 +668,8 @@ export const AppBridgeParams = {
   "ui.askAssistant": z.strictObject({ prompt: z.string().trim().min(1) }),
   /** The Back Office records the project of the app's tab is assigned to (its matter, its client), as far as the app may read them. */
   "project.records": z.strictObject({}),
+  /** The project the app is open in, with its fields; null on a page of its own. Needs permissions.project. */
+  "project.details": z.strictObject({}),
   /** Every task (with `projectId`: that project's), whatever its status unless `statuses` names some. */
   "tasks.list": z.strictObject({
     projectId: z.string().min(1).max(200).optional(),
@@ -713,7 +736,7 @@ export type AppBridgeMethod = keyof typeof AppBridgeParams;
 /** Every call of the bridge. The request schema below takes exactly these. */
 const BRIDGE_METHODS = [
   "context.get", "db.schema", "db.list", "db.get", "db.save", "ui.toast", "ui.openRecord", "ui.askAssistant",
-  "project.records", "tasks.list", "tasks.get", "tasks.save", "ui.openTask",
+  "project.records", "project.details", "tasks.list", "tasks.get", "tasks.save", "ui.openTask",
   "deadlines.rules", "deadlines.calculate", "calendar.list", "calendar.add", "calendar.addDeadline",
   "calendar.update", "calendar.confirm", "calendar.remove", "projects.list", "web.fetch",
 ] as const satisfies readonly AppBridgeMethod[];
@@ -736,6 +759,7 @@ export const AppBridgeResults = {
   "ui.openRecord": z.null(),
   "ui.askAssistant": z.null(),
   "project.records": z.strictObject({ records: z.array(BackOfficeRecordSchema) }),
+  "project.details": z.strictObject({ project: AppProjectDetailsSchema.nullable() }),
   "tasks.list": z.strictObject({ tasks: z.array(AppTaskSchema) }),
   "tasks.get": z.strictObject({ task: AppTaskSchema.nullable() }),
   "tasks.save": z.strictObject({ task: AppTaskSchema }),

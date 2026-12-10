@@ -597,7 +597,7 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
         </Section>
       ) : null}
 
-      {app && (reads.length || writes.length || app.permissions.tasks !== "none" || app.permissions.calendar !== "none" || app.permissions.internet) ? (
+      {app && (reads.length || writes.length || app.permissions.tasks !== "none" || app.permissions.calendar !== "none" || app.permissions.project !== "none" || app.permissions.internet) ? (
         <Section title={t("apps.store.access")}>
           <dl className="grid grid-cols-[minmax(6.5rem,auto)_minmax(0,1fr)] gap-x-5 gap-y-2 text-sm leading-relaxed">
             {reads.length || writes.length ? (
@@ -619,6 +619,12 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
               <>
                 <dt className="text-muted-foreground">{t("apps.store.access_calendar")}</dt>
                 <dd>{t(app.permissions.calendar === "write" ? "apps.store.calendar_write" : "apps.store.calendar_read")}</dd>
+              </>
+            ) : null}
+            {app.permissions.project !== "none" ? (
+              <>
+                <dt className="text-muted-foreground">{t("apps.store.access_project")}</dt>
+                <dd>{t("apps.store.project_read")}</dd>
               </>
             ) : null}
             {app.permissions.internet ? (

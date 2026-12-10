@@ -76,7 +76,7 @@ export function appScopeError(app: Pick<AppSummary, "id" | "permissions">, acces
   };
 }
 
-const AREA: Record<AppArea, string> = { tasks: "tasks", calendar: "the calendar" };
+const AREA: Record<AppArea, string> = { tasks: "tasks", calendar: "the calendar", project: "the project's details" };
 
 /** Null when the app asked for this much of the area; otherwise the refusal, naming the app.json key to set. */
 export function appAreaError(app: Pick<AppSummary, "id" | "permissions">, area: AppArea, access: "read" | "write"): AppBridgeError | null {
@@ -84,7 +84,7 @@ export function appAreaError(app: Pick<AppSummary, "id" | "permissions">, area: 
   return {
     code: "scope",
     message: access === "read"
-      ? `The app "${app.id}" may not read ${AREA[area]}. Set permissions.${area} to "read" (or "write") in app.json and register the app again.`
+      ? `The app "${app.id}" may not read ${AREA[area]}. Set permissions.${area} to "read"${area === "project" ? "" : ' (or "write")'} in app.json and register the app again.`
       : `The app "${app.id}" may not change ${AREA[area]}. Set permissions.${area} to "write" in app.json and register the app again.`,
   };
 }
@@ -223,6 +223,15 @@ export function createAppBridge(host: AppBridgeHost) {
         if (!project) return { records: [] };
         const assigned = reply(AppBridgeResults["project.records"], await client.appData(app.id, `/project-records?workspaceId=${encodeURIComponent(project.id)}`));
         return { records: assigned.records.filter((record) => appCanRead(app.permissions, record.objectId)) };
+      }
+      case "project.details": {
+        AppBridgeParams["project.details"].parse(request.params);
+        requireArea("project", "read");
+        const { project, locale } = host.context();
+        // A page of its own is open in no project.
+        if (!project) return { project: null };
+        const query = new URLSearchParams({ workspaceId: project.id, locale });
+        return reply(AppBridgeResults["project.details"], await client.appData(app.id, `/project?${query}`));
       }
       case "tasks.list": {
         const params = AppBridgeParams["tasks.list"].parse(request.params);

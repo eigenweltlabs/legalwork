@@ -260,13 +260,15 @@ const SHOWN: Record<string, { list: string; count: number }> = {
 const WRITES = "create|update|archive|restore";
 
 type AreaUse = { area: AppArea; write: boolean; by: string; file: string; line: number; /** The member's projects: reading tasks is enough as well. */ projects?: true };
-/** How a module reaches tasks and the calendar through the kit: the export, the calls that write, and the ones that read. */
+/** How a module reaches tasks, the calendar and its project's details through the kit: the export, the calls that write, and the ones that read. */
 const AREA_USES: { area: AppArea; adapter: string; writes: string; reads: string; hooks: string }[] = [
   { area: "tasks", adapter: "tasks", writes: "create|update", reads: "list|get", hooks: "useTasks" },
   { area: "calendar", adapter: "calendar", writes: "add|addDeadline|update|confirm|remove", reads: "list", hooks: "useCalendar" },
+  // An app only reads its project: no call writes (`(?!)` matches nothing).
+  { area: "project", adapter: "projects", writes: "(?!)", reads: "current", hooks: "useProject" },
 ];
 
-/** Where a module uses tasks or the calendar. Only a name it takes from the kit counts: a variable of its own called `tasks` is no use. */
+/** Where a module uses tasks, the calendar or its project's details. Only a name it takes from the kit counts: a variable of its own called `tasks` is no use. */
 function areaUses({ path: file, code, masked, kitImports }: AppModule): AreaUse[] {
   const uses: AreaUse[] = [];
   const takes = (name: string) => kitImports.some((taken) => taken.name === name);
@@ -296,7 +298,7 @@ function areaUses({ path: file, code, masked, kitImports }: AppModule): AreaUse[
   return uses;
 }
 
-const AREA_NAMES: Record<AppArea, string> = { tasks: "tasks", calendar: "the calendar" };
+const AREA_NAMES: Record<AppArea, string> = { tasks: "tasks", calendar: "the calendar", project: "the project's details" };
 
 /** The Back Office objects and fields a module names with plain strings. */
 function recordUses({ path: file, code, masked }: AppModule): { objects: ObjectUse[]; fields: FieldUse[]; shown: ShownUse[] } {
@@ -593,7 +595,7 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
         file: use.file, line: use.line,
         hint: use.write
           ? `Set "${use.area}": "write" under permissions in ${APP_MANIFEST_FILE}.`
-          : `Set "${use.area}": "read" under permissions in ${APP_MANIFEST_FILE} (or "write" if the app also changes ${them}).`,
+          : `Set "${use.area}": "read" under permissions in ${APP_MANIFEST_FILE}${use.area === "project" ? "" : ` (or "write" if the app also changes ${them})`}.`,
       }));
     }
     const declared = new Set(manifest.secrets.map((secret) => secret.name));
