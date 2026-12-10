@@ -189,7 +189,9 @@ LegalWork keeps these already. An app uses them and keeps no list of its own bes
   LegalWork's Tasks page, with status, due date, assignee and project. Never keep to-dos in a Back Office object.
 - **Start from the project, and never require one.** Opened in a project, the app knows it:
   `useAppContext().project`, and `useProjectRecords("matters")` gives the matter the project is assigned to
-  (`"clients"`: its client). Fill that in instead of asking for it; entries and tasks go to that project by
+  (`"clients"`: its client). Where the app shows what the user filled in about the project (matter number, court,
+  client), `useProject()` gives those fields, with `"project": "read"` under `permissions`; null on a page of its
+  own. Fill that in instead of asking for it; entries and tasks go to that project by
   themselves. On a page of its own the app saves all the same: the entry belongs to no project and shows in the
   user's Calendar. Offer a project there as a choice the user may leave empty (`useProjects` in a `Combobox` with
   `clearable`, passed as `projectId`), and never hide or block saving because none is open or chosen.

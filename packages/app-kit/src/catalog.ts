@@ -203,6 +203,16 @@ type CalendarEntryValues = {
   input?: DeadlineInput;           // calculate the deadline again from these facts; then leave out start, end, timeZone and reason
 };
 type Project = { id: string; name: string };
+// The project the app is open in, with what the member filled in about it (useProject). Field ids and labels come from the firm's project templates.
+type ProjectDetails = Project & { fields: ProjectField[] };
+type ProjectField = {
+  id: string;                      // e.g. "court", "client"
+  label: string;                   // as the member sees it
+  type: "text" | "number" | "date" | "select" | "record";
+  value: string | number | null;   // a date as YYYY-MM-DD; "record": the names of the records it names
+  records: { objectId: string; id: string; name: string }[];   // "record": the Back Office records it names
+  unavailable: number;             // "record": how many it names that the member cannot open here; show "not available", not "empty"
+};
 
 // A request to another service (web.fetch) and its answer. Write a secret where it goes as secret("NAME").
 type WebMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -271,8 +281,9 @@ calendar.remove(entry: CalendarEntry): Promise<void>                            
   },
   {
     name: "projects", kind: "data",
-    signature: `projects.list(): Promise<Project[]>`,
-    description: "The member's projects, for letting them choose where an entry or a task belongs. Needs `\"calendar\"` or `\"tasks\"` under permissions in app.json. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.",
+    signature: `projects.list(): Promise<Project[]>
+projects.current(): Promise<ProjectDetails | null>   // the project the app is open in; null on a page of its own`,
+    description: "list(): the member's projects, for letting them choose where an entry or a task belongs. Needs `\"calendar\"` or `\"tasks\"` under permissions in app.json. current(): see useProject. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.",
   },
   {
     name: "web", kind: "data",
@@ -320,6 +331,11 @@ calendar.remove(entry: CalendarEntry): Promise<void>                            
     name: "useProjects", kind: "hook",
     signature: `useProjects(): { projects: Project[]; loading: boolean; error: AppError | null }`,
     description: "Live list of the member's projects, for a picker: `<Combobox options={projects.map((project) => ({ value: project.id, label: project.name }))} … />`.",
+  },
+  {
+    name: "useProject", kind: "hook",
+    signature: `useProject(): { project: ProjectDetails | null; loading: boolean; error: AppError | null }`,
+    description: "The project the app is open in and what the member filled in about it (matter number, court, client …), for an app that shows or uses them. null on a page of its own. Needs `\"project\": \"read\"` under permissions in app.json.",
   },
   {
     name: "useProjectRecords", kind: "hook",

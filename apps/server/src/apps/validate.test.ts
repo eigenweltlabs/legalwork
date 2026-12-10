@@ -281,6 +281,15 @@ export default function App() {
       for (const permissions of [{ calendar: "read" }, { calendar: "write" }, { tasks: "read" }, { tasks: "write" }]) expect(codes(await using(imports, body, permissions))).toEqual([]);
     }
 
+    // The project's details: only read, with permissions.project.
+    for (const [imports, body] of [["projects", "export const here = () => projects.current();"],
+      ["useProject", "export function Court() { return useProject().project?.fields.length; }"]] as const) {
+      const [issue] = found(await using(imports, body), "scope_undeclared");
+      expect([issue?.line, issue?.message, issue?.hint]).toEqual([8, "src/App.tsx reads the project's details, but app.json does not ask for it.", 'Set "project": "read" under permissions in app.json.']);
+      expect(codes(await using(imports, body, { project: "read" }))).toEqual([]);
+    }
+    expect(found(await check({ "app.json": manifest({ permissions: { project: "write" } }) }), "manifest_invalid")).toHaveLength(1);
+
     // The calculator needs no permission, and neither does a name of the app's own that only looks like the kit's.
     expect(codes(await using("deadlines", "export const run = (input: Parameters<typeof deadlines.calculate>[0]) => deadlines.calculate(input);"))).toEqual([]);
     expect(codes(await using("cn", "const tasks = { list: () => [1, 2] };\nconst calendar = { add: (title: string) => title };\nexport const own = () => [tasks.list(), calendar.add(\"x\"), cn(\"a\")];"))).toEqual([]);
@@ -371,7 +380,7 @@ describe("the legalwork-apps skill's examples", () => {
     expect(tracker.ok).toBe(true);
     // With a category, and an app icon rather than a line drawing.
     expect([tracker.manifest?.category, tracker.iconStyle]).toEqual(["deadlines", "full"]);
-    expect(tracker.manifest?.permissions).toEqual({ backOffice: { read: ["matters"], write: [] }, tasks: "write", calendar: "write", internet: false });
+    expect(tracker.manifest?.permissions).toEqual({ backOffice: { read: ["matters"], write: [] }, tasks: "write", calendar: "write", project: "none", internet: false });
     const register = await validateAppFolder(join(project, "Apps/conflict-checks"), { model: defaultBackOfficeModel() });
     expect(register.issues.map((each) => each.code)).toEqual(["data_setup_needed"]);
     expect(register.ok).toBe(true);

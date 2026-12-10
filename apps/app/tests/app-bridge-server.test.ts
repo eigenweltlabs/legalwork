@@ -48,8 +48,8 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
     await mkdir(join(assistant, ".git"), { recursive: true });
     const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16"/></svg>';
     const CODE = 'import { Page } from "@legalwork/app-kit";\\n\\nexport default function App() {\\n  return <Page title="Fixture">Nothing yet</Page>;\\n}\\n';
-    const PLANNER = { backOffice: { read: ["matters"], write: [] }, tasks: "write", calendar: "write" };
-    const NOTHING = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" };
+    const PLANNER = { backOffice: { read: ["matters"], write: [] }, tasks: "write", calendar: "write", project: "read" };
+    const NOTHING = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none", project: "none" };
     for (const [id, permissions] of [["planner-app", PLANNER], ["plain-app", NOTHING]]) {
       const files = { "app.json": JSON.stringify({ id, name: id, version: "1.0.0", runtime: 1, permissions }), "icon.svg": ICON, "src/App.tsx": CODE };
       for (const [path, content] of Object.entries(files)) {
@@ -152,6 +152,10 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
       await host("/workspace/project/project", "PATCH", { revision: details.revision,
         fields: template.fields.map((field) => field.type === "backoffice" && field.objectId === "matters" ? { ...field, value: { directoryId: directory.directoryId, recordIds: [matter.id] } } : field) });
       assert.deepEqual((await request("project.records", {})).records.map((record) => [record.objectId, record.values.name]), [["matters", "Alpha lease dispute"]]);
+      // What the member filled in about the project, with the matter it names.
+      const here = await projects.current();
+      assert.deepEqual([here.id, here.name, here.fields.find((field) => field.id === "matter")], ["project", "Alpha lease",
+        { id: "matter", label: "Matters", type: "record", value: "Alpha lease dispute", records: [{ objectId: "matters", id: matter.id, name: "Alpha lease dispute" }], unavailable: 0 }]);
       assert.deepEqual((await db.table("matters").list()).map((record) => record.values.name), ["Alpha lease dispute"]);
       assert.equal((await refusal(() => db.table("matters").create({ name: "Refused" }))).code, "scope");
 
@@ -172,6 +176,7 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
       const noTab = await refusal(() => calendar.list({ ...year, scope: "project" }));
       assert.deepEqual([noTab.code, noTab.message], ["unavailable", "Open the app in a project: it asks for the calendar of the project it is open in."]);
       assert.deepEqual((await request("project.records", {})).records, []);
+      assert.equal(await projects.current(), null);
 
       // Changing an entry names it as the app read it.
       const read = all.find((entry) => entry.title === "Reply to the chamber");
@@ -203,7 +208,7 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
       open("plain-app", NOTHING, project);
       assert.equal((await deadlines.calculate(facts)).deadlineDay, "2026-03-02");
       const asks = [() => tasks.list(), () => tasks.create({ title: "Refused" }), () => calendar.list(year), () => calendar.addDeadline({ title: "Refused", input: facts }),
-        () => calendar.update(deadline, { title: "Refused" }), () => calendar.confirm(deadline), () => calendar.remove(deadline), () => projects.list(), () => db.table("matters").list()];
+        () => calendar.update(deadline, { title: "Refused" }), () => calendar.confirm(deadline), () => calendar.remove(deadline), () => projects.list(), () => projects.current(), () => db.table("matters").list()];
       for (const call of asks) assert.equal((await refusal(call)).code, "scope");
       assert.deepEqual((await request("project.records", {})).records, []);
 

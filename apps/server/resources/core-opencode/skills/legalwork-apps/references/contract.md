@@ -17,12 +17,13 @@ At the top of the app folder. Unknown keys are refused.
 | `icon` | string matching `^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`, at most 200 characters | `"icon.svg"` | The app's icon: a square SVG. Either a full app icon with its own colours, drawn edge to edge (LegalWork rounds the corners), or a glyph in one colour (currentColor), which LegalWork draws in the sidebar's colour and puts on a tile in the App library. Design it with the legalwork-app-icon skill. |
 | `category` | `"intake"` or `"matters"` or `"deadlines"` or `"documents"` or `"compliance"` or `"billing"` or `"clients"` or `"calculators"` or `"knowledge"` or `"firm"` or `"other"` | `"other"` | What the app is for; the App library sorts apps by it. intake: taking on clients and matters. matters: working a matter. deadlines: deadlines, dates and tasks. documents: drafting and document handling. compliance: KYC, conflicts, risk. billing: time, fees and invoices. clients: clients and contacts. calculators: calculations. knowledge: know-how and research. firm: running the firm. other: none of these. |
 | `surfaces` | list of `"page"` or `"project"` (at least 1, at most 2) | `["page"]` | Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With "page" it can also open as a page of its own, from the sidebar and the App library. List only "project" for an app that makes no sense without a project. |
-| `permissions` | object | `{"backOffice":{"read":[],"write":[]},"tasks":"none","calendar":"none","internet":false}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
+| `permissions` | object | `{"backOffice":{"read":[],"write":[]},"tasks":"none","calendar":"none","project":"none","internet":false}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
 | `permissions.backOffice` | object | `{"read":[],"write":[]}` | The Back Office objects the app works with. |
 | `permissions.backOffice.read` | list of string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters (at most 100) | `[]` | Back Office object IDs the app may read, for example ["matters", "clients"]. |
 | `permissions.backOffice.write` | list of string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters (at most 100) | `[]` | Back Office object IDs the app may create, change and archive records of. Writing includes reading. |
 | `permissions.tasks` | `"none"` or `"read"` or `"write"` | `"none"` | The member's tasks. "read": list and read them. "write": also create and change them. Leave it out for an app that uses no tasks. |
 | `permissions.calendar` | `"none"` or `"read"` or `"write"` | `"none"` | The member's calendar: the calendars of their projects and the entries that belong to no project. "read": list entries. "write": also add, change, confirm and remove entries and deadlines. Leave it out for an app that uses no calendar. The deadline calculator itself needs no permission. |
+| `permissions.project` | `"none"` or `"read"` | `"none"` | "read": the app reads what the member filled in about the project it is open in (its fields: matter number, court, client and so on) with useProject. Leave it out for an app that does not show them. |
 | `permissions.internet` | boolean | `false` | true lets the app's code request other services over HTTPS (fetch, XMLHttpRequest, WebSocket, EventSource), for example a public API for exchange rates or the weather. The member and the firm see it in the App Store. Set it only when the app needs another service's data; leave it out otherwise. Scripts, styles, fonts and images still never load from a URL. |
 | `secrets` | list of objects (at most 20) | `[]` | The secrets the app uses (API keys of other services), by name. The member enters each value in the App library; neither the app nor you ever see it. Declare a secret here, then write secret("NAME") where a request to web.fetch needs it. Leave it out for an app that calls no other service. |
 | `secrets[].name` | string matching `^[A-Z][A-Z0-9_]{1,63}$` | required | The secret's name, in capitals like an environment variable, e.g. "PEP_API_KEY". The app writes it into a request as secret("PEP_API_KEY") from the kit, which stands for {{secrets.PEP_API_KEY}}. |
@@ -345,6 +346,16 @@ type CalendarEntryValues = {
   input?: DeadlineInput;           // calculate the deadline again from these facts; then leave out start, end, timeZone and reason
 };
 type Project = { id: string; name: string };
+// The project the app is open in, with what the member filled in about it (useProject). Field ids and labels come from the firm's project templates.
+type ProjectDetails = Project & { fields: ProjectField[] };
+type ProjectField = {
+  id: string;                      // e.g. "court", "client"
+  label: string;                   // as the member sees it
+  type: "text" | "number" | "date" | "select" | "record";
+  value: string | number | null;   // a date as YYYY-MM-DD; "record": the names of the records it names
+  records: { objectId: string; id: string; name: string }[];   // "record": the Back Office records it names
+  unavailable: number;             // "record": how many it names that the member cannot open here; show "not available", not "empty"
+};
 
 // A request to another service (web.fetch) and its answer. Write a secret where it goes as secret("NAME").
 type WebMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -435,9 +446,10 @@ The member's calendar: entries, deadlines and due tasks, of their projects and o
 
 ```ts
 projects.list(): Promise<Project[]>
+projects.current(): Promise<ProjectDetails | null>   // the project the app is open in; null on a page of its own
 ```
 
-The member's projects, for letting them choose where an entry or a task belongs. Needs `"calendar"` or `"tasks"` under permissions in app.json. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.
+list(): the member's projects, for letting them choose where an entry or a task belongs. Needs `"calendar"` or `"tasks"` under permissions in app.json. current(): see useProject. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.
 
 #### `web`
 
@@ -512,6 +524,14 @@ useProjects(): { projects: Project[]; loading: boolean; error: AppError | null }
 ```
 
 Live list of the member's projects, for a picker: `<Combobox options={projects.map((project) => ({ value: project.id, label: project.name }))} … />`.
+
+#### `useProject`
+
+```ts
+useProject(): { project: ProjectDetails | null; loading: boolean; error: AppError | null }
+```
+
+The project the app is open in and what the member filled in about it (matter number, court, client …), for an app that shows or uses them. null on a page of its own. Needs `"project": "read"` under permissions in app.json.
 
 #### `useProjectRecords`
 

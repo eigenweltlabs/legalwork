@@ -154,6 +154,12 @@ describe("tasks, the calendar and deadlines", () => {
     expect(readResult["calendar.remove"](AppBridgeResults["calendar.remove"].parse(null))).toBeNull();
     expect(readResult["projects.list"](AppBridgeResults["projects.list"].parse({ projects: [{ id: "ws_1", name: "Alpha lease" }] })).projects).toEqual([{ id: "ws_1", name: "Alpha lease" }]);
     expect(readResult["project.records"](AppBridgeResults["project.records"].parse({ records: [stored] })).records[0]?.id).toBe(ID);
+    const details = { id: "ws_1", name: "Müller ./. Schmidt", fields: [
+      { id: "court", label: "Gericht", type: "text", value: "LG Berlin II", records: [], unavailable: 0 },
+      { id: "client", label: "Mandant", type: "record", value: "Müller GmbH", records: [{ objectId: "clients", id: ID, name: "Müller GmbH" }], unavailable: 1 },
+    ] };
+    expect(readResult["project.details"](AppBridgeResults["project.details"].parse({ project: details })).project).toEqual(details);
+    expect(readResult["project.details"](AppBridgeResults["project.details"].parse({ project: null })).project).toBeNull();
     const answer = { status: 200, statusText: "OK", headers: { "content-type": "application/json" }, body: "{\"hits\":0}" };
     expect(readResult["web.fetch"](AppBridgeResults["web.fetch"].parse(answer))).toEqual(answer);
   });
@@ -169,6 +175,7 @@ describe("tasks, the calendar and deadlines", () => {
     expect(() => readResult["calendar.update"]({ entry: withoutRevision })).toThrow(/calendar.update/);
     expect(() => readResult["calendar.confirm"]({ entry: { ...entry, general: "no" } })).toThrow(/calendar.confirm/);
     expect(() => readResult["projects.list"]({ projects: [{ id: "ws_1" }] })).toThrow(/projects.list/);
+    expect(() => readResult["project.details"]({ project: { id: "ws_1", name: "Alpha", fields: [{ id: "court", label: "Court", type: "backoffice", value: null, records: [], unavailable: 0 }] } })).toThrow(/project.details/);
     expect(() => readResult["web.fetch"]({ status: 200, statusText: "OK", headers: { "x-count": 3 }, body: "" })).toThrow(/web.fetch/);
   });
 

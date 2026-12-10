@@ -167,6 +167,17 @@ export type CalendarEntryValues = {
   input?: DeadlineInput;
 };
 export type Project = { id: string; name: string };
+/** One of what the member filled in about a project: matter number, court, client and so on. */
+export type ProjectField = {
+  id: string;
+  label: string;
+  type: "text" | "number" | "date" | "select" | "record";
+  value: string | number | null;
+  records: { objectId: string; id: string; name: string }[];
+  unavailable: number;
+};
+/** The project an app is open in, with what the member filled in about it. */
+export type ProjectDetails = Project & { fields: ProjectField[] };
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 export type IconName = KitIconName;
