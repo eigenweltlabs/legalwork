@@ -1852,6 +1852,24 @@ describe("project sync rounds", () => {
     expect(status.conflicts).toHaveLength(1);
     expect(await read(akte, status.conflicts[0].copyPath)).toBe("Anna");
   });
+
+  test("a retry round takes only the projects it is for", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    const zweite = await localProject(owner.config, "Zweite");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await saveProjectSyncSettings(owner.config, zweite, settings());
+    await runProjectSync(owner.config, { platform });
+    await write(akte, "a.txt", "A");
+    await write(zweite, "b.txt", "B");
+    const atTheFirm = () => [...projects.values()].flatMap((project) => [...project.files.values()].map((file) => file.path)).sort();
+    await runProjectSync(owner.config, { platform, push: true, only: new Set([akte.id]) });
+    expect(atTheFirm()).toEqual(["a.txt"]);
+    // The other project's change waits for a round of its own.
+    await runProjectSync(owner.config, { platform, push: true });
+    expect(atTheFirm()).toEqual(["a.txt", "b.txt"]);
+  });
 });
 
 describe("what the app hears", () => {
