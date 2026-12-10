@@ -221,6 +221,122 @@ export default function App() {
   }
 });
 
+test("the agent asks for an app's key in LegalWork's secure card in the chat, and learns only whether one is entered", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-apps-secret-request-")));
+  const workspace = join(root, "project");
+  const value = "pk_live_9c3e7a1f5b2d";
+  await write(join(workspace, "Apps/pep"), {
+    "app.json": JSON.stringify({ id: "pep-check", name: "PEP check", version: "1.0.0", runtime: 1,
+      secrets: [{ name: "PEP_API_KEY", description: "API key of your PEP screening account", hosts: ["api.pep-check.example", "eu.pep-check.example"] }] }),
+    "icon.svg": ICON,
+    "src/App.tsx": `import { Page } from "@legalwork/app-kit";
+
+export default function App() {
+  return <Page title="PEP check" />;
+}
+`,
+  });
+  const config = backOfficeTestConfig(root, {
+    token: "token", hostToken: "host",
+    workspaces: [{ id: "ws_1", name: "Test", path: workspace, preset: "starter", workspaceType: "local" }],
+    authorizedRoots: [workspace],
+  });
+  const server = await startServer(config);
+  const base = `http://127.0.0.1:${server.port}`;
+  // The chat's engine: its native form API and event stream. Everything else is LegalWork's real server.
+  type Card = { id: string; sessionID: string; title: string; metadata: Record<string, unknown>; fields: unknown[]; state: { status: string; answer?: unknown } };
+  let card: Card | undefined;
+  const cards: Card[] = [];
+  let subscriber: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const emit = (event: unknown) => subscriber?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+  const engine = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const url = new URL(request.url);
+    const forms = "/workspace/ws_1/opencode/api/session/chat/form";
+    if (url.pathname === "/workspace/ws_1/opencode/api/event") return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { subscriber = controller; emit({ id: "evt_connected", type: "server.connected", data: {} }); },
+      cancel() { subscriber = undefined; },
+    }), { headers: { "content-type": "text/event-stream" } });
+    if (url.pathname === forms && request.method === "POST") {
+      const body = z.object({ id: z.string(), title: z.string(), metadata: z.record(z.string(), z.json()), fields: z.array(z.json()) }).parse(await request.json());
+      card = { ...body, sessionID: "chat", state: { status: "pending" } };
+      cards.push(card);
+      return Response.json({ data: card });
+    }
+    if (card && url.pathname === `${forms}/${card.id}`) {
+      if (request.method === "DELETE") { card = { ...card, state: { status: "cancelled" } }; return new Response(null, { status: 204 }); }
+      return Response.json({ data: card });
+    }
+    const forwarded = await fetch(base + url.pathname + url.search, { method: request.method, headers: request.headers, ...(request.method === "GET" ? {} : { body: await request.text() }) });
+    return new Response(await forwarded.text(), { status: forwarded.status, headers: { "content-type": forwarded.headers.get("content-type") ?? "application/json" } });
+  } });
+  const previous = { url: process.env.LEGALWORK_SERVER_URL, token: process.env.LEGALWORK_SERVER_TOKEN };
+  process.env.LEGALWORK_SERVER_URL = engine.url.origin;
+  process.env.LEGALWORK_SERVER_TOKEN = "token";
+  const host = { "x-legalwork-host-token": "host", "content-type": "application/json" };
+  const { tool, close } = await nativePluginTools(ProjectPlugin, { directory: workspace, sessionID: "chat" });
+  const ask = (name = "PEP_API_KEY") => tool.legalwork_app_secret_request.execute({ app: "pep-check", name }, { directory: workspace, sessionID: "chat" });
+  const shown = async () => {
+    for (let attempt = 0; attempt < 200 && card?.state.status !== "pending"; attempt++) await Bun.sleep(10);
+    if (card?.state.status !== "pending") throw new Error("No card was shown.");
+    return card;
+  };
+  /** What the card does in the window: saves through the owner's connection, then answers the form with a reference only. */
+  const answer = (entered: boolean) => {
+    if (!card) throw new Error("No card");
+    card = { ...card, state: { status: "answered", answer: { entered } } };
+    emit({ id: `evt_${card.id}`, type: "form.replied", data: { id: card.id, sessionID: "chat", answer: { entered } } });
+  };
+  try {
+    expect((await fetch(`${base}/apps/register`, { method: "POST", headers: { authorization: "Bearer token", "content-type": "application/json" }, body: JSON.stringify({ path: "Apps/pep", workspaceId: "ws_1" }) })).status).toBe(200);
+    expect((await fetch(`${base}/apps/pep-check/save`, { method: "POST", headers: host })).status).toBe(200);
+
+    // A name app.json does not declare: no card, and the agent learns what to fix.
+    const unknown = JSON.parse(await ask("OTHER_KEY"));
+    expect(unknown).toMatchObject({ entered: false });
+    expect(unknown.error).toContain("declares no secret called OTHER_KEY");
+    expect(cards).toHaveLength(0);
+
+    // The card names the app and the key, never a value; the member enters it there.
+    const pending = ask();
+    const shownCard = await shown();
+    expect([shownCard.title, shownCard.metadata, shownCard.fields]).toEqual([
+      "Enter PEP_API_KEY for PEP check",
+      { legalworkAppSecret: { appId: "pep-check", appName: "PEP check", name: "PEP_API_KEY" } },
+      [{ key: "entered", type: "boolean", hidden: true, default: false }],
+    ]);
+    expect((await fetch(`${base}/apps/pep-check/secrets/PEP_API_KEY`, { method: "PUT", headers: host, body: JSON.stringify({ value, hosts: ["api.pep-check.example"] }) })).status).toBe(200);
+    answer(true);
+    const entered = await pending;
+    expect(entered).not.toContain(value);
+    expect(JSON.parse(entered)).toMatchObject({ entered: true, sentTo: ["api.pep-check.example"] });
+
+    // What the server holds is the answer: a card that says "entered" without a value saved does not make one.
+    expect((await fetch(`${base}/apps/pep-check/secrets/PEP_API_KEY`, { method: "DELETE", headers: host })).status).toBe(200);
+    const claimed = ask();
+    await shown();
+    answer(true);
+    expect(JSON.parse(await claimed)).toMatchObject({ entered: false });
+
+    // The member closes the card: nothing entered, and the agent hears where they can still do it.
+    const declined = ask();
+    await shown();
+    answer(false);
+    const closed = JSON.parse(await declined);
+    expect(closed).toMatchObject({ entered: false });
+    expect(closed.note).toContain("App library");
+    expect(cards).toHaveLength(3);
+  } finally {
+    await close();
+    engine.stop(true);
+    process.env.LEGALWORK_SERVER_URL = previous.url;
+    process.env.LEGALWORK_SERVER_TOKEN = previous.token;
+    if (previous.url === undefined) delete process.env.LEGALWORK_SERVER_URL;
+    if (previous.token === undefined) delete process.env.LEGALWORK_SERVER_TOKEN;
+    await server.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 const ToolResultSchema = z.object({
   ok: z.boolean(), app: z.object({ id: z.string(), name: z.string(), version: z.string(), health: z.string(), url: z.string() }).nullable(),
   issues: z.array(z.object({ code: z.string() })), note: z.string(),
@@ -258,7 +374,7 @@ test("the agent's tools show an app from the session's project as a preview, rep
   };
   const { tool, close } = await nativePluginTools(ProjectPlugin, { directory: workspace });
   try {
-    for (const name of ["legalwork_app_register", "legalwork_app_copy", "legalwork_app_list", "legalwork_app_issues", "legalwork_app_view", "legalwork_app_use"]) expect(tool).toHaveProperty(name);
+    for (const name of ["legalwork_app_register", "legalwork_app_copy", "legalwork_app_list", "legalwork_app_issues", "legalwork_app_view", "legalwork_app_use", "legalwork_app_secret_request"]) expect(tool).toHaveProperty(name);
     const register = async (path: string) => ToolResultSchema.parse(JSON.parse(await tool.legalwork_app_register.execute({ path })));
 
     // What fails comes back as an ordinary result the agent can act on.

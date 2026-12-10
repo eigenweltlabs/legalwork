@@ -3,10 +3,11 @@ import { z } from "zod";
 
 // The contract alone, not ../apps/schema.js: that also carries the kit's catalog, which no tool here reads and
 // which would be part of every engine process's plugin code.
-import { AppCopyResultSchema, AppFolderListSchema, AppListSchema, AppRegisterResultSchema, AppSecretListSchema, appPreviewLog, appUrl, publication, type AppIssue, type AppSummary } from "../apps/contract-schema.js";
+import { APP_SECRET_REQUEST_METADATA, AppCopyResultSchema, AppFolderListSchema, AppListSchema, AppRegisterResultSchema, AppSecretListSchema, appPreviewLog, appUrl, publication, type AppIssue, type AppSecretRequest, type AppSummary } from "../apps/contract-schema.js";
 
 import { getBooleanProperty, getStringProperty, uiBridgeRequest } from "../inapp-document-bridge.js";
 import { sharedEventRead } from "../shared-engine-cache.js";
+import { nativeFormRequest } from "./native-form-request.js";
 import { nativeTool, nativeToolAbortSignal, nativeToolSignal } from "./native-tool.js";
 import { resolveWorkspaceId, serverToken, serverUrl } from "./office-plugin-shared.js";
 
@@ -247,7 +248,7 @@ export function appTools(ctx: Plugin.Context) {
     nativeTool(ctx, {
       name: "legalwork_app_list",
       description:
-        "List the LegalWork apps on this computer: ID, name, version, whether it is the user's own (local) or their firm's, whether the user's own is published to the Firm App Store, whether it started without errors (health) and how many issues it has; and under previews, the apps and new versions the user has not saved to their App library yet. Use it to find the app the user names (\"change the deadline app\") and to see what exists before building one. Every entry says under change how you change it: a preview of this project by changing the files in its folder, a saved app after copying it with legalwork_app_copy. When an app has a preview, the user means the preview. Under notShown are the app folders of this project that LegalWork does not show right now, for example an app whose preview the user discarded: its files are all there, and legalwork_app_register with that folder shows it again. Use that when the user wants an app back (\"show me the app again\", \"where is my app?\") or asks to change one that is in neither list. legalwork_app_issues has the details of what is wrong with one. Under secrets are the API keys an app uses, by name, with whether the user entered a value: you never see a value, and you never ask the user for one in the chat. When one is missing, tell them to add it on the app's page in the App library.",
+        "List the LegalWork apps on this computer: ID, name, version, whether it is the user's own (local) or their firm's, whether the user's own is published to the Firm App Store, whether it started without errors (health) and how many issues it has; and under previews, the apps and new versions the user has not saved to their App library yet. Use it to find the app the user names (\"change the deadline app\") and to see what exists before building one. Every entry says under change how you change it: a preview of this project by changing the files in its folder, a saved app after copying it with legalwork_app_copy. When an app has a preview, the user means the preview. Under notShown are the app folders of this project that LegalWork does not show right now, for example an app whose preview the user discarded: its files are all there, and legalwork_app_register with that folder shows it again. Use that when the user wants an app back (\"show me the app again\", \"where is my app?\") or asks to change one that is in neither list. legalwork_app_issues has the details of what is wrong with one. Under secrets are the API keys an app uses, by name, with whether the user entered a value: you never see a value, and you never ask the user for one in the chat's text. When one is missing, ask for it with legalwork_app_secret_request, which shows LegalWork's secure card.",
       schema: z.object({}),
       outputSchema: z.json(),
       execute: async (_args, context) => {
@@ -255,7 +256,7 @@ export function appTools(ctx: Plugin.Context) {
         // Secrets by name and whether there is a value: what the agent needs to tell the user what to enter. Never a value.
         const secretsOf = async (app: AppSummary) => app.secrets.length
           ? AppSecretListSchema.parse(await call(`/${encodeURIComponent(app.id)}/secrets`)).secrets.map((secret) => ({
-            name: secret.name, value: secret.source === "own" ? "entered by the user" : secret.source === "firm" ? "shared by the firm" : "not entered yet: the user adds it on the app's page in the App library",
+            name: secret.name, value: secret.source === "own" ? "entered by the user" : secret.source === "firm" ? "shared by the firm" : "not entered yet: ask for it with legalwork_app_secret_request",
             sentTo: secret.approved ?? secret.hosts, ...(secret.shared ? { sharedWithFirm: true } : {}),
           }))
           : undefined;
@@ -276,6 +277,36 @@ export function appTools(ctx: Plugin.Context) {
           previews: await Promise.all(drafts.map(async (draft) => ({ ...(await row(draft)), change: whereToChange(true, here(draft)) }))),
           notShown: notShown.map((folder) => ({ id: folder.id, name: folder.name, change: `to show it again, legalwork_app_register with path ${folder.path}; to change it, change the files there first` })),
         });
+      },
+    }),
+    nativeTool(ctx, {
+      name: "legalwork_app_secret_request",
+      description:
+        "Ask the user to enter one of an app's keys (a secret its app.json declares under secrets, such as an API key) in LegalWork's own secure card in this chat. Call it yourself when an app needs a key the user has not entered yet (legalwork_app_list says \"not entered yet\"), when an app reports secret_missing, or when the user says a key is wrong or wants to change it. The user pastes the value there and ticks where it may be sent; it goes straight to LegalWork's encrypted store, so you never see it and it never passes through this chat. You learn only whether a key is entered now. Never ask for a key in the chat, never build a field for one into an app, and never write one into a file.",
+      schema: z.object({
+        app: z.string().min(1).max(200).describe("The app's ID, as legalwork_app_list or legalwork_app_register gave it. A preview the user has not saved yet works too."),
+        name: z.string().min(1).max(64).describe("The secret's name as app.json declares it, e.g. PEP_API_KEY."),
+      }),
+      outputSchema: z.json(),
+      execute: async (args, context) => {
+        const { apps, drafts } = await registry();
+        const app = drafts.find((each) => each.id === args.app) ?? apps.find((each) => each.id === args.app);
+        if (!app) return JSON.stringify({ entered: false, error: `No app with the ID ${args.app} is on this computer; legalwork_app_list names them.` });
+        const state = async () => AppSecretListSchema.parse(await call(`/${encodeURIComponent(app.id)}/secrets`)).secrets.find((secret) => secret.name === args.name);
+        const before = await state();
+        if (!before) return JSON.stringify({ entered: false, error: `"${app.name}" declares no secret called ${args.name}. Declare it under secrets in app.json and register the app again first.` });
+        if (before.source === "firm") return JSON.stringify({ entered: true, by: "the firm", note: "The user's firm provides this key with the app; only the colleague who published the app can change it." });
+        // LegalWork's card takes the value and saves it itself; its answer says only that the user is done.
+        const request: AppSecretRequest = { appId: app.id, appName: app.name, name: before.name };
+        await nativeFormRequest(context, await resolveWorkspaceId(context, { requireDirectory: true }), {
+          title: `Enter ${before.name} for ${app.name}`, metadata: { [APP_SECRET_REQUEST_METADATA]: request },
+          fields: [{ key: "entered", type: "boolean", hidden: true, default: false }],
+        });
+        // What the server holds now is the answer, whatever the card said.
+        const after = await state();
+        return JSON.stringify(after?.source
+          ? { entered: true, sentTo: after.approved ?? after.hosts, note: "Try what needed the key again. Tell the user only that the app can reach the service now, never anything about the key itself." }
+          : { entered: false, note: "The user closed LegalWork's card without entering the key. The app cannot reach the service until they do; they can also enter it on the app's page in the App library." });
       },
     }),
     nativeTool(ctx, {

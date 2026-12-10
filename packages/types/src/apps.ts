@@ -466,6 +466,20 @@ export const AppSecretInputSchema = z.strictObject({
   hosts: z.array(AppSecretHostSchema).min(1).max(10),
 });
 export type AppSecretInput = z.infer<typeof AppSecretInputSchema>;
+/**
+ * LegalWork's card that asks the member for one of an app's keys, in the chat
+ * (`legalwork_app_secret_request`, a native form) or over the app: which app
+ * and which key, never a value. Its answer says only whether one is entered.
+ */
+export const AppSecretRequestSchema = z.strictObject({ appId: AppIdSchema, appName: z.string().min(1).max(200), name: AppSecretNameSchema });
+export type AppSecretRequest = z.infer<typeof AppSecretRequestSchema>;
+/** The key of a native form's metadata that makes it this card. */
+export const APP_SECRET_REQUEST_METADATA = "legalworkAppSecret";
+export function appSecretRequest(metadata: unknown): AppSecretRequest | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const parsed = AppSecretRequestSchema.safeParse(Reflect.get(metadata, APP_SECRET_REQUEST_METADATA));
+  return parsed.success ? parsed.data : null;
+}
 /** Publishing: the secrets whose values go with the app, by name. The others stay on this computer. */
 export const AppShareInputSchema = z.strictObject({ secrets: z.array(AppSecretNameSchema).max(20).default([]) });
 export type AppShareInput = z.infer<typeof AppShareInputSchema>;

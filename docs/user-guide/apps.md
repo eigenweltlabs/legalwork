@@ -84,7 +84,7 @@ An app can use what LegalWork already keeps for you. Its page in the **App libra
 
 Some apps reach another service, for example a PEP or sanctions screening or a commercial register, and need your key for it. The app's page in the **App library** then has **Access keys**: each key the app uses, what it is for and where it may be sent. Neither the app nor the assistant ever sees a key. LegalWork adds it only when the app sends a request, and only to the addresses you allow.
 
-- **Add** a key: choose **Add** beside it, paste the value, tick where it may be sent and choose **Save**. The assistant never asks you for a key in the chat; when an app needs one you have not entered, it says which.
+- **Add** a key: choose **Add** beside it, paste the value, tick where it may be sent and choose **Save**. You can also enter it when LegalWork asks: when the assistant builds an app that needs a key, or when an app needs one you have not entered yet, a form opens in the chat or over the app with the same fields. The key goes from there straight into LegalWork's encrypted store; neither the assistant nor the app sees it, and the assistant never asks for a key in the chat itself.
 - **Change** a key: choose **Change**. Leave the value empty to keep it and only change where it may be sent.
 - **Remove** a key: choose **Remove** and confirm on the page. The app cannot reach the service with it until you enter a value again.
 - On an app you published, **Share with firm** gives your key to colleagues who use the app, and **Stop sharing** takes it back: they then enter their own. A key your firm provides shows **Provided by your firm**; only the colleague who published the app changes it.

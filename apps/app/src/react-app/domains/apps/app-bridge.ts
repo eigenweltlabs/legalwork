@@ -28,6 +28,12 @@ export type AppBridgeHost = {
   askAssistant: (prompt: string) => boolean;
   /** Something was written through this bridge: a record, a task or a calendar entry. */
   onSaved: (area: AppDataArea) => void;
+  /**
+   * Asks the member, in LegalWork's own form beside the app, for one of the app's
+   * secrets that has no value yet; true once one is saved. Absent where nobody can
+   * be asked, such as a hidden check mount.
+   */
+  requestSecret?: (name: string) => Promise<boolean>;
 };
 
 /** What the schema read answers, as far as apps need it. */
@@ -313,7 +319,17 @@ export function createAppBridge(host: AppBridgeHost) {
         const params = AppBridgeParams["web.fetch"].parse(request.params);
         // A hidden check mount reads, but sends nothing that could change something elsewhere.
         if (params.method !== "GET" && params.method !== "HEAD") requireLive();
-        return reply(AppBridgeResults["web.fetch"], await client.appData(app.id, "/web", { method: "POST", body: params }));
+        // A key the member has not entered yet: LegalWork asks them for it beside the app, once per key, then sends the request again.
+        const asked = new Set<string>();
+        for (;;) {
+          try {
+            return reply(AppBridgeResults["web.fetch"], await client.appData(app.id, "/web", { method: "POST", body: params }));
+          } catch (error) {
+            const missing = error instanceof LegalworkServerError && error.code === "app_secret_missing" ? z.object({ name: z.string() }).safeParse(error.details).data?.name : undefined;
+            if (missing === undefined || asked.has(missing) || !host.requestSecret || !(await host.requestSecret(missing))) throw error;
+            asked.add(missing);
+          }
+        }
       }
     }
   }

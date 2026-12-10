@@ -121,10 +121,11 @@ loaded with `legalwork_skill_load`, `name="legalwork-apps"`; never read the file
   server sends; it needs no `internet`. Declare each key it needs in `app.json` under `secrets`, with a name in
   capitals (`PEP_API_KEY`), what the member enters, and the hosts it is sent to; write `secret("PEP_API_KEY")` where
   the request needs it. A key works only in `web.fetch`: in a `fetch` of the app's own, `secret()` is the placeholder
-  `{{secrets.PEP_API_KEY}}`, never the value. You never see a key's value, and you never ask the user for one in the
-  chat or in the app, nor write one into a file: the user enters it on the app's page in the App library.
-  `legalwork_app_list` says which keys are entered. When a call rejects with `secret_missing`, the app tells the user
-  which key to add there.
+  `{{secrets.PEP_API_KEY}}`, never the value. You never see a key's value. When a key is not entered yet
+  (`legalwork_app_list` says so) or the user says one is wrong, call `legalwork_app_secret_request`: LegalWork asks
+  the user in a secure card in the chat and tells you only whether a key is entered now. Never ask for a key in the chat, never
+  build a field for one into the app, and never write one into a file. When the app's `web.fetch` needs a key that
+  is missing, LegalWork asks the user beside the app and sends the request once it is entered.
 - **No storage:** no `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`. Keep what the user is doing
   in React state and everything that must last in Back Office records.
 - **Permissions:** list every object the code touches under `permissions.backOffice`: `read` for reading, `write`
@@ -258,7 +259,7 @@ ask for exactly this: "fill the form from this PDF" with the app open. Build so 
   calendar are missing from `permissions`), `forbidden` (the user may not do this), `invalid` (Back Office refused
   the values, or the deadline calculator the facts: show `message`), `conflict` (a calendar entry was saved
   elsewhere since the app read it), `not_found`, `unavailable` (not now, or not here: `ui.askAssistant` outside a
-  project), `secret_missing` (`web.fetch` needs a key the user has not entered yet: `details.name`). Show such
+  project), `secret_missing` (`web.fetch` needs a key the user did not enter when LegalWork asked: `details.name`). Show such
   errors in the app; `RecordForm` already does.
 - `update()` throws `ConflictError` only when someone else changed the same fields since the app read them. Its
   `current` is the record as it is now: show it and let the user decide.
