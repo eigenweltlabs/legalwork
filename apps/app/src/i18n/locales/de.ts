@@ -4307,6 +4307,7 @@ const de = {
   "composer.live_transcript_stopped": "Teilen des Live-Transkripts beendet",
   "composer.steer": "Senden",
   "composer.steer_hint": "Jetzt senden, der Agent passt sich während der Aufgabe an",
+  "composer.steer_or_queue_hint": "Jetzt senden, der Agent passt sich während der Aufgabe an. {shortcut} reiht die Nachricht stattdessen ein.",
   "composer.add_to_queue": "Einreihen",
   "composer.edit_queued": "Nachricht bearbeiten",
   "composer.editing_queued": "In Bearbeitung",

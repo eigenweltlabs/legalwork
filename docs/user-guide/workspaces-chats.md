@@ -78,7 +78,7 @@ If the reply cannot continue, for example because the automatic attempts ran out
 
 ### Steer with a queued message
 
-While a chat is working, normal sends stay in the editable queue above the composer. To have a pending message considered sooner, choose **Steer** beside it. The agent receives it at the next model step, without stopping the current task or cancelling its tools. If the task has just finished, the message becomes the next input instead.
+While a chat is working, pressing Enter or **Send** steers it: the agent receives your message at the next model step, without stopping the current task. To wait until the task finishes instead, press Cmd+Enter on a Mac or Ctrl+Enter on Windows (or hold that key while clicking **Send**). The message then stays in the editable queue above the composer. Slash commands and messages you edit in the queue always wait their turn. To have a queued message considered sooner, choose **Steer** beside it. The agent receives it at the next model step, without stopping the current task or cancelling its tools. If the task has just finished, the message becomes the next input instead.
 
 Steer keeps the active chat's model and agent, even if you selected different ones when saving that queued message. Its attachments, references and context are included. Other queued messages keep their order. You can Steer one message while the queue is paused; the rest remain paused.
 

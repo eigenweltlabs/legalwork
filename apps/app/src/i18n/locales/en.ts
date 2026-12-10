@@ -4268,6 +4268,7 @@ export default {
   "composer.live_transcript_stopped": "Stopped sharing the live transcript",
   "composer.steer": "Send",
   "composer.steer_hint": "Send now — the agent will adjust mid-task",
+  "composer.steer_or_queue_hint": "Send now; the agent adjusts mid-task. {shortcut} adds it to the queue instead.",
   "composer.add_to_queue": "Queue",
   "composer.edit_queued": "Edit queued message",
   "composer.editing_queued": "Editing",

@@ -1235,13 +1235,17 @@ export function SessionSurface(props: SessionSurfaceProps) {
   }, [buildDraft, clearComposerSession, props.onDraftChange, props.sessionId]);
 
   const queueFailure = (error: unknown) => toast.error(t("composer.queue_failed"), { description: error instanceof Error ? error.message : String(error) });
-  const queueDraft = async (text: string) => {
+  /** `steer` delivers a plain message into the running task instead of waiting behind it. */
+  const queueDraft = async (text: string, steer = false) => {
     if (props.assistantOnboarding?.state.needed && props.assistantOnboarding.state.step === "avatar") return;
     if ((!text && attachments.length === 0) || queueSubmitting.current) return;
     handleDismissPromptSuggestion();
     queueSubmitting.current = true; setQueueSaving(true);
     const editor = useComposerStateStore.getState().sessions[props.sessionId] ?? { draft: text, attachments, mentions, pasteParts };
+    // Saving an edited queue entry keeps it queued; only a new message steers.
+    const steering = steer && chatStreaming && !editor.queuedDraftId;
     let outgoingId: string | undefined;
+    let steerable = false;
     try {
       await submitComposerDraft(props.sessionId, editor, async () => {
         const localDraft = buildDraft(text, attachments);
@@ -1255,6 +1259,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
         if (useAssistantOutgoingMessages.getState().entries.some(entry => entry.queueId === outgoingId))
           addAssistantOutgoingMessage(outgoingScope, outgoingId, prepared.draft);
         await sharedQueue.enqueue(prepared.draft, async queue => { await props.onSendDraft(prepared.draft, props.sessionId, { queue }); }, { ...editor, mentions: prepared.mentions }, outgoingId);
+        // Slash commands and shell runs cannot join a running task; they wait their turn.
+        steerable = prepared.draft.mode === "prompt" && !prepared.draft.command;
         preparedProjectDraft.current = null;
         appendComposerHistory(props.sessionId, text);
       }, () => {
@@ -1266,9 +1272,10 @@ export function SessionSurface(props: SessionSurfaceProps) {
       toast.error(t("composer.send_failed_restored"), { description: error instanceof Error ? error.message : String(error) });
     }
     finally { queueSubmitting.current = false; setQueueSaving(false); }
+    if (steering && steerable && outgoingId) await steerQueuedDraft(outgoingId);
   };
   const handleQueue = () => queueDraft(draft.trim());
-  const handleSend = handleQueue;
+  const handleSend = (options?: { queue?: boolean }) => queueDraft(draft.trim(), !options?.queue);
   const removeQueuedDraft = (id: string) => { void sharedQueue.remove(id).then(() => removeAssistantOutgoingMessage(id)).catch(queueFailure); };
   const steerQueuedDraft = async (id: string) => { await sharedQueue.steer(id).catch(queueFailure); };
   const editQueuedDraft = (id: string) => { void sharedQueue.edit(id).then(() => window.dispatchEvent(new Event("legalwork:focusPrompt"))).catch(queueFailure); };
