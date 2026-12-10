@@ -201,10 +201,10 @@ type TabDropZoneProps = {
 const ViewPanel = React.lazy(() => import("../../views/view-panel").then(module => ({ default: module.ViewPanel })));
 const ViewDraftPanel = React.lazy(() => import("../../views/view-panel").then(module => ({ default: module.ViewDraftPanel })));
 
-function TabDropZone({ pane, dragging, edge = false, splitBlocked = false, inset = false, shieldFileDrops = true, workspaceId, onChatDrop, onProjectViewDrop, onProjectItemDrop, onTabInsert, label, onDrop, onFileDrop, className, children }: TabDropZoneProps) {
+export function TabDropZone({ pane, dragging, edge = false, splitBlocked = false, inset = false, shieldFileDrops = true, workspaceId, onChatDrop, onProjectViewDrop, onProjectItemDrop, onTabInsert, label, onDrop, onFileDrop, className, children }: TabDropZoneProps) {
   const [over, setOver] = React.useState<{ pane: ViewerPane; file: boolean; split: DocumentDropEdge | null } | null>(null);
-  const [dragActive, setDragActive] = React.useState(false);
   const zone = React.useRef<HTMLDivElement>(null);
+  const shield = React.useRef<HTMLDivElement>(null);
   const accepts = dragging !== null && (edge || dragging.pane !== pane);
 
   React.useEffect(() => {
@@ -254,25 +254,34 @@ function TabDropZone({ pane, dragging, edge = false, splitBlocked = false, inset
       // lone tab that can relocate even at the cap; the store decides atomically.
       data.dropEffect = file ? "copy" : split && splitBlocked && dragging ? "none" : "move";
     };
-    const stop = () => { setOver(null); clearInsertion(); setDragActive(false); };
+    const hideShield = () => { if (shield.current) shield.current.hidden = true; };
+    const stop = () => { hideShield(); setOver(null); clearInsertion(); };
     const leave = (event: DragEvent) => {
       if (!(event.relatedTarget instanceof Node) || !element.contains(event.relatedTarget)) { setOver(null); clearInsertion(); }
     };
     // Arm before the pointer reaches a PDF/HTML iframe: events inside its
     // document cannot bubble to this pane. Text/link drags keep their usual path.
     const start = (event: DragEvent) => {
+      const overlay = shield.current;
       const data = event.dataTransfer;
+      if (!overlay || !data) return;
       // Covering the source during dragstart can cancel Chromium's native drag.
       if (event.type === "dragstart" && event.target instanceof Node && element.contains(event.target)) return;
-      if (inset && data && ((onFileDrop && shieldFileDrops && hasViewerFileDrag(data)) || data.types.includes(TAB_DRAG_TYPE) || (workspaceId && onChatDrop && acceptsSessionsDrag(data, workspaceId)) || (workspaceId && onProjectViewDrop && acceptsProjectViewDrag(data, workspaceId)) || (workspaceId && onProjectItemDrop && acceptsProjectItemDrag(data, workspaceId)))) setDragActive(true);
+      if ((onFileDrop && shieldFileDrops && hasViewerFileDrag(data)) || data.types.includes(TAB_DRAG_TYPE) || (workspaceId && onChatDrop && acceptsSessionsDrag(data, workspaceId)) || (workspaceId && onProjectViewDrop && acceptsProjectViewDrag(data, workspaceId)) || (workspaceId && onProjectItemDrop && acceptsProjectItemDrag(data, workspaceId))) overlay.hidden = false;
     };
     const leaveWindow = (event: DragEvent) => {
       if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight || event.target === document || event.target === document.documentElement)) stop();
     };
     const cancel = (event: KeyboardEvent) => { if (event.key === "Escape") stop(); };
     const windowDrop = (event: DragEvent) => {
-      if (!(event.target instanceof Node) || !element.contains(event.target)) stop();
+      // Hide the input shield before the destination moves the source tab.
+      // Chromium can omit dragend after that move. Keep the insertion preview
+      // in the destination until its drop handler has read it.
+      if (event.target instanceof Node && element.contains(event.target)) hideShield();
+      else stop();
     };
+    // Regular pointer events resume after native dragging has ended.
+    const resumePointerInput = () => { if (shield.current?.hidden === false) stop(); };
     const drop = (event: DragEvent) => {
       const data = event.dataTransfer;
       const tabId = data?.getData(TAB_DRAG_TYPE);
@@ -318,6 +327,7 @@ function TabDropZone({ pane, dragging, edge = false, splitBlocked = false, inset
     window.addEventListener("dragleave", leaveWindow, true);
     window.addEventListener("dragend", stop, true);
     window.addEventListener("drop", windowDrop, true);
+    window.addEventListener("pointermove", resumePointerInput, true);
     window.addEventListener("blur", stop);
     window.addEventListener("keydown", cancel);
     return () => {
@@ -331,15 +341,16 @@ function TabDropZone({ pane, dragging, edge = false, splitBlocked = false, inset
       window.removeEventListener("dragleave", leaveWindow, true);
       window.removeEventListener("dragend", stop, true);
       window.removeEventListener("drop", windowDrop, true);
+      window.removeEventListener("pointermove", resumePointerInput, true);
       window.removeEventListener("blur", stop);
       window.removeEventListener("keydown", cancel);
     };
-  }, [accepts, edge, splitBlocked, dragging?.pane, dragging?.id, inset, shieldFileDrops, workspaceId, onChatDrop, onProjectViewDrop, onProjectItemDrop, onTabInsert, pane, onDrop, onFileDrop]);
+  }, [accepts, edge, splitBlocked, dragging?.pane, dragging?.id, shieldFileDrops, workspaceId, onChatDrop, onProjectViewDrop, onProjectItemDrop, onTabInsert, pane, onDrop, onFileDrop]);
 
   return (
     <div ref={zone} data-document-drop-pane={inset ? pane : undefined} className={cn("relative", className)}>
       {children}
-      {dragActive && <div aria-hidden data-viewer-drop-overlay data-viewer-drag-shield className="absolute inset-0 z-30" />}
+      {inset && <div ref={shield} aria-hidden hidden data-viewer-drop-overlay data-viewer-drag-shield className="absolute inset-0 z-30" />}
       {over ? (
         <div
           aria-hidden
@@ -957,7 +968,9 @@ function SidePanelContent({
   const [draggingTabId, setDraggingTabId] = React.useState<string | null>(null);
   const [tabNotice, setTabNotice] = React.useState("");
   React.useEffect(() => {
+    let dropCleanup: number | undefined;
     const start = (event: DragEvent) => {
+      window.clearTimeout(dropCleanup);
       const id = projectId ?? workspaceId;
       const view = id && event.dataTransfer ? readProjectViewDrag(event.dataTransfer, id) : null;
       // An already-open page is a move, including relocation at the pane limit.
@@ -967,16 +980,27 @@ function SidePanelContent({
       else if (item) setDraggingTabId(item.id);
       else if (chats.length === 1) setDraggingTabId(`chat:${chats[0]}`);
     };
-    const stop = () => setDraggingTabId(null);
+    const stop = () => {
+      window.clearTimeout(dropCleanup);
+      dropCleanup = undefined;
+      setDraggingTabId(null);
+    };
+    const afterDrop = () => {
+      window.clearTimeout(dropCleanup);
+      dropCleanup = window.setTimeout(stop);
+    };
     const cancel = (event: KeyboardEvent) => { if (event.key === "Escape") stop(); };
     window.addEventListener("dragstart", start);
-    // Keep the source until the destination has handled drop. Clearing it in
-    // window capture makes tab-strip insertion fall back to opening at the end.
+    // Keep the source through drop dispatch so the destination can insert it at
+    // the requested position, then reset it even when the source has unmounted.
+    window.addEventListener("drop", afterDrop, true);
     window.addEventListener("dragend", stop, true);
     window.addEventListener("blur", stop);
     window.addEventListener("keydown", cancel);
     return () => {
+      window.clearTimeout(dropCleanup);
       window.removeEventListener("dragstart", start);
+      window.removeEventListener("drop", afterDrop, true);
       window.removeEventListener("dragend", stop, true);
       window.removeEventListener("blur", stop);
       window.removeEventListener("keydown", cancel);
