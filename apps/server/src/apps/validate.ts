@@ -10,7 +10,7 @@ import { issue } from "./issues.js";
 import {
   APP_ALLOWED_IMPORTS, APP_ASSET_EXTENSIONS, APP_CODE_EXTENSIONS, APP_ICON_MAX_BYTES, APP_KIT_EXPORTS, APP_KIT_MODULE,
   APP_MANIFEST_FILE, APP_MAX_BYTES, APP_MAX_FILES, AppManifestSchema, AppPathSchema, appCanRead, appCanWrite, appMay,
-  appModelAdditions, appReadableObjects, nearestKitExports, resolveAppImport, type AppArea, type AppIconStyle, type AppIssue, type AppManifest,
+  appModelAdditions, appReadableObjects, appSecretNames, appSecretPlaceholder, nearestKitExports, resolveAppImport, type AppArea, type AppIconStyle, type AppIssue, type AppManifest,
 } from "./schema.js";
 
 export { APP_ISSUE_CODES } from "./issues.js";
@@ -27,7 +27,7 @@ export type AppValidation =
   | (Checked & { ok: false })
   | { ok: true; manifest: AppManifest; files: AppFile[]; bundle: string; icon: string; iconStyle: AppIconStyle; digest: string; issues: AppIssue[] };
 
-const REFERENCE = "The legalwork-apps skill's references/contract.md has the full reference.";
+const REFERENCE = 'Read the full reference with legalwork_skill_read, name "legalwork-apps", path "references/contract.md".';
 const EXTENSIONS: readonly string[] = [...APP_CODE_EXTENSIONS, ...APP_ASSET_EXTENSIONS];
 const ALLOWED_IMPORTS: readonly string[] = APP_ALLOWED_IMPORTS;
 const SKIPPED_FOLDERS: Record<string, string> = {
@@ -339,8 +339,8 @@ function recordUses({ path: file, code, masked }: AppModule): { objects: ObjectU
   return { objects, fields, shown };
 }
 
-/** What cannot work in the app's frame: it has no storage and no network. */
-function sandboxIssues(module: AppModule): AppIssue[] {
+/** What cannot work in the app's frame: it has no storage, loads nothing from a URL, and has no network unless app.json sets permissions.internet. */
+function sandboxIssues(module: AppModule, internet: boolean): AppIssue[] {
   const issues: AppIssue[] = [];
   const { path: file, code, masked } = module;
   for (const match of masked.matchAll(/(?<![.\w$])(?:(?:window|globalThis|self)\s*\.\s*)?(localStorage|sessionStorage|indexedDB)\b(?!\s*:)|(?<![.\w$])document\s*\.\s*(cookie)\b/g)) {
@@ -350,32 +350,51 @@ function sandboxIssues(module: AppModule): AppIssue[] {
       hint: "Keep what the user is doing in React state, and everything that must last in Back Office records (db.table(…)).",
     }));
   }
-  const network = (what: string, index: number) => issues.push(issue("network_blocked", `${file} uses ${what}. Apps have no network, so this fails.`, {
-    file, line: lineOf(code, index), hint: "An app's data comes from Back Office through db and the record hooks. Remove the network call.",
+  const network = (what: string, index: number) => issues.push(issue("network_blocked", `${file} uses ${what}. The app has no internet access, so this fails.`, {
+    file, line: lineOf(code, index),
+    hint: `An app's data comes from Back Office through db and the record hooks. If the app needs another service's data (a public API, for example), set "internet": true under permissions in ${APP_MANIFEST_FILE}; the member sees that in the App Store. A request that needs an API key goes through web.fetch from the kit instead, with the key declared under secrets. Otherwise remove the call.`,
   }));
-  for (const match of masked.matchAll(/(?<![.\w$])(?:(?:window|globalThis|self)\s*\.\s*)?(fetch)\s*\(|(?<![.\w$])(XMLHttpRequest|WebSocket|EventSource)\b|(?<![\w$])navigator\s*\.\s*(sendBeacon)\b/g))
-    network(match[1] ?? match[2] ?? match[3] ?? "the network", match.index);
-  // <img src="https://…"> compiles to { src: "https://…" }; image.src = "https://…" assigns it.
+  if (!internet) {
+    for (const match of masked.matchAll(/(?<![.\w$])(?:(?:window|globalThis|self)\s*\.\s*)?(fetch)\s*\(|(?<![.\w$])(XMLHttpRequest|WebSocket|EventSource)\b|(?<![\w$])navigator\s*\.\s*(sendBeacon)\b/g))
+      network(match[1] ?? match[2] ?? match[3] ?? "the network", match.index);
+  }
+  // <img src="https://…"> compiles to { src: "https://…" }; image.src = "https://…" assigns it. Not even an app with internet access loads one.
   for (const match of masked.matchAll(/(?<![\w$])(src|srcSet|poster)\s*(?::|=(?!=))\s*(?=["'`])/g)) {
     const url = literalAt(code, match.index + match[0].length)?.value ?? "";
-    if (/^\s*(?:https?:)?\/\//i.test(url)) network(`${url} as ${match[1]}`, match.index);
+    if (!/^\s*(?:https?:)?\/\//i.test(url)) continue;
+    issues.push(issue("network_blocked", `${file} uses ${url} as ${match[1]}. An app's frame loads images and media only from the app's own files, so this fails.`, {
+      file, line: lineOf(code, match.index),
+      hint: internet
+        ? "Put the file into the app's folder and import it, or embed it as a data: URL. To show an image from another service, request it with fetch and show it as a blob: URL (URL.createObjectURL)."
+        : "Put the file into the app's folder and import it, or embed it as a data: URL.",
+    }));
   }
   return issues;
 }
 
 /** Values packed into one text, where each belongs in a field of its own. */
-function packedValueIssues({ path: file, code, masked }: AppModule): AppIssue[] {
-  return [...masked.matchAll(/(?<![.\w$])JSON\s*\.\s*(stringify|parse)\s*\(/g)].map((match) =>
+function packedValueIssues({ path: file, code, masked, kitImports }: AppModule): AppIssue[] {
+  // A request to another service sends its body as text: `body: JSON.stringify(…)` in web.fetch packs nothing kept.
+  const requests = kitImports.some((taken) => taken.name === "web");
+  return [...masked.matchAll(/(?<![.\w$])JSON\s*\.\s*(stringify|parse)\s*\(/g)]
+    .filter((match) => !(requests && match[1] === "stringify" && /(?<![\w$])body\s*:\s*$/.test(masked.slice(Math.max(0, match.index - 40), match.index))))
+    .map((match) =>
     issue("values_packed", `${file} uses JSON.${match[1]}. If this packs what the user entered into one Back Office field, or reads such a field, the values cannot be searched, filtered, shown or edited in Back Office.`, {
       file, line: lineOf(code, match.index),
       hint: "Declare one field per value in data.objects (number, date, select, currency, relation, …) and save them as separate values. A saved scenario or template is an object with a field per input; a list inside a record is a second object with a relation to its parent, or a textList field.",
     }));
 }
 
+function secretUndeclared(file: string, name: string, line: number): AppIssue {
+  return issue("secret_undeclared", `${file} uses the secret "${name}", which ${APP_MANIFEST_FILE} does not declare.`, {
+    file, line, hint: `Add { "name": "${name}", "description": "…", "hosts": ["…"] } under secrets in ${APP_MANIFEST_FILE}, with the host names the secret is sent to. Secret names are capitals, digits and _.`,
+  });
+}
+
 function styleIssues(file: string, text: string): AppIssue[] {
   const css = text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
   // An @import names its URL itself, with or without url(): one issue for it.
-  return [...css.matchAll(/@import\b[^;]*|url\(\s*["']?(?!data:|#)/gi)].map((match) => issue("network_blocked", `${file} loads something with ${match[0].startsWith("@") ? "@import" : "url()"}. Apps have no network, so this fails.`, {
+  return [...css.matchAll(/@import\b[^;]*|url\(\s*["']?(?!data:|#)/gi)].map((match) => issue("network_blocked", `${file} loads something with ${match[0].startsWith("@") ? "@import" : "url()"}. An app's styles load nothing from a URL, so this fails.`, {
     file, line: lineOf(css, match.index),
     hint: "Import further .css files from a module (import \"./other.css\") and embed images as data: URLs or inline SVG.",
   }));
@@ -513,7 +532,7 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
           : `${near.length ? `Did you mean ${near.join(", ")}? ` : ""}${REFERENCE.replace("the full reference", "every export with its signature")}`,
       }));
     }
-    issues.push(...(module.kind === "code" ? [...sandboxIssues(module), ...packedValueIssues(module)] : []));
+    issues.push(...(module.kind === "code" ? [...sandboxIssues(module, manifest?.permissions.internet ?? false), ...packedValueIssues(module)] : []));
   }
   for (const file of files) if (extensionOf(file.path) === ".css") issues.push(...styleIssues(file.path, file.content.toString("utf8")));
   for (const [path, problems] of brokenJson) {
@@ -576,6 +595,19 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
           ? `Set "${use.area}": "write" under permissions in ${APP_MANIFEST_FILE}.`
           : `Set "${use.area}": "read" under permissions in ${APP_MANIFEST_FILE} (or "write" if the app also changes ${them}).`,
       }));
+    }
+    const declared = new Set(manifest.secrets.map((secret) => secret.name));
+    for (const module of modules.filter((each) => each.kind === "code")) {
+      // Only the kit's secret(): a function of the app's own of that name is none of LegalWork's business.
+      const kit = module.kitImports.some((taken) => taken.name === "secret");
+      // Compiled, the call reads `_appkit.secret.call(void 0, "NAME")`.
+      for (const match of kit ? module.masked.matchAll(/(?<![\w$])secret\s*(?:\.\s*call\s*\(\s*void\s+0\s*,|\()\s*(?=["'`])/g) : []) {
+        const name = literalAt(module.code, match.index + match[0].length)?.value;
+        if (name !== undefined && !declared.has(name)) issues.push(secretUndeclared(module.path, name, lineOf(module.code, match.index)));
+      }
+      for (const name of appSecretNames(module.code)) {
+        if (!declared.has(name)) issues.push(secretUndeclared(module.path, name, lineOf(module.code, module.code.indexOf(appSecretPlaceholder(name)))));
+      }
     }
     if (options.model) issues.push(...modelIssues(manifest, options.model, uses.flatMap((each) => each.fields), uses.flatMap((each) => each.shown)));
     else {

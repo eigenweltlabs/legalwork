@@ -142,12 +142,14 @@ test("an app opens on a page inside the library: no dialog, and its questions ar
   expect(title(page(library("/apps?view=installed&app=local:gone", { apps: [KYC] })))).toBe("Installed");
 });
 
-test("an app's page says what the app may touch: Back Office objects, tasks and the calendar, and nothing where it asks for nothing", () => {
+test("an app's page says what the app may touch: Back Office objects, tasks, the calendar and the internet, and nothing where it asks for nothing", () => {
   const access = (html: string) => {
     const section = /<h2[^>]*>Access<\/h2>([\s\S]*?)<\/section>/.exec(html)?.[1];
     return section === undefined ? null : [...section.matchAll(/<dt[^>]*>([^<]*)<\/dt><dd[^>]*>([\s\S]*?)<\/dd>/g)].map(([, label, value]) => [label, (value ?? "").replace(/<[^>]+>/g, "|").replace(/\|+/g, "|").replace(/^\||\|$/g, "")]);
   };
-  const open = (permissions: AppSummary["permissions"]) => page(library("/apps?view=installed&app=local:deadline-tracker", { apps: [app("deadline-tracker", { name: "Deadline tracker", category: "deadlines", permissions })] }));
+  const open = (permissions: Omit<AppSummary["permissions"], "internet"> & { internet?: boolean }) =>
+    page(library("/apps?view=installed&app=local:deadline-tracker", { apps: [app("deadline-tracker", { name: "Deadline tracker", category: "deadlines", permissions: { internet: false, ...permissions } })] }));
+  const facts = (html: string) => html.slice(0, html.indexOf("<section"));
 
   expect(access(open({ backOffice: { read: ["matters"], write: ["people"] }, tasks: "write", calendar: "write" }))).toEqual([
     ["Back Office", "Creates and changes: people|Reads: matters"],
@@ -160,7 +162,13 @@ test("an app's page says what the app may touch: Back Office objects, tasks and 
   ]);
   expect(access(open({ backOffice: { read: ["matters"], write: [] }, tasks: "none", calendar: "none" }))).toEqual([["Back Office", "Reads: matters"]]);
   // An app that only calculates asks for nothing, and its page has no such section.
-  expect(access(open({ backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" }))).toBeNull();
+  const nothing = open({ backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" });
+  expect(access(nothing)).toBeNull();
+  expect(facts(nothing)).not.toContain(">Internet<");
+  // Internet access shows among the facts at the top, and what it means under Access.
+  const online = open({ backOffice: { read: [], write: [] }, tasks: "none", calendar: "none", internet: true });
+  expect(access(online)).toEqual([["Internet", "Loads data from the internet and can send data from the app there"]]);
+  expect(facts(online)).toMatch(/>Internet<\/dt>[\s\S]*?<svg[\s\S]*?>Has access<\/dd>/);
 });
 
 test("the member names their own apps on the app's page: the saved ones and the previews, never the firm's or LegalWork's own", () => {

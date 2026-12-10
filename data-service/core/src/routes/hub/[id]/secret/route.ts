@@ -2,7 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../../../db/client.ts";
 import { dataDirMembers, hubItems, hubSecrets } from "../../../../db/schema.ts";
-import { KIND_FEATURE } from "../../../../hub/kinds.ts";
+import { KIND_FEATURE, carriesSecret } from "../../../../hub/kinds.ts";
 import { HUB_MAX_SECRET_BYTES, HUB_MAX_SECRET_REQUEST_BYTES } from "../../../../hub/limits.ts";
 import { HubRequestBodyError, readLimitedJson } from "../../../../hub/request.ts";
 import {
@@ -64,8 +64,8 @@ async function POSTWithDatabase(req: Request, { params }: RouteParams) {
     if (Buffer.byteLength(body.data.secret, "utf8") > HUB_MAX_SECRET_BYTES) {
       return new Response("shared credential too large (64 KiB max)", { status: 413 });
     }
-    if (item.kind !== "mcp" && item.kind !== "integration") {
-      return new Response("credentials may only be attached to MCP integrations", { status: 400 });
+    if (!carriesSecret(item.kind)) {
+      return new Response("credentials may only be attached to MCP integrations and apps", { status: 400 });
     }
 
     const allowInput = body.data.allow ?? "all";

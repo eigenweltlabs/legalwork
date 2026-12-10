@@ -1,6 +1,6 @@
 import type { AppErrorCode, AppRecord } from "../types";
 
-const CODES: readonly AppErrorCode[] = ["scope", "forbidden", "not_found", "conflict", "invalid", "dry_run", "unavailable", "bad_request", "unknown"];
+const CODES: readonly AppErrorCode[] = ["scope", "forbidden", "not_found", "conflict", "invalid", "dry_run", "unavailable", "secret_missing", "bad_request", "unknown"];
 
 export function appErrorCode(value: unknown): AppErrorCode {
   return CODES.find((code) => code === value) ?? "unknown";

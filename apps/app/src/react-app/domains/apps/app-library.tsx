@@ -2,14 +2,15 @@ import { useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AppWindow, ArrowDownToLine, BookOpen, Briefcase, Building2, Calculator, CalendarClock, Check, ChevronRight, ClipboardList, FileText,
-  LayoutGrid, Loader2, Pencil, Plus, Receipt, Search, Shapes, ShieldCheck, Sparkles, Star, Trash2, Undo2, Upload, Users, type LucideIcon,
+  Globe, KeyRound, LayoutGrid, Loader2, Pencil, Plus, Receipt, Search, Shapes, ShieldCheck, Sparkles, Star, Trash2, Undo2, Upload, Users, type LucideIcon,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { APP_CATEGORIES, APP_NAME_MAX, publication, type AppCategory, type AppDraft, type AppSummary } from "@legalwork/types/apps";
+import { APP_CATEGORIES, APP_NAME_MAX, publication, type AppCategory, type AppDraft, type AppSecretState, type AppSummary } from "@legalwork/types/apps";
 import type { AssistantIcon } from "@legalwork/types/main-assistant";
 
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
@@ -17,7 +18,7 @@ import { cn } from "@/lib/utils";
 import { isAppPinned, pinApp, unpinApp, useShellConfig } from "../../shell/shell-config";
 import { AppTile, GlyphTile, appTileColor, appTileStops, type AppTileColor, type AppTileSize } from "./app-icon";
 import { BuiltinAppIcon } from "./app-picker";
-import { refreshApps, useAppMutations, useApps, useFirmApps } from "./app-queries";
+import { refreshApps, useAppMutations, useAppSecretMutations, useAppSecrets, useApps, useFirmApps } from "./app-queries";
 import { AppIssueList } from "./app-states";
 import { categoryCounts, firmStore, installedApps, itemApp, matchesSearch, needsAttention, searchable, storeItems, type FirmItem, type StoreItem } from "./app-store";
 import { BUILTIN_APPS, useUnavailableBuiltinApps, type BuiltinAppKey } from "./builtin-apps";
@@ -62,6 +63,7 @@ type View = (typeof VIEWS)[number];
 
 /** What the library can do with an item; rows, the featured app and an app's own page all act through this. */
 type StoreActions = {
+  client: LegalworkServerClient | null;
   assistantIcon?: AssistantIcon;
   open: (item: StoreItem) => (() => void) | null;
   show: (item: StoreItem) => void;
@@ -69,7 +71,8 @@ type StoreActions = {
   save: (draft: AppDraft) => void;
   discard: (draft: AppDraft) => void;
   setAdded: (item: FirmItem, added: boolean) => void;
-  publish: (app: AppSummary) => void;
+  /** Publishes the app, with the values of the secrets named. */
+  publish: (app: AppSummary, secrets: string[]) => void;
   unpublish: (app: AppSummary) => void;
   remove: (app: AppSummary) => void;
   /** The member's own name for their app or preview. */
@@ -133,6 +136,7 @@ export function AppLibrary({ client, workspaceId, assistantIcon, openBuiltin }: 
   };
 
   const actions: StoreActions = {
+    client,
     assistantIcon,
     open: (item) => {
       if (item.kind === "builtin") return openBuiltin[item.builtin.key] ?? null;
@@ -143,11 +147,11 @@ export function AppLibrary({ client, workspaceId, assistantIcon, openBuiltin }: 
     busy: (item) => (item.kind === "firm" ? setFirmAppAdded.isPending && setFirmAppAdded.variables?.hubId === item.firm.hubId
       : item.kind === "preview" || item.kind === "local" ? (saveDraft.isPending && saveDraft.variables === (item.draft?.id ?? "")) || (discardDraft.isPending && discardDraft.variables === (item.draft?.id ?? ""))
         || (rename.isPending && rename.variables?.id === (item.kind === "local" ? item.app.id : item.draft.id))
-        || (item.kind === "local" && ((share.isPending && share.variables === item.app.id) || (unshare.isPending && unshare.variables === item.app.id) || (remove.isPending && remove.variables === item.app.id))) : false),
+        || (item.kind === "local" && ((share.isPending && share.variables?.id === item.app.id) || (unshare.isPending && unshare.variables === item.app.id) || (remove.isPending && remove.variables === item.app.id))) : false),
     save: (draft) => saveDraft.mutate(draft.id, { onSuccess: () => toast.success(t("apps.preview.saved", { name: draft.name })), onError: failed }),
     discard: (draft) => discardDraft.mutate(draft.id, { onSuccess: () => toast(t("apps.preview.discarded")), onError: failed }),
     setAdded: (item, added) => setFirmAppAdded.mutate({ hubId: item.firm.hubId, added }, { onError: failed }),
-    publish: (app) => share.mutate(app.id, { onSuccess: () => toast.success(t(app.hub ? "apps.republish_done" : "apps.publish_done", { name: app.name })), onError: failed }),
+    publish: (app, secrets) => share.mutate({ id: app.id, secrets }, { onSuccess: () => toast.success(t(app.hub ? "apps.republish_done" : "apps.publish_done", { name: app.name })), onError: failed }),
     unpublish: (app) => unshare.mutate(app.id, { onSuccess: () => toast.success(t("apps.unpublish_done", { name: app.name })), onError: failed }),
     remove: (app) => remove.mutate(app.id, {
       onSuccess: () => {
@@ -409,11 +413,12 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 /** A question asked where the member is looking, in place of a dialog over the page. */
-function Confirm({ title, body, action, destructive, onConfirm, onCancel }: { title: string; body: string; action: string; destructive?: boolean; onConfirm: () => void; onCancel: () => void }) {
+function Confirm({ title, body, action, destructive, onConfirm, onCancel, children }: { title: string; body: string; action: string; destructive?: boolean; onConfirm: () => void; onCancel: () => void; children?: ReactNode }) {
   return (
     <div role="group" aria-label={title} className="rounded-2xl border border-border bg-muted/40 p-4">
       <p className="text-sm font-medium">{title}</p>
       <p className="mt-1 max-w-prose text-sm leading-relaxed text-muted-foreground">{body}</p>
+      {children}
       <div className="mt-3 flex flex-wrap gap-2">
         <Button autoFocus variant={destructive ? "destructive" : "default"} size="sm" className="rounded-full px-4" onClick={onConfirm}>{action}</Button>
         <Button variant="ghost" size="sm" className="rounded-full px-4" onClick={onCancel}>{t("common.cancel")}</Button>
@@ -455,12 +460,35 @@ const PUBLICATION = {
 
 function Publishing({ app, actions, busy, asking, ask }: { app: AppSummary; actions: StoreActions; busy: boolean; asking: boolean; ask: (yes: boolean) => void }) {
   const state = publication(app);
+  const { secrets } = useAppSecrets(actions.client, app.secrets.length ? app.id : null);
+  // The member chooses each time; what the firm already has is ticked.
+  const [sharing, setSharing] = useState<string[] | null>(null);
+  const ticked = sharing ?? app.hub?.secrets ?? [];
+  const close = () => { setSharing(null); ask(false); };
   if (asking) {
     return (
       <Section title={t("apps.publish.title")}>
         <Confirm title={t(app.hub ? "apps.republish_confirm_title" : "apps.publish_confirm_title", { name: app.name })}
           body={t(app.hub ? "apps.republish_confirm_body" : "apps.publish_confirm_body", { version: app.version })} action={t(app.hub ? "apps.republish" : "apps.publish")}
-          onConfirm={() => { ask(false); actions.publish(app); }} onCancel={() => ask(false)} />
+          onConfirm={() => { actions.publish(app, ticked.filter((name) => secrets.some((secret) => secret.name === name && secret.source === "own"))); close(); }} onCancel={close}>
+          {secrets.length ? (
+            <fieldset className="mt-3 grid gap-2">
+              <legend className="text-sm font-medium">{t("apps.publish.secrets_title")}</legend>
+              <p className="max-w-prose text-sm leading-relaxed text-muted-foreground">{t("apps.publish.secrets_body")}</p>
+              {secrets.map((secret) => {
+                const entered = secret.source === "own";
+                return (
+                  <label key={secret.name} className={cn("flex items-center gap-2.5 text-sm", !entered && "text-muted-foreground")}>
+                    <Checkbox checked={entered && ticked.includes(secret.name)} disabled={!entered}
+                      onCheckedChange={(checked) => setSharing(checked ? [...ticked, secret.name] : ticked.filter((name) => name !== secret.name))} />
+                    <span className="font-mono text-[13px]">{secret.name}</span>
+                    {entered ? null : <span className="text-xs">{t("apps.publish.secret_not_entered")}</span>}
+                  </label>
+                );
+              })}
+            </fieldset>
+          ) : null}
+        </Confirm>
       </Section>
     );
   }
@@ -496,6 +524,8 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
   const CategoryIcon = item.kind === "builtin" ? null : CATEGORY_ICONS[item.category];
   // Only the member's own apps are theirs to name: the saved ones and the previews an assistant built for them.
   const own = item.kind === "local" ? item.app : item.kind === "preview" ? item.draft : null;
+  // The app whose access keys the member enters here: their own, or the firm's they installed.
+  const keyed = own ?? (item.kind === "firm" ? app : null);
   const name = actions.renaming(item) ?? item.name;
   const giveName = () => {
     const given = (naming ?? "").trim();
@@ -540,6 +570,7 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
         {item.kind !== "builtin" && CategoryIcon ? <Fact label={t("apps.store.fact_category")} note={categoryLabel(item.category)}><CategoryIcon aria-hidden /></Fact> : null}
         <Fact label={t("apps.store.fact_opens")}>{t(opensPage ? (item.kind === "builtin" ? "apps.store.opens_page" : "apps.store.opens_both") : "apps.store.opens_project")}</Fact>
         {app ? <Fact label={t("apps.store.fact_version")}>{app.version}</Fact> : null}
+        {app?.permissions.internet ? <Fact label={t("apps.store.access_internet")} note={t("apps.store.internet_note")}><Globe aria-hidden /></Fact> : null}
         {checked ? (
           <Fact label={t("apps.store.fact_status")}>
             <span aria-hidden className={cn("size-2 shrink-0 rounded-full", checked.health === "ok" ? "bg-green-9" : checked.health === "failing" ? "bg-amber-9" : "bg-muted-foreground/40")} />
@@ -566,7 +597,7 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
         </Section>
       ) : null}
 
-      {app && (reads.length || writes.length || app.permissions.tasks !== "none" || app.permissions.calendar !== "none") ? (
+      {app && (reads.length || writes.length || app.permissions.tasks !== "none" || app.permissions.calendar !== "none" || app.permissions.internet) ? (
         <Section title={t("apps.store.access")}>
           <dl className="grid grid-cols-[minmax(6.5rem,auto)_minmax(0,1fr)] gap-x-5 gap-y-2 text-sm leading-relaxed">
             {reads.length || writes.length ? (
@@ -590,9 +621,17 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
                 <dd>{t(app.permissions.calendar === "write" ? "apps.store.calendar_write" : "apps.store.calendar_read")}</dd>
               </>
             ) : null}
+            {app.permissions.internet ? (
+              <>
+                <dt className="text-muted-foreground">{t("apps.store.access_internet")}</dt>
+                <dd>{t("apps.store.internet")}</dd>
+              </>
+            ) : null}
           </dl>
         </Section>
       ) : null}
+
+      {keyed ? <AppSecrets app={keyed} actions={actions} published={Boolean(local?.hub)} /> : null}
 
       {issues.length ? (
         <Section title={t("apps.health_failing")}>
@@ -616,5 +655,109 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
         </Section>
       ) : null}
     </article>
+  );
+}
+
+/**
+ * The access keys an app uses to reach other services, by name: whether there
+ * is a value, whose it is and where it may be sent. The member enters, changes
+ * and removes values here, and shares the ones of a published app with the
+ * firm or takes them back. A value goes to LegalWork's server and is never
+ * shown again, here or anywhere.
+ */
+function AppSecrets({ app, actions, published }: { app: Pick<AppSummary, "id" | "secrets">; actions: StoreActions; published: boolean }) {
+  const { secrets } = useAppSecrets(actions.client, app.secrets.length ? app.id : null);
+  const mutations = useAppSecretMutations(actions.client, app.id);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  if (!app.secrets.length) return null;
+  const busy = mutations.set.isPending || mutations.remove.isPending || mutations.share.isPending;
+  return (
+    <Section title={t("apps.secrets.title")}>
+      <p className="max-w-prose text-sm leading-relaxed text-muted-foreground">{t("apps.secrets.intro")}</p>
+      <ul className="grid max-w-2xl gap-2">
+        {secrets.map((secret) => (
+          <li key={secret.name} className="rounded-2xl border border-border px-4 py-3">
+            <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+              <KeyRound aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-48 flex-1">
+                <p className="font-mono text-[13px] font-medium">{secret.name}</p>
+                {secret.description ? <p className="text-sm leading-relaxed">{secret.description}</p> : null}
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {[
+                    t(secret.source === "own" ? "apps.secrets.own" : secret.source === "firm" ? "apps.secrets.firm" : "apps.secrets.not_set"),
+                    t("apps.secrets.sent_to", { hosts: (secret.approved ?? secret.hosts).join(", ") }),
+                    ...(secret.shared ? [t("apps.secrets.shared")] : []),
+                  ].join(" · ")}
+                </p>
+              </div>
+              {editing === secret.name || removing === secret.name || secret.source === "firm" ? null : (
+                <div className="flex flex-wrap gap-1.5">
+                  <Button variant={secret.source ? "ghost" : "secondary"} size="sm" className="rounded-full px-3.5" disabled={busy} onClick={() => setEditing(secret.name)}>
+                    {t(secret.source ? "apps.secrets.change" : "common.add")}
+                  </Button>
+                  {secret.source && published ? (
+                    <Button variant="ghost" size="sm" className="rounded-full px-3.5" disabled={busy}
+                      onClick={() => mutations.share.mutate({ name: secret.name, shared: !secret.shared }, {
+                        onSuccess: () => toast.success(t(secret.shared ? "apps.secrets.unshared_done" : "apps.secrets.shared_done", { name: secret.name })), onError: failed,
+                      })}>
+                      {t(secret.shared ? "apps.secrets.unshare" : "apps.secrets.share")}
+                    </Button>
+                  ) : null}
+                  {secret.source ? (
+                    <Button variant="ghost" size="sm" className="rounded-full px-3.5 text-destructive hover:text-destructive" disabled={busy} onClick={() => setRemoving(secret.name)}>
+                      {t("common.remove")}
+                    </Button>
+                  ) : null}
+                </div>
+              )}
+            </div>
+            {editing === secret.name ? (
+              <SecretForm secret={secret} busy={busy} onCancel={() => setEditing(null)}
+                onSave={(value, hosts) => mutations.set.mutate({ name: secret.name, value, hosts }, {
+                  onSuccess: () => { setEditing(null); toast.success(t("apps.secrets.saved", { name: secret.name })); }, onError: failed,
+                })} />
+            ) : null}
+            {removing === secret.name ? (
+              <div className="mt-3">
+                <Confirm destructive title={t("apps.secrets.remove_title", { name: secret.name })}
+                  body={t(secret.shared ? "apps.secrets.remove_body_shared" : "apps.secrets.remove_body")} action={t("common.remove")} onCancel={() => setRemoving(null)}
+                  onConfirm={() => mutations.remove.mutate(secret.name, {
+                    onSuccess: () => { setRemoving(null); toast.success(t("apps.secrets.removed", { name: secret.name })); }, onError: failed,
+                  })} />
+              </div>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
+/** Where the member types a value, and ticks where it may be sent: only to addresses the app names. */
+function SecretForm({ secret, busy, onSave, onCancel }: { secret: AppSecretState; busy: boolean; onSave: (value: string | undefined, hosts: string[]) => void; onCancel: () => void }) {
+  const [value, setValue] = useState("");
+  const [hosts, setHosts] = useState<string[]>(secret.approved ?? secret.hosts);
+  const changing = secret.source === "own";
+  const ready = (value !== "" || changing) && hosts.length > 0;
+  return (
+    <form className="mt-3 grid gap-3 border-t border-border/70 pt-3" onSubmit={(event) => { event.preventDefault(); if (ready) onSave(value === "" ? undefined : value, hosts); }}>
+      <Input autoFocus type="password" autoComplete="off" spellCheck={false} aria-label={t("apps.secrets.value_label", { name: secret.name })}
+        placeholder={changing ? t("apps.secrets.value_keep") : t("apps.secrets.value_label", { name: secret.name })}
+        value={value} onChange={(event) => setValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") onCancel(); }} className="max-w-md font-mono" />
+      <fieldset className="grid gap-1.5">
+        <legend className="mb-1 text-xs font-medium text-muted-foreground">{t("apps.secrets.hosts_label")}</legend>
+        {secret.hosts.map((host) => (
+          <label key={host} className="flex items-center gap-2.5 text-sm">
+            <Checkbox checked={hosts.includes(host)} onCheckedChange={(checked) => setHosts(checked ? [...hosts, host] : hosts.filter((each) => each !== host))} />
+            <span className="font-mono text-[13px]">{host}</span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" className="rounded-full px-4" disabled={busy || !ready}>{busy ? <Loader2 className="animate-spin" /> : null}{t("common.save")}</Button>
+        <Button type="button" variant="ghost" size="sm" className="rounded-full px-4" onClick={onCancel}>{t("common.cancel")}</Button>
+      </div>
+    </form>
   );
 }

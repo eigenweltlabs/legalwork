@@ -171,4 +171,15 @@ export type Project = { id: string; name: string };
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 export type IconName = KitIconName;
 
-export type AppErrorCode = "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "bad_request" | "unknown";
+export type AppErrorCode = "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "secret_missing" | "bad_request" | "unknown";
+
+export type WebMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+export type WebRequest = { method?: WebMethod; headers?: Record<string, string>; body?: string | null };
+export type WebResponse = {
+  status: number;
+  statusText: string;
+  ok: boolean;
+  headers: Record<string, string>;
+  body: string;
+  json<T = unknown>(): T;
+};

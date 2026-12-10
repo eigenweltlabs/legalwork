@@ -40,6 +40,17 @@ export function isAddableKind(kind: string): kind is AddableKind {
   return ADDABLE_KINDS.some((each) => each === kind);
 }
 
+/**
+ * Kinds whose item may carry an encrypted key (hub_secrets), apart from its
+ * secret-free payload: an MCP integration's credential, and the secrets an
+ * app's publisher shares with it (LegalWork sends them as one JSON value of
+ * named secrets, each with the hosts it may be sent to). The data service
+ * seals what it is given and never reads into it.
+ */
+export function carriesSecret(kind: string): boolean {
+  return kind === "mcp" || kind === "integration" || kind === APP_KIND;
+}
+
 /** Subscription feature each kind is gated behind. */
 export const KIND_FEATURE: Record<string, DataFeature> = {
   skill: "admin_hub",

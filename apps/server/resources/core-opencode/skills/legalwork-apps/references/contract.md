@@ -17,12 +17,17 @@ At the top of the app folder. Unknown keys are refused.
 | `icon` | string matching `^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`, at most 200 characters | `"icon.svg"` | The app's icon: a square SVG. Either a full app icon with its own colours, drawn edge to edge (LegalWork rounds the corners), or a glyph in one colour (currentColor), which LegalWork draws in the sidebar's colour and puts on a tile in the App library. Design it with the legalwork-app-icon skill. |
 | `category` | `"intake"` or `"matters"` or `"deadlines"` or `"documents"` or `"compliance"` or `"billing"` or `"clients"` or `"calculators"` or `"knowledge"` or `"firm"` or `"other"` | `"other"` | What the app is for; the App library sorts apps by it. intake: taking on clients and matters. matters: working a matter. deadlines: deadlines, dates and tasks. documents: drafting and document handling. compliance: KYC, conflicts, risk. billing: time, fees and invoices. clients: clients and contacts. calculators: calculations. knowledge: know-how and research. firm: running the firm. other: none of these. |
 | `surfaces` | list of `"page"` or `"project"` (at least 1, at most 2) | `["page"]` | Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With "page" it can also open as a page of its own, from the sidebar and the App library. List only "project" for an app that makes no sense without a project. |
-| `permissions` | object | `{"backOffice":{"read":[],"write":[]},"tasks":"none","calendar":"none"}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
+| `permissions` | object | `{"backOffice":{"read":[],"write":[]},"tasks":"none","calendar":"none","internet":false}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
 | `permissions.backOffice` | object | `{"read":[],"write":[]}` | The Back Office objects the app works with. |
 | `permissions.backOffice.read` | list of string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters (at most 100) | `[]` | Back Office object IDs the app may read, for example ["matters", "clients"]. |
 | `permissions.backOffice.write` | list of string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters (at most 100) | `[]` | Back Office object IDs the app may create, change and archive records of. Writing includes reading. |
 | `permissions.tasks` | `"none"` or `"read"` or `"write"` | `"none"` | The member's tasks. "read": list and read them. "write": also create and change them. Leave it out for an app that uses no tasks. |
 | `permissions.calendar` | `"none"` or `"read"` or `"write"` | `"none"` | The member's calendar: the calendars of their projects and the entries that belong to no project. "read": list entries. "write": also add, change, confirm and remove entries and deadlines. Leave it out for an app that uses no calendar. The deadline calculator itself needs no permission. |
+| `permissions.internet` | boolean | `false` | true lets the app's code request other services over HTTPS (fetch, XMLHttpRequest, WebSocket, EventSource), for example a public API for exchange rates or the weather. The member and the firm see it in the App Store. Set it only when the app needs another service's data; leave it out otherwise. Scripts, styles, fonts and images still never load from a URL. |
+| `secrets` | list of objects (at most 20) | `[]` | The secrets the app uses (API keys of other services), by name. The member enters each value in the App library; neither the app nor you ever see it. Declare a secret here, then write secret("NAME") where a request to web.fetch needs it. Leave it out for an app that calls no other service. |
+| `secrets[].name` | string matching `^[A-Z][A-Z0-9_]{1,63}$` | required | The secret's name, in capitals like an environment variable, e.g. "PEP_API_KEY". The app writes it into a request as secret("PEP_API_KEY") from the kit, which stands for {{secrets.PEP_API_KEY}}. |
+| `secrets[].description` | string, at most 300 characters | `""` | What the member enters, in their words, e.g. "API key of your PEP screening account". |
+| `secrets[].hosts` | list of string matching `^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`, at most 253 characters (at least 1, at most 10) | required | The host names the secret is sent to, e.g. ["api.pep-check.example"]. Requests go over HTTPS only. The member approves these when they enter the value; LegalWork refuses to send it anywhere else. |
 | `data` | object | `{"objects":[]}` | What the app needs in Back Office. |
 | `data.objects` | list of objects (at most 20) | `[]` | Back Office objects and fields the app needs. LegalWork offers to add what is missing; nothing existing is changed or removed. |
 | `data.objects[].id` | string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters | required | The object's ID. Use the ID of an object the firm already has to add fields to it; any other ID declares a new object. |
@@ -88,7 +93,11 @@ base-uri 'none';
 form-action 'none'
 ```
 
-- No network: `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, images, fonts or scripts from a URL all fail. Data comes from LegalWork: Back Office records through `db` and the record hooks, tasks through `tasks`, calendars through `calendar`, deadlines from `deadlines`.
+An app whose `app.json` sets `permissions.internet` to `true` gets the same policy with `connect-src https: wss:`.
+
+- Without `permissions.internet` no network: `fetch`, `XMLHttpRequest`, `WebSocket` and `EventSource` fail. Data comes from LegalWork: Back Office records through `db` and the record hooks, tasks through `tasks`, calendars through `calendar`, deadlines from `deadlines`.
+- With it, those requests reach other services over HTTPS (and WSS), when the service answers apps (`Access-Control-Allow-Origin`); the frame has no origin of its own, so it sends `Origin: null` and no cookies. The App Store shows the member and the firm that the app has internet access.
+- Never, with or without it: scripts, styles, fonts, images or media from a URL. Show an image a service returns as a blob: URL.
 - No browser storage: `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie` throw. Keep what the user is doing in React state and everything that must last in Back Office records.
 - No access to the LegalWork window, the user's files or other apps. The only way out is `@legalwork/app-kit`.
 - The app reads only the objects under `permissions.backOffice.read` and `.write` and writes only those under `.write`. It reads tasks and calendars only with `permissions.tasks` and `permissions.calendar`, and changes them only where that says `"write"`; with either it may list the user's projects. LegalWork checks every call against `app.json` again where the data is kept, and an app never does more than the user may do themselves.
@@ -146,13 +155,15 @@ What `legalwork_app_register` and `legalwork_app_issues` return. Every issue has
 | `id_taken` | error | Another app already uses this ID: an app of the firm, or another working copy's preview that waits to be saved or discarded. |
 | `app_exists` | error | A saved app has this ID, and the folder is not a working copy of it. Change a saved app in a copy made with legalwork_app_copy; give a new app another ID. |
 | `app_changed` | error | The app was saved again after this working copy was made. Make a fresh copy with legalwork_app_copy and apply the changes there, so they do not undo the other ones. |
+| `secret_undeclared` | error | The code names a secret (secret("NAME") or {{secrets.NAME}}) that app.json does not declare under `secrets`. |
+| `secret_in_files` | error | A file of the app holds the value of one of its secrets. Values never belong in an app's files: write secret("NAME") where the request needs it. |
 | `package_invalid` | error | An app from the Firm Hub is not a package of files with the app's ID. |
 | `file_ignored` | warning | A file or folder was left out of the app: an unsupported file type, a link, node_modules, dist, or a .json file that is no JSON and that nothing imports. |
 | `icon_not_square` | warning | The icon's viewBox is not square, so it will look off-centre. |
 | `icon_text` | warning | The icon uses <text>, which is drawn in whatever font the computer has and cannot be read when the icon is small. |
 | `relation_unreadable` | warning | A record component shows a relation field whose target object the app may not read: the related records' names and the picker fail. Add the target to permissions.backOffice.read. |
 | `values_packed` | warning | The code packs values into text with JSON.stringify (or unpacks a field with JSON.parse). What an app keeps belongs in Back Office fields, one per value: packed text cannot be searched, filtered, shown or edited in Back Office. |
-| `network_blocked` | warning | The code looks like it loads something over the network (fetch, XMLHttpRequest, WebSocket, EventSource, a URL as src, a CSS url() or @import). Apps have no network; that call fails. |
+| `network_blocked` | warning | The code looks like it loads something the app's frame blocks: a request (fetch, XMLHttpRequest, WebSocket, EventSource) from an app whose app.json does not set permissions.internet, or a URL as src, a CSS url() or @import, which no app loads. That call fails. A request that needs a key goes through web.fetch. |
 | `model_unavailable` | warning | Back Office could not be read, so objects and fields were not checked against the firm's model. |
 | `data_setup_needed` | warning | The firm's Back Office lacks objects or fields the app declares. LegalWork offers to add them when the app is opened. |
 
@@ -335,6 +346,18 @@ type CalendarEntryValues = {
 };
 type Project = { id: string; name: string };
 
+// A request to another service (web.fetch) and its answer. Write a secret where it goes as secret("NAME").
+type WebMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+type WebRequest = { method?: WebMethod; headers?: Record<string, string>; body?: string | null };   // body: text, e.g. JSON.stringify(…)
+type WebResponse = {
+  status: number;
+  statusText: string;
+  ok: boolean;                     // status 200 to 299
+  headers: Record<string, string>; // names in lowercase
+  body: string;
+  json<T = unknown>(): T;          // body parsed as JSON
+};
+
 type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 type IconName = "alert-triangle" | "archive" | "arrow-left" | "arrow-right" | "bell" | "book-open" | "briefcase" | "building" | "calendar" | "calendar-clock" | "check" | "check-circle" | "chevron-down" | "chevron-left" | "chevron-right" | "chevron-up" | "circle" | "clipboard-list" | "clock" | "copy" | "download" | "external-link" | "eye" | "file" | "file-text" | "filter" | "flag" | "folder" | "gavel" | "globe" | "handshake" | "hash" | "history" | "home" | "inbox" | "info" | "landmark" | "layers" | "link" | "list" | "list-checks" | "lock" | "mail" | "map-pin" | "message-square" | "more-horizontal" | "paperclip" | "pencil" | "phone" | "plus" | "refresh-cw" | "save" | "scale" | "search" | "send" | "settings" | "shield" | "sliders-horizontal" | "sparkles" | "star" | "table" | "tag" | "timer" | "trash" | "undo" | "upload" | "user" | "users" | "wallet" | "x" | "x-circle";
 ```
@@ -416,13 +439,21 @@ projects.list(): Promise<Project[]>
 
 The member's projects, for letting them choose where an entry or a task belongs. Needs `"calendar"` or `"tasks"` under permissions in app.json. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.
 
+#### `web`
+
+```ts
+web.fetch(url: string, request?: WebRequest): Promise<WebResponse>
+```
+
+A request to another service over HTTPS, for an app that uses one (a PEP or sanctions screening, a commercial register, a company's own API). LegalWork's server sends it, and only to an address the member approved for one of the app's secrets; the app needs no permissions.internet for it. A service without a key the app requests itself with fetch, which needs permissions.internet. For web.fetch: declare each secret in app.json under `secrets` with the hosts it is sent to, and write `secret("NAME")` wherever the request needs its value, in the URL, a header or the body, e.g. `headers: { Authorization: `Bearer ${secret("PEP_API_KEY")}` }`. LegalWork puts the value in when it sends the request and takes it out of the answer: neither the app nor you ever see it, so never ask the user for a key in the app or in the chat. The member enters it in the App library, on the app's page. When a secret it names has no value yet, LegalWork asks the member for it beside the app and sends the request once they entered it; it rejects with AppError `secret_missing` (details.name) when they did not, or in a hidden check mount: say which key is missing, and that they can enter it on the app's page in the App library. `scope`: the address is not one the member approved, or the secret is not declared. A status of 400 or more is an answer, not an error: check `ok`. In a hidden check mount only GET and HEAD are sent; others reject with `dry_run`.
+
 #### `AppError`
 
 ```ts
-class AppError extends Error { code: "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "bad_request" | "unknown"; details?: unknown }
+class AppError extends Error { code: "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "secret_missing" | "bad_request" | "unknown"; details?: unknown }
 ```
 
-What the data calls throw. `scope`: app.json does not ask for it (the object under permissions.backOffice, or permissions.tasks or .calendar). `forbidden`: the member may not do this. `invalid`: LegalWork refused the values, or the deadline calculator the facts given; show `message` to the user. `conflict`: changed elsewhere since the app read it. `unavailable`: not now or not here, for example the calendar of the tab's project asked for on a page of its own.
+What the data calls throw. `scope`: app.json does not ask for it (the object under permissions.backOffice, permissions.tasks or .calendar, or a secret or address web.fetch names). `forbidden`: the member may not do this. `invalid`: LegalWork refused the values, or the deadline calculator the facts given; show `message` to the user. `conflict`: changed elsewhere since the app read it. `unavailable`: not now or not here, for example the calendar of the tab's project asked for on a page of its own. `secret_missing`: web.fetch names a secret the member has not entered yet (details.name).
 
 #### `ConflictError`
 
@@ -499,6 +530,14 @@ useAppContext(): AppContext
 Where the app runs: page or project tab, the project, theme and locale.
 
 ### Helpers
+
+#### `secret`
+
+```ts
+secret(name: string): string
+```
+
+Stands for the value of the app's secret `name` in a web.fetch request: in the URL, a header value or the body. It is a placeholder ({{secrets.NAME}}), never the value: LegalWork's server puts the value in when it sends a web.fetch request, so in a fetch of the app's own it stays the placeholder. Declare the secret in app.json under `secrets` first.
 
 #### `money`
 

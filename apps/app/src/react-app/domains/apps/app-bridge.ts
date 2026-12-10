@@ -28,6 +28,12 @@ export type AppBridgeHost = {
   askAssistant: (prompt: string) => boolean;
   /** Something was written through this bridge: a record, a task or a calendar entry. */
   onSaved: (area: AppDataArea) => void;
+  /**
+   * Asks the member, in LegalWork's own form beside the app, for one of the app's
+   * secrets that has no value yet; true once one is saved. Absent where nobody can
+   * be asked, such as a hidden check mount.
+   */
+  requestSecret?: (name: string) => Promise<boolean>;
 };
 
 /** What the schema read answers, as far as apps need it. */
@@ -93,6 +99,8 @@ export function appBridgeError(error: unknown): AppBridgeError {
   const { status, code, message } = error;
   // The server's own check of what the app asks for in its app.json.
   if (code === "app_scope") return { code: "scope", message };
+  // A secret the member has not entered yet: the app names it to them.
+  if (code === "app_secret_missing") return { code: "secret_missing", message, details: z.object({ name: z.string() }).safeParse(error.details).data ?? {} };
   if (DIRECTORY_MOVED.includes(code) || [408, 429, 502, 503, 504].includes(status)) return { code: "unavailable", message: t("apps.bridge.unavailable") };
   // The deadline calculator refuses what its rules do not cover: `details.reason` says which way (missing_inputs, unsupported_rule, unsupported_scenario, outside_coverage).
   if (status === 422) return { code: "invalid", message, details: { reason: code } };
@@ -306,6 +314,22 @@ export function createAppBridge(host: AppBridgeHost) {
         if (!appMay(app.permissions, "tasks", "read") && !appMay(app.permissions, "calendar", "read"))
           throw new BridgeFailure({ code: "scope", message: `The app "${app.id}" may not list the projects. Set permissions.calendar or permissions.tasks to "read" (or "write") in app.json and register the app again.` });
         return reply(AppBridgeResults["projects.list"], await client.appData(app.id, "/projects"));
+      }
+      case "web.fetch": {
+        const params = AppBridgeParams["web.fetch"].parse(request.params);
+        // A hidden check mount reads, but sends nothing that could change something elsewhere.
+        if (params.method !== "GET" && params.method !== "HEAD") requireLive();
+        // A key the member has not entered yet: LegalWork asks them for it beside the app, once per key, then sends the request again.
+        const asked = new Set<string>();
+        for (;;) {
+          try {
+            return reply(AppBridgeResults["web.fetch"], await client.appData(app.id, "/web", { method: "POST", body: params }));
+          } catch (error) {
+            const missing = error instanceof LegalworkServerError && error.code === "app_secret_missing" ? z.object({ name: z.string() }).safeParse(error.details).data?.name : undefined;
+            if (missing === undefined || asked.has(missing) || !host.requestSecret || !(await host.requestSecret(missing))) throw error;
+            asked.add(missing);
+          }
+        }
       }
     }
   }

@@ -1,4 +1,5 @@
 import { readMcpStatuses } from "@/react-app/domains/connections/native-mcp";
+import { appSecretRequest } from "@legalwork/types/apps";
 import { browserPasswordRequest } from "@legalwork/types/browser-password-request";
 import { NativeFormPanel } from "../modals/native-form-panel";
 import { sendSessionPrompt } from "@/app/lib/system-reminder";
@@ -2040,7 +2041,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
   useControlAction(sessionLatestMessageControlAction);
 
 
-  const inlinePasswordQuestion = props.activeQuestion?.form && browserPasswordRequest(props.activeQuestion.form.metadata) ? props.activeQuestion : null;
+  // A secure card (a website's login, an app's key) stands in the conversation, not in the message box.
+  const inlinePasswordQuestion = props.activeQuestion?.form && (browserPasswordRequest(props.activeQuestion.form.metadata) || appSecretRequest(props.activeQuestion.form.metadata)) ? props.activeQuestion : null;
   const composerQuestion = inlinePasswordQuestion ? null : props.activeQuestion;
 
   return (

@@ -673,6 +673,28 @@ describe("a firm's own data service", () => {
     const added = await call("POST", "/api/hub", adminToken, { kind: "app", name: "fristen-rechner", payload: app, installation: "automatic" });
     expect([added.status, await added.json()]).toEqual([400, { error: "invalid_kind" }]);
 
+    // The keys its author shares with it ride apart from its files, sealed, and colleagues' LegalWork reads them.
+    const keys = JSON.stringify({ v: 1, secrets: { PEP_API_KEY: { value: "pk_live_4f9a1c7e2b8d", hosts: ["api.pep-check.example"] } } });
+    const keyed = await call("POST", "/api/hub", memberToken, { kind: "app", name: "fristen-rechner", description: "Fristen berechnen", payload: app, secret: { value: keys, allow: "all" } });
+    expect(keyed.status, await keyed.clone().text()).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", await token(admin))).json()).items).toEqual([expect.objectContaining({ id, hasSecret: true, canAccessSecret: true })]);
+    expect(await (await call("GET", `/api/hub/${id}/secret`, await token(admin))).json()).toEqual({ secret: keys });
+    const sealed = await withServiceDatabase("test", async () => await db.execute<{ ciphertext: string }>(sql`SELECT ciphertext FROM hub_secrets WHERE hub_item_id = ${id}`));
+    expect(sealed.rows[0]?.ciphertext).not.toContain("pk_live_4f9a1c7e2b8d");
+    expect(JSON.stringify(await (await call("GET", `/api/hub/${id}`, await token(admin))).json())).not.toContain("pk_live_4f9a1c7e2b8d");
+    // Only its author changes or takes back the keys.
+    expect((await call("DELETE", `/api/hub/${id}/secret`, await token(admin))).status).toBe(403);
+    expect((await call("POST", `/api/hub/${id}/secret`, memberToken, { secret: keys.replace("pk_live_4f9a1c7e2b8d", "pk_live_rotated_0001"), allow: "all" })).status).toBe(200);
+    expect(await (await call("GET", `/api/hub/${id}/secret`, await token(admin))).json()).toEqual({ secret: keys.replace("pk_live_4f9a1c7e2b8d", "pk_live_rotated_0001") });
+    expect((await call("DELETE", `/api/hub/${id}/secret`, memberToken)).status).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([expect.objectContaining({ id, hasSecret: false })]);
+    // Published again with none ticked: a key shared before is taken off.
+    await call("POST", `/api/hub/${id}/secret`, memberToken, { secret: keys, allow: "all" });
+    expect((await share("fristen-rechner", app)).status).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([expect.objectContaining({ id, hasSecret: true })]);
+    expect((await call("POST", "/api/hub", memberToken, { kind: "app", name: "fristen-rechner", payload: app, secret: null })).status).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([expect.objectContaining({ id, hasSecret: false })]);
+
     // Its author takes it back.
     expect((await call("DELETE", `/api/hub/${id}`, memberToken)).status).toBe(200);
     expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([]);

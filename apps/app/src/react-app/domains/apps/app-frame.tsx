@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Database, Loader2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { APP_FRAME_DOCUMENT, APP_FRAME_SANDBOX } from "@legalwork/app-kit/document";
+import { APP_FRAME_SANDBOX, appFrameDocument } from "@legalwork/app-kit/document";
 import {
   APP_BRIDGE, AppBridgeNoticeSchema,
   type AppBridgeAsk, type AppBridgeBoot, type AppBridgeEvent, type AppBridgeResponse, type AppContext, type AppDataArea, type AppIssue, type AppLogEntry, type AppSummary, type AppSurface,
@@ -28,6 +28,7 @@ import { addAppInTab, addLiveApp, createAppAsker } from "./app-live";
 import { createAppMount, type AppMountPhase } from "./app-mount";
 import { useApps } from "./app-queries";
 import { loadAppRuntime, type AppRuntime } from "./app-runtime";
+import { AppSecretCard } from "./app-secret-card";
 import { AppNotice, AppsLoadFailed, AppUnavailable } from "./app-states";
 
 type AppProject = { id: string; name: string };
@@ -273,6 +274,26 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
   const asker = useRef<ReturnType<typeof createAppAsker> | null>(null);
   const baseUrl = client.baseUrl;
 
+  // Keys the app's web.fetch found missing, asked for one after another beside the app: each once, however often the app sends.
+  const secretAsks = useRef<{ name: string; answers: ((entered: boolean) => void)[] }[]>([]);
+  const [askedSecret, setAskedSecret] = useState<string | null>(null);
+  const requestSecret = useCallback((name: string) => new Promise<boolean>((resolve) => {
+    const open = secretAsks.current.find((ask) => ask.name === name);
+    if (open) open.answers.push(resolve);
+    else secretAsks.current.push({ name, answers: [resolve] });
+    setAskedSecret(secretAsks.current[0]?.name ?? null);
+  }), []);
+  const answerSecret = (entered: boolean) => {
+    const [first, ...rest] = secretAsks.current;
+    secretAsks.current = rest;
+    for (const answer of first?.answers ?? []) answer(entered);
+    setAskedSecret(rest[0]?.name ?? null);
+  };
+  // Closed with the app: whatever it still waits for is not entered.
+  useEffect(() => () => {
+    for (const ask of secretAsks.current.splice(0)) for (const answer of ask.answers) answer(false);
+  }, []);
+
   // A layout effect: the listener is in place before the frame's document can post its first message.
   useLayoutEffect(() => {
     const post = (message: AppBridgeBoot | AppBridgeEvent | AppBridgeResponse | AppBridgeAsk) => frame.current?.contentWindow?.postMessage(message, "*");
@@ -313,6 +334,8 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
         const { workspaceId: project, inWorkbench } = latest.current;
         return project !== null && inWorkbench && askAssistantInProject(project, prompt);
       },
+      // A hidden check mount asks nobody.
+      ...(mode === "check" ? {} : { requestSecret }),
       onSaved: (area) => {
         // Tasks and the calendar reach this window's own views with the server's announcement of the change.
         if (area === "records") void queryClient.invalidateQueries({ queryKey: ["back-office", baseUrl] }, { cancelRefetch: false });
@@ -391,7 +414,7 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
       sendLines();
       booted.current = false;
     };
-  }, [baseUrl, code, entry, runtime, mode, queryClient]);
+  }, [baseUrl, code, entry, runtime, mode, queryClient, requestSecret]);
 
   // Once the app runs in a project's tab, the member's assistant can read it and fill it in. Kept apart
   // from the frame's own lifetime: saving a preview changes what the app is called here, not the frame.
@@ -417,12 +440,19 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
     if (booted.current) frame.current?.contentWindow?.postMessage({ lw: APP_BRIDGE, event: "context.changed", context } satisfies AppBridgeEvent, "*");
   }, [context]);
 
-  const view = <iframe ref={frame} sandbox={APP_FRAME_SANDBOX} srcDoc={APP_FRAME_DOCUMENT} title={app.name} referrerPolicy="no-referrer" className="block size-full border-0" />;
+  const view = <iframe ref={frame} sandbox={APP_FRAME_SANDBOX} srcDoc={appFrameDocument(app.permissions.internet)} title={app.name} referrerPolicy="no-referrer" className="block size-full border-0" />;
   // A test mount: in the window so it renders like any frame, but unseen, unreachable and out of the tab order.
   if (mode === "check") return <div inert aria-hidden className="pointer-events-none fixed left-0 top-0 -z-10 h-[720px] w-[1024px] opacity-0">{view}</div>;
   return (
     <div className="relative min-h-0 flex-1">
       {view}
+      {askedSecret ? (
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/60 p-6 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-label={t("apps.secrets.request_title", { app: app.name })} className="w-full max-w-md">
+            <AppSecretCard key={askedSecret} request={{ appId: app.id, appName: app.name, name: askedSecret }} client={client} busy={false} onDone={answerSecret} />
+          </div>
+        </div>
+      ) : null}
       {mount.phase === "ready" ? null : (
         <div className="absolute inset-0 flex flex-col bg-background">
           {mount.phase === "starting" ? <AppLoading /> : (

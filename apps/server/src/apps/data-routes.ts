@@ -1,6 +1,7 @@
 import type { CalendarItem, CalendarOccurrence, DeadlineCalculation } from "@legalwork/types/calendar";
 import { z } from "zod";
 
+import { brokerRequest } from "../agent-sandbox/network.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { projectBackOfficeReferences, projectReferenceDirectory } from "../back-office/project-references.js";
 import { DEADLINE_SKILLS } from "../calendar/deadline-rules.js";
@@ -22,6 +23,7 @@ import { beginTaskObservation } from "../time-capture/activity-workday.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { globalSkillsDir } from "../workspace-files.js";
 import { appGrant, type AppGrant } from "./access.js";
+import { appWebRequest, appWebSecrets, redactedAnswer } from "./secrets.js";
 import {
   AppBridgeParams, AppCalendarValuesSchema, AppTaskStatusSchema,
   type AppArea, type AppCalendarEntry, type AppDeadlineCalculation, type AppDeadlineInput, type AppDeadlineRule, type AppProject, type AppTask,
@@ -303,6 +305,24 @@ export function registerAppDataRoutes(options: {
     (await calendarStore(config)).remove(workspace.id, ctx.params.itemId ?? "", revision);
     calendarChanged();
     return { removed: true };
+  }, false);
+
+  // --- Other services, with the app's secrets ------------------------------------------------
+
+  // The app's request, sent from here with its secrets put in (secrets.ts). What comes back holds none of them.
+  route("POST", "/web", null, async (ctx, app) => {
+    const input = AppBridgeParams["web.fetch"].parse(await options.readJsonBodyLimited(ctx.request, 6 * 1024 * 1024));
+    const { declaredNames, secrets } = await appWebSecrets(config, app.id);
+    const request = appWebRequest(app.id, input, declaredNames, secrets);
+    const values = [...secrets.values()].map((secret) => secret.value);
+    const host = new URL(request.url).hostname;
+    try {
+      return redactedAnswer(await brokerRequest(request, async () => true, AbortSignal.timeout(25_000)), values);
+    } catch (error) {
+      // What the network said, without anything of the request in it.
+      const said = redactedAnswer({ status: 0, headers: {}, bodyBase64: Buffer.from(error instanceof Error ? error.message : String(error)).toString("base64") }, values).body;
+      throw new ApiError(502, "app_web_unreachable", `${host} could not be reached: ${said}`);
+    }
   }, false);
 
   // --- The project's records ------------------------------------------------------------------

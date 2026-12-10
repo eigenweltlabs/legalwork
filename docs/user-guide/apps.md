@@ -4,7 +4,7 @@
 
 Your own apps are small tools for your way of working: a deadline register, an intake form, a conflict-check list, a tracker for a type of matter. You describe what you need and the assistant builds it. Such an app opens inside LegalWork and works with your Back Office records, your tasks and your calendar.
 
-An app made for you runs on your computer, inside LegalWork. It has no connection to the internet. It can read and change only what it names when it is added: Back Office records, and your tasks and calendars if it asks for them. The app's page in the **App library** lists this under **Access**. An app never does more than you may do yourself.
+An app made for you runs on your computer, inside LegalWork. It can read and change only what it names when it is added: Back Office records, and your tasks and calendars if it asks for them. It has no connection to the internet unless it needs data from another service, such as exchange rates or the weather; such an app can also send data from the app to that service. The app's page in the **App library** lists all of this under **Access**, and shows **Internet** at the top for an app that has the connection. A service that needs your key is reached only through LegalWork and only where you allow it (see **Access keys** below). An app never does more than you may do yourself.
 
 ## Get an app
 
@@ -34,7 +34,7 @@ Select **App library**, the grid icon with a plus at the end of the apps in the 
 
 Each app is a row with its icon, its name and one button: **Open**, **Add** for an app your firm offers, **Save** for a preview, or **View** for an app that opens only inside a project. The line under the name says **Not saved yet**, **Changes not saved yet** or **Needs attention** when that applies.
 
-Select the row for the app's own page, which opens inside the library. The arrow at the top left, or **Back** in the window, returns to the list. The page shows the category, where the app opens, its version and whether it is **Ready**, then what it is for and, under **Access**, which Back Office records it reads and changes and whether it uses your tasks and your calendars. To give one of your own apps another name, select the pencil beside its name, type the new name and choose **Save**. The name changes everywhere the app shows, and a published app then offers **Republish** so your firm gets the name too. For one of your own apps the page also has **Firm App Store** (see below) and **On this computer**, with **Remove**. LegalWork asks you to confirm right there on the page. Removing an app does not delete records it created in Back Office. For an app that **Needs attention**, open **Show details** and pass them to the assistant, or ask "Fix the problems of my deadline app".
+Select the row for the app's own page, which opens inside the library. The arrow at the top left, or **Back** in the window, returns to the list. The page shows the category, where the app opens, its version and whether it is **Ready**, then what it is for and, under **Access**, which Back Office records it reads and changes, whether it uses your tasks and your calendars, and whether it has access to the internet. To give one of your own apps another name, select the pencil beside its name, type the new name and choose **Save**. The name changes everywhere the app shows, and a published app then offers **Republish** so your firm gets the name too. For one of your own apps the page also has **Firm App Store** (see below) and **On this computer**, with **Remove**. LegalWork asks you to confirm right there on the page. Removing an app does not delete records it created in Back Office. For an app that **Needs attention**, open **Show details** and pass them to the assistant, or ask "Fix the problems of my deadline app".
 
 ## Choose what is in your sidebar
 
@@ -80,9 +80,20 @@ An app can use what LegalWork already keeps for you. Its page in the **App libra
 - **Calendar.** An app can show what is due and add a deadline or an appointment to your calendar. Open in a project, it adds to that project's calendar. Open as a page of its own, it adds the entry without a project, or to a project you choose if the app offers the choice; either way the entry is in **Calendar**. A deadline LegalWork calculated is entered with its calculation. What an app adds says **Needs review** until you confirm it, in **Calendar** or in the app. An app can also change an entry, mark it done and remove it; a removed entry is in the trash of **Calendar**, where you can restore it. If an entry was changed somewhere else in the meantime, the app says so and shows the current entry.
 - **Tasks.** An app can list your tasks, create one and mark one done. They are the tasks of the **Tasks** page, and an app can open one of them there.
 
+## Access keys
+
+Some apps reach another service, for example a PEP or sanctions screening or a commercial register, and need your key for it. The app's page in the **App library** then has **Access keys**: each key the app uses, what it is for and where it may be sent. Neither the app nor the assistant ever sees a key. LegalWork adds it only when the app sends a request, and only to the addresses you allow.
+
+- **Add** a key: choose **Add** beside it, paste the value, tick where it may be sent and choose **Save**. You can also enter it when LegalWork asks: when the assistant builds an app that needs a key, or when an app needs one you have not entered yet, a form opens in the chat or over the app with the same fields. The key goes from there straight into LegalWork's encrypted store; neither the assistant nor the app sees it, and the assistant never asks for a key in the chat itself.
+- **Change** a key: choose **Change**. Leave the value empty to keep it and only change where it may be sent.
+- **Remove** a key: choose **Remove** and confirm on the page. The app cannot reach the service with it until you enter a value again.
+- On an app you published, **Share with firm** gives your key to colleagues who use the app, and **Stop sharing** takes it back: they then enter their own. A key your firm provides shows **Provided by your firm**; only the colleague who published the app changes it.
+
 ## Publish an app to your firm
 
 Saving keeps an app for you; publishing gives it to your firm. Open one of your apps under **Installed** in the **App library** and choose **Publish** under **Firm App Store** on its page. LegalWork asks you to confirm there. Colleagues then find the app in the **Firm App Store** in their **App library** and can add it.
+
+For an app with access keys, the confirmation asks **Also share access keys with your firm?** and lists the keys by name, each with a checkbox. Ticked keys travel encrypted with the app, and colleagues who add it use them without seeing them. Unticked keys stay on your computer, and each colleague enters their own. Only keys you have entered can be ticked.
 
 Saving a new version does not change what your firm has. The app's row under **Installed** then says **Changes not published**, and its page offers **Republish**: choose it, and colleagues receive the version you saved. **Unpublish** removes the app from the Firm App Store and from colleagues' computers; their Back Office records stay.
 

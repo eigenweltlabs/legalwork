@@ -1,5 +1,5 @@
 import type {
-  AppContext, AppRecord, CalendarEntry, CalendarEntryValues, DeadlineCalculation, DeadlineInput, DeadlineRule, FieldDef, FieldType, ObjectDef, Project, Task, TaskStatus, TaskValues, Value,
+  AppContext, AppRecord, CalendarEntry, CalendarEntryValues, DeadlineCalculation, DeadlineInput, DeadlineRule, FieldDef, FieldType, ObjectDef, Project, Task, TaskStatus, TaskValues, Value, WebMethod,
 } from "../types";
 
 // What travels over the bridge, as far as the kit reads it. The contract is
@@ -55,6 +55,7 @@ export type BridgeParams = {
   "calendar.confirm": CalendarTarget;
   "calendar.remove": CalendarTarget;
   "projects.list": Record<string, never>;
+  "web.fetch": { url: string; method: WebMethod; headers: Record<string, string>; body: string | null };
 };
 /** The calendar entry a change is made to, as the app last read it. */
 export type CalendarTarget = { itemId: string; projectId: string; revision: number };
@@ -81,7 +82,9 @@ export type BridgeResults = {
   "calendar.confirm": { entry: CalendarEntry };
   "calendar.remove": null;
   "projects.list": { projects: Project[] };
+  "web.fetch": WireWebResponse;
 };
+export type WireWebResponse = { status: number; statusText: string; headers: Record<string, string>; body: string };
 export type BridgeMethod = keyof BridgeParams;
 /** What LegalWork says changed. */
 export type DataArea = "records" | "tasks" | "calendar" | "project";
@@ -192,6 +195,9 @@ export const readResult: { [M in BridgeMethod]: (result: unknown) => BridgeResul
   "calendar.remove": () => null,
   "projects.list": (result) => checked("projects.list", result, (value): value is { projects: Project[] } =>
     isObject(value) && Array.isArray(value.projects) && value.projects.every((project) => isObject(project) && isText(project.id) && isText(project.name))),
+  "web.fetch": (result) => checked("web.fetch", result, (value): value is WireWebResponse =>
+    isObject(value) && typeof value.status === "number" && isText(value.statusText) && isText(value.body)
+    && isObject(value.headers) && Object.values(value.headers).every(isText)),
 };
 
 const appRecords = new WeakMap<WireRecord, AppRecord>();

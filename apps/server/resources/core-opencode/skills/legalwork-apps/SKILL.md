@@ -18,9 +18,10 @@ The user looks at it, asks for changes, and saves it to their App library with *
 their app (or its new version). Saved apps are kept in one place for all projects, outside every project: the user
 pins them to the sidebar, opens them in any project and **publishes** them to their firm's **Firm App Store**, and
 republishes after saving a new version. LegalWork runs the checked snapshot in a
-sandboxed frame with no network and no browser storage; its only way out is `@legalwork/app-kit`, whose `db` and
+sandboxed frame without browser storage, and without network unless its `app.json` asks for internet access; its way out to LegalWork is `@legalwork/app-kit`, whose `db` and
 record components read and write Back Office records and whose `tasks`, `calendar` and `deadlines` reach the user's
-tasks, their calendar and LegalWork's deadline calculator. Revisions, the audit trail, permissions,
+tasks, their calendar and LegalWork's deadline calculator; `web.fetch` sends a request to another service the app
+uses, with the member's keys put in by LegalWork. Revisions, the audit trail, permissions,
 offline use and team sync come with it.
 
 Files alone never open anywhere. For a read-only chart or report, create a dashboard instead.
@@ -101,16 +102,32 @@ The user talks about the app, never about how it is made: "build me an app for â
 
 The full contract (every `app.json` field, issue code, kit export and its exact signature) is in
 `references/contract.md`: read it with `legalwork_skill_read`, `name="legalwork-apps"`,
-`path="references/contract.md"` before using anything not shown below.
+`path="references/contract.md"` before using anything not shown below. That tool reads this skill once it is
+loaded with `legalwork_skill_load`, `name="legalwork-apps"`; never read the file by its folder path.
 
 ## Rules LegalWork enforces
 
 - **Imports:** only `react`, `@legalwork/app-kit` and the app's own files (`./â€¦`). No npm packages, no `import()`.
   Import exactly the names the contract lists; type-only imports (`import type { AppRecord } from
   "@legalwork/app-kit"`) are removed when compiling.
-- **No network, no storage:** no `fetch`, `XMLHttpRequest`, `WebSocket`, images or fonts from a URL; no
-  `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`. Keep what the user is doing in React state and
-  everything that must last in Back Office records.
+- **Other services, two ways, both over HTTPS.** Without a key (a public API for the weather, exchange rates, a
+  public register): set `"internet": true` under `permissions` in `app.json` and use `fetch`, `XMLHttpRequest`,
+  `WebSocket` or `EventSource`; without it every such request fails. Turn it on yourself whenever what the user asks
+  for needs such a service, never to load fonts, images or code: scripts, styles, fonts and images never load from a
+  URL, not even with it (show an image a service returns with `fetch` and `URL.createObjectURL`). The user and their
+  firm see in the App Store that the app has internet access. Use services that answer apps
+  (`Access-Control-Allow-Origin: *`); a request can fail, so catch it and show the user what went wrong.
+- **With a key** (a PEP or sanctions screening, a paid register): use `web.fetch` from the kit, which LegalWork's
+  server sends; it needs no `internet`. Declare each key it needs in `app.json` under `secrets`, with a name in
+  capitals (`PEP_API_KEY`), what the member enters, and the hosts it is sent to; write `secret("PEP_API_KEY")` where
+  the request needs it. A key works only in `web.fetch`: in a `fetch` of the app's own, `secret()` is the placeholder
+  `{{secrets.PEP_API_KEY}}`, never the value. You never see a key's value. When a key is not entered yet
+  (`legalwork_app_list` says so) or the user says one is wrong, call `legalwork_app_secret_request`: LegalWork asks
+  the user in a secure card in the chat and tells you only whether a key is entered now. Never ask for a key in the chat, never
+  build a field for one into the app, and never write one into a file. When the app's `web.fetch` needs a key that
+  is missing, LegalWork asks the user beside the app and sends the request once it is entered.
+- **No storage:** no `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`. Keep what the user is doing
+  in React state and everything that must last in Back Office records.
 - **Permissions:** list every object the code touches under `permissions.backOffice`: `read` for reading, `write`
   for creating and changing records (writing includes reading). Also list under `read` every object a shown relation
   points at (a conflict check's `matter` needs `"matters"`), because showing a relation reads the related record. An app
@@ -203,7 +220,7 @@ for its job; the kit is a box of parts to pick from, and no two apps need to loo
 
 Nothing about the look is fixed. Every Tailwind class works, including fixed and arbitrary colours (`bg-yellow-400`,
 `bg-[#ffd400]`, `text-[#111]`), gradients and grids, and so do inline styles and your own `.css` files. Draw
-illustrations as SVG in the app's own files; fonts and images cannot be loaded from the internet, so use the fonts
+illustrations as SVG in the app's own files; fonts and images never load from a URL, so use the fonts
 the system has.
 
 - **Kit components save work where they fit:** `Field` and the controls, `RecordSelect`, `RecordForm`,
@@ -242,7 +259,8 @@ ask for exactly this: "fill the form from this PDF" with the app open. Build so 
   calendar are missing from `permissions`), `forbidden` (the user may not do this), `invalid` (Back Office refused
   the values, or the deadline calculator the facts: show `message`), `conflict` (a calendar entry was saved
   elsewhere since the app read it), `not_found`, `unavailable` (not now, or not here: `ui.askAssistant` outside a
-  project). Show such errors in the app; `RecordForm` already does.
+  project), `secret_missing` (`web.fetch` needs a key the user did not enter when LegalWork asked: `details.name`). Show such
+  errors in the app; `RecordForm` already does.
 - `update()` throws `ConflictError` only when someone else changed the same fields since the app read them. Its
   `current` is the record as it is now: show it and let the user decide.
 - The issues `object_unknown`, `field_unknown`, `scope_undeclared` and `data_*` are about IDs: compare them

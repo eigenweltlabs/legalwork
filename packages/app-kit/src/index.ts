@@ -6,6 +6,7 @@ export { db } from "./sdk/db";
 export { tasks } from "./sdk/tasks";
 export { calendar, deadlines } from "./sdk/calendar";
 export { projects } from "./sdk/projects";
+export { secret, web } from "./sdk/web";
 export { ui } from "./sdk/ui";
 export { AppError, ConflictError } from "./sdk/errors";
 export { useCalendar, useObject, useProjectRecords, useProjects, useRecord, useRecords, useTasks } from "./sdk/hooks";
@@ -30,5 +31,5 @@ export { RecordTable } from "./components/record-table";
 
 export type {
   AppContext, AppErrorCode, AppRecord, CalendarDeadlineInput, CalendarEntry, CalendarEntryInput, CalendarEntryValues, CalendarRange, DeadlineCalculation, DeadlineInput, DeadlineRule,
-  FieldDef, FileRef, IconName, Link, ListOptions, Money, ObjectDef, Option, Project, Task, TaskListOptions, TaskStatus, TaskValues, Tone, Value, Where,
+  FieldDef, FileRef, IconName, Link, ListOptions, Money, ObjectDef, Option, Project, Task, TaskListOptions, TaskStatus, TaskValues, Tone, Value, WebMethod, WebRequest, WebResponse, Where,
 } from "./types";
