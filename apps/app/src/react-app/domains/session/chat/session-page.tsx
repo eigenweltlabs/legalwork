@@ -17,6 +17,7 @@ import { WorkspaceTabDropTarget } from "../sidebar/workspace-tab-drop-target";
 import { ProjectFileProvider } from "../../workspace/project-file-context";
 import { isSessionListed, useSessionListRevision } from "../sidebar/session-list-visibility";
 import { ProjectFilesPage } from "../../workspace/project-files-page";
+import { ProjectFoldersPanel } from "../../workspace/project-folders-panel";
 import { ProjectSessionsPage } from "../../workspace/project-sessions-page";
 import { workspaceViewRoute } from "../../../shell/workspace-routes";
 import { PanelTabDestinationProvider } from "../panel/panel-tab-destination";
@@ -114,7 +115,6 @@ import { subagentTabLifecycle } from "../panel/subagent-tab-lifecycle";
 import { useSessionActivityStore } from "../status/session-activity-store";
 import { useQueryCacheState } from "../../../infra/query-cache-state";
 import { emptyInteractionSessions, interactionSessionsKey, type InteractionSessions } from "../sync/interaction-state";
-import { WorkspaceFilesPanel } from "../panel/workspace-files-panel";
 import { FileSidebars } from "../panel/file-sidebars";
 import { MemoryDriveIcon } from "../panel/memory-drive-icon";
 import { LegalMemoryFilesPanel } from "../panel/legalmemory-files-panel";
@@ -184,7 +184,7 @@ export type SessionPageSidebarProps = {
   onShowRecorder?: () => void;
   /** Omitted when the firm's plan has no intake, which hides the nav row. */
   onShowTasks?: () => void;
-  activeNav?: "wikis" | "apps" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "requests" | "back-office" | "time" | null;
+  activeNav?: "wikis" | "apps" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "requests" | "back-office" | "time" | "files" | null;
   workspaceSessionGroups: WorkspaceSessionGroup[];
   selectedWorkspaceId: string;
   selectedSessionId: string | null;
@@ -1286,17 +1286,18 @@ export function SessionPage(props: SessionPageProps) {
       onResize={setFilesHeaderWidth}
       memory={memoryDrivePanel}
       files={(
-        <WorkspaceFilesPanel
-          active={fileSidebar === "files"}
-          headerTarget={!mobile && filesRailActive ? filesHeaderTarget : null}
-          client={props.legalworkServerClient}
-          workspaceId={props.runtimeWorkspaceId}
-          workspaceRoot={contentRoot}
-          isRemoteWorkspace={false}
-          projectName={props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name}
-          onOpenFile={openWorkspaceFileEntry}
-          onClose={closeFileSidebar}
-        />
+        // Every folder connected to the project, as on its Files page.
+        <ProjectFoldersPanel onOpenStorageFile={openStorageFile} local={{
+          active: fileSidebar === "files",
+          headerTarget: !mobile && filesRailActive ? filesHeaderTarget : null,
+          client: props.legalworkServerClient,
+          workspaceId: props.runtimeWorkspaceId,
+          workspaceRoot: contentRoot,
+          isRemoteWorkspace: false,
+          projectName: props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name,
+          onOpenFile: openWorkspaceFileEntry,
+          onClose: closeFileSidebar,
+        }} />
       )}
     />
   );

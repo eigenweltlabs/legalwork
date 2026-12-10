@@ -21,6 +21,7 @@ import { wikiSuggestionContent } from "./suggestion-schema.js";
 import { WikiGraphIndex } from "./graph.js";
 import { patchWikiProperties, type WikiPropertiesPatch } from "./properties.js";
 import { assertWikiFoldersIndependent, canonicalFolderPath } from "./workspace-safety.js";
+import { MAX_WIKI_FOLDERS, settleWikiFolders, wikiFolderSchema } from "./folders.js";
 import { canonicalFilePath } from "../file-write-lock.js";
 import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProject, projectHome, recoverLocalProject } from "../project-storage.js";
 
@@ -38,6 +39,7 @@ const registrationSchema = z.object({
   purpose: z.literal("legal-research").optional(),
   requireAgentApproval: z.boolean().optional(),
   workspaceId: z.string().min(1), allowInProjects: z.boolean(), projectWorkspaceIds: z.array(z.string().min(1).max(200)).max(1000).nullable().optional(), sync: wikiSyncSchema.nullable(),
+  folders: z.array(wikiFolderSchema).max(MAX_WIKI_FOLDERS).optional(),
 });
 const deletedWikiSchema = z.object({ wiki: registrationSchema, deletedAt: z.number() });
 const indexRowSchema = z.object({
@@ -351,17 +353,21 @@ export class WikiStore {
     });
   }
   async update(id: string, input: WikiUpdateInput): Promise<WikiRegistration> {
-    return serial(this.path, () => serial(`${this.path}:${id}`, async () => {
+    const { wiki, foldersChanged } = await serial(this.path, () => serial(`${this.path}:${id}`, async () => {
       const items = await this.list(), current = items.find((item) => item.id === id);
       if (!current) throw new ApiError(404, "wiki_not_found", "This wiki is no longer registered.");
-      const parsed = registrationSchema.safeParse({ ...current, ...input, name: input.name?.trim() ?? current.name });
+      const folders = input.folders ? await settleWikiFolders(current, input.folders) : current.folders;
+      const parsed = registrationSchema.safeParse({ ...current, ...input, name: input.name?.trim() ?? current.name, folders });
       if (!parsed.success) throw new ApiError(400, "invalid_wiki_configuration", "Check the wiki name and sync settings.");
       const wiki = parsed.data;
       await this.saveRegistrations(items.map((item) => item.id === id ? wiki : item));
       const workspace = this.config.workspaces.find((item) => item.id === wiki.workspaceId);
       if (workspace?.preset === "wiki") workspace.name = wiki.name;
-      return wiki;
+      return { wiki, foldersChanged: JSON.stringify(current.folders ?? []) !== JSON.stringify(wiki.folders ?? []) };
     }));
+    // The agent's file tools open the wiki's folders on this computer (legalwork-runtime-config.ts).
+    if (foldersChanged) await publishRegisteredEngineProjects(this.config);
+    return wiki;
   }
   /** Forgetting a folder never deletes its content or its recovery history. */
   async forget(id: string): Promise<void> {

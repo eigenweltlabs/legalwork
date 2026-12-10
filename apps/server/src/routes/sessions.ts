@@ -1,4 +1,5 @@
 import { beginChatObservation } from "../time-capture/activity-workday.js";
+import { syncBeforeTurn } from "../project-connections.js";
 import { isInternalSession } from "../native-shared-values.js";
 import { requireAssistantWorkspaceSubscription } from "../assistant-subscription.js";
 import { readSessionCosts } from "../session-costs.js";
@@ -138,6 +139,8 @@ export function registerSessionRoutes(options: RegisterSessionRoutesOptions): vo
       return jsonResponse({ accepted: true, messageID: admitted.id, staged: false });
     }
     await validateQueuedExecution(client, workspace, input);
+    // The project's Legal storage folders catch up first, briefly: the agent reads what is there now.
+    await syncBeforeTurn(config, workspace);
     await grantWikiAgentSession(config, { sessionId: sessionID, workspaceId: workspace.id, directory: workspaceEngineLocation(workspace).directory,
       scope: ctx.actor?.type === "host" ? "owner" : ctx.actor?.scope ?? "viewer" });
     const visible = input.kind === "prompt" ? input.metadata?.legalworkPrompt : undefined;

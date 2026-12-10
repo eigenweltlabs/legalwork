@@ -1,4 +1,4 @@
-import { type SyncResourceKind, projectVisible } from "../access.ts";
+import { type SyncResourceKind, projectVisible, requireRole } from "../access.ts";
 import { normalizeResourcePath, resourceCarries } from "./resource-files.ts";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { z } from "zod";
@@ -140,6 +140,8 @@ export async function lockProject(tx: Tx, projectId: string, caller: ProjectCall
   // committed while this request was queued. This applies to projects too.
   const [visible] = await tx.select().from(projects).where(and(eq(projects.id, projectId), projectVisible(caller, kind)));
   if (!visible) throw new IntakeError(404, "not_found", `no such ${kind}`);
+  // Viewers read; only editors and managers write.
+  await requireRole(caller, projectId, "editor", `this ${kind}`);
   return visible;
 }
 

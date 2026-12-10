@@ -1,9 +1,10 @@
 import { WikiDiffStats } from "./wiki-diff";
 import { WikiRevisionDialog } from "./wiki-revision-dialog";
+import { WikiFoldersSection } from "./wiki-folders";
 import { useEffect, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronDown, Copy, FileText, FolderOpen, History, Loader2, RotateCcw, Trash2, UserRound, Users } from "lucide-react";
-import type { WikiRevision, WikiCreateInput, WikiPage, WikiSharingInput, WikiTeamOverview, WikiUpdateInput, WikiVault } from "@legalwork/types/wiki";
+import type { WikiRevision, WikiCreateInput, WikiFolderInput, WikiPage, WikiSharingInput, WikiTeamOverview, WikiUpdateInput, WikiVault } from "@legalwork/types/wiki";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { pickDirectory } from "@/app/lib/desktop";
 import { Button } from "@/components/ui/button";
@@ -157,6 +158,7 @@ export function WikiSettingsDialog(props: { client: LegalworkServerClient; serve
   const [requireAgentApproval, setRequireAgentApproval] = useState(props.wiki.requireAgentApproval !== false);
   const [allowInProjects, setAllowInProjects] = useState(props.wiki.allowInProjects);
   const [projectWorkspaceIds, setProjectWorkspaceIds] = useState<string[] | null>(props.wiki.projectWorkspaceIds ?? null);
+  const [folders, setFolders] = useState<WikiFolderInput[]>(props.wiki.folders ?? []);
   const [busy, setBusy] = useState(false);
   const [sharingBusy, setSharingBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -165,7 +167,7 @@ export function WikiSettingsDialog(props: { client: LegalworkServerClient; serve
   const run = async (operation: () => Promise<void>) => { setBusy(true); setError(null); try { await operation(); } catch (err) { setError(wikiError(err)); } finally { setBusy(false); } };
   return <Dialog open onOpenChange={(open) => { if (!open && !working) props.onClose(); }}>
     <DialogContent className="wiki-dialog flex max-h-[90vh] flex-col gap-0 p-0 sm:max-w-lg">
-      <form className="flex min-h-0 flex-col overflow-hidden" onSubmit={(event) => { event.preventDefault(); if (tab !== "sharing" && !working && name.trim()) void run(() => props.onUpdate({ name: name.trim(), allowInProjects, projectWorkspaceIds, requireAgentApproval })); }}>
+      <form className="flex min-h-0 flex-col overflow-hidden" onSubmit={(event) => { event.preventDefault(); if (tab !== "sharing" && !working && name.trim()) void run(() => props.onUpdate({ name: name.trim(), allowInProjects, projectWorkspaceIds, requireAgentApproval, folders })); }}>
         <DialogHeader className="wiki-dialog-header shrink-0 px-6 pb-4 pt-6 pr-12"><DialogTitle>{t("wiki.settings")}</DialogTitle><DialogDescription>{t("wiki.settings_hint")}</DialogDescription></DialogHeader>
         <Tabs value={tab} onValueChange={(value) => { if (value === "general" || value === "sharing" || value === "agents") setTab(value); }} className="min-h-0 gap-0">
           <TabsList className="wiki-dialog-tabs shrink-0 mx-6 mb-1 w-auto"><TabsTrigger value="general" disabled={working}>{t("wiki.settings_general")}</TabsTrigger><TabsTrigger value="sharing" disabled={working}>{t("wiki.sharing")}</TabsTrigger><TabsTrigger value="agents" disabled={working}>{t("wiki.settings_agents")}</TabsTrigger></TabsList>
@@ -188,6 +190,7 @@ export function WikiSettingsDialog(props: { client: LegalworkServerClient; serve
             </TabsContent>
             <TabsContent value="sharing" keepMounted><WikiSharingPanel client={props.client} serverUrl={props.serverUrl} wiki={props.wiki} busy={busy} onShare={props.onShare} onStop={props.onStopSharing} onError={setError} onBusyChange={setSharingBusy} /></TabsContent>
             <TabsContent value="agents" keepMounted className="space-y-5">
+              <WikiFoldersSection client={props.client} workspaceId={props.wiki.workspaceId} folders={folders} disabled={working} onChange={setFolders} />
               <div className="flex items-start justify-between gap-4"><Label htmlFor="wiki-agent-approval" className="block text-sm leading-normal"><span className="font-medium">{t("wiki.agent_approval")}</span><span className="mt-2 block font-normal text-xs leading-relaxed text-muted-foreground">{t("wiki.agent_approval_hint")}</span></Label><Switch id="wiki-agent-approval" className="mt-0.5" checked={requireAgentApproval} disabled={working} onCheckedChange={setRequireAgentApproval} /></div>
               <div className="flex items-start justify-between gap-4"><Label htmlFor="wiki-project-access" className="block text-sm leading-normal"><span className="font-medium">{t("wiki.project_access")}</span><span className="mt-2 block font-normal text-xs leading-relaxed text-muted-foreground">{t("wiki.project_access_hint")}</span></Label><Switch id="wiki-project-access" className="mt-0.5" checked={allowInProjects} disabled={working} onCheckedChange={setAllowInProjects} /></div>
               {allowInProjects ? <div className="overflow-hidden rounded-xl border"><label className="flex cursor-pointer items-center gap-3 bg-muted/20 px-4 py-3 text-sm"><input type="checkbox" className="size-4 accent-primary" disabled={working} checked={projectWorkspaceIds === null} onChange={(event) => setProjectWorkspaceIds(event.target.checked ? null : [])} />{t("wiki.all_projects")}</label>{projectWorkspaceIds !== null ? <div className="max-h-48 overflow-y-auto border-t p-1">{props.projectWorkspaces.length ? props.projectWorkspaces.map((workspace) => <label key={workspace.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-sm hover:bg-muted/30"><input type="checkbox" className="size-4 accent-primary" disabled={working} checked={projectWorkspaceIds.includes(workspace.id)} onChange={(event) => setProjectWorkspaceIds((current) => event.target.checked ? [...current ?? [], workspace.id] : (current ?? []).filter((id) => id !== workspace.id))} /><span className="truncate">{workspace.displayNameResolved}</span></label>) : <p className="px-3 py-4 text-xs text-muted-foreground">{t("wiki.no_projects")}</p>}</div> : null}</div> : null}

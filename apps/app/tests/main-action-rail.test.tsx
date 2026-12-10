@@ -55,7 +55,7 @@ const button = (html: string, label: string) => {
 test("pinned apps sit on the rail at their saved place, as entries like LegalWork's own", () => {
   const html = rail({ navOrder: order });
   const shown = entries(html).map((entry) => entry.split(":")[0]);
-  expect(shown.slice(0, 4)).toEqual(["Home", "Deadline register", "Projects", "Calendar"]);
+  expect(shown.slice(0, 4)).toEqual(["Home", "Deadline register", "Projects", "Files"]);
   expect(shown.slice(shown.indexOf("Wiki"), shown.indexOf("Wiki") + 3)).toEqual(["Wiki", "Intake form", "Evaluations"]);
   // The App library link ends the list, after every entry; an app this computer does not have shows nothing and keeps its place.
   expect(shown.slice(-3)).toEqual(["Back Office", "App library", "Settings"]);
@@ -95,7 +95,7 @@ test("Customize lists LegalWork's entries and pinned apps as one list, and ends 
   const html = render({ ...DEFAULT_SHELL_CONFIG, navOrder: order, navCalendar: false }, "/home", <SidebarCustomization client={client} onDone={noop} />);
   const main = html.slice(html.indexOf("Main actions"), html.indexOf("Chat sidebar"));
   const rows = [...main.matchAll(/role="checkbox" aria-checked="(true|false)"[^>]*>.*?<span class="truncate">([^<]+)<\/span>/g)].map(([, checked, label]) => `${label}:${checked}`);
-  expect(rows.slice(0, 5)).toEqual(["Home:true", "Deadline register:true", "Your assistant:true", "Projects:true", "Calendar:false"]);
+  expect(rows.slice(0, 5)).toEqual(["Home:true", "Deadline register:true", "Your assistant:true", "Projects:true", "Files:true"]);
   expect(rows).toContain("Intake form:true");
   expect(rows.map((row) => row.split(":")[0])).not.toContain("Apps");
   expect(main).not.toContain("Conflict check");

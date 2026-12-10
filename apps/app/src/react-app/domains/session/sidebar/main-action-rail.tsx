@@ -87,6 +87,7 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
     ...actions,
     navRequests: { onClick: () => navigate("/requests"), active: location.pathname === "/requests", available: requestsAvailable },
     navBackOffice: { onClick: () => navigate("/back-office/matters"), active: location.pathname.startsWith("/back-office") && !timePage(location.pathname) },
+    navFiles: { onClick: () => navigate("/files"), active: location.pathname === "/files" },
     navTimeTracking: { onClick: () => navigate("/time"), active: Boolean(timePage(location.pathname)) },
   };
   // What the firm switched off, or this member cannot use, leaves the rail.

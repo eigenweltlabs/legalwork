@@ -48,6 +48,9 @@ export async function withStorage<T>(
       case "ftp":
         adapter = await (await import("./file-servers.js")).ftpAdapter(input);
         break;
+      case "drive":
+        // Bound to its folder on this computer where the connection is looked up (drive-connections.ts).
+        throw new ApiError(404, "storage_not_found", "This drive is not available on this computer.");
     }
     const scope = projectFolderScopes.get(input);
     return await operation(scope ? await scopedFolderAdapter(adapter, scope) : adapter);

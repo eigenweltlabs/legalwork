@@ -28,12 +28,16 @@ import {
 } from "@legalwork/types/file-storage";
 import { serverSentEvents } from "@legalwork/types/sync-events";
 import { captureProfile } from "./time-capture/profile.js";
+import { projectSyncStore } from "./project-sync-store.js";
 import { backOfficeAccess } from "./back-office/access.js";
 import { dayInZone } from "./calendar/dates.js";
 import { startServer } from "./server.js";
 import type { ServerConfig } from "./types.js";
 import { withStorage } from "./file-storage/service.js";
 import { StorageStore, mergeStorageSecrets } from "./file-storage/store.js";
+import { StorageOAuth } from "./file-storage/oauth/session.js";
+import { oauthVaultPath } from "./file-storage/oauth/vault.js";
+import { connectorRuntimeCapability } from "./connectors/capability.js";
 import { storagePath, providerError } from "./file-storage/common.js";
 import { webdavFixture } from "./file-storage/testing/webdav.js";
 import { zipSync, strToU8 } from "fflate";
@@ -49,7 +53,9 @@ const viewerToken = "owt_retired_viewer";
 const priorEnv = { ...process.env };
 const idSchema = z.object({ connection: z.object({ id: z.string() }) });
 const fileSchema = z.object({ dataBase64: z.string(), version: z.string(), writable: z.boolean() });
-const rootSchema = z.object({ roots: z.array(z.object({ id: z.string(), name: z.string(), writable: z.boolean() })) });
+// The drives on this computer (Legal storage, network drives, sync folders) differ per machine: these tests are about connections.
+const rootSchema = z.object({ roots: z.array(z.object({ id: z.string(), name: z.string(), writable: z.boolean(), kind: z.string().optional() })) })
+  .transform(({ roots }) => ({ roots: roots.filter((root) => !["firm", "disk", "projects"].includes(root.kind ?? "")) }));
 const offlineInput = () =>
   storageInputSchema.parse({ name: "Firm WebDAV", config: { kind: "webdav", endpoint: "http://127.0.0.1:1" } });
 
@@ -313,7 +319,8 @@ describe("storage API access and validation", () => {
       expect(dav.files.has("readonly/reference.txt")).toBe(true);
       expect((await api("POST", `/${reference}/transfer`, copy)).status).toBe(409);
       expect((await api("POST", `/${first}/transfer`, { ...body, destinationId: "missing" })).status).toBe(404);
-      expect((await api("POST", `/${first}/transfer`, body, "owner", "other-workspace")).status).toBe(404);
+      expect((await api("POST", `/${reference}/transfer`, { ...copy, destinationId: first }, "collaborator", "other-workspace")).status).toBe(200);
+      expect(dav.files.get("first/reference.txt")?.toString()).toBe("reference");
     } finally {
       for (const id of ids) await api("DELETE", `/${id}`);
       await dav.server.stop(true);
@@ -325,20 +332,39 @@ describe("storage API access and validation", () => {
     expect((await api("POST", "", offlineInput(), "collaborator")).status).toBe(401);
     expect((await api("GET", "", undefined, "viewer")).status).toBe(401);
   });
-  test("keeps roots lazy even if a provider is offline, and scopes them to a workspace", async () => {
-    const id = await connect(
-      storageInputSchema.parse({
-        name: "Offline WebDAV",
-        config: { kind: "webdav", endpoint: "http://127.0.0.1:1" },
-        secrets: { password: "never-return-this-secret" },
-      }),
-    );
-    const roots = rootSchema.parse(await (await api("GET", "/roots")).json());
-    expect(roots.roots.some((root) => root.id === id)).toBe(true);
-    expect(
-      rootSchema.parse(await (await api("GET", "/roots", undefined, "owner", "other-workspace")).json()).roots,
-    ).toEqual([]);
-    expect((await api("GET", `/${id}/children`, undefined, "owner", "other-workspace")).status).toBe(404);
+  test("keeps roots lazy even if a provider is offline, and lists them in every project", async () => {
+    const input = storageInputSchema.parse({
+      name: "Offline WebDAV",
+      config: { kind: "webdav", endpoint: "http://127.0.0.1:1" },
+      secrets: { password: "never-return-this-secret" },
+    });
+    const id = await connect(input);
+    const roots = async (scope: "owner" | "collaborator", workspaceId: string) =>
+      rootSchema.parse(await (await api("GET", "/roots", undefined, scope, workspaceId)).json()).roots.map((root) => root.id);
+    expect(await roots("owner", "storage-test")).toContain(id);
+    expect(await roots("owner", "other-workspace")).toContain(id);
+    expect(await (await api("GET", "", undefined, "owner", "other-workspace")).text()).toContain(id);
+    // Collaborator-scope clients such as the Office add-in, and agents in their chats, see it everywhere too.
+    expect(await roots("collaborator", "other-workspace")).toContain(id);
+    const agentToken = await ensureWikiAgentToken(config);
+    const agentRoots = async (scope: "owner" | "collaborator") => {
+      await grantWikiAgentSession(config, { sessionId: "global-storage-agent", directory: rootPath, scope });
+      const response = await api("GET", "/roots", undefined, "none", "other-workspace", {
+        "x-legalwork-wiki-agent-token": agentToken,
+        "x-legalwork-wiki-agent-session": "global-storage-agent",
+        "x-legalwork-wiki-agent-directory": encodeURIComponent(rootPath),
+        "x-legalwork-connector-token": connectorRuntimeCapability(config),
+      });
+      return rootSchema.parse(await response.json()).roots.map((root) => root.id);
+    };
+    try {
+      expect(await agentRoots("owner")).toContain(id);
+      expect(await agentRoots("collaborator")).toContain(id);
+    } finally {
+      revokeWikiAgentSession(config, "global-storage-agent");
+    }
+    expect((await api("PUT", `/${id}`, { ...input, name: "Renamed WebDAV", secrets: {} }, "owner", "other-workspace")).status).toBe(200);
+    expect(await new StorageStore(config).get(id)).toMatchObject({ name: "Renamed WebDAV", workspaceId: "storage-test", secrets: { password: "never-return-this-secret" } });
     const list = await (await api("GET", "")).text();
     expect(list).not.toContain("never-return-this-secret");
     expect(list).toContain("configuredSecrets");
@@ -349,7 +375,50 @@ describe("storage API access and validation", () => {
     );
     expect(tested.status).toBe(502);
     expect(await tested.text()).not.toContain("never-return-this-secret");
-    await api("DELETE", `/${id}`);
+    expect((await api("DELETE", `/${id}`, undefined, "owner", "other-workspace")).status).toBe(200);
+    expect(await roots("owner", "storage-test")).not.toContain(id);
+  });
+  test("shows connections saved per project everywhere, keeping their sign-ins and telling equal names apart", async () => {
+    const store = new StorageStore(config);
+    const before = await readFile(store.path, "utf8").catch(() => "[]");
+    const record = (id: string, workspaceId: string, name: string, updatedAt: number, endpoint = "http://127.0.0.1:1") => ({
+      ...storageInputSchema.parse({ name, config: { kind: "webdav", endpoint }, secrets: { password: `${name}-${updatedAt}` } }),
+      id, workspaceId, updatedAt,
+    });
+    const [home, other, copied, signedIn] = ["0b6f2f3c-8a35-4f5c-9a4c-1f9d7f0a1b01", "0b6f2f3c-8a35-4f5c-9a4c-1f9d7f0a1b02", "0b6f2f3c-8a35-4f5c-9a4c-1f9d7f0a1b03", "0b6f2f3c-8a35-4f5c-9a4c-1f9d7f0a1b04"];
+    const dropbox = { ...storageInputSchema.parse({ name: "Dropbox", config: { kind: "oauth", provider: "dropbox" } }), id: signedIn, workspaceId: "other-workspace", updatedAt: 1 };
+    await writeFile(store.path, JSON.stringify([
+      record(home, "storage-test", "Tresorit Wagner", 1),
+      record(other, "other-workspace", "tresorit wagner", 2),
+      record(copied, "other-workspace", "Copied", 3, "http://127.0.0.1:2"),
+      record(copied, "storage-test", "Copied", 4),
+      dropbox,
+    ]));
+    const oauth = new StorageOAuth(oauthVaultPath(config));
+    await oauth.vault.set(oauth.key("other-workspace", signedIn, dropbox), { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3_600_000 });
+    try {
+      for (const workspaceId of ["storage-test", "other-workspace"]) {
+        const roots = rootSchema.parse(await (await api("GET", "/roots", undefined, "owner", workspaceId)).json()).roots;
+        expect(roots.filter((root) => [home, other, copied, signedIn].includes(root.id)).map(({ id, name }) => ({ id, name }))).toEqual([
+          { id: home, name: "Tresorit Wagner" },
+          { id: other, name: "tresorit wagner (2)" },
+          { id: copied, name: "Copied" },
+          { id: signedIn, name: "Dropbox" },
+        ]);
+        expect(await (await api("GET", `/${signedIn}/oauth`, undefined, "owner", workspaceId)).json()).toMatchObject({ connected: true });
+      }
+      // The newest copy of a duplicated id wins and replaces the others on the next write.
+      expect((await store.get(copied)).secrets.password).toBe("Copied-4");
+      expect((await api("DELETE", `/${other}`, undefined, "owner", "storage-test")).status).toBe(200);
+      const saved = z.array(z.object({ id: z.string(), workspaceId: z.string() })).parse(JSON.parse(await readFile(store.path, "utf8")));
+      expect(saved).toEqual([{ id: home, workspaceId: "storage-test" }, { id: copied, workspaceId: "storage-test" }, { id: signedIn, workspaceId: "other-workspace" }].map((item) => expect.objectContaining(item)));
+      const long = "L".repeat(100);
+      await writeFile(store.path, JSON.stringify([record(home, "storage-test", long, 1), record(other, "other-workspace", long, 2)]));
+      expect((await store.get(other)).name).toBe(`${"L".repeat(96)} (2)`);
+    } finally {
+      await oauth.disconnect(oauth.key("other-workspace", signedIn, dropbox));
+      await writeFile(store.path, before);
+    }
   });
   test("persists credentials with restricted permissions; merges and clears secrets", async () => {
     const input = storageInputSchema.parse({
@@ -359,7 +428,7 @@ describe("storage API access and validation", () => {
     });
     const id = await connect(input);
     const store = new StorageStore(config);
-    const previous = await store.get("storage-test", id);
+    const previous = await store.get(id);
     expect(mergeStorageSecrets({ ...input, secrets: {} }, previous).secrets.secretAccessKey).toBe("private");
     expect(mergeStorageSecrets({ ...input, secrets: { secretAccessKey: "" } }, previous).secrets.secretAccessKey).toBe(
       "",
@@ -375,7 +444,7 @@ describe("storage API access and validation", () => {
     expect(settings).not.toContain("private-header-value");
     expect(settings).toContain('"requestHeaders"');
     expect((await stat(store.path)).mode & 0o777).toBe(0o600);
-    expect((await new StorageStore(config).get("storage-test", id)).secrets.secretAccessKey).toBe("private");
+    expect((await new StorageStore(config).get(id)).secrets.secretAccessKey).toBe("private");
     await api("DELETE", `/${id}`);
   });
   test("allows reading a WebDAV file with a weak ETag without offering unsafe edits", async () => {
@@ -489,7 +558,7 @@ describe("storage API access and validation", () => {
         },
       ]),
     );
-    expect((await store.list("storage-test")).map((item) => item.id)).toEqual([id]);
+    expect((await store.list()).map((item) => item.id)).toEqual([id]);
     expect(rootSchema.parse(await (await api("GET", "/roots")).json()).roots.map((item) => item.id)).toEqual([id]);
     expect((await api("GET", `/${legacyId}/children`)).status).toBe(404);
     expect((await api("GET", `/${legacyId}/file?path=anything.txt`)).status).toBe(404);
@@ -955,7 +1024,7 @@ async function agentRoundTrip(id: string, folder: string) {
     await tool.storage_write_file.execute({ ...source, mode: "create", local_path: process.execPath }, context),
   );
   expect(outside.code).toBe("storage_local_path_outside_workspace");
-  const connection = await new StorageStore(config).get("storage-test", id);
+  const connection = await new StorageStore(config).get(id);
   await api("PUT", `/${id}`, { ...connection, readOnly: true });
   expect(
     parseToolJson(await tool.storage_get_capabilities.execute({ connection_id: id }, context)).capabilities.write,
@@ -1190,7 +1259,26 @@ test("remote-folder project creation, agent scope, setup completion and unlink n
     await api("DELETE", `/${id}`);
     expect(await (await call("GET", `${projectPath}/remote-folders`)).text()).toContain('"status":"disconnected"');
     const details = z.object({ revision: z.number() }).parse(await (await call("GET", projectPath)).json());
+    // A colleague's removal hides the link on their computer only; it stays in the project for everyone else.
+    const sync = await projectSyncStore(config);
+    sync.saveLink({ workspaceId, projectId: crypto.randomUUID(), orgId: "org_storage_test", origin: "remote", role: "member", ownerUserId: "user_owner",
+      settings: { access: "org", memberIds: [], scope: { documents: true, notes: true, tasks: true, recordings: false, metadata: true, reviews: true } },
+      confirmed: true, remoteUpdatedAt: null, filesReconciledAt: null, state: "active", allowDeletions: false, lastSyncAt: null, lastError: null, report: null });
     expect((await call("DELETE", `${projectPath}/remote-folders/${state.folders[0]!.location.id}`, { revision: details.revision })).status).toBe(200);
+    const hidden = z.object({ folders: z.array(z.unknown()), removed: z.array(z.object({ id: z.string() })) }).parse(await (await call("GET", `${projectPath}/remote-folders`)).json());
+    expect(hidden.folders).toEqual([]);
+    expect(hidden.removed.map((folder) => folder.id)).toEqual([state.folders[0]!.location.id]);
+    expect(z.object({ remote: z.object({ folders: z.array(z.unknown()) }) }).parse(await (await call("GET", `${projectPath}/setup`)).json()).remote.folders).toEqual([]);
+    expect(z.object({ remote: z.object({ folders: z.array(z.unknown()) }) }).parse(await (await call("GET", projectPath)).json()).remote.folders).toHaveLength(1);
+    expect((await api("GET", `/${encodeURIComponent(alias)}/children`, undefined, "owner", workspaceId)).status).toBe(404);
+    // Connect shows it on this computer again.
+    expect((await call("POST", `${projectPath}/remote-folders/${state.folders[0]!.location.id}/connect`, {})).status).toBe(200);
+    const shown = z.object({ folders: z.array(z.unknown()), removed: z.array(z.unknown()) }).parse(await (await call("GET", `${projectPath}/remote-folders`)).json());
+    expect([shown.folders.length, shown.removed.length]).toEqual([1, 0]);
+    // Its owner takes it off the project for everyone.
+    sync.removeLink(workspaceId);
+    expect((await call("DELETE", `${projectPath}/remote-folders/${state.folders[0]!.location.id}`, { revision: z.object({ revision: z.number() }).parse(await (await call("GET", projectPath)).json()).revision })).status).toBe(200);
+    expect(z.object({ remote: z.object({ folders: z.array(z.unknown()) }) }).parse(await (await call("GET", projectPath)).json()).remote.folders).toEqual([]);
     expect((await api("GET", `/${encodeURIComponent(alias)}/children`, undefined, "owner", workspaceId)).status).toBe(404);
     expect((await call("DELETE", `/workspaces/${workspaceId}`)).status).toBe(200);
     expect(mutations).toBe(0);

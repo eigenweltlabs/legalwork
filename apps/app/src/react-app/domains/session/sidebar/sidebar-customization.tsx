@@ -3,7 +3,7 @@ import type { AssistantIcon } from "@legalwork/types/main-assistant";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { useRequestsAvailable } from "../../requests/requests-access";
 import { AssistantAvatar } from "./assistant-appearance";
-import { BriefcaseBusiness, Timer, BookOpen, CalendarDays, Check, Clock, Files, FlaskConical, FolderOpen, GripVertical, House, Inbox, LayoutGrid, ListTodo, Loader2, MailOpen, MessageSquare, Mic, PenLine, Pin, Plus, SquarePen, Table2, TableProperties, Upload, Users, Workflow, X } from "lucide-react";
+import { BriefcaseBusiness, Timer, BookOpen, CalendarDays, Check, Clock, Files, FlaskConical, Folder, FolderOpen, GripVertical, House, Inbox, LayoutGrid, ListTodo, Loader2, MailOpen, MessageSquare, Mic, PenLine, Pin, Plus, SquarePen, Table2, TableProperties, Upload, Users, Workflow, X } from "lucide-react";
 import { LazyMotion, Reorder, domMax, useDragControls } from "motion/react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "@/components/ui/sonner";
@@ -28,6 +28,7 @@ export const SIDEBAR_ITEMS = {
   navScheduled: { label: "scheduled.title", icon: Clock },
   navCalendar: { label: "calendar.title", icon: CalendarDays },
   navProjects: { label: "projects.plural", icon: LayoutGrid },
+  navFiles: { label: "files.title", icon: Folder },
   sectionPinned: { label: "sidebar.pinned_sessions", icon: Pin },
   sectionPinnedProjects: { label: "sidebar.pinned_projects", icon: FolderOpen },
   sectionProjects: { label: "projects.plural", icon: FolderOpen },

@@ -1,4 +1,4 @@
-import { type SyncResourceKind } from "../access.ts";
+import { type SyncResourceKind, requireRole } from "../access.ts";
 import { z } from "zod";
 
 import { chunkUploadLinks, PROJECT_MAX_FILE_BYTES } from "../storage.ts";
@@ -26,6 +26,7 @@ async function handlePOST(req: Request, { params }: RouteParams, kind: SyncResou
     const route = await params;
     const project = await loadVisibleProject(caller, parseOrThrow(UuidSchema, route.id, `${kind} id`), kind);
     if (project === null) throw new IntakeError(404, "not_found", `no such ${kind}`);
+    await requireRole(caller, project.id, "editor", `this ${kind}`);
     const sha = parseOrThrow(Sha256Schema, route.sha, "hash");
     const { size } = parseOrThrow(UploadSchema, await readIntakeJson(req), "upload");
     return intakeJson({ uploads: await chunkUploadLinks(project.id, sha, size) });

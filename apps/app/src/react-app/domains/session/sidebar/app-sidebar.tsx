@@ -139,6 +139,8 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { MainActionRail, type MainRailActions } from "./main-action-rail";
 import { EigenweltAccountMenu } from "./eigenwelt-account-menu";
 import { ProjectFolderIcon } from "../../workspace/project-sync";
+import { useProjectFolderConnections, withoutConnections } from "../../workspace/project-folder-connections";
+import { revealDesktopItemInDir } from "@/app/lib/desktop";
 import { useProjectRemoving } from "@/app/lib/project-removal-state";
 import { projectSectionGroups, reorderProjectSection } from "./project-sections";
 import { VIRTUAL_PROJECT_THRESHOLD, VirtualProjectList } from "./virtual-project-list";
@@ -408,6 +410,30 @@ function SessionContextMenu({ children, sessionId, workspaceId, isPinned, isArch
   );
 }
 
+/** This sidebar's server, for what a project's menu asks only once it opens. */
+const SidebarClientContext = React.createContext<LegalworkServerClient | null>(null);
+
+/**
+ * Reveal in Finder or Explorer: a project's main folder where this computer
+ * has it, and no item for one only online or in Legal storage (whose copy
+ * here is the app's own). A project made before folder connections, or on an
+ * older server, shows its folder as before.
+ */
+function RevealProjectItem({ workspace }: { workspace: WorkspaceInfo }) {
+  const ctx = useSidebarContext();
+  const client = React.use(SidebarClientContext);
+  const connections = useProjectFolderConnections(client, workspace.id);
+  const main = connections.data?.layout === 2 ? connections.data.folders.at(0) : undefined;
+  if (client && !connections.data && !withoutConnections(connections.error)) return null;
+  if (connections.data?.layout === 2 && (!main?.localPath || main.kind === "legal-storage")) return null;
+  return (
+    <DropdownMenuItem onClick={() => main?.localPath ? void revealDesktopItemInDir(main.localPath).catch(() => undefined) : ctx.onRevealWorkspace(workspace.id)}>
+      <FolderOpen className="size-4" />
+      {isWindowsPlatform() ? t("workspace_list.reveal_explorer") : t("workspace_list.reveal_finder")}
+    </DropdownMenuItem>
+  );
+}
+
 type WorkspaceActionsMenuProps = {
   workspace: WorkspaceInfo;
   className: string;
@@ -418,7 +444,7 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
   const pinned = useProjectFavoritesStore(state => state.favoriteIds.includes(workspace.id));
   const toggleFavorite = useProjectFavoritesStore(state => state.toggleFavorite);
   const openPersonalisation = useProjectPersonalisation();
-  const shared = useProjectSyncStore((store) => store.states[workspace.id] !== undefined);
+  const shared = useProjectSyncStore((store) => store.shared[workspace.id] === true);
   const share = useProjectSyncStore((store) => store.share);
 
   return (
@@ -457,12 +483,7 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
             {shared ? t("project_sync.manage_sharing") : t("project_sync.share_project")}
           </DropdownMenuItem>
         ) : null}
-        {workspace.workspaceType === "local" ? (
-          <DropdownMenuItem onClick={() => ctx.onRevealWorkspace(workspace.id)}>
-            <FolderOpen className="size-4" />
-            {isWindowsPlatform() ? t("workspace_list.reveal_explorer") : t("workspace_list.reveal_finder")}
-          </DropdownMenuItem>
-        ) : null}
+        {workspace.workspaceType === "local" ? <RevealProjectItem workspace={workspace} /> : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => ctx.onOpenCreateGroupModal?.(workspace.id)}>
           <FolderPlus className="size-4" />
@@ -535,7 +556,7 @@ export type AppSidebarProps = {
    */
   onShowTasks?: () => void;
   /** Which main-pane nav tab is currently shown (shades it like hover). */
-  activeNav?: "wikis" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "requests" | "back-office" | "time" | null;
+  activeNav?: "wikis" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "requests" | "back-office" | "time" | "files" | null;
   onReorderWorkspaces?: (workspaceIds: string[]) => void;
   onStartResize?: React.PointerEventHandler<HTMLButtonElement>;
 };
@@ -791,6 +812,7 @@ function AppSidebarContent(props: AppSidebarProps) {
 
   return (
     <SidebarContext.Provider value={contextValue}>
+      <SidebarClientContext.Provider value={props.accountClient}>
       <Sidebar
         collapsible="icon"
         role="navigation"
@@ -877,6 +899,7 @@ function AppSidebarContent(props: AppSidebarProps) {
           onPointerDown={props.onStartResize}
         />}
       </Sidebar>
+      </SidebarClientContext.Provider>
     </SidebarContext.Provider>
   );
 }

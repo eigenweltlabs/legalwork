@@ -38,7 +38,7 @@ const CATEGORY_COLORS: Record<AppCategory, AppTileColor> = {
   clients: "teal", calculators: "orange", knowledge: "yellow", firm: "purple", other: "gray",
 };
 const BUILTIN_COLORS: Record<BuiltinAppKey, AppTileColor> = {
-  navAssistant: "white", navCalendar: "red", navTasks: "blue", navRecorder: "pink", navWikis: "orange",
+  navAssistant: "white", navFiles: "indigo", navCalendar: "red", navTasks: "blue", navRecorder: "pink", navWikis: "orange",
   navEvaluations: "purple", navTimeTracking: "teal", navRequests: "green",
 };
 const CATEGORY_LABELS: Record<AppCategory, () => string> = {

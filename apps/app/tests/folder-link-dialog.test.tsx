@@ -1,0 +1,65 @@
+/** @jsxImportSource react */
+import { expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import type { FolderLink } from "@legalwork/types/file-storage";
+import { BackOfficeStore } from "../../server/src/back-office/store";
+import { openSqlite } from "../../server/src/runtime-db";
+
+const window = new Window({ url: "http://localhost" });
+window.document.write("<!doctype html><html><head></head><body></body></html>");
+for (const [key, value] of Object.entries({
+  window, document: window.document, navigator: window.navigator, localStorage: window.localStorage,
+  HTMLElement: window.HTMLElement, HTMLInputElement: window.HTMLInputElement, Element: window.Element, Node: window.Node, Event: window.Event,
+  MutationObserver: window.MutationObserver, ResizeObserver: window.ResizeObserver, getComputedStyle: window.getComputedStyle.bind(window),
+  requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window), IS_REACT_ACT_ENVIRONMENT: true,
+})) Object.defineProperty(globalThis, key, { value, configurable: true });
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { createLegalworkServerClient } = await import("../src/app/lib/legalwork-server");
+const { FolderLinkDialog } = await import("../src/react-app/domains/files/folder-link-dialog");
+
+const store = new BackOfficeStore(await openSqlite(":memory:"));
+const actor = { userId: "owner", model: true, edit: true, finance: true };
+const abc = store.saveRecord("local", actor, { objectId: "clients", revision: 0, values: { name: "ABC GmbH" } });
+const lease = store.saveRecord("local", actor, { objectId: "matters", revision: 0, values: { name: "Lease renewal", clients: [abc.id] } });
+const saved: (FolderLink | null)[] = [];
+const client = {
+  ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
+  backOffice: async (path: string) => {
+    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"), records: store.records("local", actor), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    throw new Error(`Unexpected Back Office request ${path}`);
+  },
+  setStorageFolderLink: async (_workspaceId: string, _storageId: string, _path: string, link: FolderLink | null) => { saved.push(link); return { ok: true }; },
+};
+const root = { id: "firm", name: "LegalStorage", kind: "firm", writable: true };
+
+async function open(kind: FolderLink["objectId"], current?: FolderLink) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const view = createRoot(container);
+  await act(async () => view.render(<QueryClientProvider client={new QueryClient()}>
+    <FolderLinkDialog client={client} workspaceId="workspace" root={root} path="Akten" name="Akten" kind={kind} current={current} onClose={() => {}} onSaved={() => {}} />
+  </QueryClientProvider>));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  const options = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+  const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === label);
+  return { options, button, text: document.body.textContent ?? "", close: () => act(async () => view.unmount()) };
+}
+
+test("Link to client lists only clients, Link to matter only matters, and a matter replaces the folder's client", async () => {
+  const clients = await open("clients", { directoryId: "local:fixture", objectId: "clients", recordId: abc.id });
+  expect(clients.options.map((item) => item.textContent)).toEqual(["ABC GmbH"]);
+  expect(clients.button("Remove link")).toBeDefined();
+  await clients.close();
+
+  const matters = await open("matters", { directoryId: "local:fixture", objectId: "clients", recordId: abc.id });
+  expect(matters.options.map((item) => item.textContent?.startsWith("Lease renewal"))).toEqual([true]);
+  // The folder's client link is not this dialog's to remove, but choosing a matter replaces it.
+  expect(matters.button("Remove link")).toBeUndefined();
+  expect(matters.text).toContain("this replaces its link to “ABC GmbH”");
+  await act(async () => matters.options[0].click());
+  await act(async () => matters.button("Link")?.click());
+  expect(saved).toEqual([{ directoryId: "local:fixture", objectId: "matters", recordId: lease.id }]);
+  await matters.close();
+});

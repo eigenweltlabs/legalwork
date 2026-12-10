@@ -31,6 +31,7 @@ import { currentAssistantQuery, resolveAssistantChat, savedAssistantQuery, seedS
 import { useSessionInbox } from "./use-session-inbox";
 import { ScheduledTasksPage } from "../domains/scheduled-tasks/scheduled-tasks-page";
 import { CalendarView } from "../domains/calendar/calendar-view";
+import { FilesPage } from "../domains/files/files-page";
 import { sessionMainPage, workdayProjectForRoute } from "./workspace-routes";
 import { AppsPage } from "../domains/apps/app-page";
 import { projectErrorMessage } from "../domains/workspace/project-errors";
@@ -851,6 +852,8 @@ export function SessionRoute() {
   const hiddenTemplateWorkspaceIds = useHiddenTemplateWorkspaceIds();
   const sessionActivityByWorkspaceId = useSessionActivityStore(state => state.statusesByWorkspaceId);
   const projectPickerWorkspaces = useMemo(() => workspaces.filter(workspace => !isTimekeepingProject(workspace)), [workspaces]);
+  // The Files page and the project dialog browse this server's drives through one of its local projects.
+  const filesWorkspaceId = (projectPickerWorkspaces.find(workspace => workspace.id === selectedWorkspaceId && workspace.workspaceType === "local") ?? projectPickerWorkspaces.find(workspace => workspace.workspaceType === "local"))?.id ?? null;
   const observedAgents = useMemo(() => projectPickerWorkspaces.flatMap(workspace => {
     const projectId = workspaceServerId(workspace);
     if (!projectId) return [];
@@ -1251,7 +1254,7 @@ export function SessionRoute() {
   const aiPlansGateVisible =
     aiPlansGateEnabled && onboardingStage === "done" && aiPlansVariant !== null && aiPlansVariant !== "ended" &&
     !location.pathname.startsWith("/time") && !location.pathname.startsWith("/back-office") && mainPage !== "apps" &&
-    location.pathname !== "/scheduled" && location.pathname !== "/projects" && !location.pathname.endsWith("/project") && !location.pathname.endsWith("/tasks") && !location.pathname.endsWith("/calendar") && !createWorkspaceOpen;
+    location.pathname !== "/scheduled" && location.pathname !== "/projects" && location.pathname !== "/files" && !location.pathname.endsWith("/project") && !location.pathname.endsWith("/tasks") && !location.pathname.endsWith("/calendar") && !createWorkspaceOpen;
   const assistantPlansOpen = assistantUpgrade === "plans" && !assistantIncluded;
   const aiPlansScreenVisible = onboardingStage === "ai" || aiPlansGateVisible || assistantPlansOpen;
   // Announcements wait until it is clear whether the plan screen shows, and
@@ -2368,7 +2371,8 @@ export function SessionRoute() {
       let createdOnServer = false;
       if (client) {
         list = await client
-          .createLocalWorkspace({ folderPath: folder, name: workspaceName, preset, templateLanguage: currentLocale() })
+          // A project with folder connections: the folder chosen is its main folder.
+          .createLocalWorkspace({ folders: [{ kind: "local", path: folder }], name: workspaceName, preset, templateLanguage: currentLocale() })
           .then((serverList) => {
             createdOnServer = true;
             return serverList;
@@ -2763,10 +2767,6 @@ export function SessionRoute() {
         busy={firstProjectPhase !== null}
         busyPhase={firstProjectPhase}
         error={firstProjectError}
-        onPickFolder={isDesktopRuntime() ? async () => {
-          const picked = await pickDirectory({ title: t("projects.location") });
-          return typeof picked === "string" ? picked : null;
-        } : undefined}
         onBack={backInOnboarding("project")}
         onCreateProject={handleCreateFirstProject}
       />
@@ -2979,6 +2979,8 @@ export function SessionRoute() {
             defaultModel={local.prefs.defaultModel ? { providerID: local.prefs.defaultModel.providerID, modelID: local.prefs.defaultModel.modelID } : null}
             openTaskId={new URLSearchParams(location.search).get("task")}
             onOpenSession={(workspaceId, sessionId) => navigateToWorkspaceSession(workspaceId, sessionId)} />
+        ) : mainPage === "files" ? (
+          <FilesPage client={client} workspaceId={filesWorkspaceId} />
         ) : calendarPage ? (
           <CalendarView client={client}
             projects={projectPickerWorkspaces.flatMap(workspace => { const endpoint = resolveWorkspaceEndpoint(workspace, { baseUrl, token, hostToken }); return endpoint ? [{ id: workspace.id, name: workspace.displayNameResolved || workspace.name || workspace.id, workspaceId: endpoint.workspaceId, client: endpoint.client }] : []; })}
@@ -3104,6 +3106,7 @@ export function SessionRoute() {
         // Tasks live on this machine, so the surface exists for everyone — a
         // connected firm additionally syncs them with its Eigenwelt account.
         onShowTasks: showTasksPane,
+        // The firm's Files page is a page of its own, like Tasks: no project's sidebar beside it.
         activeNav: timeSection ? "time" : backOfficePage ? "back-office" : mainPage === "projects" ? null : mainPage,
         workspaceSessionGroups,
         selectedWorkspaceId,
@@ -3265,16 +3268,13 @@ export function SessionRoute() {
     />}
     <CreateProjectModal
       client={client}
+      workspaceId={filesWorkspaceId}
       open={createWorkspaceOpen}
       onClose={() => {
         setCreateWorkspaceOpen(false);
         setCreateWorkspaceError(null);
       }}
       onConfirm={handleCreateProject}
-      onPickFolder={async () => {
-        const result = await pickDirectory({ title: t("onboarding.authorize_folder") });
-        return typeof result === "string" ? result : null;
-      }}
       submitting={createWorkspaceBusy}
       error={createWorkspaceError}
     />

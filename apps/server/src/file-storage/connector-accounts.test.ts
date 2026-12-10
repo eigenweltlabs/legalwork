@@ -16,7 +16,8 @@ import { storageInputSchema } from "./schema.js";
 import { storageTransferEventSchema } from "@legalwork/types/file-storage";
 import { connectorRuntimeCapability } from "../connectors/capability.js";
 import { ConnectorStorageAccounts } from "./connector-accounts.js";
-import { updateProjectRemote, readProjectDetails } from "../project-store.js";
+import { updateProjectRemote, readProjectDetails, updateProjectFolders } from "../project-store.js";
+import { projectFolderStatuses } from "../project-connections.js";
 import { connectionFingerprint, ProjectFolderBindings } from "./project-folders.js";
 import { TeamStorage } from "./team.js";
 import { withStorage } from "./service.js";
@@ -244,6 +245,21 @@ test("a bound project link cannot bypass personal-account isolation", async () =
   const response = await nativeFetch(`${base}/workspace/project/project/remote-folders`, { headers: { Authorization: `Bearer ${token}` } });
   const result = z.object({ folders: z.array(z.object({ status: z.string() })) }).parse(await response.json()); expect(result.folders[0].status).toBe("denied");
   expect(calls.some((path) => path.startsWith("/drive") || path.startsWith("/api/connectors"))).toBe(false);
+});
+
+test("a colleague's Google Drive folder is not connected here: another account of it, or none of it, never a sync problem", async () => {
+  const workspace = config.workspaces[0];
+  const remote = { id: "00000000-0000-4000-8000-000000000002", connectionId: "connector:google-drive:colleague-account", connectionName: "Google Drive", connectionFingerprint: "a".repeat(64), folder: { path: "Sales", id: "sales", name: "Sales", namespace: "google-drive:colleague-account:root" } };
+  await updateProjectFolders(workspace.path, () => [{ id: remote.id, kind: "cloud", name: "Sales", shared: true, remote }]);
+  await serve(); calls.length = 0;
+  const [other] = (await projectFolderStatuses(config, workspace)).folders;
+  expect(other).toMatchObject({ state: "no-access", notConnected: "account" });
+  expect(other.error).toBeUndefined();
+  // Without Google Drive here: the service to connect.
+  await writeConnectorConnections(config, owner, "google-drive", []);
+  const [none] = (await projectFolderStatuses(config, workspace)).folders;
+  expect(none).toMatchObject({ state: "no-access", notConnected: "service" });
+  expect(calls.some((path) => path.startsWith("/drive"))).toBe(false);
 });
 
 test("a switched Eigenwelt account cannot inherit a saved cloud folder view", async () => {

@@ -536,3 +536,42 @@ test("forgetting and reattaching a default local wiki retains its engine workspa
   expect(f.config.workspaces.find(workspace => workspace.id === restored.workspaceId)?.path).toBe(before.path);
   expect(await readFile(join(before.path, "retained.txt"), "utf8")).toBe("Local engine output");
 });
+
+describe("A wiki's folders", () => {
+  test("are kept as chosen, each once, by their real path here; a folder in the wiki is refused; the agent's file tools may use them", async () => {
+    const { root, config, store } = await fixture();
+    const wiki = await store.create({ name: "Research", root: join(root, "content"), template: "blank" });
+    const sources = join(root, "Quellen");
+    await mkdir(join(sources, "Urteile"), { recursive: true });
+    const saved = await store.update(wiki.id, { folders: [
+      { kind: "local", name: "Quellen", path: join(sources, "Urteile", "..") },
+      { kind: "local", name: "Quellen", path: sources },
+      { kind: "storage", name: "Mandate", rootId: "team:abc", path: "/Mandate/Acme/" },
+    ] });
+    expect(saved.folders?.map(({ id: _id, ...folder }) => folder)).toEqual([
+      { kind: "local", name: "Quellen", path: sources },
+      { kind: "storage", name: "Mandate", rootId: "team:abc", path: "Mandate/Acme" },
+    ]);
+    // Kept by id when saved again; gone when left out.
+    const kept = await store.update(wiki.id, { folders: [saved.folders![1]] });
+    expect(kept.folders).toEqual([saved.folders![1]]);
+    expect((await store.get(wiki.id)).folders).toEqual([saved.folders![1]]);
+    await expect(store.update(wiki.id, { folders: [{ kind: "local", name: "Seiten", path: wiki.root }] })).rejects.toMatchObject({ code: "wiki_folder_in_wiki" });
+    // A folder the wiki has stays while its drive is away, so the other settings still save.
+    const away = join(root, "Laufwerk");
+    await mkdir(away);
+    const [onDrive] = (await store.update(wiki.id, { folders: [{ kind: "local", name: "Laufwerk", path: away }] })).folders!;
+    await rm(away, { recursive: true });
+    expect((await store.update(wiki.id, { folders: [onDrive], requireAgentApproval: false })).folders).toEqual([onDrive]);
+    await expect(store.update(wiki.id, { folders: [{ kind: "local", name: "Fehlt", path: join(root, "Fehlt") }] })).rejects.toMatchObject({ code: "wiki_folder_missing" });
+
+    await store.update(wiki.id, { folders: [{ kind: "local", name: "Quellen", path: sources }] });
+    // What the engine's folder rules open to the wiki's chats (legalwork-runtime-config.ts), and to no other workspace.
+    const { wikiWorkspaceFolders } = await import("./folders.js");
+    expect(await wikiWorkspaceFolders(config, wiki.workspaceId)).toEqual([sources]);
+    expect(await wikiWorkspaceFolders(config, "another-project")).toEqual([]);
+    const { assertWikiNativeFileAccess } = await import("./native-project-guard.js");
+    await expect(assertWikiNativeFileAccess(wiki.root, "write", { filePath: join(sources, "Urteile", "Notiz.md") }, wiki.root, wiki.root, [sources])).resolves.toBeUndefined();
+    await expect(assertWikiNativeFileAccess(wiki.root, "read", { filePath: join(root, "anderes.txt") }, wiki.root, wiki.root, [sources])).rejects.toMatchObject({ code: "wiki_native_project_access" });
+  });
+});

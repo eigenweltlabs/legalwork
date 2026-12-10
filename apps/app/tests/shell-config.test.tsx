@@ -34,8 +34,8 @@ test("Assistant is placed below Home in new and existing navigation orders", () 
   const savedOrder = ["navProjects", "navCalendar", "navHome", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations"];
   const config = readConfig({ navOrder: savedOrder });
   expect(config?.navAssistant).toBe(true);
-  expect(config?.navOrder.filter(key => key !== "navAssistant")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
-  expect(config?.navOrder.slice(2, 4)).toEqual(["navHome", "navAssistant"]);
+  expect(config?.navOrder.filter(key => key !== "navAssistant" && key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
+  expect(config?.navOrder.indexOf("navAssistant")).toBe((config?.navOrder.indexOf("navHome") ?? -1) + 1);
 });
 
 test("Assistant keeps its saved position and visibility on reload", () => {
@@ -68,7 +68,7 @@ test("older sidebar preferences gain Wiki without changing existing choices", ()
   const savedOrder = ["navHome", "navAssistant", "navRecorder", "navEvaluations", "navProjects", "navCalendar", "navTasks", "navScheduled", "navWorkflows"];
   const config = readConfig({ navOrder: savedOrder, navRecorder: false, navTasks: false });
   expect(config?.navWikis).toBe(true);
-  expect(config?.navOrder.filter(key => key !== "navWikis")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
+  expect(config?.navOrder.filter(key => key !== "navWikis" && key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
   expect(config?.navOrder.indexOf("navWikis")).toBe((config?.navOrder.indexOf("navRecorder") ?? -1) + 1);
   expect(config?.navRecorder).toBe(false);
   expect(config?.navTasks).toBe(false);
@@ -93,6 +93,15 @@ test("Requests keeps its saved position and visibility when the sidebar reopens"
   expect(restored?.navRequests).toBe(false);
 });
 
+test("older sidebar preferences gain Files right after Projects", () => {
+  expect(readConfig(null)?.navOrder.slice(2, 4)).toEqual(["navProjects", "navFiles"]);
+  const savedOrder = ["navHome", "navAssistant", "navCalendar", "navProjects", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations"];
+  const config = readConfig({ navOrder: savedOrder });
+  expect(config?.navOrder.filter(key => key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
+  expect(config?.navOrder.indexOf("navFiles")).toBe((config?.navOrder.indexOf("navProjects") ?? -1) + 1);
+  expect(config?.navFiles).toBe(true);
+});
+
 test("a saved rail with the withdrawn Apps entry loads without it, everything else in place", () => {
   const defaults = readConfig(null)?.navOrder ?? [];
   expect(defaults).not.toContain("navApps");
@@ -114,7 +123,8 @@ test("pinned apps keep their saved places; anything that is no app key is droppe
   expect(readConfig({ ...config })?.navOrder).toEqual(config?.navOrder ?? []);
   // An entry LegalWork gains later goes to its place among the built-in ones, and pinned apps stay where they were.
   const before = ["navHome", "app:deadline-register", "navAssistant", "navProjects", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "app:intake-form", "navEvaluations", "navTimeTracking", "navBackOffice", "navRequests"];
-  expect(readConfig({ navOrder: before })?.navOrder).toEqual([...before.slice(0, 9), "navWikis", ...before.slice(9)]);
+  // Files goes right after Projects, Wiki after Recorder.
+  expect(readConfig({ navOrder: before })?.navOrder).toEqual([...before.slice(0, 4), "navFiles", ...before.slice(4, 9), "navWikis", ...before.slice(9)]);
 });
 
 test("pinning puts an app at the end of the rail once, and unpinning takes only that app off", () => {

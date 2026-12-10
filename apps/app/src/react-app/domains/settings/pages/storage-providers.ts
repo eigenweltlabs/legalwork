@@ -1,11 +1,12 @@
-import { Cloud, Database, Globe, HardDrive, KeyRound, Network } from "lucide-react";
-import type { StorageKind, StorageSecretKey } from "@legalwork/types/file-storage";
+import { Cloud, Database, FolderSync, Globe, HardDrive, KeyRound, Network } from "lucide-react";
+import type { DrivePlace, StorageKind, StorageSecretKey } from "@legalwork/types/file-storage";
 import { t } from "@/i18n";
 
 export const STORAGE_CHANGED_EVENT = "legalwork:file-storage-changed";
-export const storageKinds: StorageKind[] = ["smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp"];
+export const storageKinds: StorageKind[] = ["smb", "webdav", "drive", "s3", "azure", "gcs", "sftp", "ftp"];
 export const storageIcons = {
   oauth: Cloud,
+  drive: FolderSync,
   smb: Network,
   webdav: Globe,
   s3: Database,
@@ -16,6 +17,7 @@ export const storageIcons = {
 };
 const providerLabels = {
   oauth: () => t("storage.oauth_provider"),
+  drive: () => t("storage.provider_drive"),
   smb: () => t("storage.provider_smb"),
   webdav: () => t("storage.provider_webdav"),
   s3: () => t("storage.provider_s3"),
@@ -26,6 +28,7 @@ const providerLabels = {
 };
 const providerDescriptions = {
   oauth: () => t("storage.oauth_description"),
+  drive: () => t("storage.description_drive"),
   smb: () => t("storage.description_smb"),
   webdav: () => t("storage.description_webdav"),
   s3: () => t("storage.description_s3"),
@@ -36,6 +39,7 @@ const providerDescriptions = {
 };
 const authDescriptions = {
   oauth: () => t("storage.oauth_personal"),
+  drive: () => t("storage.auth_drive"),
   smb: () => t("storage.auth_smb"),
   webdav: () => t("storage.auth_webdav"),
   s3: () => t("storage.auth_s3"),
@@ -75,6 +79,14 @@ const fieldLabels = {
 export const storageLabel = (kind: StorageKind) => providerLabels[kind]();
 export const storageDescription = (kind: StorageKind) => providerDescriptions[kind]();
 export const storageAuthDescription = (kind: StorageKind) => authDescriptions[kind]();
+/** Where a drive connection's folder is, for people: its share, its sync app and path, or its path here. */
+export function driveAddress(place: DrivePlace): string {
+  const parts = place.kind === "network" ? [place.server, place.share, ...place.path.split("/").filter(Boolean)] : [];
+  // As people type it here: \\server\share on Windows, smb://server/share elsewhere.
+  if (place.kind === "network") return /Windows/.test(navigator.userAgent) ? `\\\\${parts.join("\\")}` : `smb://${parts.join("/")}`;
+  if (place.kind === "cloud") return place.path ? `${place.service} › ${place.path}` : place.service;
+  return place.path;
+}
 
 type ConfigField = { key: string; label: string; placeholder?: string; optional?: boolean; type?: "number" | "url" };
 type SecretField = {
@@ -99,6 +111,7 @@ const field = (
 export function storageFields(kind: StorageKind): ConfigField[] {
   switch (kind) {
     case "oauth": return [];
+    case "drive": return [];
     case "smb":
       return [
         field("host", "files.firm.local"),
@@ -160,6 +173,7 @@ export function storageSecretFields(kind: StorageKind): SecretField[] {
   });
   switch (kind) {
     case "oauth": return [];
+    case "drive": return [];
     case "smb":
     case "webdav":
     case "ftp":

@@ -120,7 +120,6 @@ function OnboardingPreview() {
         busy={phase !== null}
         busyPhase={phase}
         error={params.has("error") ? t("projects.create_folder_failed") : null}
-        onPickFolder={params.has("web") ? undefined : async () => "/Users/you/Documents/Contract review"}
         onBack={back("project")}
         onCreateProject={async (input) => {
           setPhase("project");

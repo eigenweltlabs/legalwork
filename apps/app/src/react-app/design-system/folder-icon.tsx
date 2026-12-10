@@ -7,11 +7,13 @@ export type FolderIconProps = Omit<ComponentProps<"svg">, "children"> & {
   empty?: boolean;
   /** Shared with others: two people on its front. */
   shared?: boolean;
+  /** In a cloud service: a cloud on its front. */
+  cloud?: boolean;
   dashboard?: boolean;
 };
 
 /** A light-blue folder asset, drawn in layers so it stays crisp at any density. */
-export function FolderIcon({ open = false, empty = false, shared = false, dashboard = false, className, ...props }: FolderIconProps) {
+export function FolderIcon({ open = false, empty = false, shared = false, cloud = false, dashboard = false, className, ...props }: FolderIconProps) {
   const id = useId();
 
   return (
@@ -67,6 +69,8 @@ export function FolderIcon({ open = false, empty = false, shared = false, dashbo
             <path d="M8.1 18.7a2.8 3 0 0 1 5.6 0z" />
           </g>
         </g>
+      ) : cloud ? (
+        <path d="M9.7 18h5.5a1.75 1.75 0 0 0 .25-3.48 2.5 2.5 0 0 0-4.8-.6A2.05 2.05 0 0 0 9.7 18Z" fill="var(--lw-surface)" stroke="var(--lw-asset-edge)" strokeWidth=".9" strokeLinejoin="round" />
       ) : null}
     </svg>
   );

@@ -59,13 +59,141 @@ export type ProjectRemoteFolderStatus = {
   limitations: string[];
 };
 
+/**
+ * Where a folder on this computer lives. A network share is named as every
+ * colleague's computer names it; a cloud folder by its service and the path
+ * inside the sync app's folder, when LegalWork knows that folder.
+ */
+export type ProjectFolderLocation =
+  | { kind: "local" }
+  | { kind: "cloud"; service?: string; path?: string }
+  | { kind: "network"; server: string; share: string; path: string; volume: string };
+
+/**
+ * A further folder on this computer that the user connected to the project. Only on this computer.
+ * `auto`: connected by the app, because the project shares it and this computer had it.
+ */
+export const projectLocalFolderSchema = z.object({ id: z.string().uuid(), path: z.string().min(1).max(4096), auto: z.literal(true).optional() }).strict();
+export type ProjectLocalFolder = z.infer<typeof projectLocalFolderSchema>;
+
+/** The connection a folder on a network drive or in a sync app is shared by: where it is, never its files. */
+export const SHARED_FOLDER_CONNECTION = "legalwork:shared-folder";
+
+/**
+ * A project folder that something other than LegalWork syncs (a network
+ * drive, or a cloud service's sync app), shared with a synced project as a
+ * reference: colleagues open the same folder on their own computers, so its
+ * files never travel through the firm. A network folder is named by server,
+ * share and path; a cloud folder by its service and the path inside it.
+ */
+const sharedFolderFields = {
+  id: z.string().uuid(),
+  /** The project's own folder, where its documents are; otherwise a further connected folder. */
+  main: z.boolean(),
+  path: z.string().max(4096),
+  name: z.string().min(1).max(255),
+};
+export const projectSharedFolderSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("network"), ...sharedFolderFields, server: z.string().min(1).max(255), share: z.string().min(1).max(255) }).strict(),
+  z.object({ kind: z.literal("cloud"), ...sharedFolderFields, service: z.string().min(1).max(100) }).strict(),
+]);
+export type ProjectSharedFolder = z.infer<typeof projectSharedFolderSchema>;
+
+/** The project's folders on this computer, as the Files page lists them. */
+export type UnconnectedProjectFolder = NonNullable<ProjectFolders["unconnected"]>[number];
+
+export type ProjectFolders = {
+  /** The project folder: the agent's working folder, where new files go. */
+  main: { path: string; name: string; location: ProjectFolderLocation };
+  /** `shared`: the shared folder this connected folder opens, when the project shares it with colleagues. */
+  folders: (ProjectLocalFolder & { name: string; location: ProjectFolderLocation; available: boolean; shared?: { main: boolean } })[];
+  /**
+   * Network and cloud folders the project shares that this computer has not
+   * connected yet. `address` names the folder as people know it; `found` is
+   * where this computer already has it. Connecting the main one makes it the
+   * project folder. Absent from servers older than shared folders.
+   */
+  unconnected?: { id: string; kind: ProjectSharedFolder["kind"]; service?: string; name: string; main: boolean; address: string; found?: string; /** Taken off this computer: waits for Connect. */ removed?: true }[];
+};
+
+/**
+ * A project's folder connection (layout 2): only a reference to a folder in
+ * Legal storage, a cloud drive (connector), or on this computer. The first
+ * is the project's main folder. See docs/projects-and-legal-storage.md.
+ */
+export const projectFolderSchema = z.object({
+  id: z.string().uuid(),
+  kind: z.enum(["legal-storage", "cloud", "local"]),
+  /** The folder's name when it was linked. */
+  name: z.string().min(1).max(255),
+  /** legal-storage: the DMS folder. */
+  folderId: z.string().uuid().optional(),
+  /** cloud: the connector reference. */
+  remote: remoteFolderSchema.optional(),
+  /** local: where it is on this computer. */
+  path: z.string().min(1).max(4096).optional(),
+  /** Goes with the project to its people: a local folder only on a network drive or in a sync app, as where it is. */
+  shared: z.boolean(),
+}).strict();
+export type ProjectFolder = z.infer<typeof projectFolderSchema>;
+
+export const projectFolderInputSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("legal-storage"), folderId: z.string().uuid() }).strict(),
+  z.object({ kind: z.literal("legal-storage-new"), parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict(),
+  z.object({ kind: z.literal("local"), path: z.string().min(1).max(4096) }).strict(),
+  /** A folder of a connected cloud storage; the server builds the reference. */
+  z.object({ kind: z.literal("cloud"), connectionId: z.string().min(1).max(200), path: z.string().max(4096) }).strict(),
+]);
+export type ProjectFolderInput = z.infer<typeof projectFolderInputSchema>;
+
+export type ProjectFolderStatus = ProjectFolder & {
+  /** Where the agent reads it on this computer (local path or mirror); none for connected storage. */
+  localPath?: string;
+  /**
+   * Where it is, for people: its folder names below the root the app names by
+   * `kind` ("Legal storage", "On this computer" (below the home folder), or the
+   * cloud connection's name), e.g. ["Clients", "Acme"].
+   */
+  location: string[];
+  /** legal-storage: its path in the Files page's `firm` storage. */
+  storagePath?: string;
+  /** `online`: a folder of connected storage, never copied here; the agent reaches it through the connection. */
+  state: "ready" | "online" | "syncing" | "copying" | "no-access" | "missing" | "offline";
+  /** legal-storage: the caller may only read it, so the agent may only read it too. */
+  readOnly?: boolean;
+  /** Why it is not in step: its mirror's last round failed, or copying into it did. */
+  error?: string;
+  /**
+   * cloud, no-access: no connection here opens it, which is no sync problem. `service`: `remote.connectionName` isn't
+   * set up, installed or turned on here; connecting it in File storage settings opens it. `account`: a Google Drive or
+   * Microsoft folder of another account than the one connected here (a colleague's); only that account opens it.
+   */
+  notConnected?: "service" | "account";
+  /** legal-storage: deletions made here held back (many at once) until the user allows them (`.../allow-deletions`). */
+  heldDeletions?: number;
+  /** A colleague's folder on a drive, missing where they have it: a folder elsewhere here that may be it, to confirm (`.../here`). */
+  found?: string;
+};
+
+/** For the Share dialog: who of the project's people cannot open a shared Legal storage folder. */
+export type ProjectFolderAccessGap = { folderConnectionId: string; folderId: string; name: string; userIds: string[] };
+
 export type ProjectDetails = {
   version: 1;
   revision: number;
   fields: ProjectField[];
+  /** 2: the project is a record with folder connections (`folders`), not a folder. Absent: legacy layout. */
+  layout?: 2;
+  /** Layout 2: the folder connections, main first. */
+  folders?: ProjectFolder[];
   /** User-provided writing preferences for every chat in this project. */
   personalizationPrompt?: string;
   remote?: ProjectRemote;
+  localFolders?: ProjectLocalFolder[];
+  /** Network and cloud folders shared with the synced project as references (see projectSharedFolderSchema). */
+  sharedFolders?: ProjectSharedFolder[];
+  /** Ids of shared folders and storage links taken off the project on this computer: they wait for Connect there and never come back by themselves. */
+  removedSharedFolders?: string[];
   /**
    * The firm's id for this project once it syncs. Kept with the folder, so a
    * folder added again (or found again after a reinstall) is recognised as the
@@ -145,7 +273,7 @@ export type ProjectSyncStatus = {
   ownerUserId: string | null;
   settings: ProjectSyncSettings;
   /** Local folder policy, enforced even for projects shared by an older app. */
-  fileSharingDisabledReason?: "cloud_folder";
+  fileSharingDisabledReason?: "cloud_folder" | "network_folder";
   state: ProjectSyncState;
   lastSyncAt: string | null;
   error: string | null;
@@ -168,6 +296,8 @@ export type ProjectSyncOverview = {
   states: Record<string, ProjectSyncState>;
   /** Owner or recipient for each linked project. Absent on older servers. */
   roles?: Record<string, "owner" | "member">;
+  /** Per linked project: whether anyone besides its owner has it. Absent on older servers. */
+  shared?: Record<string, boolean>;
   /** Per project: moves whenever sync changed its files on this computer, so what shows them reloads. */
   contents: Record<string, number>;
   /** Projects sync took off this computer while the server ran: the app's own list forgets them too. */
@@ -232,7 +362,8 @@ export function workspaceContentPath(workspace: { path: string; contentPath?: st
 }
 
 /** Existing attachment links retain their suffix while their base moves locally. */
-export function workspaceFileRoot(workspace: { path: string; contentPath?: string | null }, file: string): string {
+export function workspaceFileRoot(workspace: { path: string; contentPath?: string | null; notesInHome?: boolean }, file: string): string {
   const normalized = file.replaceAll("\\", "/").replace(/^\.\//, "");
-  return /^(?:\.opencode|\.legalwork)(?:\/|$)/.test(normalized) ? workspace.path : workspaceContentPath(workspace);
+  // A layout 2 project's notes are in its own folder, beside its data, not in a connected one.
+  return /^(?:\.opencode|\.legalwork)(?:\/|$)/.test(normalized) || (workspace.notesInHome && /^Notes(?:\/|$)/.test(normalized)) ? workspace.path : workspaceContentPath(workspace);
 }

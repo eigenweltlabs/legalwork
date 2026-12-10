@@ -141,6 +141,7 @@ export function hostCallHandlers(options) {
     recorderListProjectRecordings: async (_signal, projectId) => recorder.listProjectRecordings(projectId),
     recorderReadProjectRecording: async (_signal, projectId, id) => recorder.readProjectRecording(projectId, id),
     recorderExportProjectRecording: async (_signal, projectId, id, root) => recorder.exportProjectRecording(projectId, id, root),
+    recorderShareProjectRecordings: async (_signal, projectId, folder, known, by) => recorder.shareProjectRecordings(projectId, folder, known, by),
     recorderStatus: async (_signal, workspacePath) => recorder.status(workspacePath),
     recorderSetLiveTranscript: async (_signal, enabled, workspacePath) => recorder.setLiveTranscript(enabled, workspacePath),
   };

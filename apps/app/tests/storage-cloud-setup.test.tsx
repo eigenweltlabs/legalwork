@@ -54,3 +54,15 @@ test("Memory Drive uses bundled provider marks and preserves read-only root cont
   const html = renderToStaticMarkup(<QueryClientProvider client={queryClient}><StorageDriveTree client={client} workspaceId="workspace" roots={[{ id: "cloud", name: "Google Drive", kind: "oauth", provider: "google-drive", writable: false }]} onOpenFile={() => {}} /></QueryClientProvider>);
   expect(html).toContain("Google Drive"); expect(html).toContain("/ext-googledrive.svg"); expect(html).not.toContain("https://"); expect(html).toContain("disabled"); queryClient.clear();
 });
+test("a drive connection shows where it is, and its dialog offers this computer's drives", async () => {
+  const queryClient = cache();
+  queryClient.setQueryData(["storage-connections", "workspace"], { connections: [{ id: "stg_drive", name: "Mandate", config: { kind: "drive", place: { kind: "cloud", service: "Tresorit", path: "Mandate" } }, readOnly: false, enabled: true, updatedAt: 1, configuredSecrets: [] }] });
+  const list = renderToStaticMarkup(<QueryClientProvider client={queryClient}><FileStorageView client={client} workspaceId="workspace" /></QueryClientProvider>);
+  expect(list).toContain("Mandate"); expect(list).toContain("Tresorit › Mandate");
+  // The dialog's folder field: the dialog itself renders in a portal.
+  const { StorageDriveField } = await import("../src/react-app/domains/settings/pages/storage-drive-field");
+  queryClient.setQueryData(["files-roots", client.baseUrl, "workspace"], { roots: [{ id: "disk:s", name: "S:", kind: "disk", service: "Network drive", writable: true, localPath: "S:\\" }] });
+  const dialog = renderToStaticMarkup(<QueryClientProvider client={queryClient}><StorageDriveField client={client} workspaceId="workspace" path="" onChange={() => {}} /></QueryClientProvider>);
+  expect(dialog).toContain(">S:<"); expect(dialog).toContain("No folder chosen");
+  queryClient.clear();
+});

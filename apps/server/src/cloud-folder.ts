@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { readFile, realpath } from "node:fs/promises";
+import { readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, posix, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
-import { isWindowsCloudFolder } from "./cloud-folder-windows.js";
+import { isWindowsCloudFolder, windowsCloudRoots } from "./cloud-folder-windows.js";
 
 const exec = promisify(execFile);
 const knownConfigRoots = new Map<string, string[]>();
@@ -39,15 +39,38 @@ function dropboxRoots(source: string): string[] {
   return Object.values(data).flatMap(account => account && typeof account === "object" && "path" in account && typeof account.path === "string" ? [account.path] : []);
 }
 
-async function optionalConfigRoots(path: string, parse: (source: string) => string[]): Promise<string[]> {
-  try {
-    const source = await readConfig(path);
+/**
+ * macOS holds a read of another app's container (sandboxed Nextcloud) until
+ * the user answers its privacy prompt, which may be never. One read per file
+ * stays in flight; callers wait at most CONFIG_READ_MS and go on with what is
+ * known, and the read's answer is learned whenever it comes.
+ */
+const CONFIG_READ_MS = 2_000;
+const readsInFlight = new Map<string, Promise<string[] | undefined>>();
+/** Reads that already kept a caller waiting: later callers don't wait for them again. */
+const heldReads = new Set<string>();
+
+function learnConfigRoots(path: string, parse: (source: string) => string[]): Promise<string[] | undefined> {
+  const pending = readsInFlight.get(path);
+  if (pending) return pending;
+  const read = readConfig(path).then((source) => {
     // Clients may briefly remove their settings during an atomic replacement.
-    if (source === undefined) return knownConfigRoots.get(path) ?? [];
+    if (source === undefined) return undefined;
     const roots = parse(source);
     knownConfigRoots.set(path, roots);
     configWarnings.delete(path);
     return roots;
+  }).finally(() => { readsInFlight.delete(path); heldReads.delete(path); });
+  readsInFlight.set(path, read);
+  return read;
+}
+
+async function optionalConfigRoots(path: string, parse: (source: string) => string[]): Promise<string[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (heldReads.has(path)) return knownConfigRoots.get(path) ?? [];
+    const slow = new Promise<never>((_, reject) => { timer = setTimeout(() => { heldReads.add(path); reject(new Error("Settings read is held")); }, CONFIG_READ_MS); });
+    return await Promise.race([learnConfigRoots(path, parse), slow]) ?? knownConfigRoots.get(path) ?? [];
   } catch {
     // One broken hint must not cancel the OS probe or other clients' roots.
     // Keep positives already learned in this process during transient failures.
@@ -56,6 +79,8 @@ async function optionalConfigRoots(path: string, parse: (source: string) => stri
       configWarnings.add(path);
     }
     return knownConfigRoots.get(path) ?? [];
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -103,6 +128,14 @@ export async function configuredCloudRoots(platform: NodeJS.Platform, userHome: 
   return [...new Set(results.flat())].filter(path => paths.isAbsolute(path));
 }
 
+/**
+ * The OS user's home, where sync apps keep their folders. The dev app gives
+ * the engine an isolated HOME and passes the user's own home separately.
+ */
+function osUserHome(): string {
+  return process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME?.trim() || homedir();
+}
+
 /** How long an OS probe answer is reused. Sync roots are registered when a
  * storage client is installed or set up, which is rare; project registration
  * changes clear the cache at once (`forgetCloudFolderAnswers`). */
@@ -126,7 +159,7 @@ export function forgetCloudFolderAnswers(): void {
 }
 
 async function osCloudProbe(canonical: string): Promise<boolean> {
-  if (process.platform === "win32") return await isWindowsCloudFolder(canonical);
+  if (process.platform === "win32") return await isWindowsCloudFolder(canonical, osUserHome());
   if (process.platform === "darwin") {
     // Legacy Google Drive streams use a dedicated filesystem, at any mount
     // location. stat reads directory metadata, not a file in the project.
@@ -139,7 +172,7 @@ async function osCloudProbe(canonical: string): Promise<boolean> {
 /** Metadata only; never enumerate or open the folder's documents. `fresh`
  * skips the remembered OS answer (use it where a "no" would enable sharing). */
 export async function isCloudFolder(path: string, options: { fresh?: boolean } = {}): Promise<boolean> {
-  const userHome = homedir();
+  const userHome = osUserHome();
   const absolute = resolve(path);
   const canonical = await realpath(absolute).catch(() => undefined);
   const target = canonical ?? absolute;
@@ -153,4 +186,47 @@ export async function isCloudFolder(path: string, options: { fresh?: boolean } =
   // drive or client that is not connected yet.
   if (!canonical || (process.platform !== "win32" && process.platform !== "darwin")) return await osCloudProbe(target);
   return await rememberedCloudProbe(process.platform === "win32" ? canonical.toLowerCase() : canonical, () => osCloudProbe(canonical), options.fresh);
+}
+
+/**
+ * A sync app's folder on this computer: the service, and where its files
+ * start. `partial`: it holds only the folders chosen for this computer.
+ */
+export type CloudRoot = { service: string; root: string; partial?: true };
+
+/**
+ * The service a sync folder belongs to, from its folder or registration
+ * name. The rest of that name (often the account) never leaves this computer.
+ */
+export function cloudService(name: string): string {
+  const services: [RegExp, string][] = [
+    [/^OneDrive-SharedLibraries/i, "SharePoint"], [/^OneDrive/i, "OneDrive"], [/^GoogleDrive/i, "Google Drive"],
+    [/^Dropbox/i, "Dropbox"], [/^Box\b/i, "Box"], [/^(iCloud|com~apple~CloudDocs)/i, "iCloud Drive"],
+    [/^Nextcloud/i, "Nextcloud"], [/^ownCloud/i, "ownCloud"], [/^Tresorit/i, "Tresorit"],
+  ];
+  return services.find(([pattern]) => pattern.test(name))?.[1] ?? (name.split(/[-!|]/)[0].trim() || "Cloud");
+}
+
+/** Every sync app's folder on this computer. Names of the folders only, never their documents. */
+export async function cloudRoots(): Promise<CloudRoot[]> {
+  const userHome = osUserHome();
+  const roots: CloudRoot[] = [];
+  if (process.platform === "darwin") {
+    const storage = posix.join(userHome, "Library", "CloudStorage");
+    for (const entry of await readdir(storage, { withFileTypes: true }).catch(() => [])) {
+      if (entry.isDirectory()) roots.push({ service: cloudService(entry.name), root: posix.join(storage, entry.name) });
+    }
+    roots.push({ service: "iCloud Drive", root: posix.join(userHome, "Library", "Mobile Documents", "com~apple~CloudDocs") });
+  }
+  if (process.platform === "win32") roots.push(...(await windowsCloudRoots(userHome).catch(() => [])).map(({ name, ...root }) => ({ service: cloudService(name), ...root })));
+  for (const root of await configuredCloudRoots(process.platform, userHome, process.env)) roots.push({ service: cloudService(basename(root)), root });
+  return roots;
+}
+
+/** Where a folder is inside a sync app's folder: its service and the path from that folder's start. */
+export function cloudPlace(path: string, roots: CloudRoot[], platform: NodeJS.Platform = process.platform): { service: string; path: string } | undefined {
+  const paths = platform === "win32" ? win32 : posix;
+  const root = roots.filter((item) => isWithinCloudRoot(path, [item.root], platform)).sort((a, b) => b.root.length - a.root.length)[0];
+  if (!root) return undefined;
+  return { service: root.service, path: paths.relative(root.root, path).split(/[\\/]+/).filter(Boolean).join("/") };
 }

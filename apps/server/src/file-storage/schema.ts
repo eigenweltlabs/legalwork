@@ -9,4 +9,5 @@ export {
   storageSecretKeys,
   STORAGE_MAX_FILE_BYTES,
   STORAGE_PAGE_SIZE,
+  folderLinkSchema,
 } from "@legalwork/types/file-storage";

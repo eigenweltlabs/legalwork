@@ -25,6 +25,10 @@ const home = mkdtempSync(join(os.tmpdir(), "legalwork-server-test-home-"));
 mkdirSync(new URL("../../.legalwork/scratch/", import.meta.url), { recursive: true });
 const homedir = () => home;
 mock.module("node:os", () => ({ ...os, homedir, default: { ...os, homedir } }));
+// Child processes a test starts don't load this preload: the user's own home
+// (sync apps' settings, which macOS may hold behind a privacy prompt) stays
+// out of their reach too.
+process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME ??= home;
 
 // Paths from the shell running the tests could point at the real profile too.
 for (const name of [

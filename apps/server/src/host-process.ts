@@ -156,6 +156,7 @@ export function runServerHost(port: HostPort, platform: HostPlatform) {
         listProjectRecordings: projectId => call("recorderListProjectRecordings", [projectId]),
         readProjectRecording: (projectId, id) => call("recorderReadProjectRecording", [projectId, id]),
         exportProjectRecording: (projectId, id, projectRoot) => call("recorderExportProjectRecording", [projectId, id, projectRoot]),
+        shareProjectRecordings: (projectId, folder, known, by) => call("recorderShareProjectRecordings", [projectId, folder, known, by]),
         status: workspacePath => call("recorderStatus", [workspacePath]),
         setLiveTranscript: (enabled, workspacePath) => call("recorderSetLiveTranscript", [enabled, workspacePath]),
       } } : {}),

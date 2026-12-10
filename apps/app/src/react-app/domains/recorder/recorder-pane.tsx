@@ -280,6 +280,7 @@ export function RecordingRow(props: {
             <span>{new Date(recording.createdAt).toLocaleDateString(currentLocale(), { dateStyle: "medium" })}</span>
             <span className="tabular-nums">{new Date(recording.createdAt).toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit" })}</span>
             <span className="tabular-nums">{formatClock(recording.durationMs)}</span>
+            {recording.sharedBy ? <span>{t("recorder.shared_by", { name: recording.sharedBy })}</span> : null}
             {recording.speakerProcessing ? <span className="inline-flex items-center gap-1"><Loader2 className="size-3 animate-spin" />{t("recorder.diarize_identifying")}</span> : null}
             {recording.status === "incomplete" ? <span className="text-warning">{t("recorder.transcript_incomplete", { transcribed: formatClock(recording.transcribedMs ?? 0), total: formatClock(recording.durationMs) })}</span> : null}
           </div>

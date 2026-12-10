@@ -126,6 +126,11 @@ export interface RecorderBridge {
   readProjectRecording?: (projectId: string, id: string) => Promise<Pick<AudioRecordingDetail, "segments"> | null>;
   /** Copy a finished recording linked to the project into its `recordings/` folder, for project sync; false when not written. */
   exportProjectRecording?: (projectId: string, id: string, projectRoot: string) => Promise<boolean>;
+  /**
+   * A layout 2 project's recordings in step with their shared copy in `folder` (`<id>/` each), both ways: `known` were shared
+   * before, `by` names who shares them from here. The ids shared now.
+   */
+  shareProjectRecordings?: (projectId: string, folder: string, known: string[], by: string | null) => Promise<string[]>;
   status: (workspacePath: string) => RecorderLiveTranscriptStatus | Promise<RecorderLiveTranscriptStatus>;
   setLiveTranscript: (
     enabled: boolean,

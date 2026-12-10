@@ -12,6 +12,7 @@ export type BuiltinAppKey = Exclude<ShellNavKey, FixedNavKey>;
 
 const DESCRIPTIONS = {
   navAssistant: "apps.builtin.assistant",
+  navFiles: "apps.builtin.files",
   navCalendar: "apps.builtin.calendar",
   navTasks: "apps.builtin.tasks",
   navRecorder: "apps.builtin.recorder",
