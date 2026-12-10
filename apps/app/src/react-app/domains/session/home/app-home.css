@@ -14,7 +14,7 @@
   text-align: center;
 }
 .lw-app-home .lw-session-welcome-title { font-size: clamp(26px, 4.5cqw, 36px); }
-.lw-app-home .lw-session-welcome-description { max-width: 600px; margin-inline: auto; }
+.lw-app-home .lw-session-welcome-logo { margin-inline: auto; }
 .lw-home-composer {
   position: relative;
   z-index: 1;
