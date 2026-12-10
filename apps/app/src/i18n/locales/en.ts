@@ -2947,6 +2947,7 @@ export default {
   "sidebar.chat_sections": "Chat sidebar",
   "sidebar.project_items": "Inside projects",
   "sidebar.collapse_sessions": "Collapse Sessions",
+  "sidebar.sort_projects_by_name": "Sort projects by name",
   "sidebar.no_pinned_sessions": "No pinned sessions",
   "sidebar.all_projects": "All projects",
   "sidebar.show_more": "Show more",

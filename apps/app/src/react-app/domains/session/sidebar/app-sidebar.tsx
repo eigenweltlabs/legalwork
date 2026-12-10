@@ -142,7 +142,7 @@ import { ProjectFolderIcon } from "../../workspace/project-sync";
 import { useProjectFolderConnections, withoutConnections } from "../../workspace/project-folder-connections";
 import { revealDesktopItemInDir } from "@/app/lib/desktop";
 import { useProjectRemoving } from "@/app/lib/project-removal-state";
-import { projectSectionGroups, reorderProjectSection } from "./project-sections";
+import { projectSectionGroups, reorderProjectSection, sortProjectGroupsByName } from "./project-sections";
 import { VIRTUAL_PROJECT_THRESHOLD, VirtualProjectList } from "./virtual-project-list";
 import { useProjectSyncStore } from "../../workspace/project-sync-store";
 import { projectChatsUnread, unreadSession, unreadWorkspace, runningWorkspace, useSessionInboxStore } from "./session-inbox-store";
@@ -750,7 +750,7 @@ function AppSidebarContent(props: AppSidebarProps) {
   };
   // With hundreds of projects only the rows near the visible part are rendered.
   const [projectScroller, setProjectScroller] = React.useState<HTMLDivElement | null>(null);
-  const renderProject = (group: WorkspaceSessionGroup) => <WorkspaceReorderItem key={group.workspace.id} group={group} showInitialLoading={props.showInitialLoading} canReorder={Boolean(props.onReorderWorkspaces)} />;
+  const renderProject = (group: WorkspaceSessionGroup) => <WorkspaceReorderItem key={group.workspace.id} group={group} showInitialLoading={props.showInitialLoading} canReorder={Boolean(props.onReorderWorkspaces) && !shellConfig.sortProjectsByName} />;
   const sessionSection = (key: "sectionPinned" | "sectionRecent") => {
     const sessions = allSessions.filter(({ session }) => key === "sectionPinned" ? pinned.has(session.id) : !pinned.has(session.id));
     if (key === "sectionPinned") sessions.sort((a, b) => pinOrder.indexOf(a.session.id) - pinOrder.indexOf(b.session.id));
@@ -868,7 +868,8 @@ function AppSidebarContent(props: AppSidebarProps) {
             </section> : null;
             if (key !== "sectionProjects" && key !== "sectionSharedProjects") return sessionSection(key);
             const shared = key === "sectionSharedProjects";
-            const groups = projectSectionGroups(props.workspaceSessionGroups, projectRoles, shared);
+            const sectionGroups = projectSectionGroups(props.workspaceSessionGroups, projectRoles, shared);
+            const groups = shellConfig.sortProjectsByName ? sortProjectGroupsByName(sectionGroups) : sectionGroups;
             return <section key={key} className="pb-3">
               <div className="flex h-9 items-center gap-1 px-4">
                 <button className="flex flex-1 items-center gap-1.5 text-xs text-muted-foreground" aria-expanded={!closedSections.has(key)} onClick={() => toggleSection(key)}>{t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90")} /><UnreadDot unread={closedSections.has(key) && groups.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} /></button>

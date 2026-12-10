@@ -2950,6 +2950,7 @@ const de = {
   "sidebar.chat_sections": "Chat-Seitenleiste",
   "sidebar.project_items": "Innerhalb von Projekten",
   "sidebar.collapse_sessions": "Sitzungen einklappen",
+  "sidebar.sort_projects_by_name": "Projekte nach Name sortieren",
   "sidebar.no_pinned_sessions": "Keine angehefteten Sitzungen",
   "sidebar.all_projects": "Alle Projekte",
   "sidebar.show_more": "Mehr anzeigen",

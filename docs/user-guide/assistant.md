@@ -31,6 +31,7 @@ switch accounts or sign out. Your account profile is separate from the name
 and appearance you choose for the Assistant.
 
 Open **Customize navigation** using the gear at the top of the chat sidebar. Under **Main actions**, you can reorder every entry, and show or hide **Time tracking** and the other apps in the sidebar ([Apps](apps.md)). **Back Office** is always in the sidebar.
+Under **Chat sidebar**, tick **Sort projects by name** to list your projects and shared projects A–Z. New projects then take their place by name. Untick it to return to the order you dragged them into; dragging projects is off while sorting by name.
 Under **Main actions**, toggle **Your assistant** to show or hide it, or drag
 its handle to move it in the rail. Choose **Done** when finished.
 To change its name or avatar, click the assistant at the top of its conversation, or open
