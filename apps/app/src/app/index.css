@@ -286,6 +286,12 @@
 [data-slot="scroll-area-scrollbar"] {
   display: none;
 }
+/* Documents keep a thin scrollbar, so a long file shows its length and where you are in it. */
+.lw-document-scroll,
+.lw-markdown-editor .mdxeditor-diff-source-wrapper,
+.lw-code-editor .cm-scroller {
+  scrollbar-width: thin;
+}
 
 html,
 body {
