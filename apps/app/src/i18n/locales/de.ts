@@ -8425,6 +8425,8 @@ const de = {
   "composer.dictation_desktop": "Diktieren ist in der Desktop-App verfügbar",
   "composer.dictation_microphone_denied": "LegalWork darf das Mikrofon nicht verwenden. Erlauben Sie es in den Systemeinstellungen unter Datenschutz & Sicherheit > Mikrofon und versuchen Sie es erneut.",
   "panel_tabs.close_tab": "Tab schließen",
+  "panel_tabs.scroll_left": "Vorherige Tabs anzeigen",
+  "panel_tabs.scroll_right": "Weitere Tabs anzeigen",
   "panel_tabs.close_tab_named": "Tab schließen: {label}",
   "boot.loading_workspaces": "Ihre Workspaces werden geladen",
   "boot.starting_server": "Der LegalWork-Server wird gestartet",

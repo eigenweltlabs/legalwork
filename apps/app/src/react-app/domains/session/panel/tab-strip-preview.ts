@@ -24,6 +24,8 @@ export function createTabStripPreview(element: HTMLElement, draggedId: string) {
   placeholder.style.width = `${width}px`;
   list.append(placeholder);
   items.forEach(item => {
+    // Tabs shrink to fit; hold their widths so the slots measured above stay true.
+    item.element.style.flex = `0 0 ${item.right - item.left}px`;
     item.element.dataset.tabDragPreview = "";
     if (item.id === draggedId) item.element.dataset.tabGapSource = "";
   });
@@ -47,6 +49,7 @@ export function createTabStripPreview(element: HTMLElement, draggedId: string) {
         delete item.element.dataset.tabDragPreview;
         delete item.element.dataset.tabGapSource;
         item.element.style.removeProperty("--lw-tab-drag-x");
+        item.element.style.removeProperty("flex");
       });
     },
   };

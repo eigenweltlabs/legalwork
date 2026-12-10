@@ -8101,6 +8101,8 @@ export default {
   "composer.dictation_desktop": "Dictation is available in the desktop app",
   "composer.dictation_microphone_denied": "LegalWork may not use the microphone. Allow it in System Settings under Privacy & Security > Microphone, then try again.",
   "panel_tabs.close_tab": "Close tab",
+  "panel_tabs.scroll_left": "Show earlier tabs",
+  "panel_tabs.scroll_right": "Show more tabs",
   "panel_tabs.close_tab_named": "Close tab: {label}",
   "boot.loading_workspaces": "Loading your workspaces",
   "boot.starting_server": "Starting the LegalWork server",
