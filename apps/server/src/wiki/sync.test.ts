@@ -222,6 +222,21 @@ describe("Automatic independent wiki sync across local folders", () => {
     await a.sync.stopSharing(local.id); expect((await a.store.read(local.id, "Private.md")).content).toBe("# Waiting for sharing\n");
     expect((await a.store.get(local.id)).sync).toBeNull(); const again = await a.sync.share(local.id, { access: "org", memberIds: [] }); expect(again.id).not.toBe(one.id);
   });
+  test("a round that fails is tried again by the next round, not at every look at the files", async () => {
+    const { fixture, b, joined } = await setup();
+    await b.sync.sync(joined.id, true);
+    fixture.control.failure = 503;
+    // Edited outside the app while the firm cannot be reached: every look finds the files changed.
+    await writeFile(join(b.directory, "content", "Outside.md"), "# Outside\n");
+    b.sync.start();
+    for (let i = 0; i < 50 && b.sync.status(joined.id).state !== "error"; i++) await new Promise(done => setTimeout(done, 20));
+    expect(b.sync.status(joined.id).state).toBe("error");
+    await new Promise(done => setTimeout(done, 600));
+    const mark = fixture.requests.length;
+    // Ten looks (every 30 ms here): none of them asks the firm again.
+    await new Promise(done => setTimeout(done, 300));
+    expect(fixture.requests.length).toBe(mark);
+  });
   test("a new database of the firm: the owner puts the wiki back under its ID, and members keep their files", async () => {
     const { fixture, a, b, wiki, joined, remote, save, exchange, readA, readB } = await setup();
     await a.sync.stop(); await b.sync.stop();
@@ -242,7 +257,10 @@ describe("Automatic independent wiki sync across local folders", () => {
     expect(await readB("Pages/Shared.md")).toContain("Shared");
 
     // The owner's computer puts it back under the same ID and sharing, with its files.
+    const mark = fixture.requests.length;
     expect((await a.sync.sync(wiki.id, true)).state).toBe("idle");
+    // The listing it kept is the old database's: it lists the new one whole, not what changed since.
+    expect(fixture.requests.slice(mark).find(item => item.method === "GET" && item.path.endsWith("/files"))?.query).toBe("");
     expect(fixture.wikis.get(remote.id)).toMatchObject({ deleted: false, record: { access: "members", memberIds: ["member"] } });
     // Nothing is taken as deleted: the member's page goes up, and both have everything.
     await exchange();

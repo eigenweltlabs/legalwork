@@ -160,7 +160,9 @@ export class WikiSync {
   start() {
     running.set(keyOf(this.config), this);
     this.timer = setInterval(() => {
-      if (Date.now() - this.lastRound >= (this.poked ? POKED_INTERVAL_MS : ROUND_INTERVAL_MS)) void this.syncShared();
+      // While pokes come the timer is a safety net; a round that failed is tried again at the usual pace.
+      const failed = [...this.statuses.values()].some(status => status.state === "error");
+      if (Date.now() - this.lastRound >= (this.poked && !failed ? POKED_INTERVAL_MS : ROUND_INTERVAL_MS)) void this.syncShared();
       else void this.syncShared(false, true);
     }, this.options.intervalMs ?? CHECK_INTERVAL_MS);
     this.timer.unref?.();
@@ -175,6 +177,8 @@ export class WikiSync {
       for (const wiki of await this.store.list()) {
         if (this.stopped) return;
         if (!wiki.sync) continue;
+        // A round that failed never saw the files: the next round tries again, not every look.
+        if (edited && this.status(wiki.id).state === "error") continue;
         if (!edited || localState(await this.store.files(wiki.id)) !== this.seen.get(wiki.id)) void this.sync(wiki.id, fresh);
       }
     } catch { /* A damaged registry is reported by the wiki API, not a timer. */ }
@@ -268,6 +272,8 @@ export class WikiSync {
           if (!wiki.sync || !("kind" in wiki.sync) || wiki.sync.orgId !== dataset.orgId) continue;
           await writeFile(this.refillPath(wiki.id), dataset.datasetId, { mode: 0o600 });
           await this.saveBase(wiki.id, { binding: JSON.stringify(wiki.sync), files: [] });
+          // The kept listing is the old database's: its change numbers mean nothing in the new one.
+          this.listings.delete(wiki.id);
         }
         await acknowledgeFirmDataset(this.config, "wikis", dataset);
       } finally {
