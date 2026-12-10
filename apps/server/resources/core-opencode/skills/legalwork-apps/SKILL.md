@@ -18,7 +18,7 @@ The user looks at it, asks for changes, and saves it to their App library with *
 their app (or its new version). Saved apps are kept in one place for all projects, outside every project: the user
 pins them to the sidebar, opens them in any project and **publishes** them to their firm's **Firm App Store**, and
 republishes after saving a new version. LegalWork runs the checked snapshot in a
-sandboxed frame with no network and no browser storage; its only way out is `@legalwork/app-kit`, whose `db` and
+sandboxed frame without browser storage, and without network unless its `app.json` asks for internet access; its way out to LegalWork is `@legalwork/app-kit`, whose `db` and
 record components read and write Back Office records and whose `tasks`, `calendar` and `deadlines` reach the user's
 tasks, their calendar and LegalWork's deadline calculator; `web.fetch` sends a request to another service the app
 uses, with the member's keys put in by LegalWork. Revisions, the audit trail, permissions,
@@ -110,15 +110,23 @@ loaded with `legalwork_skill_load`, `name="legalwork-apps"`; never read the file
 - **Imports:** only `react`, `@legalwork/app-kit` and the app's own files (`./…`). No npm packages, no `import()`.
   Import exactly the names the contract lists; type-only imports (`import type { AppRecord } from
   "@legalwork/app-kit"`) are removed when compiling.
-- **No network, no storage:** no `fetch`, `XMLHttpRequest`, `WebSocket`, images or fonts from a URL; no
-  `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`. Keep what the user is doing in React state and
-  everything that must last in Back Office records.
-- **Other services and their keys:** an app that calls another service (a PEP or sanctions screening, a register)
-  uses `web.fetch` from the kit, over HTTPS. Declare each key it needs in `app.json` under `secrets`, with a name in
+- **Other services, two ways, both over HTTPS.** Without a key (a public API for the weather, exchange rates, a
+  public register): set `"internet": true` under `permissions` in `app.json` and use `fetch`, `XMLHttpRequest`,
+  `WebSocket` or `EventSource`; without it every such request fails. Turn it on yourself whenever what the user asks
+  for needs such a service, never to load fonts, images or code: scripts, styles, fonts and images never load from a
+  URL, not even with it (show an image a service returns with `fetch` and `URL.createObjectURL`). The user and their
+  firm see in the App Store that the app has internet access. Use services that answer apps
+  (`Access-Control-Allow-Origin: *`); a request can fail, so catch it and show the user what went wrong.
+- **With a key** (a PEP or sanctions screening, a paid register): use `web.fetch` from the kit, which LegalWork's
+  server sends; it needs no `internet`. Declare each key it needs in `app.json` under `secrets`, with a name in
   capitals (`PEP_API_KEY`), what the member enters, and the hosts it is sent to; write `secret("PEP_API_KEY")` where
-  the request needs it. You never see a key's value, and you never ask the user for one in the chat or in the app,
-  nor write one into a file: the user enters it on the app's page in the App library. `legalwork_app_list` says
-  which keys are entered. When a call rejects with `secret_missing`, the app tells the user which key to add there.
+  the request needs it. A key works only in `web.fetch`: in a `fetch` of the app's own, `secret()` is the placeholder
+  `{{secrets.PEP_API_KEY}}`, never the value. You never see a key's value, and you never ask the user for one in the
+  chat or in the app, nor write one into a file: the user enters it on the app's page in the App library.
+  `legalwork_app_list` says which keys are entered. When a call rejects with `secret_missing`, the app tells the user
+  which key to add there.
+- **No storage:** no `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`. Keep what the user is doing
+  in React state and everything that must last in Back Office records.
 - **Permissions:** list every object the code touches under `permissions.backOffice`: `read` for reading, `write`
   for creating and changing records (writing includes reading). Also list under `read` every object a shown relation
   points at (a conflict check's `matter` needs `"matters"`), because showing a relation reads the related record. An app
@@ -211,7 +219,7 @@ for its job; the kit is a box of parts to pick from, and no two apps need to loo
 
 Nothing about the look is fixed. Every Tailwind class works, including fixed and arbitrary colours (`bg-yellow-400`,
 `bg-[#ffd400]`, `text-[#111]`), gradients and grids, and so do inline styles and your own `.css` files. Draw
-illustrations as SVG in the app's own files; fonts and images cannot be loaded from the internet, so use the fonts
+illustrations as SVG in the app's own files; fonts and images never load from a URL, so use the fonts
 the system has.
 
 - **Kit components save work where they fit:** `Field` and the controls, `RecordSelect`, `RecordForm`,

@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AppWindow, ArrowDownToLine, BookOpen, Briefcase, Building2, Calculator, CalendarClock, Check, ChevronRight, ClipboardList, FileText,
-  KeyRound, LayoutGrid, Loader2, Pencil, Plus, Receipt, Search, Shapes, ShieldCheck, Sparkles, Star, Trash2, Undo2, Upload, Users, type LucideIcon,
+  Globe, KeyRound, LayoutGrid, Loader2, Pencil, Plus, Receipt, Search, Shapes, ShieldCheck, Sparkles, Star, Trash2, Undo2, Upload, Users, type LucideIcon,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { APP_CATEGORIES, APP_NAME_MAX, publication, type AppCategory, type AppDraft, type AppSecretState, type AppSummary } from "@legalwork/types/apps";
@@ -570,6 +570,7 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
         {item.kind !== "builtin" && CategoryIcon ? <Fact label={t("apps.store.fact_category")} note={categoryLabel(item.category)}><CategoryIcon aria-hidden /></Fact> : null}
         <Fact label={t("apps.store.fact_opens")}>{t(opensPage ? (item.kind === "builtin" ? "apps.store.opens_page" : "apps.store.opens_both") : "apps.store.opens_project")}</Fact>
         {app ? <Fact label={t("apps.store.fact_version")}>{app.version}</Fact> : null}
+        {app?.permissions.internet ? <Fact label={t("apps.store.access_internet")} note={t("apps.store.internet_note")}><Globe aria-hidden /></Fact> : null}
         {checked ? (
           <Fact label={t("apps.store.fact_status")}>
             <span aria-hidden className={cn("size-2 shrink-0 rounded-full", checked.health === "ok" ? "bg-green-9" : checked.health === "failing" ? "bg-amber-9" : "bg-muted-foreground/40")} />
@@ -596,7 +597,7 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
         </Section>
       ) : null}
 
-      {app && (reads.length || writes.length || app.permissions.tasks !== "none" || app.permissions.calendar !== "none") ? (
+      {app && (reads.length || writes.length || app.permissions.tasks !== "none" || app.permissions.calendar !== "none" || app.permissions.internet) ? (
         <Section title={t("apps.store.access")}>
           <dl className="grid grid-cols-[minmax(6.5rem,auto)_minmax(0,1fr)] gap-x-5 gap-y-2 text-sm leading-relaxed">
             {reads.length || writes.length ? (
@@ -618,6 +619,12 @@ function ProductPage({ item, actions, onBack }: { item: StoreItem; actions: Stor
               <>
                 <dt className="text-muted-foreground">{t("apps.store.access_calendar")}</dt>
                 <dd>{t(app.permissions.calendar === "write" ? "apps.store.calendar_write" : "apps.store.calendar_read")}</dd>
+              </>
+            ) : null}
+            {app.permissions.internet ? (
+              <>
+                <dt className="text-muted-foreground">{t("apps.store.access_internet")}</dt>
+                <dd>{t("apps.store.internet")}</dd>
               </>
             ) : null}
           </dl>

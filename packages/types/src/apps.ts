@@ -105,10 +105,12 @@ export const AppPermissionsSchema = z.strictObject({
     .describe("The member's tasks. \"read\": list and read them. \"write\": also create and change them. Leave it out for an app that uses no tasks."),
   calendar: AppAccessSchema.default("none")
     .describe("The member's calendar: the calendars of their projects and the entries that belong to no project. \"read\": list entries. \"write\": also add, change, confirm and remove entries and deadlines. Leave it out for an app that uses no calendar. The deadline calculator itself needs no permission."),
+  internet: z.boolean().default(false)
+    .describe("true lets the app's code request other services over HTTPS (fetch, XMLHttpRequest, WebSocket, EventSource), for example a public API for exchange rates or the weather. The member and the firm see it in the App Store. Set it only when the app needs another service's data; leave it out otherwise. Scripts, styles, fonts and images still never load from a URL."),
 });
 export type AppPermissions = z.infer<typeof AppPermissionsSchema>;
 /** An app that touches nothing. */
-export const APP_NO_PERMISSIONS: AppPermissions = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" };
+export const APP_NO_PERMISSIONS: AppPermissions = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none", internet: false };
 
 /**
  * App secrets: named values an app uses, like environment variables (an API

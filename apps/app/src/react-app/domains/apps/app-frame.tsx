@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Database, Loader2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { APP_FRAME_DOCUMENT, APP_FRAME_SANDBOX } from "@legalwork/app-kit/document";
+import { APP_FRAME_SANDBOX, appFrameDocument } from "@legalwork/app-kit/document";
 import {
   APP_BRIDGE, AppBridgeNoticeSchema,
   type AppBridgeAsk, type AppBridgeBoot, type AppBridgeEvent, type AppBridgeResponse, type AppContext, type AppDataArea, type AppIssue, type AppLogEntry, type AppSummary, type AppSurface,
@@ -417,7 +417,7 @@ function RunningApp({ client, app, draft, workspaceId, code, entry, runtime, sur
     if (booted.current) frame.current?.contentWindow?.postMessage({ lw: APP_BRIDGE, event: "context.changed", context } satisfies AppBridgeEvent, "*");
   }, [context]);
 
-  const view = <iframe ref={frame} sandbox={APP_FRAME_SANDBOX} srcDoc={APP_FRAME_DOCUMENT} title={app.name} referrerPolicy="no-referrer" className="block size-full border-0" />;
+  const view = <iframe ref={frame} sandbox={APP_FRAME_SANDBOX} srcDoc={appFrameDocument(app.permissions.internet)} title={app.name} referrerPolicy="no-referrer" className="block size-full border-0" />;
   // A test mount: in the window so it renders like any frame, but unseen, unreachable and out of the tab order.
   if (mode === "check") return <div inert aria-hidden className="pointer-events-none fixed left-0 top-0 -z-10 h-[720px] w-[1024px] opacity-0">{view}</div>;
   return (
