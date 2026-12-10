@@ -5,7 +5,7 @@ import { money } from "./money";
 import { taskFilter } from "./store";
 import { given } from "./tasks";
 import { secret } from "./web";
-import type { CalendarEntryValues, DeadlineInput, TaskValues } from "../types";
+import type { CalendarEntryValues, DeadlineInput, ProjectDetails, TaskValues } from "../types";
 import {
   archiveParams, changedAreas, changedValues, conflictDetails, createParams, isAppContext, isWireRecord, readResult, sameValue, toAppRecord, toObjectDef, updateParams,
   type WireRecord,
@@ -154,7 +154,7 @@ describe("tasks, the calendar and deadlines", () => {
     expect(readResult["calendar.remove"](AppBridgeResults["calendar.remove"].parse(null))).toBeNull();
     expect(readResult["projects.list"](AppBridgeResults["projects.list"].parse({ projects: [{ id: "ws_1", name: "Alpha lease" }] })).projects).toEqual([{ id: "ws_1", name: "Alpha lease" }]);
     expect(readResult["project.records"](AppBridgeResults["project.records"].parse({ records: [stored] })).records[0]?.id).toBe(ID);
-    const details = { id: "ws_1", name: "Müller ./. Schmidt", fields: [
+    const details: ProjectDetails = { id: "ws_1", name: "Müller ./. Schmidt", fields: [
       { id: "court", label: "Gericht", type: "text", value: "LG Berlin II", records: [], unavailable: 0 },
       { id: "client", label: "Mandant", type: "record", value: "Müller GmbH", records: [{ objectId: "clients", id: ID, name: "Müller GmbH" }], unavailable: 1 },
     ] };
