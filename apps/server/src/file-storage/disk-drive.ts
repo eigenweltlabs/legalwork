@@ -41,6 +41,18 @@ const within = (root: string, path: string) => {
 const real = (path: string) => realpath(path).catch(() => resolve(path));
 const isFolder = (path: string) => stat(path).then((info) => info.isDirectory(), () => false);
 
+/**
+ * In the drive, or in another folder of its sync app here that a link in the
+ * drive leads to: Tresorit Drive shows a tresor synced to this computer as a
+ * link to the tresor's folder in Tresorit's sync folder.
+ */
+async function reachable(root: string, path: string, service: string | undefined): Promise<boolean> {
+  if (within(root, path)) return true;
+  if (!service) return false;
+  const folders = await Promise.all((await cloudRoots().catch(() => [])).filter((cloud) => cloud.service === service).map((cloud) => real(cloud.root)));
+  return folders.some((folder) => within(folder, path));
+}
+
 const CONTENT_TYPES: Record<string, string> = {
   ".pdf": "application/pdf", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ".xls": "application/vnd.ms-excel", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -79,11 +91,6 @@ async function findDiskLocations(): Promise<DiskLocation[]> {
 /** The drive an id names, found here now. */
 export async function driveLocation(id: string): Promise<DiskLocation | null> {
   return id.startsWith(DISK_PREFIX) ? (await diskLocations()).find((item) => item.id === id) ?? null : null;
-}
-
-/** The folder on this computer a drive's id names, found here now. */
-export async function driveRootFolder(id: string): Promise<string | null> {
-  return (await driveLocation(id))?.root ?? null;
 }
 
 // --- Projects and records ---------------------------------------------------------
@@ -148,14 +155,15 @@ export async function folderRecords(folder: string): Promise<{ matter?: FolderLi
 
 /** A folder on a drive here by its path there, for folder links. */
 export async function driveFolder(storageId: string, path: string): Promise<string> {
-  return folderInside(await driveRootFolder(storageId), path);
+  const drive = await driveLocation(storageId);
+  return folderInside(drive?.root, path, drive?.service);
 }
 
-/** A folder in a drive's folder here (a found drive's or a drive connection's), never outside it. */
-export async function folderInside(root: string | null | undefined, path: string): Promise<string> {
+/** A folder in a drive's folder here (a found drive's or a drive connection's), never outside it or its sync app's folders. */
+export async function folderInside(root: string | null | undefined, path: string, service?: string): Promise<string> {
   if (!root) throw new ApiError(404, "storage_not_found", "This drive is not available on this computer.");
   const folder = await real(join(root, ...path.split("/").filter(Boolean)));
-  if (!within(root, folder) || !(await isFolder(folder))) throw missing();
+  if (!(await reachable(root, folder, service)) || !(await isFolder(folder))) throw missing();
   return folder;
 }
 
@@ -177,31 +185,37 @@ export function readFailure(path: string, info: Pick<Stats, "size" | "blocks">, 
 }
 
 export function diskDriveAdapter(config: ServerConfig, drive: string, service?: string): StorageAdapter {
-  /** The file or folder on disk, never outside its drive (links included). */
+  const driveRoot = () => realpath(drive).catch(() => {
+    throw new ApiError(404, "storage_not_found", "This folder is not available on this computer. Reconnect its drive or check the folder.");
+  });
+
+  /** The file or folder on disk, never outside its drive (links included) or its sync app's folders. */
   async function onDisk(path: string): Promise<string> {
-    const root = await realpath(drive).catch(() => {
-      throw new ApiError(404, "storage_not_found", "This folder is not available on this computer. Reconnect its drive or check the folder.");
-    });
+    const root = await driveRoot();
     const local = join(root, ...(path ? path.split("/") : []));
     const existing = await realpath(local).catch(() => realpath(dirname(local)).catch(() => root));
-    if (!within(root, existing)) throw new ApiError(403, "storage_outside_drive", "This file is outside the drive.");
+    if (!(await reachable(root, existing, service))) throw new ApiError(403, "storage_outside_drive", "This file is outside the drive.");
     return local;
   }
 
   async function list(path: string, cursor?: string): Promise<StoragePage> {
     const records = await recordDirectory(config);
     const directoryPath = await onDisk(path);
+    const root = await driveRoot();
     const names = await readdir(directoryPath, { withFileTypes: true }).catch(() => { throw missing(); });
-    const entries = await Promise.all(names
+    const entries = (await Promise.all(names
       // What sync apps and Office leave beside documents, and LegalWork's own notes, are not documents.
-      .filter((item) => !item.name.startsWith(".") && !item.name.startsWith("~$") && (item.isFile() || item.isDirectory()))
-      .map(async (item): Promise<StorageEntry> => {
+      .filter((item) => !item.name.startsWith(".") && !item.name.startsWith("~$") && (item.isFile() || item.isDirectory() || item.isSymbolicLink()))
+      .map(async (item): Promise<StorageEntry | null> => {
         const local = join(directoryPath, item.name);
+        // A link shows as what it leads to, when that is where the drive may go (a synced tresor in Tresorit Drive).
+        if (item.isSymbolicLink() && !(await realpath(local).then((target) => reachable(root, target, service), () => false))) return null;
         const info = await stat(local);
         const entryPath = path ? `${path}/${item.name}` : item.name;
-        if (!item.isDirectory()) return { path: entryPath, name: item.name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath: local };
+        if (info.isFile()) return { path: entryPath, name: item.name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath: local };
+        if (!info.isDirectory()) return null;
         return { path: entryPath, name: item.name, kind: "folder", size: null, modifiedAt: info.mtime.toISOString(), localPath: local, ...linkedRecord(records, await readFolderLink(local)) };
-      }));
+      }))).filter((entry): entry is StorageEntry => entry !== null);
     const here = await real(directoryPath);
     const inherited = await folderRecords(here);
     const { link } = linkedRecord(records, await readFolderLink(here));

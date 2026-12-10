@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { ServerConfig } from "../types.js";
 import { startServer } from "../server.js";
 import { ensureWikiAgentToken, grantWikiAgentSession } from "../wiki/agent-access.js";
-import { diskLocations } from "./disk-drive.js";
+import { diskLocations, folderInside } from "./disk-drive.js";
 import { bindDriveConnection, driveAddress, driveFolderHere, drivePlace, wholeService } from "./drive-connections.js";
 import { findSharedFolder } from "../shared-folders.js";
 import { withStorage } from "./service.js";
 
-const keys = ["LEGALWORK_TOKEN_STORE", "LEGALWORK_RUNTIME_DB", "LEGALWORK_ENV_STORE", "LEGALWORK_STORAGE_STORE", "LEGALWORK_DATA_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"];
+const keys = ["LEGALWORK_TOKEN_STORE", "LEGALWORK_RUNTIME_DB", "LEGALWORK_ENV_STORE", "LEGALWORK_STORAGE_STORE", "LEGALWORK_DATA_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "LEGALWORK_PLUGIN_DISCOVERY_HOME"];
 const prior = new Map(keys.map((key) => [key, process.env[key]]));
 let root: string, folder: string, config: ServerConfig;
 let server: Awaited<ReturnType<typeof startServer>> | undefined;
@@ -59,6 +59,36 @@ test("a sync app as a whole is its folder with every folder, a folder in it the 
   const inside = { kind: "cloud" as const, service: "Tresorit", path: "Mandate" };
   expect(await findSharedFolder({ ...whole, id: "", main: false, name: "" }, wholeService(whole, places))).toBe(drive);
   expect(await findSharedFolder({ ...inside, id: "", main: false, name: "" }, wholeService(inside, places))).toBe(join(synced, "Mandate"));
+});
+
+test.skipIf(process.platform === "win32")("a link in a sync app's drive into its other folder shows and opens as that folder, a link elsewhere does not", async () => {
+  // Tresorit Drive shows a tresor synced here as a link to it in Tresorit's sync folder. Dropbox's two folders stand in for them.
+  const home = join(root, "LEGALWORK_PLUGIN_DISCOVERY_HOME");
+  const drive = join(home, "Dropbox"), synced = join(home, "Dropbox (Kanzlei)");
+  await mkdir(join(synced, "Mandat"), { recursive: true });
+  await writeFile(join(synced, "Mandat", "Vertrag.txt"), "Entwurf");
+  await mkdir(join(root, "Privat"));
+  await writeFile(join(root, "Privat", "Notiz.txt"), "privat");
+  await mkdir(join(home, ".dropbox"));
+  await writeFile(join(home, ".dropbox", "info.json"), JSON.stringify({ personal: { path: drive }, business: { path: synced } }));
+  await mkdir(drive);
+  await symlink(join(synced, "Mandat"), join(drive, "Mandat"));
+  await symlink(join(root, "Privat"), join(drive, "Privat"));
+
+  const place = { kind: "cloud" as const, service: "Dropbox", path: "" };
+  expect(await driveFolderHere(place)).toBe(drive);
+  const connection = bindDriveConnection(config, { name: "Dropbox", config: { kind: "drive" as const, place }, readOnly: false, enabled: true, secrets: {} });
+  await withStorage(connection, async (adapter) => {
+    expect((await adapter.list("")).entries.map(({ name, kind }) => ({ name, kind }))).toEqual([{ name: "Mandat", kind: "folder" }]);
+    expect((await adapter.list("Mandat")).entries.map((entry) => entry.name)).toEqual(["Vertrag.txt"]);
+    expect((await adapter.read("Mandat/Vertrag.txt")).data.toString()).toBe("Entwurf");
+    await adapter.write("Mandat/Neu.txt", Buffer.from("neu"), "text/plain", { createOnly: true });
+    await expect(adapter.read("Privat/Notiz.txt")).rejects.toMatchObject({ code: "storage_outside_drive" });
+  });
+  expect(await readFile(join(synced, "Mandat", "Neu.txt"), "utf8")).toBe("neu");
+  // Its folders name a client or matter like any other.
+  expect(await folderInside(drive, "Mandat", "Dropbox")).toBe(join(synced, "Mandat"));
+  await expect(folderInside(drive, "Privat", "Dropbox")).rejects.toMatchObject({ code: "storage_not_found" });
 });
 
 test("agents see the drives added as connections, people every drive here, and a folder only here is never shared with the team", async () => {
