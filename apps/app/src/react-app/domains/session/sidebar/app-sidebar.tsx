@@ -773,7 +773,7 @@ function AppSidebarContent(props: AppSidebarProps) {
     const expanded = key === "sectionRecent" ? recentLimit > SECTION_PREVIEW_LIMIT : sectionsShownInFull.has(key);
     return <section key={key} className="px-2 pb-3">
       <button className="group/section-head flex h-9 w-full items-center gap-1.5 px-2 text-[14px] text-muted-foreground" onClick={() => toggleSection(key)} aria-expanded={!closedSections.has(key)}>
-        {t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-focus-within/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && sessions.some(({ session }) => unreadSession(inbox, session.id))} />
+        {t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && sessions.some(({ session }) => unreadSession(inbox, session.id))} />
       </button>
       {!closedSections.has(key) && <SidebarMenu className="gap-0">
         {visible.map(({ session, workspace }) => <GlobalSessionRow key={session.id} session={session} workspace={workspace} />)}
@@ -880,7 +880,7 @@ function AppSidebarContent(props: AppSidebarProps) {
           {shellConfig.chatSectionOrder.filter(key => key !== "navNewChat").filter(key => shellConfig[key]).map(key => {
             if (key === "sectionPinnedProjects") return pinnedProjects.length ? <section key={key} className="px-2 pb-3">
               <button className="group/section-head flex h-9 w-full items-center gap-1.5 px-2 text-[14px] text-muted-foreground" onClick={() => toggleSection(key)} aria-expanded={!closedSections.has(key)}>
-                {t("sidebar.pinned_projects")}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-focus-within/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && pinnedProjects.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} />
+                {t("sidebar.pinned_projects")}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && pinnedProjects.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} />
               </button>
               {!closedSections.has(key) && <SidebarMenu className="gap-0">
                 {(sectionsShownInFull.has(key) ? pinnedProjects : pinnedProjects.slice(0, SECTION_PREVIEW_LIMIT)).map(({ workspace }) => <PinnedProjectRow key={workspace.id} workspace={workspace} />)}
@@ -898,9 +898,9 @@ function AppSidebarContent(props: AppSidebarProps) {
             const hiddenProjects = groups.length - visibleGroups.length;
             return <section key={key} className="pb-3">
               <div className="group/section-head flex h-9 items-center gap-1 px-4">
-                <button className="flex flex-1 items-center gap-1.5 text-[14px] text-muted-foreground" aria-expanded={!closedSections.has(key)} onClick={() => toggleSection(key)}>{t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-focus-within/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && groups.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} /></button>
-                <Button variant="ghost" size="icon-xs" className="opacity-0 group-hover/section-head:opacity-100 group-focus-within/section-head:opacity-100" aria-label={t("sidebar.all_projects")} title={t("sidebar.all_projects")} onClick={() => props.onShowProjects?.()}><LayoutGrid className="size-3.5" /></Button>
-                {!shared && <Button variant="ghost" size="icon-xs" className="opacity-0 group-hover/section-head:opacity-100 group-focus-within/section-head:opacity-100" aria-label={t("projects.create")} onClick={props.onOpenCreateWorkspace}><Plus className="size-3.5" /></Button>}
+                <button className="flex flex-1 items-center gap-1.5 text-[14px] text-muted-foreground" aria-expanded={!closedSections.has(key)} onClick={() => toggleSection(key)}>{t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && groups.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} /></button>
+                <Button variant="ghost" size="icon-xs" className="opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100" aria-label={t("sidebar.all_projects")} title={t("sidebar.all_projects")} onClick={() => props.onShowProjects?.()}><LayoutGrid className="size-3.5" /></Button>
+                {!shared && <Button variant="ghost" size="icon-xs" className="opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100" aria-label={t("projects.create")} onClick={props.onOpenCreateWorkspace}><Plus className="size-3.5" /></Button>}
               </div>
               {!closedSections.has(key) && <Reorder.Group as="div" axis="y" values={visibleGroups.map(group => group.workspace.id)} onReorder={ids => props.onReorderWorkspaces?.(reorderProjectSection(props.workspaceSessionGroups.map(group => group.workspace.id), ids))} className={cn("flex flex-col", visibleGroups.length <= VIRTUAL_PROJECT_THRESHOLD && "gap-px")}>
                 {visibleGroups.length > VIRTUAL_PROJECT_THRESHOLD
@@ -1100,7 +1100,7 @@ function WorkspaceSidebarGroup({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="size-6 text-muted-foreground opacity-0 group-hover/workspace-header:opacity-100 group-focus-within/workspace-header:opacity-100 [@media(hover:none)]:opacity-100"
+                  className="size-6 text-muted-foreground opacity-0 group-hover/workspace-header:opacity-100 group-has-[:focus-visible]/workspace-header:opacity-100 [@media(hover:none)]:opacity-100"
                   onClick={(e) => {
                     e.stopPropagation();
                     ctx.onCreateChatInWorkspace(workspace.id);
@@ -1113,13 +1113,13 @@ function WorkspaceSidebarGroup({
                 </Button>
                 <WorkspaceActionsMenu
                   workspace={workspace}
-                  className="size-6 text-muted-foreground opacity-0 group-hover/workspace-header:opacity-100 group-focus-within/workspace-header:opacity-100 [@media(hover:none)]:opacity-100 data-popup-open:opacity-100"
+                  className="size-6 text-muted-foreground opacity-0 group-hover/workspace-header:opacity-100 group-has-[:focus-visible]/workspace-header:opacity-100 [@media(hover:none)]:opacity-100 data-popup-open:opacity-100"
                 />
               </div>}
               <Button
                 variant="ghost"
                 size="icon"
-                className="absolute right-1.5 top-1/2 size-6 -translate-y-1/2 text-muted-foreground flex items-center justify-center group/expand-collapse-button opacity-0 group-hover/workspace-header:opacity-100 group-focus-within/workspace-header:opacity-100 [@media(hover:none)]:opacity-100"
+                className="absolute right-1.5 top-1/2 size-6 -translate-y-1/2 text-muted-foreground flex items-center justify-center group/expand-collapse-button opacity-0 group-hover/workspace-header:opacity-100 group-has-[:focus-visible]/workspace-header:opacity-100 [@media(hover:none)]:opacity-100"
                 aria-label={isExpanded ? t("sidebar.collapse") : t("sidebar.expand")}
                 aria-expanded={isExpanded}
                 disabled={removing}
@@ -1175,7 +1175,7 @@ function SessionGroupSeparator({ label, count, expanded, unread = false, onToggl
         <button
           type="button"
           onClick={onRemove}
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/5 hover:text-destructive group-hover/separator:opacity-100 group-focus-within/separator:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring [@media(hover:none)]:opacity-100"
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/5 hover:text-destructive group-hover/separator:opacity-100 group-has-[:focus-visible]/separator:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring [@media(hover:none)]:opacity-100"
           aria-label={t("session_management.remove_group")}
         >
           <Trash2 className="size-3" />
@@ -1578,7 +1578,7 @@ function SessionMenuItem({
           workspaceId={workspaceId}
           isPinned={isPinned}
           isArchived={isArchived}
-          className="absolute right-9 top-1/2 -translate-y-1/2 opacity-0 group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100"
+          className="absolute right-9 top-1/2 -translate-y-1/2 opacity-0 group-hover/menu-sub-item:opacity-100 group-has-[:focus-visible]/menu-sub-item:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100"
         />
       </SidebarMenuSubItem>
     </Collapsible>
@@ -1608,7 +1608,7 @@ function SessionMenuItem({
         workspaceId={workspaceId}
         isPinned={isPinned}
         isArchived={isArchived}
-        className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100"
+        className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/menu-sub-item:opacity-100 group-has-[:focus-visible]/menu-sub-item:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100"
       />
     </SidebarMenuSubItem>
   );
@@ -1735,7 +1735,7 @@ function PinnedProjectRow({ workspace }: { workspace: WorkspaceInfo }) {
         <ContextMenuItem onClick={() => toggleFavorite(workspace.id)}><PinOff className="size-4" />{t("sidebar.unpin_project")}</ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
-    <WorkspaceActionsMenu workspace={workspace} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/project-row:opacity-100 group-focus-within/project-row:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100" />
+    <WorkspaceActionsMenu workspace={workspace} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/project-row:opacity-100 group-has-[:focus-visible]/project-row:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100" />
   </SidebarMenuItem>;
 }
 
@@ -1757,7 +1757,7 @@ function GlobalSessionRow({ session, workspace }: { session: SessionListItem; wo
           <SessionInboxIndicators unread={unread} status={isSessionActivityStatus(status) ? status : undefined} isStreaming={isStreamingSessionStatus(status)} isActive={isSessionActivityStatus(status) && status !== "idle"} />
         </SidebarMenuButton>
     </SessionContextMenu>
-    <SessionActions sessionId={session.id} workspaceId={workspace.id} isPinned={pinned.has(session.id)} isArchived={false} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/session-row:opacity-100 group-focus-within/session-row:opacity-100 data-popup-open:opacity-100" />
+    <SessionActions sessionId={session.id} workspaceId={workspace.id} isPinned={pinned.has(session.id)} isArchived={false} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/session-row:opacity-100 group-has-[:focus-visible]/session-row:opacity-100 data-popup-open:opacity-100" />
   </SidebarMenuItem>;
 }
 
