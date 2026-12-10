@@ -5,7 +5,7 @@ import type { ProjectFileSource } from "@legalwork/types/project-files";
 /** @jsxImportSource react */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentInfo as Agent } from "@opencode/client";
-import { AppWindowMac, AudioLines, Blend, ChevronDown, ChevronRight, FileText, Paperclip, Plug, Plus, Settings, Square, Terminal, X, Zap } from "lucide-react";
+import { AppWindowMac, AudioLines, Blend, ChevronDown, ChevronRight, FileText, Paperclip, Plug, Plus, Settings, SlidersHorizontal, Square, Terminal, X, Zap } from "lucide-react";
 import fuzzysort from "fuzzysort";
 import { toast } from "@/components/ui/sonner";
 import { IconTile } from "@/react-app/design-system/surface";
@@ -208,6 +208,8 @@ function parseClipboardUriList(clipboard: DataTransfer) {
 function isImageAttachment(attachment: ComposerAttachment) {
   return attachment.kind === "image" || attachment.mimeType.startsWith("image/");
 }
+
+const COMPACT_TOOLBAR_WIDTH = 520;
 
 export function ReactSessionComposer(props: ComposerProps) {
   const fileInput = useRef<HTMLInputElement>(null);
@@ -832,6 +834,118 @@ export function ReactSessionComposer(props: ComposerProps) {
     );
   };
 
+  // A narrow chat keeps the composer to one toolbar row: model, effort and the
+  // other settings move into one menu and the send button drops its label.
+  // The row mounts later than the composer (and remounts), so watch it through a callback ref.
+  const [toolbarElement, toolbarRef] = useState<HTMLDivElement | null>(null);
+  const [compactToolbar, setCompactToolbar] = useState(false);
+  useEffect(() => {
+    if (!toolbarElement) return;
+    const observer = new ResizeObserver(([entry]) => setCompactToolbar(entry.contentRect.width < COMPACT_TOOLBAR_WIDTH));
+    observer.observe(toolbarElement);
+    return () => observer.disconnect();
+  }, [toolbarElement]);
+  const settingsControls = <>
+                <ModelSelect
+                  open={props.modelPickerOpen}
+                  value={props.selectedModel}
+                  onOpenChange={props.onModelPickerOpenChange}
+                  onChange={props.onModelChange}
+                  disabled={props.busy}
+                  locked={props.modelLocked}
+                />
+                {props.modelUnavailable && !props.modelUnavailableLabelHidden ? (
+                  <span className="text-xs font-medium text-red-10">{t("composer.model_unavailable")}</span>
+                ) : null}
+
+                <ModelBehaviorSelect
+                  value={props.modelVariant}
+                  label={props.modelVariantLabel}
+                  options={props.modelBehaviorOptions}
+                  onChange={props.onModelVariantChange}
+                  disabled={props.busy}
+                />
+
+                {props.onToggleFusion ? (
+                  <span className="relative inline-flex">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFusionNewTooltipOpen(false);
+                        props.onToggleFusion?.();
+                      }}
+                      disabled={props.busy}
+                      aria-pressed={props.fusionEnabled}
+                      className={`lw-composer-control inline-flex h-9 max-h-9 items-center gap-1.5 px-2.5 text-[13px] disabled:pointer-events-none disabled:opacity-60 ${
+                        props.fusionEnabled
+                          ? "fusion-rainbow-text font-medium"
+                          : "text-gray-10 hover:bg-gray-3 hover:text-gray-12"
+                      }`}
+                      title={props.fusionEnabled ? t("fusion.toggle_off") : t("fusion.toggle_on")}
+                    >
+                      <Blend size={14} />
+                      <span>{t("fusion.toggle_label")}</span>
+                    </button>
+                    {fusionNewTooltipOpen ? (
+                      <span
+                        role="status"
+                        className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 -translate-x-1/2 whitespace-nowrap rounded-xl bg-gray-12 px-3 py-1.5 text-xs font-medium text-gray-1 shadow-lg"
+                      >
+                        {t("fusion.new_tooltip")}
+                        <span className="absolute left-1/2 top-full size-2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[1px] bg-gray-12" />
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
+
+                {props.fusionEnabled && props.onFusionModelsChange ? (
+                  <FusionModelMultiSelect
+                    selected={props.fusionModels ?? []}
+                    onChange={props.onFusionModelsChange}
+                    disabled={props.busy}
+                  />
+                ) : null}
+
+                {props.onToggleLiveTranscript ? (
+                  <button
+                    type="button"
+                    onClick={props.onToggleLiveTranscript}
+                    disabled={props.busy}
+                    aria-pressed={props.liveTranscriptActive}
+                    className={`lw-composer-control inline-flex h-9 max-h-9 items-center gap-1.5 px-2.5 text-[13px] disabled:pointer-events-none disabled:opacity-60 ${
+                      props.liveTranscriptActive
+                        ? "bg-red-3 font-medium text-red-11 hover:bg-red-4"
+                        : "text-gray-10 hover:bg-gray-3 hover:text-gray-12"
+                    }`}
+                    title={t("composer.live_transcript_hint")}
+                  >
+                    {props.liveTranscriptActive ? (
+                      <span className="relative flex size-2">
+                        <span className="absolute inline-flex size-full motion-safe:animate-ping rounded-full bg-red-9 opacity-75" />
+                        <span className="relative inline-flex size-2 rounded-full bg-red-9" />
+                      </span>
+                    ) : (
+                      <AudioLines size={14} />
+                    )}
+                    <span>{props.liveTranscriptActive ? t("composer.live_transcript_on") : t("composer.live_transcript_off")}</span>
+                  </button>
+                ) : null}
+  </>;
+  const settingsMenu = <Popover>
+    <PopoverTrigger
+      type="button"
+      className="lw-composer-control inline-flex h-9 max-h-9 w-9 items-center justify-center text-gray-10 hover:bg-gray-3 data-[popup-open]:bg-gray-3 data-[popup-open]:text-gray-12"
+      title={t("composer.settings")}
+      aria-label={t("composer.settings")}
+    >
+      <SlidersHorizontal size={16} />
+    </PopoverTrigger>
+    <PopoverContent side="top" align="start" sideOffset={12} aria-label={t("composer.settings")}
+      className="w-auto min-w-56 gap-0 rounded-2xl border-dls-border bg-dls-surface p-1.5 shadow-[var(--dls-shell-shadow)] [&>*]:w-full [&>*]:justify-start">
+      {settingsControls}
+    </PopoverContent>
+  </Popover>;
+
   return (
     <div
       ref={rootRef}
@@ -1067,7 +1181,7 @@ export function ReactSessionComposer(props: ComposerProps) {
 
             {/* Action row — attachments, quick actions, model controls, and send */}
             {dictation.active ? <ComposerDictationBar dictation={dictation} sendDisabled={props.disabled || props.inputDisabled || props.uploading || !props.onSendDictation} /> : (
-            <div className={props.assistantName ? "contents" : "mt-2 flex flex-wrap items-center justify-between gap-2"}>
+            <div ref={toolbarRef} className={props.assistantName ? "contents" : `mt-2 flex ${compactToolbar ? "flex-nowrap" : "flex-wrap"} items-center justify-between gap-2`}>
               <div className={props.assistantName ? "contents" : "flex min-w-0 flex-1 flex-wrap items-center gap-1.5"}>
                 <input
                   ref={fileInput}
@@ -1154,90 +1268,7 @@ export function ReactSessionComposer(props: ComposerProps) {
                   </PopoverContent>
                 </Popover>
 
-                <ModelSelect
-                  open={props.modelPickerOpen}
-                  value={props.selectedModel}
-                  onOpenChange={props.onModelPickerOpenChange}
-                  onChange={props.onModelChange}
-                  disabled={props.busy}
-                  locked={props.modelLocked}
-                />
-                {props.modelUnavailable && !props.modelUnavailableLabelHidden ? (
-                  <span className="text-xs font-medium text-red-10">{t("composer.model_unavailable")}</span>
-                ) : null}
-
-                <ModelBehaviorSelect
-                  value={props.modelVariant}
-                  label={props.modelVariantLabel}
-                  options={props.modelBehaviorOptions}
-                  onChange={props.onModelVariantChange}
-                  disabled={props.busy}
-                />
-
-                {props.onToggleFusion ? (
-                  <span className="relative inline-flex">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFusionNewTooltipOpen(false);
-                        props.onToggleFusion?.();
-                      }}
-                      disabled={props.busy}
-                      aria-pressed={props.fusionEnabled}
-                      className={`lw-composer-control inline-flex h-9 max-h-9 items-center gap-1.5 px-2.5 text-[13px] disabled:pointer-events-none disabled:opacity-60 ${
-                        props.fusionEnabled
-                          ? "fusion-rainbow-text font-medium"
-                          : "text-gray-10 hover:bg-gray-3 hover:text-gray-12"
-                      }`}
-                      title={props.fusionEnabled ? t("fusion.toggle_off") : t("fusion.toggle_on")}
-                    >
-                      <Blend size={14} />
-                      <span>{t("fusion.toggle_label")}</span>
-                    </button>
-                    {fusionNewTooltipOpen ? (
-                      <span
-                        role="status"
-                        className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 -translate-x-1/2 whitespace-nowrap rounded-xl bg-gray-12 px-3 py-1.5 text-xs font-medium text-gray-1 shadow-lg"
-                      >
-                        {t("fusion.new_tooltip")}
-                        <span className="absolute left-1/2 top-full size-2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[1px] bg-gray-12" />
-                      </span>
-                    ) : null}
-                  </span>
-                ) : null}
-
-                {props.fusionEnabled && props.onFusionModelsChange ? (
-                  <FusionModelMultiSelect
-                    selected={props.fusionModels ?? []}
-                    onChange={props.onFusionModelsChange}
-                    disabled={props.busy}
-                  />
-                ) : null}
-
-                {props.onToggleLiveTranscript ? (
-                  <button
-                    type="button"
-                    onClick={props.onToggleLiveTranscript}
-                    disabled={props.busy}
-                    aria-pressed={props.liveTranscriptActive}
-                    className={`lw-composer-control inline-flex h-9 max-h-9 items-center gap-1.5 px-2.5 text-[13px] disabled:pointer-events-none disabled:opacity-60 ${
-                      props.liveTranscriptActive
-                        ? "bg-red-3 font-medium text-red-11 hover:bg-red-4"
-                        : "text-gray-10 hover:bg-gray-3 hover:text-gray-12"
-                    }`}
-                    title={t("composer.live_transcript_hint")}
-                  >
-                    {props.liveTranscriptActive ? (
-                      <span className="relative flex size-2">
-                        <span className="absolute inline-flex size-full motion-safe:animate-ping rounded-full bg-red-9 opacity-75" />
-                        <span className="relative inline-flex size-2 rounded-full bg-red-9" />
-                      </span>
-                    ) : (
-                      <AudioLines size={14} />
-                    )}
-                    <span>{props.liveTranscriptActive ? t("composer.live_transcript_on") : t("composer.live_transcript_off")}</span>
-                  </button>
-                ) : null}
+                {compactToolbar ? settingsMenu : settingsControls}
                 </>}
               </div>
 
@@ -1272,17 +1303,17 @@ export function ReactSessionComposer(props: ComposerProps) {
                     <button
                       type="button"
                       onClick={props.onStop}
-                      className={props.assistantName ? "lw-composer-control flex size-9 items-center justify-center text-gray-11 hover:bg-gray-3" : "mr-2 inline-flex h-9 max-h-9 items-center gap-2 rounded-full border border-dls-border bg-transparent px-4 text-[13px] font-medium text-gray-11 transition-colors hover:bg-gray-3"}
+                      className={props.assistantName || compactToolbar ? "lw-composer-control flex size-9 items-center justify-center text-gray-11 hover:bg-gray-3" : "mr-2 inline-flex h-9 max-h-9 items-center gap-2 rounded-full border border-dls-border bg-transparent px-4 text-[13px] font-medium text-gray-11 transition-colors hover:bg-gray-3"}
                       title={t("composer.stop")}
                       aria-label={t("composer.stop")}
                     >
                       <Square size={12} fill="currentColor" />
-                      {!props.assistantName && <span>{t("composer.stop")}</span>}
+                      {!props.assistantName && !compactToolbar && <span>{t("composer.stop")}</span>}
                     </button>
                     <ComposerSendButton
                       onClick={canSend ? props.onSend : undefined}
                       disabled={!canSend || props.disabled}
-                      iconOnly={Boolean(props.assistantName)}
+                      iconOnly={Boolean(props.assistantName) || compactToolbar}
                       queued
                       highlighted={canSend}
                       title={t("composer.queue_hint")}
@@ -1293,7 +1324,7 @@ export function ReactSessionComposer(props: ComposerProps) {
                   <ComposerSendButton
                     onClick={canSend ? props.onSend : undefined}
                     disabled={props.disabled || !canSend}
-                    iconOnly={Boolean(props.assistantName)}
+                    iconOnly={Boolean(props.assistantName) || compactToolbar}
                     label={t(props.assistantName ? "assistant.send_message" : "composer.run_task")}
                   />
                 )}

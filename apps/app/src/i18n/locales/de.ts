@@ -4329,6 +4329,7 @@ const de = {
   "composer.skill_source": "Skill",
   "composer.stop": "Stoppen",
   "composer.tools_label": "Workflows, Skills und Integrationen",
+  "composer.settings": "Modell und Einstellungen",
   "composer.upload_to_shared_folder": "In den geteilten Ordner hochladen",
   "composer.uploaded_multiple_files":
     "{count} Dateien in den geteilten Ordner hochgeladen und Links eingefügt.",

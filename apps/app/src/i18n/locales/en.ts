@@ -4290,6 +4290,7 @@ export default {
   "composer.skill_source": "Skill",
   "composer.stop": "Stop",
   "composer.tools_label": "Workflows, skills and integrations",
+  "composer.settings": "Model and settings",
   "composer.upload_to_shared_folder": "Upload to shared folder",
   "composer.uploaded_multiple_files": "Uploaded {count} files to the shared folder and inserted links.",
   "composer.uploaded_single_file": "Uploaded {name} to the shared folder and inserted a link.",
