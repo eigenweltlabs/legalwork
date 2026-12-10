@@ -65,6 +65,21 @@
     /* Slightly more room below than above: the column centres it a touch above the middle. */
     padding: 24px 12px 40px;
   }
+  /* In a chat the welcome fills the transcript: the greeting stays in the middle
+     and the suggestions sit at the bottom, right above the composer. */
+  .lw-session-column:has(.lw-session-welcome) > div,
+  .lw-session-column:has(.lw-session-welcome) > div > div:has(> .lw-session-welcome) {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
+  .lw-session-column .lw-session-welcome {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    padding-bottom: 8px;
+  }
+  .lw-session-column .lw-session-welcome-heading { margin-block: auto; padding-bottom: 24px; }
 
   .lw-session-welcome-heading { margin-bottom: 38px; }
   .lw-session-welcome-title {
