@@ -31,6 +31,7 @@ switch accounts or sign out. Your account profile is separate from the name
 and appearance you choose for the Assistant.
 
 Open **Customize navigation** using the gear at the top of the chat sidebar. Under **Main actions**, you can reorder every entry, and show or hide **Time tracking** and the other apps in the sidebar ([Apps](apps.md)). **Back Office** is always in the sidebar.
+Under **Chat sidebar**, tick **Sort projects by name** to list your projects and shared projects A–Z. New projects then take their place by name. Untick it to return to the order you dragged them into; dragging projects is off while sorting by name.
 Under **Main actions**, toggle **Your assistant** to show or hide it, or drag
 its handle to move it in the rail. Choose **Done** when finished.
 To change its name or avatar, click the assistant at the top of its conversation, or open
@@ -55,11 +56,13 @@ reuses the Assistant tab without replacing an open subagent.
 
 When the Assistant is idle, your message appears in the chat as soon as you press
 **Send**, including while attachments are uploading. Delivery continues in the
-background. While it is busy, new messages stay in the editable queue above the
-composer until their turn starts; they do not also appear as sent bubbles. If sending
-fails, your draft stays available and the chat shows the delivery error.
-Choose **Steer** beside a queued message to have it considered at the next model
-step without stopping the current work. Other messages and the queue's pause
+background. While it is busy, **Send** or Enter steers it: your message is
+considered at the next model step without stopping the current work. Press
+Cmd+Enter (Mac) or Ctrl+Enter (Windows) to queue it instead; queued messages stay
+in the editable queue above the composer until their turn starts and do not also
+appear as sent bubbles. If sending fails, your draft stays available and the chat
+shows the delivery error. Choose **Steer** beside a queued message to have it
+considered at the next model step without stopping the current work. Other messages and the queue's pause
 state stay unchanged. See [Steer with a queued message](workspaces-chats.md#steer-with-a-queued-message).
 
 Use the microphone button beside **Send** to dictate a message. Stop dictation

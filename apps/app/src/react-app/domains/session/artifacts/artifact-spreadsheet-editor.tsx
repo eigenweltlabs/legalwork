@@ -127,7 +127,7 @@ function SpreadsheetGrid({ rows, readOnly, disabled, onChange }: { rows: Spreads
   const visibleColumns = columnVirtualizer.getVirtualItems();
 
   return (
-    <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
+    <div ref={scrollRef} className="lw-document-scroll min-h-0 flex-1 overflow-auto">
       <div role="grid" aria-rowcount={rows.length} aria-colcount={columns} className="relative text-xs" style={{ height: rowVirtualizer.getTotalSize(), width: columnVirtualizer.getTotalSize() }}>
         {rowVirtualizer.getVirtualItems().map((row) => (
           <div key={row.key} role="row" aria-rowindex={row.index + 1} className="absolute left-0 top-0 w-full border-b border-border" style={{ height: ROW_HEIGHT, transform: `translateY(${row.start}px)` }}>

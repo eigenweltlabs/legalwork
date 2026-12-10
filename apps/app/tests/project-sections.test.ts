@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { WorkspaceSessionGroup } from "../src/app/types";
-import { projectSectionGroups, reorderProjectSection } from "../src/react-app/domains/session/sidebar/project-sections";
+import { projectSectionGroups, reorderProjectSection, sortProjectGroupsByName } from "../src/react-app/domains/session/sidebar/project-sections";
 import { useProjectSyncStore } from "../src/react-app/domains/workspace/project-sync-store";
 import { readShellConfig, SHELL_CONFIG_STORAGE_KEY } from "../src/react-app/shell/shell-config";
 
@@ -22,6 +22,14 @@ test("reordering either section preserves every project and the other section's 
   expect(reorderProjectSection(ids, ["outgoing", "local"])).toEqual(["outgoing", "incoming", "local", "incoming-two"]);
   expect(reorderProjectSection(ids, ["incoming-two", "incoming"])).toEqual(["local", "incoming-two", "outgoing", "incoming"]);
   expect(reorderProjectSection(ids, [])).toEqual(ids);
+});
+
+test("sorting by name follows the shown name, ignores case and orders numbers naturally", () => {
+  const named = ["Matter 10", "beta", "Matter 2", "Alpha"].map((name, index): WorkspaceSessionGroup => ({
+    workspace: { id: `p${index}`, name: `folder-${index}`, path: `/p${index}`, displayName: name }, status: "ready", sessions: [],
+  }));
+  expect(sortProjectGroupsByName(named).map((group) => group.workspace.displayName)).toEqual(["Alpha", "beta", "Matter 2", "Matter 10"]);
+  expect(named.map((group) => group.workspace.displayName)).toEqual(["Matter 10", "beta", "Matter 2", "Alpha"]);
 });
 
 test("received projects remain shared offline and stale roles clear when the overview changes", () => {

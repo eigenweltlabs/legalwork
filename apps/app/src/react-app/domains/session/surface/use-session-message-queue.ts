@@ -111,7 +111,9 @@ export function useSessionMessageQueue(client: LegalworkServerClient, workspaceI
         throw error;
       }
       submission.current = null; claim.current = null;
-      await query.refetch();
+      // A steer right after this needs the entry's revision before the next render.
+      const refreshed = await query.refetch();
+      if (refreshed.data) apply(refreshed.data);
     },
     edit: async (id: string) => {
       if (claim.current) return;

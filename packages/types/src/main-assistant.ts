@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 // Keep legacy choices valid for saved profiles and historical message attribution.
-export const AssistantAvatarIconSchema = z.enum(["flower", "professional_owl", "professional_fox", "professional_bear", "cat", "dog", "rabbit", "bear", "fox", "bird"]);
-export const AssistantIconSchema = z.enum([...AssistantAvatarIconSchema.options, "dot", "owl", "panda", "penguin", "otter", "frog", "robot", "sprout"]);
+export const AssistantAvatarIconSchema = z.enum(["flower", "dot", "professional_owl", "professional_fox", "professional_bear", "cat", "dog", "rabbit", "bear", "fox", "bird"]);
+export const AssistantIconSchema = z.enum([...AssistantAvatarIconSchema.options, "owl", "panda", "penguin", "otter", "frog", "robot", "sprout"]);
 export const AssistantProfileSchema = z.object({ name: z.string().trim().min(1).max(60).nullable(), icon: AssistantIconSchema });
 export type AssistantIcon = z.infer<typeof AssistantIconSchema>;
 export type AssistantProfile = z.infer<typeof AssistantProfileSchema>;

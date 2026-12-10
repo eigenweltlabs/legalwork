@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { assistantNotificationIcon } from "../src/react-app/domains/session/sidebar/assistant-notification-icon";
 
-test("desktop notifications draw the shared flower for new defaults and legacy dots, preserving animal artwork", async () => {
+test("desktop notifications draw the chosen flower, circles or animal artwork", async () => {
   const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   const previousImage = Object.getOwnPropertyDescriptor(globalThis, "Image");
   const drawn: string[] = [];
@@ -24,7 +24,7 @@ test("desktop notifications draw the shared flower for new defaults and legacy d
     }
     expect(drawn).toHaveLength(3);
     expect(drawn[0]).toContain("flower.png");
-    expect(drawn[1]).toBe(drawn[0]);
+    expect(drawn[1]).toContain("circles.svg");
     expect(drawn[2]).toContain("bird.png");
   } finally {
     if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);

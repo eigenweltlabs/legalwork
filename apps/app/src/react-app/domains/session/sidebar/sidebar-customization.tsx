@@ -3,7 +3,7 @@ import type { AssistantIcon } from "@legalwork/types/main-assistant";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { useRequestsAvailable } from "../../requests/requests-access";
 import { AssistantAvatar } from "./assistant-appearance";
-import { BriefcaseBusiness, Timer, BookOpen, CalendarDays, Check, Clock, Files, FlaskConical, Folder, FolderOpen, GripVertical, House, Inbox, LayoutGrid, ListTodo, Loader2, MailOpen, MessageSquare, Mic, PenLine, Pin, Plus, SquarePen, Table2, TableProperties, Upload, Users, Workflow, X } from "lucide-react";
+import { ArrowDownAZ, BriefcaseBusiness, Timer, BookOpen, CalendarDays, Check, Clock, Files, FlaskConical, Folder, FolderOpen, GripVertical, House, Inbox, LayoutGrid, ListTodo, Loader2, MailOpen, MessageSquare, Mic, PenLine, Pin, Plus, SquarePen, Table2, TableProperties, Upload, Users, Workflow, X } from "lucide-react";
 import { LazyMotion, Reorder, domMax, useDragControls } from "motion/react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "@/components/ui/sonner";
@@ -108,6 +108,9 @@ export function SidebarCustomization({ client, workspaceId, assistantIcon, onDon
           {options(config.chatSectionOrder.filter(key => key !== "navNewChat"), chatSectionOrder => update({ chatSectionOrder: ["navNewChat", ...chatSectionOrder] }), t("sidebar.chat_sections"),
             <VisibilityToggle checked={config.navNewChat} onCheckedChange={navNewChat => update({ navNewChat })}>
               <SquarePen className="size-[18px] shrink-0" strokeWidth={1.5} /><span className="truncate">{t("projects.new_chat")}</span>
+            </VisibilityToggle>,
+            <VisibilityToggle checked={config.sortProjectsByName} onCheckedChange={sortProjectsByName => update({ sortProjectsByName })}>
+              <ArrowDownAZ className="size-[18px] shrink-0" strokeWidth={1.5} /><span className="truncate">{t("sidebar.sort_projects_by_name")}</span>
             </VisibilityToggle>)}
           {options(config.projectNavOrder, projectNavOrder => update({ projectNavOrder }), t("sidebar.project_items"))}
         </LazyMotion>
