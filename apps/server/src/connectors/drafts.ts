@@ -36,7 +36,7 @@ function parseDraftInput<T>(schema: z.ZodType<T>, args: unknown): T {
   return parsed.data;
 }
 
-async function connectedAccount(config: ServerConfig, id: string, requested?: string) {
+export async function connectedAccount(config: ServerConfig, id: string, requested?: string) {
   await ensureConnectorWritesAllowed(config, id);
   const connections = await savedConnectorConnections(config, id);
   const selected = requested ?? connections[0]?.id;

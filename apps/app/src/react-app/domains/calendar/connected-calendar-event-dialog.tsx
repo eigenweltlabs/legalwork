@@ -1,5 +1,11 @@
-import { useState, type ReactNode } from "react";
-import { Bell, CalendarDays, Check, ChevronDown, Clock3, ExternalLink, FileText, Globe2, MapPin, Repeat2, UserRound, Users, Video, type LucideIcon } from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
+import { Bell, CalendarDays, Check, ChevronDown, Clock3, ExternalLink, FileText, Globe2, Loader2, Lock, MapPin, Pencil, Repeat2, Trash2, UserRound, Users, Video, type LucideIcon } from "lucide-react";
+import type { ConnectorCalendarEventScope } from "@legalwork/types/connectors";
+import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { toast } from "@/components/ui/sonner";
+import { PropertyChip } from "../tasks/task-property-chip";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -11,15 +17,25 @@ import { calendarDay, formatCalendarDay, occurrenceDay, occurrenceTimeRange, shi
 import { CalendarEventDescription, CalendarEventLink } from "./calendar-event-description";
 import { calendarRecurrence } from "./calendar-recurrence";
 import { safeCalendarUrl, type CalendarDisplayOccurrence } from "./connected-calendars";
+import { calendarWritable, connectedEventError, type useConnectedEventChanges } from "./connected-event-changes";
+import { ConnectedEventForm } from "./connected-event-form";
 
-export function ConnectedCalendarEventDialog({ item, onClose, pane, footerAction }: {
+/** Lets the dialog change and delete the event; without it the dialog only shows it. */
+export type ConnectedEventEditing = { client: LegalworkServerClient | null; changes: ReturnType<typeof useConnectedEventChanges>; initialMode?: "view" | "delete" };
+
+export function ConnectedCalendarEventDialog({ item, onClose, pane, footerAction, editing }: {
   item: CalendarDisplayOccurrence;
   onClose: () => void;
   footerAction?: ReactNode;
   pane?: { container: HTMLElement; trigger: HTMLButtonElement };
+  editing?: ConnectedEventEditing;
 }) {
   const [showAllAttendees, setShowAllAttendees] = useState(false);
+  const [mode, setMode] = useState<"view" | "edit" | "delete">(editing?.initialMode ?? "view");
+  const [busy, setBusy] = useState(false);
   const details = item.connectedEvent;
+  const writable = Boolean(editing && details && calendarWritable(details.calendar) && item.status !== "cancelled");
+  const canEdit = writable && details?.canEdit !== false;
   const day = occurrenceDay(item);
   const endDay = item.end ? item.allDay ? calendarDay(shiftDay(new Date(`${item.end.slice(0, 10)}T12:00:00`), -1)) : occurrenceDay({ ...item, start: item.end }) : day;
   const date = formatCalendarDay(day, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
@@ -30,9 +46,16 @@ export function ConnectedCalendarEventDialog({ item, onClose, pane, footerAction
   const hasOrganizer = Boolean(details?.organizer?.displayName || details?.organizer?.email);
   const hasSidebar = Boolean(details && (details.location || hasOrganizer || item.recurring || details.reminders || details.attachments.length || details.hasAttachments || details.source?.url));
   const hasContent = hasMain || hasSidebar;
-  const hasActions = Boolean(joinUrl || details?.webUrl);
+  const hasActions = Boolean(joinUrl || details?.webUrl || writable);
+  const close = () => { if (!busy) onClose(); };
+  if (mode === "edit" && editing && details) return <Dialog open modal={!pane} onOpenChange={open => { if (!open) close(); }}>
+    <DialogContent container={pane?.container} finalFocus={pane && (() => pane.trigger)} className={cn("flex max-h-[85dvh] flex-col gap-0 p-0 sm:max-w-2xl", pane && "max-h-[calc(100%-1rem)]")}>
+      <ConnectedEventForm client={editing.client} changes={editing.changes} calendars={[details.calendar]} calendar={details.calendar} item={item} onBusy={setBusy}
+        onDone={() => setMode("view")} onCancel={() => setMode("view")} onDelete={() => setMode("delete")} />
+    </DialogContent>
+  </Dialog>;
   return <Dialog open modal={!pane} onOpenChange={(open, reason) => {
-    if (open) return;
+    if (open || busy) return;
     if (pane && (reason.reason === "focus-out" || ((reason.reason === "escape-key" || reason.reason === "outside-press") &&
         (!(reason.event.target instanceof Node) || !pane.container.contains(reason.event.target))))) return;
     onClose();
@@ -77,14 +100,56 @@ export function ConnectedCalendarEventDialog({ item, onClose, pane, footerAction
           </div>}
         </div>
       </div>}
-      {(hasActions || footerAction) && <DialogFooter className="mx-0 mb-0 shrink-0 flex-wrap gap-2 border-t border-border/60 bg-muted/15 px-6 py-4 sm:px-7">
-        <Button variant="ghost" className="sm:mr-auto" onClick={onClose}>{t("common.close")}</Button>
+      {editing && details && !writable && item.status !== "cancelled" && <p className="flex shrink-0 items-center gap-2 border-t border-border/60 px-6 py-3 text-xs text-muted-foreground sm:px-7"><Lock aria-hidden className="size-3.5 shrink-0" />{t("calendar.connected_read_only_hint", { provider: details.calendar.providerName })}</p>}
+      {writable && details && !canEdit && mode === "view" && <p className="flex shrink-0 items-center gap-2 border-t border-border/60 px-6 py-3 text-xs text-muted-foreground sm:px-7"><UserRound aria-hidden className="size-3.5 shrink-0" />{t("calendar.connected_invited_hint")}</p>}
+      {mode === "delete" && editing && details ? <DeleteConfirm item={item} editing={editing} onBusy={setBusy} onCancel={() => setMode("view")} onDeleted={onClose} />
+      : (hasActions || footerAction) && <DialogFooter className="mx-0 mb-0 shrink-0 flex-wrap gap-2 border-t border-border/60 bg-muted/15 px-6 py-4 sm:px-7">
+        {writable ? <Button variant="ghost" className="sm:mr-auto" onClick={() => setMode("delete")}><Trash2 />{t(details?.isOrganizer === false ? "calendar.remove_from_calendar" : "calendar.delete_event")}</Button>
+          : <Button variant="ghost" className="sm:mr-auto" onClick={onClose}>{t("common.close")}</Button>}
         {details?.webUrl && <Button variant="outline" onClick={() => { if (details.webUrl) void openDesktopUrl(details.webUrl); }}><ExternalLink />{t("calendar.open_in_provider", { provider: details.calendar.providerName })}</Button>}
         {joinUrl && <Button onClick={() => { void openDesktopUrl(joinUrl); }}><Video />{t("calendar.join_meeting")}</Button>}
         {footerAction}
+        {canEdit && <Button onClick={() => setMode("edit")}><Pencil />{t("common.edit")}</Button>}
       </DialogFooter>}
     </DialogContent>
   </Dialog>;
+}
+
+/** Asks in place, in the dialog's footer: which events, and whether guests hear about it. */
+function DeleteConfirm({ item, editing, onBusy, onCancel, onDeleted }: { item: CalendarDisplayOccurrence; editing: ConnectedEventEditing; onBusy: (busy: boolean) => void; onCancel: () => void; onDeleted: () => void }) {
+  const event = item.connectedEvent;
+  const [scope, setScope] = useState<ConnectorCalendarEventScope>("occurrence");
+  const [notify, setNotify] = useState(false), [deleting, setDeleting] = useState(false), [error, setError] = useState<string>();
+  const notifyId = useId();
+  if (!event) return null;
+  const outlook = event.calendar.connectorId === "outlook-calendar";
+  const guests = event.isOrganizer ? event.attendees.length : 0;
+  // Outlook always sends a cancellation when the organizer deletes a meeting.
+  const informs = outlook && guests > 0;
+  const remove = async () => {
+    setDeleting(true); onBusy(true); setError(undefined);
+    try {
+      await editing.changes.remove(item, scope, informs || notify);
+      toast.success(t(event.isOrganizer ? "calendar.connected_deleted" : "calendar.connected_removed"));
+      onDeleted();
+    } catch (cause) { setError(connectedEventError(cause)); } finally { setDeleting(false); onBusy(false); }
+  };
+  const name = item.title || t("calendar.event"), calendar = event.calendar.name || event.calendar.providerName;
+  return <div role="alertdialog" aria-labelledby={`${notifyId}-question`} className="shrink-0 space-y-3 border-t border-border/60 bg-muted/15 px-6 py-4 sm:px-7">
+    <p id={`${notifyId}-question`} className="text-sm font-medium">{event.isOrganizer ? t("calendar.delete_event_question", { title: name, calendar }) : t("calendar.remove_event_question", { title: name })}</p>
+    <div className="flex flex-wrap items-center gap-2">
+      {event.seriesId && <PropertyChip label={t("calendar.applies_to")} value={scope} disabled={deleting} onChange={value => { if (value === "occurrence" || value === "series") setScope(value); }}
+        items={[{ value: "occurrence", label: t("calendar.scope_occurrence"), leading: <Repeat2 className="size-3.5 text-muted-foreground" /> }, { value: "series", label: t("calendar.scope_series"), leading: <Repeat2 className="size-3.5 text-muted-foreground" /> }]} />}
+      {guests > 0 && (informs ? <p className="text-xs text-muted-foreground">{t("calendar.outlook_sends_cancellation", { count: guests })}</p>
+        : <div className="flex items-center gap-2"><Checkbox id={notifyId} checked={notify} disabled={deleting} onCheckedChange={setNotify} /><Label htmlFor={notifyId} className="text-xs font-normal">{t("calendar.notify_cancellation", { count: guests })}</Label></div>)}
+    </div>
+    <p className="text-xs text-muted-foreground">{t("calendar.delete_cannot_undo")}</p>
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button variant="ghost" disabled={deleting} autoFocus onClick={onCancel}>{t("common.cancel")}</Button>
+      <Button variant="destructive" disabled={deleting} aria-busy={deleting} onClick={() => void remove()}>{deleting ? <Loader2 className="animate-spin" /> : <Trash2 />}{t(event.isOrganizer ? "calendar.delete_event" : "calendar.remove_from_calendar")}</Button>
+    </div>
+  </div>;
 }
 
 function DetailSection({ icon: Icon, title, count, children }: { icon: LucideIcon; title: string; count?: number; children: ReactNode }) {

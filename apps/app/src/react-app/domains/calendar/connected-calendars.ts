@@ -6,6 +6,7 @@ import { t } from "@/i18n";
 export type ConnectedCalendar = {
   key: string; id: string; connectionId: string; connectorId: "google-calendar" | "outlook-calendar";
   providerName: string; name: string; color?: string | null;
+  canWrite?: boolean; canAddMeet?: boolean; primary?: boolean; timeZone?: string | null;
 };
 export type CalendarDisplayOccurrence = CalendarOccurrence & {
   connectedEvent?: ConnectorCalendarEvent & { calendar: ConnectedCalendar };
@@ -77,29 +78,32 @@ export async function connectedCalendarEvents(client: CalendarReader, calendar: 
     const page = connectorCalendarEventsSchema.parse(response.result);
     return { items: page.events, nextPageToken: page.nextPageToken };
   });
-  const occurrences: CalendarDisplayOccurrence[] = [];
-  for (const event of events) {
-    if (!event.start) continue; // Cancelled Google instances can have no date.
-    const instant = (value: string) => {
-      if (event.allDay) return value.slice(0, 10);
-      // The Outlook adapter requests UTC; Graph omits the trailing Z.
-      const date = new Date(calendar.connectorId === "outlook-calendar" && !/(Z|[+-]\d\d:\d\d)$/i.test(value) ? `${value}Z` : value);
-      if (!Number.isFinite(date.getTime())) throw new Error(t("calendar.connected_invalid_date"));
-      return date.toISOString();
-    };
-    const start = instant(event.start), end = event.end ? instant(event.end) : null;
+  const occurrences = events.flatMap(event => {
+    const occurrence = connectedOccurrence(calendar, event, timeZone);
     // Providers filter by instants; all-day dates float independently of the
     // viewer's UTC offset and must also overlap the visible calendar days.
-    if (event.allDay && (start >= to || (end ? end <= from : start < from))) continue;
-    const id = JSON.stringify([calendar.key, event.id]);
-    occurrences.push({ id, itemId: event.id, uid: id, projectId: null, projectName: calendar.name, kind: "event", title: event.title,
-      start, end, allDay: event.allDay, timeZone,
-      status: event.status === "cancelled" ? "cancelled" : "active", assigneeUserId: null, provenance: null, verified: true,
-      recurring: Boolean(event.recurringEventId || event.recurring || event.recurrence.length),
-      connectedEvent: { ...event, calendar, webUrl: safeCalendarUrl(event.webUrl) },
-    });
-  }
+    return occurrence && !(occurrence.allDay && (occurrence.start >= to || (occurrence.end ? occurrence.end <= from : occurrence.start < from))) ? [occurrence] : [];
+  });
   return [...new Map(occurrences.map(occurrence => [occurrence.id, occurrence])).values()];
+}
+
+/** A provider event as a calendar entry, or null for a cancelled Google instance without a date. */
+export function connectedOccurrence(calendar: ConnectedCalendar, event: ConnectorCalendarEvent, timeZone: string): CalendarDisplayOccurrence | null {
+  if (!event.start) return null;
+  const instant = (value: string) => {
+    if (event.allDay) return value.slice(0, 10);
+    // The Outlook adapter requests UTC; Graph omits the trailing Z.
+    const date = new Date(calendar.connectorId === "outlook-calendar" && !/(Z|[+-]\d\d:\d\d)$/i.test(value) ? `${value}Z` : value);
+    if (!Number.isFinite(date.getTime())) throw new Error(t("calendar.connected_invalid_date"));
+    return date.toISOString();
+  };
+  const id = JSON.stringify([calendar.key, event.id]);
+  return { id, itemId: event.id, uid: id, projectId: null, projectName: calendar.name, kind: "event", title: event.title,
+    start: instant(event.start), end: event.end ? instant(event.end) : null, allDay: event.allDay, timeZone,
+    status: event.status === "cancelled" ? "cancelled" : "active", assigneeUserId: null, provenance: null, verified: true,
+    recurring: Boolean(event.recurringEventId || event.recurring || event.recurrence.length),
+    connectedEvent: { ...event, calendar, webUrl: safeCalendarUrl(event.webUrl) },
+  };
 }
 
 export function safeCalendarUrl(value: string | null) {

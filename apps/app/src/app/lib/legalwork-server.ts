@@ -6,7 +6,7 @@ import { pendingProjectRemoval, waitForProjectRemoval } from "./project-removal-
 import { LegalMemoryPermissionsSchema, type LegalMemoryPermissionReply } from "@legalwork/types/legalmemory";
 import type { CalendarEventDraft } from "@legalwork/types/calendar-event-draft";
 import type { EmailDraft } from "@legalwork/types/email-draft";
-import type { ConnectorWriteSetting } from "@legalwork/types/connectors";
+import type { ConnectorCalendarEvent, ConnectorCalendarEventFields, ConnectorCalendarEventScope, ConnectorWriteSetting } from "@legalwork/types/connectors";
 import type { PluginCreateOptions, PluginCreateRequest, PluginImportCandidate, PluginImportPreview, PluginImportProvider, PluginImportRequest, PluginImportUpdate } from "@legalwork/types/plugin-import";
 import type { ResearchDatabaseSetup } from "@legalwork/types/legal-research";
 import type { WikiSuggestion, WikiSuggestionInput, WikiContribution } from "@legalwork/types/wiki-suggestions";
@@ -1980,6 +1980,13 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       }),
     capabilities: () => requestJson<LegalworkServerCapabilities>(baseUrl, "/capabilities", { token, hostToken, timeoutMs: timeouts.capabilities }),
     connectorSettings: (id: string) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, timeoutMs: timeouts.config }),
+    // The Calendar page's own event changes; each rejects an event changed at the provider since it was read.
+    createConnectedCalendarEvent: (connectorId: string, input: ConnectorCalendarEventFields & { connectionId: string; calendarId: string; googleMeet?: boolean }) =>
+      requestJson<ConnectorCalendarEvent>(baseUrl, `/connectors/${encodeURIComponent(connectorId)}/calendar-events`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
+    updateConnectedCalendarEvent: (connectorId: string, input: { connectionId: string; calendarId: string; eventId: string; etag: string; scope: ConnectorCalendarEventScope; notify: boolean; googleMeet?: boolean; changes: Partial<ConnectorCalendarEventFields> }) =>
+      requestJson<ConnectorCalendarEvent>(baseUrl, `/connectors/${encodeURIComponent(connectorId)}/calendar-events/update`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
+    deleteConnectedCalendarEvent: (connectorId: string, input: { connectionId: string; calendarId: string; eventId: string; etag: string; scope: ConnectorCalendarEventScope; notify: boolean }) =>
+      requestJson<{ ok: true; eventId: string }>(baseUrl, `/connectors/${encodeURIComponent(connectorId)}/calendar-events/delete`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
     connectorSavedStatus: (id?: string) => requestJson<ConnectorStatus>(baseUrl, id ? `/connectors/${encodeURIComponent(id)}/saved` : "/connectors/saved", { token, hostToken, timeoutMs: timeouts.status }),
     setConnectorSettings: (id: string, writeAccess: boolean) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, method: "PUT", body: { writeAccess }, timeoutMs: timeouts.config }),
     connectorStatus: (id?: string, forceRefresh = false) => requestJson<ConnectorStatus>(baseUrl, id ? `/connectors/${encodeURIComponent(id)}${forceRefresh ? "?refresh=true" : ""}` : "/connectors", { token, hostToken, timeoutMs: 120_000 }),
