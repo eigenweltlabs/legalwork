@@ -8549,6 +8549,8 @@ export default {
   "tasks.column_endpoint": "Intake address",
   "tasks.column_assignee": "Assignee",
   "tasks.column_status": "Status",
+  "tasks.column_project": "Project",
+  "tasks.project_all": "All projects",
   "tasks.column_created": "Created",
   "tasks.column_updated": "Updated",
   "tasks.status_any": "Any status",

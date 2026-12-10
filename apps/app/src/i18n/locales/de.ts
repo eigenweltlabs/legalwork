@@ -8896,6 +8896,8 @@ const de = {
   "tasks.column_endpoint": "Eingangsadresse",
   "tasks.column_assignee": "Zuständig",
   "tasks.column_status": "Bearbeitungsstand",
+  "tasks.column_project": "Projekt",
+  "tasks.project_all": "Alle Projekte",
   "tasks.column_created": "Erstellt",
   "tasks.column_updated": "Aktualisiert",
   "tasks.status_any": "Jeder Bearbeitungsstand",
