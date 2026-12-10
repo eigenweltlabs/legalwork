@@ -30,19 +30,36 @@ import { useCalendarVisibility } from "./calendar-visibility";
 type CalendarViewProps = CalendarContext & {
   projectId?: string; projectName?: string; projects?: CalendarSource[];
   personalClient?: LegalworkServerClient | null;
+  /** Controlled project filter; a project's own calendar shows it preselected. */
+  projectFilter?: string; onProjectFilterChange?: (value: string) => void;
+  projectChoices?: { id: string; name: string }[];
 };
+
+/** A project's Calendar tab: the calendar with this project preselected in its
+ * project filter. Choosing another project, or all, widens to the firm view. */
+export function ProjectCalendarView({ scoped, all }: { scoped: CalendarViewProps & { projectId: string }; all: CalendarViewProps }) {
+  const [project, setProject] = useState(scoped.projectId);
+  useEffect(() => setProject(scoped.projectId), [scoped.projectId]);
+  const choices = all.projects?.map(source => ({ id: source.id, name: source.name }));
+  return project === scoped.projectId
+    ? <CalendarView {...scoped} projectChoices={choices} projectFilter={project} onProjectFilterChange={setProject} />
+    : <CalendarView {...all} projectChoices={choices} projectFilter={project} onProjectFilterChange={setProject} />;
+}
 
 export function CalendarView(props: CalendarViewProps) {
   const [deadlineTable,setDeadlineTable]=useState(false);
   const [anchor, setAnchor] = useState(() => new Date());
   const [view, setView] = useState<CalendarViewMode>("week");
-  const [kind, setKind] = useState("all"), [status, setStatus] = useState("active"), [project, setProject] = useState("all"), [assignee, setAssignee] = useState("all");
+  const [kind, setKind] = useState("all"), [status, setStatus] = useState("active"), [ownProject, setOwnProject] = useState("all"), [assignee, setAssignee] = useState("all");
   const [trashOpen, setTrashOpen] = useState(false);
   const [subscriptionOpen, setSubscriptionOpen] = useState(false);
   const [editing, setEditing] = useState<{ item: CalendarItem | null; day: string; client: LegalworkServerClient; workspaceId: string; projectId: string; projectName: string } | null>(null);
   const [task, setTask] = useState<{ id: string; client: LegalworkServerClient; workspaceId: string; projects: { id: string; name: string }[] } | null>(null);
   const [opening, setOpening] = useState(false);
   const [connectedEvent, setConnectedEvent] = useState<CalendarDisplayOccurrence | null>(null);
+  // Inside one project every item already belongs to it; the chip only switches scope.
+  const projectValue = props.projectFilter ?? ownProject, setProject = props.onProjectFilterChange ?? setOwnProject;
+  const project = props.workspaceId ? "all" : projectValue;
   const range = calendarRange(anchor, view);
   const loadedStart = shiftDay(range.start, view === "week" ? -7 : 0), loadedEnd = shiftDay(range.end, view === "week" ? 7 : 0);
   const loadedRange = { from: calendarDay(loadedStart), to: calendarDay(loadedEnd) };
@@ -104,7 +121,9 @@ export function CalendarView(props: CalendarViewProps) {
   const kindOptions = [{ value: "all", label: t("calendar.all_types") }, { value: "deadline", label: t("calendar.deadline") }, { value: "task", label: t("calendar.task") }, { value: "event", label: t("calendar.event") },
     ...secondaryKinds.filter(value => all.some(item => item.kind === value)).map(value => ({ value, label: calendarKindLabel(value) }))];
   const projectOptions = [{ value: "all", label: t("calendar.all_projects_short") }, ...projects.map(([value, label]) => ({ value, label }))];
-  if (project !== "all" && !projectOptions.some(option => option.value === project)) projectOptions.push({ value: project, label: t("calendar.selected_project") });
+  for (const choice of props.projectChoices ?? []) if (!projectOptions.some(option => option.value === choice.id)) projectOptions.push({ value: choice.id, label: choice.name });
+  if (props.workspaceId && props.projectId && !projectOptions.some(option => option.value === props.projectId)) projectOptions.push({ value: props.projectId, label: props.projectName || t("calendar.selected_project") });
+  if (projectValue !== "all" && !projectOptions.some(option => option.value === projectValue)) projectOptions.push({ value: projectValue, label: t("calendar.selected_project") });
 
   if (deadlineTable && props.client) return <NativeWorkspace client={props.client} project={props.projectId ?? props.workspaceId ?? ""} kind="deadline"><Button size="sm" variant="ghost" onClick={()=>setDeadlineTable(false)}>{t("calendar.title")}</Button></NativeWorkspace>;
   return <div className="@container/calendar flex h-full min-h-0 flex-col bg-background">
@@ -134,7 +153,7 @@ export function CalendarView(props: CalendarViewProps) {
         <div className="flex flex-wrap items-center gap-1.5 pb-1">
           <FilterSelect icon={Tags} label={t("calendar.type")} value={kind} active={kind !== "all"} onChange={setKind} options={kindOptions} />
           <FilterSelect icon={ListFilter} label={t("calendar.status")} value={status} active={status !== "active"} onChange={setStatus} options={[{ value: "active", label: t("calendar.active") }, { value: "completed", label: t("calendar.completed") }, { value: "all", label: t("calendar.all_statuses") }]} />
-          {!props.workspaceId && <FilterSelect icon={FolderOpen} label={t("calendar.project")} value={project} active={project !== "all"} onChange={setProject} options={projectOptions} />}
+          {(!props.workspaceId || props.onProjectFilterChange) && <FilterSelect icon={FolderOpen} label={t("calendar.project")} value={projectValue} active={projectValue !== "all"} onChange={setProject} options={projectOptions} />}
           {Boolean(members.data?.length) && <FilterSelect icon={UserRound} label={t("calendar.assignee")} value={assignee} active={assignee !== "all"} onChange={setAssignee} options={[{ value: "all", label: t("calendar.all_assignees") }, { value: "unassigned", label: t("calendar.unassigned") }, ...taskMemberOptions(members.data ?? [])]} />}
           {filtered && <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => { setKind("all"); setStatus("active"); setProject("all"); setAssignee("all"); }}><X className="size-3" />{t("calendar.clear_filters")}</Button>}
           <ConnectedCalendarControls calendars={calendars} hidden={hidden} loading={connectedLoading} disabled={!personalClient} onVisible={(key, visible) => setCalendarVisible(visibilityScope, key, visible)} />
