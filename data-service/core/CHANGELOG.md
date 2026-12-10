@@ -2,6 +2,10 @@
 
 Every version is released from `dev` with the tag `data-service-core-v<version>` (data-service/RELEASING.md). A version with a migration needs the same change as a platform migration where the platform takes it (model-api `docs/data-service.md`, "Taking a new version").
 
+## 0.3.0 (not released)
+
+- **Azure Blob Storage as object storage, keyless.** With `STORAGE_AZURE_ACCOUNT_URL` and `STORAGE_AZURE_CONTAINER` instead of `STORAGE_S3_*`, files live in an Azure container. The data service signs in with its managed identity and signs links with a user delegation key. An upload link is a Put Block of one fixed block, so LegalWork's plain PUT works without `x-ms-blob-type`, on both sync versions. The link requires that operation and the chunk's Content-Length (signed `srh`/`srq`, service version 2026-04-06+), so storage refuses another size as with S3. The block is committed when the data service first reads, sizes or copies the object. Download links force a download (`rscd=attachment`). `STORAGE_AZURE_CONNECTION_STRING` is for tests against Azurite. Nothing changes for S3 and Google Cloud Storage. New dependencies `@azure/storage-blob` and `@azure/identity`, loaded only when Azure is configured. No migration.
+
 ## 0.2.0
 
 The first release since 0.1.0. Its migrations run in order; going back to 0.1.0 takes the backup taken before them (data-service/RELEASING.md).

@@ -6,7 +6,7 @@ The code is in [`data-service/`](../data-service/README.md): the data service (`
 
 ## How it fits together
 
-- **The firm's data service** (`data-service/self-hosted`) runs in the firm's environment with the firm's own Postgres 16 and S3-compatible object storage: a cloud provider's S3 service, or self-hosted Garage, SeaweedFS, RustFS or Ceph. MinIO's community edition is no longer maintained.
+- **The firm's data service** (`data-service/self-hosted`) runs in the firm's environment with the firm's own Postgres 16 and object storage: Azure Blob Storage, or S3-compatible storage (a cloud provider's S3 service, or self-hosted Garage, SeaweedFS, RustFS or Ceph; MinIO's community edition is no longer maintained).
 - **It only calls out to Eigenwelt; Eigenwelt never connects in.** It can therefore sit behind the firm's VPN. LegalWork and members' browsers must reach it, and its name needs a publicly trusted certificate.
 - **Its own key, no shared secret:** at its first start the data service makes an Ed25519 key pair and keeps it in its database, sealed with `HUB_SECRET_ENC_KEY`. It signs every call to Eigenwelt with a token for exactly that call (method and path, one minute, used once), and Eigenwelt knows it by the key's RFC 7638 thumbprint. A restore of its database with its keys is the same data service.
 - **Connecting** (RFC 8628's device flow, behind a token): a firm admin creates a connect token on the Data service page, and the firm's operators give it to the data service. With it, the data service registers its key with Eigenwelt and logs a short code and its fingerprint. An admin of that firm enters the code on the Data service page, checks the address and the fingerprint, and approves. Without a token of the firm nobody gets a code, so nobody can hand the firm's admins the code of a data service of their own. Nothing is connected, copied or served before that. Every admin of the firm gets an email when a data service is connected or disconnected, or its copy is stopped.
@@ -38,7 +38,7 @@ The code is in [`data-service/`](../data-service/README.md): the data service (`
 1. **Eigenwelt** turns data services on for the firm's region (it signs data tokens there).
 2. **Eigenwelt** invites the firm: its admins then see the **Data service** page.
 3. **The firm's operators:**
-   - Deploy the data service image by digest (`ghcr.io/eigenweltlabs/legalwork-data@sha256:…`, from the release notes) with a Postgres 16 database and an S3-compatible bucket.
+   - Deploy the data service image by digest (`ghcr.io/eigenweltlabs/legalwork-data@sha256:…`, from the release notes) with a Postgres 16 database and an S3-compatible bucket or an Azure Blob Storage container.
    - Generate its own keys (below) and keep them in the firm's secret store, backed up like the database. They cannot be replaced: without the original `HUB_SECRET_ENC_KEY` and Back Office audit keys the data service refuses to start on its database, and its backups cannot be used either.
    - Point its name (`DATA_SERVICE_PUBLIC_URL`) at it.
 4. **A firm admin:** open **Data service** on the platform and click **Create connect token**. The token is shown once; it works for 7 days, until a data service is approved, and a new one replaces it. Give it to the firm's operators, and to nobody else: Eigenwelt never asks for it.
@@ -71,7 +71,7 @@ The data moves with the data service; Eigenwelt copies nothing. Members keep wor
 
 1. **A firm admin:** click **Disconnect data service** on the Data service page. The data service stops serving at its next poll.
 2. **On the old host:** run the image with the command `backup` and the same settings, e.g. `docker run --rm --env-file data-service.env ghcr.io/eigenweltlabs/legalwork-data@<digest> backup`. It writes `backups/data-service/<time>-<version>.dump` to the bucket and logs its key (`data_service_backed_up`). Only its backup role reads every row past row security, so this works on managed Postgres too.
-3. **Files:** copy every object of the bucket to the new storage under the same names, e.g. `rclone copy old:<bucket> new:<bucket>`.
+3. **Files:** copy every object of the bucket to the new storage under the same names, e.g. `rclone copy old:<bucket> new:<bucket>` (rclone also copies to and from Azure Blob Storage; between two Azure containers, `azcopy copy --recursive`).
 4. **The new Postgres 16:** an owner login with `CREATEROLE`, and an empty database created by that login itself (on Postgres 16 another role may not give it one). As the owner, create the data service's roles first, if the server does not have them yet; the dump's grants and policies name them:
    ```sql
    CREATE ROLE legalwork_tenant NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
@@ -93,6 +93,8 @@ The data moves with the data service; Eigenwelt copies nothing. Members keep wor
 | `HUB_SECRET_ENC_KEY`, `HUB_SECRET_ENC_KEY_VERSION` | The firm's own key ring for hub secrets, its provider keys and the data service's own key. |
 | `BACK_OFFICE_AUDIT_PRIVATE_KEY`, `BACK_OFFICE_AUDIT_ENCRYPTION_KEY` | The firm's own Back Office audit keys: the signing key of its Back Office history and the key that encrypts its contents. |
 | `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | Its S3-compatible bucket (Object storage, below). |
+| `STORAGE_AZURE_ACCOUNT_URL`, `STORAGE_AZURE_CONTAINER` | Instead of S3: its Azure Blob Storage container, used without a key (Object storage, below). Set either these or the S3 settings, not both. |
+| `AZURE_CLIENT_ID`, `AZURE_TOKEN_CREDENTIALS` | Optional, on Azure: the client ID of a user-assigned managed identity (a system-assigned one needs none), and `ManagedIdentityCredential` to sign in with the managed identity only, never with a developer's login. |
 | `DATABASE_CA_PEM`, `DATABASE_TLS_SERVER_NAME` | For TLS to Postgres: the CA certificate (PEM) and the server name its certificate is checked against, both or neither. `DATABASE_URL` then carries no `sslmode` or other SSL parameters. The backup's `pg_dump` uses the same check. |
 | `DATA_SERVICE_CONNECT_TOKEN` | The connect token a firm admin created on the Data service page. Needed only to ask to be connected: first, and again after a disconnect or a move to another host. |
 | `DATA_SERVICE_UPDATER_TOKEN` | Optional: the token its updater calls `/updater/` with, 32 characters or more (Updates, below). Without it there is no updater route. |
@@ -111,6 +113,20 @@ It can run as several replicas. All of them serve requests. The one holding a lo
 - **Keys:** in Secret Manager, passed as variables (`--set-secrets`).
 - **Reachable without Google sign-in:** LegalWork calls it with data tokens only, which the data service checks itself. Use `--allow-unauthenticated`; where an organization policy refuses `allUsers` (domain restricted sharing), `--no-invoker-iam-check` on this service.
 
+**Azure Container Apps**, with Azure Database for PostgreSQL (flexible server) and Blob Storage:
+- **Always on:** `--min-replicas 1`, external ingress to port 8080 (`--ingress external --target-port 8080`). LegalWork's event stream stays open through the ingress: the data service sends a ping every 25 seconds and ends the stream itself after 14 minutes.
+- **Database:** PostgreSQL 16. Allow the extension first: server parameter `azure.extensions` set to `PGCRYPTO`. The server's admin login may create roles and serves as the owner in `DATABASE_URL`. For TLS, put Azure's root certificates (DigiCert Global Root G2, Microsoft RSA Root CA 2017, DigiCert Global Root CA) in `DATABASE_CA_PEM` and the server's name (`<server>.postgres.database.azure.com`) in `DATABASE_TLS_SERVER_NAME`. Allow access from Azure services in the server's networking.
+- **Storage without keys:** give the app a managed identity. For a user-assigned one, set `AZURE_CLIENT_ID` to its client ID. Set `AZURE_TOKEN_CREDENTIALS=ManagedIdentityCredential`. The identity needs two roles:
+  - **Storage Blob Data Contributor** on the container, to read and write files.
+  - **Storage Blob Delegator** on the storage account, to get the user delegation key that signs the links. Azure grants this key only at account level, so a role on the container alone is not enough.
+  - The storage account can then refuse shared keys (`--allow-shared-key-access false`).
+- **No CORS on the storage account:** LegalWork uploads and downloads with the links itself, not from a web page, and the platform's pages talk to the data service, not to the storage.
+- **Keys:** as Container Apps secrets (`--secrets`, passed as `secretref:`), or as Key Vault references read with the same identity.
+- **Image:** by digest, from ghcr.io or a copy in the firm's Azure Container Registry, pulled with the managed identity (`AcrPull`).
+- **Updates:** there is no updater for Container Apps. Install a release with `az containerapp update --image <image>@<digest> --set-env-vars DATA_SERVICE_VERSION=<version>`, using the values from the release notes.
+- **Backups:** a Container Apps job with the same image, identity, secrets and settings, and the argument `backup` (`az containerapp job create … --args backup`). Start it by hand (`--trigger-type Manual`) or on a schedule (`--trigger-type Schedule --cron-expression "0 2 * * *"`).
+- **Reachable without Entra sign-in:** leave the app's authentication (Easy Auth) off, for the same reason as on Cloud Run.
+
 **A single VM** with Docker Compose (`data-service/self-hosted/compose/` is a ready setup):
 - Postgres 16, S3-compatible storage (RustFS, Garage or SeaweedFS), the data service, its updater, and a reverse proxy with automatic certificates (Caddy) for the data service's and the storage's names.
 - `STORAGE_S3_ENDPOINT` is the storage's public HTTPS name: LegalWork uploads and downloads files with links signed for it. The data service can reach the same name on the machine itself, e.g. with `extra_hosts` pointing it at the proxy.
@@ -125,8 +141,13 @@ Project files and task attachments live in the bucket; Postgres keeps the record
 
 - **Any S3-compatible store** that supports presigned PUT and GET links for single objects, and CopyObject. The data service uses only single-object put, get, head, copy and delete, and uploads its backup in parts.
 - **Google Cloud Storage without a key:** with `STORAGE_S3_ENDPOINT=https://storage.googleapis.com` and no access key, the data service uses its Google identity instead (on Cloud Run the service's account). Google signs the links for it.
-- **Lifecycle rules:** expire `uploads/` after a day (uploads that were never confirmed), and `backups/` after the time the firm keeps backups, for example 30 days.
-- **Versioning** keeps files deleted after an update recoverable (Migrations and backups, below).
+- **Azure Blob Storage, natively:** with `STORAGE_AZURE_ACCOUNT_URL` and `STORAGE_AZURE_CONTAINER`, the data service signs in with its managed identity and signs links with a user delegation key, so the storage account can refuse shared keys. No S3 gateway in front of it.
+  - **Uploads:** an upload link is a Put Block of one fixed block, because LegalWork sends a plain PUT without Azure's `x-ms-blob-type` header. The link's signature requires that operation and the chunk's exact `Content-Length` (signed request headers and query parameters, storage service version 2026-04-06 or later). Storage refuses any other size, as with S3.
+  - **Confirming:** the block becomes the file's object when the data service first looks at it (the confirm, the commit, or the next sync plan), which checks its size again. Azure discards blocks nobody confirms after 7 days.
+  - **Downloads:** download links force a download (`rscd=attachment`).
+  - **Local tests:** `STORAGE_AZURE_CONNECTION_STRING`, a connection string with a shared key, replaces the URL, for tests against Azurite (started with `--skipApiVersionCheck`; `pnpm test:azurite` in `data-service/core`). Such links cannot require the size; the size check at the confirm refuses a wrong one.
+- **Lifecycle rules:** expire `uploads/` after a day (uploads that were never confirmed), and `backups/` after the time the firm keeps backups, for example 30 days. On Azure, a lifecycle management policy with the prefixes `<container>/uploads/` and `<container>/backups/`.
+- **Versioning** keeps files deleted after an update recoverable (Migrations and backups, below). On Azure, turn on blob versioning, and delete old versions with a lifecycle rule.
 
 ## Updates
 

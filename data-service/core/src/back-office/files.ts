@@ -182,12 +182,15 @@ export async function commitFile(caller: DataCaller, id: string) {
         !bytes ||
         bytes.byteLength !== file.size ||
         createHash("sha256").update(bytes).digest("hex") !== file.sha256
-      )
+      ) {
+        // The next upload starts clean: in Azure, one over bytes read once would not replace them.
+        if (bytes) await objectStore().remove([row.objectKey]).catch(() => undefined);
         throw new IntakeError(
           409,
           "invalid_request",
           "The uploaded bytes do not match the attachment version.",
         );
+      }
       const key = `back-office/${encodeURIComponent(caller.orgId)}/${file.id}/${file.sha256}`;
       await objectStore().put(key, bytes);
       copiedKey = key;
