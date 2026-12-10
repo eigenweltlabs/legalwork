@@ -50,7 +50,6 @@
 .lw-home-project-picker { min-width: 0; max-width: 55%; }
 .lw-home-project-picker span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lw-home-project-hint { margin-left: auto; padding: 8px; font-size: 11px; }
-.lw-home-suggestions { margin: 30px 14px 0; }
 .lw-home-error { margin: 12px 18px 0; color: var(--destructive); font-size: 13px; }
 @container app-home (max-width: 640px) {
   .lw-app-home-content { width: calc(100% - 32px); }
@@ -61,5 +60,4 @@
   .lw-home-send { flex-shrink: 0; margin-left: 4px; }
   .lw-home-project-bar { margin-inline: 8px; padding-inline: 6px; }
   .lw-home-project-hint { width: 100%; margin-left: 0; }
-  .lw-home-suggestions { margin: 22px 8px 0; }
 }
