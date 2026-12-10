@@ -27,7 +27,7 @@ export type AppValidation =
   | (Checked & { ok: false })
   | { ok: true; manifest: AppManifest; files: AppFile[]; bundle: string; icon: string; iconStyle: AppIconStyle; digest: string; issues: AppIssue[] };
 
-const REFERENCE = "The legalwork-apps skill's references/contract.md has the full reference.";
+const REFERENCE = 'Read the full reference with legalwork_skill_read, name "legalwork-apps", path "references/contract.md".';
 const EXTENSIONS: readonly string[] = [...APP_CODE_EXTENSIONS, ...APP_ASSET_EXTENSIONS];
 const ALLOWED_IMPORTS: readonly string[] = APP_ALLOWED_IMPORTS;
 const SKIPPED_FOLDERS: Record<string, string> = {
