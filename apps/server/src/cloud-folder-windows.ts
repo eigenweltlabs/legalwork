@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
-import { windowsNative, windowsPathContains, type RegistryRoot, type WindowsNative } from "./windows-native/index.js";
+import { expandEnvironment, windowsNative, windowsPathContains, type RegistryRoot, type WindowsNative } from "./windows-native/index.js";
 
 const SYNC_ROOTS = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager";
 const DRIVE_SHARES = "Software\\Google\\DriveFS\\Share";
@@ -40,13 +40,73 @@ export function windowsCloudFolder(native: WindowsNative, path: string, env: Nod
     const parent = box ? native.registryString("HKLM", "Software\\Box\\Box", "CustomBoxLocation") : null;
     if (parent && inside(win32.join(parent, "Box"))) return true;
   }
+  // Tresorit syncs tresors into a plain folder, Tresorit in the profile by
+  // default, without registering it with Windows. Require its installation.
+  if (existsSync(win32.join(env.LOCALAPPDATA ?? "", "Tresorit")) && inside(win32.join(env.USERPROFILE ?? "", "Tresorit"))) return true;
+  // Tresorit Drive is a virtual network drive, T: by default, whose folders are
+  // the tresors: \\tresoritdrive_<id>.drive.tresorit.com\Tresorit Drive(<id>).
+  if (TRESORIT_DRIVE.test(target)) return true;
   // Covers OneDrive/SharePoint, iCloud, Dropbox and other CFAPI providers,
   // regardless of hydration state. Unexpected API errors propagate.
   return native.isUnderCloudSyncRoot(target);
 }
 
-export async function isWindowsCloudFolder(path: string): Promise<boolean> {
+/** The scripts and checks find sync folders in the OS user's own profile, also when dev gives the app an isolated one. */
+function scriptEnv(userHome: string): NodeJS.ProcessEnv {
+  return { ...process.env, USERPROFILE: userHome };
+}
+
+export async function isWindowsCloudFolder(path: string, userHome: string): Promise<boolean> {
   const native = windowsNative();
   if (!native) throw new Error("Windows API access is unavailable");
-  return windowsCloudFolder(native, path);
+  if (windowsCloudFolder(native, path, scriptEnv(userHome))) return true;
+  // Tresorit Drive by its drive letter.
+  return tresoritDriveRoots(native).some((root) => windowsPathContains(root, win32.resolve(path)));
+}
+
+const TRESORIT_DRIVE = /^\\\\[^\\]+\.drive\.tresorit\.com\\/i;
+/** A mapped drive's address is Tresorit Drive's: \\tresoritdrive_<id>.drive.tresorit.com\Tresorit Drive(<id>). */
+export const isTresoritDrive = (address: string) => TRESORIT_DRIVE.test(address);
+/** Tresorit Drive's letters and addresses, read from Windows' mapped drives. */
+function tresoritDriveRoots(native: WindowsNative): string[] {
+  return native.networkDrives().flatMap(({ drive, address }) => TRESORIT_DRIVE.test(address) ? [`${drive}\\`, address] : []);
+}
+
+/** A registered root as Windows reads it: variables expanded, a bare drive letter as that drive. */
+function registeredRoot(root: string, env: NodeJS.ProcessEnv): string | null {
+  let expanded = expandEnvironment(root, env);
+  if (/^[A-Za-z]:?$/.test(expanded)) expanded = `${expanded[0]}:\\`;
+  return win32.isAbsolute(expanded) ? win32.resolve(expanded) : null;
+}
+
+/**
+ * Every sync app's folder on this computer, by its registration with Windows
+ * or the app: its registration name and root. Reads the registry and folder
+ * names only, as the cloud check does.
+ */
+export async function windowsCloudRoots(userHome: string): Promise<{ name: string; root: string; partial?: true }[]> {
+  const native = windowsNative();
+  if (!native) return [];
+  const env = scriptEnv(userHome);
+  const roots: { name: string; root: string; partial?: true }[] = [];
+  const add = (name: string, root: string | null, partial?: true) => { const at = root && registeredRoot(root, env); if (at) roots.push({ name, root: at, ...(partial ? { partial } : {}) }); };
+  const sid = native.currentUserSid();
+  for (const provider of native.registrySubkeys("HKLM", SYNC_ROOTS) ?? []) {
+    const parts = provider.split("!");
+    if (parts.length > 1 && parts[1] !== sid) continue;
+    add(parts[0], native.registryString("HKLM", `${SYNC_ROOTS}\\${provider}\\UserSyncRoots`, sid));
+  }
+  const shares = native.registrySubkeys("HKCU", DRIVE_SHARES) === null ? [] : [DRIVE_SHARES];
+  for (let index = 0; index < shares.length; index++) {
+    add("GoogleDrive", native.registryString("HKCU", shares[index], "MountPoint"));
+    shares.push(...(native.registrySubkeys("HKCU", shares[index]) ?? []).map(name => `${shares[index]}\\${name}`));
+  }
+  const box = win32.join(env.USERPROFILE ?? "", "Box");
+  if (existsSync(box)) add("Box", box);
+  const tresorit = win32.join(env.USERPROFILE ?? "", "Tresorit");
+  // Only the tresors chosen to sync to this computer: Tresorit Drive has them all.
+  if (existsSync(win32.join(env.LOCALAPPDATA ?? "", "Tresorit")) && existsSync(tresorit)) add("Tresorit", tresorit, true);
+  // Tresorit Drive, by its drive letter and by the address paths resolve to.
+  for (const root of tresoritDriveRoots(native)) roots.push({ name: "Tresorit", root });
+  return roots;
 }

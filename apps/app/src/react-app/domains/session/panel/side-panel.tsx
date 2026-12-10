@@ -10,7 +10,10 @@ import type { ProjectFileSource } from "@legalwork/types/project-files";
 import { useProjectFiles } from "../../workspace/project-file-context";
 import { writeProjectFileDrag } from "@/app/lib/project-file-drag";
 import { acceptsProjectViewDrag, readProjectViewDrag, startProjectViewDrag } from "../sidebar/project-view-drag";
-import { newBackOfficeTab, projectViewTab, samePanelTab, type ProjectViewTab } from "./panel-tab-store";
+import { appPanelTab, newBackOfficeTab, projectViewTab, samePanelTab, type ProjectViewTab } from "./panel-tab-store";
+import { AppIcon, type AppIconSource } from "../../apps/app-icon";
+import { useApps } from "../../apps/app-queries";
+import { AppProjectTab } from "../../apps/app-tab";
 import { projectViewLabel } from "./project-view";
 export { projectViewLabel } from "./project-view";
 import { PanelTabDestinationProvider } from "./panel-tab-destination";
@@ -22,8 +25,10 @@ import {
   House,
   CalendarDays,
   Database,
+  AppWindow,
   AppWindowMac,
   ArrowRight,
+  Grid2x2Plus,
   Globe,
   Maximize2,
   Minimize2,
@@ -55,7 +60,7 @@ import { hasViewerFileDrag, readViewerFileDrop, viewerFileTabs } from "./viewer-
 import { acceptsSessionsDrag, readSessionsDrag, startSessionDrag } from "../sidebar/session-drag";
 import { type ProjectView } from "./panel-tab-store";
 import { projectFileDisplayName } from "../../workspace/project-note-title";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { Button } from "@/components/ui/button";
 import {
@@ -363,6 +368,8 @@ function TabDropZone({ pane, dragging, edge = false, splitBlocked = false, inset
 
 type SidePanelTabProps = {
   page?: WorkspacePage;
+  /** An app tab's icon, while its app is on this computer. */
+  appIcon?: AppIconSource;
   onReorder: (direction: -1 | 1) => void;
   tab: PanelTabEntry;
   workspaceId: string | null;
@@ -384,7 +391,7 @@ type SidePanelTabProps = {
   onDragChange: (tabId: string | null) => void;
 };
 
-function SidePanelTab({ tab, page, onReorder, workspaceId, fileSource, projectId, pane, destinations, canSplit, active, canMove, preview, onKeepOpen, onOpenWindow, onSelect, onClose, onClosePane, onMove, onSplit, onDragChange }: SidePanelTabProps) {
+function SidePanelTab({ tab, page, appIcon, onReorder, workspaceId, fileSource, projectId, pane, destinations, canSplit, active, canMove, preview, onKeepOpen, onOpenWindow, onSelect, onClose, onClosePane, onMove, onSplit, onDragChange }: SidePanelTabProps) {
   const tabRef = React.useRef<HTMLDivElement>(null);
   const sourceName = useProjectFiles()?.projects.find(project => project.projectId === fileSource?.projectId)?.name;
   const backOffice = tab.type === "project-view" && tab.view === "back-office";
@@ -453,7 +460,7 @@ function SidePanelTab({ tab, page, onReorder, workspaceId, fileSource, projectId
             ) : (
               <Globe />
             )
-          ) : tab.type === "requests" ? <ListTodo /> : tab.type === "workspace-page" ? page?.icon : tab.type === "project-view" ? <ProjectViewIcon view={tab.view} /> : tab.type === "chat" ? <ChatTabIcon workspaceId={workspaceId} sessionId={tab.sessionId} /> : tab.type === "review" ? <TableProperties /> : tab.type === "task" ? (
+          ) : tab.type === "requests" ? <ListTodo /> : tab.type === "workspace-page" ? page?.icon : tab.type === "app" ? (appIcon ? <AppIcon app={appIcon} className="size-4" /> : <AppWindow />) : tab.type === "project-view" ? <ProjectViewIcon view={tab.view} /> : tab.type === "chat" ? <ChatTabIcon workspaceId={workspaceId} sessionId={tab.sessionId} /> : tab.type === "review" ? <TableProperties /> : tab.type === "task" ? (
             <ListTodo />
           ) : tab.type === "workflow" ? (
             <Workflow />
@@ -785,6 +792,10 @@ function SidePanelContent({
   renderWikiTab,
 }: SidePanelProps) {
   const controlSessionIds = useDocumentControlSessions(sessionId);
+  const { apps, drafts } = useApps(client);
+  // Every app opens as a tab; a preview stands for its app until it is saved.
+  const tabApps = [...drafts.map(app => ({ ...app, preview: true })), ...apps.filter(app => !drafts.some(draft => draft.id === app.id)).map(app => ({ ...app, preview: false }))]
+    .sort((left, right) => left.name.localeCompare(right.name));
   const projectFiles = useProjectFiles();
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = React.useState(false);
@@ -1119,6 +1130,7 @@ function SidePanelContent({
           <PanelTabList values={paneTabs.map(tab => tab.id)} onReorder={reorderTabs}>
             {paneTabs.map(tab => <SidePanelTab key={tab.id} workspaceId={workspaceId} projectId={projectId} tab={tab}
               page={pageCatalog?.pages.find(page => page.id === tab.id)}
+              appIcon={tab.type === "app" ? tabApps.find(app => app.id === tab.appId) : undefined}
               onReorder={direction => {
                 const index = paneTabs.indexOf(tab), next = index + direction;
                 if (next < 0 || next >= paneTabs.length) return;
@@ -1168,6 +1180,20 @@ function SidePanelContent({
                 else store.openTab(sessionId, tab, pane.id);
               }}><ProjectViewIcon view={view} />{projectViewLabel(view)}</DropdownMenuItem>)}
               <DropdownMenuItem disabled={!isBrowserAvailable} onClick={() => createTab(undefined, pane.id)}><Globe /> {t("side_panel.browser")}</DropdownMenuItem>
+              {renderProjectView && <>
+                <DropdownMenuSeparator />
+                {/* The member's own and their firm's apps, and previews not saved yet; LegalWork's own pages are the entries above. */}
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger><Grid2x2Plus />{t("apps.tab_menu")}</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    {tabApps.length === 0 && <DropdownMenuItem disabled>{t("apps.tab_menu_empty")}</DropdownMenuItem>}
+                    {tabApps.map(app => <DropdownMenuItem key={app.id} onClick={() => usePanelTabStore.getState().openTab(sessionId, appPanelTab(app.id, app.name), pane.id)}>
+                      <AppIcon app={app} className="size-4" /><span className="min-w-0 truncate">{app.name}</span>
+                      {app.preview && <span className="ml-auto pl-3 text-xs text-muted-foreground">{t("apps.preview.badge")}</span>}
+                    </DropdownMenuItem>)}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              </>}
             </>}
           </DropdownMenuContent>
         </DropdownMenu>
@@ -1180,7 +1206,7 @@ function SidePanelContent({
     const relocating = draggingTab && draggingTab.pane !== pane.id && panes.find(source => source.id === draggingTab.pane)?.tabIds.length === 1;
     const sameLoneTab = draggingTab?.pane === pane.id && pane.tabIds.length === 1;
     return <TabDropZone workspaceId={projectId ?? workspaceId} onChatDrop={onDropChat} onProjectViewDrop={renderProjectView ? (view, pane, split) => dropProjectTab(projectViewTab(view, projectViewLabel(view)), pane, split) : undefined} onProjectItemDrop={renderProjectView ? dropProjectTab : undefined} pane={pane.id} dragging={draggingTab} edge={Boolean(tab) && !sameLoneTab} splitBlocked={panes.length >= MAX_DOCUMENT_PANES && !relocating} inset
-      shieldFileDrops={tab?.type === "artifact" || tab?.type === "browser" || tab?.type === "wiki"}
+      shieldFileDrops={tab?.type === "artifact" || tab?.type === "browser" || tab?.type === "wiki" || tab?.type === "app"}
       label={t("side_panel.drop_to_move_here")} onDrop={(id, split) => moveToPane(id, pane.id, split)} onFileDrop={client && workspaceId ? openFilesInViewer : undefined} className="flex min-h-0 flex-1 flex-col">
       {notice}
       {/* Keep editor toolbars in their own stacking context, below the drop overlay. */}
@@ -1258,6 +1284,7 @@ function SidePanelContent({
           : tab.type === "browser" ? <BrowserPanelContent tab={tab} visible={visible} onClose={() => closeDocumentTab(tab)} />
           : tab.type === "recording" ? <RecordingTranscriptPanel sessionId={sessionId} tab={tab} onClose={() => closeDocumentTab(tab)} />
           : tab.type === "requests" ? renderRequests?.(tab.query,visible)
+          : tab.type === "app" ? (client ? <AppProjectTab client={client} scope={sessionId} tab={tab} project={projectId ? { id: workspaceId ?? projectId, name: projects?.find(project => project.id === projectId)?.name ?? "" } : null} /> : null)
           : tab.type === "task" ? <TaskPanel projects={projects} sessionId={sessionId} tab={tab} client={client} workspaceId={workspaceId} onClose={() => closeDocumentTab(tab)} />
           : tab.type === "review" && client && workspaceId ? <ProjectReviews client={client} workspaceId={workspaceId} projectName="" reviewId={tab.reviewId} onTitleChange={label => usePanelTabStore.getState().updateTabLabel(sessionId, tab.id, label)} onClose={() => closeDocumentTab(tab)} onOpenSession={id => onFocusChat?.(id)} />
           : tab.type === "workflow" ? <WorkflowEditorPanel id={tab.id} onClose={() => closeDocumentTab(tab)} />

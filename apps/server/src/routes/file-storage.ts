@@ -6,12 +6,20 @@ import { workspaceFileRoot } from "../project-storage.js";
 import { hasConnectorRuntimeCapability, hasConnectorHostAuthorization } from "../connectors/capability.js";
 import { ConnectorStorageAccounts, isConnectorStorageId } from "../file-storage/connector-accounts.js";
 import { isCloudStorage } from "../file-storage/cloud-drives.js";
+import { bindDriveConnection, driveFolderHere, drivePlace, driveService } from "../file-storage/drive-connections.js";
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
-import { readProjectDetails } from "../project-store.js";
+import { driveIcon } from "../file-storage/drive-icons.js";
+import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, folderInside, writeFolderLink } from "../file-storage/disk-drive.js";
+import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
+import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
+import { registerCloudConnections } from "../file-storage/cloud-connections.js";
+import { openLegalStorageFile } from "../project-connections.js";
+import { adapterBindings } from "../file-storage/service.js";
+import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
 import { connectionFingerprint, projectFolderScopes } from "../file-storage/project-folders.js";
-import { mkdtemp, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
+import { extname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
 import { workingCopy, snapshotWorkspaceFile, keepWorkspaceCopy } from "../file-storage/working-copy.js";
@@ -24,6 +32,7 @@ import {
   storageFilenameSearchSchema,
   storageTransferSchema,
   STORAGE_MAX_FILE_BYTES,
+  folderLinkSchema,
 } from "../file-storage/schema.js";
 import { searchFilenames } from "../file-storage/filename-search.js";
 import { transferDestination, transferEntry } from "../file-storage/transfer.js";
@@ -39,6 +48,7 @@ import {
   receiveFile,
   storagePath,
   unsupportedSearch,
+  type StorageAdapter,
 } from "../file-storage/common.js";
 import { withStorage } from "../file-storage/service.js";
 import { StorageOAuth } from "../file-storage/oauth/session.js";
@@ -55,6 +65,7 @@ import { storageDocumentText } from "../file-storage/document-text.js";
 type Options = {
   preparation: DocumentPreparation;
   onProjectFoldersChanged?: (workspaceId: string) => Promise<void>;
+  projectRole?: (workspaceId: string) => Promise<"owner" | "member" | null>;
   onProjectRenamed?: (workspaceId: string, name: string) => Promise<void>;
   routes: Route[];
   config: ServerConfig;
@@ -77,9 +88,16 @@ const writeSchema = z.object({
   version: z.string().min(1).max(1000).optional(),
 });
 
+/** A Legal storage folder's id by its path on the Files page. */
+async function legalStorageFolder(adapter: LegalStorageAdapter, path: string): Promise<string> {
+  const { id } = await adapter.folderAt(storagePath(path));
+  if (!id) throw new ApiError(400, "legal_storage_folder_required", "Choose a folder in LegalStorage.");
+  return id;
+}
+
 export function registerStorageRoutes({
   preparation,
-  onProjectFoldersChanged, onProjectRenamed,
+  onProjectFoldersChanged, onProjectRenamed, projectRole,
   routes,
   config,
   jsonResponse,
@@ -106,13 +124,15 @@ export function registerStorageRoutes({
     }
   };
   const base = "/workspace/:id/storage";
-  // The member's own connections, unless the firm allows none (they are kept, not shown).
+  // The member's own connections in every project, unless the firm allows none (they are kept, not shown).
   const personal = async (workspaceId: string) =>
-    (await appliedOrgPolicy(config, "storage.allowPersonal"))?.value === false ? [] : [...await store.list(workspaceId), ...await accounts.list(workspaceId)];
+    (await appliedOrgPolicy(config, "storage.allowPersonal"))?.value === false ? [] : [...await store.list(), ...await accounts.list(workspaceId)];
   const workspace = async (ctx: RequestContext) => (await resolveWorkspace(config, ctx.params.id)).id;
   const canWrite = (ctx: RequestContext) =>
     !config.readOnly &&
     (ctx.actor?.type === "host" || ctx.actor?.scope === "owner" || ctx.actor?.scope === "collaborator");
+  // Cloud accounts sign in, drive connections find their folder on this computer.
+  const bind = async <T extends StoredStorage>(item: T) => bindDriveConnection(config, await accounts.bind(item));
   const lookup = async (workspaceId: string, id: string) => {
     const shared = isTeamStorage(id) ? await team.list(workspaceId) : null;
     if (shared?.status.error) throw new ApiError(503, "storage_team_unavailable", shared.status.error);
@@ -121,14 +141,59 @@ export function registerStorageRoutes({
       : (await personal(workspaceId)).find((item) => item.id === id);
     if (!item)
       throw new ApiError(404, "storage_not_found", "This team connection is unavailable. Refresh Memory Drive.");
-    return accounts.bind(item);
+    return bind(item);
   };
   const personalOwner = (ctx: RequestContext) => ctx.actor?.type === "host" || ctx.actor?.scope === "owner" || (ctx.actor?.scope === "collaborator" && (hasConnectorRuntimeCapability(config, ctx.request) || hasConnectorHostAuthorization(config, ctx.request)));
   const personalAccess = (ctx: RequestContext, item: { config: import("@legalwork/types/file-storage").StorageConfig; team?: StoredStorage["team"] }) => {
     if (isCloudStorage(item.config) && !personalOwner(ctx)) throw new ApiError(403, "storage_personal_account", "Only the server owner or their managed agent can use personal cloud accounts.");
   };
-  const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed });
+  const projectFolders = registerProjectFolderRoutes({ routes, config, storagePath: store.path, oauth, lookup, resolveWorkspace, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, personalAccess, onChanged: onProjectFoldersChanged, onRenamed: onProjectRenamed, projectRole });
+  // A project's connected storage folder is reached through the connection wherever this computer has it set up (file-storage/cloud-connections.ts).
+  registerCloudConnections(config, async (connectionId) => {
+    const candidates = config.workspaces.filter((entry) => entry.workspaceType === "local");
+    for (const candidate of candidates) {
+      const item = await lookup(candidate.id, connectionId).catch(() => null);
+      if (!item) continue;
+      if (!item.enabled || item.team?.installed === false) throw new ApiError(409, "storage_disconnected", "Enable or install this connection in File storage settings.");
+      if (!isCloudStorage(item.config)) oauth.bind(item.workspaceId, item.id, item);
+      return item;
+    }
+    // A Google Drive or Microsoft folder of another account than the one connected here, a colleague's: only that account opens it.
+    const service = isConnectorStorageId(connectionId) ? connectionId.split(":")[1] : undefined;
+    for (const candidate of service ? candidates : []) {
+      if ((await personal(candidate.id).catch(() => [])).some((item) => item.id.startsWith(`connector:${service}:`)))
+        throw new ApiError(404, "storage_other_account", "This folder is in another account than the one connected on this computer.");
+    }
+    throw new ApiError(404, "storage_not_found", "This connection is not set up on this computer. Connect it in File storage settings.");
+  });
+  // Legal storage and the drives on this computer are no connections of their own: an adapter bound to a stand-in.
+  const bound = (workspaceId: string, id: string, adapter: StorageAdapter): StoredStorage => {
+    const connection: StoredStorage = { id, workspaceId, name: id, updatedAt: 0, readOnly: false, enabled: true, secrets: {},
+      config: { kind: "webdav", endpoint: "https://drive.invalid", username: "" } };
+    adapterBindings.set(connection, async () => adapter);
+    return connection;
+  };
+  const legalStorageHere = async () => {
+    const firm = await legalStorageFiles(config);
+    if (!firm) throw new ApiError(404, "legal_storage_unavailable", "LegalStorage is not available. Sign in to your firm, then try again.");
+    return firm;
+  };
+  const isDrive = (id: string) => id.startsWith("disk:");
   const selected = async (ctx: RequestContext, writing = false, storageId = ctx.params.storageId) => {
+    // Agents use the drives added as connections in File storage, not every drive this computer has.
+    if (isDrive(storageId) && ctx.agentAccess)
+      throw new ApiError(404, "storage_not_found", "This drive is not connected for agents. Add it in Settings › Integrations › Files & storage.");
+    if (storageId === LEGALWORK_DRIVE_ID || isDrive(storageId)) {
+      if (writing) {
+        requireClientScope(ctx, "collaborator");
+        ensureWritable(config);
+      }
+      const workspaceId = await workspace(ctx);
+      if (storageId === LEGALWORK_DRIVE_ID) return bound(workspaceId, storageId, (await legalStorageHere()).adapter);
+      const drive = await driveLocation(storageId);
+      if (!drive) throw new ApiError(404, "storage_not_found", "This drive is not available on this computer. Connect it and try again.");
+      return bound(workspaceId, storageId, diskDriveAdapter(config, drive.root, drive.service));
+    }
     if (storageId.startsWith("project:")) {
       if (writing) throw new ApiError(403, "storage_read_only", "Linked project folders are read-only references.");
       const item = await projectFolders.selected(await workspace(ctx), storageId);
@@ -151,7 +216,7 @@ export function registerStorageRoutes({
           "This storage is read-only. Change its access in Integrations to write files.",
         );
     }
-    if (!isCloudStorage(item.config)) oauth.bind(await workspace(ctx), item.id, item);
+    if (!isCloudStorage(item.config)) oauth.bind(item.workspaceId, item.id, item);
     return item;
   };
   const parsedInput = async (ctx: RequestContext, id?: string) => {
@@ -166,18 +231,19 @@ export function registerStorageRoutes({
     let input = mergeStorageSecrets(parsed.data, previous);
     if (input.secrets.nangoConnectionId !== undefined || input.secrets.nangoOwnerId !== undefined)
       throw new ApiError(400, "invalid_storage_configuration", "Managed account credentials cannot be saved in local storage settings.");
+    if (input.config.kind === "drive") input = { ...input, config: { ...input.config, place: await drivePlace(input.config.place) } };
     if (isCloudStorage(input.config) && !previous?.team) {
       if (input.config.provider === "sharepoint-files" && !input.config.driveId) throw new ApiError(400, "storage_drive_required", "Choose a SharePoint document library for this view.");
       if (!input.config.accountId) throw new ApiError(400, "storage_account_required", "Choose the connected account for this folder view.");
       await accounts.validate(input);
       input = await accounts.bind(input);
     }
-    if (id && !isCloudStorage(input.config)) oauth.bind(await workspace(ctx), id, input);
+    if (previous && !isCloudStorage(input.config)) oauth.bind(previous.workspaceId, previous.id, input);
     return input;
   };
   addRoute(routes, "GET", "/storage/project-sources", "host", async (ctx) => {
     requireClientScope(ctx, "owner");
-    const sources: { sourceWorkspaceId: string; connectionId: string; name: string }[] = [];
+    const sources: { sourceWorkspaceId: string; connectionId: string; name: string; provider?: string }[] = [];
     const seen = new Set<string>();
     let error: string | undefined;
     const available = await Promise.all(config.workspaces.filter((item) => item.workspaceType === "local").map(async (workspace) => ({
@@ -186,10 +252,12 @@ export function registerStorageRoutes({
     for (const { workspace, shared, personal } of available) {
       if (shared.status.error) error = shared.status.error;
       for (const item of [...personal, ...shared.connections]) {
-        if (!item.enabled || item.team?.installed === false || seen.has(item.id) || (isCloudStorage(item.config) && item.config.provider === "sharepoint-files" && !item.config.driveId)) continue;
-        if (item.config.kind === "oauth" && !isCloudStorage(item.config) && !(await oauth.status(oauth.key(workspace.id, item.id, item))).connected) continue;
+        // A drive connection's folders are chosen as folders on this computer, from its drive.
+        if (!item.enabled || item.team?.installed === false || seen.has(item.id) || item.config.kind === "drive" || (isCloudStorage(item.config) && item.config.provider === "sharepoint-files" && !item.config.driveId)) continue;
+        if (item.config.kind === "oauth" && !isCloudStorage(item.config) && !(await oauth.status(oauth.key(item.workspaceId, item.id, item))).connected) continue;
         seen.add(item.id);
-        sources.push({ sourceWorkspaceId: workspace.id, connectionId: item.id, name: item.name });
+        // Its provider, for its logo.
+        sources.push({ sourceWorkspaceId: workspace.id, connectionId: item.id, name: item.name, ...(item.config.kind === "oauth" ? { provider: item.config.provider } : {}) });
       }
     }
     return jsonResponse({ sources, ...(error ? { error } : {}) });
@@ -200,10 +268,9 @@ export function registerStorageRoutes({
   });
   addRoute(routes, "GET", `${base}/:storageId/oauth`, "host", async (ctx) => {
     requireClientScope(ctx, "owner");
-    const id = await workspace(ctx);
-    const item = await lookup(id, ctx.params.storageId);
+    const item = await lookup(await workspace(ctx), ctx.params.storageId);
     if (isCloudStorage(item.config)) return jsonResponse({ connected: true, pending: false });
-    return jsonResponse(await oauth.status(oauth.key(id, item.id, item)));
+    return jsonResponse(await oauth.status(oauth.key(item.workspaceId, item.id, item)));
   });
   addRoute(routes, "POST", `${base}/:storageId/oauth`, "host", async (ctx) => {
     requireClientScope(ctx, "owner");
@@ -211,21 +278,20 @@ export function registerStorageRoutes({
     const item = await selected(ctx);
     const id = await workspace(ctx);
     if (isCloudStorage(item.config)) throw new ApiError(409, "storage_account_reused", "Manage this account in File Storage settings. Folder views reuse its existing sign-in.");
-    const key = oauth.key(id, item.id, item);
+    const key = oauth.key(item.workspaceId, item.id, item);
     return jsonResponse(await oauth.start(key, item, async () => {
       try {
         const current = await lookup(id, item.id);
-        return current.enabled && current.team?.installed !== false && oauth.key(id, current.id, current) === key;
+        return current.enabled && current.team?.installed !== false && oauth.key(current.workspaceId, current.id, current) === key;
       } catch { return false; }
     }));
   });
   addRoute(routes, "DELETE", `${base}/:storageId/oauth`, "host", async (ctx) => {
     requireClientScope(ctx, "owner");
     ensureWritable(config);
-    const id = await workspace(ctx);
-    const item = await lookup(id, ctx.params.storageId);
+    const item = await lookup(await workspace(ctx), ctx.params.storageId);
     if (isCloudStorage(item.config)) throw new ApiError(409, "storage_account_reused", "Disconnect the account in File Storage settings. Removing a folder view preserves its sign-in.");
-    await oauth.disconnect(oauth.key(id, item.id, item));
+    await oauth.disconnect(oauth.key(item.workspaceId, item.id, item));
     return jsonResponse({ ok: true });
   });
   addRoute(routes, "GET", base, "host", async (ctx) => {
@@ -243,9 +309,13 @@ export function registerStorageRoutes({
     const owner = personalOwner(ctx);
     const candidates = [...(await personal(workspaceId)), ...shared.connections]
       .filter((item) => item.enabled && item.team?.installed !== false && (owner || !isCloudStorage(item.config)) && !(isCloudStorage(item.config) && item.config.provider === "sharepoint-files" && !item.config.driveId));
-    const connections = await Promise.all(candidates.map(item => accounts.bind(item)));
+    const connections = await Promise.all(candidates.map(item => bind(item)));
+    const driveFolders = new Map(await Promise.all(connections.flatMap((item) => item.config.kind === "drive"
+      ? [driveFolderHere(item.config.place).then((path) => [item.id, path] as const)] : [])));
     const details = await readProjectDetails((await resolveWorkspace(config, workspaceId)).path);
-    const linkedRoots = (details.remote?.folders ?? []).filter((folder) => owner || isTeamStorage(folder.connectionId) || !(isConnectorStorageId(folder.connectionId) || (folder.folder.namespace && /^(google-drive|onedrive|onedrive-personal|sharepoint-files):/.test(folder.folder.namespace)))).map((folder) => {
+    // Unreachable now, Legal storage still shows: its listing says why.
+    const firm = await legalStorage(config).catch(() => undefined);
+    const linkedRoots = projectLinkedFolders(details).filter((folder) => owner || isTeamStorage(folder.connectionId) || !(isConnectorStorageId(folder.connectionId) || (folder.folder.namespace && /^(google-drive|onedrive|onedrive-personal|sharepoint-files):/.test(folder.folder.namespace)))).map((folder) => {
       const source = connections.find((item) => item.id === folder.connectionId && item.team?.orgId === folder.organizationId && connectionFingerprint(item) === folder.connectionFingerprint);
       return {
         id: `project:${folder.id}`, name: folder.folder.name, kind: "linked", writable: false,
@@ -255,14 +325,28 @@ export function registerStorageRoutes({
     return jsonResponse({
       ...(shared.status.error ? { teamError: shared.status.error } : {}),
       ...(shared.unavailable ? { unavailableRoots: shared.unavailable.filter(item => owner || !item.ownerOnly).map(item => item.root) } : {}),
-      roots: [...linkedRoots, ...connections
-        .map((item) => ({
-          id: item.id,
-          name: item.name,
-          revision: item.team ? `${item.team.orgId}:${item.team.version}` : String(item.updatedAt),
-          kind: item.config.kind,
-          ...(item.config.kind === "oauth" ? { provider: item.config.provider } : {}),
-          writable: !item.readOnly && canWrite(ctx),
+      roots: [
+        ...(firm === null ? [] : [{ id: LEGALWORK_DRIVE_ID, name: "LegalStorage", kind: "firm", writable: canWrite(ctx) }]),
+        // Agents see only the drives added as connections; people see every drive here, once.
+        ...await Promise.all((ctx.agentAccess ? [] : await diskLocations()).filter((item) => ![...driveFolders.values()].includes(item.root)).map(async (item) => {
+          // As Finder shows it: the sync app's icon (none for a network drive).
+          const icon = item.service === "Network drive" ? null : await driveIcon(item.service);
+          return { id: item.id, name: item.name, kind: "disk", service: item.service, writable: canWrite(ctx), localPath: item.root, ...(icon ? { icon: icon.src, appIcon: icon.app } : {}) };
+        })),
+        ...linkedRoots, ...await Promise.all(connections
+        .map(async (item) => {
+          const service = item.config.kind === "drive" ? driveService(item.config.place) : undefined;
+          const icon = service && service !== "Network drive" ? await driveIcon(service) : null;
+          return {
+            id: item.id,
+            name: item.name,
+            revision: item.team ? `${item.team.orgId}:${item.team.version}` : String(item.updatedAt),
+            kind: item.config.kind,
+            ...(item.config.kind === "oauth" ? { provider: item.config.provider } : {}),
+            // A drive connection shows as the drive it is, where this computer has it.
+            ...(service ? { service, ...(driveFolders.get(item.id) ? { localPath: driveFolders.get(item.id) } : {}), ...(icon ? { icon: icon.src, appIcon: icon.app } : {}) } : {}),
+            writable: !item.readOnly && canWrite(ctx),
+          };
         }))],
     });
   });
@@ -274,10 +358,9 @@ export function registerStorageRoutes({
       if (isConnectorStorageId(ctx.params.storageId ?? "")) throw new ApiError(409, "storage_account_reused", "Manage the account in File Storage settings, or add a separate folder view.");
       const input = await parsedInput(ctx, ctx.params.storageId);
       if (ctx.params.storageId) {
-        const id = await workspace(ctx);
-        const previous = await lookup(id, ctx.params.storageId);
+        const previous = await lookup(await workspace(ctx), ctx.params.storageId);
         if (JSON.stringify(previous.config) !== JSON.stringify(input.config) || previous.readOnly !== input.readOnly || !input.enabled)
-          await oauth.disconnect(oauth.key(id, previous.id, previous));
+          await oauth.disconnect(oauth.key(previous.workspaceId, previous.id, previous));
       }
       if (method === "PUT" && isTeamStorage(ctx.params.storageId)) {
         const version = z.coerce.number().int().positive().safeParse(ctx.url.searchParams.get("version"));
@@ -317,6 +400,11 @@ export function registerStorageRoutes({
     });
     if (!parsed.success) throw new ApiError(400, "invalid_storage_configuration", "Check the connection fields.");
     const value = parsed.data;
+    if (value.config.kind === "drive") {
+      value.config.place = await drivePlace(value.config.place);
+      if (value.config.place.kind === "local")
+        throw new ApiError(400, "storage_drive_not_shared", "This folder is only on this computer. Share a folder on a network drive or in a sync app.");
+    }
     if (isCloudStorage(value.config)) {
       // Each member signs in with their own account; one account is never shared with the firm.
       if (value.config.sharingMode === "team")
@@ -338,14 +426,14 @@ export function registerStorageRoutes({
     }
     // Promotion is explicit and the platform save has succeeded. Remove only
     // this local copy so it does not appear twice in the administrator's app.
-    if (localId && !isConnectorStorageId(localId)) await store.remove(workspaceId, localId);
+    if (localId && !isConnectorStorageId(localId)) await store.remove(localId);
     team.invalidate(workspaceId);
     return jsonResponse({ ok: true }, 201);
   });
   addRoute(routes, "POST", `${base}/test`, "host", async (ctx) => {
     requireClientScope(ctx, "owner");
     const id = ctx.url.searchParams.get("connectionId") ?? undefined;
-    const input = await parsedInput(ctx, id);
+    const input = bindDriveConnection(config, await parsedInput(ctx, id));
     if (isCloudStorage(input.config)) await accounts.bind(input);
     await withStorage(input, (adapter) => adapter.list(""));
     return jsonResponse({ ok: true });
@@ -371,9 +459,9 @@ export function registerStorageRoutes({
       await team.request(workspaceId, "DELETE", `/${teamStorageId(ctx.params.storageId)}`, { version: version.data });
       team.invalidate(workspaceId);
     } else {
-      const item = await store.get(workspaceId, ctx.params.storageId);
-      await oauth.disconnect(oauth.key(workspaceId, item.id, item));
-      await store.remove(workspaceId, ctx.params.storageId);
+      const item = await store.get(ctx.params.storageId);
+      await oauth.disconnect(oauth.key(item.workspaceId, item.id, item));
+      await store.remove(ctx.params.storageId);
     }
     return jsonResponse({ ok: true });
   });
@@ -400,6 +488,130 @@ export function registerStorageRoutes({
     return jsonResponse(
       await withStorage(connection, (adapter) => (adapter.search ? adapter.search(parsed.data) : unsupportedSearch())),
     );
+  });
+  // A folder names a Back Office client or matter: in Legal storage at the firm, on a drive here in the folder.
+  addRoute(routes, "PUT", `${base}/:storageId/folder-link`, "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    ensureWritable(config);
+    const firm = ctx.params.storageId === LEGALWORK_DRIVE_ID;
+    const connection = firm || isDrive(ctx.params.storageId) ? null : await lookup(await workspace(ctx), ctx.params.storageId).catch(() => null);
+    if (!firm && !isDrive(ctx.params.storageId) && connection?.config.kind !== "drive") throw new ApiError(400, "folder_link_unsupported", "Only folders in LegalStorage or on a drive on this computer can name a client or matter.");
+    if (connection?.readOnly) throw new ApiError(403, "storage_read_only", "This connection is read-only.");
+    const body = z.object({ path: z.string().max(4096), record: folderLinkSchema.nullable() }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
+    if (!body.success) throw new ApiError(400, "invalid_folder_link", "Choose a client or matter for the folder.");
+    await workspace(ctx);
+    const { path, record } = body.data;
+    if (firm) {
+      const { storage, adapter } = await legalStorageHere();
+      await storage.patchFolder(await legalStorageFolder(adapter, path), { record: record ? { kind: record.objectId === "matters" ? "matter" : "client", id: record.recordId } : null });
+    } else if (connection?.config.kind === "drive") await writeFolderLink(await folderInside(await driveFolderHere(connection.config.place), storagePath(path)), record);
+    else await writeFolderLink(await driveFolder(ctx.params.storageId, storagePath(path)), record);
+    return jsonResponse({ ok: true });
+  });
+  // Who has access to a folder of Legal storage, with which role, and what the folders above pass down.
+  const sharedFolder = async (ctx: RequestContext, path: string) => {
+    if (ctx.params.storageId !== LEGALWORK_DRIVE_ID) throw new ApiError(400, "folder_sharing_unsupported", "Only folders in LegalStorage are shared from here.");
+    await workspace(ctx);
+    const { storage, adapter } = await legalStorageHere();
+    return { storage, id: await legalStorageFolder(adapter, path) };
+  };
+  const sharingOf = async (storage: LegalStorage, id: string) => {
+    const { folder, inherited } = await storage.folder(id);
+    return { state: "ready", folder, inherited };
+  };
+  addRoute(routes, "GET", `${base}/:storageId/folder-sharing`, "client", async (ctx) => {
+    const { storage, id } = await sharedFolder(ctx, ctx.url.searchParams.get("path") ?? "");
+    return jsonResponse(await sharingOf(storage, id));
+  });
+  addRoute(routes, "PUT", `${base}/:storageId/folder-sharing`, "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    ensureWritable(config);
+    const role = z.enum(["viewer", "editor", "manager"]);
+    const body = z.object({
+      path: z.string().max(4096), access: z.enum(["org", "members"]), orgRole: role,
+      members: z.array(z.object({ userId: z.string().min(1).max(255), role })).max(500),
+    }).safeParse(await readJsonBodyLimited(ctx.request, 64 * 1024));
+    if (!body.success) throw new ApiError(400, "invalid_folder_sharing", "Choose who has access to the folder.");
+    const { path, ...input } = body.data;
+    const { storage, id } = await sharedFolder(ctx, path);
+    // Shared away from oneself: nothing more of it to show.
+    return jsonResponse(await storage.share(id, input) ? await sharingOf(storage, id) : { state: "not_synced" });
+  });
+  // Legal storage's versions of a file, and its trash.
+  const legalStorageBase = `${base}/${LEGALWORK_DRIVE_ID}`;
+  const versionInput = async (ctx: RequestContext) => {
+    const body = z.object({ path: z.string().max(4096), revision: z.number().int().positive() }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
+    if (!body.success) throw new ApiError(400, "invalid_storage_version", "Choose a file and one of its versions.");
+    const { storage, adapter } = await legalStorageHere();
+    return { storage, revision: body.data.revision, file: (await adapter.fileAt(storagePath(body.data.path, false))).file };
+  };
+  addRoute(routes, "GET", `${legalStorageBase}/versions`, "client", async (ctx) => {
+    await workspace(ctx);
+    const { storage, adapter } = await legalStorageHere();
+    const { file } = await adapter.fileAt(storagePath(ctx.url.searchParams.get("path") ?? "", false));
+    return jsonResponse({ fileId: file.id, revisions: (await storage.file(file.id)).revisions });
+  });
+  addRoute(routes, "POST", `${legalStorageBase}/versions/restore`, "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    ensureWritable(config);
+    await workspace(ctx);
+    const { storage, file, revision } = await versionInput(ctx);
+    return jsonResponse({ revision: await storage.restoreRevision(file.id, revision) });
+  });
+  // A file to open in its own app: from its folder synced here, so saving it there makes a new version.
+  addRoute(routes, "POST", `${legalStorageBase}/open-local`, "client", async (ctx) => {
+    await workspace(ctx);
+    const body = z.object({ path: z.string().max(4096) }).safeParse(await readJsonBodyLimited(ctx.request, 16 * 1024));
+    if (!body.success) throw new ApiError(400, "invalid_storage_path", "Choose a file to open.");
+    const { adapter } = await legalStorageHere();
+    const { file } = await adapter.fileAt(storagePath(body.data.path, false));
+    return jsonResponse(await openLegalStorageFile(config, file));
+  });
+  // An earlier version, as a read-only copy for the app to open.
+  addRoute(routes, "POST", `${legalStorageBase}/versions/open`, "client", async (ctx) => {
+    const current = await resolveWorkspace(config, ctx.params.id);
+    const { storage, file, revision } = await versionInput(ctx);
+    const extension = extname(file.name);
+    const copy = await workingCopy(current.path, `${file.name.slice(0, file.name.length - extension.length)} (version ${revision})${extension}`);
+    try {
+      await storage.download(file.id, copy.path, revision);
+      await chmod(copy.path, 0o444);
+    } catch (error) {
+      await copy.remove();
+      throw error;
+    }
+    return jsonResponse({ localPath: copy.path });
+  });
+  // Who did what in a folder and everything in it, newest first (its managers): each item by its path there now.
+  addRoute(routes, "GET", `${legalStorageBase}/activity`, "client", async (ctx) => {
+    await workspace(ctx);
+    const { storage, adapter } = await legalStorageHere();
+    const place = await adapter.folderAt(storagePath(ctx.url.searchParams.get("path") ?? "", false));
+    const folder = place.listing.folder;
+    const refused = () => new ApiError(403, "legal_storage_activity_managers", "Only someone who manages this folder can see its activity.");
+    if (!place.id || !folder || folder.permission !== "manager") throw refused();
+    if (!storage.audit) throw new ApiError(404, "legal_storage_activity_unavailable", "This firm's LegalStorage keeps no activity yet.");
+    const cursor = ctx.url.searchParams.get("cursor") ?? undefined;
+    const [page, tree] = await Promise.all([
+      storage.audit(place.id, cursor).catch((error: unknown) => { throw error instanceof ApiError && error.status === 403 ? refused() : error; }),
+      storage.tree(place.id),
+    ]);
+    const paths = new Map([[place.id, folder.name], ...tree.folders.map((item): [string, string] => [item.id, item.path]), ...tree.files.map((item): [string, string] => [item.id, item.path])]);
+    return jsonResponse({ entries: page.entries.map((entry) => ({ ...entry, item: paths.get(entry.fileId ?? entry.folderId ?? "") ?? null })), nextCursor: page.nextCursor });
+  });
+  addRoute(routes, "GET", `${legalStorageBase}/trash`, "client", async (ctx) => {
+    await workspace(ctx);
+    return jsonResponse({ items: await (await legalStorageHere()).storage.trash() });
+  });
+  addRoute(routes, "POST", `${legalStorageBase}/trash/restore`, "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    ensureWritable(config);
+    const body = z.object({ kind: z.enum(["folder", "file"]), id: z.string().min(1).max(200) }).safeParse(await readJsonBodyLimited(ctx.request, 4 * 1024));
+    if (!body.success) throw new ApiError(400, "invalid_trash_item", "Choose a file or folder in the trash.");
+    await workspace(ctx);
+    const { storage } = await legalStorageHere();
+    await (body.data.kind === "folder" ? storage.restoreFolder(body.data.id) : storage.restoreFile(body.data.id));
+    return jsonResponse({ ok: true });
   });
   addRoute(routes, "GET", `${base}/:storageId/children`, "client", async (ctx) => {
     const connection = await selected(ctx);
@@ -458,6 +670,7 @@ export function registerStorageRoutes({
       return jsonResponse({
         ...reading,
         localPath: copy.relativePath,
+        absolutePath: copy.path,
         version: file.version,
         size: file.size,
         contentType: file.contentType ?? "application/octet-stream",

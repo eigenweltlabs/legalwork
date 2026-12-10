@@ -33,6 +33,7 @@
     },
     "./office-editor": "./src/office-editor.ts",
     "./file-storage": "./src/file-storage.ts",
+    "./legal-storage": "./src/legal-storage.ts",
     "./model-limits": "./src/model-limits.ts",
     "./native-model-display": "./src/native-model-display.ts",
     "./usage-control": "./src/usage-control.ts",
@@ -83,7 +84,8 @@
     "./timesheet-invoice-draft": "./src/timesheet-invoice-draft.ts",
     "./timesheet-core": "./src/timesheet-core.ts",
     "./timesheet": "./src/timesheet.ts",
-    "./back-office": "./src/back-office.ts"
+    "./back-office": "./src/back-office.ts",
+    "./apps": "./src/apps.ts"
   },
   "files": [
     "src",

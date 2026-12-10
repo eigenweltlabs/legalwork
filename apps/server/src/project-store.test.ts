@@ -9,11 +9,14 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import type { ProjectDetails } from "@legalwork/types/workspace";
 import { basename, dirname, join } from "node:path";
 import {
   createDefaultProjectFolder,
+  projectLinkedFolders,
   readProjectDetails,
   updateProjectDetails,
+  updateProjectFolders,
 } from "./project-store.js";
 
 const roots: string[] = [];
@@ -194,3 +197,21 @@ test("Back Office metadata references survive disk and agent edits without accep
   }
   expect(await readProjectDetails(root)).toEqual(updated);
 });
+
+test("a folder on a drive or in a sync app is a folder connection, never a storage link to open through a connector", async () => {
+  const root = await folder();
+  const fingerprint = "a".repeat(64);
+  const drive = "5feb7f3c-4607-4951-ac1f-8fcce521878d", online = "0b8a1f2e-3c4d-4e5f-8a9b-1c2d3e4f5a6b";
+  await updateProjectFolders(root, () => [
+    { id: drive, kind: "cloud", name: "Akte", shared: true,
+      remote: { id: drive, connectionId: "legalwork:shared-folder", connectionName: "Tresorit", connectionFingerprint: fingerprint, folder: { path: "Mandate/Akte", name: "Akte", id: "main" } } },
+    { id: online, kind: "cloud", name: "Klage", shared: true,
+      remote: { id: online, connectionId: "storage-1", connectionName: "Google Drive", connectionFingerprint: fingerprint, folder: { path: "Klage", name: "Klage" } } },
+  ]);
+  const details = await readProjectDetails(root);
+  expect(details.remote?.folders.map((link) => link.id)).toEqual([online]);
+  // Saved by an earlier version with the drive's folder among the links: it is still no storage link here.
+  const earlier: Pick<ProjectDetails, "remote"> = { remote: { version: 1, initialization: "none", folders: (details.folders ?? []).flatMap((entry) => entry.remote ? [entry.remote] : []) } };
+  expect(projectLinkedFolders(earlier).map((link) => link.id)).toEqual([online]);
+});
+

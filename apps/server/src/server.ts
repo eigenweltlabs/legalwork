@@ -5,6 +5,8 @@ import { withSignOutSync } from "./signout-sync.js";
 import { scheduleBackOfficeSync, cancelScheduledBackOfficeSync } from "./back-office/sync.js";
 import { prepareFormLinks } from "./back-office/native-links.js";
 import { registerBackOfficeRoutes } from "./back-office/routes.js";
+import { registerAppRoutes } from "./apps/routes.js";
+import { registerAppDataRoutes } from "./apps/data-routes.js";
 import { assistantRouteRequiresSubscription, requireAssistantSubscription, requireAssistantWorkspaceSubscription } from "./assistant-subscription.js";
 import { createAssistantRuntime } from "./assistant-runtime.js";
 import { registerBrowserConnectionRoutes } from "./routes/browser-passwords.js";
@@ -190,6 +192,7 @@ import { registerViewRoutes } from "./routes/views.js";
 import { WikiStore } from "./wiki/store.js";
 import { WikiSync } from "./wiki/sync.js";
 import { assertWikiWorkspaceAccess, ownsWikis, wikiForDirectory, wikiAgentCanAccess } from "./wiki/access.js";
+import { wikiLocalFolders } from "./wiki/folders.js";
 import { registerSupportRoutes } from "./routes/support.js";
 import { registerCoreRoutes } from "./routes/core.js";
 import { registerFileRoutes } from "./routes/files.js";
@@ -207,7 +210,8 @@ import { restoreLegacySessionPermissions } from "./session-history-permissions.j
 import { readCurrentHistory } from "./current-history-state.js";
 import { assertManagedCommandIntegration, interruptEngineSession } from "./native-command-control.js";
 import { isInternalSession } from "./native-shared-values.js";
-import { registerWorkspaceRoutes } from "./routes/workspaces.js";
+import { moveLocalProjectFolder, registerWorkspaceRoutes } from "./routes/workspaces.js";
+import { registerProjectFolderV2Routes } from "./routes/project-folders-v2.js";
 import { prepareConnectorStorage } from "./connectors/store.js";
 import {
   applyGlobalToolPermissions,
@@ -227,7 +231,11 @@ import {
   writeRuntimeOpencodeConfig,
 } from "./runtime-opencode-config-store.js";
 import { deleteAllLocalMemories } from "./personalization.js";
-import { readProjectDetails, updateProjectPersonalization } from "./project-store.js";
+import { readProjectDetails, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemovedSharedFolders } from "./project-store.js";
+import { folderLocation } from "./folder-location.js";
+import { findSharedFolder, holdsProjectData, sameSharedFolder, sharedAddress, sharedPlaces, shareProjectFolders } from "./shared-folders.js";
+import type { ProjectFolderLocation, ProjectFolders } from "@legalwork/types/workspace";
+import { randomUUID } from "node:crypto";
 import {
   mergeLegalworkWorkspaceConfigs,
   readLegalworkWorkspaceConfig,
@@ -329,9 +337,11 @@ import {
   noteProjectDetailsSaved,
   noteProjectPersonalizationSaved,
   noteProjectFoldersChanged,
+  noteProjectFolderMoved,
   noteProjectRemoved,
   noteProjectRenamed,
   projectSyncActionSchema,
+  projectSyncRole,
   projectSyncOverview,
   projectSyncStatus,
   resolveProjectSync,
@@ -1019,7 +1029,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       if (entry?.status === "failed" || entry?.status === "uncertain") throw new ApiError(409, "schedule_send", entry.error ?? "Check the chat before resuming this task.");
     },
   });
-  const routes = createRoutes(config, approvals, tokens, env, officeTools, restartReloadWatchers, benchmarkRunner, ocr, preparation, reviews, corpus, scheduledTasks, wikiStore, wikiSync, assistantRuntime.startTimeReview);
+  const routes = createRoutes(config, approvals, tokens, env, officeTools, restartReloadWatchers, benchmarkRunner, ocr, preparation, reviews, corpus, scheduledTasks, wikiStore, wikiSync, assistantRuntime.startTimeReview, assistantRuntime.workspace);
   await assistantRuntime.register(routes, { jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, requireApproval });
   registerToolImageOriginalRoutes({ routes, config, raster: toolImageRaster, jsonResponse, resolveWorkspace, ensureWritable, requireClientScope, requireApproval });
   configureWikiAgentSessionLookup(config, async (workspace, sessionID, directory, signal) => {
@@ -2091,6 +2101,7 @@ function createRoutes(
   wikiStore: WikiStore,
   wikiSync: WikiSync,
   startTimeReview: Awaited<ReturnType<typeof createAssistantRuntime>>["startTimeReview"],
+  assistantWorkspace: Awaited<ReturnType<typeof createAssistantRuntime>>["workspace"],
 ): Route[] {
   const routes: Route[] = [];
   registerCloudTranscriptionRoutes({ routes, config, jsonResponse, readJsonBody, ensureWritable, requireClientScope });
@@ -2122,6 +2133,16 @@ function createRoutes(
     };
   });
   registerBackOfficeRoutes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace });
+  registerAppDataRoutes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace, generalWorkspace: assistantWorkspace });
+  registerAppRoutes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace,
+    tellSession: async (workspace, sessionID, text) => {
+      const client = createWorkspaceOpencodeClient(config, workspace);
+      if ((await client.session.active({ signal: AbortSignal.timeout(10_000) }))[sessionID]) return "busy";
+      await client.session.synthetic({ sessionID, text, delivery: "queue", resume: true, description: "App preview", metadata: { legalworkSystemReminder: true } },
+        { signal: AbortSignal.timeout(30_000) });
+      announceSyncChange(config, "sessions");
+      return "told";
+    } });
   registerReviewRoutes({ routes, config, reviews, corpus, reviewSessions, corpusFolders: serverCorpusFolderAccess(config, approvals), jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace });
   registerCalendarEventDraftRoutes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace, requireApproval });
   registerEmailDraftRoutes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace, requireApproval });
@@ -2185,7 +2206,8 @@ function createRoutes(
   });
   registerDocumentPreparationRoutes({ routes, config, preparation, ocr, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace });
   registerOcrRoutes({ routes, config, ocr, jsonResponse, readJsonBodyLimited, ensureWritable });
-  const projectFolders = registerStorageRoutes({ routes, config, preparation, jsonResponse, readJsonBodyLimited, ensureWritable, requireApproval, requireClientScope, resolveWorkspace, onProjectFoldersChanged: (id) => noteProjectFoldersChanged(config, id), onProjectRenamed: (id, name) => noteProjectRenamed(config, id, name) });
+  const projectFolders = registerStorageRoutes({ routes, config, preparation, jsonResponse, readJsonBodyLimited, ensureWritable, requireApproval, requireClientScope, resolveWorkspace, onProjectFoldersChanged: (id) => noteProjectFoldersChanged(config, id), onProjectRenamed: (id, name) => noteProjectRenamed(config, id, name), projectRole: (id) => projectSyncRole(config, id) });
+  registerProjectFolderV2Routes({ routes, config, jsonResponse, readJsonBodyLimited, ensureWritable, requireClientScope, resolveWorkspace, cloudReference: projectFolders.reference });
   const readCustomProviders = async (workspace: WorkspaceInfo): Promise<Record<string, unknown>> => {
     const persisted = mergeOpencodeConfigs(await readOpencodeConfig(config, workspace), await readRuntimeOpencodeConfig(config, workspace.id));
     // Authored definitions determine editability and secret endpoint binding.
@@ -2224,7 +2246,7 @@ function createRoutes(
     }
     return jsonResponse({
       workspaceId: wiki?.workspaceId ?? workspace?.id ?? null,
-      wiki: wiki ? { root: wiki.root, engineDirectory: config.workspaces.find(item => item.id === wiki.workspaceId)?.path || wiki.root } : null,
+      wiki: wiki ? { root: wiki.root, engineDirectory: config.workspaces.find(item => item.id === wiki.workspaceId)?.path || wiki.root, folders: wikiLocalFolders(wiki) } : null,
     });
   });
   registerWikiRoutes({ routes, config, store: wikiStore, jsonResponse, readJsonBodyLimited, ensureWritable, requireApproval, requireClientScope,
@@ -2263,6 +2285,7 @@ function createRoutes(
 
   registerWorkspaceRoutes({
     projectFolders,
+    connectProjectFolders: (ctx, workspace, paths) => connectProjectFolders(ctx, workspace, paths),
     routes,
     config,
     onWorkspacesChanged,
@@ -2832,7 +2855,14 @@ function createRoutes(
     await requireOrgPolicyToolsUnmanaged(config, ["external_directory"]);
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const body = await readJsonBody(ctx.request);
-    const folders = parseAuthorizedFoldersPayload(body.folders, workspaceContentPath(workspace));
+    return jsonResponse(await saveAuthorizedFolders(ctx, workspace, parseAuthorizedFoldersPayload(body.folders, workspaceContentPath(workspace))));
+  });
+
+  const authorizedFolders = async (workspace: WorkspaceInfo) => {
+    const runtime = await readRuntimeOpencodeConfig(config, workspace.id);
+    return readAuthorizedFoldersFromOpencodeConfig(mergeOpencodeConfigs(await readOpencodeConfig(config, workspace), runtime), workspaceContentPath(workspace), runtime.projectPermissionApprovals).folders;
+  };
+  async function saveAuthorizedFolders(ctx: RequestContext, workspace: WorkspaceInfo, folders: string[]): Promise<AuthorizedFoldersUpdateResponse> {
     const configPath = legalworkConfigPath(workspace.path);
 
     await requireApproval(ctx, {
@@ -2879,12 +2909,148 @@ function createRoutes(
 
     const updatedFoldersConfig = readAuthorizedFoldersFromOpencodeConfig(runtimeEngineConfiguration(updatedRuntime), workspaceContentPath(workspace), updatedRuntime.projectPermissionApprovals);
 
-    const response: AuthorizedFoldersUpdateResponse = {
+    return {
       folders: updatedFoldersConfig.folders,
       hiddenCount: updatedFoldersConfig.hiddenRules.length,
       updatedAt,
     };
-    return jsonResponse(response);
+  }
+
+  // Folders the user connects to a project: listed on its Files page and open
+  // to the agent. Folder approvals given in a chat stay approvals only.
+  const connectProjectFolders = async (ctx: RequestContext, workspace: WorkspaceInfo, paths: string[], auto = false) => {
+    await requireOrgPolicyToolsUnmanaged(config, ["external_directory"]);
+    const reserved = await Promise.all([workspaceContentPath(workspace), workspace.path].map(path => canonicalFilePath(path)));
+    const added = await Promise.all(paths.map(async (input) => {
+      const path = await canonicalFilePath(input.trim()).catch(() => "");
+      if (!isAbsolute(path) || !(await stat(path).then(info => info.isDirectory(), () => false)))
+        throw new ApiError(400, "project_folder_unavailable", "Choose an existing folder on this computer.");
+      if ((await Promise.all(reserved.map(async root => await pathWithin(root, path) || await pathWithin(path, root)))).some(Boolean))
+        throw new ApiError(400, "project_folder_overlaps", "This folder is already part of the project folder. Choose a folder outside it.");
+      return path;
+    }));
+    const details = await updateProjectLocalFolders(workspace.path, folders => [
+      ...folders, ...[...new Set(added)].filter(path => !folders.some(folder => folder.path === path)).map(path => ({ id: randomUUID(), path, ...(auto ? { auto: true as const } : {}) })),
+    ]);
+    const granted = await authorizedFolders(workspace);
+    const missing = added.map(normalizeAuthorizedFolderPath).filter(folder => !granted.includes(folder));
+    if (missing.length) await saveAuthorizedFolders(ctx, workspace, [...granted, ...missing]);
+    // Connecting a shared folder again by hand brings back one taken off this computer.
+    if (details.removedSharedFolders?.length) {
+      const locations = await Promise.all(added.map(path => folderLocation(path)));
+      const restored = (details.sharedFolders ?? []).filter(folder => details.removedSharedFolders?.includes(folder.id) && locations.some(where => sameSharedFolder(folder, where))).map(folder => folder.id);
+      if (restored.length) await updateProjectRemovedSharedFolders(workspace.path, ids => ids.filter(id => !restored.includes(id)));
+    }
+    // A folder on a network drive or in a cloud service is shared with colleagues as a reference once the project syncs.
+    if (await shareProjectFolders(workspace)) await noteProjectFoldersChanged(config, workspace.id);
+    return details;
+  };
+  const projectFolderList = async (workspace: WorkspaceInfo): Promise<ProjectFolders> => {
+    const main = workspaceContentPath(workspace);
+    const details = await readProjectDetails(workspace.path);
+    // A folder LegalWork made for the project (its "files" folder) goes by the project's name.
+    const name = await pathWithin(workspace.path, main) ? workspace.displayName?.trim() || workspace.name : basename(main);
+    const location = await folderLocation(main);
+    const folders = await Promise.all((details.localFolders ?? []).map(async folder => {
+      const available = await stat(folder.path).then(info => info.isDirectory(), () => false);
+      return { ...folder, name: basename(folder.path), available, location: available ? await folderLocation(folder.path) : { kind: "local" as const } };
+    }));
+    const shared = details.sharedFolders ?? [];
+    const opens = (where: ProjectFolderLocation) => shared.find(folder => sameSharedFolder(folder, where));
+    // Shared folders this computer has not connected: found here already, or to choose.
+    const missing = shared.filter(folder => ![location, ...folders.map(item => item.location)].some(where => sameSharedFolder(folder, where)));
+    const places = missing.length ? await sharedPlaces() : undefined;
+    const removed = new Set(details.removedSharedFolders ?? []);
+    return {
+      main: { path: main, name, location },
+      folders: folders.map(folder => {
+        const reference = opens(folder.location);
+        return reference ? { ...folder, shared: { main: reference.main } } : folder;
+      }),
+      unconnected: await Promise.all(missing.map(async folder => {
+        const found = places && await findSharedFolder(folder, places);
+        return { id: folder.id, kind: folder.kind, ...(folder.kind === "cloud" ? { service: folder.service } : {}), name: folder.name, main: folder.main, address: sharedAddress(folder), ...(found ? { found } : {}), ...(removed.has(folder.id) ? { removed: true as const } : {}) };
+      })),
+    };
+  };
+  // A folder the project shares joins it by itself on a computer that has it, unless it was taken off here: that one waits for Connect.
+  // Only where writes are approved automatically: otherwise its Connect button asks, as it always did.
+  const autoConnecting = new Map<string, Promise<ProjectFolders>>();
+  const connectFoundSharedFolders = (ctx: RequestContext, workspace: WorkspaceInfo, list: ProjectFolders): Promise<ProjectFolders> => {
+    const found = (list.unconnected ?? []).filter(folder => !folder.main && folder.found);
+    if (!found.length || config.readOnly || config.approval.mode !== "auto" || scopeRank(ctx.actor?.scope ?? "viewer") < scopeRank("collaborator")) return Promise.resolve(list);
+    const running = autoConnecting.get(workspace.id);
+    if (running) return running;
+    const run = (async () => {
+      const removed = new Set((await readProjectDetails(workspace.path)).removedSharedFolders ?? []);
+      const paths = found.flatMap(folder => folder.found && !removed.has(folder.id) ? [folder.found] : []);
+      if (!paths.length) return list;
+      await connectProjectFolders(ctx, workspace, paths, true);
+      return projectFolderList(workspace);
+    })().catch((error: unknown) => {
+      console.warn("[project-folders] A shared folder found on this computer could not be connected.", error instanceof Error ? error.message : error);
+      return list;
+    }).finally(() => autoConnecting.delete(workspace.id));
+    autoConnecting.set(workspace.id, run);
+    return run;
+  };
+  addRoute(routes, "GET", "/workspace/:id/project/folders", "client", async (ctx) => {
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    return jsonResponse(await connectFoundSharedFolders(ctx, workspace, await projectFolderList(workspace)));
+  });
+  addRoute(routes, "POST", "/workspace/:id/project/folders", "client", async (ctx) => {
+    ensureWritable(config);
+    requireClientScope(ctx, "collaborator");
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const body = z.object({ paths: z.array(z.string().min(1).max(4096)).min(1).max(30) }).strict().parse(await readJsonBody(ctx.request));
+    await connectProjectFolders(ctx, workspace, body.paths);
+    return jsonResponse(await projectFolderList(workspace));
+  });
+  addRoute(routes, "DELETE", "/workspace/:id/project/folders/:folderId", "client", async (ctx) => {
+    ensureWritable(config);
+    requireClientScope(ctx, "collaborator");
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const removed = (await readProjectDetails(workspace.path)).localFolders?.find(folder => folder.id === ctx.params.folderId);
+    if (!removed) throw new ApiError(404, "project_folder_not_found", "This folder is no longer connected to the project.");
+    await updateProjectLocalFolders(workspace.path, folders => folders.filter(folder => folder.id !== removed.id));
+    // The agent's access ends with the connection; the folder and its files stay as they are.
+    const granted = await authorizedFolders(workspace);
+    const folder = normalizeAuthorizedFolderPath(removed.path);
+    if (granted.includes(folder)) await saveAuthorizedFolders(ctx, workspace, granted.filter(entry => entry !== folder));
+    // A shared folder taken off here stays off here, whatever the next sync brings.
+    const location = await folderLocation(removed.path);
+    const reference = (await readProjectDetails(workspace.path)).sharedFolders?.find(shared => sameSharedFolder(shared, location));
+    if (reference) await updateProjectRemovedSharedFolders(workspace.path, ids => [...ids, reference.id]);
+    // Its owner takes a shared folder off the project for everyone; a colleague only here.
+    const owner = await projectSyncRole(config, workspace.id) !== "member";
+    if (await shareProjectFolders(workspace, owner ? removed.path : undefined)) await noteProjectFoldersChanged(config, workspace.id);
+    return jsonResponse(await projectFolderList(workspace));
+  });
+  // A folder colleagues share, on this computer: where it was found, or the folder the user chose. The shared
+  // project folder becomes this copy's project folder while its own is still empty; otherwise it is connected beside it.
+  addRoute(routes, "POST", "/workspace/:id/project/folders/shared/:folderId", "client", async (ctx) => {
+    ensureWritable(config);
+    requireClientScope(ctx, "collaborator");
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const body = z.object({ path: z.string().min(1).max(4096).optional() }).strict().parse(await readJsonBody(ctx.request));
+    const details = await readProjectDetails(workspace.path);
+    const shared = details.sharedFolders?.find(folder => folder.id === ctx.params.folderId);
+    if (!shared) throw new ApiError(404, "project_folder_not_found", "This folder is no longer shared with the project.");
+    const address = sharedAddress(shared);
+    const path = body.path ?? await findSharedFolder(shared);
+    if (!path) throw new ApiError(409, "project_shared_folder_missing", "This folder is not on this computer yet. Connect the drive or sync it, or choose the folder.", { address });
+    if (!sameSharedFolder(shared, await folderLocation(path)))
+      throw new ApiError(400, "project_shared_folder_mismatch", `This is another folder. Choose ${address} on this computer.`, { address });
+    if (details.removedSharedFolders?.includes(shared.id)) await updateProjectRemovedSharedFolders(workspace.path, ids => ids.filter(id => id !== shared.id));
+    const moved = shared.main && !await holdsProjectData(path) ? await moveLocalProjectFolder(config, workspace, path) : undefined;
+    if (moved) await noteProjectFolderMoved(config, workspace.id);
+    else await connectProjectFolders(ctx, workspace, [path]);
+    return jsonResponse(await projectFolderList(moved ?? workspace));
+  });
+  addRoute(routes, "POST", "/folders/location", "host", async (ctx) => {
+    const body = z.object({ path: z.string().min(1).max(4096) }).strict().parse(await readJsonBody(ctx.request));
+    if (!isAbsolute(body.path)) throw new ApiError(400, "invalid_path", "Choose a folder on this computer.");
+    return jsonResponse(await folderLocation(body.path));
   });
 
   addRoute(routes, "POST", "/workspace/:id/runtime-config/migrate", "client", async (ctx) => {

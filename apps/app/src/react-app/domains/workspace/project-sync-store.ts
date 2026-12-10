@@ -8,6 +8,8 @@ import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 export const useProjectSyncStore = create<{
   states: Record<string, ProjectSyncState>;
   roles: Record<string, "owner" | "member">;
+  /** Whether anyone besides its owner has a synced project: synced alone is not shared. */
+  shared: Record<string, boolean>;
   setOverview: (overview: ProjectSyncOverview) => void;
   /** Ask the poller for the overview now, after a change made here. */
   refresh: () => void;
@@ -17,7 +19,9 @@ export const useProjectSyncStore = create<{
 }>()((set) => ({
   states: {},
   roles: {},
-  setOverview: (overview) => set({ states: overview.states, roles: overview.roles ?? {} }),
+  shared: {},
+  // An older server syncs projects only once they are shared.
+  setOverview: (overview) => set({ states: overview.states, roles: overview.roles ?? {}, shared: overview.shared ?? Object.fromEntries(Object.keys(overview.states).map((id) => [id, true])) }),
   refresh: () => {},
   sharing: null,
   share: (sharing) => set({ sharing }),
@@ -53,7 +57,7 @@ export function useProjectSyncPoller(
   projectsRemoved.current = onProjectsRemoved;
   const forgotten = useRef(new Set<string>());
   useEffect(() => {
-    useProjectSyncStore.setState({ states: {}, roles: {} });
+    useProjectSyncStore.setState({ states: {}, roles: {}, shared: {} });
     revision.current = null;
     contents.current = null;
     forgotten.current = new Set();

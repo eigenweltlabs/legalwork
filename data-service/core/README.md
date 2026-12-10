@@ -44,7 +44,7 @@ src/
   tasks/           tasks, notes and attachments
   projects/        projects and their files, members and content
   wikis/           wikis (projects of their own kind)
-  hub/             the firm's shared skills, workflows, connectors and prompt sets
+  hub/             the firm's shared skills, workflows, connectors, prompt sets and LegalWork apps
   org-policy/      the firm's policy for LegalWork
   team-storage/    the firm's storage connections
   storage/         objects in the object store, and their deletion

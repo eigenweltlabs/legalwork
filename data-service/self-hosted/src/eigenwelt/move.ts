@@ -10,7 +10,7 @@
 // its first change, whose baseline embeds the copied audit rows.
 
 import { sql } from "drizzle-orm";
-import { DATA_EXPORT_DIRECTORY, DATA_EXPORT_TABLES } from "@teameigenweltlabs/data-service-core/contract";
+import { DATA_EXPORT_DIRECTORY, DATA_EXPORT_TABLES, type DataExportPage } from "@teameigenweltlabs/data-service-core/contract";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { objectStore } from "@teameigenweltlabs/data-service-core/storage/object-store";
@@ -47,9 +47,11 @@ const WRITTEN_ONLY_BY_THE_COPY = new Set(["back_office_audit"]);
 async function insertPage(table: string, rows: Record<string, unknown>[], moveKey: MoveKey): Promise<void> {
   if (rows.length === 0) return;
   if (!TABLES.includes(table)) throw new Error(`not a firm-data table: ${table}`);
-  const columns = (await insertableColumns(table)).map(ident).join(", ");
   // Secrets arrive sealed to this run's move key; they are stored sealed with this service's key ring.
   const sealed = rows.map((row) => sealMovedSecret(table, row, moveKey));
+  // Only the columns the rows carry: one Eigenwelt's older version does not have yet takes its default here.
+  const sent = new Set(sealed.flatMap((row) => Object.keys(row)));
+  const columns = (await insertableColumns(table)).filter((column) => sent.has(column)).map(ident).join(", ");
   const grant = WRITTEN_ONLY_BY_THE_COPY.has(table);
   await ownerTransaction(async (client) => {
     await client.query(`ALTER TABLE public.${ident(table)} DISABLE TRIGGER USER`);
@@ -64,13 +66,27 @@ async function insertPage(table: string, rows: Record<string, unknown>[], moveKe
   });
 }
 
+/** One page of a table. A table Eigenwelt's older version does not have yet holds nothing there. */
+async function exportPage(platformUrl: string, table: string, offset: number, moveKey: string): Promise<DataExportPage> {
+  try {
+    return await platform.exportPage(platformUrl, table, offset, moveKey);
+  } catch (error) {
+    if (!(offset === 0 && error instanceof platform.PlatformError && error.status === 400 && error.code === "invalid_request")) throw error;
+    log("data_service_move_table_unknown", { table });
+    return { table, rows: [], objectKeys: [], nextOffset: null };
+  }
+}
+
 /** Serial columns continue after the copied ids. */
 async function advanceSequences(): Promise<void> {
   await ownerTransaction(async (client) => {
+    // Each row names its own schema: Postgres may call pg_get_serial_sequence
+    // before it filters on table_schema, and a catalog table such as pg_proc
+    // is not in public.
     const serials = await client.query<{ table_name: string; column_name: string; sequence: string }>(`
-      SELECT table_name, column_name, pg_get_serial_sequence(format('public.%I', table_name), column_name) AS sequence
+      SELECT table_name, column_name, pg_get_serial_sequence(format('%I.%I', table_schema, table_name), column_name) AS sequence
       FROM information_schema.columns
-      WHERE table_schema = 'public' AND pg_get_serial_sequence(format('public.%I', table_name), column_name) IS NOT NULL`);
+      WHERE table_schema = 'public' AND pg_get_serial_sequence(format('%I.%I', table_schema, table_name), column_name) IS NOT NULL`);
     for (const row of serials.rows) {
       await client.query(`SELECT setval($1, GREATEST((SELECT COALESCE(max(${ident(row.column_name)}), 0) FROM public.${ident(row.table_name)}), 1))`, [row.sequence]);
     }
@@ -94,7 +110,7 @@ export async function moveFirmData(options: { settleMs?: number } = {}): Promise
     let copied = 0;
     while (next !== null) {
       state = requireServiceState();
-      const page = await platform.exportPage(state.platformUrl, table, next, moveKey.publicKey);
+      const page = await exportPage(state.platformUrl, table, next, moveKey.publicKey);
       await insertPage(table, page.rows, moveKey);
       for (const key of page.objectKeys) {
         if ((await store.size(key)) !== null) continue;

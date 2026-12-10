@@ -151,7 +151,8 @@ export function WordWorkspacesScreen() {
 
   const createWorkspace = useMutation({
     mutationFn: (input: { folderPath: string; name: string }) =>
-      client.createLocalWorkspace({ folderPath: input.folderPath, name: input.name, preset: "starter" }),
+      // A project with folder connections: the folder chosen is its main folder.
+      client.createLocalWorkspace({ folders: [{ kind: "local", path: input.folderPath }], name: input.name, preset: "starter" }),
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ["word-addin", "workspaces"] });
       setCreating(false);

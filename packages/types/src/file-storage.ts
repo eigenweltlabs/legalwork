@@ -20,6 +20,18 @@ const smbName = z
   .max(255)
   .regex(/^[^<>:"/\\|?*\x00-\x1f]+$/)
   .refine((v) => !/[. ]$/.test(v) && v !== "." && v !== "..");
+/**
+ * Where a drive connection's folder is, as every computer names it: a network
+ * share (server, share and the path inside it), a sync app's folder (its
+ * service and the path inside it) or, only for this computer, a folder here.
+ * A folder chosen here is sent as `local`; the server stores where it is.
+ */
+export const drivePlaceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("network"), server: z.string().min(1).max(253), share: z.string().min(1).max(1024), path: z.string().max(4096).default("") }),
+  z.object({ kind: z.literal("cloud"), service: z.string().min(1).max(100), path: z.string().max(4096).default("") }),
+  z.object({ kind: z.literal("local"), path: z.string().min(1).max(4096) }),
+]);
+export type DrivePlace = z.infer<typeof drivePlaceSchema>;
 const configSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("oauth"),
@@ -43,6 +55,8 @@ const configSchema = z.discriminatedUnion("kind", [
     encryption: z.enum(["required", "if-offered"]).default("if-offered"),
   }),
   z.object({ kind: z.literal("webdav"), endpoint, username: z.string().default("") }),
+  /** A network drive or a sync app's folder (Tresorit, OneDrive…), or a folder in it, found on each computer. */
+  z.object({ kind: z.literal("drive"), place: drivePlaceSchema }),
   z.object({
     kind: z.literal("s3"),
     endpoint: endpoint.optional(),
@@ -187,8 +201,20 @@ export type StorageTeamStatus = { connected: boolean; canManage: boolean; error?
 export type StorageRoot = {
   id: string;
   name: string;
-  kind: StorageKind | "linked";
+  /**
+   * Drives on this computer (Files page): `firm`, Legal storage; `disk`, a
+   * network drive or a sync app's folder.
+   */
+  kind: StorageKind | "linked" | "firm" | "disk";
   writable: boolean;
+  /** A drive on this computer, or a drive connection's folder here: its folder here. */
+  localPath?: string;
+  /** A `disk` drive's or `drive` connection's service: "Network drive", "Google Drive", "SharePoint"… */
+  service?: string;
+  /** A `disk` sync folder's icon as Finder shows it (its sync app's), a PNG data URL, where this computer has one. */
+  icon?: string;
+  /** The icon is the sync app's: a tile of its own in a transparent margin, rather than a free shape. */
+  appIcon?: boolean;
   revision?: string;
   /** A linked folder already contained in this available connection. Browsers show the source once; tools keep the scoped root. */
   sourceConnectionId?: string;
@@ -206,6 +232,37 @@ export type StorageEntry = {
   webUrl?: string;
   /** Native Google documents open as editable exports with a separate save destination. */
   exported?: boolean;
+  /** A drive on this computer: the Back Office details of the folder's client or matter, or of the project's, for the Files page's columns. */
+  details?: { matter?: string; client?: string; practiceArea?: string };
+  /** A drive on this computer: where the file or folder is here, to open it in its own app. */
+  localPath?: string;
+  /** A drive on this computer: the Back Office client or matter this folder names (a project's own folder: the one in its details), with its name. */
+  link?: FolderLink & { name: string };
+  /** Legal storage: a folder above what is shared with this user, whose name and place only are theirs (limited access). */
+  limited?: boolean;
+  /** Legal storage: shared with anyone besides its owner, the folder itself or a folder it is in (not set on projects' folders). */
+  shared?: boolean;
+  /** Legal storage: what this user may do here (a file: its folder's role). */
+  permission?: "viewer" | "editor" | "manager" | "limited";
+};
+/** The Back Office client or matter a folder on a drive names: projects made in it get that record. */
+export const folderLinkSchema = z.object({
+  directoryId: z.string().min(1).max(200),
+  objectId: z.enum(["clients", "matters"]),
+  recordId: z.string().min(1).max(200),
+}).strict();
+export type FolderLink = z.infer<typeof folderLinkSchema>;
+/** The folder a drive's listing is of: the project it is or is in, and the record it names. */
+export type StorageFolder = {
+  localPath?: string; link?: FolderLink & { name: string };
+  /** The nearest matter and client the folder or the folders above it name: what a new project here gets. */
+  records?: { matter?: FolderLink & { name: string }; client?: FolderLink & { name: string } };
+  /** Legal storage: this user sees only the folder's name and what is shared with them in it; nothing goes in. */
+  limited?: boolean;
+  /** Legal storage: the folder, or one it is in, is shared with anyone besides its owner. */
+  shared?: boolean;
+  /** Legal storage: what this user may do in the folder. */
+  permission?: "viewer" | "editor" | "manager" | "limited";
 };
 // Window navigation transfers retain the source connection, never just its
 // temporary local working path (which would lose read-only/publish semantics).
@@ -213,7 +270,7 @@ export const storageFileSourceSchema = z.object({
   workspaceId: z.string(),
   root: z.object({
     id: z.string(), name: z.string(), writable: z.boolean(),
-    kind: z.enum(["oauth", "smb", "webdav", "s3", "azure", "gcs", "sftp", "ftp", "linked"]),
+    kind: z.enum(["oauth", "smb", "webdav", "drive", "s3", "azure", "gcs", "sftp", "ftp", "linked", "firm", "disk"]),
     revision: z.string().optional(), sourceConnectionId: z.string().optional(), provider: z.string().optional(),
   }),
   file: z.object({
@@ -223,7 +280,14 @@ export const storageFileSourceSchema = z.object({
   }),
 });
 
-export type StoragePage = { entries: StorageEntry[]; nextCursor?: string; truncated?: boolean };
+/** Who may do what with a folder of Legal storage: viewers read, editors also write, managers also share. */
+export type FolderRole = "viewer" | "editor" | "manager";
+export type FolderGrant = { userId: string; role: FolderRole };
+export type FolderSharingInput = { access: "org" | "members"; orgRole: FolderRole; members: FolderGrant[] };
+type FolderAccess = FolderSharingInput & { id: string; name: string; ownerUserId: string };
+/** A folder's sharing at the firm, and what the folders above it pass down (nearest first); `not_synced` before it is there. */
+export type FolderSharing = { state: "ready"; folder: FolderAccess & { permission: FolderRole }; inherited: FolderAccess[] } | { state: "not_synced" };
+export type StoragePage = { entries: StorageEntry[]; nextCursor?: string; truncated?: boolean; folder?: StorageFolder };
 export const storageTransferSchema = z.object({
   path: z.string().min(1).max(4096),
   kind: z.enum(["file", "folder"]),
@@ -259,6 +323,8 @@ export type StorageFilenameSearchPage = StoragePage & { scanned: number; complet
 export type StorageFile = { dataBase64: string; contentType: string; version: string; writable: boolean };
 export type StorageWorkingCopy = {
   localPath: string;
+  /** The same copy's full path on this computer, for the desktop app to open it. */
+  absolutePath?: string;
   contentType: string;
   version: string;
   size: number;

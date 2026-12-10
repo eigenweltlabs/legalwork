@@ -3,12 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { t } from "../../i18n";
-import { pickDirectory, resolveWorkspaceListSelectedId, workspaceSetRuntimeActive, workspaceSetSelected } from "../../app/lib/desktop";
+import { workspaceSetRuntimeActive, workspaceSetSelected } from "../../app/lib/desktop";
 import { isDesktopRuntime } from "../../app/utils";
 import { useLocal } from "../kernel/local-provider";
-import { WelcomePage, type ProjectCreatePhase } from "../domains/onboarding/welcome-page";
-import type { CreateProjectInput } from "../domains/workspace/create-project-modal";
-import { projectErrorMessage } from "../domains/workspace/project-errors";
+import { WelcomePage } from "../domains/onboarding/welcome-page";
+import { onboardingProgress } from "../domains/onboarding/onboarding-steps";
 import { resolveLegalworkConnection } from "./legalwork-connection";
 import { analyticsSurface, captureAnalyticsEvent, discardPendingAnalytics, getStoredAnalyticsConsent } from "../../app/lib/analytics";
 import { captureAppError } from "../../app/lib/app-error";
@@ -18,16 +17,23 @@ import { homeRoute } from "./workspace-routes";
 import { ensureDesktopLocalLegalworkConnection } from "./desktop-local-legalwork";
 import { useBootState } from "./boot-state";
 
-/** First launch creates a named project, then continues the in-app setup. */
+/**
+ * First launch: the welcome screen, then the in-app setup. Setup runs in the
+ * Assistant's project, which every member has: signing in and the shared
+ * settings need a project's engine, and the member's own first project is
+ * made at the end of setup.
+ */
 export function WelcomeRoute() {
   const navigate = useNavigate();
   const local = useLocal();
   const { markRouteReady } = useBootState();
-  const creating = useRef(false);
+  const starting = useRef(false);
   const [client, setClient] = useState<LegalworkServerClient | null>(null);
   const [connectionAttempt, setConnectionAttempt] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    // The welcome form can open while its server connection is being resolved.
+    // The welcome screen can open while its server connection is being resolved.
     markRouteReady();
     let cancelled = false;
     const connect = () => {
@@ -42,16 +48,14 @@ export function WelcomeRoute() {
     window.addEventListener("legalwork-server-settings-changed", connect);
     return () => { cancelled = true; window.removeEventListener("legalwork-server-settings-changed", connect); };
   }, [connectionAttempt, markRouteReady]);
-  const createdProjectId = useRef<string | null>(null);
-  const [createPhase, setCreatePhase] = useState<ProjectCreatePhase | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // Commit consent only after creation succeeds; preserve a previous opt-out.
+  const started = useRef(false);
+  // Commit consent only once setup starts; preserve a previous opt-out.
   const [analyticsEnabled, setAnalyticsEnabled] = useState(() => getStoredAnalyticsConsent() ?? true);
 
   useEffect(() => {
     // React Router may commit navigation after the preferences update. Do not
-    // replace the new project's destination with the returning-user redirect.
-    if (local.prefs.hasCompletedOnboarding && !createdProjectId.current) {
+    // replace the setup's destination with the returning-user redirect.
+    if (local.prefs.hasCompletedOnboarding && !started.current) {
       navigate("/home", { replace: true });
     }
   }, [local.prefs.hasCompletedOnboarding, navigate]);
@@ -63,58 +67,52 @@ export function WelcomeRoute() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleCreateProject = useCallback(async (input: CreateProjectInput) => {
-    if (creating.current || !input.name.trim()) return;
-    creating.current = true;
+  const handleStart = useCallback(async () => {
+    if (starting.current) return;
+    starting.current = true;
     setError(null);
-    setCreatePhase("project");
+    setBusy(true);
     captureAnalyticsEvent("onboarding_started", { surface: analyticsSurface() });
     try {
       if (!client) throw new Error(t("welcome.project_server_unavailable"));
-      const list = await client.createLocalWorkspace({ ...input, preset: "starter" });
-      const createdId = resolveWorkspaceListSelectedId(list);
-      const workspace = list.workspaces.find((item) => item.id === createdId);
-      if (!createdId || !workspace) throw new Error("Created project missing from server response");
-      writeActiveWorkspaceId(createdId);
+      const { workspace: assistant } = await client.mainAssistantWorkspace();
+      const list = await client.listWorkspaces();
+      const workspaces = list.workspaces ?? [];
+      const workspace = workspaces.find((item) => item.id === assistant.id);
+      if (!workspace) throw new Error("Assistant project missing from server response");
+      writeActiveWorkspaceId(workspace.id);
       if (isDesktopRuntime()) {
-        setCreatePhase("engine");
-        await workspaceSetSelected(createdId).catch(() => undefined);
-        await workspaceSetRuntimeActive(createdId).catch(() => undefined);
-        // The project is already saved; startup can be retried by the session route.
-        await ensureDesktopLocalLegalworkConnection({ route: "session", workspace, allWorkspaces: list.workspaces }).catch(() => undefined);
+        await workspaceSetSelected(workspace.id).catch(() => undefined);
+        await workspaceSetRuntimeActive(workspace.id).catch(() => undefined);
+        // Startup can be retried by the session route.
+        await ensureDesktopLocalLegalworkConnection({ route: "session", workspace, allWorkspaces: workspaces }).catch(() => undefined);
       }
-      captureAnalyticsEvent("workspace_created", { source: "onboarding", surface: analyticsSurface() });
       if (!analyticsEnabled) discardPendingAnalytics();
-      createdProjectId.current = createdId;
+      started.current = true;
       local.setPrefs((prev) => ({
         ...prev,
         analyticsEnabled,
         hasCompletedOnboarding: true,
-        onboardingStage: isDesktopRuntime() ? "office" : "ai",
+        onboardingStage: "ai",
       }));
-      navigate(homeRoute(createdId), { replace: true });
+      navigate(homeRoute(workspace.id), { replace: true });
     } catch (error) {
       captureAppError("workspace_create", error);
-      setError(projectErrorMessage(error, true));
+      setError(client ? t("welcome.start_failed") : t("welcome.project_server_unavailable"));
     } finally {
-      creating.current = false;
-      setCreatePhase(null);
+      starting.current = false;
+      setBusy(false);
     }
   }, [analyticsEnabled, client, local, navigate]);
 
   return (
     <WelcomePage
-      client={client}
+      connected={client !== null}
       onRetryConnection={() => setConnectionAttempt((attempt) => attempt + 1)}
-      onCreateProject={handleCreateProject}
-      onPickFolder={isDesktopRuntime() ? async () => {
-        const picked = await pickDirectory({ title: t("projects.location") });
-        return typeof picked === "string" ? picked : null;
-      } : undefined}
-      busy={createPhase !== null}
-      busyPhase={createPhase}
+      onStart={handleStart}
+      busy={busy}
       error={error}
-      totalSteps={isDesktopRuntime() ? 7 : 4}
+      progress={onboardingProgress("welcome", { desktop: isDesktopRuntime(), recorder: true })}
       analyticsEnabled={analyticsEnabled}
       onAnalyticsChange={setAnalyticsEnabled}
     />

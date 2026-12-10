@@ -26,6 +26,7 @@ import { recommendedTier } from "../recorder/recorder-setup";
 import { useRecorderStore, isTranscriptionReady } from "../recorder/recorder-store";
 import { onboardingDemoActive } from "./onboarding-cover";
 import { confirmTranscriptionChoice, TranscriptionChoices, type TranscriptionChoice, type TranscriptionOption } from "./transcription-choice";
+import type { OnboardingProgress } from "./onboarding-steps";
 
 /** How often the step re-probes the OS while something is still missing. */
 const PERMISSION_POLL_MS = 4000;
@@ -45,6 +46,7 @@ type SimState = {
 export function AudioStep(props: {
   feature: RecorderFeature;
   onDone: (result: "enabled" | "background" | "skipped") => void;
+  progress?: OnboardingProgress;
   onBack: () => void;
   /** For the entitlement check — a firm with premium models gets the premium
    *  transcription model offered instead of the free tier. */
@@ -303,6 +305,7 @@ export function AudioStep(props: {
     meetingRequirements={[microphone, ...(sysApplies ? [systemAudio] : []), model]}
     dictationRequirements={[microphone, ...dictationAccess, model]}
     onBack={props.onBack}
+    progress={props.progress}
     onDone={ready => props.onDone(modelDownloading ? "background" : ready ? "enabled" : "skipped")}
   />;
 }

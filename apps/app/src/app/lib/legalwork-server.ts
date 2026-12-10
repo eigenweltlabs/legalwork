@@ -22,7 +22,7 @@ import type { UsageControlAction, UsageControlView } from "@legalwork/types/usag
 import type { OrgPolicyKey } from "@legalwork/types/org-policy";
 import type { OrgPolicyView } from "@legalwork/types/org-policy-view";
 import type { FirmHubSkillFile, FirmHubView } from "@legalwork/types/firm-hub";
-import type { RemoteFolderSelection, ProjectRemoteFolderStatus } from "@legalwork/types/workspace";
+import type { RemoteFolderSelection, ProjectRemoteFolder, ProjectRemoteFolderStatus, ProjectFolders, ProjectFolderLocation, ProjectFolderAccessGap, ProjectFolderInput, ProjectFolderStatus } from "@legalwork/types/workspace";
 import type { SearchSourceReference, SearchSourcePage } from "@legalwork/types/search";
 import type { ContentSearchResponse } from "@legalwork/types/search";
 import type { JevSearchProgress, JevSearchResults } from "@legalwork/types/corpus";
@@ -42,7 +42,9 @@ import type { SystemOneConfiguration, SystemOneOptions, SystemOneProviderInput, 
 import type { DesktopActivitySample, CaptureAction, CaptureState, CaptureProposal, GuidelineRuleSuggestions, WorkdayModel, StopwatchAction, StopwatchState } from "@legalwork/types/time-capture";
 import type { OcrServerInput, OcrSettingsView } from "@legalwork/types/ocr";
 import { serverSentEvents, syncPokeOf, type LiveSubscriptionRequest, type SyncPoke } from "@legalwork/types/sync-events";
-import type { StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
+import { AppBundleSchema, AppListSchema, AppRegisterResultSchema, AppSummarySchema, FirmAppListSchema, type AppLogInput, type AppMountReport } from "@legalwork/types/apps";
+import type { FolderLink, FolderSharing, FolderSharingInput, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
+import type { DmsActivityEntry, DmsRevision, DmsTrashItem } from "@legalwork/types/legal-storage";
 import type { ConnectorStatus, ConnectorConnect, ConnectorFlow, ConnectorOAuthClient, ConnectorOAuthClientInput } from "@legalwork/types/connectors";
 import { storageTransferEventSchema, type StorageInput, type StorageTeamStatus, type StorageWorkingCopy, type StorageConnection, type StorageRoot, type StoragePage, type StorageFilenameSearch, type StorageFilenameSearchPage, type StorageFile, type StorageTransfer, type StorageTransferProgress } from "@legalwork/types/file-storage";
 import type { DeletedWiki, WikiGraphResponse, WikiCreateInput, WikiDocument, WikiEntry, WikiEntryOperation, WikiPage, WikiRegistration, WikiRevision, WikiSnapshot, WikiSyncStatus, WikiTrashEntry, WikiUpdateInput, WikiVault, WikiTeamOverview, WikiSharingInput } from "@legalwork/types/wiki";
@@ -1761,7 +1763,29 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
   };
 
   return {
-    backOffice: (path = "", options: { method?: string; body?: unknown; team?: boolean; timeoutMs?:number } = {}) => requestJson<unknown>(baseUrl, `/back-office${path}${path.includes("?") ? "&" : "?"}scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: options.timeoutMs ?? timeouts.binary, identifyTransportError: true }),
+    /** `app`: the registered app the call comes through; the server journals its writes as that app's. */
+    backOffice: (path = "", options: { method?: string; body?: unknown; team?: boolean; timeoutMs?:number; app?: string } = {}) => requestJson<unknown>(baseUrl, `/back-office${path}${path.includes("?") ? "&" : "?"}scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}${options.app ? `&app=${encodeURIComponent(options.app)}` : ""}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: options.timeoutMs ?? timeouts.binary, identifyTransportError: true }),
+    // LegalWork Apps: the registry of the native server (apps/server/src/apps).
+    listApps: async () => AppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps", { token, hostToken, timeoutMs: timeouts.config })).apps,
+    /** The saved apps and the previews that wait for the member to save them. */
+    listAppsAndDrafts: async () => AppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps", { token, hostToken, timeoutMs: timeouts.config })),
+    saveAppDraft: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/save`, { token, hostToken, method: "POST", timeoutMs: timeouts.config })).app),
+    /** The member's own name for their app: the saved app and its preview carry it from then on. */
+    renameApp: async (id: string, name: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/rename`, { token, hostToken, method: "POST", body: { name }, timeoutMs: timeouts.config })).app),
+    discardAppDraft: (id: string) => requestJson<{ ok: boolean }>(baseUrl, `/apps/${encodeURIComponent(id)}/draft`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
+    /** Checks a folder of a project and shows it as a preview. A folder that does not pass comes back as `ok: false` with what to fix. */
+    registerApp: async (input: { path: string; workspaceId: string; sessionId?: string }) => AppRegisterResultSchema.parse(await requestJson<unknown>(baseUrl, "/apps/register", { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.binary })),
+    appBundle: async (id: string, draft = false) => AppBundleSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/bundle${draft ? "?draft=1" : ""}`, { token, hostToken, timeoutMs: timeouts.binary })),
+    removeApp: (id: string) => requestJson<{ ok: true }>(baseUrl, `/apps/${encodeURIComponent(id)}`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
+    reportAppMount: async (id: string, report: AppMountReport) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/report`, { token, hostToken, method: "POST", body: report, timeoutMs: timeouts.config })).app),
+    // What an app's frame asks for through its bridge, besides Back Office records: the app's own routes, which hold it to its app.json.
+    appData: (id: string, path: string, options: { method?: string; body?: unknown } = {}) =>
+      requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/data${path}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: timeouts.binary, identifyTransportError: true }),
+    appLog: async (id: string, input: AppLogInput) => { await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/log`, { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.config }); },
+    firmApps: async () => FirmAppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps/firm", { token, hostToken, timeoutMs: timeouts.accountRead })),
+    setFirmAppAdded: async (hubId: string, added: boolean) => FirmAppListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/firm/${encodeURIComponent(hubId)}`, { token, hostToken, method: "POST", body: { added }, timeoutMs: timeouts.accountRead })),
+    shareApp: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/share`, { token, hostToken, method: "POST", timeoutMs: timeouts.accountRead })).app),
+    unshareApp: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/share`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.accountRead })).app),
     downloadTimesheetAdjustment: (id: string, scope: string) => requestBinary(baseUrl, `/back-office/timesheet/adjustments/${encodeURIComponent(id)}/document?scope=${encodeURIComponent(scope)}`, { token, hostToken, timeoutMs: timeouts.binary }),
     downloadBackOfficeFile: (recordId: string, fieldId: string, fileId: string, options: { team?: boolean; eventId?: string } = {}) => requestBinary(baseUrl, `/back-office/records/${encodeURIComponent(recordId)}/files/${encodeURIComponent(fieldId)}/${encodeURIComponent(fileId)}?scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}${options.eventId ? `&eventId=${encodeURIComponent(options.eventId)}` : ""}`, { token, hostToken, timeoutMs: timeouts.binary }),
     uploadBackOfficeFile: (recordId: string, fieldId: string, name: string, data: ArrayBuffer, objectId: string) => requestJson<unknown>(baseUrl, `/back-office/records/${encodeURIComponent(recordId)}/files/${encodeURIComponent(fieldId)}?scope=auto`, { token, hostToken, method: "POST", body: { name, dataBase64: arrayBufferToBase64(data), objectId }, timeoutMs: timeouts.binary }),
@@ -2050,7 +2074,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     getProjectDetails: (workspaceId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken }),
     updateProjectDetails: (workspaceId: string, payload: { revision: number; fields: ProjectField[] }) =>
       requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken, method: "PATCH", body: payload }),
-    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean }) =>
+    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; folders?: ProjectFolderInput[] }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/local", {
         token,
         hostToken,
@@ -2709,10 +2733,33 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       requestJson<{ connection: StorageConnection }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/team`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
     setTeamStorageInstalled: (workspaceId: string, id: string, installed: boolean) =>
       requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/installation`, { token, hostToken, method: "POST", body: { installed }, timeoutMs: 30_000 }),
-    projectFolderSources: () => requestJson<{ sources: (Omit<RemoteFolderSelection, "path"> & { name: string })[]; error?: string }>(baseUrl, "/storage/project-sources", { token, hostToken, timeoutMs: 60_000 }),
-    projectRemoteFolders: (workspaceId: string) => requestJson<{ revision: number; initialization: string; folders: ProjectRemoteFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders`, { token, hostToken, timeoutMs: 120_000 }),
+    projectFolderSources: () => requestJson<{ sources: (Omit<RemoteFolderSelection, "path"> & { name: string; provider?: string })[]; error?: string }>(baseUrl, "/storage/project-sources", { token, hostToken, timeoutMs: 60_000 }),
+    projectRemoteFolders: (workspaceId: string) => requestJson<{ revision: number; initialization: string; folders: ProjectRemoteFolderStatus[]; removed?: ProjectRemoteFolder[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders`, { token, hostToken, timeoutMs: 120_000 }),
     linkProjectFolders: (workspaceId: string, revision: number, folders: RemoteFolderSelection[]) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders`, { token, hostToken, method: "POST", body: { revision, folders }, timeoutMs: 120_000 }),
+    reconnectProjectFolder: (workspaceId: string, folderId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders/${encodeURIComponent(folderId)}/connect`, { token, hostToken, method: "POST", body: {}, timeoutMs: 30_000 }),
     unlinkProjectFolder: (workspaceId: string, revision: number, folderId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders/${encodeURIComponent(folderId)}`, { token, hostToken, method: "DELETE", body: { revision }, timeoutMs: 30_000 }),
+    projectFolders: (workspaceId: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders`, { token, hostToken, timeoutMs: 30_000 }),
+    connectProjectFolders: (workspaceId: string, paths: string[]) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders`, { token, hostToken, method: "POST", body: { paths }, timeoutMs: 30_000 }),
+    connectSharedProjectFolder: (workspaceId: string, folderId: string, path?: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/shared/${encodeURIComponent(folderId)}`, { token, hostToken, method: "POST", body: path ? { path } : {}, timeoutMs: 30_000 }),
+    disconnectProjectFolder: (workspaceId: string, folderId: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/${encodeURIComponent(folderId)}`, { token, hostToken, method: "DELETE", timeoutMs: 30_000 }),
+    folderLocation: (path: string) => requestJson<ProjectFolderLocation>(baseUrl, "/folders/location", { token, hostToken, method: "POST", body: { path }, timeoutMs: 30_000 }),
+    /** A project's folder connections (layout 2); `layout: "legacy"` for projects made before them. */
+    projectFolderConnections: (workspaceId: string) => requestJson<{ layout: 2 | "legacy"; folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2`, { token, hostToken, timeoutMs: 30_000 }),
+    addProjectFolderConnection: (workspaceId: string, folder: ProjectFolderInput) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2`, { token, hostToken, method: "POST", body: { folder }, timeoutMs: 120_000 }),
+    removeProjectFolderConnection: (workspaceId: string, connectionId: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}`, { token, hostToken, method: "DELETE", timeoutMs: 30_000 }),
+    shareProjectFolderConnection: (workspaceId: string, connectionId: string, shared: boolean) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}`, { token, hostToken, method: "PATCH", body: { shared }, timeoutMs: 30_000 }),
+    makeMainProjectFolderConnection: (workspaceId: string, connectionId: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/main`, { token, hostToken, method: "POST", timeoutMs: 30_000 }),
+    /** Uploads the folder into a new Legal storage folder; the connection shows `copying` until done. */
+    copyProjectFolderToLegalStorage: (workspaceId: string, connectionId: string, input: { parentId: string | null; name: string }) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/copy-to-legal-storage`, { token, hostToken, method: "POST", body: input, timeoutMs: 3_600_000 }),
+    /** Lets the files deleted here go from the Legal storage folder too (to its Trash); sync held them back. */
+    /** A colleague's folder on a drive: where it is on this computer, chosen or confirmed here. */
+    chooseProjectFolderHere: (workspaceId: string, connectionId: string, path: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/here`, { token, hostToken, method: "POST", body: { path }, timeoutMs: 30_000 }),
+    allowProjectFolderDeletions: (workspaceId: string, connectionId: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/allow-deletions`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
+    syncProjectFolderConnections: (workspaceId: string) => requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/sync`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
+    /** Who of the project's people (or of `userIds`, people not saved yet) cannot open its shared Legal storage folders. */
+    projectFolderAccess: (workspaceId: string, userIds?: string[]) => requestJson<{ gaps: ProjectFolderAccessGap[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/access${userIds ? `?${new URLSearchParams({ userIds: userIds.join(",") })}` : ""}`, { token, hostToken, timeoutMs: 60_000 }),
+    /** Where a project's notes are: a project with folder connections keeps them in `notesFolder` (absolute); others in `Notes` of their folder. */
+    projectSetup: (workspaceId: string) => requestJson<{ notesFolder?: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/setup`, { token, hostToken, timeoutMs: 30_000 }),
     storageRoots: (workspaceId: string) =>
       requestJson<{ roots: StorageRoot[]; unavailableRoots?: StorageRoot[]; teamError?: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/roots`, { token, hostToken, timeoutMs: 30_000 }),
     storageChildren: (workspaceId: string, id: string, path: string, cursor?: string) =>
@@ -2729,6 +2776,31 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       requestJson<{ path: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/local-copy`, { token, hostToken, method: "POST", body: { localPath, targetPath }, timeoutMs: 900_000 }),
     writeStorageFile: (workspaceId: string, id: string, path: string, data: Blob | ArrayBuffer, contentType: string, version?: string) =>
       requestStorageUpload(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/content?${new URLSearchParams({ path, ...(version ? { version } : {}) })}`, data, contentType, token, hostToken, version ? "PUT" : "POST"),
+    setStorageFolderLink: (workspaceId: string, id: string, path: string, record: FolderLink | null) =>
+      requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-link`, { token, hostToken, method: "PUT", body: { path, record }, timeoutMs: 90_000 }),
+    folderSharing: (workspaceId: string, id: string, path: string) =>
+      requestJson<FolderSharing>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-sharing?${new URLSearchParams({ path })}`, { token, hostToken, timeoutMs: 60_000 }),
+    saveFolderSharing: (workspaceId: string, id: string, path: string, input: FolderSharingInput) =>
+      requestJson<FolderSharing>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-sharing`, { token, hostToken, method: "PUT", body: { path, ...input }, timeoutMs: 60_000 }),
+    /** Legal storage: a file's versions. */
+    legalStorageVersions: (workspaceId: string, path: string) =>
+      requestJson<{ fileId: string; revisions: DmsRevision[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions?${new URLSearchParams({ path })}`, { token, hostToken, timeoutMs: 60_000 }),
+    /** Legal storage: makes an earlier version the current one, as a new version. */
+    restoreLegalStorageVersion: (workspaceId: string, path: string, revision: number) =>
+      requestJson<{ revision: DmsRevision }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions/restore`, { token, hostToken, method: "POST", body: { path, revision }, timeoutMs: 120_000 }),
+    /** Legal storage: saves a version to a read-only copy on this computer, to open it. */
+    /** Legal storage: a file to open in its own app, from its folder synced to this computer; saving it there makes a new version. */
+    openLegalStorageFileHere: (workspaceId: string, path: string) =>
+      requestJson<{ localPath: string; readOnly: boolean }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/open-local`, { token, hostToken, method: "POST", body: { path }, timeoutMs: 900_000 }),
+    openLegalStorageVersion: (workspaceId: string, path: string, revision: number) =>
+      requestJson<{ localPath: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions/open`, { token, hostToken, method: "POST", body: { path, revision }, timeoutMs: 900_000 }),
+    /** Legal storage: who did what in a folder and everything in it, newest first, a page at a time (its managers). */
+    legalStorageActivity: (workspaceId: string, path: string, cursor?: string) =>
+      requestJson<{ entries: DmsActivityEntry[]; nextCursor: string | null }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/activity?${new URLSearchParams({ path, ...(cursor ? { cursor } : {}) })}`, { token, hostToken, timeoutMs: 60_000 }),
+    legalStorageTrash: (workspaceId: string) =>
+      requestJson<{ items: DmsTrashItem[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/trash`, { token, hostToken, timeoutMs: 60_000 }),
+    restoreLegalStorageTrashItem: (workspaceId: string, item: Pick<DmsTrashItem, "kind" | "id">) =>
+      requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/trash/restore`, { token, hostToken, method: "POST", body: { kind: item.kind, id: item.id }, timeoutMs: 120_000 }),
     createStorageFolder: (workspaceId: string, id: string, path: string) =>
       requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folders`, { token, hostToken, method: "POST", body: { path }, timeoutMs: 90_000 }),
     deleteStorageFile: (workspaceId: string, id: string, path: string) =>
@@ -2964,6 +3036,8 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     updateAssistantProfile: (profile: AssistantProfile) => requestJson<{ profile: AssistantProfile }>(baseUrl, "/assistant/profile", { token, hostToken, method: "PATCH", body: profile }),
     // Explicit initialization can check, recover and create a chat. Its engine
     // calls each have a 10s deadline; don't race that deadline in the renderer.
+    /** The Assistant's project, without a chat: setup runs in it before the member's first project. */
+    mainAssistantWorkspace: () => requestJson<{ workspace: LegalworkWorkspaceInfo }>(baseUrl, "/assistant/workspace", { token, hostToken, method: "POST", timeoutMs: 30_000 }),
     mainAssistantCurrent: (projectFields?: ProjectField[]) => requestJson<{ workspace: LegalworkWorkspaceInfo; day: { date: string; sessionId: string }; profile: AssistantProfile }>(baseUrl, "/assistant/current", { token, hostToken, method: "POST", body: { projectFields }, timeoutMs: 30_000 }),
     mainAssistantHistory: (before?: string, limit = 14, after?: string) => requestJson<{ days: { date: string; sessionId: string }[]; nextBefore: string | null }>(baseUrl, `/assistant/history?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}${after ? `&after=${encodeURIComponent(after)}` : ""}`, { token, hostToken }),
     scheduledTasks: () => requestJson<{ tasks: ScheduledTask[] }>(baseUrl, "/scheduled-tasks", { token, hostToken }),

@@ -11,8 +11,9 @@ import {
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import type { ProjectDetails, ProjectField, ProjectRemote } from "@legalwork/types/workspace";
-import { projectRemoteSchema, projectFieldsSchema, projectFieldValueSchema } from "./project-schema.js";
+import type { ProjectDetails, ProjectField, ProjectFolder, ProjectLocalFolder, ProjectSharedFolder, ProjectRemote, ProjectRemoteFolder } from "@legalwork/types/workspace";
+import { projectFolderSchema, SHARED_FOLDER_CONNECTION } from "./project-schema.js";
+import { projectLocalFolderSchema, projectSharedFolderSchema, projectRemoteSchema, projectFieldsSchema, projectFieldValueSchema } from "./project-schema.js";
 import { ApiError } from "./errors.js";
 import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "./runtime-opencode-config-store.js";
 import { keepProjectStateDownloaded } from "./project-availability.js";
@@ -40,6 +41,11 @@ const detailsSchema = z.object({
   personalizationPrompt: z.string().max(MAX_CUSTOM_INSTRUCTIONS_LENGTH).optional(),
   syncProjectId: z.string().uuid().optional(),
   remote: projectRemoteSchema.optional(),
+  localFolders: z.array(projectLocalFolderSchema).max(30).optional(),
+  sharedFolders: z.array(projectSharedFolderSchema).max(30).optional(),
+  removedSharedFolders: z.array(z.string().uuid()).max(30).optional(),
+  layout: z.literal(2).optional(),
+  folders: z.array(projectFolderSchema).max(30).optional(),
 });
 const patchSchema = z.object({
   revision: z.number().int().nonnegative(),
@@ -261,4 +267,61 @@ export async function updateProjectRemote(root: string, remote: ProjectRemote, r
       throw new ApiError(409, "project_changed", "This project changed. Reload before saving.");
     return { ...current, remote: value };
   });
+}
+
+/** An emptied list is kept, so the next sync tells colleagues the references are gone. */
+export async function updateProjectSharedFolders(root: string, change: (folders: ProjectSharedFolder[]) => ProjectSharedFolder[]) {
+  return writeProjectDetails(root, (current) => ({ ...current, sharedFolders: z.array(projectSharedFolderSchema).max(30).parse(change(current.sharedFolders ?? [])) }));
+}
+
+/** Further folders on this computer stay with this computer's copy of the project; sync never carries them. */
+export async function updateProjectLocalFolders(root: string, change: (folders: ProjectLocalFolder[]) => ProjectLocalFolder[] | Promise<ProjectLocalFolder[]>) {
+  return writeProjectDetails(root, async (current) => {
+    const folders = z.array(projectLocalFolderSchema).max(30, "Connect up to 30 folders.").parse(await change(current.localFolders ?? []));
+    return { ...current, localFolders: folders.length ? folders : undefined };
+  });
+}
+
+/** Shared folders and storage links taken off this computer's copy, by id: they wait for Connect there and never come back by themselves. Only on this computer. */
+export async function updateProjectRemovedSharedFolders(root: string, change: (ids: string[]) => string[]) {
+  return writeProjectDetails(root, (current) => {
+    const ids = [...new Set(change(current.removedSharedFolders ?? []))].slice(-30);
+    return { ...current, removedSharedFolders: ids.length ? ids : undefined };
+  });
+}
+
+/**
+ * The project's storage links this computer uses: every one but those taken
+ * off here. A folder on a drive or in a sync app opens where this computer
+ * has it, through no connector: it is no storage link.
+ */
+export function projectLinkedFolders(details: Pick<ProjectDetails, "remote" | "removedSharedFolders">): ProjectRemoteFolder[] {
+  const removed = new Set(details.removedSharedFolders ?? []);
+  return (details.remote?.folders ?? []).filter((folder) => !removed.has(folder.id) && folder.connectionId !== SHARED_FOLDER_CONNECTION);
+}
+
+/**
+ * A layout 2 project's folder connections, main first. Its connections to
+ * connected storage are its storage links too (`remote.folders`, same ids),
+ * so the agent's online storage tools reach them as any linked folder.
+ */
+export async function updateProjectFolders(root: string, change: (folders: ProjectFolder[]) => ProjectFolder[]) {
+  return writeProjectDetails(root, (current) => withConnections(current, change(current.folders ?? [])));
+}
+
+function withConnections(current: ProjectDetails, input: ProjectFolder[]): ProjectDetails {
+  const folders = z.array(projectFolderSchema).max(30, "Connect up to 30 folders.").parse(input);
+  const links = folders.flatMap((folder) => folder.remote && folder.remote.connectionId !== SHARED_FOLDER_CONNECTION ? [{ ...folder.remote, id: folder.id }] : []);
+  return { ...current, layout: 2, folders, ...(links.length || current.remote ? { remote: { version: 1, folders: links, initialization: current.remote?.initialization ?? "none" } } : {}) };
+}
+
+/**
+ * A legacy project's record becomes one with folder connections, in one
+ * write: its further folders and colleagues' folder references are
+ * connections now, kept as they were only in its backup
+ * (project-legacy-migration.ts). One that is layout 2 already stays so.
+ */
+export async function convertProjectToConnections(root: string, folders: ProjectFolder[]) {
+  return writeProjectDetails(root, (current) => current.layout === 2 ? current
+    : withConnections({ ...current, localFolders: undefined, sharedFolders: undefined }, folders));
 }

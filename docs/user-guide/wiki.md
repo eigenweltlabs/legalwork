@@ -63,6 +63,16 @@ To contribute outside legal research, ask the assistant to suggest a specific us
 
 This setting does not give a project access to a wiki, change sharing permissions or permit deleting pages. **Project access** still controls which projects may use the wiki, and read-only permissions still apply. Chats inside the wiki can edit directly. Changing this setting affects the next agent contribution or revision; it does not automatically publish existing pending drafts. Human edits to a draft remain pending until **Save to wiki**.
 
+### Give the wiki's agent folders
+
+A chat inside the wiki can also work with further folders, such as the wiki's sources, like a project's folders:
+
+1. Open the wiki's **Settings**, then the **Agent access** tab.
+2. Under **Folders**, choose **Add folder…** and pick a folder in LegalStorage, on a drive or in a sync app, in connected storage, or on this computer. A whole drive works too.
+3. Choose **Save**.
+
+The wiki's agent is told about these folders, looks there for material you refer to, and reads and writes them without asking, within your own rights there. Remove a folder with **×**, then **Save**. A folder inside the wiki is not needed: the wiki's own folder is always the agent's. Project access stays separate: a wiki chat still asks before it reads a project.
+
 ## Share and recover
 
 Wiki settings can share with the firm or selected members when the firm's service supports independent wiki sharing. Only the owner changes access. Members join into a local folder. Saved changes sync with revision checks; overlapping edits retain a conflict copy. Signing out or losing access stops shared access. Stopping sharing leaves the owner's local folder intact.

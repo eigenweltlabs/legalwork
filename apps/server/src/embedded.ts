@@ -2,6 +2,7 @@ import { stopManagedOpencodeService } from "./managed-opencode-service.js";
 import { completeProjectMigrationProgress, localProjectReferenceRoots, localProjectsDirectory, prepareLocalProjects } from "./project-storage.js";
 import { updateMigrationProgress } from "./migration-progress.js";
 import { projectSessionMovesPending } from "./project-storage-sessions.js";
+import { migrateLegacyProjects } from "./project-legacy-migration.js";
 import { persistServerWorkspaceState } from "./routes/workspaces.js";
 /**
  * Single entry point for embedding the LegalWork server in-process.
@@ -327,6 +328,8 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     }
     engineStarted();
     await completeProjectMigrationProgress(config);
+    // Projects made before folder connections move to them once, in the background (project-legacy-migration.ts).
+    void migrateLegacyProjects(config);
   } }).catch(async (error: unknown) => {
     engineFailed();
     if (config.migrationProgress) updateMigrationProgress(config, { status: "error" });

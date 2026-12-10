@@ -5,6 +5,7 @@ import { z } from "zod";
 import { db } from "../../db/client.ts";
 import { projectMembers, projects } from "../../db/schema.ts";
 import { projectVisible } from "../../projects/access.ts";
+import { ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../projects/sharing.ts";
 import {
   assertProjectSharing,
   checkedMemberIds,
@@ -104,7 +105,11 @@ const CreateSchema = z.object({
   personalizationPrompt: ProjectPersonalizationSchema.optional(),
   scope: ProjectScopeSchema,
   access: ProjectAccessSchema,
+  orgRole: ProjectRoleSchema.default("editor"),
   memberIds: MemberIdsSchema.default([]),
+  members: ProjectMembersSchema.optional(),
+  /** 2: a record with folder connections; set here, never changed. */
+  layout: z.literal(2).nullable().optional(),
 });
 
 /**
@@ -117,7 +122,7 @@ async function POSTWithDatabase(req: Request) {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
     const body = parseOrThrow(CreateSchema, await readIntakeJson(req), "project");
-    const memberIds = await checkedMemberIds(caller.orgId, caller.userId, body.memberIds);
+    const members = await requestedMembers(caller.orgId, caller.userId, body) ?? [];
 
     const [existing] = await db.select().from(projects).where(eq(projects.id, body.id)).limit(1);
     if (existing && existing.kind !== "project") throw new IntakeError(409, "duplicate", "that project id is taken");
@@ -142,6 +147,8 @@ async function POSTWithDatabase(req: Request) {
       personalizationPrompt: body.scope.metadata ? body.personalizationPrompt ?? null : null,
       scope: body.scope,
       access: body.access,
+      orgRole: body.orgRole,
+      layout: body.layout ?? null,
       fieldTimes: Object.fromEntries([
         ["name", stamp],
         ["remote", stamp],
@@ -167,9 +174,7 @@ async function POSTWithDatabase(req: Request) {
         // A colliding ID can be hidden by RLS; do not read it with service privileges.
         if (inserted.length === 0) throw new IntakeError(409, "duplicate", "that project id is taken");
       }
-      if (memberIds.length > 0) {
-        await tx.insert(projectMembers).values(memberIds.map((userId) => ({ projectId: body.id, userId })));
-      }
+      if (members.length > 0) await tx.insert(projectMembers).values(members.map((member) => ({ projectId: body.id, ...member })));
     });
 
     const created = await loadVisibleProject(caller, body.id);

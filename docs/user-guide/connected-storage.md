@@ -4,7 +4,9 @@ Open in LegalWork: [File storage](legalwork://app/settings/extensions/storage).
 
 ## Add a connection
 
-Open **Settings > Integrations > Files & storage**. Select a provider and choose **Connect**, enter its location and credentials or complete its sign-in flow, choose read-only or write access as appropriate, and test the connection. A successful test confirms that the root can be listed; it does not prove write permission. Enabled connections appear as named roots in Memory Drive and under **Installed** in Integrations. Select an installed connection and choose **Manage** to edit it, or **Add another connection** to create a separate named source.
+Open **App library > Integrations > Files & storage**. Select a provider and choose **Connect**, enter its location and credentials or complete its sign-in flow, choose read-only or write access as appropriate, and test the connection. A successful test confirms that the root can be listed; it does not prove write permission. Enabled connections appear as named roots in Memory Drive and under **Installed** in Integrations. Select an installed connection and choose **Manage** to edit it, or **Add another connection** to create a separate named source.
+
+A connection you add is available in every project, not only in the project that was open when you added it. It appears under **File integrations** in Memory Drive in each project, and the assistant can use it in any project chat. A folder you connect to one project shows in that project's **Folders** panel, not in Memory Drive. Editing, pausing or disconnecting a connection changes it in every project. If two projects each had a connection with the same name, the later one is shown with a number, such as **Tresorit (2)**; rename or disconnect it under **Manage**. People you share a project with work on their own computer with their own connections; yours are not shared with them.
 
 Account-based storage uses your own sign-in on this device. File-server and bucket connections use the configured server credentials. The current app supports account connections offered in the provider picker as well as SMB, WebDAV, S3-compatible storage, Azure Blob Storage, Google Cloud Storage, SFTP and FTP/FTPS. Available providers and authentication methods can depend on the account and runtime.
 
@@ -19,6 +21,18 @@ Account-based storage uses your own sign-in on this device. File-server and buck
 | FTP/FTPS | Host, account, root path and the supported TLS mode. |
 
 SMB accesses the share directly without mounting it. Access to RA-MICRO folders provides files, not automatic access to its databases or E-Akte registration. Provider permissions continue to apply.
+
+### Drives and sync folders
+
+Network drives (such as **S:**) and sync apps' folders (Tresorit, OneDrive, Nextcloud…) on this computer show in **Files** and under **File integrations** in Memory Drive, and agents use them, once you add them as a connection:
+
+1. Open **Settings > Integrations > Files & storage** and choose **Add**, then **Drive or sync folder**.
+2. Choose one of the drives listed, or **Choose folder…** to pick a folder in one.
+3. Name it, choose read-only or write access, and save.
+
+When you choose a folder on a drive you haven't added for a project, LegalWork asks whether to add that drive as a global integration too. The project uses the folder you chose either way.
+
+The drive then shows once in **Files** and under **File integrations**, and agents in every chat can find and use it, within your own rights there. A drive you have not added is offered only when you choose a folder, such as for a project; agents don't see it. A connection to all of Tresorit opens Tresorit Drive, with all your tresors, where this computer has it; otherwise the tresors synced here. LegalWork stores where the folder is for everyone, such as the share's server and name, or the sync app and the path in it. That way each computer finds it on its own drive letter or in its own sync folder. A folder that is only on this computer stays a personal connection.
 
 ## Browse, search and upload
 
@@ -64,6 +78,8 @@ In the desktop app, Memory Drive can still refresh through LegalWork's local ser
 
 Connections shared by your firm appear alongside your other connections and are marked **Firm managed** on their detail page. Personal connections are marked **My own**. The detail page shows status, ownership and access together, with **File Storage Integration** identifying the connection type. Admins can share a connection and choose whether everyone receives it automatically or members add it themselves with **Add to Memory Drive**. Removing it from one workspace differs from removing the team's connection. Team features depend on sign-in, entitlements and role. Local connection credentials belong to the LegalWork installation running the connection. A separately operated LegalWork server has its own credentials.
 
-When an admin shares a Google Drive, OneDrive or SharePoint location with **Share with team**, only the location and its settings are shared, never the admin's account. Each member signs in with their own account under **Settings > Integrations > Files & storage** and sees the files that account can access.
+When an admin shares a Google Drive, OneDrive or SharePoint location with **Share with team**, only the location and its settings are shared, never the admin's account. Each member signs in with their own account under **App library > Integrations > Files & storage** and sees the files that account can access.
+
+An admin can share a drive or sync folder the same way: choose **Share with team** beside it. Each member's computer finds it where its network drive or sync app has it, so members need the same drive or sync app on their computer. Older LegalWork apps do not show shared drives until they are updated.
 
 Related: [Files](files-documents.md), [Integrations and LegalMemory](integrations.md), [Permissions](settings-privacy.md).

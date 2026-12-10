@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { FirmHubAccess, FirmHubItem, FirmHubKind, FirmHubSkillFile, FirmHubView } from "@legalwork/types/firm-hub";
 
 import { announceSyncChange } from "./app-sync-events.js";
+import { followFirmApps } from "./apps/firm.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { hubGet, hubGetSecret, hubListAll, installSkillFiles, requireHubClient, validateHubFilePath, type EigenweltHubItem } from "./eigenwelt-hub.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
@@ -257,6 +258,10 @@ async function syncOnce(config: ServerConfig): Promise<void> {
   } else {
     await pull(config, runtime, orgId);
   }
+  // The firm's apps follow the same rounds; they have their own module and state (apps/firm.ts).
+  await followFirmApps(config).catch((error) => {
+    console.warn(`[firm-hub] apps not followed: ${error instanceof Error ? error.message : String(error)}`);
+  });
   const after = await fingerprint(config);
   const changes = new Set<Change>();
   if (before.engine !== after.engine) changes.add("engine");

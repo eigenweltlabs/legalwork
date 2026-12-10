@@ -6,6 +6,9 @@ import { sessionDeleteError } from "../../views/session-view-delete";
 import { WorkspaceHeaderTarget } from "../../back-office/time-workspace-header";
 import { timePage } from "../../back-office/time-routes";
 import { BackOfficeWorkspaceTab, useOpenBackOfficeWorkspaceAction } from "../../back-office/back-office-workspace";
+import { useAppPreviewTabs, useOpenAppAction } from "../../apps/app-tab";
+import { useApps } from "../../apps/app-queries";
+import { appPageId } from "../../../shell/workspace-routes";
 import { viewPanelTab } from "../../views/view-reference";
 import { ProjectDashboards } from "../../views/project-dashboards";
 import { workflowsPanelKey } from "../panel/panel-scope";
@@ -14,6 +17,7 @@ import { WorkspaceTabDropTarget } from "../sidebar/workspace-tab-drop-target";
 import { ProjectFileProvider } from "../../workspace/project-file-context";
 import { isSessionListed, useSessionListRevision } from "../sidebar/session-list-visibility";
 import { ProjectFilesPage } from "../../workspace/project-files-page";
+import { ProjectFoldersPanel } from "../../workspace/project-folders-panel";
 import { ProjectSessionsPage } from "../../workspace/project-sessions-page";
 import { workspaceViewRoute } from "../../../shell/workspace-routes";
 import { PanelTabDestinationProvider } from "../panel/panel-tab-destination";
@@ -111,7 +115,6 @@ import { subagentTabLifecycle } from "../panel/subagent-tab-lifecycle";
 import { useSessionActivityStore } from "../status/session-activity-store";
 import { useQueryCacheState } from "../../../infra/query-cache-state";
 import { emptyInteractionSessions, interactionSessionsKey, type InteractionSessions } from "../sync/interaction-state";
-import { WorkspaceFilesPanel } from "../panel/workspace-files-panel";
 import { FileSidebars } from "../panel/file-sidebars";
 import { MemoryDriveIcon } from "../panel/memory-drive-icon";
 import { LegalMemoryFilesPanel } from "../panel/legalmemory-files-panel";
@@ -181,7 +184,7 @@ export type SessionPageSidebarProps = {
   onShowRecorder?: () => void;
   /** Omitted when the firm's plan has no intake, which hides the nav row. */
   onShowTasks?: () => void;
-  activeNav?: "wikis" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "requests" | "back-office" | "time" | null;
+  activeNav?: "wikis" | "apps" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "requests" | "back-office" | "time" | "files" | null;
   workspaceSessionGroups: WorkspaceSessionGroup[];
   selectedWorkspaceId: string;
   selectedSessionId: string | null;
@@ -893,6 +896,8 @@ export function SessionPage(props: SessionPageProps) {
   ], [controlSessionIds, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.workspaceSessionGroups]);
   const showWorkspacePanel = useCallback(() => setCurrentSidePanel("panel"), [setCurrentSidePanel]);
   useOpenBackOfficeWorkspaceAction(props.legalworkServerClient ? props.selectedWorkspaceId : null, backOfficeSessions, showWorkspacePanel);
+  useOpenAppAction(props.legalworkServerClient, props.selectedWorkspaceId, showWorkspacePanel);
+  useAppPreviewTabs(props.legalworkServerClient, props.selectedWorkspaceId || null, showWorkspacePanel);
   const [showDelayedSessionLoadingState, setShowDelayedSessionLoadingState] = useState(false);
 
   // A reload may restore a wiki page focused beside the chat named in the URL.
@@ -1281,17 +1286,18 @@ export function SessionPage(props: SessionPageProps) {
       onResize={setFilesHeaderWidth}
       memory={memoryDrivePanel}
       files={(
-        <WorkspaceFilesPanel
-          active={fileSidebar === "files"}
-          headerTarget={!mobile && filesRailActive ? filesHeaderTarget : null}
-          client={props.legalworkServerClient}
-          workspaceId={props.runtimeWorkspaceId}
-          workspaceRoot={contentRoot}
-          isRemoteWorkspace={false}
-          projectName={props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name}
-          onOpenFile={openWorkspaceFileEntry}
-          onClose={closeFileSidebar}
-        />
+        // Every folder connected to the project, as on its Files page.
+        <ProjectFoldersPanel onOpenStorageFile={openStorageFile} local={{
+          active: fileSidebar === "files",
+          headerTarget: !mobile && filesRailActive ? filesHeaderTarget : null,
+          client: props.legalworkServerClient,
+          workspaceId: props.runtimeWorkspaceId,
+          workspaceRoot: contentRoot,
+          isRemoteWorkspace: false,
+          projectName: props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name,
+          onOpenFile: openWorkspaceFileEntry,
+          onClose: closeFileSidebar,
+        }} />
       )}
     />
   );
@@ -1313,6 +1319,9 @@ export function SessionPage(props: SessionPageProps) {
     </Button>
   );
 
+  // On an app's own page the title bar names the app; on /apps, the library.
+  const openAppId = props.sidebar.activeNav === "apps" ? appPageId(location.pathname) : null;
+  const openApp = useApps(openAppId ? props.legalworkServerClient ?? null : null).apps.find((app) => app.id === openAppId);
   const windowTitle = props.projectPage ? `${workspaceName} · ${projectViewLabel(props.projectPage)}`
     : props.homePage ? t("home.nav_label")
     : props.projectsPage ? t("projects.plural")
@@ -1325,6 +1334,7 @@ export function SessionPage(props: SessionPageProps) {
     : props.sidebar.activeNav === "tasks" ? t("sidebar.tasks")
     : props.sidebar.activeNav === "wikis" ? wikiWorkspace?.name ?? t("wiki.title")
     : props.sidebar.activeNav === "evals" ? t("sidebar.evals")
+    : props.sidebar.activeNav === "apps" ? openApp?.name ?? t("apps.title")
     : props.sidebar.activeNav === "extensions" ? t("extensions.title")
     : showWorkspaceSetupEmptyState ? t("session.create_or_connect_workspace")
     : workspaceName || selectedSessionTitle || t("session.default_title");
@@ -1454,7 +1464,8 @@ export function SessionPage(props: SessionPageProps) {
           assistantGreetingUnread={props.sidebar.assistantGreetingUnread}
           assistantDisabled={props.sidebar.assistantDisabled}
           onShowProjects={props.sidebar.onShowProjects}
-          activeNav={props.sidebar.activeNav}
+          // Nothing on the rail lights up for the App library; a pinned app lights up on its own page, from the address.
+          activeNav={props.sidebar.activeNav === "apps" ? null : props.sidebar.activeNav}
           onReorderWorkspaces={props.sidebar.onReorderWorkspaces}
           onStartResize={startLeftSidebarResize}
         />

@@ -1210,6 +1210,7 @@ const runtimeManager = createRuntimeManager({
       const detail = await recorderService().getRecording(id);
       return detail ? { segments: detail.segments } : null;
     },
+    shareProjectRecordings: (projectId, folder, known, by) => recorderService().shareProjectRecordings(projectId, folder, known, by),
     exportProjectRecording: async (projectId, id, projectRoot) => {
       if (!/^[a-zA-Z0-9_-]+$/.test(id)) return false;
       const linked = (await recorderService().listRecordings()).some((recording) => recording.id === id && recording.projectIds?.includes(projectId));

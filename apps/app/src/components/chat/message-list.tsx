@@ -7,6 +7,8 @@ import { WikiSuggestionCard, useWikiSuggestions } from "@/react-app/domains/wiki
 import { useProjectFiles } from "@/react-app/domains/workspace/project-file-context";
 import { copyMessageWithAttachments } from "@/react-app/domains/session/surface/composer/attachment-clipboard";
 import { ViewToolCard } from "@/react-app/domains/views/view-tool-card";
+import { AppBuildCard } from "@/react-app/domains/apps/app-build-card";
+import { APP_BUILD_TOOLS } from "@/react-app/domains/apps/app-build-part";
 import { useViewGenerations } from "@/react-app/domains/views/use-view-generations";
 import { useRequestOpenTask } from "@/react-app/domains/session/panel/panel-tab-destination";
 import { AssistantFileCard, AssistantLinkedFileCards, AssistantSharedFileCard, AssistantTypingBubble } from "./assistant-chat-cards";
@@ -198,6 +200,7 @@ class ToolMessage extends React.Component<ToolMessageProps, { failed: boolean }>
 
 const ToolMessageInner = ({ part }: ToolMessageProps) => {
   if (part.type === "dynamic-tool" && ["view_create", "view_update", "view_read"].includes(part.toolName)) return <ViewToolCard part={part} />;
+  if (part.type === "dynamic-tool" && APP_BUILD_TOOLS.includes(part.toolName)) return <AppBuildCard part={part} />;
   if (isBashToolPart(part)) {
     return <BashTool part={part} />
   }
@@ -483,6 +486,7 @@ const AssistantMessage = React.memo(
             if (group.kind === "calculation") return <CalculationToolCard key={group.part.toolCallId} part={group.part} />;
             if (group.kind === "wiki-suggestion") return <WikiSuggestionCard key={group.part.toolCallId} part={group.part} />;
             if (group.kind === "view") return <ViewToolCard key={group.part.toolCallId} part={group.part} />;
+            if (group.kind === "app-build") return <AppBuildCard key={group.part.toolCallId} part={group.part} />;
 
             if (group.kind === "file") {
               return (

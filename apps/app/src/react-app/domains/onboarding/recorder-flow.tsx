@@ -11,6 +11,7 @@ import { DictationShortcutControl } from "../settings/pages/dictation-setup-dial
 import { ComposerDictationBar } from "../session/surface/composer/composer-dictation";
 import { appendDictatedText, useComposerDictation } from "../session/surface/composer/use-composer-dictation";
 import { CoverBackButton, CoverSkipButton, OnboardingCover, StepDots } from "./onboarding-cover";
+import type { OnboardingProgress } from "./onboarding-steps";
 
 export type RecorderSetupRequirement = {
   id: string;
@@ -37,6 +38,7 @@ export function RecorderFlow(props: {
   onBack: () => void;
   onDone: (ready: boolean) => void;
   onSetupStart?: () => void;
+  progress?: OnboardingProgress;
 }) {
   const store = useRecorderStore();
   const section = props.feature;
@@ -69,7 +71,7 @@ export function RecorderFlow(props: {
     >
       <div className="flex w-full flex-col items-start gap-7" data-testid={`onboarding-recorder-${section}`}>
         <div>
-          <StepDots step={section === "meetings" ? 3 : 4} total={7} />
+          {props.progress ? <StepDots step={props.progress.step} total={props.progress.total} /> : null}
           <div className="mb-6 grid size-14 place-items-center rounded-2xl border border-dls-border bg-muted/40" aria-hidden="true">
             {section === "meetings" ? <AudioLines className="size-6" strokeWidth={1.5} /> : <Mic className="size-6" strokeWidth={1.5} />}
           </div>

@@ -2064,6 +2064,93 @@ export class RecorderService {
     return target;
   }
 
+  /**
+   * A project's recordings and their shared copy in `folder` (`<id>/` each,
+   * with `recording.json` instead of meta.json, which names this computer's
+   * paths), in step for project sync, both ways. A finished recording linked
+   * to the project is copied there; one that arrived is taken in as the
+   * project's, marked with who shared it; and the newer copy of each file and
+   * of the details (title, speakers, summary) wins. `known` were shared
+   * before: one gone from either side since leaves the other too, a recording
+   * of this computer's own only from the project. `by` names who shares from
+   * here. Returns the ids shared now.
+   */
+  async shareProjectRecordings(projectId, folder, known, by) {
+    const all = await this.listRecordings();
+    const linked = new Map(all.filter(meta => meta.projectIds?.includes(projectId)).map(meta => [meta.id, meta]));
+    const copies = new Set();
+    for (const entry of await fsp.readdir(folder, { withFileTypes: true }).catch(() => [])) {
+      if (entry.isDirectory() && SHARED_ID.test(entry.name) && fs.existsSync(path.join(folder, entry.name, SHARED_DETAILS))) copies.add(entry.name);
+    }
+    const before = new Set(known);
+    const now = [];
+    for (const id of new Set([...linked.keys(), ...copies])) {
+      if (!SHARED_ID.test(id)) continue;
+      const meta = linked.get(id);
+      const copy = path.join(folder, id);
+      // Still being recorded or worked on: it goes once it is finished.
+      const settled = meta && meta.status === "complete" && !meta.summaryProcessing && !meta.speakerProcessing && !this.activeRecordings.has(id);
+      if (meta && !copies.has(id)) {
+        if (before.has(id)) await this.leaveSharedProject(meta, projectId);
+        else if (settled) {
+          await shareRecordingFiles(meta.folderPath, copy);
+          await writeSharedDetails(meta, copy, by);
+          now.push(id);
+        }
+      } else if (!meta) {
+        if (before.has(id)) await fsp.rm(copy, { recursive: true, force: true });
+        else {
+          await this.takeSharedRecording(copy, projectId, all.find(entry => entry.id === id));
+          now.push(id);
+        }
+      } else {
+        if (settled) await this.stepSharedRecording(meta, copy, by);
+        now.push(id);
+      }
+    }
+    return now;
+  }
+
+  /** A shared recording taken off the project elsewhere: one that came from a colleague goes, one of this computer's own only leaves the project. */
+  async leaveSharedProject(meta, projectId) {
+    if (meta.sharedBy) await fsp.rm(meta.folderPath, { recursive: true, force: true });
+    else {
+      meta.projectIds = (meta.projectIds ?? []).filter(id => id !== projectId);
+      await writeMeta(meta.folderPath, meta);
+    }
+  }
+
+  /** A recording that arrived through project sync, in this computer's recordings, as the project's. */
+  async takeSharedRecording(copy, projectId, existing) {
+    if (existing) {
+      existing.projectIds = [...new Set([...(existing.projectIds ?? []), projectId])];
+      await writeMeta(existing.folderPath, existing);
+      return;
+    }
+    const details = await readSharedDetails(copy);
+    if (!details) return;
+    const folderPath = path.join(this.recordingsDir, path.basename(copy));
+    await fsp.mkdir(folderPath, { recursive: true });
+    await shareRecordingFiles(copy, folderPath);
+    await writeMeta(folderPath, { ...localDetails(details, folderPath), id: path.basename(copy), folderPath, status: "complete", error: null, projectIds: [projectId] });
+  }
+
+  /** Both sides have the recording: the newer copy of each file, and of the details, wins. */
+  async stepSharedRecording(meta, copy, by) {
+    await shareRecordingFiles(meta.folderPath, copy);
+    await shareRecordingFiles(copy, meta.folderPath);
+    const details = await readSharedDetails(copy);
+    const mine = sharedDetails(meta, by);
+    if (details && JSON.stringify(details) === JSON.stringify(mine)) return;
+    const [here, there] = await Promise.all([fsp.stat(path.join(meta.folderPath, "meta.json")), fsp.stat(path.join(copy, SHARED_DETAILS))].map(stat => stat.catch(() => null)));
+    if (!details || (here && there && here.mtimeMs > there.mtimeMs)) await writeSharedDetails(meta, copy, by);
+    else {
+      // Who shared it stays as it was here: this computer's own recording never becomes a colleague's.
+      const { sharedBy: _sharedBy, ...changed } = localDetails(details, meta.folderPath);
+      await writeMeta(meta.folderPath, { ...meta, ...changed });
+    }
+  }
+
   dispose() {
     if (this.speedWriteTimer) {
       clearTimeout(this.speedWriteTimer);
@@ -2148,6 +2235,76 @@ function formatDateSlug(timestamp) {
   const date = new Date(timestamp);
   const pad = (n) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// --- Shared recordings (project sync) ---
+
+const SHARED_ID = /^[a-zA-Z0-9_-]+$/;
+/** A shared recording's details, in place of meta.json. */
+const SHARED_DETAILS = "recording.json";
+/** What a recording's details say on every computer: never this computer's paths or projects. */
+const SHARED_FIELDS = ["title", "createdAt", "durationMs", "language", "modelId", "sources", "segmentCount", "speakerCount", "speakerNames", "summary", "transcriptionSource", "speakerDetection", "sizeBytes"];
+
+function sharedDetails(meta, by) {
+  const details = Object.fromEntries(SHARED_FIELDS.flatMap(field => meta[field] === undefined ? [] : [[field, meta[field]]]));
+  const name = (file) => file ? path.basename(file) : null;
+  return {
+    ...details,
+    sharedBy: meta.sharedBy ?? by ?? null,
+    audioFile: name(meta.audioPath),
+    transcriptFile: name(meta.transcriptPath),
+    ...(meta.sourceAudioPaths ? { sourceAudioFiles: Object.fromEntries(Object.entries(meta.sourceAudioPaths).map(([kind, file]) => [kind, name(file)])) } : {}),
+  };
+}
+
+/** A shared recording's details as this computer keeps them, its files in `folderPath`. */
+function localDetails(details, folderPath) {
+  const at = (file) => typeof file === "string" && SHARED_FILE.test(file) ? path.join(folderPath, file) : null;
+  const { audioFile, transcriptFile, sourceAudioFiles, sharedBy, ...rest } = details;
+  const fields = Object.fromEntries(SHARED_FIELDS.flatMap(field => rest[field] === undefined ? [] : [[field, rest[field]]]));
+  return {
+    ...fields,
+    ...(typeof sharedBy === "string" && sharedBy ? { sharedBy } : {}),
+    audioPath: at(audioFile),
+    transcriptPath: at(transcriptFile),
+    ...(sourceAudioFiles && typeof sourceAudioFiles === "object" ? { sourceAudioPaths: Object.fromEntries(Object.entries(sourceAudioFiles).flatMap(([kind, file]) => at(file) ? [[kind, at(file)]] : [])) } : {}),
+  };
+}
+
+const SHARED_FILE = /^[^/\\.][^/\\]*$/;
+
+async function readSharedDetails(copy) {
+  try {
+    const details = JSON.parse(await fsp.readFile(path.join(copy, SHARED_DETAILS), "utf8"));
+    return details && typeof details === "object" ? details : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The details shared, dated as the recording's own, so the next round sees both sides in step. */
+async function writeSharedDetails(meta, copy, by) {
+  const target = path.join(copy, SHARED_DETAILS);
+  await fsp.writeFile(target, JSON.stringify(sharedDetails(meta, by), null, 2));
+  const own = await fsp.stat(path.join(meta.folderPath, "meta.json")).catch(() => null);
+  if (own) await fsp.utimes(target, own.atime, own.mtime);
+}
+
+/**
+ * A recording's files from one folder to the other where they are newer or
+ * missing, keeping their time: never meta.json (this computer's), the
+ * shared details, the transcript journal or hidden files.
+ */
+async function shareRecordingFiles(from, to) {
+  await fsp.mkdir(to, { recursive: true });
+  for (const entry of await fsp.readdir(from, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isFile() || !SHARED_FILE.test(entry.name) || ["meta.json", SHARED_DETAILS, "transcript.jsonl"].includes(entry.name)) continue;
+    const source = await fsp.stat(path.join(from, entry.name));
+    const target = await fsp.stat(path.join(to, entry.name)).catch(() => null);
+    if (target && target.mtimeMs >= source.mtimeMs - 1) continue;
+    await fsp.copyFile(path.join(from, entry.name), path.join(to, entry.name));
+    await fsp.utimes(path.join(to, entry.name), source.atime, source.mtime);
+  }
 }
 
 async function writeMeta(folderPath, meta) {

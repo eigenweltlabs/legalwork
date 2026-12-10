@@ -37,7 +37,6 @@ import { writeWorkspaceFileDrag } from "@/app/lib/workspace-file-drag";
 import { t } from "@/i18n";
 import { projectErrorMessage } from "../../workspace/project-errors";
 import { ProjectFilesDropzone } from "../../workspace/project-files-dropzone";
-import { FileSelectionProvider, useFileSelectionCollection, useHasFileSelection, type FileSelectionItem } from "../../workspace/file-selection";
 import { useFilesRefreshInterval } from "../../workspace/files-refresh";
 import { WorkspaceFileMoveTarget } from "../../workspace/workspace-file-move-target";
 import { writeWorkspaceFileMove } from "@/app/lib/workspace-file-move";
@@ -54,6 +53,8 @@ type WorkspaceFilesPanelProps = {
   uploadPlacement?: "header" | "footer";
   onOpenFile: (entry: LegalworkWorkspaceDirectoryEntry, permanent?: boolean) => void;
   onClose?: () => void;
+  /** A level above the project folder, such as the list of all project folders. */
+  parentCrumb?: { label: string; onSelect: () => void };
 };
 
 const SKELETON_ROW_WIDTHS = ["56%", "72%", "44%", "64%", "38%", "52%"];
@@ -76,12 +77,8 @@ function parentFolder(path: string): string {
 }
 
 export function WorkspaceFilesPanel(props: WorkspaceFilesPanelProps) {
-  const hasSelection = useHasFileSelection();
-  const files = useProjectFiles();
-  const project = props.client && props.workspaceId ? files?.identify(props.client, props.workspaceId, { path: "_", name: "_" }) : null;
   React.useEffect(preloadFileEditors, []);
-  const content = <WorkspaceFilesPanelContent key={`${props.client?.baseUrl}:${props.workspaceId}`} {...props} />;
-  return hasSelection ? content : <FileSelectionProvider key={`${props.client?.baseUrl}:${props.workspaceId}`} scope={project?.projectId ?? ""} compact>{toolbar => <>{toolbar}{content}</>}</FileSelectionProvider>;
+  return <WorkspaceFilesPanelContent key={`${props.client?.baseUrl}:${props.workspaceId}`} {...props} />;
 }
 
 function WorkspaceFilesPanelContent({
@@ -96,6 +93,7 @@ function WorkspaceFilesPanelContent({
   uploadPlacement = "footer",
   onOpenFile,
   onClose,
+  parentCrumb,
 }: WorkspaceFilesPanelProps) {
   const scope = `${client?.baseUrl}:${workspaceId}`;
   const projectFiles = useProjectFiles();
@@ -219,20 +217,6 @@ function WorkspaceFilesPanelContent({
     getItemKey: index => visibleEntries[index]?.path ?? index,
   });
 
-  // Selection, Select all and Shift ranges cover the whole folder, not only mounted rows.
-  const openFileRef = React.useRef(onOpenFile);
-  openFileRef.current = onOpenFile;
-  const selectable = React.useMemo(() => !listing || !client || !workspaceId ? [] : visibleEntries.flatMap((entry): FileSelectionItem[] => {
-    if (entry.kind !== "file") return [];
-    const pin: FilePin = { workspaceId, source: "local", path: entry.path, name: entry.name };
-    return [{
-      key: filePinKey(pin), name: viewFiles.get(entry.path)?.title ?? entry.name, pin,
-      source: projectFiles?.identify(client, workspaceId, entry) ?? undefined,
-      file: { client, workspaceId, path: entry.path, isRemoteWorkspace },
-      open: () => openFileRef.current(entry),
-    }];
-  }), [listing, client, workspaceId, visibleEntries, viewFiles, projectFiles, isRemoteWorkspace]);
-  useFileSelectionCollection(selectable);
 
   // Deep paths overflow the breadcrumb bar; keep the current folder in view.
   React.useEffect(() => {
@@ -335,6 +319,9 @@ function WorkspaceFilesPanelContent({
           aria-label={t("workspace_files.current_folder")}
           className="no-scrollbar flex h-(--lw-panel-toolbar-height) shrink-0 items-center gap-0.5 overflow-x-auto whitespace-nowrap border-b border-border/70 bg-background/80 px-2.5 backdrop-blur-xl"
         >
+          {parentCrumb && <><button type="button" onClick={parentCrumb.onSelect}
+            className="shrink-0 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">{parentCrumb.label}</button>
+            <ChevronRight className="size-3 shrink-0 text-muted-foreground/50" /></>}
           {crumbs.map((crumb, index) => {
             const current = index === crumbs.length - 1;
             return (

@@ -9,6 +9,7 @@ import { isCalculationTool } from "./calculation/calculation-card";
 import { shouldRenderJevSearchCard, jevSearchIdentity, withLatestJevSearchProgress } from "./review/jev-search-card";
 import { isReviewCardTool, reviewCardIdentity } from "./review/review-tool";
 import { isSubagentTool } from "./subagent-tool";
+import { APP_BUILD_TOOLS, appBuildPath } from "@/react-app/domains/apps/app-build-part";
 import { isReasoningUIPart, isToolUIPart, type DynamicToolUIPart, type FileUIPart, type ReasoningUIPart, type ToolUIPart, type UIMessage } from "ai"
 import type { ThreadStatus } from "@/lib/messages"
 import { t } from "@/i18n";
@@ -150,6 +151,7 @@ type AssistantRenderGroup =
   | { kind: "calculation"; part: ToolUIPart | DynamicToolUIPart }
   | { kind: "wiki-suggestion"; part: DynamicToolUIPart }
   | { kind: "view"; part: DynamicToolUIPart }
+  | { kind: "app-build"; part: DynamicToolUIPart }
   | { kind: "subagents"; parts: Array<ToolUIPart | DynamicToolUIPart> }
   | { kind: "tools"; parts: Array<ToolUIPart | DynamicToolUIPart | ReasoningUIPart> }
 
@@ -293,6 +295,14 @@ export function getAssistantRenderGroups(
     if (isToolUIPart(part)) {
       if (part.type === "dynamic-tool" && suggestionTools.includes(part.toolName) && suggestionOutcome(part.output)) { groups.push({ kind: "wiki-suggestion", part }); continue; }
       if (part.type === "dynamic-tool" && ["view_create", "view_update", "view_read"].includes(part.toolName)) { groups.push({ kind: "view", part }); continue; }
+      // One card per working copy in a run of activity, where the first call put it, showing the latest call.
+      if (part.type === "dynamic-tool" && APP_BUILD_TOOLS.includes(part.toolName)) {
+        const path = appBuildPath(part);
+        const known = path ? groups.find(group => group.kind === "app-build" && appBuildPath(group.part) === path) : undefined;
+        if (known?.kind === "app-build") known.part = part;
+        else groups.push({ kind: "app-build", part });
+        continue;
+      }
       if (isSubagentTool(part)) {
         const previous = groups.at(-1);
         if (previous?.kind === "subagents") previous.parts.push(part);

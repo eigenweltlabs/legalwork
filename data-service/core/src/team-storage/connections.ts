@@ -57,7 +57,8 @@ export async function listStorageConnections(orgId: string) {
     .orderBy(orgStorageConnections.createdAt);
   return rows.map((row) => view(row, input(row)));
 }
-export async function syncStorageConnections(orgId: string, nativeCloudSharing = false) {
+/** Apps that announce no `driveConnections` refuse a feed with a kind they do not know, so they get it without drive connections. */
+export async function syncStorageConnections(orgId: string, nativeCloudSharing = false, driveConnections = false) {
   const rows = await db
     .select()
     .from(orgStorageConnections)
@@ -65,6 +66,7 @@ export async function syncStorageConnections(orgId: string, nativeCloudSharing =
     .orderBy(orgStorageConnections.createdAt);
   return rows.filter(row => {
     const value = input(row);
+    if (value.config.kind === "drive") return driveConnections;
     return nativeCloudSharing || value.config.kind !== "oauth" || !cloudStorageProviders.includes(value.config.provider);
   }).map((row) => {
     const value = input(row);

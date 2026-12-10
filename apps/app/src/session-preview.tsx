@@ -1,4 +1,5 @@
 import { providerListQueryKey } from "@/react-app/infra/provider-list-query";
+import type { ProjectFolders, ProjectSyncStatus } from "@legalwork/types/workspace";
 import { ProjectFileImportContext } from "./react-app/domains/workspace/use-project-file-import";
 import { WorkspaceWindowButton } from "./react-app/domains/session/panel/workspace-window-button";
 import { DocumentDiscardDialog } from "./react-app/domains/session/artifacts/document-discard-dialog";
@@ -19,7 +20,6 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { HashRouter, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { AssistantUpgradeModal } from "@/react-app/shell/assistant-upgrade";
-import { AssistantIntroModal } from "@/react-app/shell/assistant-intro";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 
@@ -642,6 +642,24 @@ function previewFile(path: string): { content: string; updatedAt: number } {
   return saved ? JSON.parse(saved) : { content: `# Review notes\n\n${reply}`, updatedAt: now };
 }
 let previewAssistantSettings = { ...DEFAULT_ASSISTANT_SETTINGS };
+let previewFolders: ProjectFolders = {
+  main: { path: "/Volumes/Mandate/Northstar Legal", name: "Northstar Legal", location: { kind: "network", server: "fs01", share: "mandate", path: "Northstar Legal", volume: "Mandate" } },
+  folders: [
+    { id: "b2d0f7d4-0000-4000-8000-000000000002", path: "/synthetic/Expert Reports", name: "Expert Reports", available: true, location: { kind: "local" } },
+    { id: "b2d0f7d4-0000-4000-8000-000000000005", path: "/synthetic/CloudStorage/Tresorit/Client Archive", name: "Client Archive", available: true, location: { kind: "cloud", service: "Tresorit", path: "Client Archive" } },
+  ],
+  unconnected: previewParams.has("sharedFolders") ? [
+    { id: "b2d0f7d4-0000-5000-8000-000000000003", kind: "cloud", service: "Google Drive", name: "Acme Holdings", main: true, address: "Google Drive › Shared drives/Mandate/Acme Holdings", found: "/Volumes/GoogleDrive/Shared drives/Mandate/Acme Holdings" },
+    { id: "b2d0f7d4-0000-5000-8000-000000000004", kind: "network", name: "Expert Witnesses", main: false, address: "smb://fs01/archive/Expert Witnesses" },
+  ] : [],
+};
+// A colleague's synced project, for the shared-folder notices (?sharedFolders).
+const previewSyncStatus = (workspaceId: string): ProjectSyncStatus => ({
+  workspaceId, connected: true, mode: "synced", role: "member", viewerUserId: "user_synthetic_ben", ownerUserId: "user_synthetic_anna",
+  settings: { access: "members", memberIds: ["user_synthetic_ben"], scope: { documents: false, notes: false, tasks: true, recordings: false, metadata: true, reviews: true } },
+  fileSharingDisabledReason: "cloud_folder", state: "synced", lastSyncAt: new Date(now).toISOString(), error: null,
+  pendingChanges: 0, conflicts: [], skipped: [], pausedDeletions: 0, ownFolder: false, offer: null,
+});
 const fixtureClient: LegalworkServerClient = {
   ...createLegalworkServerClient({ baseUrl: "https://legalwork-preview.invalid", token: "visual-fixture" }),
   privateTimeConversation: async () => ({ workspace, day: { date: assistantToday, sessionId: welcomeId } }),
@@ -852,7 +870,9 @@ const fixtureClient: LegalworkServerClient = {
     localStorage.setItem(`legalwork:synthetic-file:${path}`, JSON.stringify({ content: new TextDecoder().decode(data), updatedAt }));
     return { ok: true, path, bytes: data.byteLength, updatedAt };
   },
-  listWorkspaceDirectory: async (_workspaceId, path) => ({
+  listWorkspaceDirectory: async (_workspaceId, path) => path.startsWith("/synthetic/") ? {
+    path, entries: [{ name: "Valuation report.md", path: `${path}/Valuation report.md`, kind: "file", size: 2380 }, { name: "Drafts", path: `${path}/Drafts`, kind: "dir" }], truncated: false,
+  } : ({
     path, entries: files.filter(file => file.path.slice(0, Math.max(0, file.path.lastIndexOf("/"))) === path), truncated: false,
   }),
   readWorkspaceFile: async (_workspaceId, path) => ({ path, ...previewFile(path), bytes: previewFile(path).content.length }),
@@ -880,8 +900,39 @@ const fixtureClient: LegalworkServerClient = {
     localStorage.setItem(`legalwork:synthetic-binary:${payload.path}`, JSON.stringify({ data: btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join("")), updatedAt }));
     return { ok: true, path: payload.path, bytes: bytes.byteLength, updatedAt };
   },
+  // Synthetic project folders: the project folder on a network drive, one further local folder and a linked storage folder.
+  projectFolders: async () => previewFolders,
+  connectProjectFolders: async (_workspaceId, paths) => {
+    previewFolders.folders.push(...paths.map(path => ({ id: crypto.randomUUID(), path, name: path.split("/").at(-1) ?? path, available: true, location: { kind: "local" as const } })));
+    return previewFolders;
+  },
+  connectSharedProjectFolder: async (_workspaceId, id, path) => {
+    const folder = previewFolders.unconnected?.find(item => item.id === id);
+    const chosen = path ?? folder?.found;
+    const unconnected = previewFolders.unconnected?.filter(item => item.id !== id);
+    // The shared project folder becomes the project folder; a further one is connected beside it.
+    if (folder?.main && chosen) previewFolders = { ...previewFolders, unconnected, main: { path: chosen, name: folder.name, location: { kind: "cloud", service: "Google Drive", path: "Shared drives/Mandate/Acme Holdings" } } };
+    else if (folder && chosen) previewFolders = { ...previewFolders, unconnected,
+      folders: [...previewFolders.folders, { id: crypto.randomUUID(), path: chosen, name: folder.name, available: true, shared: { main: false }, location: { kind: "network", server: "fs01", share: "archive", path: "Expert Witnesses", volume: "Archive" } }] };
+    return previewFolders;
+  },
+  ...(previewParams.has("sharedFolders") ? {
+    projectSyncStatus: async (workspaceId: string) => previewSyncStatus(workspaceId),
+    listTaskMembers: async () => ({ members: [{ userId: "user_synthetic_anna", name: "Anna Example", email: "anna@example.test", role: "member" }, { userId: "user_synthetic_ben", name: "Ben Example", email: "ben@example.test", role: "member" }] }),
+  } : {}),
+  disconnectProjectFolder: async (_workspaceId, id) => { previewFolders.folders = previewFolders.folders.filter(folder => folder.id !== id); return previewFolders; },
+  folderLocation: async (path) => path.startsWith("/Volumes/") ? { kind: "network", server: "fs01", share: "mandate", path: path.split("/").slice(3).join("/"), volume: path.split("/")[2] ?? "" } : { kind: "local" },
+  projectFolderSources: async () => ({ sources: [{ sourceWorkspaceId: workspace.id, connectionId: "visual-cloud", name: "Northstar SharePoint" }] }),
+  projectRemoteFolders: async () => ({ revision: 1, initialization: "none", folders: [{
+    location: { id: "4f1c2a8e-0000-4000-8000-000000000001", connectionId: "visual-cloud", connectionName: "Northstar SharePoint", connectionFingerprint: "0".repeat(64), folder: { path: "~lw~bWF0dGVycw~Matters/~lw~Ym9hcmQ~Board minutes", name: "Board minutes", namespace: "sharepoint-files:synthetic:drive:root" } },
+    connectionId: "project:4f1c2a8e-0000-4000-8000-000000000001", status: "available", limitations: [],
+  }] }),
   storageRoots: async () => ({ roots: [{ id: "visual-cloud", name: "Northstar cloud files", kind: "s3", writable: true }] }),
-  storageChildren: async () => ({ entries: [{ name: "Cloud review.md", path: "Cloud review.md", kind: "file", size: 4820, modifiedAt: null }] }),
+  // SharePoint and Google Drive paths carry item IDs; people see only the folder names.
+  storageChildren: async (_workspaceId, _root, path) => ({ entries: [
+    ...(path.split("/").length < 3 ? [{ name: path ? "Board minutes" : "Matters", path: [path, path ? "~lw~Ym9hcmQ~Board minutes" : "~lw~bWF0dGVycw~Matters"].filter(Boolean).join("/"), kind: "folder" as const, modifiedAt: null }] : []),
+    { name: "Cloud review.md", path: [path, "Cloud review.md"].filter(Boolean).join("/"), kind: "file" as const, size: 4820, modifiedAt: null },
+  ] }),
   checkoutStorageFile: async () => ({ localPath: ".legalwork/storage/Cloud review.md", contentType: "text/markdown", version: "1", size: 4820, updatedAt: now, writable: true, localWritable: true }),
   legalMemoryTreeRoots: async () => ({ roots: [{ source_id: "visual-drive", display_name: "Northstar shared drive", kind: "gdrive", project_id: null, status: "ready", files: memoryFiles.length }] }),
   legalMemoryTreeChildren: async (_workspaceId, payload) => ({
@@ -903,7 +954,7 @@ function SessionPreview() {
     useSessionInboxStore.getState().receive([{ workspaceId: workspace.id, sessionId: welcomeId, updatedAt: Date.now(), assistantAt: 0,
       automation: { runId: "briefing-preview", at: Date.now(), pinRunId: null } }]);
   }, []);
-  const [announcementOpen, setAnnouncementOpen] = useState(previewParams.has("assistant-announcement") || previewParams.has("assistant-upgrade"));
+  const [announcementOpen, setAnnouncementOpen] = useState(previewParams.has("assistant-upgrade"));
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [selectedModel, setSelectedModel] = useState(model);
   const [modelVariant, setModelVariant] = useState<string | null>("balanced");
@@ -1003,7 +1054,6 @@ function SessionPreview() {
   return (
     <div className="flex h-dvh flex-col" data-preview-revision={revision}>
       <AssistantUpgradeModal open={previewParams.has("assistant-upgrade") && announcementOpen} onDismiss={() => setAnnouncementOpen(false)} onUpgrade={() => { window.location.href = "session-preview.html?assistant&messenger&assistant-plans&plans=new&lang=" + (previewParams.get("lang") ?? "en"); }} />
-      <AssistantIntroModal open={!previewParams.has("assistant-upgrade") && announcementOpen} onDismiss={() => setAnnouncementOpen(false)} onOpenAssistant={() => { setAnnouncementOpen(false); setShowHome(false); setSelectedSessionId(welcomeId); setOnboarding(state => state && { ...state, greetingUnread: false }); }} />
       {platform === "windows" && <>
         {captionHeight === 64 && <style>{"html.legalwork-electron.legalwork-platform-windows .lw-window-frame { --lw-window-bar-height: 64px; }"}</style>}
         <div data-preview-caption-controls aria-hidden style={{ height: captionHeight }} className="fixed right-0 top-0 z-[2147483647] flex w-[138px] items-center justify-around bg-background text-foreground"><span>−</span><span>□</span><span>×</span></div>

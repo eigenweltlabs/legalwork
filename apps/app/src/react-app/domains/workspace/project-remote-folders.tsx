@@ -2,11 +2,13 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Folder, Link2, Plus, RefreshCw, Unlink } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { linkedFolderDisplayPath } from "@/app/lib/storage-display-path";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
+import { useProjectFolderConnections } from "./project-folder-connections";
 
 export function ProjectRemoteFolders({ client, workspaceId }: { client: LegalworkServerClient; workspaceId: string }) {
   const [open, setOpen] = useState(false);
@@ -16,6 +18,8 @@ export function ProjectRemoteFolders({ client, workspaceId }: { client: Legalwor
   const queries = useQueryClient();
   const details = useQuery({ queryKey: ["project", workspaceId], queryFn: () => client.getProjectDetails(workspaceId) });
   const linked = useQuery({ queryKey: ["project-remote-folders", workspaceId], queryFn: () => client.projectRemoteFolders(workspaceId), enabled: open, retry: false });
+  // A project with folder connections keeps all its folders there: linked folders are for projects made before folders.
+  const connections = useProjectFolderConnections(client, workspaceId);
   const refresh = async () => { await Promise.all([
     queries.invalidateQueries({ queryKey: ["project", workspaceId] }),
     queries.invalidateQueries({ queryKey: ["project-remote-folders", workspaceId] }),
@@ -27,6 +31,7 @@ export function ProjectRemoteFolders({ client, workspaceId }: { client: Legalwor
     catch (error) { toast.error(error instanceof Error ? error.message : t("projects.failed")); }
     finally { setBusy(false); }
   };
+  if (connections.isPending || connections.data?.layout === 2) return null;
   return <>
     <div className="border-t border-border/60 px-5 py-2"><Button variant="ghost" size="sm" onClick={() => setOpen(true)}><Link2 />{t("projects.remote.linked")} {details.data?.remote?.folders.length || ""}</Button></div>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="rounded-3xl sm:max-w-xl">
@@ -35,8 +40,8 @@ export function ProjectRemoteFolders({ client, workspaceId }: { client: Legalwor
         {linked.isPending && <p className="text-sm text-muted-foreground">{t("projects.loading")}</p>}
         {linked.error && <p role="alert" className="text-sm text-destructive">{linked.error.message}</p>}
         {linked.data?.folders.map((folder) => <div key={folder.location.id} className="rounded-xl border p-3">
-          <div className="flex items-center gap-2"><Folder className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate font-medium">{folder.location.folder.name}</span><Button variant="ghost" size="icon-sm" disabled={busy} aria-label={t("projects.remote.unlink")} title={t("projects.remote.unlink")} onClick={() => { void mutate(async () => { const current = await client.getProjectDetails(workspaceId); return client.unlinkProjectFolder(workspaceId, current.revision, folder.location.id); }); }}><Unlink /></Button></div>
-          <p className="truncate text-xs text-muted-foreground" title={folder.location.folder.path}>{folder.location.connectionName} / {folder.location.folder.path || "/"}</p>
+          <div className="flex items-center gap-2"><Folder className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate font-medium">{folder.location.folder.name}</span><Button variant="ghost" size="icon-sm" disabled={busy} aria-label={t("folders.remove")} title={t("folders.remove")} onClick={() => { void mutate(async () => { const current = await client.getProjectDetails(workspaceId); return client.unlinkProjectFolder(workspaceId, current.revision, folder.location.id); }); }}><Unlink /></Button></div>
+          <p className="truncate text-xs text-muted-foreground" title={linkedFolderDisplayPath(folder.location.folder)}>{folder.location.connectionName} / {linkedFolderDisplayPath(folder.location.folder) || "/"}</p>
           {folder.error ? <p role="status" className="mt-2 text-sm text-destructive">{folder.error}</p> : <p className="mt-2 text-xs text-muted-foreground">{t("projects.remote.available")}</p>}
         </div>)}
         {linked.data?.initialization === "pending" && <p className="text-sm text-muted-foreground">{t("projects.remote.pending")}</p>}

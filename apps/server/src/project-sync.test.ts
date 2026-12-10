@@ -2,11 +2,12 @@ import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceC
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as os from "node:os";
-import { join } from "node:path";
-import type { ProjectField, ProjectSyncSettings } from "@legalwork/types/workspace";
+import { dirname, join, resolve } from "node:path";
+import type { DmsFolder, DmsRole } from "@legalwork/types/legal-storage";
+import type { ProjectField, ProjectFolderInput, ProjectRemoteFolder, ProjectSyncSettings } from "@legalwork/types/workspace";
 
 import { onSyncChange } from "./app-sync-events.js";
 import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
@@ -14,19 +15,30 @@ import type { RemoteFileIndex } from "./eigenwelt-project-storage.js";
 import type { BatchOutcome, BatchRemote } from "./project-file-sync.js";
 import { resetFirmDatasetCacheForTests } from "./firm-dataset.js";
 import * as cloudFolders from "./cloud-folder.js";
+import * as folderLocations from "./folder-location.js";
 import * as fileSync from "./project-file-sync.js";
 import type { IntakeClient } from "./eigenwelt-intake.js";
-import type { RemoteProject } from "./eigenwelt-projects.js";
+import type { RemoteProject, RemoteProjectConnection } from "./eigenwelt-projects.js";
 import { ApiError } from "./errors.js";
+import { FOLDER_MARKER } from "./shared-folders.js";
 import { syncEventStream } from "./app-sync-events.js";
 import { checkCondition, conflict, entry, type StorageAdapter } from "./file-storage/common.js";
-import { readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
+import * as legalStorageClient from "./legal-storage/client.js";
+import * as legalStorageMirrors from "./legal-storage/mirrors.js";
+import * as cloudConnections from "./file-storage/cloud-connections.js";
+import { buildLegalworkRuntimeSettings } from "./legalwork-runtime-config.js";
+import { addConnection, chooseConnectionFolder, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, setConnectionShared, settleProjects } from "./project-connections.js";
+import { syncExcluded } from "./project-file-sync.js";
+import { readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
+import * as eigenweltProjects from "./eigenwelt-projects.js";
+import { projectItemsStorage } from "./project-items-storage.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import {
   diffFields,
   noteProjectDetailsSaved,
   noteProjectPersonalizationSaved,
   noteProjectFoldersChanged,
+  noteProjectFolderMoved,
   noteProjectRenamed,
   projectSyncOverview,
   projectSyncStatus,
@@ -40,7 +52,7 @@ import {
   type ProjectSyncPlatform,
 } from "./project-sync.js";
 import { ReviewStore } from "./reviews/storage.js";
-import { registerLocalProject } from "./routes/workspaces.js";
+import { createLocalProjectFolder, moveLocalProjectFolder, registerLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import * as taskSync from "./task-sync.js";
 import { withSignOutSync } from "./signout-sync.js";
@@ -87,6 +99,9 @@ function fakeFirm() {
     deleted: boolean;
     personalizationAt: string | null;
     files: Map<string, { path: string; bytes: Buffer }>;
+    /** Layout 2: notes and reviews by `kind:key`, and the folder connections it shares. */
+    items: Map<string, { kind: "note" | "review"; key: string; body: string }>;
+    connections: Map<string, RemoteProjectConnection>;
   };
   const projects = new Map<string, Stored>();
   const userOf = (client: IntakeClient) => client.platformToken.replace(/^tok_/, "");
@@ -124,6 +139,8 @@ function fakeFirm() {
         deleted: false,
         personalizationAt: input.personalizationPrompt === undefined ? null : now,
         files: projects.get(input.id)?.files ?? new Map(),
+        items: projects.get(input.id)?.items ?? new Map(),
+        connections: projects.get(input.id)?.connections ?? new Map(),
       };
       projects.set(input.id, stored);
       return wire(stored, userOf(client));
@@ -166,6 +183,52 @@ function fakeFirm() {
       stored.deleted = true;
       stored.files.clear();
       stored.record = { ...stored.record, updatedAt: tick() };
+    },
+    items: (client, projectId): StorageAdapter => {
+      const items = () => lookup(client, projectId).items;
+      const pathOf = (item: { kind: "note" | "review"; key: string }) => item.kind === "review" ? `.legalwork/reviews/${item.key}` : item.key;
+      const locate = (path: string) => path.startsWith(".legalwork/reviews/") ? { kind: "review" as const, key: path.slice(".legalwork/reviews/".length) } : { kind: "note" as const, key: path };
+      const find = (path: string) => [...items().values()].find((item) => pathOf(item).toLowerCase() === path.toLowerCase());
+      const put = (path: string, body: string, condition: { version?: string; createOnly?: boolean }) => {
+        const current = find(path);
+        checkCondition(current ? { size: current.body.length, version: version(Buffer.from(current.body)) } : null, condition);
+        const { kind, key } = locate(path);
+        items().set(`${kind}:${key}`, { kind, key, body });
+        lookup(client, projectId).record.updatedAt = tick();
+      };
+      return {
+        list: async () => ({ entries: [] }),
+        listFiles: async (prefix) => ({
+          entries: [...items().values()].filter((item) => !prefix || pathOf(item).startsWith(`${prefix}/`)).map((item) => ({
+            ...entry(pathOf(item), "file", item.body.length, null),
+            version: version(Buffer.from(item.body)),
+          })),
+        }),
+        stat: async () => null,
+        read: async () => {
+          throw new Error("not used");
+        },
+        download: async (path, destination) => {
+          const item = find(path);
+          if (!item || destination === undefined) throw new ApiError(404, "intake_not_found", "no such item");
+          await writeFile(destination, item.body, { flag: "wx" });
+          return { size: item.body.length, version: version(Buffer.from(item.body)), sha256: version(Buffer.from(item.body)) };
+        },
+        write: async (path, data, _contentType, condition) => put(path, data.toString("utf8"), condition),
+        upload: async (path, source, _contentType, condition) => put(path, await readFile(source, "utf8"), condition),
+        mkdir: async () => {},
+        deleteFile: async (path, condition) => {
+          const item = find(path);
+          if (!item) return;
+          if (condition?.version && condition.version !== version(Buffer.from(item.body))) conflict();
+          items().delete(`${item.kind}:${item.key}`);
+        },
+      };
+    },
+    connections: {
+      list: async (client, projectId) => [...lookup(client, projectId).connections.values()],
+      put: async (client, projectId, connection) => { lookup(client, projectId).connections.set(connection.id, connection); },
+      delete: async (client, projectId, id) => { lookup(client, projectId).connections.delete(id); },
     },
     storage: (client, projectId): StorageAdapter => {
       const files = () => lookup(client, projectId).files;
@@ -292,6 +355,9 @@ describe("project sync between computers", () => {
     await mkdir(join(userHome, ".dropbox"), { recursive: true });
     await writeFile(providerConfig, JSON.stringify({ personal: { path: workspaceContentPath(cloud) } }));
     const profile = spyOn(os, "homedir").mockReturnValue(userHome);
+    // The preload's home for child processes would win over the spied one.
+    const discoveryHome = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+    delete process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
     try {
       expect(await projectSyncStatus(owner.config, cloud)).toMatchObject({ fileSharingDisabledReason: "cloud_folder" });
       await writeFile(providerConfig, "{provider update interrupted");
@@ -307,7 +373,7 @@ describe("project sync between computers", () => {
       expect((await projectSyncStore(owner.config)).linkByWorkspace(cloud.id)?.settings.scope.documents).toBe(true);
       expect(await projectSyncStatus(owner.config, cloud)).toMatchObject({ settings: { scope: { documents: false } } });
       expect(await projectSyncStatus(owner.config, local)).toMatchObject({ state: "synced", settings: { scope: { documents: true } } });
-    } finally { profile.mockRestore(); }
+    } finally { profile.mockRestore(); process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME = discoveryHome; }
   });
 
   test("cloud folders show file sharing disabled and reject enabling it through the API", async () => {
@@ -322,11 +388,11 @@ describe("project sync between computers", () => {
         code: "project_sync_cloud_folder", status: 409,
       });
       expect(await saveProjectSyncSettings(owner.config, project, settings({ scope: { ...ALL, documents: false } })))
-        .toMatchObject({ settings: { scope: { documents: false, notes: true, tasks: true, metadata: true } } });
+        .toMatchObject({ settings: { scope: { documents: false, notes: false, recordings: false, tasks: true, metadata: true } } });
     } finally { check.mockRestore(); }
   });
 
-  test("an existing shared cloud project stops copying documents while notes still sync", async () => {
+  test("an existing shared cloud project stops copying its documents and notes: the cloud service carries them", async () => {
     const { platform, projects } = fakeFirm();
     const owner = await machine("user_anna", "Anna");
     const project = await localProject(owner.config, "Existing cloud project");
@@ -344,9 +410,9 @@ describe("project sync between computers", () => {
       expect(remote.files.get("contract.txt")?.bytes.toString()).toBe("Previously shared");
       expect(remote.files.has("new.txt")).toBe(false);
       expect(await read(project, "remote.txt")).toBeNull();
-      expect(remote.files.get("notes/meeting.md")?.bytes.toString()).toBe("Shared app note");
+      expect(remote.files.has("notes/meeting.md")).toBe(false);
       expect(await projectSyncStatus(owner.config, project)).toMatchObject({
-        fileSharingDisabledReason: "cloud_folder", settings: { scope: { documents: false } },
+        fileSharingDisabledReason: "cloud_folder", settings: { scope: { documents: false, notes: false } },
       });
     } finally { check.mockRestore(); }
   });
@@ -394,7 +460,7 @@ describe("project sync between computers", () => {
       const remote = [...projects.values()][0];
       expect(remote.files.has("contract.pdf")).toBe(false);
       expect(remote.files.has(`.legalwork/reviews/${review.id}.json`)).toBe(true);
-      expect(remote.files.get("notes/meeting.md")?.bytes.toString()).toBe("App note");
+      expect(remote.files.has("notes/meeting.md")).toBe(false);
     } finally { check.mockRestore(); }
   });
 
@@ -405,19 +471,32 @@ describe("project sync between computers", () => {
     const project = await localProject(owner.config, "PERF announced rounds");
     await saveProjectSyncSettings(owner.config, project, settings({ memberIds: [member.userId] }));
     await write(project, "a.txt", "one");
+    // What a window open during one round hears. A round that announced something reaches the window
+    // with the stream's next batch, so the test waits for that batch, not for a fixed time: the fixed
+    // waits of all rounds together took this test over its time limit on a slow runner.
     const heard = async (config: ServerConfig) => {
       const window = new AbortController();
-      const response = syncEventStream(config, window.signal);
-      expect((await runProjectSync(config, { platform })).error).toBeNull();
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      const reader = syncEventStream(config, window.signal).body!.getReader();
+      const decoder = new TextDecoder();
+      let text = "", announced = false;
+      const stopListening = onSyncChange(config, (change) => { if (change === "projects") announced = true; });
+      try { expect((await runProjectSync(config, { platform })).error).toBeNull(); }
+      finally { stopListening(); }
+      while (announced && !text.includes('"projects":true')) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
       window.abort();
-      return response.text();
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) text += decoder.decode(chunk.value, { stream: true });
+      return text;
     };
     expect(await heard(owner.config)).toContain('"projects":true');
     expect(await heard(member.config)).toContain('"projects":true');
-    // Let the rounds settle (the member's first round confirms its copy), then nothing changes anywhere: rounds are quiet.
+    // Let the rounds settle (the member's first round confirms its copy) and the copy's files age past
+    // the settle time, then nothing changes anywhere: rounds are quiet.
     await heard(owner.config); await heard(member.config);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await settleFiles(projectsOf(member.config)[0]);
     expect(await heard(owner.config)).not.toContain('"projects":true');
     expect(await heard(member.config)).not.toContain('"projects":true');
     // A change uploaded by the owner is announced where it arrives.
@@ -1319,6 +1398,128 @@ test("team project configuration shares folder references and setup status even 
   expect((await readProjectDetails(akte.path)).remote).not.toHaveProperty("context");
 });
 
+test("a project folder on a network drive shares where it is; a copy moves there once its drive is connected", async () => {
+  const { platform, projects } = fakeFirm();
+  const owner = await machine("user_anna", "Anna");
+  const member = await machine("user_ben", "Ben");
+  const akte = await localProject(owner.config, "Treasury matter");
+  // Anna's project folder is on drive T: of the firm's file server. Ben connects the drive only later.
+  const bensDrive = join(await realpath(member.dir), "T", "Clients", "Acme");
+  const onShare = (path: string) => [workspaceContentPath(akte), bensDrive].some((folder) => resolve(path) === resolve(folder));
+  const network = spyOn(folderLocations, "isNetworkFolder").mockImplementation(async (path) => onShare(path));
+  const location = spyOn(folderLocations, "folderLocation").mockImplementation(async (path) => onShare(path)
+    ? { kind: "network", server: "fs01", share: "treasury", path: "Clients/Acme", volume: "T:" } : { kind: "local" });
+  cleanups.push(async () => { network.mockRestore(); location.mockRestore(); });
+  await write(akte, "contract.txt", "On the file server");
+  await write(akte, "Notes/meeting.md", "Note on the file server");
+
+  await expect(saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }))).rejects.toMatchObject({ code: "project_sync_network_folder" });
+  expect(await projectSyncStatus(owner.config, akte)).toMatchObject({ fileSharingDisabledReason: "network_folder", settings: { scope: { documents: false, notes: false } } });
+  await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId], scope: { ...ALL, documents: false } }));
+  await runProjectSync(owner.config, { platform });
+  const [shared] = [...projects.values()];
+  expect(shared.files.size).toBe(0);
+  expect(shared.record.remote?.folders).toMatchObject([{ connectionId: "legalwork:shared-folder", folder: { path: "Clients/Acme", name: "Acme", id: "main" } }]);
+  expect((await readProjectDetails(akte.path)).remote).toBeUndefined();
+
+  await runProjectSync(member.config, { platform });
+  const [copy] = projectsOf(member.config);
+  const details = await readProjectDetails(copy.path);
+  expect(details.sharedFolders).toMatchObject([{ kind: "network", main: true, server: "fs01", share: "treasury", path: "Clients/Acme", name: "Acme" }]);
+  expect(details.remote).toBeUndefined();
+  expect(await read(copy, "contract.txt")).toBeNull();
+  // Ben's copy keeps its files off the firm too: the documents are on the share.
+  await write(copy, "Notes/ben.md", "Ben's note");
+  await runProjectSync(member.config, { platform });
+  expect(shared.files.size).toBe(0);
+  expect(await projectSyncStatus(member.config, copy)).toMatchObject({ fileSharingDisabledReason: "network_folder" });
+  await runProjectSync(owner.config, { platform });
+  expect((await readProjectDetails(akte.path)).sharedFolders).toEqual(details.sharedFolders);
+
+  // Ben connects the drive. His copy's own folder holds his note, so it does not move; once empty, it moves once.
+  await mkdir(bensDrive, { recursive: true });
+  await writeFile(join(bensDrive, "contract.txt"), "On the file server");
+  expect(await moveLocalProjectFolder(member.config, copy, bensDrive)).toBeUndefined();
+  await rm(join(workspaceContentPath(copy), "Notes"), { recursive: true });
+  const moved = await moveLocalProjectFolder(member.config, copy, bensDrive);
+  expect(moved && workspaceContentPath(moved)).toBe(bensDrive);
+  await noteProjectFolderMoved(member.config, copy.id);
+  expect((await projectSyncStore(member.config)).linkByWorkspace(copy.id)?.origin).toBe("local");
+  // The drive's folder is never sync's to delete: losing access keeps it and its files.
+  await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [], scope: { ...ALL, documents: false } }));
+  await runProjectSync(owner.config, { platform });
+  await runProjectSync(member.config, { platform });
+  expect(await readFile(join(bensDrive, "contract.txt"), "utf8")).toBe("On the file server");
+});
+
+test("a copy of a project in a firm-wide cloud folder is made on the colleague's own sync folder", async () => {
+  const { platform, projects } = fakeFirm();
+  const owner = await machine("user_anna", "Anna");
+  const member = await machine("user_ben", "Ben");
+  // Each computer has Google Drive in its own place, named after its account; the shared drive inside is the same.
+  const drives = await realpath(await mkdtemp(join(tmpdir(), "legalwork-drive-")));
+  cleanups.push(() => rm(drives, { recursive: true, force: true }));
+  const roots = [{ service: "Google Drive", root: join(drives, "GoogleDrive-anna") }, { service: "Google Drive", root: join(drives, "GoogleDrive-ben") }];
+  const annas = join(roots[0].root, "Shared drives", "Mandate", "Acme");
+  const bens = join(roots[1].root, "Shared drives", "Mandate", "Acme");
+  await mkdir(annas, { recursive: true });
+  await mkdir(bens, { recursive: true });
+  await writeFile(join(bens, "contract.txt"), "In the shared drive");
+  const cloud = spyOn(cloudFolders, "isCloudFolder").mockImplementation(async (path) => resolve(path).startsWith(drives));
+  // Both computers run in this one process: each phase sees only its own computer's sync folder.
+  const listed = spyOn(cloudFolders, "cloudRoots").mockResolvedValue([roots[0]]);
+  cleanups.push(async () => { cloud.mockRestore(); listed.mockRestore(); });
+  const akte = (await registerLocalProject(owner.config, { folderPath: annas, name: "Acme", preset: "starter" })).workspace;
+  await write(akte, "Notes/meeting.md", "Synced by Google Drive, not by the firm");
+
+  await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId], scope: { ...ALL, documents: false } }));
+  await runProjectSync(owner.config, { platform });
+  const [shared] = [...projects.values()];
+  expect(shared.files.size).toBe(0);
+  expect(shared.record.remote?.folders).toMatchObject([{ connectionName: "Google Drive", folder: { path: "Shared drives/Mandate/Acme", id: "main" } }]);
+
+  listed.mockResolvedValue([roots[1]]);
+  await runProjectSync(member.config, { platform });
+  const [copy] = projectsOf(member.config);
+  expect(workspaceContentPath(copy)).toBe(bens);
+  expect(await read(copy, "contract.txt")).toBe("In the shared drive");
+  expect((await projectSyncStore(member.config)).linkByWorkspace(copy.id)?.origin).toBe("local");
+  expect(await projectSyncStatus(member.config, copy)).toMatchObject({ fileSharingDisabledReason: "cloud_folder" });
+});
+
+test("shared with the whole firm from a firm-wide cloud folder, a project arrives only where the folder opens", async () => {
+  const { platform, projects } = fakeFirm();
+  const owner = await machine("user_anna", "Anna");
+  const member = await machine("user_ben", "Ben");
+  const drives = await realpath(await mkdtemp(join(tmpdir(), "legalwork-drive-")));
+  cleanups.push(() => rm(drives, { recursive: true, force: true }));
+  const roots = [{ service: "Google Drive", root: join(drives, "GoogleDrive-anna") }, { service: "Google Drive", root: join(drives, "GoogleDrive-ben") }];
+  const annas = join(roots[0].root, "Shared drives", "Mandate", "Acme");
+  const bens = join(roots[1].root, "Shared drives", "Mandate", "Acme");
+  await mkdir(annas, { recursive: true });
+  const cloud = spyOn(cloudFolders, "isCloudFolder").mockImplementation(async (path) => resolve(path).startsWith(drives));
+  const listed = spyOn(cloudFolders, "cloudRoots").mockResolvedValue([roots[0]]);
+  cleanups.push(async () => { cloud.mockRestore(); listed.mockRestore(); });
+  const akte = (await registerLocalProject(owner.config, { folderPath: annas, name: "Acme", preset: "starter" })).workspace;
+  await saveProjectSyncSettings(owner.config, akte, settings({ access: "org", scope: { ...ALL, documents: false } }));
+  await runProjectSync(owner.config, { platform });
+  expect([...projects.values()]).toHaveLength(1);
+
+  // Ben cannot open the shared drive's folder: the project does not come to him.
+  listed.mockResolvedValue([roots[1]]);
+  await runProjectSync(member.config, { platform });
+  expect(projectsOf(member.config)).toHaveLength(0);
+  await runProjectSync(member.config, { platform });
+  expect(projectsOf(member.config)).toHaveLength(0);
+
+  // Given access, his Google Drive brings the folder: the next round brings the project, on that folder.
+  await mkdir(bens, { recursive: true });
+  await runProjectSync(member.config, { platform });
+  const [copy] = projectsOf(member.config);
+  expect(workspaceContentPath(copy)).toBe(bens);
+  expect((await projectSyncStore(member.config)).waiting(ORG)).toEqual([]);
+});
+
 test("sign-out uploads local edits without pulling projects or downloading remote changes", async () => {
   const { platform } = fakeFirm(), owner = await machine("user_anna", "Anna"), member = await machine("user_ben", "Ben");
   const original = await localProject(owner.config, "Shared matter");
@@ -1642,7 +1843,9 @@ describe("project sync rounds", () => {
     } finally {
       fetchSpy.mockRestore();
     }
-    // That round, here with the fake firm, settles it: theirs keeps the name, this computer's version is kept beside it.
+    // The next round, here with the fake firm, settles it: theirs keeps the name, this computer's version is kept beside it.
+    // The follow-up may still be running; a round started meanwhile would join it, so it ends first.
+    await runProjectSync(owner.config, { platform });
     await runProjectSync(owner.config, { platform });
     expect(await read(akte, "Notiz.txt")).toBe("Ben");
     const status = await projectSyncStatus(owner.config, akte);
@@ -1672,5 +1875,721 @@ describe("what the app hears", () => {
       await runProjectSync(owner.config, { platform: { ...elsewhere, listProjects: async () => { throw new ApiError(503, "intake_unreachable", "down"); } } });
       expect(announced).toBe(1);
     } finally { stop(); }
+  });
+});
+
+/**
+ * Legal storage at the firm and its mirrors on each computer, in memory: who
+ * may open which folder (a grant reaches what is inside), and its files. A
+ * mirror round copies what one side lacks to the other.
+ */
+function fakeLegalStorage() {
+  type Folder = { id: string; name: string; parentId: string | null; ownerUserId: string; members: Map<string, DmsRole>; files: Map<string, string> };
+  const folders = new Map<string, Folder>();
+  const users = new Map<ServerConfig, string>();
+  /** Mirrors not synced once yet, and why their last round failed. */
+  const syncing = new Set<string>(), errors = new Map<string, string>();
+  const roleOf = (folder: Folder | undefined, userId: string): DmsRole | null =>
+    !folder ? null : folder.ownerUserId === userId ? "manager" : folder.members.get(userId) ?? roleOf(folder.parentId ? folders.get(folder.parentId) : undefined, userId);
+  const wire = (folder: Folder, userId: string): DmsFolder => ({
+    id: folder.id, parentId: folder.parentId, name: folder.name, ownerUserId: folder.ownerUserId, permission: roleOf(folder, userId) ?? "viewer",
+    access: "members", orgRole: "editor", members: [...folder.members].map(([member, role]) => ({ userId: member, role })), record: null,
+    shared: folder.members.size > 0, createdAt: "", updatedAt: "",
+  });
+  /** Whether folders made from now on wait for their first mirror round. */
+  let newSyncing = false;
+  const notUsed = async (): Promise<never> => {
+    throw new Error("not used");
+  };
+  const addFolder = (input: { name: string; ownerUserId: string; parentId?: string | null; members?: Record<string, DmsRole> }) => {
+    const id = crypto.randomUUID();
+    folders.set(id, { id, name: input.name, parentId: input.parentId ?? null, ownerUserId: input.ownerUserId, members: new Map(Object.entries(input.members ?? {})), files: new Map() });
+    return id;
+  };
+  const storageFor = (userId: string): legalStorageClient.LegalStorage => ({
+    list: async (parentId) => ({ path: [], files: [], folders: [...folders.values()].filter((folder) => folder.parentId === parentId && roleOf(folder, userId)).map((folder) => wire(folder, userId)) }),
+    folder: async (id) => {
+      const folder = folders.get(id);
+      if (!folder || !roleOf(folder, userId)) throw new ApiError(403, "forbidden", "no access");
+      return { folder: wire(folder, userId), path: [{ id, name: folder.name, limited: false }], inherited: [] };
+    },
+    createFolder: async ({ parentId, name }) => {
+      const id = addFolder({ name, ownerUserId: userId, parentId });
+      if (newSyncing) syncing.add(id);
+      return wire(folders.get(id)!, userId);
+    },
+    patchFolder: notUsed, share: notUsed, deleteFolder: notUsed, restoreFolder: notUsed, tree: notUsed,
+    access: async (id, userIds) => ({ access: userIds.map((member) => ({ userId: member, role: roleOf(folders.get(id), member) })) }),
+    file: notUsed, upload: notUsed, download: notUsed, patchFile: notUsed, deleteFile: notUsed, restoreFile: notUsed, restoreRevision: notUsed, trash: notUsed,
+  });
+  const mirrorPath = (config: ServerConfig, id: string) => join(dirname(config.configPath ?? ""), "Legal storage", id);
+  const spies = [
+    spyOn(legalStorageClient, "legalStorage").mockImplementation(async (config) => {
+      const userId = users.get(config);
+      return userId ? storageFor(userId) : null;
+    }),
+    spyOn(legalStorageMirrors, "resolveMirror").mockImplementation(async (config, id) => {
+      const role = roleOf(folders.get(id), users.get(config) ?? "");
+      if (!folders.has(id)) return { state: "missing" };
+      if (!role) return { state: "no-access" };
+      const error = errors.get(id);
+      if (syncing.has(id)) return { state: "syncing", localPath: mirrorPath(config, id), readOnly: role === "viewer", ...(error ? { error } : {}) };
+      // As a mirror that synced once: its folder is there.
+      await mkdir(mirrorPath(config, id), { recursive: true });
+      return { state: "ready", localPath: mirrorPath(config, id), readOnly: role === "viewer" };
+    }),
+    spyOn(legalStorageMirrors, "setMirrorDemand").mockImplementation(() => true),
+    spyOn(legalStorageMirrors, "mirrorPending").mockImplementation(() => 0),
+    spyOn(legalStorageMirrors, "syncMirrors").mockImplementation(async (config, ids) => {
+      for (const id of ids ?? [...folders.keys()]) {
+        const folder = folders.get(id);
+        if (!folder || !roleOf(folder, users.get(config) ?? "")) continue;
+        const root = mirrorPath(config, id);
+        await mkdir(root, { recursive: true });
+        for (const item of await readdir(root, { recursive: true, withFileTypes: true })) {
+          const path = join(item.parentPath, item.name).slice(root.length + 1).split("\\").join("/");
+          if (item.isFile() && !path.split("/").some(syncExcluded) && !folder.files.has(path)) folder.files.set(path, await readFile(join(item.parentPath, item.name), "utf8"));
+        }
+        for (const [path, text] of folder.files) {
+          if (await stat(join(root, path)).catch(() => null)) continue;
+          await mkdir(dirname(join(root, path)), { recursive: true });
+          await writeFile(join(root, path), text);
+        }
+      }
+    }),
+  ];
+  cleanups.push(async () => { for (const spy of spies) spy.mockRestore(); });
+  return { folders, addFolder, mirrorPath, syncing, errors, startSyncing: () => { newSyncing = true; }, signIn: (config: ServerConfig, userId: string) => users.set(config, userId) };
+}
+
+/** A new project as the app makes one now: a record with folder connections (layout 2). */
+async function layoutTwoProject(config: ServerConfig, name: string, folders: ProjectFolderInput[] = []): Promise<WorkspaceInfo> {
+  const { workspace } = await registerLocalProject(config, { ...await createLocalProjectFolder(config, name), name, preset: "starter" });
+  return createProjectConnections(config, workspace, folders);
+}
+
+/** A new folder at the top of Legal storage, as the project's main folder. */
+const inLegalStorage = (name: string): ProjectFolderInput[] => [{ kind: "legal-storage-new", parentId: null, name }];
+
+const registered = (config: ServerConfig, id: string) => config.workspaces.find((workspace) => workspace.id === id)!;
+
+async function writeNote(path: string, text: string) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, text);
+  const past = new Date(Date.now() - 60_000);
+  await utimes(path, past, past);
+}
+
+describe("projects with folder connections (layout 2)", () => {
+  test("a new project without a chosen folder gets its own folder on this computer, signed in to a firm or not; one in Legal storage is its main folder", async () => {
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    const offline = await layoutTwoProject(owner.config, "Offline");
+    expect(await readProjectDetails(offline.path)).toMatchObject({ layout: 2, folders: [{ kind: "local", name: "Offline", path: join(offline.path, "files"), shared: false }] });
+    expect(workspaceContentPath(offline)).toBe(join(offline.path, "files"));
+
+    legal.signIn(owner.config, owner.userId);
+    const plain = await layoutTwoProject(owner.config, "Plain");
+    expect(await readProjectDetails(plain.path)).toMatchObject({ folders: [{ kind: "local", path: join(plain.path, "files"), shared: false }] });
+    expect(legal.folders.size).toBe(0);
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
+    const [main] = (await readProjectDetails(akte.path)).folders ?? [];
+    expect(main).toMatchObject({ kind: "legal-storage", name: "Akte", shared: true });
+    expect(legal.folders.get(main.folderId ?? "")).toMatchObject({ name: "Akte", parentId: null, ownerUserId: owner.userId });
+    // Its content path is the folder's mirror; the project's own data stays in its home.
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(await realpath(legal.mirrorPath(owner.config, main.folderId ?? "")));
+    expect(registered(owner.config, akte.id).path).toBe(akte.path);
+  });
+
+  test("connections are added, made main (the content path follows) and taken off; the engine reads each, and only reads what the user may only read", async () => {
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    legal.signIn(owner.config, owner.userId);
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
+    const papers = join(owner.dir, "Unterlagen");
+    await mkdir(papers);
+    const precedents = legal.addFolder({ name: "Muster", ownerUserId: "user_carl", members: { [owner.userId]: "viewer" } });
+    await addConnection(owner.config, akte, { kind: "local", path: papers });
+    await addConnection(owner.config, registered(owner.config, akte.id), { kind: "legal-storage", folderId: precedents });
+    // The same folder twice is one connection.
+    await addConnection(owner.config, registered(owner.config, akte.id), { kind: "local", path: papers });
+    const { layout, folders } = await projectFolderStatuses(owner.config, registered(owner.config, akte.id));
+    expect(layout).toBe(2);
+    expect(folders.map((folder) => [folder.kind, folder.name, folder.state, folder.readOnly ?? false])).toEqual([
+      ["legal-storage", "Akte", "ready", false], ["local", "Unterlagen", "ready", false], ["legal-storage", "Muster", "ready", true],
+    ]);
+    expect(folders[1].location.at(-2)).toBe(owner.dir.split("/").at(-1));
+
+    await makeMain(owner.config, registered(owner.config, akte.id), folders[1].id);
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(await realpath(papers));
+    const { configuration } = await buildLegalworkRuntimeSettings(owner.config, akte.id);
+    const mirror = (id: string) => `${legal.mirrorPath(owner.config, id)}/*`;
+    expect(configuration.permissions).toEqual(expect.arrayContaining([
+      { action: "external_directory", resource: mirror(folders[0].folderId ?? ""), effect: "allow" },
+      { action: "external_directory", resource: `${await realpath(papers)}/*`, effect: "allow" },
+      { action: "external_directory", resource: mirror(precedents), effect: "allow" },
+      { action: "edit", resource: mirror(precedents), effect: "deny" },
+    ]));
+    expect(configuration.permissions).not.toContainEqual({ action: "edit", resource: mirror(folders[0].folderId ?? ""), effect: "deny" });
+
+    // A folder on this computer is never shared; taking the main one off makes the next main.
+    await expect(setConnectionShared(owner.config, registered(owner.config, akte.id), folders[1].id, true)).rejects.toThrow("can't be shared");
+    await removeConnection(owner.config, registered(owner.config, akte.id), folders[1].id);
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(await realpath(legal.mirrorPath(owner.config, folders[0].folderId ?? "")));
+    expect((await readProjectDetails(akte.path)).folders?.map((folder) => folder.name)).toEqual(["Akte", "Muster"]);
+  });
+
+  test("a legacy project's folders are shown as they are, and its folders can't be changed as connections", async () => {
+    const owner = await machine("user_anna", "Anna");
+    const legacy = await localProject(owner.config, "Alt");
+    const other = join(owner.dir, "Weitere");
+    await mkdir(other);
+    await updateProjectLocalFolders(legacy.path, () => [{ id: crypto.randomUUID(), path: other }]);
+    expect(await projectFolderStatuses(owner.config, legacy)).toMatchObject({ layout: "legacy", folders: [
+      { kind: "local", name: "Alt", path: workspaceContentPath(legacy), state: "ready", shared: false },
+      { kind: "local", name: "Weitere", path: other, state: "ready" },
+    ] });
+    await expect(addConnection(owner.config, legacy, { kind: "local", path: other })).rejects.toThrow("can't be changed here");
+  });
+
+  test("notes and reviews go to colleagues as items, edits come back and merge, and the project's own folder stays on this computer", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const akte = await layoutTwoProject(owner.config, "Akte");
+    await write(akte, "contract.txt", "Only on Anna's computer");
+    const note = join("Notes", "Termin-ee006b29.md");
+    await writeNote(join(akte.path, note), "# Termin\n\nDer Mandant kommt am Montag um zehn Uhr.\n");
+    const reviews = new ReviewStore(akte.path);
+    const review = await reviews.create({
+      id: "5c0ffee0-1111-4222-8333-944445555777", name: "Prüfung", sessionId: "ses_anna", revision: 0, createdAt: 1, updatedAt: 1,
+      settings: { mode: "llm", jev: null, llm: { providerId: "firm", model: "chat" } }, columns: [], documents: [], cells: [], status: "draft", runId: null, error: null,
+    });
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+
+    const [stored] = projects.values();
+    expect(stored.record).toMatchObject({ scope: { documents: false, notes: true, reviews: true } });
+    expect([...stored.items.keys()].sort()).toEqual([`note:Termin-ee006b29.md`, `review:${review.id}.json`]);
+    expect(stored.files.size).toBe(0);
+    const [copy] = projectsOf(member.config);
+    expect(await readProjectDetails(copy.path)).toMatchObject({ layout: 2, folders: [] });
+    expect(await readFile(join(copy.path, note), "utf8")).toBe("# Termin\n\nDer Mandant kommt am Montag um zehn Uhr.\n");
+    expect(await new ReviewStore(copy.path).read(review.id)).toMatchObject({ name: "Prüfung", sessionId: null });
+    expect(await read(copy, "contract.txt")).toBeNull();
+
+    await writeNote(join(akte.path, note), "# Termin\n\nDer Mandant kommt am Dienstag um zehn Uhr.\n");
+    await writeNote(join(copy.path, note), "# Termin\n\nDer Mandant kommt am Montag um zehn Uhr.\n\nVollmacht mitbringen.\n");
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    await runProjectSync(owner.config, { platform });
+    const both = "# Termin\n\nDer Mandant kommt am Dienstag um zehn Uhr.\n\nVollmacht mitbringen.\n";
+    expect(await readFile(join(akte.path, note), "utf8")).toBe(both);
+    expect(await readFile(join(copy.path, note), "utf8")).toBe(both);
+    expect((await projectSyncStatus(member.config, copy)).conflicts).toEqual([]);
+    expect((await projectSyncStatus(owner.config, akte)).state).toBe("synced");
+  });
+
+  test("shared connections reach colleagues, mirrored where they may open them; the Share dialog hears who can't", async () => {
+    const { platform } = fakeFirm();
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    legal.signIn(owner.config, owner.userId);
+    legal.signIn(member.config, member.userId);
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
+    const acme = legal.addFolder({ name: "Acme", ownerUserId: owner.userId, members: { [member.userId]: "editor" } });
+    legal.folders.get(acme)?.files.set("engagement.txt", "Engagement letter");
+    const papers = join(owner.dir, "Unterlagen");
+    await mkdir(papers);
+    await addConnection(owner.config, akte, { kind: "legal-storage", folderId: acme });
+    await addConnection(owner.config, registered(owner.config, akte.id), { kind: "local", path: papers });
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId] }));
+    const [main] = (await readProjectDetails(akte.path)).folders ?? [];
+    expect(await projectAccessGaps(owner.config, registered(owner.config, akte.id))).toEqual([
+      { folderConnectionId: main.id, folderId: main.folderId ?? "", name: "Akte", userIds: [member.userId] },
+    ]);
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    await legalStorageMirrors.syncMirrors(member.config, [acme]);
+
+    const [copy] = projectsOf(member.config);
+    const { folders } = await projectFolderStatuses(member.config, registered(member.config, copy.id));
+    expect(folders.map((folder) => [folder.kind, folder.name, folder.state])).toEqual([["legal-storage", "Akte", "no-access"], ["legal-storage", "Acme", "ready"]]);
+    expect(await readFile(join(folders[1].localPath ?? "", "engagement.txt"), "utf8")).toBe("Engagement letter");
+    // Its main folder is out of reach for Ben: his copy works in its own folder until it is shared with him.
+    expect(workspaceContentPath(registered(member.config, copy.id))).toBe(join(copy.path, "files"));
+
+    // Shared no more, it leaves the colleague's copy; taken off there, it stays only on the owner's.
+    await setConnectionShared(owner.config, registered(owner.config, akte.id), folders[1].id, false);
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    expect((await readProjectDetails(copy.path)).folders?.map((folder) => folder.name)).toEqual(["Akte"]);
+    await removeConnection(member.config, registered(member.config, copy.id), folders[0].id);
+    await runProjectSync(member.config, { platform });
+    await runProjectSync(owner.config, { platform });
+    expect((await readProjectDetails(copy.path)).folders).toEqual([]);
+    expect((await readProjectDetails(akte.path)).folders?.map((folder) => folder.name)).toEqual(["Akte", "Acme", "Unterlagen"]);
+  });
+
+  test("a folder on this computer is copied into Legal storage: the connection keeps its place, the original stays", async () => {
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    legal.signIn(owner.config, owner.userId);
+    const source = join(owner.dir, "Mandant");
+    await mkdir(join(source, "Schriftsätze"), { recursive: true });
+    for (const [path, text] of [["Vollmacht.txt", "Vollmacht"], ["Schriftsätze/Klage.txt", "Klage"], [".hidden", "x"], ["~$Klage.docx", "lock"], [".DS_Store", "x"]]) await writeFile(join(source, path), text);
+    const akte = await layoutTwoProject(owner.config, "Akte", [{ kind: "local", path: source }]);
+    const [local] = (await readProjectDetails(akte.path)).folders ?? [];
+    await copyToLegalStorage(owner.config, akte, local.id, { parentId: null, name: "Mandant" });
+    for (let tries = 0; tries < 50 && (await readProjectDetails(akte.path)).folders?.[0].path; tries++) await new Promise((done) => setTimeout(done, 20));
+
+    const [copied] = (await readProjectDetails(akte.path)).folders ?? [];
+    // Copied to be shared, it goes with the project at once.
+    expect(copied).toMatchObject({ id: local.id, kind: "legal-storage", name: "Mandant", shared: true });
+    expect(copied.path).toBeUndefined();
+    expect(Object.fromEntries(legal.folders.get(copied.folderId ?? "")?.files ?? [])).toEqual({ "Vollmacht.txt": "Vollmacht", "Schriftsätze/Klage.txt": "Klage" });
+    expect((await readdir(source)).sort()).toEqual([".DS_Store", ".hidden", "Schriftsätze", "Vollmacht.txt", "~$Klage.docx"]);
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(await realpath(legal.mirrorPath(owner.config, copied.folderId ?? "")));
+    expect((await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0]).toMatchObject({ state: "ready", location: ["Mandant"], storagePath: "Mandant" });
+  });
+
+  test("each shared connection goes to the firm on its own: one added elsewhere stays, a colleague's unshare stays on their computer", async () => {
+    const { platform, projects } = fakeFirm();
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    legal.signIn(owner.config, owner.userId);
+    legal.signIn(member.config, member.userId);
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    const [stored] = projects.values();
+    const [main] = (await readProjectDetails(akte.path)).folders ?? [];
+    // Shared from another computer meanwhile, while this one changes its own list.
+    const elsewhere = crypto.randomUUID();
+    stored.connections.set(elsewhere, { id: elsewhere, position: 1, kind: "legal-storage", name: "Beweise", folderId: legal.addFolder({ name: "Beweise", ownerUserId: owner.userId }), remote: null });
+    await addConnection(owner.config, registered(owner.config, akte.id), { kind: "legal-storage", folderId: legal.addFolder({ name: "Acme", ownerUserId: owner.userId }) });
+    await runProjectSync(owner.config, { platform });
+    expect([...stored.connections.values()].map((connection) => connection.name).sort()).toEqual(["Acme", "Akte", "Beweise"]);
+    expect((await readProjectDetails(akte.path)).folders?.map((folder) => folder.name)).toEqual(["Akte", "Acme", "Beweise"]);
+
+    // Ben stops sharing the main folder: it stays the project's, and his own on his computer.
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    await setConnectionShared(member.config, registered(member.config, copy.id), main.id, false);
+    await runProjectSync(member.config, { platform });
+    await runProjectSync(owner.config, { platform });
+    expect(stored.connections.has(main.id)).toBe(true);
+    expect((await readProjectDetails(copy.path)).folders?.find((folder) => folder.id === main.id)).toMatchObject({ name: "Akte", shared: false });
+    expect((await readProjectDetails(akte.path)).folders?.find((folder) => folder.id === main.id)).toMatchObject({ shared: true });
+  });
+
+  test("a colleague's copy leaves only when nothing in it is only on their computer; otherwise its folder stays", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const kept = await layoutTwoProject(owner.config, "Kept");
+    const clean = await layoutTwoProject(owner.config, "Clean");
+    for (const project of [kept, clean]) await saveProjectSyncSettings(owner.config, project, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const copyOf = (name: string) => projectsOf(member.config).find((workspace) => workspace.name === name)!;
+    const [keptCopy, cleanCopy] = [copyOf("Kept"), copyOf("Clean")];
+    await writeNote(join(keptCopy.path, "files", "Entwurf.txt"), "Only on Ben's computer");
+    await writeNote(join(keptCopy.path, "Notes", "Idee-ee006b31.md"), "# Idee\n");
+
+    // Taken off the projects: the clean copy goes, the other waits for Ben, and kept as he says, its folder stays.
+    for (const project of [kept, clean]) await saveProjectSyncSettings(owner.config, project, settings({ memberIds: [] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    expect(await stat(cleanCopy.path).catch(() => null)).toBeNull();
+    expect((await projectSyncStatus(member.config, keptCopy)).state).toBe("revoked");
+    await resolveProjectSync(member.config, keptCopy, { action: "remove", force: true });
+    expect(projectsOf(member.config).map((workspace) => workspace.name)).toEqual([]);
+    expect(await readFile(join(keptCopy.path, "files", "Entwurf.txt"), "utf8")).toBe("Only on Ben's computer");
+    expect(await readFile(join(keptCopy.path, "Notes", "Idee-ee006b31.md"), "utf8")).toBe("# Idee\n");
+  });
+
+  test("a colleague who leaves a copy with nothing of their own in it gets an answer, and the copy's folder is gone", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const project = await layoutTwoProject(owner.config, "Gone");
+    await saveProjectSyncSettings(owner.config, project, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const copy = projectsOf(member.config).find((workspace) => workspace.name === "Gone")!;
+    expect((await resolveProjectSync(member.config, copy, { action: "remove", force: true })).mode).toBe("local");
+    expect(await stat(copy.path).catch(() => null)).toBeNull();
+  });
+
+  test("copying into Legal storage: one folder for two requests, same files skipped, other content left and the copy not done", async () => {
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    legal.signIn(owner.config, owner.userId);
+    const source = join(owner.dir, "Mandant");
+    await mkdir(source);
+    await writeFile(join(source, "Vollmacht.txt"), "Vollmacht");
+    await writeFile(join(source, "Klage.txt"), "Klage");
+    const akte = await layoutTwoProject(owner.config, "Akte", [{ kind: "local", path: source }]);
+    const [local] = (await readProjectDetails(akte.path)).folders ?? [];
+    await Promise.all([1, 2].map(() => copyToLegalStorage(owner.config, akte, local.id, { parentId: null, name: "Mandant" })));
+    expect([...legal.folders.values()].filter((folder) => folder.name.startsWith("Mandant"))).toHaveLength(1);
+    const done = async () => {
+      for (let tries = 0; tries < 100 && (await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0].state === "copying"; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    await done();
+    const [copied] = (await readProjectDetails(akte.path)).folders ?? [];
+    expect(copied.path).toBeUndefined();
+
+    // An interrupted copy again, while the firm's file changed: the firm's stays, the same one is skipped, and it is not done.
+    const mirror = legal.mirrorPath(owner.config, copied.folderId ?? "");
+    await writeFile(join(mirror, "Klage.txt"), "Klage, Fassung der Kanzlei");
+    await updateProjectFolders(akte.path, (folders) => folders.map((folder) => folder.id === copied.id ? { ...folder, path: source } : folder));
+    await copyToLegalStorage(owner.config, registered(owner.config, akte.id), copied.id, { parentId: null, name: "Mandant" });
+    await done();
+    expect(await readFile(join(mirror, "Klage.txt"), "utf8")).toBe("Klage, Fassung der Kanzlei");
+    expect((await readdir(mirror)).sort()).toEqual(["Klage.txt", "Vollmacht.txt"]);
+    expect((await readProjectDetails(akte.path)).folders?.[0].path).toBe(source);
+    expect([...legal.folders.values()].filter((folder) => folder.name.startsWith("Mandant"))).toHaveLength(1);
+  });
+
+  test("notes and reviews are read in change order, then only what changed since: a later deletion drops an earlier entry", async () => {
+    const at = new Date().toISOString();
+    const review = "5c0ffee0-1111-4222-8333-944445555777.json";
+    const asked: number[] = [];
+    const listed = spyOn(eigenweltProjects, "listRemoteProjectItems").mockImplementation(async (_client, _projectId, since = 0) => {
+      asked.push(since);
+      return since === 0 ? { seq: 4, reset: false, items: [
+        { kind: "note", key: "A-ee006b29.md", body: "# A", sha256: null, seq: 1, updatedAt: at, deletedAt: null },
+        { kind: "note", key: "B-ee006b30.md", body: "# B", sha256: null, seq: 2, updatedAt: at, deletedAt: null },
+        { kind: "note", key: "A-ee006b29.md", body: null, sha256: null, seq: 3, updatedAt: at, deletedAt: at },
+        { kind: "review", key: review, body: "{}", sha256: null, seq: 4, updatedAt: at, deletedAt: null },
+      ] } : { seq: 5, reset: false, items: [{ kind: "note", key: "B-ee006b30.md", body: null, sha256: null, seq: 5, updatedAt: at, deletedAt: at }] };
+    });
+    cleanups.push(async () => { listed.mockRestore(); });
+    let kept: ReturnType<NonNullable<Parameters<typeof projectItemsStorage>[2]>["read"]> = null;
+    const index = { read: () => kept, save: (seq: number, items: NonNullable<typeof kept>["items"]) => { kept = { seq, items }; }, clear: () => { kept = null; } };
+    const client = { platformURL: "https://platform.test", platformToken: "tok_user_anna" }, projectId = crypto.randomUUID();
+    expect((await projectItemsStorage(client, projectId, index).listFiles?.(""))?.entries.map((entry) => entry.path)).toEqual(["B-ee006b30.md", `.legalwork/reviews/${review}`]);
+    const next = projectItemsStorage(client, projectId, index);
+    expect((await next.listFiles?.(""))?.entries.map((entry) => entry.path)).toEqual([`.legalwork/reviews/${review}`]);
+    // A body this round did not bring is read when needed.
+    expect((await next.read(`.legalwork/reviews/${review}`)).data.toString()).toBe("{}");
+    expect(asked).toEqual([0, 4, 0]);
+  });
+
+  test("files saved before the main Legal storage folder is ready move into it; a failed first round says why", async () => {
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    legal.signIn(owner.config, owner.userId);
+    legal.startSyncing();
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
+    const [main] = (await readProjectDetails(akte.path)).folders ?? [];
+    const folderId = main.folderId ?? "";
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(join(akte.path, "files"));
+    legal.errors.set(folderId, "Could not reach Legal storage.");
+    await settleProjects(owner.config);
+    expect((await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0]).toMatchObject({ state: "offline", error: "Could not reach Legal storage." });
+
+    await writeFile(join(akte.path, "files", "Entwurf.txt"), "Saved here");
+    await mkdir(legal.mirrorPath(owner.config, folderId), { recursive: true });
+    await writeFile(join(legal.mirrorPath(owner.config, folderId), "Entwurf.txt"), "At the firm");
+    legal.syncing.delete(folderId);
+    legal.errors.delete(folderId);
+    await settleProjects(owner.config);
+    const mirror = await realpath(legal.mirrorPath(owner.config, folderId));
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(mirror);
+    expect(await readFile(join(mirror, "Entwurf.txt"), "utf8")).toBe("At the firm");
+    expect(await readFile(join(mirror, "Entwurf (from this computer).txt"), "utf8")).toBe("Saved here");
+    expect(await stat(join(akte.path, "files")).catch(() => null)).toBeNull();
+  });
+
+  test("a project is at the firm from the start, private: its notes go up as items, colleagues don't see it, and it isn't called shared", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const akte = await layoutTwoProject(owner.config, "Akte");
+    await writeNote(join(akte.path, "Notes", "Idee-ee006b31.md"), "# Idee\n");
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const [stored] = projects.values();
+    expect(stored.record).toMatchObject({ name: "Akte", access: "members", memberIds: [], ownerUserId: owner.userId });
+    expect([...stored.items.keys()]).toEqual(["note:Idee-ee006b31.md"]);
+    expect(projectsOf(member.config)).toEqual([]);
+    expect((await projectSyncOverview(owner.config)).shared).toEqual({ [akte.id]: false });
+
+    // Sharing it changes only who sees it: the same record reaches Ben, with its note.
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    expect(projects.size).toBe(1);
+    expect((await projectSyncOverview(owner.config)).shared).toEqual({ [akte.id]: true });
+    const [copy] = projectsOf(member.config);
+    expect(await readFile(join(copy.path, "Notes", "Idee-ee006b31.md"), "utf8")).toBe("# Idee\n");
+  });
+
+  test("a connected storage folder stays online: nothing is copied here, the agent reaches it through the connection, and it copies into Legal storage", async () => {
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    legal.signIn(owner.config, owner.userId);
+    const copied: { connectionId: string; path: string; target: string }[] = [];
+    const spies = [
+      spyOn(cloudConnections, "openCloudConnection").mockImplementation(async (_config, connectionId) => {
+        if (connectionId !== "sharepoint") throw new ApiError(404, "storage_not_found", "This connection is not set up on this computer.");
+        return { name: "SharePoint", readOnly: false, enabled: true, config: { kind: "webdav", endpoint: "https://dav.example.test", username: "anna" }, secrets: {} };
+      }),
+      spyOn(cloudConnections, "copyCloudFolder").mockImplementation(async (_config, ref, target) => {
+        copied.push({ ...ref, target });
+        await mkdir(target, { recursive: true });
+        await writeFile(join(target, "Vertrag.txt"), "Vertrag");
+        return 0;
+      }),
+    ];
+    cleanups.push(async () => { for (const spy of spies) spy.mockRestore(); });
+    const remote: ProjectRemoteFolder = { id: crypto.randomUUID(), connectionId: "sharepoint", connectionName: "SharePoint", connectionFingerprint: "a".repeat(64), folder: { path: "Akten", name: "Akten" } };
+    const { workspace } = await registerLocalProject(owner.config, { ...await createLocalProjectFolder(owner.config, "Akte"), name: "Akte", preset: "starter" });
+    const akte = await createProjectConnections(owner.config, workspace, [{ kind: "cloud", connectionId: "sharepoint", path: "Akten" }], async () => remote);
+    // The project works in its own folder; the cloud folder has no path here.
+    expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(await realpath(join(akte.path, "files")));
+    const [online] = (await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders;
+    expect(online).toMatchObject({ kind: "cloud", state: "online" });
+    expect(online.localPath).toBeUndefined();
+    expect(copied).toEqual([]);
+    // A computer without that connection has no access to it.
+    await updateProjectFolders(akte.path, (folders) => folders.map((folder) => folder.remote ? { ...folder, remote: { ...folder.remote, connectionId: "elsewhere" } } : folder));
+    const elsewhere = (await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0];
+    expect(elsewhere).toMatchObject({ state: "no-access", notConnected: "service" });
+    expect(elsewhere.error).toBeUndefined();
+    await updateProjectFolders(akte.path, (folders) => folders.map((folder) => folder.remote ? { ...folder, remote } : folder));
+
+    await copyToLegalStorage(owner.config, registered(owner.config, akte.id), remote.id, { parentId: null, name: "Akten" });
+    for (let tries = 0; tries < 100 && (await readProjectDetails(akte.path)).folders?.[0].remote; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    const [moved] = (await readProjectDetails(akte.path)).folders ?? [];
+    expect(moved).toMatchObject({ id: remote.id, kind: "legal-storage", name: "Akten" });
+    expect(moved.remote).toBeUndefined();
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toMatchObject({ connectionId: "sharepoint", path: "Akten" });
+    expect(Object.fromEntries(legal.folders.get(moved.folderId ?? "")?.files ?? [])).toEqual({ "Vertrag.txt": "Vertrag" });
+  });
+
+  test("a review's documents travel by folder connection: made on one computer, it opens them on another whose mirrors are elsewhere", async () => {
+    const { platform, projects } = fakeFirm();
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    legal.signIn(owner.config, owner.userId);
+    legal.signIn(member.config, member.userId);
+    // The firm's items API, in memory, under the real items adapter (which translates the documents).
+    const at = new Date().toISOString();
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    const itemsOf = (projectId: string) => projects.get(projectId)?.items ?? new Map();
+    const spies = [
+      spyOn(eigenweltProjects, "listRemoteProjectItems").mockImplementation(async (_client, projectId) => ({ seq: 1, reset: false,
+        items: [...itemsOf(projectId).values()].map((item) => ({ ...item, sha256: sha(item.body), seq: 1, updatedAt: at, deletedAt: null })) })),
+      spyOn(eigenweltProjects, "putRemoteProjectItem").mockImplementation(async (_client, projectId, item) => {
+        const current = itemsOf(projectId).get(`${item.kind}:${item.key}`);
+        if ((current ? sha(current.body) : null) !== item.ifSha256) throw new ApiError(409, "conflict", "the item changed meanwhile");
+        itemsOf(projectId).set(`${item.kind}:${item.key}`, { kind: item.kind, key: item.key, body: item.body });
+      }),
+    ];
+    cleanups.push(async () => { for (const spy of spies) spy.mockRestore(); });
+    const firm = { ...platform, items: projectItemsStorage };
+
+    const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
+    const [main] = (await readProjectDetails(akte.path)).folders ?? [];
+    legal.folders.get(main.folderId ?? "")?.members.set(member.userId, "editor");
+    const acme = legal.addFolder({ name: "Acme", ownerUserId: owner.userId, members: { [member.userId]: "editor" } });
+    await addConnection(owner.config, registered(owner.config, akte.id), { kind: "legal-storage", folderId: acme });
+    const document = (id: string, path: string) => ({ id, path, name: path.split("/").at(-1) ?? path, sourceHash: null, status: "pending" as const, completedPages: 0, pageCount: 0, error: null });
+    const reviews = new ReviewStore(akte.path);
+    const review = await reviews.create({
+      id: "5c0ffee0-1111-4222-8333-944445555888", name: "Prüfung", sessionId: "ses_anna", revision: 0, createdAt: 1, updatedAt: 1,
+      settings: { mode: "llm", jev: null, llm: { providerId: "firm", model: "chat" } }, columns: [],
+      documents: [document("doc-1", "Vertrag.pdf"), document("doc-2", join(legal.mirrorPath(owner.config, acme), "Brief.pdf")), document("doc-3", "/elsewhere/Notiz.pdf")],
+      cells: [], status: "draft", runId: null, error: null,
+    });
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform: firm });
+    await runProjectSync(member.config, { platform: firm });
+
+    // At the firm by connection; on Ben's computer where his mirrors are.
+    const [stored] = projects.values();
+    const acmeConnection = (await readProjectDetails(akte.path)).folders?.[1].id;
+    expect(JSON.parse(stored.items.get(`review:${review.id}.json`)?.body ?? "{}").documents.map((entry: { path: string }) => entry.path))
+      .toEqual([`lw-folder:${main.id}/Vertrag.pdf`, `lw-folder:${acmeConnection}/Brief.pdf`, "/elsewhere/Notiz.pdf"]);
+    const [copy] = projectsOf(member.config);
+    const arrived = await new ReviewStore(copy.path).read(review.id);
+    expect(arrived.documents.map((entry) => entry.path)).toEqual(["Vertrag.pdf", join(legal.mirrorPath(member.config, acme), "Brief.pdf"), "/elsewhere/Notiz.pdf"]);
+    expect(legal.mirrorPath(member.config, acme)).not.toBe(legal.mirrorPath(owner.config, acme));
+
+    // Ben's change comes back, and Anna's paths stay hers.
+    await new ReviewStore(copy.path).update(review.id, (current) => { current.name = "Prüfung (Ben)"; });
+    await runProjectSync(member.config, { platform: firm });
+    await runProjectSync(owner.config, { platform: firm });
+    expect(await reviews.read(review.id)).toMatchObject({ name: "Prüfung (Ben)", documents: [{ path: "Vertrag.pdf" }, { path: join(legal.mirrorPath(owner.config, acme), "Brief.pdf") }, { path: "/elsewhere/Notiz.pdf" }] });
+  });
+
+  test("a folder in a sync app goes to colleagues as where it is, unless switched off, and each opens it in their own; the owner chooses what else goes", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    // Each computer has Nextcloud in its own place; the folder inside is the same.
+    const drives = await realpath(await mkdtemp(join(tmpdir(), "legalwork-drive-")));
+    cleanups.push(() => rm(drives, { recursive: true, force: true }));
+    const roots = [{ service: "Nextcloud", root: join(drives, "Nextcloud-anna") }, { service: "Nextcloud", root: join(drives, "Nextcloud-ben") }];
+    const annas = join(roots[0].root, "Mandate", "Acme");
+    const bens = join(roots[1].root, "Mandate", "Acme");
+    await mkdir(annas, { recursive: true });
+    await mkdir(bens, { recursive: true });
+    const cloud = spyOn(cloudFolders, "isCloudFolder").mockImplementation(async (path) => resolve(path).startsWith(drives));
+    const listed = spyOn(cloudFolders, "cloudRoots").mockResolvedValue([roots[0]]);
+    cleanups.push(async () => { cloud.mockRestore(); listed.mockRestore(); });
+    const papers = join(owner.dir, "Unterlagen");
+    await mkdir(papers);
+    const akte = await layoutTwoProject(owner.config, "Akte", [{ kind: "local", path: annas }, { kind: "local", path: papers }]);
+    const [acme, unterlagen] = (await readProjectDetails(akte.path)).folders ?? [];
+    // One in Nextcloud goes with the project from the start, as where it is; one only on this computer can't.
+    expect([acme.shared, unterlagen.shared]).toEqual([true, false]);
+    await expect(setConnectionShared(owner.config, registered(owner.config, akte.id), unterlagen.id, true)).rejects.toMatchObject({ code: "project_folder_local" });
+    await writeNote(join(akte.path, "Notes", "Idee-ee006b31.md"), "# Idee\n");
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId], scope: { ...ALL, notes: false, tasks: false } }));
+    await runProjectSync(owner.config, { platform });
+    const [stored] = projects.values();
+    expect(stored.record.scope).toMatchObject({ documents: false, recordings: false, notes: false, tasks: false, reviews: true, metadata: true });
+    expect(stored.items.size).toBe(0);
+    expect([...stored.connections.values()]).toMatchObject([{ id: acme.id, kind: "cloud", name: "Acme",
+      remote: { connectionId: "legalwork:shared-folder", connectionName: "Nextcloud", folder: { path: "Mandate/Acme" } } }]);
+    // On Anna's computer it stays her own folder, marked for her colleagues' computers.
+    expect((await readProjectDetails(akte.path)).folders?.[0]).toMatchObject({ kind: "local", path: annas, shared: true });
+    expect(JSON.parse(await readFile(join(annas, FOLDER_MARKER), "utf8"))).toMatchObject({ connections: [acme.id] });
+
+    listed.mockResolvedValue([roots[1]]);
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    // Nextcloud is a personal area: a folder at the same place may be someone else's, so it is offered, and Ben confirms it.
+    const { folders } = await projectFolderStatuses(member.config, registered(member.config, copy.id));
+    expect(folders.map((folder) => [folder.kind, folder.name, folder.state, folder.found])).toEqual([["cloud", "Acme", "missing", bens]]);
+    await chooseConnectionFolder(member.config, registered(member.config, copy.id), acme.id, bens);
+    expect((await projectFolderStatuses(member.config, registered(member.config, copy.id))).folders.map((folder) => [folder.state, folder.localPath])).toEqual([["ready", bens]]);
+    expect(await stat(join(copy.path, "Notes", "Idee-ee006b31.md")).catch(() => null)).toBeNull();
+
+    // Anna renames her folder: she says where it is now, and colleagues get its new place; one only on her computer can't take its place.
+    listed.mockResolvedValue([roots[0]]);
+    const moved = join(roots[0].root, "Mandate", "Acme 2024");
+    await rename(annas, moved);
+    expect((await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0]).toMatchObject({ kind: "local", state: "missing" });
+    await expect(chooseConnectionFolder(owner.config, registered(owner.config, akte.id), acme.id, papers)).rejects.toMatchObject({ code: "project_folder_connected" });
+    const elsewhere = join(owner.dir, "Elsewhere");
+    await mkdir(elsewhere);
+    await expect(chooseConnectionFolder(owner.config, registered(owner.config, akte.id), acme.id, elsewhere)).rejects.toMatchObject({ code: "project_folder_local" });
+    await chooseConnectionFolder(owner.config, registered(owner.config, akte.id), acme.id, moved);
+    await runProjectSync(owner.config, { platform });
+    expect([...stored.connections.values()]).toMatchObject([{ id: acme.id, name: "Acme 2024", remote: { folder: { path: "Mandate/Acme 2024" } } }]);
+    expect(await readFile(join(moved, FOLDER_MARKER), "utf8")).toContain(acme.id);
+    // Ben's copy names it as it is called now.
+    listed.mockResolvedValue([roots[1]]);
+    await runProjectSync(member.config, { platform });
+    expect((await readProjectDetails(copy.path)).folders?.[0]).toMatchObject({ id: acme.id, name: "Acme 2024" });
+    listed.mockResolvedValue([roots[0]]);
+
+    // Shared no more, it leaves Ben's copy and stays on Anna's computer.
+    await setConnectionShared(owner.config, registered(owner.config, akte.id), acme.id, false);
+    await runProjectSync(owner.config, { platform });
+    expect(stored.connections.size).toBe(0);
+    listed.mockResolvedValue([roots[1]]);
+    await runProjectSync(member.config, { platform });
+    expect((await readProjectDetails(copy.path)).folders).toEqual([]);
+    expect((await readProjectDetails(akte.path)).folders?.map((folder) => [folder.name, folder.shared])).toEqual([["Acme 2024", false], ["Unterlagen", false]]);
+  });
+
+  test("a colleague's folder in a sync app found elsewhere there is offered; one chosen by hand must be that folder and stays this computer's", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const drives = await realpath(await mkdtemp(join(tmpdir(), "legalwork-drive-")));
+    cleanups.push(() => rm(drives, { recursive: true, force: true }));
+    const roots = [{ service: "Nextcloud", root: join(drives, "Nextcloud-anna") }, { service: "Nextcloud", root: join(drives, "Nextcloud-ben") }];
+    const annas = join(roots[0].root, "Mandate", "Acme");
+    // Shared with Ben on its own, Nextcloud puts the folder at the top of his.
+    const bens = join(roots[1].root, "Acme");
+    const other = join(roots[1].root, "Other");
+    const outside = join(member.dir, "Acme");
+    for (const path of [annas, bens, other, outside]) await mkdir(path, { recursive: true });
+    const cloud = spyOn(cloudFolders, "isCloudFolder").mockImplementation(async (path) => resolve(path).startsWith(drives));
+    const listed = spyOn(cloudFolders, "cloudRoots").mockResolvedValue([roots[0]]);
+    cleanups.push(async () => { cloud.mockRestore(); listed.mockRestore(); });
+    const akte = await layoutTwoProject(owner.config, "Akte", [{ kind: "local", path: annas }]);
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+
+    listed.mockResolvedValue([roots[1]]);
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    const [missing] = (await projectFolderStatuses(member.config, registered(member.config, copy.id))).folders;
+    expect(missing).toMatchObject({ kind: "cloud", name: "Acme", state: "missing", found: bens });
+    expect(missing.localPath).toBeUndefined();
+    for (const wrong of [other, outside]) {
+      await expect(chooseConnectionFolder(member.config, registered(member.config, copy.id), missing.id, wrong)).rejects.toMatchObject({ code: "project_shared_folder_mismatch" });
+    }
+    // Renamed by someone since, it is still that folder by the marker Anna's computer wrote, which Nextcloud carried along.
+    const renamed = join(roots[1].root, "Acme (alt)");
+    await mkdir(renamed);
+    await copyFile(join(annas, FOLDER_MARKER), join(renamed, FOLDER_MARKER));
+    await chooseConnectionFolder(member.config, registered(member.config, copy.id), missing.id, renamed);
+    expect((await readProjectDetails(copy.path)).folders?.[0]).toMatchObject({ path: renamed });
+    await chooseConnectionFolder(member.config, registered(member.config, copy.id), missing.id, bens);
+    expect((await projectFolderStatuses(member.config, registered(member.config, copy.id))).folders).toMatchObject([{ state: "ready", localPath: bens }]);
+    // The next round keeps Ben's choice; the firm never hears where his folder is.
+    await runProjectSync(member.config, { platform });
+    expect((await readProjectDetails(copy.path)).folders?.[0]).toMatchObject({ kind: "cloud", path: bens });
+    const [stored] = projects.values();
+    expect(JSON.stringify([...stored.connections.values()])).not.toContain("Nextcloud-ben");
+  });
+
+  test("a project's recordings go as its own through the firm, never through a folder, only while Recordings is on", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    // Each computer's recorder: Anna's hands over her finished recording; Ben's takes in what arrived.
+    const calls: { who: string; folder: string; known: string[]; by: string | null; there: string[] }[] = [];
+    const recorder = (who: string, own: string[]) => ({
+      status: () => ({ enabled: false }), setLiveTranscript: () => ({ enabled: false }),
+      shareProjectRecordings: async (_projectId: string, folder: string, known: string[], by: string | null) => {
+        for (const id of own) {
+          await mkdir(join(folder, id), { recursive: true });
+          await writeFile(join(folder, id, "recording.json"), JSON.stringify({ title: "Kickoff", sharedBy: by }));
+          await writeFile(join(folder, id, "audio.webm"), "audio");
+          const past = new Date(Date.now() - 60_000);
+          for (const file of ["recording.json", "audio.webm"]) await utimes(join(folder, id, file), past, past);
+        }
+        const there = await readdir(folder).catch(() => []);
+        calls.push({ who, folder, known, by, there });
+        return there;
+      },
+    });
+    Object.assign(owner.config, { recorder: recorder("anna", ["rec_kickoff"]) });
+    Object.assign(member.config, { recorder: recorder("ben", []) });
+    const akte = await layoutTwoProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId], scope: { ...ALL, recordings: false } }));
+    await runProjectSync(owner.config, { platform });
+    expect(calls).toEqual([]);
+
+    await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId], scope: { ...ALL, recordings: true } }));
+    await runProjectSync(owner.config, { platform });
+    const [stored] = projects.values();
+    expect(stored.record.scope).toMatchObject({ recordings: true, documents: false });
+    expect([...stored.files.values()].map((file) => file.path).sort()).toEqual(["recordings/rec_kickoff/audio.webm", "recordings/rec_kickoff/recording.json"]);
+    expect(calls.find((call) => call.who === "anna")).toMatchObject({ folder: join(akte.path, "recordings"), by: "Anna" });
+
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    expect(await readFile(join(copy.path, "recordings", "rec_kickoff", "audio.webm"), "utf8")).toBe("audio");
+    expect(calls.filter((call) => call.who === "ben").at(-1)).toMatchObject({ folder: join(copy.path, "recordings"), there: ["rec_kickoff"] });
+    expect([...(await projectSyncStore(member.config)).exportedRecordings((await projectSyncStore(member.config)).linkByWorkspace(copy.id)?.projectId ?? "")]).toEqual(["rec_kickoff"]);
+    // Nothing of it went into a folder of the project.
+    expect(await stat(join(workspaceContentPath(registered(member.config, copy.id)), "recordings")).catch(() => null)).toBeNull();
   });
 });

@@ -30,7 +30,7 @@ signed-in LegalWork account when available. It updates this context when you
 switch accounts or sign out. Your account profile is separate from the name
 and appearance you choose for the Assistant.
 
-Open **Customize navigation** using the gear at the top of the chat sidebar. Under **Main actions**, you can show, hide or reorder **Back Office** and **Time tracking**.
+Open **Customize navigation** using the gear at the top of the chat sidebar. Under **Main actions**, you can reorder every entry, and show or hide **Time tracking** and the other apps in the sidebar ([Apps](apps.md)). **Back Office** is always in the sidebar.
 Under **Main actions**, toggle **Your assistant** to show or hide it, or drag
 its handle to move it in the rail. Choose **Done** when finished.
 To change its name or avatar, click the assistant at the top of its conversation, or open
@@ -63,7 +63,11 @@ step without stopping the current work. Other messages and the queue's pause
 state stay unchanged. See [Steer with a queued message](workspaces-chats.md#steer-with-a-queued-message).
 
 Use the microphone button beside **Send** to dictate a message. Stop dictation
-to review the text, or use its **Send** button to send it directly.
+to review the text, or use its **Send** button to send it directly. The first
+time you press it, LegalWork asks for microphone access. If access was refused,
+allow LegalWork under **System Settings > Privacy & Security > Microphone**.
+Dictation needs a transcription source: without Recorder set up, it uses your
+firm's cloud transcription.
 
 Hover over a message to see its time and copy button, or edit your own message.
 These controls appear below the message without shifting the conversation.

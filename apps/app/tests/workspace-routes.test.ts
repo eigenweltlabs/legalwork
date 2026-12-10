@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isSessionIndexRoute, parseWorkspaceSessionLink, sessionMainPage, wikiWorkspaceRoute, workdayProjectForRoute } from "../src/react-app/shell/workspace-routes";
+import { integrationsRoute, integrationsSectionFromSearch, isSessionIndexRoute, parseWorkspaceSessionLink, sessionMainPage, wikiWorkspaceRoute, workdayProjectForRoute } from "../src/react-app/shell/workspace-routes";
 
 test("workday activity follows the displayed Home project and explicit chat or project context", () => {
   const last = { chatOwnerId: "A", routeWorkspaceId: "A" };
@@ -11,6 +11,16 @@ test("workday activity follows the displayed Home project and explicit chat or p
   expect(workdayProjectForRoute("/session/unknown", {})).toBeNull();
   for (const page of ["/tasks", "/projects", "/time", "/settings/general", "/workspace/A/evals"])
     expect(workdayProjectForRoute(page, last)).toBeNull();
+});
+
+test("Integrations live in the App library and keep their section", () => {
+  expect(integrationsRoute()).toBe("/apps?view=integrations");
+  expect(integrationsRoute("all")).toBe("/apps?view=integrations");
+  expect(integrationsRoute("storage")).toBe("/apps?view=integrations&section=storage");
+  for (const section of ["mcp", "plugins", "storage"] as const)
+    expect(integrationsSectionFromSearch(integrationsRoute(section).slice("/apps".length))).toBe(section);
+  for (const search of ["", "?view=integrations", "?view=integrations&section=skills", "?section=../settings"])
+    expect(integrationsSectionFromSearch(search)).toBe("all");
 });
 
 test("returned chat links navigate internally and reject external or non-chat destinations", () => {
@@ -33,6 +43,7 @@ describe("main page navigation", () => {
     expect(["/scheduled", "/calendar", "/workflows", "/recorder", "/wikis", "/evals"].map(sessionMainPage))
       .toEqual(["scheduled", "calendar", "workflows", "recorder", "wikis", "evals"]);
     expect(sessionMainPage("/workspace/project-a/evals")).toBe("evals");
+    expect(sessionMainPage("/files")).toBe("files");
   });
 
   test("project pages, Home and chats retain their own expanded sidebar layout", () => {

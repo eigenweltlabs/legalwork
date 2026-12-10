@@ -383,7 +383,7 @@ describe("team storage sync", () => {
     expect(settings).toContain('"configuredSecrets":["password"]');
     expect(settings).not.toContain("team-secret-not-on-disk");
     expect(await readFile(store.path, "utf8")).not.toContain("team-secret-not-on-disk");
-    expect((await store.list("storage-team")).every((item) => !item.team)).toBe(true);
+    expect((await store.list()).every((item) => !item.team)).toBe(true);
     expect((await api("DELETE", `/team:${id}`)).status).toBe(400);
   });
   test("retains a personal connector if publishing to the firm fails", async () => {
@@ -391,9 +391,9 @@ describe("team storage sync", () => {
     const local = await store.save("storage-team", input());
     status = 403;
     expect((await api("POST", "/team", { localId: local.id })).status).toBe(403);
-    expect((await store.get("storage-team", local.id)).secrets.password).toBe("team-secret-not-on-disk");
+    expect((await store.get(local.id)).secrets.password).toBe("team-secret-not-on-disk");
     status = 200;
     expect((await api("POST", "/team", { localId: local.id })).status).toBe(201);
-    await expect(store.get("storage-team", local.id)).rejects.toThrow();
+    await expect(store.get(local.id)).rejects.toThrow();
   });
 });

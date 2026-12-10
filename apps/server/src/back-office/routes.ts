@@ -54,6 +54,14 @@ import {
 import { verifyBackOfficeHistoryExport } from "./history-export.js";
 import { workspaceContentPath } from "../project-storage-paths.js";
 import { readProjectDetails } from "../project-store.js";
+import { appRefused, requestAppGrant, type AppGrant } from "../apps/access.js";
+
+/**
+ * The Back Office routes an app's calls arrive on (`?app=<id>`). Each checks
+ * the object against what the app asks for in its app.json; every other
+ * route refuses a call made in an app's name.
+ */
+const APP_ROUTES = new Set(["GET ", "GET /record-page", "GET /records/:object", "POST /records"]);
 
 
 function recordDigest(record: BackOfficeRecord) {
@@ -83,7 +91,7 @@ export function registerBackOfficeRoutes(options: {
     action: (
       ctx: RequestContext,
       store: BackOfficeStore,
-      access: Awaited<ReturnType<typeof backOfficeAccess>>,
+      access: Awaited<ReturnType<typeof backOfficeAccess>> & { app: AppGrant | null },
     ) => Promise<unknown>,
     readOnly = method === "GET",
   ) => {
@@ -108,12 +116,19 @@ export function registerBackOfficeRoutes(options: {
         );
         if (ctx.request.headers.get("x-legalwork-agent"))
           access.actor = { ...access.actor, agentId: "back-office" };
+        // A registered app's frame asks through the app window (`?app=<id>`): it gets what its app.json asks for,
+        // and its writes are journaled as the app's.
+        const app = await requestAppGrant(options.config, ctx.url);
+        if (app) {
+          if (!APP_ROUTES.has(`${method} ${path}`)) throw appRefused("Apps cannot use this part of Back Office.");
+          if (!access.actor.agentId) access.actor = { ...access.actor, agentId: `app:${app.id}` };
+        }
         try {
           const store = await backOfficeStore(options.config);
           store.checkIntegrity();
           store.requireAccount(access.scope, access.actor);
           store.restrictTeamAccess(access.scope, access.actor);
-          const result = await action(ctx, store, access);
+          const result = await action(ctx, store, Object.assign(access, { app }));
           store.requireAccount(access.scope, access.actor);
           store.checkIntegrity();
           if (!readOnly) {
@@ -202,6 +217,8 @@ export function registerBackOfficeRoutes(options: {
       sync: store.syncState(scope, actor),
     };
     if (ctx.url.searchParams.get("schema") === "1") return metadata;
+    // An app reads records object by object, never the whole directory.
+    if (access.app) throw appRefused("Apps read the records of one object at a time.");
     const archivedObject = ctx.url.searchParams.get("archivedObject") || undefined;
     const records = store.records(scope, actor, archivedObject, Boolean(archivedObject));
     const localObject = ctx.url.searchParams.get("pendingLocalObject");
@@ -228,7 +245,7 @@ export function registerBackOfficeRoutes(options: {
     }, query, ctx.url.searchParams.get("links") === "1");
     return result;
   }, true);
-  route("GET", "/record-page", async (ctx, store, {scope, actor}) => {
+  route("GET", "/record-page", async (ctx, store, {scope, actor, app}) => {
     const ids = z.array(z.string().uuid()).min(1).max(100).parse(ctx.url.searchParams.get("ids")?.split(","));
     const directoryId = await directoryIdentity(options.config, scope, store);
     const model = store.model(scope);
@@ -237,20 +254,25 @@ export function registerBackOfficeRoutes(options: {
       const record = store.raw(scope, id);
       const object = record && model.objects.find(item => item.id === record.objectId);
       if (!record || !object || object.archived || !store.canRead(scope, record, actor)) return [];
+      // To an app, a record of an object it may not read is not there.
+      if (app && !app.reads(record.objectId)) return [];
       if (Boolean(record.archivedAt) !== Boolean(archivedObject) || (archivedObject && record.objectId !== archivedObject)) return [];
       const visible = readableBackOfficeRecord(record, object, actor);
       return [{ record: visible, digest: recordDigest(visible) }];
     });
     return { directoryId, permissions: actor, rows };
   });
-  route("GET", "/records/:object", async (ctx, store, { scope, actor }) => ({
-    records: store.records(
-      scope,
-      actor,
-      ctx.params.object,
-      ctx.url.searchParams.get("archived") === "true",
-    ),
-  }));
+  route("GET", "/records/:object", async (ctx, store, { scope, actor, app }) => {
+    app?.requireRead(ctx.params.object ?? "");
+    return {
+      records: store.records(
+        scope,
+        actor,
+        ctx.params.object,
+        ctx.url.searchParams.get("archived") === "true",
+      ),
+    };
+  });
   route(
     "POST",
     "/records/:id/files/:field",
@@ -368,8 +390,17 @@ export function registerBackOfficeRoutes(options: {
     },
   );
   route("GET", "/time-members", async (_ctx, _store, { scope, actor }) => ({ members: await timeMembers(options.config, scope, actor) }));
-  route("POST", "/records", async (ctx, store, { scope, actor }) => {
+  route("POST", "/records", async (ctx, store, { scope, actor, app }) => {
     const { directoryId, expectedUserId, expectedPrincipalKey, expectedReplicaId, privateProposal, privateDraft, timekeeperUserId, ...body } = await input(ctx);
+    if (app) {
+      // An app saves a record of an object it may change, as itself: nothing on a colleague's behalf, no private draft, no local copy.
+      if ([privateProposal, privateDraft, timekeeperUserId, body.localSource, body.localCopy].some((value) => value !== undefined))
+        throw appRefused("Apps save records as they are.");
+      app.requireWrite(typeof body.objectId === "string" ? body.objectId : "");
+      // The record it changes is one of that object: the ID of another object's record is refused, not rewritten.
+      const stored = typeof body.id === "string" ? store.raw(scope, body.id) : null;
+      if (stored && stored.objectId !== body.objectId) app.requireWrite(stored.objectId);
+    }
     if ((expectedUserId !== undefined && actor.userId !== expectedUserId) ||
         (expectedPrincipalKey !== undefined && actor.principalKey !== expectedPrincipalKey) ||
         (directoryId !== undefined && directoryId !== await directoryIdentity(options.config, scope, store)))
@@ -380,7 +411,9 @@ export function registerBackOfficeRoutes(options: {
     const existing = body.objectId === "timeEntries" && typeof body.id === "string" ? store.raw(scope, body.id) : null;
     if (body.objectId === "timeEntries" && body.archived === true) {
       if (ctx.agentAccess || actor.agentId)
-        throw new ApiError(403, "time_entry_confirmation_required", "Remove saved time entries through the Timekeeping chat's remove_entry action. Each removal requires user confirmation.");
+        throw new ApiError(403, "time_entry_confirmation_required", actor.agentId?.startsWith("app:")
+          ? "Apps cannot remove saved time entries. Remove the entry in Time tracking."
+          : "Remove saved time entries through the Timekeeping chat's remove_entry action. Each removal requires user confirmation.");
       if (existing && body.revision !== existing.revision)
         throw new ApiError(409, "time_entry_changed", "This time entry changed. Review it again before removing it.");
     }

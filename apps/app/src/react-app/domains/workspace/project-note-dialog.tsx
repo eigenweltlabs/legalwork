@@ -1,6 +1,7 @@
 import { useRequestPanelTab } from "@/react-app/domains/session/panel/panel-tab-destination";
 import { projectErrorMessage } from "./project-errors";
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,9 +15,21 @@ import {
 } from "@/components/ui/dialog";
 import { t } from "@/i18n";
 
+/**
+ * Where a project's notes are: `Notes` in its folder, or, for a project with
+ * folder connections, the Notes folder beside its engine files, by its
+ * absolute path (a relative one would land in the main folder).
+ */
+export function useProjectNotesFolder(client: LegalworkServerClient, workspaceId: string) {
+  const setup = useQuery({ queryKey: ["project-notes-folder", client.baseUrl, workspaceId], queryFn: () => client.projectSetup(workspaceId), staleTime: Infinity, retry: false });
+  return setup.data ? setup.data.notesFolder ?? "Notes" : setup.error ? "Notes" : undefined;
+}
+
 export function ProjectNoteDialog(props: {
   client: LegalworkServerClient;
   workspaceId: string;
+  /** The project's notes folder (useProjectNotesFolder). */
+  folder: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -35,7 +48,7 @@ export function ProjectNoteDialog(props: {
           .replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")
           .slice(0, 80)
           .replace(/[. ]+$/g, "") || "Note";
-      const path = `Notes/${name}-${crypto.randomUUID().slice(0, 8)}.md`;
+      const path = `${props.folder}/${name}-${crypto.randomUUID().slice(0, 8)}.md`;
       await props.client.writeWorkspaceFile(props.workspaceId, {
         path,
         content: `# ${title.trim()}\n\n`,

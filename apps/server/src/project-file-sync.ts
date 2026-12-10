@@ -55,7 +55,7 @@ export type FileSyncOptions = {
   signal?: AbortSignal;
   root: string;
   stateRoot?: string;
-  remote: StorageAdapter;
+  remote: Pick<StorageAdapter, "listFiles" | "download" | "upload" | "deleteFile">;
   base: FileBaseStore;
   /** Whether a project-relative path is part of what this project syncs. */
   includes: (path: string) => boolean;
@@ -87,6 +87,8 @@ export type FileSyncOptions = {
   hash?: (file: LocalEntry) => Promise<string>;
   /** Told of every file this round writes, moves or removes here, as it is afterwards (null: gone). */
   onWrite?: (path: string, after: { size: number; mtimeMs: number } | null) => void;
+  /** Only the folder's own files, not its subfolders' (a folder of Legal storage: each subfolder syncs on its own). */
+  shallow?: boolean;
 };
 
 /** A file of the project folder: project-relative path (`/`, NFC), where it is, size and modification time. */
@@ -163,7 +165,7 @@ export function syncExcluded(name: string): boolean {
  */
 export function safeRemotePath(path: string): boolean {
   if (!path || /[\\:\x00-\x1f\x7f]/.test(path) || path.startsWith("/")) return false;
-  return path.split("/").every((part) => part.length > 0 && !syncExcluded(part));
+  return path.split("/").every((part) => part.length > 0 && part.length <= 255 && !syncExcluded(part));
 }
 
 /** Files are told apart without case, as the platform and two of the three desktop systems do. */
@@ -173,7 +175,7 @@ export function fileKey(path: string): string {
 
 type LocalFile = LocalEntry;
 
-const MAX_LOCAL_FILES = 50_000;
+export const MAX_LOCAL_FILES = 50_000;
 /** Files hashed at once (in workers, when the caller hashes there). */
 const HASH_CONCURRENCY = 4;
 /**
@@ -207,7 +209,7 @@ export async function eachLimited<T>(items: T[], limit: number, work: (item: T) 
  * never synced (`syncExcluded`) and without following links: a link out of
  * the folder must not sync what it points at.
  */
-export async function walkLocal(root: string, folder = root, accept: (path: string) => boolean = () => true): Promise<LocalEntry[]> {
+export async function walkLocal(root: string, folder = root, accept: (path: string) => boolean = () => true, shallow = false): Promise<LocalEntry[]> {
   const entries: LocalEntry[] = [];
   const folders = [folder];
   while (folders.length > 0) {
@@ -215,7 +217,7 @@ export async function walkLocal(root: string, folder = root, accept: (path: stri
     for (const item of await readdir(current, { withFileTypes: true })) {
       if (syncExcluded(item.name)) continue;
       const abs = join(current, item.name);
-      if (item.isDirectory()) folders.push(abs);
+      if (item.isDirectory() && !shallow) folders.push(abs);
       if (!item.isFile()) continue;
       const path = relative(root, abs).split(sep).join("/").normalize("NFC");
       if (!accept(path)) continue;
@@ -322,8 +324,10 @@ async function pruneTrash(root: string, at: Date): Promise<void> {
 /** Only failures of this one file are skipped; anything else stops the round. */
 function fileLevel(error: unknown): boolean {
   if (!(error instanceof ApiError)) return true;
-  return error.status === 404 || error.status === 409 || error.status === 413 || error.status === 400;
+  return error.status === 404 || error.status === 409 || error.status === 413 || error.status === 400 || error.status === 403;
 }
+
+const refused = (error: unknown) => error instanceof ApiError && error.status === 403;
 
 function isStale(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 409 || error.status === 404);
@@ -359,7 +363,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
   // One folder per round, so nothing moved to the trash replaces an earlier copy.
   const trashDir = join(stateRoot, ".legalwork", "sync-trash", now().toISOString().replace(/[:.]/g, "-"));
 
-  const { files: local, clashes, unsyncable } = scanLocal(options.localFiles ? await options.localFiles() : await walkLocal(root, root, includes), includes);
+  const { files: local, clashes, unsyncable } = scanLocal(options.localFiles ? await options.localFiles() : await walkLocal(root, root, includes, options.shallow), includes);
   for (const path of clashes) result.skipped.push({ path, reason: "name_clash" });
   for (const path of unsyncable) result.skipped.push({ path, reason: "failed", detail: "unsupported file name" });
 
@@ -518,8 +522,9 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     const temporary = join(workDir, randomUUID());
     try {
       const received = await remote.download(remoteFile.path, temporary);
-      if (received.sha256 !== remoteFile.version) {
-        // It changed between the listing and the download: next reconcile.
+      // The listed version, by its hash, or as the remote names what it listed (a provider's eTag whose hash
+      // only this download tells): else it changed between the listing and the download, next reconcile.
+      if (received.sha256 !== remoteFile.version && received.version !== remoteFile.version) {
         result.stale = true;
         return;
       }
@@ -534,8 +539,8 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
       await moveFileAcrossVolumes(temporary, target);
       const placed = await stat(target);
       written(targetPath, placed);
-      base.put(key, { path: targetPath, sha256: remoteFile.version, size: placed.size, mtimeMs: placed.mtimeMs });
-      await rememberText(key, targetPath, target, remoteFile.version);
+      base.put(key, { path: targetPath, sha256: received.sha256, size: placed.size, mtimeMs: placed.mtimeMs });
+      await rememberText(key, targetPath, target, received.sha256);
       result.downloaded += 1;
     } finally {
       await rm(temporary, { force: true });
@@ -688,6 +693,26 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
         return;
       }
       if (!fileLevel(error)) throw error;
+      // Not this user's to change there: the remote version comes back, and an edit made here stays beside it.
+      const file = local.get(step.key), remoteFile = remoteFiles.get(step.key);
+      if (refused(error) && remoteFile && (step.action === "upload" || step.action === "delete-remote")) {
+        try {
+          if (file) {
+            const copyPath = conflictCopyPath(file.path, label, now(), (candidate) => takenPaths.has(fileKey(candidate)));
+            takenPaths.add(fileKey(copyPath));
+            const copyAbs = join(root, ...copyPath.split("/"));
+            await moveFileAcrossVolumes(file.abs, copyAbs);
+            written(copyPath, await stat(copyAbs).catch(() => null));
+            written(file.path, null);
+            result.conflicts.push({ path: file.path, copyPath });
+          }
+          base.drop(step.key);
+          await placeDownload(step.key, remoteFile.path, null);
+          return;
+        } catch (again) {
+          if (!fileLevel(again)) throw again;
+        }
+      }
       if (isStale(error)) result.stale = true;
       else result.skipped.push({ path: pathOf(step.key), reason: error instanceof ApiError && error.status === 413 ? "too_large" : "failed", detail: messageOf(error) });
       if (step.action === "upload" || step.action === "delete-remote" || step.action === "conflict") result.pending += 1;

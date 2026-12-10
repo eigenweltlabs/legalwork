@@ -16,7 +16,10 @@ import {
   type DataExportPage,
   type DataExportTable,
 } from "./contract/index.ts";
-import { hubItems, intakeTasks, orgPolicies, orgStorageConnections, projectMembers, projects } from "./db/schema.ts";
+import {
+  dmsBlobs, dmsChunks, dmsFolderMembers, hubItems, intakeTasks, orgPolicies, orgStorageConnections, projectFolders, projectItems, projectMembers, projects,
+} from "./db/schema.ts";
+import { dropObjects } from "./storage/object-store.ts";
 import { putAttachment, listAttachments } from "./tasks/attachment-storage.ts";
 import { serializeTasks, taskQuery, type IntakeTaskWire } from "./tasks/wire.ts";
 import { eraseOrgProjectFiles } from "./projects/storage.ts";
@@ -149,8 +152,9 @@ export async function listWorkflows(orgId: string, ids?: readonly string[]): Pro
 
 // --- Members and firms leaving ------------------------------------------------------
 
-/** Off the firm's projects, so rejoining later does not bring them back. */
+/** Off the firm's projects and Legal storage folders, so rejoining later does not bring them back. */
 export async function removeMemberFromFirmData(orgId: string, userId: string): Promise<void> {
+  await db.delete(dmsFolderMembers).where(and(eq(dmsFolderMembers.orgId, orgId), eq(dmsFolderMembers.userId, userId)));
   await db
     .delete(projectMembers)
     .where(
@@ -161,13 +165,18 @@ export async function removeMemberFromFirmData(orgId: string, userId: string): P
     );
 }
 
-/** What goes with a firm that leaves: storage settings, policies, project documents. */
+/** What goes with a firm that leaves: storage settings, policies, project documents, notes and reviews, Legal storage's contents. */
 export async function eraseFirmData(orgId: string): Promise<void> {
   await db.delete(orgStorageConnections).where(eq(orgStorageConnections.orgId, orgId));
   // With its history and encrypted secrets (cascade).
   await db.delete(orgPolicies).where(eq(orgPolicies.orgId, orgId));
   // The firm's project documents are client files: they go with the firm.
   await eraseOrgProjectFiles(orgId);
+  await db.delete(projectItems).where(eq(projectItems.orgId, orgId));
+  await db.delete(projectFolders).where(eq(projectFolders.orgId, orgId));
+  // A content is no longer the firm's verified one first: only then may its chunks go.
+  await db.delete(dmsBlobs).where(eq(dmsBlobs.orgId, orgId));
+  await dropObjects(await db.delete(dmsChunks).where(eq(dmsChunks.orgId, orgId)).returning({ objectKey: dmsChunks.objectKey }));
 }
 
 export { hubPageItems, hubSharers, type HubPageItem } from "./hub/items.ts";
@@ -180,9 +189,14 @@ const ORG_COLUMN_TABLES = new Set<string>([
   "org_policy_revisions", "org_policy_secrets", "desktop_settings", "intake_tasks", "intake_task_notes",
   "back_office_models", "back_office_records", "native_record_links", "native_link_receipts",
   "back_office_operations", "back_office_audit", "back_office_files", "data_dir_submissions",
+  "dms_folders", "dms_folder_members", "dms_files", "dms_revisions", "dms_chunks", "dms_blobs", "dms_audit", "project_folders", "project_items",
 ]);
 /** Where rows keep the object-store keys of their bytes. */
-const OBJECT_KEY_TABLES = new Set<string>(["project_blob_chunks", "intake_attachments", "back_office_files"]);
+const OBJECT_KEY_TABLES = new Set<string>(["project_blob_chunks", "intake_attachments", "back_office_files", "dms_chunks"]);
+/** A folder comes after the folder it is in, as the copy inserts them. */
+const FOLDER_DEPTH = sql`(with recursive up(id, parent_id, depth) as (
+    select t.id, t.parent_id, 0 union all select p.id, p.parent_id, up.depth + 1 from dms_folders p join up on p.id = up.parent_id where up.depth < 1000
+  ) select max(depth) from up)`;
 /** Objects only an upload link wrote, never confirmed: nothing to copy, and possibly gone already (docs/data-service.md, Object storage). */
 const STAGING_PREFIX = "uploads/";
 /** Rows per page where a row can carry a whole file: old attachments kept inline (up to 25 MB each). */
@@ -222,7 +236,10 @@ export async function exportFirmRows(
 ): Promise<DataExportPage> {
   if (!EXPORTABLE.has(table)) throw new Error(`not an exportable table: ${table}`);
   const page = PAGE_SIZE[table] ?? DATA_EXPORT_PAGE_SIZE;
-  const order = sql.join((await exportOrder(table)).map((column) => sql`t.${sql.identifier(column)}`), sql`, `);
+  const order = sql.join([
+    ...(table === "dms_folders" ? [FOLDER_DEPTH] : []),
+    ...(await exportOrder(table)).map((column) => sql`t.${sql.identifier(column)}`),
+  ], sql`, `);
   const read = async () => await db.execute<{ row: Record<string, unknown> }>(sql`
     SELECT row_to_json(t) AS row FROM ${sql.identifier(table)} t
     ${ORG_COLUMN_TABLES.has(table) ? sql`WHERE t.org_id = ${orgId}` : sql``}
@@ -253,7 +270,8 @@ export async function firmOwnsObject(orgId: string, key: string): Promise<boolea
   const result = await withTenantDatabase({ orgId }, async () => await db.execute<{ found: boolean }>(sql`
     SELECT EXISTS (SELECT 1 FROM project_blob_chunks WHERE object_key = ${key})
       OR EXISTS (SELECT 1 FROM intake_attachments WHERE object_key = ${key})
-      OR EXISTS (SELECT 1 FROM back_office_files WHERE object_key = ${key} AND org_id = ${orgId}) AS found`));
+      OR EXISTS (SELECT 1 FROM back_office_files WHERE object_key = ${key} AND org_id = ${orgId})
+      OR EXISTS (SELECT 1 FROM dms_chunks WHERE object_key = ${key} AND org_id = ${orgId}) AS found`));
   return result.rows[0]?.found === true;
 }
 
@@ -271,6 +289,8 @@ export async function firmHasHostedData(orgId: string): Promise<boolean> {
       OR EXISTS (SELECT 1 FROM org_policies WHERE org_id = ${orgId})
       OR EXISTS (SELECT 1 FROM org_storage_connections WHERE org_id = ${orgId})
       OR EXISTS (SELECT 1 FROM desktop_settings WHERE org_id = ${orgId})
+      OR EXISTS (SELECT 1 FROM dms_folders WHERE org_id = ${orgId})
+      OR EXISTS (SELECT 1 FROM dms_chunks WHERE org_id = ${orgId})
       -- A link kept after the copy went holds nothing but where to send calendar apps.
       OR EXISTS (SELECT 1 FROM calendar_feeds WHERE org_id = ${orgId} AND (project_id IS NOT NULL OR snapshot IS NOT NULL)) AS found`));
   return result.rows[0]?.found === true;
@@ -308,6 +328,8 @@ export async function eraseHostedCopy(orgId: string): Promise<void> {
       "native_link_receipts", "native_record_links", "back_office_files", "back_office_operations",
       "back_office_records", "back_office_models",
       "intake_tasks", "desktop_settings", "hub_items", "org_storage_connections", "org_policies",
+      // Legal storage, with what is in it (cascade); its history, revisions and chunks only in this transaction.
+      "dms_folders", "dms_blobs", "dms_chunks", "dms_audit",
     ]) {
       await tx.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE org_id = ${orgId}`);
     }

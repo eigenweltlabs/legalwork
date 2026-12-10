@@ -11,9 +11,11 @@ import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "../db/client.ts";
-import { intakeTaskNotes, intakeTasks, projectCalendars, projectFiles, projectMembers, projects } from "../db/schema.ts";
+import { intakeTaskNotes, intakeTasks, projectCalendars, projectFiles, projectFolders, projectMembers, projects } from "../db/schema.ts";
 import { CalendarItemSchema } from "../calendar/schema.ts";
-import { type ProjectCaller, projectVisible, type SyncResourceKind } from "./access.ts";
+import { type ProjectCaller, projectRoles, projectVisible, requireRole, type SyncResourceKind } from "./access.ts";
+import { loadMembers, type ProjectMember } from "./sharing.ts";
+import type { ProjectRole } from "../db/schema.ts";
 import { deleteAttachmentsOfTasks } from "../tasks/attachment-storage.ts";
 import { dropProjectFiles } from "./storage.ts";
 import { enforcedOrgPolicy } from "../org-policy/service.ts";
@@ -55,10 +57,17 @@ export type ProjectWire = {
   id: string;
   name: string;
   ownerUserId: string;
-  /** The caller's relation to it: only an owner changes access and scope. */
+  /** The caller's relation to it: only an owner changes what it syncs. */
   role: "owner" | "member";
+  /** The caller's role: viewers read, editors write, managers share. */
+  permission: ProjectRole;
   access: "org" | "members";
+  /** The firm's role when `access` is `org`. */
+  orgRole: ProjectRole;
   memberIds: string[];
+  members: ProjectMember[];
+  /** 2: a record with folder connections, its notes and reviews as items; null before. */
+  layout: number | null;
   scope: ProjectScope;
   fields: ProjectField[];
   personalizationPrompt: string | null;
@@ -99,8 +108,21 @@ export async function loadMemberIds(projectIds: string[]): Promise<Map<string, s
   return byProject;
 }
 
+/** Each row's members with roles, and the caller's role on it. */
+export async function sharingOf(rows: ProjectRow[], caller: ProjectCaller) {
+  const members = await loadMembers(rows.map((row) => row.id));
+  const roles = await projectRoles(caller, rows.map((row) => row.id));
+  return (row: ProjectRow) => ({
+    permission: roles.get(row.id) ?? "viewer",
+    access: row.access,
+    orgRole: row.orgRole,
+    memberIds: (members.get(row.id) ?? []).map((member) => member.userId),
+    members: members.get(row.id) ?? [],
+  });
+}
+
 export async function serializeProjects(rows: ProjectRow[], caller: ProjectCaller): Promise<ProjectWire[]> {
-  const members = await loadMemberIds(rows.map((row) => row.id));
+  const sharing = await sharingOf(rows, caller);
   return rows.map((row) => {
     const scope = toScope(row.scope);
     return {
@@ -108,8 +130,8 @@ export async function serializeProjects(rows: ProjectRow[], caller: ProjectCalle
       name: row.name,
       ownerUserId: row.ownerUserId,
       role: row.ownerUserId === caller.userId ? "owner" : "member",
-      access: row.access,
-      memberIds: members.get(row.id) ?? [],
+      ...sharing(row),
+      layout: row.layout,
       scope,
       // Details off: they stay on each machine and the platform holds none.
       fields: scope.metadata ? toFields(row.fields) : [],
@@ -132,6 +154,20 @@ export async function loadVisibleProject(caller: ProjectCaller, id: string, kind
     .limit(1);
   return row ?? null;
 }
+
+/** A project the caller sees, with at least `role` on it. */
+export async function projectFor(caller: ProjectCaller, id: string, role: ProjectRole): Promise<ProjectRow> {
+  const project = await loadVisibleProject(caller, id);
+  if (project === null) throw new IntakeError(404, "not_found", "no such project");
+  if (role !== "viewer") await requireRole(caller, project.id, role, "this project");
+  return project;
+}
+
+/** A folder the project shares with its people (project_folders), as LegalWork reads it. */
+export const toConnection = (row: typeof projectFolders.$inferSelect) => ({
+  id: row.id, position: row.position, kind: row.kind, name: row.name, folderId: row.folderId, remote: row.remote,
+  addedByUserId: row.addedBy, updatedAt: row.updatedAt.toISOString(),
+});
 
 // --- Change propagation --------------------------------------------------------
 

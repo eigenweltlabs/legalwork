@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expandEnvironment, windowsNative, windowsPathContains } from "./index.js";
@@ -40,6 +40,18 @@ test.skipIf(process.platform !== "win32")("reads Windows facts without starting 
     expect(native.isUnderCloudSyncRoot(local)).toBe(false);
     expect(native.isUnderCloudSyncRoot(join(local, "missing"))).toBe(false);
     expect(() => native.pinCloudEntry(join(local, "missing"))).toThrow();
+    // A rename replaces a hidden file (Node can't overwrite one in place); hidden again after.
+    const marker = join(local, ".marker.json");
+    await writeFile(marker, "1");
+    expect(native.setFileHidden(marker, true)).toBe(true);
+    await writeFile(`${marker}.tmp`, "3");
+    await rename(`${marker}.tmp`, marker);
+    expect(native.setFileHidden(marker, true)).toBe(true);
+    expect(native.setFileHidden(marker, false)).toBe(true);
+    await writeFile(marker, "4");
+    expect(native.setFileHidden(join(local, "missing.json"), true)).toBe(false);
   } finally { await rm(local, { recursive: true, force: true }); }
   expect(native.keepProcessAtFullSpeed(0)).toBe(false);
+  // Local drives are no mapped network drives.
+  expect(native.networkDrives().some(({ drive }) => drive === "C:")).toBe(false);
 });

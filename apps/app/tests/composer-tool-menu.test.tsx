@@ -23,9 +23,9 @@ describe("chat library menu", () => {
     const html = render("workflows");
     const categories = [...html.matchAll(/aria-pressed="(?:true|false)"[^>]*><span[^>]*>([^<]+)</g)].map(match => match[1]);
     expect(categories).toEqual(["Workflows", "Skills", "Integrations"]);
-    expect(composerSettingsPath("plugins")).toBe("/settings/extensions/plugins");
-    expect(composerSettingsPath("connectors")).toBe("/settings/extensions/mcp");
-    expect(composerSettingsPath("integrations")).toBe("/settings/extensions");
+    expect(composerSettingsPath("plugins")).toBe("/apps?view=integrations&section=plugins");
+    expect(composerSettingsPath("connectors")).toBe("/apps?view=integrations&section=mcp");
+    expect(composerSettingsPath("integrations")).toBe("/apps?view=integrations");
     expect(composerSettingsPath("skills")).toBe("/settings/workflows/skills");
     expect(sessionMainPage(composerSettingsPath("workflows"))).toBe("workflows");
     expect(composerSettingsPath("providers")).toBe("/settings/ai");

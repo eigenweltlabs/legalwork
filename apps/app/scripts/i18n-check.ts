@@ -37,19 +37,22 @@ const placeholders = (value: string): string[] =>
  * Everything else matching English is an untranslated string.
  */
 const GERMAN_KEEPS_ENGLISH = new Set<string>([
+  "apps.category.compliance", "apps.store.fact_data", "apps.store.fact_status", "apps.store.fact_version",
+  "apps.switch.apps", "apps.card.app", // Compliance, Details, Back Office, Status, Version, App and Apps are the German words too.
   // Shared law-firm titles, statutory abbreviation and team label.
   "back_office.sync_team_value", "back_office.option.partner", "back_office.option.counsel", "back_office.option.associate", "back_office.option.rvg",
   "back_office.kanban", "back_office.icon.kanban", // Shared name for the Kanban view.
   "back_office.people.singular", // Person is the same noun in German and English.
   "back_office.organisations.singular", "back_office.icon.building", // Organisation has the same spelling in both languages.
   "catalog.category_eigenwelt", "catalog.status", "catalog.method_skill", "catalog.method_mcp", "catalog.website_url", // Shared technical terms and loanwords.
+  "files.legalwork_storage", // The product's name, LegalStorage, like LegalWork.
   // The shared browser-login card uses the same German words and loanword.
   "browser_password_request.optional", "settings.browser_passwords.label", "settings.browser_passwords.website",
   "plugin_create.kind", "plugin_create.name",
   "composer.plugin_pill", // Plugin is the same product term in both languages.
   "workspace.overview", // Home is the shared navigation label in both languages.
   "assistant.name", "assistant.icon_panda", "assistant.icon_otter", // Identical German and English nouns.
-  "scheduled.name", // Identical German and English noun.
+  "scheduled.name", "files.column_name", "files.versions.number", // Identical German and English noun.
   "projects.schema.priority_normal", "projects.schema.budget", // Identical German and English terms.
   "review.status", // Identical German and English noun.
   "sidebar.project_name", "project_filters.title", "integrations.filter", // "Name" and "Filter" are identical German nouns.

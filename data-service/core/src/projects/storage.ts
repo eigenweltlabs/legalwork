@@ -32,7 +32,7 @@ export function chunkCount(size: number): number {
 }
 
 /** The size chunk `index` of a `size`-byte file has: full, but the last. */
-function chunkSize(size: number, index: number): number {
+export function chunkSize(size: number, index: number): number {
   return Math.min(PROJECT_CHUNK_BYTES, size - index * PROJECT_CHUNK_BYTES);
 }
 

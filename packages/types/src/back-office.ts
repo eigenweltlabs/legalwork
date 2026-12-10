@@ -220,6 +220,13 @@ export type BackOfficeActor = {
   edit: boolean;
   finance: boolean;
 };
+/**
+ * The agent of LegalWork a member's change was made through: the assistant's
+ * Back Office tools (`back-office`), the Timekeeping chat (`timekeeping`) or a
+ * LegalWork app (`app:<its id>`). The member stays the change's author; this
+ * names the tool they used, in the signed history on every computer.
+ */
+export const BackOfficeAgentIdSchema = z.string().regex(/^(?:[a-z][a-z-]{0,39}|app:[a-z0-9][a-z0-9-]{1,62}[a-z0-9])$/);
 export const BackOfficeChangeSchema = z.object({
   id: z.string().uuid(),
   kind: z.enum(["record", "model", "view"]),
@@ -228,6 +235,8 @@ export const BackOfficeChangeSchema = z.object({
   changedFields: z.array(identifier).max(100).optional(),
   changedMetadata: z.array(z.enum(["sourceId", "sharing", "archive"])).max(3).optional(),
   authorKey: z.string().min(1).max(300).optional(),
+  /** Older servers drop it: the change then counts as the member's own. */
+  agentId: BackOfficeAgentIdSchema.optional(),
   data: z.unknown(),
 });
 export const BackOfficeBucketHashes = z.array(z.string().regex(/^[a-f0-9]{64}$/)).length(16);

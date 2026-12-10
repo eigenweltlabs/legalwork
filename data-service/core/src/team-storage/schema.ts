@@ -44,6 +44,14 @@ const configSchema = z.discriminatedUnion("kind", [
     encryption: z.enum(["required", "if-offered"]).default("if-offered"),
   }),
   z.object({ kind: z.literal("webdav"), endpoint, username: z.string().default("") }),
+  // A network drive or a sync app's folder, as every member's computer finds it; never a folder on one computer.
+  z.object({
+    kind: z.literal("drive"),
+    place: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("network"), server: z.string().min(1).max(253), share: z.string().min(1).max(1024), path: z.string().max(4096).default("") }),
+      z.object({ kind: z.literal("cloud"), service: z.string().min(1).max(100), path: z.string().max(4096).default("") }),
+    ]),
+  }),
   z.object({
     kind: z.literal("s3"),
     endpoint: endpoint.optional(),
