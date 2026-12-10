@@ -204,6 +204,18 @@ type CalendarEntryValues = {
 };
 type Project = { id: string; name: string };
 
+// A request to another service (web.fetch) and its answer. Write a secret where it goes as secret("NAME").
+type WebMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+type WebRequest = { method?: WebMethod; headers?: Record<string, string>; body?: string | null };   // body: text, e.g. JSON.stringify(…)
+type WebResponse = {
+  status: number;
+  statusText: string;
+  ok: boolean;                     // status 200 to 299
+  headers: Record<string, string>; // names in lowercase
+  body: string;
+  json<T = unknown>(): T;          // body parsed as JSON
+};
+
 type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 type IconName = ${KIT_ICONS.map((name) => `"${name}"`).join(" | ")};`;
 
@@ -263,9 +275,14 @@ calendar.remove(entry: CalendarEntry): Promise<void>                            
     description: "The member's projects, for letting them choose where an entry or a task belongs. Needs `\"calendar\"` or `\"tasks\"` under permissions in app.json. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.",
   },
   {
+    name: "web", kind: "data",
+    signature: `web.fetch(url: string, request?: WebRequest): Promise<WebResponse>`,
+    description: "A request to another service over HTTPS, for an app that uses one (a PEP or sanctions screening, a commercial register, a company's own API). LegalWork's server sends it. An app reaches the outside only this way, and only an address the member approved for one of the app's secrets: declare each secret in app.json under `secrets` with the hosts it is sent to, and write `secret(\"NAME\")` wherever the request needs its value, in the URL, a header or the body, e.g. `headers: { Authorization: `Bearer ${secret(\"PEP_API_KEY\")}` }`. LegalWork puts the value in when it sends the request and takes it out of the answer: neither the app nor you ever see it, so never ask the user for a key in the app or in the chat. The member enters it in the App library, on the app's page. Rejects with AppError `secret_missing` (details.name) when the member has not entered a secret yet: say which one, and that they add it on the app's page in the App library. `scope`: the address is not one the member approved, or the secret is not declared. A status of 400 or more is an answer, not an error: check `ok`. In a hidden check mount only GET and HEAD are sent; others reject with `dry_run`.",
+  },
+  {
     name: "AppError", kind: "data",
-    signature: `class AppError extends Error { code: "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "bad_request" | "unknown"; details?: unknown }`,
-    description: "What the data calls throw. `scope`: app.json does not ask for it (the object under permissions.backOffice, or permissions.tasks or .calendar). `forbidden`: the member may not do this. `invalid`: LegalWork refused the values, or the deadline calculator the facts given; show `message` to the user. `conflict`: changed elsewhere since the app read it. `unavailable`: not now or not here, for example the calendar of the tab's project asked for on a page of its own.",
+    signature: `class AppError extends Error { code: "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "secret_missing" | "bad_request" | "unknown"; details?: unknown }`,
+    description: "What the data calls throw. `scope`: app.json does not ask for it (the object under permissions.backOffice, permissions.tasks or .calendar, or a secret or address web.fetch names). `forbidden`: the member may not do this. `invalid`: LegalWork refused the values, or the deadline calculator the facts given; show `message` to the user. `conflict`: changed elsewhere since the app read it. `unavailable`: not now or not here, for example the calendar of the tab's project asked for on a page of its own. `secret_missing`: web.fetch names a secret the member has not entered yet (details.name).",
   },
   {
     name: "ConflictError", kind: "data",
@@ -316,6 +333,7 @@ calendar.remove(entry: CalendarEntry): Promise<void>                            
   },
 
   // --- Helpers ------------------------------------------------------------------------------
+  { name: "secret", kind: "helper", signature: `secret(name: string): string`, description: "Stands for the value of the app's secret `name` in a web.fetch request: in the URL, a header value or the body. It is a placeholder ({{secrets.NAME}}), never the value: LegalWork's server puts the value in when it sends the request. Declare the secret in app.json under `secrets` first." },
   { name: "money", kind: "helper", signature: `money(amount: number, currency?: string): Money`, description: "A currency value from an amount in major units, e.g. money(1250.5, \"EUR\"). Currency defaults to EUR." },
   { name: "moneyAmount", kind: "helper", signature: `moneyAmount(value: Money | null | undefined): number`, description: "The amount in major units (0 for no value), for sums and comparisons." },
   { name: "formatMoney", kind: "helper", signature: `formatMoney(value: Money | null | undefined): string`, description: "The amount formatted in the app's locale, e.g. \"1.250,50 €\". Empty string for no value." },

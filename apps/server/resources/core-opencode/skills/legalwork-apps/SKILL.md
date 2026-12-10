@@ -20,7 +20,8 @@ pins them to the sidebar, opens them in any project and **publishes** them to th
 republishes after saving a new version. LegalWork runs the checked snapshot in a
 sandboxed frame with no network and no browser storage; its only way out is `@legalwork/app-kit`, whose `db` and
 record components read and write Back Office records and whose `tasks`, `calendar` and `deadlines` reach the user's
-tasks, their calendar and LegalWork's deadline calculator. Revisions, the audit trail, permissions,
+tasks, their calendar and LegalWork's deadline calculator; `web.fetch` sends a request to another service the app
+uses, with the member's keys put in by LegalWork. Revisions, the audit trail, permissions,
 offline use and team sync come with it.
 
 Files alone never open anywhere. For a read-only chart or report, create a dashboard instead.
@@ -111,6 +112,12 @@ The full contract (every `app.json` field, issue code, kit export and its exact 
 - **No network, no storage:** no `fetch`, `XMLHttpRequest`, `WebSocket`, images or fonts from a URL; no
   `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`. Keep what the user is doing in React state and
   everything that must last in Back Office records.
+- **Other services and their keys:** an app that calls another service (a PEP or sanctions screening, a register)
+  uses `web.fetch` from the kit, over HTTPS. Declare each key it needs in `app.json` under `secrets`, with a name in
+  capitals (`PEP_API_KEY`), what the member enters, and the hosts it is sent to; write `secret("PEP_API_KEY")` where
+  the request needs it. You never see a key's value, and you never ask the user for one in the chat or in the app,
+  nor write one into a file: the user enters it on the app's page in the App library. `legalwork_app_list` says
+  which keys are entered. When a call rejects with `secret_missing`, the app tells the user which key to add there.
 - **Permissions:** list every object the code touches under `permissions.backOffice`: `read` for reading, `write`
   for creating and changing records (writing includes reading). Also list under `read` every object a shown relation
   points at (a conflict check's `matter` needs `"matters"`), because showing a relation reads the related record. An app
@@ -242,7 +249,8 @@ ask for exactly this: "fill the form from this PDF" with the app open. Build so 
   calendar are missing from `permissions`), `forbidden` (the user may not do this), `invalid` (Back Office refused
   the values, or the deadline calculator the facts: show `message`), `conflict` (a calendar entry was saved
   elsewhere since the app read it), `not_found`, `unavailable` (not now, or not here: `ui.askAssistant` outside a
-  project). Show such errors in the app; `RecordForm` already does.
+  project), `secret_missing` (`web.fetch` needs a key the user has not entered yet: `details.name`). Show such
+  errors in the app; `RecordForm` already does.
 - `update()` throws `ConflictError` only when someone else changed the same fields since the app read them. Its
   `current` is the record as it is now: show it and let the user decide.
 - The issues `object_unknown`, `field_unknown`, `scope_undeclared` and `data_*` are about IDs: compare them

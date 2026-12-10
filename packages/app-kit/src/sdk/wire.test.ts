@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { AppBridgeParams, AppBridgeResults, AppContextSchema } from "@legalwork/types/apps";
+import { AppBridgeParams, AppBridgeResults, AppContextSchema, appSecretNames } from "@legalwork/types/apps";
 import { BackOfficeObjectSchema, BackOfficeRecordSchema } from "@legalwork/types/back-office";
 import { money } from "./money";
 import { taskFilter } from "./store";
 import { given } from "./tasks";
+import { secret } from "./web";
 import type { CalendarEntryValues, DeadlineInput, TaskValues } from "../types";
 import {
   archiveParams, changedAreas, changedValues, conflictDetails, createParams, isAppContext, isWireRecord, readResult, sameValue, toAppRecord, toObjectDef, updateParams,
@@ -153,6 +154,8 @@ describe("tasks, the calendar and deadlines", () => {
     expect(readResult["calendar.remove"](AppBridgeResults["calendar.remove"].parse(null))).toBeNull();
     expect(readResult["projects.list"](AppBridgeResults["projects.list"].parse({ projects: [{ id: "ws_1", name: "Alpha lease" }] })).projects).toEqual([{ id: "ws_1", name: "Alpha lease" }]);
     expect(readResult["project.records"](AppBridgeResults["project.records"].parse({ records: [stored] })).records[0]?.id).toBe(ID);
+    const answer = { status: 200, statusText: "OK", headers: { "content-type": "application/json" }, body: "{\"hits\":0}" };
+    expect(readResult["web.fetch"](AppBridgeResults["web.fetch"].parse(answer))).toEqual(answer);
   });
 
   test("an answer of another shape is refused, never passed on half-read", () => {
@@ -166,6 +169,7 @@ describe("tasks, the calendar and deadlines", () => {
     expect(() => readResult["calendar.update"]({ entry: withoutRevision })).toThrow(/calendar.update/);
     expect(() => readResult["calendar.confirm"]({ entry: { ...entry, general: "no" } })).toThrow(/calendar.confirm/);
     expect(() => readResult["projects.list"]({ projects: [{ id: "ws_1" }] })).toThrow(/projects.list/);
+    expect(() => readResult["web.fetch"]({ status: 200, statusText: "OK", headers: { "x-count": 3 }, body: "" })).toThrow(/web.fetch/);
   });
 
   test("what the kit sends passes the host's schemas; a key given as undefined is a key not given", () => {
@@ -198,6 +202,12 @@ describe("tasks, the calendar and deadlines", () => {
     expect(AppBridgeParams["calendar.remove"].parse(target)).toEqual(target);
     expect(AppBridgeParams["calendar.remove"].safeParse({ ...target, restore: true }).success).toBe(false);
     expect(AppBridgeParams["projects.list"].parse({})).toEqual({});
+    // A request names a secret by its placeholder, never by a value.
+    const request = { url: `https://api.pep-check.example/v1/search?key=${secret("PEP_API_KEY")}`, method: "POST" as const, headers: { authorization: `Bearer ${secret("PEP_API_KEY")}` }, body: "{}" };
+    expect(AppBridgeParams["web.fetch"].parse(request)).toEqual(request);
+    expect(appSecretNames(JSON.stringify(request))).toEqual(["PEP_API_KEY"]);
+    expect(AppBridgeParams["web.fetch"].parse({ url: "https://api.pep-check.example/v1" })).toEqual({ url: "https://api.pep-check.example/v1", method: "GET", headers: {}, body: null });
+    expect(AppBridgeParams["web.fetch"].safeParse({ ...request, method: "CONNECT" }).success).toBe(false);
   });
 
   test("a list of tasks is asked for the same way however its options are written", () => {

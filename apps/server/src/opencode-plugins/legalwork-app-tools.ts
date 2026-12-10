@@ -3,7 +3,7 @@ import { z } from "zod";
 
 // The contract alone, not ../apps/schema.js: that also carries the kit's catalog, which no tool here reads and
 // which would be part of every engine process's plugin code.
-import { AppCopyResultSchema, AppFolderListSchema, AppListSchema, AppRegisterResultSchema, appPreviewLog, appUrl, publication, type AppIssue, type AppSummary } from "../apps/contract-schema.js";
+import { AppCopyResultSchema, AppFolderListSchema, AppListSchema, AppRegisterResultSchema, AppSecretListSchema, appPreviewLog, appUrl, publication, type AppIssue, type AppSummary } from "../apps/contract-schema.js";
 
 import { getBooleanProperty, getStringProperty, uiBridgeRequest } from "../inapp-document-bridge.js";
 import { sharedEventRead } from "../shared-engine-cache.js";
@@ -247,14 +247,22 @@ export function appTools(ctx: Plugin.Context) {
     nativeTool(ctx, {
       name: "legalwork_app_list",
       description:
-        "List the LegalWork apps on this computer: ID, name, version, whether it is the user's own (local) or their firm's, whether the user's own is published to the Firm App Store, whether it started without errors (health) and how many issues it has; and under previews, the apps and new versions the user has not saved to their App library yet. Use it to find the app the user names (\"change the deadline app\") and to see what exists before building one. Every entry says under change how you change it: a preview of this project by changing the files in its folder, a saved app after copying it with legalwork_app_copy. When an app has a preview, the user means the preview. Under notShown are the app folders of this project that LegalWork does not show right now, for example an app whose preview the user discarded: its files are all there, and legalwork_app_register with that folder shows it again. Use that when the user wants an app back (\"show me the app again\", \"where is my app?\") or asks to change one that is in neither list. legalwork_app_issues has the details of what is wrong with one.",
+        "List the LegalWork apps on this computer: ID, name, version, whether it is the user's own (local) or their firm's, whether the user's own is published to the Firm App Store, whether it started without errors (health) and how many issues it has; and under previews, the apps and new versions the user has not saved to their App library yet. Use it to find the app the user names (\"change the deadline app\") and to see what exists before building one. Every entry says under change how you change it: a preview of this project by changing the files in its folder, a saved app after copying it with legalwork_app_copy. When an app has a preview, the user means the preview. Under notShown are the app folders of this project that LegalWork does not show right now, for example an app whose preview the user discarded: its files are all there, and legalwork_app_register with that folder shows it again. Use that when the user wants an app back (\"show me the app again\", \"where is my app?\") or asks to change one that is in neither list. legalwork_app_issues has the details of what is wrong with one. Under secrets are the API keys an app uses, by name, with whether the user entered a value: you never see a value, and you never ask the user for one in the chat. When one is missing, tell them to add it on the app's page in the App library.",
       schema: z.object({}),
       outputSchema: z.json(),
       execute: async (_args, context) => {
         const workspaceId = await resolveWorkspaceId(context, { requireDirectory: true }).catch(() => null);
-        const row = (app: AppSummary) => ({
+        // Secrets by name and whether there is a value: what the agent needs to tell the user what to enter. Never a value.
+        const secretsOf = async (app: AppSummary) => app.secrets.length
+          ? AppSecretListSchema.parse(await call(`/${encodeURIComponent(app.id)}/secrets`)).secrets.map((secret) => ({
+            name: secret.name, value: secret.source === "own" ? "entered by the user" : secret.source === "firm" ? "shared by the firm" : "not entered yet: the user adds it on the app's page in the App library",
+            sentTo: secret.approved ?? secret.hosts, ...(secret.shared ? { sharedWithFirm: true } : {}),
+          }))
+          : undefined;
+        const row = async (app: AppSummary) => ({
           ...brief(app), description: app.description, origin: app.origin, savedAt: app.registeredAt,
           ...(app.origin === "local" ? { firmAppStore: PUBLISHED[publication(app)] } : {}),
+          secrets: await secretsOf(app),
           errors: app.issues.filter((each) => each.severity === "error").length,
           warnings: app.issues.filter((each) => each.severity === "warning").length,
         });
@@ -264,8 +272,8 @@ export function appTools(ctx: Plugin.Context) {
         const folders = workspaceId === null ? [] : AppFolderListSchema.parse(await call(`/folders?workspaceId=${encodeURIComponent(workspaceId)}`)).folders;
         const notShown = folders.filter((folder) => !drafts.some((draft) => here(draft) === folder.path));
         return JSON.stringify({
-          apps: apps.map((app) => ({ ...row(app), change: drafts.some((draft) => draft.id === app.id) ? "it has a preview: see previews" : whereToChange(false, null) })),
-          previews: drafts.map((draft) => ({ ...row(draft), change: whereToChange(true, here(draft)) })),
+          apps: await Promise.all(apps.map(async (app) => ({ ...(await row(app)), change: drafts.some((draft) => draft.id === app.id) ? "it has a preview: see previews" : whereToChange(false, null) }))),
+          previews: await Promise.all(drafts.map(async (draft) => ({ ...(await row(draft)), change: whereToChange(true, here(draft)) }))),
           notShown: notShown.map((folder) => ({ id: folder.id, name: folder.name, change: `to show it again, legalwork_app_register with path ${folder.path}; to change it, change the files there first` })),
         });
       },

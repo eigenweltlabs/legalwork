@@ -187,6 +187,26 @@ describe("checking an app folder", () => {
     expect(found(network, "network_blocked").map((each) => `${each.file}:${each.line}`).sort()).toEqual(["src/App.tsx:5", "src/App.tsx:8", "src/app.css:1"]);
   });
 
+  test("secret_undeclared: a secret the code names that app.json does not declare", async () => {
+    const declares = manifest({ secrets: [{ name: "PEP_API_KEY", description: "API key of the PEP screening", hosts: ["api.pep-check.example"] }] });
+    const code = (header: string) => `import { Page, secret, web } from "@legalwork/app-kit";
+
+export const screen = (name: string) => web.fetch("https://api.pep-check.example/v1/screen", {
+  method: "POST", headers: { Authorization: ${header} }, body: JSON.stringify({ name }),
+});
+export default function App() {
+  return <Page title="PEP" />;
+}
+`;
+    // A request's body is text: JSON.stringify there packs nothing the app keeps.
+    expect(codes(await check({ "app.json": declares, "src/App.tsx": code('`Bearer ${secret("PEP_API_KEY")}`') }))).toEqual([]);
+    const undeclared = await check({ "app.json": declares, "src/App.tsx": code('`Bearer ${secret("REGISTER_TOKEN")}`') });
+    expect(undeclared.ok).toBe(false);
+    expect(found(undeclared, "secret_undeclared").map((each) => `${each.file}:${each.line}`)).toEqual(["src/App.tsx:4"]);
+    // Written as the placeholder itself, it is the same secret.
+    expect(codes(await check({ "src/App.tsx": code('"Bearer {{secrets.PEP_API_KEY}}"') }))).toEqual(["secret_undeclared"]);
+  });
+
   test("values_packed warns of JSON kept as text, where each value belongs in a field", async () => {
     const packed = await check({ "src/App.tsx": `${APP}\nexport const pack = (inputs: object) => JSON.stringify(inputs);\nexport const unpack = (text: string) => JSON . parse(text);\n` });
     expect(packed.ok).toBe(true);
@@ -297,7 +317,7 @@ describe("checking an app folder", () => {
   });
 
   test("every issue code of the registry's table comes from a fixture here or in the registry and Firm Hub tests", () => {
-    const elsewhere = ["id_taken", "app_exists", "app_changed", "package_invalid"];
+    const elsewhere = ["id_taken", "app_exists", "app_changed", "package_invalid", "secret_in_files"];
     expect(Object.keys(APP_ISSUE_CODES).filter((code) => !covered.has(code) && !elsewhere.includes(code))).toEqual([]);
   });
 });

@@ -11,6 +11,7 @@ import { ApiError } from "../errors.js";
 import { runtimeStorageDir } from "../runtime-opencode-config-store.js";
 import type { ServerConfig } from "../types.js";
 import { issue } from "./issues.js";
+import { appSecretStore } from "./secret-store.js";
 import {
   APP_MANIFEST_FILE, AppIssueSchema, AppManifestSchema, AppSummarySchema,
   type AppBundle, type AppDraft, type AppIssue, type AppMountReport, type AppRegisterResult, type AppSummary,
@@ -106,7 +107,12 @@ export class AppRegistry {
 
   constructor(
     private readonly dir: string,
-    private readonly options: { model: () => Promise<BackOfficeModel | null>; changed?: () => void },
+    private readonly options: {
+      model: () => Promise<BackOfficeModel | null>;
+      changed?: () => void;
+      /** The values of the app's secrets entered here: none of them may be in its files. */
+      secretValues?: (id: string) => Promise<Array<{ name: string; value: string }>>;
+    },
   ) {}
 
   private previewFailed: ((preview: AppDraft, sessionId: string | null) => void) | null = null;
@@ -275,6 +281,18 @@ export class AppRegistry {
     });
   }
 
+  /** A file that holds the value of one of the app's secrets: named by the secret, never by the value. */
+  private async secretsIn(id: string, files: readonly AppFile[]): Promise<AppIssue[]> {
+    // Values this short are words, not keys: they turn up in code by chance.
+    const values = (await this.options.secretValues?.(id) ?? []).filter((secret) => secret.value.length >= 8);
+    return files.flatMap((file) => {
+      const text = file.content.toString("utf8");
+      return values.filter((secret) => text.includes(secret.value)).map((secret) => issue("secret_in_files", `${file.path} holds the value of the secret ${secret.name}.`, {
+        file: file.path, hint: `Take the value out of the file and write secret("${secret.name}") where the request needs it. LegalWork puts the value in when the request is sent.`,
+      }));
+    });
+  }
+
   /** One preview per app: another working copy's preview waits until the member saves or discards it, unless that copy no longer holds the app. */
   private async previewTaken(pending: Stored, id: string, folder: string): Promise<AppIssue | null> {
     const other = pending.folder;
@@ -339,6 +357,8 @@ export class AppRegistry {
         ({ ok: false, app: pending ? summaryOf(pending) : existing ? summaryOf(existing) : null, preview: Boolean(pending), issues });
       if (!checked.ok) return refused(checked.issues);
       const { manifest, digest } = checked;
+      const leaked = await this.secretsIn(manifest.id, checked.files);
+      if (leaked.length) return refused([...leaked, ...checked.issues]);
       const taken = this.taken(existing, manifest.id, { base, digest }, options) ?? (pending ? await this.previewTaken(pending, manifest.id, folder) : null);
       if (taken) return refused([taken, ...checked.issues]);
       // The folder is what the preview already is: it stays, with what its mounts found, and no frame starts it again.
@@ -375,7 +395,7 @@ export class AppRegistry {
         app: {
           id: manifest.id, name: manifest.name, description: manifest.description, version: manifest.version, digest, icon: checked.icon,
           iconStyle: checked.iconStyle, category: manifest.category,
-          surfaces: manifest.surfaces, permissions: manifest.permissions, data: manifest.data, origin: options.origin,
+          surfaces: manifest.surfaces, permissions: manifest.permissions, secrets: manifest.secrets, data: manifest.data, origin: options.origin,
           registeredAt: new Date().toISOString(), health: "unchecked",
           // A local app its author published stays that Firm Hub item's source across versions.
           hub: options.hub ?? (options.origin === "local" && existing?.app.origin === "local" ? existing.app.hub : null),
@@ -546,7 +566,8 @@ export class AppRegistry {
       const index = await this.read();
       const stored = index.apps.find((each) => each.app.id === id);
       if (!stored) return null;
-      if (stored.app.hub?.id === hub?.id && stored.app.hub?.version === hub?.version && stored.app.hub?.digest === hub?.digest) return summaryOf(stored);
+      if (stored.app.hub?.id === hub?.id && stored.app.hub?.version === hub?.version && stored.app.hub?.digest === hub?.digest
+        && stored.app.hub?.secrets.join() === hub?.secrets.join()) return summaryOf(stored);
       stored.app.hub = hub;
       await this.write(index);
       this.options.changed?.();
@@ -576,7 +597,10 @@ export function appRegistry(config: ServerConfig): AppRegistry {
   const dir = join(runtimeStorageDir(config), "apps");
   let registry = registries.get(dir);
   if (!registry) {
-    registry = new AppRegistry(dir, { model: () => backOfficeModel(config), changed: () => announceSyncChange(config, "apps") });
+    registry = new AppRegistry(dir, {
+      model: () => backOfficeModel(config), changed: () => announceSyncChange(config, "apps"),
+      secretValues: async (id) => Object.entries(await appSecretStore(config).own(id)).map(([name, secret]) => ({ name, value: secret.value })),
+    });
     registries.set(dir, registry);
   }
   return registry;

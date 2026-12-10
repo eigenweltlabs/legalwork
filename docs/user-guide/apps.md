@@ -80,9 +80,20 @@ An app can use what LegalWork already keeps for you. Its page in the **App libra
 - **Calendar.** An app can show what is due and add a deadline or an appointment to your calendar. Open in a project, it adds to that project's calendar. Open as a page of its own, it adds the entry without a project, or to a project you choose if the app offers the choice; either way the entry is in **Calendar**. A deadline LegalWork calculated is entered with its calculation. What an app adds says **Needs review** until you confirm it, in **Calendar** or in the app. An app can also change an entry, mark it done and remove it; a removed entry is in the trash of **Calendar**, where you can restore it. If an entry was changed somewhere else in the meantime, the app says so and shows the current entry.
 - **Tasks.** An app can list your tasks, create one and mark one done. They are the tasks of the **Tasks** page, and an app can open one of them there.
 
+## Access keys
+
+Some apps reach another service, for example a PEP or sanctions screening or a commercial register, and need your key for it. The app's page in the **App library** then has **Access keys**: each key the app uses, what it is for and where it may be sent. Neither the app nor the assistant ever sees a key. LegalWork adds it only when the app sends a request, and only to the addresses you allow.
+
+- **Add** a key: choose **Add** beside it, paste the value, tick where it may be sent and choose **Save**. The assistant never asks you for a key in the chat; when an app needs one you have not entered, it says which.
+- **Change** a key: choose **Change**. Leave the value empty to keep it and only change where it may be sent.
+- **Remove** a key: choose **Remove** and confirm on the page. The app cannot reach the service with it until you enter a value again.
+- On an app you published, **Share with firm** gives your key to colleagues who use the app, and **Stop sharing** takes it back: they then enter their own. A key your firm provides shows **Provided by your firm**; only the colleague who published the app changes it.
+
 ## Publish an app to your firm
 
 Saving keeps an app for you; publishing gives it to your firm. Open one of your apps under **Installed** in the **App library** and choose **Publish** under **Firm App Store** on its page. LegalWork asks you to confirm there. Colleagues then find the app in the **Firm App Store** in their **App library** and can add it.
+
+For an app with access keys, the confirmation asks **Also share access keys with your firm?** and lists the keys by name, each with a checkbox. Ticked keys travel encrypted with the app, and colleagues who add it use them without seeing them. Unticked keys stay on your computer, and each colleague enters their own. Only keys you have entered can be ticked.
 
 Saving a new version does not change what your firm has. The app's row under **Installed** then says **Changes not published**, and its page offers **Republish**: choose it, and colleagues receive the version you saved. **Unpublish** removes the app from the Firm App Store and from colleagues' computers; their Back Office records stay.
 

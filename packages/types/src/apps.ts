@@ -110,6 +110,35 @@ export type AppPermissions = z.infer<typeof AppPermissionsSchema>;
 /** An app that touches nothing. */
 export const APP_NO_PERMISSIONS: AppPermissions = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" };
 
+/**
+ * App secrets: named values an app uses, like environment variables (an API
+ * key such as PEP_API_KEY). The member enters a value in the App library; it
+ * is kept encrypted on their computer and never reaches the app's frame, its
+ * files, its console or an agent. An app names a secret in a request it makes
+ * through the bridge (`web.fetch`) as `{{secrets.NAME}}`; LegalWork's server
+ * puts the value in when it sends the request, only to the addresses the
+ * member approved for that secret, and takes it out of the answer.
+ */
+export const AppSecretNameSchema = z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/);
+/** An address a secret may be sent to: a host name with at least one dot, lowercase, no scheme, no port. Always over HTTPS. */
+export const AppSecretHostSchema = z.string().max(253)
+  .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/);
+/** How a secret is written into a request an app makes: `{{secrets.PEP_API_KEY}}`. */
+export const appSecretPlaceholder = (name: string) => `{{secrets.${name}}}`;
+/** Every secret a text names as a placeholder, in order of first mention. */
+export function appSecretNames(text: string): string[] {
+  return [...new Set([...text.matchAll(/\{\{secrets\.([A-Za-z0-9_]+)\}\}/g)].map((match) => match[1] ?? ""))];
+}
+export const AppSecretDeclarationSchema = z.strictObject({
+  name: AppSecretNameSchema.describe("The secret's name, in capitals like an environment variable, e.g. \"PEP_API_KEY\". The app writes it into a request as secret(\"PEP_API_KEY\") from the kit, which stands for {{secrets.PEP_API_KEY}}."),
+  description: z.string().trim().max(300).default("").describe("What the member enters, in their words, e.g. \"API key of your PEP screening account\"."),
+  hosts: z.array(AppSecretHostSchema).min(1).max(10)
+    .describe("The host names the secret is sent to, e.g. [\"api.pep-check.example\"]. Requests go over HTTPS only. The member approves these when they enter the value; LegalWork refuses to send it anywhere else."),
+});
+export type AppSecretDeclaration = z.infer<typeof AppSecretDeclarationSchema>;
+/** How large a secret's value may be. */
+export const APP_SECRET_MAX_BYTES = 16 * 1024;
+
 /** How long an app's name may be. */
 export const APP_NAME_MAX = 60;
 
@@ -127,6 +156,9 @@ export const AppManifestSchema = z.strictObject({
     .describe("Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With \"page\" it can also open as a page of its own, from the sidebar and the App library. List only \"project\" for an app that makes no sense without a project."),
   permissions: AppPermissionsSchema.default(APP_NO_PERMISSIONS)
     .describe("What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do."),
+  secrets: z.array(AppSecretDeclarationSchema).max(20).default([])
+    .refine((secrets) => new Set(secrets.map((secret) => secret.name)).size === secrets.length, "Each secret is declared once.")
+    .describe("The secrets the app uses (API keys of other services), by name. The member enters each value in the App library; neither the app nor you ever see it. Declare a secret here, then write secret(\"NAME\") where a request to web.fetch needs it. Leave it out for an app that calls no other service."),
   data: z.strictObject({
     objects: z.array(AppObjectSchema).max(20).default([])
       .describe("Back Office objects and fields the app needs. LegalWork offers to add what is missing; nothing existing is changed or removed."),
@@ -212,6 +244,8 @@ export const AppSummarySchema = z.strictObject({
   category: AppCategorySchema.default("other"),
   surfaces: z.array(AppSurfaceSchema),
   permissions: AppPermissionsSchema,
+  /** The secrets it uses, as its app.json declares them. Apps registered before secrets declare none. */
+  secrets: z.array(AppSecretDeclarationSchema).default([]),
   data: z.strictObject({ objects: z.array(AppObjectSchema) }),
   origin: AppOriginSchema,
   registeredAt: z.string().datetime(),
@@ -229,6 +263,8 @@ export const AppSummarySchema = z.strictObject({
      * from before this was recorded).
      */
     digest: z.string().regex(/^[a-f0-9]{64}$/).nullable().default(null),
+    /** A local app's: the secrets its author shares with the firm's item, by name. Their values travel encrypted, apart from the app's files. */
+    secrets: z.array(AppSecretNameSchema).default([]),
   }).nullable(),
 });
 export type AppSummary = z.infer<typeof AppSummarySchema>;
@@ -402,6 +438,35 @@ export const FirmAppListSchema = z.strictObject({
   available: z.boolean(),
   apps: z.array(FirmAppSchema),
 });
+
+/** A secret of an app as the App library shows it: by name, never with its value. */
+export const AppSecretStateSchema = z.strictObject({
+  name: AppSecretNameSchema,
+  description: z.string(),
+  /** Where the app's app.json asks to send it. */
+  hosts: z.array(AppSecretHostSchema),
+  /** Whose value the app uses: the member's own, entered on this computer; the firm's, shared with the app by whoever published it; none yet. */
+  source: z.enum(["own", "firm"]).nullable(),
+  /** Where that value may be sent, as approved when it was entered or shared. Null while there is none. */
+  approved: z.array(AppSecretHostSchema).nullable(),
+  /** A local app's: its value goes, encrypted, with the item the member published to the firm. */
+  shared: z.boolean(),
+});
+export type AppSecretState = z.infer<typeof AppSecretStateSchema>;
+export const AppSecretListSchema = z.strictObject({ secrets: z.array(AppSecretStateSchema) });
+export type AppSecretList = z.infer<typeof AppSecretListSchema>;
+/**
+ * The member adds or changes a secret's value, and where it may be sent.
+ * Without `value` only the addresses change, which needs a value already there.
+ */
+export const AppSecretInputSchema = z.strictObject({
+  value: z.string().min(1).refine((value) => new TextEncoder().encode(value).length <= APP_SECRET_MAX_BYTES, "The value is too long.").optional(),
+  hosts: z.array(AppSecretHostSchema).min(1).max(10),
+});
+export type AppSecretInput = z.infer<typeof AppSecretInputSchema>;
+/** Publishing: the secrets whose values go with the app, by name. The others stay on this computer. */
+export const AppShareInputSchema = z.strictObject({ secrets: z.array(AppSecretNameSchema).max(20).default([]) });
+export type AppShareInput = z.infer<typeof AppShareInputSchema>;
 
 // --- The bridge: the only way an app's frame reaches anything -------------------------------
 
@@ -614,6 +679,19 @@ export const AppBridgeParams = {
   "calendar.confirm": z.strictObject(calendarTarget),
   /** Moves the entry to the Calendar's trash, where the member can restore it. */
   "calendar.remove": z.strictObject(calendarTarget),
+  /**
+   * A request to another service, sent by LegalWork's server over HTTPS. The
+   * URL, header values and body may name the app's secrets as
+   * `{{secrets.NAME}}`: the server puts each value in, sends the request only
+   * to an address the member approved for every secret it names (or, naming
+   * none, for one of the app's secrets), and takes the values out of the answer.
+   */
+  "web.fetch": z.strictObject({
+    url: z.string().min(1).max(8192),
+    method: z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
+    headers: z.record(z.string().min(1).max(200), z.string().max(8192)).default({}),
+    body: z.string().max(4 * 1024 * 1024).nullable().default(null),
+  }),
 } as const;
 export type AppBridgeMethod = keyof typeof AppBridgeParams;
 /** Every call of the bridge. The request schema below takes exactly these. */
@@ -621,7 +699,7 @@ const BRIDGE_METHODS = [
   "context.get", "db.schema", "db.list", "db.get", "db.save", "ui.toast", "ui.openRecord", "ui.askAssistant",
   "project.records", "tasks.list", "tasks.get", "tasks.save", "ui.openTask",
   "deadlines.rules", "deadlines.calculate", "calendar.list", "calendar.add", "calendar.addDeadline",
-  "calendar.update", "calendar.confirm", "calendar.remove", "projects.list",
+  "calendar.update", "calendar.confirm", "calendar.remove", "projects.list", "web.fetch",
 ] as const satisfies readonly AppBridgeMethod[];
 export const APP_BRIDGE_METHODS: readonly AppBridgeMethod[] = BRIDGE_METHODS;
 
@@ -655,6 +733,8 @@ export const AppBridgeResults = {
   "calendar.confirm": z.strictObject({ entry: AppCalendarEntrySchema }),
   "calendar.remove": z.null(),
   "projects.list": z.strictObject({ projects: z.array(AppProjectSchema) }),
+  /** The answer as text. Header names are lowercase; no secret's value is in either. */
+  "web.fetch": z.strictObject({ status: z.number().int(), statusText: z.string(), headers: z.record(z.string(), z.string()), body: z.string() }),
 } as const satisfies Record<AppBridgeMethod, z.ZodType>;
 
 export const AppBridgeErrorCodeSchema = z.enum([
@@ -671,6 +751,8 @@ export const AppBridgeErrorCodeSchema = z.enum([
   "dry_run",
   /** LegalWork cannot do this now or here: Back Office cannot be reached, or the call needs the project of a tab and the app is on a page of its own. */
   "unavailable",
+  /** A secret the request names has no value yet: the member enters it in the App library. details: { name }. */
+  "secret_missing",
   "bad_request",
   "unknown",
 ]);
