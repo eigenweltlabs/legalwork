@@ -101,7 +101,8 @@ The user talks about the app, never about how it is made: "build me an app for â
 
 The full contract (every `app.json` field, issue code, kit export and its exact signature) is in
 `references/contract.md`: read it with `legalwork_skill_read`, `name="legalwork-apps"`,
-`path="references/contract.md"` before using anything not shown below.
+`path="references/contract.md"` before using anything not shown below. That tool reads this skill once it is
+loaded with `legalwork_skill_load`, `name="legalwork-apps"`; never read the file by its folder path.
 
 ## Rules LegalWork enforces
 
