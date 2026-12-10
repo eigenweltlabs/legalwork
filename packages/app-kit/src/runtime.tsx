@@ -249,8 +249,14 @@ function start(entry: string, context: AppContext): void {
 // Before the app's code runs: what it logs while it starts is heard too.
 captureConsole();
 
-/** Whatever its reason, a fetch in this frame fails because the frame has no network; the policy report says so better. */
-const blockedFetch = (reason: unknown) => reason instanceof TypeError && /fetch/i.test(reason.message);
+/** Whether the frame may make requests over HTTPS: its own policy says so when the app's app.json sets permissions.internet. */
+const internet = /(?:^|;)\s*connect-src\s+https:/.test(document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "");
+
+/**
+ * Without internet access, whatever its reason, a fetch fails because the frame has no network; the policy report
+ * says so better. With it, a failed fetch (the service is down or does not answer apps) is the app's to handle.
+ */
+const blockedFetch = (reason: unknown) => !internet && reason instanceof TypeError && /fetch/i.test(reason.message);
 
 window.addEventListener("error", (event) => {
   const error: unknown = event.error ?? event.message;
@@ -270,16 +276,25 @@ window.addEventListener("unhandledrejection", (event) => {
 document.addEventListener("securitypolicyviolation", (event) => {
   const target = event.blockedURI;
   const network = /^(https?|wss?|ftp):/i.test(target);
+  const request = event.effectiveDirective === "connect-src";
   reportIssue({
     severity: "error",
     code: network ? "network_blocked" : "app_blocked",
-    message: network
-      ? `The app tried to reach ${target} (${event.effectiveDirective}). Apps have no network access.`
-      : `The app did something its frame does not allow: ${event.effectiveDirective} blocked ${target || "it"}.`,
+    message: !network
+      ? `The app did something its frame does not allow: ${event.effectiveDirective} blocked ${target || "it"}.`
+      : !request
+        ? `The app tried to load ${target} (${event.effectiveDirective}). Apps load scripts, styles, fonts, images and media only from their own files.`
+        : internet
+          ? `The app tried to reach ${target}. Apps reach the internet over HTTPS only.`
+          : `The app tried to reach ${target}. It has no internet access.`,
     ...locate(event.sourceFile, event.lineNumber),
-    hint: network
-      ? "Read and write Back Office records through db from @legalwork/app-kit. Put images and other files into the app's folder instead of linking them."
-      : "Apps run without eval, new Function, remote scripts or remote styles. Write the code into the app's files.",
+    hint: !network
+      ? "Apps run without eval, new Function, remote scripts or remote styles. Write the code into the app's files."
+      : !request
+        ? "Put images and other files into the app's folder and import them, or embed them as data: URLs. To show something from another service, request it with fetch (needs permissions.internet) and show it as a blob: URL."
+        : internet
+          ? "Use the service's https:// address."
+          : "If the app needs another service's data, set \"internet\": true under permissions in app.json and register the app again; the member sees that in the App Store. Back Office records come through db from @legalwork/app-kit.",
   });
 });
 

@@ -17,12 +17,13 @@ At the top of the app folder. Unknown keys are refused.
 | `icon` | string matching `^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`, at most 200 characters | `"icon.svg"` | The app's icon: a square SVG. Either a full app icon with its own colours, drawn edge to edge (LegalWork rounds the corners), or a glyph in one colour (currentColor), which LegalWork draws in the sidebar's colour and puts on a tile in the App library. Design it with the legalwork-app-icon skill. |
 | `category` | `"intake"` or `"matters"` or `"deadlines"` or `"documents"` or `"compliance"` or `"billing"` or `"clients"` or `"calculators"` or `"knowledge"` or `"firm"` or `"other"` | `"other"` | What the app is for; the App library sorts apps by it. intake: taking on clients and matters. matters: working a matter. deadlines: deadlines, dates and tasks. documents: drafting and document handling. compliance: KYC, conflicts, risk. billing: time, fees and invoices. clients: clients and contacts. calculators: calculations. knowledge: know-how and research. firm: running the firm. other: none of these. |
 | `surfaces` | list of `"page"` or `"project"` (at least 1, at most 2) | `["page"]` | Where the app is at home. Every app can open as a tab inside a project, which gives it that project as context. With "page" it can also open as a page of its own, from the sidebar and the App library. List only "project" for an app that makes no sense without a project. |
-| `permissions` | object | `{"backOffice":{"read":[],"write":[]},"tasks":"none","calendar":"none"}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
+| `permissions` | object | `{"backOffice":{"read":[],"write":[]},"tasks":"none","calendar":"none","internet":false}` | What the app may touch. LegalWork refuses everything else, and never gives an app more than the member using it may do. |
 | `permissions.backOffice` | object | `{"read":[],"write":[]}` | The Back Office objects the app works with. |
 | `permissions.backOffice.read` | list of string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters (at most 100) | `[]` | Back Office object IDs the app may read, for example ["matters", "clients"]. |
 | `permissions.backOffice.write` | list of string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters (at most 100) | `[]` | Back Office object IDs the app may create, change and archive records of. Writing includes reading. |
 | `permissions.tasks` | `"none"` or `"read"` or `"write"` | `"none"` | The member's tasks. "read": list and read them. "write": also create and change them. Leave it out for an app that uses no tasks. |
 | `permissions.calendar` | `"none"` or `"read"` or `"write"` | `"none"` | The member's calendar: the calendars of their projects and the entries that belong to no project. "read": list entries. "write": also add, change, confirm and remove entries and deadlines. Leave it out for an app that uses no calendar. The deadline calculator itself needs no permission. |
+| `permissions.internet` | boolean | `false` | true lets the app's code request other services over HTTPS (fetch, XMLHttpRequest, WebSocket, EventSource), for example a public API for exchange rates or the weather. The member and the firm see it in the App Store. Set it only when the app needs another service's data; leave it out otherwise. Scripts, styles, fonts and images still never load from a URL. |
 | `data` | object | `{"objects":[]}` | What the app needs in Back Office. |
 | `data.objects` | list of objects (at most 20) | `[]` | Back Office objects and fields the app needs. LegalWork offers to add what is missing; nothing existing is changed or removed. |
 | `data.objects[].id` | string matching `^[a-zA-Z][a-zA-Z0-9_-]*$`, at most 100 characters | required | The object's ID. Use the ID of an object the firm already has to add fields to it; any other ID declares a new object. |
@@ -88,7 +89,11 @@ base-uri 'none';
 form-action 'none'
 ```
 
-- No network: `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, images, fonts or scripts from a URL all fail. Data comes from LegalWork: Back Office records through `db` and the record hooks, tasks through `tasks`, calendars through `calendar`, deadlines from `deadlines`.
+An app whose `app.json` sets `permissions.internet` to `true` gets the same policy with `connect-src https: wss:`.
+
+- Without `permissions.internet` no network: `fetch`, `XMLHttpRequest`, `WebSocket` and `EventSource` fail. Data comes from LegalWork: Back Office records through `db` and the record hooks, tasks through `tasks`, calendars through `calendar`, deadlines from `deadlines`.
+- With it, those requests reach other services over HTTPS (and WSS), when the service answers apps (`Access-Control-Allow-Origin`); the frame has no origin of its own, so it sends `Origin: null` and no cookies. The App Store shows the member and the firm that the app has internet access.
+- Never, with or without it: scripts, styles, fonts, images or media from a URL. Show an image a service returns as a blob: URL.
 - No browser storage: `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie` throw. Keep what the user is doing in React state and everything that must last in Back Office records.
 - No access to the LegalWork window, the user's files or other apps. The only way out is `@legalwork/app-kit`.
 - The app reads only the objects under `permissions.backOffice.read` and `.write` and writes only those under `.write`. It reads tasks and calendars only with `permissions.tasks` and `permissions.calendar`, and changes them only where that says `"write"`; with either it may list the user's projects. LegalWork checks every call against `app.json` again where the data is kept, and an app never does more than the user may do themselves.
@@ -152,7 +157,7 @@ What `legalwork_app_register` and `legalwork_app_issues` return. Every issue has
 | `icon_text` | warning | The icon uses <text>, which is drawn in whatever font the computer has and cannot be read when the icon is small. |
 | `relation_unreadable` | warning | A record component shows a relation field whose target object the app may not read: the related records' names and the picker fail. Add the target to permissions.backOffice.read. |
 | `values_packed` | warning | The code packs values into text with JSON.stringify (or unpacks a field with JSON.parse). What an app keeps belongs in Back Office fields, one per value: packed text cannot be searched, filtered, shown or edited in Back Office. |
-| `network_blocked` | warning | The code looks like it loads something over the network (fetch, XMLHttpRequest, WebSocket, EventSource, a URL as src, a CSS url() or @import). Apps have no network; that call fails. |
+| `network_blocked` | warning | The code looks like it loads something the app's frame blocks: a request (fetch, XMLHttpRequest, WebSocket, EventSource) from an app whose app.json does not set permissions.internet, or a URL as src, a CSS url() or @import, which no app loads. That call fails. |
 | `model_unavailable` | warning | Back Office could not be read, so objects and fields were not checked against the firm's model. |
 | `data_setup_needed` | warning | The firm's Back Office lacks objects or fields the app declares. LegalWork offers to add them when the app is opened. |
 

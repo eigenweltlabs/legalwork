@@ -43,11 +43,11 @@ While an agent builds or changes an app, the member watches it change (`preview-
 
 ## The frame
 
-The host renders `<iframe sandbox="allow-scripts allow-forms" srcDoc={APP_FRAME_DOCUMENT}>`:
+The host renders `<iframe sandbox="allow-scripts allow-forms" srcDoc={appFrameDocument(app.permissions.internet)}>`:
 
 - **No same-origin.** The frame has an opaque origin: no access to the app window, its storage, the desktop bridge or the local server's tokens. The app window itself has no CSP and holds the desktop bridge, and the local server answers any origin that presents its token, so app code must never run there or learn a token.
-- **No network.** The document's CSP has `connect-src 'none'` and loads nothing from a URL. Electron additionally refuses navigations of preview frames (`apps/desktop/electron/app-url.mjs`).
-- **A constant document.** Nothing app-specific is written into the HTML. The frame's bootstrap asks for a `boot` message and gets the styles, the Tailwind theme, the scripts (Tailwind's in-browser compiler, the kit runtime) and the app's compiled modules, which it runs as blob scripts of its own. No app or library text is ever parsed as markup.
+- **Network only with `permissions.internet`.** The document's CSP has `connect-src 'none'` and loads nothing from a URL. An app whose manifest sets `permissions.internet` gets the same document with `connect-src https: wss:` (`APP_FRAME_INTERNET_DOCUMENT`): `fetch`, `XMLHttpRequest`, `WebSocket` and `EventSource` reach services that answer `Origin: null` with CORS; scripts, styles, fonts, images and media still never load from a URL. The agent sets the flag itself when a request needs another service's data; the store page shows it among the facts at the top and under **Access**, for the member and the firm alike. The validator flags requests only in apps without it, with a hint that names the flag, and the runtime's policy reports say which case it was. Electron additionally refuses navigations of preview frames (`apps/desktop/electron/app-url.mjs`).
+- **Constant documents.** One per network policy, and nothing app-specific is written into the HTML. The frame's bootstrap asks for a `boot` message and gets the styles, the Tailwind theme, the scripts (Tailwind's in-browser compiler, the kit runtime) and the app's compiled modules, which it runs as blob scripts of its own. No app or library text is ever parsed as markup.
 - **`allow-forms`** only so that submit events fire; `form-action 'none'` blocks every real submission.
 - **No navigation.** The frame's document is `about:srcdoc`, so the browser would resolve a link against the app window's address and navigate the frame there. The runtime takes link clicks instead (a `#place` scrolls, a `legalwork://app/back-office/…` link opens the record), and the desktop refuses every other navigation of the frame (`allowsPreviewNavigation`, which also holds when the frame is already gone).
 

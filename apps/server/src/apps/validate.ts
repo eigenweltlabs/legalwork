@@ -339,8 +339,8 @@ function recordUses({ path: file, code, masked }: AppModule): { objects: ObjectU
   return { objects, fields, shown };
 }
 
-/** What cannot work in the app's frame: it has no storage and no network. */
-function sandboxIssues(module: AppModule): AppIssue[] {
+/** What cannot work in the app's frame: it has no storage, loads nothing from a URL, and has no network unless app.json sets permissions.internet. */
+function sandboxIssues(module: AppModule, internet: boolean): AppIssue[] {
   const issues: AppIssue[] = [];
   const { path: file, code, masked } = module;
   for (const match of masked.matchAll(/(?<![.\w$])(?:(?:window|globalThis|self)\s*\.\s*)?(localStorage|sessionStorage|indexedDB)\b(?!\s*:)|(?<![.\w$])document\s*\.\s*(cookie)\b/g)) {
@@ -350,15 +350,24 @@ function sandboxIssues(module: AppModule): AppIssue[] {
       hint: "Keep what the user is doing in React state, and everything that must last in Back Office records (db.table(…)).",
     }));
   }
-  const network = (what: string, index: number) => issues.push(issue("network_blocked", `${file} uses ${what}. Apps have no network, so this fails.`, {
-    file, line: lineOf(code, index), hint: "An app's data comes from Back Office through db and the record hooks. Remove the network call.",
+  const network = (what: string, index: number) => issues.push(issue("network_blocked", `${file} uses ${what}. The app has no internet access, so this fails.`, {
+    file, line: lineOf(code, index),
+    hint: `An app's data comes from Back Office through db and the record hooks. If the app needs another service's data (a public API, for example), set "internet": true under permissions in ${APP_MANIFEST_FILE}; the member sees that in the App Store. Otherwise remove the call.`,
   }));
-  for (const match of masked.matchAll(/(?<![.\w$])(?:(?:window|globalThis|self)\s*\.\s*)?(fetch)\s*\(|(?<![.\w$])(XMLHttpRequest|WebSocket|EventSource)\b|(?<![\w$])navigator\s*\.\s*(sendBeacon)\b/g))
-    network(match[1] ?? match[2] ?? match[3] ?? "the network", match.index);
-  // <img src="https://…"> compiles to { src: "https://…" }; image.src = "https://…" assigns it.
+  if (!internet) {
+    for (const match of masked.matchAll(/(?<![.\w$])(?:(?:window|globalThis|self)\s*\.\s*)?(fetch)\s*\(|(?<![.\w$])(XMLHttpRequest|WebSocket|EventSource)\b|(?<![\w$])navigator\s*\.\s*(sendBeacon)\b/g))
+      network(match[1] ?? match[2] ?? match[3] ?? "the network", match.index);
+  }
+  // <img src="https://…"> compiles to { src: "https://…" }; image.src = "https://…" assigns it. Not even an app with internet access loads one.
   for (const match of masked.matchAll(/(?<![\w$])(src|srcSet|poster)\s*(?::|=(?!=))\s*(?=["'`])/g)) {
     const url = literalAt(code, match.index + match[0].length)?.value ?? "";
-    if (/^\s*(?:https?:)?\/\//i.test(url)) network(`${url} as ${match[1]}`, match.index);
+    if (!/^\s*(?:https?:)?\/\//i.test(url)) continue;
+    issues.push(issue("network_blocked", `${file} uses ${url} as ${match[1]}. An app's frame loads images and media only from the app's own files, so this fails.`, {
+      file, line: lineOf(code, match.index),
+      hint: internet
+        ? "Put the file into the app's folder and import it, or embed it as a data: URL. To show an image from another service, request it with fetch and show it as a blob: URL (URL.createObjectURL)."
+        : "Put the file into the app's folder and import it, or embed it as a data: URL.",
+    }));
   }
   return issues;
 }
@@ -375,7 +384,7 @@ function packedValueIssues({ path: file, code, masked }: AppModule): AppIssue[] 
 function styleIssues(file: string, text: string): AppIssue[] {
   const css = text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
   // An @import names its URL itself, with or without url(): one issue for it.
-  return [...css.matchAll(/@import\b[^;]*|url\(\s*["']?(?!data:|#)/gi)].map((match) => issue("network_blocked", `${file} loads something with ${match[0].startsWith("@") ? "@import" : "url()"}. Apps have no network, so this fails.`, {
+  return [...css.matchAll(/@import\b[^;]*|url\(\s*["']?(?!data:|#)/gi)].map((match) => issue("network_blocked", `${file} loads something with ${match[0].startsWith("@") ? "@import" : "url()"}. An app's styles load nothing from a URL, so this fails.`, {
     file, line: lineOf(css, match.index),
     hint: "Import further .css files from a module (import \"./other.css\") and embed images as data: URLs or inline SVG.",
   }));
@@ -513,7 +522,7 @@ export async function validateAppFolder(folder: string, options: { model: BackOf
           : `${near.length ? `Did you mean ${near.join(", ")}? ` : ""}${REFERENCE.replace("the full reference", "every export with its signature")}`,
       }));
     }
-    issues.push(...(module.kind === "code" ? [...sandboxIssues(module), ...packedValueIssues(module)] : []));
+    issues.push(...(module.kind === "code" ? [...sandboxIssues(module, manifest?.permissions.internet ?? false), ...packedValueIssues(module)] : []));
   }
   for (const file of files) if (extensionOf(file.path) === ".css") issues.push(...styleIssues(file.path, file.content.toString("utf8")));
   for (const [path, problems] of brokenJson) {

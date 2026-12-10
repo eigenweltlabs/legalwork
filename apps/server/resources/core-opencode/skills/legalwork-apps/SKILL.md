@@ -18,7 +18,7 @@ The user looks at it, asks for changes, and saves it to their App library with *
 their app (or its new version). Saved apps are kept in one place for all projects, outside every project: the user
 pins them to the sidebar, opens them in any project and **publishes** them to their firm's **Firm App Store**, and
 republishes after saving a new version. LegalWork runs the checked snapshot in a
-sandboxed frame with no network and no browser storage; its only way out is `@legalwork/app-kit`, whose `db` and
+sandboxed frame without browser storage, and without network unless its `app.json` asks for internet access; its way out to LegalWork is `@legalwork/app-kit`, whose `db` and
 record components read and write Back Office records and whose `tasks`, `calendar` and `deadlines` reach the user's
 tasks, their calendar and LegalWork's deadline calculator. Revisions, the audit trail, permissions,
 offline use and team sync come with it.
@@ -108,9 +108,15 @@ The full contract (every `app.json` field, issue code, kit export and its exact 
 - **Imports:** only `react`, `@legalwork/app-kit` and the app's own files (`./…`). No npm packages, no `import()`.
   Import exactly the names the contract lists; type-only imports (`import type { AppRecord } from
   "@legalwork/app-kit"`) are removed when compiling.
-- **No network, no storage:** no `fetch`, `XMLHttpRequest`, `WebSocket`, images or fonts from a URL; no
-  `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`. Keep what the user is doing in React state and
-  everything that must last in Back Office records.
+- **Internet only when the app needs it:** with `"internet": true` under `permissions` in `app.json`, the app's code
+  reaches other services over HTTPS with `fetch`, `XMLHttpRequest`, `WebSocket` and `EventSource`; without it, every
+  request fails. Turn it on yourself whenever what the user asks for needs another service's data (exchange rates, the
+  weather, a public register or API), never to load fonts, images or code: scripts, styles, fonts and images never
+  load from a URL, not even with it (show an image a service returns with `fetch` and `URL.createObjectURL`). The user
+  and their firm see in the App Store that the app has internet access. Use services that answer apps without a key
+  (`Access-Control-Allow-Origin: *`); a request can fail, so catch it and show the user what went wrong.
+- **No storage:** no `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`. Keep what the user is doing
+  in React state and everything that must last in Back Office records.
 - **Permissions:** list every object the code touches under `permissions.backOffice`: `read` for reading, `write`
   for creating and changing records (writing includes reading). Also list under `read` every object a shown relation
   points at (a conflict check's `matter` needs `"matters"`), because showing a relation reads the related record. An app
@@ -203,7 +209,7 @@ for its job; the kit is a box of parts to pick from, and no two apps need to loo
 
 Nothing about the look is fixed. Every Tailwind class works, including fixed and arbitrary colours (`bg-yellow-400`,
 `bg-[#ffd400]`, `text-[#111]`), gradients and grids, and so do inline styles and your own `.css` files. Draw
-illustrations as SVG in the app's own files; fonts and images cannot be loaded from the internet, so use the fonts
+illustrations as SVG in the app's own files; fonts and images never load from a URL, so use the fonts
 the system has.
 
 - **Kit components save work where they fit:** `Field` and the controls, `RecordSelect`, `RecordForm`,
