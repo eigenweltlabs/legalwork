@@ -77,11 +77,24 @@
     display: flex;
     flex: 1 0 auto;
     flex-direction: column;
-    padding-bottom: 8px;
+    /* Reaches into the list gap and transcript padding so the rows sit about
+       20px above the composer. */
+    padding-bottom: 0;
+    margin-bottom: -16px;
   }
-  .lw-session-column .lw-session-welcome-heading { margin-block: auto; padding-bottom: 24px; }
+  .lw-session-column .lw-session-welcome-heading {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 28px;
+    margin-block: auto;
+    padding-bottom: 32px;
+    text-align: center;
+  }
 
   .lw-session-welcome-heading { margin-bottom: 38px; }
+  .lw-session-welcome-logo { display: block; width: 56px; height: 56px; margin-bottom: 20px; object-fit: contain; }
+  .lw-session-column .lw-session-welcome-logo { width: 72px; height: 72px; margin-bottom: 0; }
   .lw-session-welcome-title {
     color: var(--lw-text-primary);
     font-size: clamp(27px, 3.2vw, 39px);
@@ -91,9 +104,10 @@
     text-wrap: balance;
   }
   .lw-session-welcome-title span { color: color-mix(in srgb, var(--lw-file-word) 45%, var(--lw-text-secondary)); }
+  .lw-session-welcome-title .lw-welcome-greeting, .lw-session-welcome-title .lw-welcome-greeting span { color: var(--lw-text-primary); }
   /* Full text reserves its final layout while each letter is revealed. */
   .lw-session-welcome .lw-welcome-letter {
-    animation: lw-welcome-letter 40ms ease-out both;
+    animation: lw-welcome-letter 36ms ease-out both;
   }
   @keyframes lw-welcome-letter {
     from { opacity: 0; }
