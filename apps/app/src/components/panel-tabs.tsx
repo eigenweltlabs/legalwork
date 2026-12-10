@@ -53,7 +53,7 @@ function PanelTab({ active, className, ...props }: PanelTabProps) {
       aria-pressed={active}
       className={cn(
         "h-8 w-full min-w-0 justify-start gap-2 rounded-lg border border-transparent px-2.5 pr-8 text-left text-xs font-normal text-muted-foreground hover:bg-background/70 hover:text-foreground",
-        active && "border-border/80 bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-background",
+        active && "border-[color-mix(in_srgb,var(--lw-border)_96%,var(--lw-text-primary))] bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-background",
         className,
       )}
       {...props}

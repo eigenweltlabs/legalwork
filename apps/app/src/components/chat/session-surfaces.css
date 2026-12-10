@@ -62,10 +62,39 @@
 
   .lw-session-welcome {
     width: 100%;
-    padding: clamp(28px, 8vh, 88px) 12px 24px;
+    /* Slightly more room below than above: the column centres it a touch above the middle. */
+    padding: 24px 12px 40px;
+  }
+  /* In a chat the welcome fills the transcript: the greeting stays in the middle
+     and the suggestions sit at the bottom, right above the composer. */
+  .lw-session-column:has(.lw-session-welcome) > div,
+  .lw-session-column:has(.lw-session-welcome) > div > div:has(> .lw-session-welcome) {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
+  .lw-session-column .lw-session-welcome {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    /* Reaches into the list gap and transcript padding so the rows sit about
+       20px above the composer. */
+    padding-bottom: 0;
+    margin-bottom: -16px;
+  }
+  .lw-session-column .lw-session-welcome-heading {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 28px;
+    margin-block: auto;
+    padding-bottom: 32px;
+    text-align: center;
   }
 
   .lw-session-welcome-heading { margin-bottom: 38px; }
+  .lw-session-welcome-logo { display: block; width: 56px; height: 56px; margin-bottom: 20px; object-fit: contain; }
+  .lw-session-column .lw-session-welcome-logo { width: 72px; height: 72px; margin-bottom: 0; }
   .lw-session-welcome-title {
     color: var(--lw-text-primary);
     font-size: clamp(27px, 3.2vw, 39px);
@@ -75,9 +104,10 @@
     text-wrap: balance;
   }
   .lw-session-welcome-title span { color: color-mix(in srgb, var(--lw-file-word) 45%, var(--lw-text-secondary)); }
+  .lw-session-welcome-title .lw-welcome-greeting, .lw-session-welcome-title .lw-welcome-greeting span { color: var(--lw-text-primary); }
   /* Full text reserves its final layout while each letter is revealed. */
   .lw-session-welcome .lw-welcome-letter {
-    animation: lw-welcome-letter 40ms ease-out both;
+    animation: lw-welcome-letter 36ms ease-out both;
   }
   @keyframes lw-welcome-letter {
     from { opacity: 0; }
@@ -92,6 +122,26 @@
     text-wrap: pretty;
   }
   .lw-task-suggestions { display: flex; flex-direction: column; gap: 12px; }
+  /* Icons line up with the heading; the hover fill reaches past it. */
+  .lw-task-list { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin: 0 0 0 -10px; padding: 0; list-style: none; }
+  .lw-task-row {
+    --lw-task-accent: var(--lw-file-word);
+    width: auto;
+    max-width: 100%;
+    height: 40px;
+    justify-content: flex-start;
+    gap: 14px;
+    padding-inline: 10px 14px;
+    border-radius: 10px;
+    color: var(--lw-text-primary);
+    font-size: 15px;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+  }
+  .lw-task-row[data-task-kind="grid"] { --lw-task-accent: var(--lw-file-sheet); }
+  .lw-task-row[data-task-kind="summary"] { --lw-task-accent: var(--lw-file-image); }
+  .lw-task-row:hover { background: color-mix(in srgb, var(--lw-text-primary) 5%, transparent); }
+  .lw-task-row .lw-task-row-icon { width: 18px; height: 18px; color: var(--lw-task-accent); }
   .lw-task-suggestions-label {
     color: var(--lw-text-secondary);
     font-size: 11px;

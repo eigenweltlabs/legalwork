@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useState, type ReactElement, type ReactNode, type SVGProps } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   Cloud,
   CloudOff,
   Folder,
+  FolderClosed,
   LogOut,
   Mic,
   RefreshCw,
@@ -90,14 +91,27 @@ function AttentionIcon(props: { state: ProjectSyncState; className?: string }) {
  * on its front, as shared folders do in Drive and Finder, and a dot on its
  * corner when it needs someone (grey while offline).
  */
-export function ProjectFolderIcon(props: { workspaceId: string; open: boolean }) {
+/** Open folder whose front flap reaches the bottom corner, like the closed glyph's frame. */
+function ProjectFolderOpenGlyph({ strokeWidth = 2, ...props }: SVGProps<SVGSVGElement> & { strokeWidth?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M4 20a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
+      <path d="M4 20 7.1 11.3A2 2 0 0 1 9 10h11a2 2 0 0 1 1.9 2.6l-1.9 5.9A2 2 0 0 1 18.1 20Z" />
+    </svg>
+  );
+}
+
+export function ProjectFolderIcon(props: { workspaceId: string; open: boolean; plain?: boolean }) {
   const state = useProjectSyncStore((store) => store.states[props.workspaceId]);
   const shared = useProjectSyncStore((store) => store.shared[props.workspaceId] === true);
   const attention = state !== undefined && needsAttention(state);
   const label = attention ? STATE_LABELS[state]() : shared ? t("project_sync.shared") : undefined;
+  const PlainIcon = props.open ? ProjectFolderOpenGlyph : FolderClosed;
   return (
     <span className="relative flex shrink-0" title={label}>
-      <WorkspaceIcon workspaceId={props.workspaceId} sizeClass="size-5" open={props.open} shared={shared} />
+      {props.plain
+        ? <PlainIcon data-workspace-icon={props.workspaceId} className="size-[15px] opacity-75" strokeWidth={1.9} aria-hidden="true" />
+        : <WorkspaceIcon workspaceId={props.workspaceId} sizeClass="size-5" open={props.open} shared={shared} />}
       {attention ? (
         <span className={cn("absolute -right-0.5 top-0 size-2 rounded-full", state === "offline" ? "bg-muted-foreground" : "bg-warning")} />
       ) : null}

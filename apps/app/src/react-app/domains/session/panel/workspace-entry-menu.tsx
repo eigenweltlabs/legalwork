@@ -138,7 +138,7 @@ export function WorkspaceUploadButton({ workspaceId, isRemoteWorkspace, folderPa
   const input = useRef<HTMLInputElement>(null);
   const { canImport, copying, copyFiles } = useProjectFileImport({ projectId: workspaceId, workspaceId, isRemoteWorkspace });
   if (!canImport) return null;
-  return <div className={compact ? "shrink-0" : "shrink-0 border-t border-border/70 p-2"}>
+  return <div className={compact ? "shrink-0" : "shrink-0 border-t border-border/70 p-2"} data-file-sidebar-footer={compact ? undefined : ""}>
     <Button variant={compact ? "default" : "ghost"} size={compact ? "default" : "sm"} aria-label={t("projects.add_files")} className={compact ? "gap-2 px-3" : "w-full justify-start text-muted-foreground"} disabled={copying} onClick={() => input.current?.click()}>
       {copying ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}{t("projects.add_files")}
     </Button>

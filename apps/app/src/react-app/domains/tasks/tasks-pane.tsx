@@ -30,6 +30,7 @@ import {
   AtSign,
   ChevronDown,
   CloudOff,
+  FolderOpen,
   ListFilter,
   Link2,
   Loader2,
@@ -181,6 +182,11 @@ export function TasksPane(props: TasksPaneProps) {
   const [creating, setCreating] = useState(false);
   const [linking, setLinking] = useState(false);
   const inTrash = !props.embedded && view === "trash";
+  // A project's Tasks tab is this page with the project filter preselected; the
+  // filter stays visible so the user sees the scope and can widen or switch it.
+  const [projectFilter, setProjectFilter] = useState(props.projectId ?? "");
+  useEffect(() => setProjectFilter(props.projectId ?? ""), [props.projectId]);
+  const projectId = props.embedded ? props.projectId : projectFilter || undefined;
   const [page, setPage] = useState(0);
 
   const openTask = props.openTask;
@@ -198,7 +204,7 @@ export function TasksPane(props: TasksPaneProps) {
       .map((assignee) => assignee === ASSIGNEE_ME ? access.accountUserId : assignee)
       .filter((assignee): assignee is string => Boolean(assignee)))];
     return {
-      ...(props.projectId ? { projectId: props.projectId } : {}),
+      ...(projectId ? { projectId } : {}),
       ...(resolvedAssignees.length ? { assignees: resolvedAssignees } : {}),
       ...(statuses.length && !inTrash ? { statuses } : {}),
       ...(endpointIds.length ? { endpointIds } : {}),
@@ -209,7 +215,7 @@ export function TasksPane(props: TasksPaneProps) {
       // and priority carries its own documented order in the store.
       ...((sort === "priority" || sort === "due") && !inTrash ? {} : { order: "desc" as const }),
     };
-  }, [access.accountUserId, assignees, endpointIds, inTrash, selectedTags, sort, statuses, props.projectId, props.embedded]);
+  }, [access.accountUserId, assignees, endpointIds, inTrash, selectedTags, sort, statuses, projectId, props.embedded]);
 
   const tasksQuery = useTasks(context, query);
   const membersQuery = useTaskMembers(context);
@@ -250,6 +256,12 @@ export function TasksPane(props: TasksPaneProps) {
     }
     return options;
   }, [endpointIds, endpointsQuery.data]);
+  const projectOptions = useMemo(() => {
+    const options = [{ value: "all", label: t("tasks.project_all") }, ...props.workspaces
+      .map((workspace) => ({ value: workspace.id, label: workspace.displayNameResolved || workspace.id }))];
+    if (projectFilter && !options.some((option) => option.value === projectFilter)) options.push({ value: projectFilter, label: projectFilter });
+    return options;
+  }, [projectFilter, props.workspaces]);
 
   // "All" keeps the queue legible by sectioning it: what needs attention on
   // top, finished work at the bottom, in the chosen order within each.
@@ -298,7 +310,7 @@ export function TasksPane(props: TasksPaneProps) {
   };
 
   const create = (input: Parameters<typeof createTask.mutate>[0]) => {
-    createTask.mutate({ ...input, ...(props.projectId ? { projectId: props.projectId } : {}) }, {
+    createTask.mutate({ ...input, ...(projectId ? { projectId } : {}) }, {
       onSuccess: task => {
         setCreating(false);
         if (detailMode === "panel") requestOpenTask(task.id, task.title, { preview: false });
@@ -488,7 +500,7 @@ export function TasksPane(props: TasksPaneProps) {
       >
         {props.embedded ? (
           <SectionHeading className="items-center border-b border-border/50 px-4 py-3" title={t("projects.tasks")} action={<>
-            {props.projectId ? <Button variant="ghost" size="icon-sm" aria-label={t("projects.link_task")} title={t("projects.link_task")} onClick={() => setLinking(true)}><Link2 className="size-4" /></Button> : null}
+            {projectId ? <Button variant="ghost" size="icon-sm" aria-label={t("projects.link_task")} title={t("projects.link_task")} onClick={() => setLinking(true)}><Link2 className="size-4" /></Button> : null}
             <Button variant="ghost" size="icon-sm" aria-label={t("tasks.new_task")} title={t("tasks.new_task")} onClick={() => setCreating(true)}><Plus className="size-4" /></Button>
           </>} />
         ) : <header className={cn("flex shrink-0 flex-col", pageLayout ? "lw-page-top gap-5 border-b border-border/70 pb-4" : "gap-3 border-b border-border px-4 pb-3 pt-4")}>
@@ -496,7 +508,7 @@ export function TasksPane(props: TasksPaneProps) {
             <h1 className={cn("text-foreground", pageLayout ? "text-2xl font-semibold leading-tight tracking-[-0.035em]" : "text-[15px] font-medium leading-6 tracking-[-0.02em]")}>{t(inTrash ? "tasks.trash" : "tasks.title")}</h1>
             {countLabel ? <span className="text-xs tabular-nums text-muted-foreground">{countLabel}</span> : null}
             <div className="ms-auto flex items-center gap-0.5">
-              {props.projectId ? <Button variant="ghost" size="icon-sm" aria-label={t("projects.link_task")} title={t("projects.link_task")} onClick={() => setLinking(true)}><Link2 /></Button> : null}
+              {projectId ? <Button variant="ghost" size="icon-sm" aria-label={t("projects.link_task")} title={t("projects.link_task")} onClick={() => setLinking(true)}><Link2 /></Button> : null}
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -557,6 +569,19 @@ export function TasksPane(props: TasksPaneProps) {
             />
             {inTrash ? null : (
               <>
+                {projectOptions.length > 1 ? (
+                  <SortFilterChip
+                    icon={FolderOpen}
+                    label={t("tasks.column_project")}
+                    value={projectFilter || "all"}
+                    active={Boolean(projectFilter)}
+                    onChange={(value) => attachments.closeThen(() => {
+                      setProjectFilter(value === "all" ? "" : value);
+                      setSelectedTaskId(null);
+                    })}
+                    options={projectOptions}
+                  />
+                ) : null}
                 {members.length > 0 || access.accountUserId ? (
                   <MultiFilterChip
                     icon={UserRound}
@@ -663,7 +688,7 @@ export function TasksPane(props: TasksPaneProps) {
       </ContextMenuTrigger>
       <ContextMenuContent>
         <ContextMenuItem disabled={!props.client} onClick={() => setCreating(true)}><Plus />{t("tasks.new_task")}</ContextMenuItem>
-        {props.projectId ? <ContextMenuItem disabled={!props.client} onClick={() => setLinking(true)}><Link2 />{t("projects.link_task")}</ContextMenuItem> : null}
+        {projectId ? <ContextMenuItem disabled={!props.client} onClick={() => setLinking(true)}><Link2 />{t("projects.link_task")}</ContextMenuItem> : null}
         {viewAll ? <ContextMenuItem onClick={viewAll}><ArrowUpRight />{t("projects.view_all")}</ContextMenuItem> : null}
         <ContextMenuItem disabled={syncing || refreshing || !props.client} onClick={refresh}><RefreshCw />{t("tasks.refresh")}</ContextMenuItem>
       </ContextMenuContent>
@@ -695,7 +720,7 @@ export function TasksPane(props: TasksPaneProps) {
         />
       ) : null}
 
-      {linking && props.projectId && props.client ? <LinkProjectTaskDialog client={props.client} workspaceId={props.workspaceId} projectId={props.projectId} onClose={() => setLinking(false)} /> : null}
+      {linking && projectId && props.client ? <LinkProjectTaskDialog client={props.client} workspaceId={props.workspaceId} projectId={projectId} onClose={() => setLinking(false)} /> : null}
       {creating ? (
         <NewTaskDialog
           client={props.client}

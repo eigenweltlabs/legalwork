@@ -30,7 +30,7 @@ import { AssistantUpgradeModal } from "./assistant-upgrade";
 import { currentAssistantQuery, resolveAssistantChat, savedAssistantQuery, seedSavedAssistant } from "./assistant-navigation";
 import { useSessionInbox } from "./use-session-inbox";
 import { ScheduledTasksPage } from "../domains/scheduled-tasks/scheduled-tasks-page";
-import { CalendarView } from "../domains/calendar/calendar-view";
+import { CalendarView, ProjectCalendarView } from "../domains/calendar/calendar-view";
 import { FilesPage } from "../domains/files/files-page";
 import { sessionMainPage, workdayProjectForRoute } from "./workspace-routes";
 import { AppsPage } from "../domains/apps/app-page";
@@ -854,6 +854,7 @@ export function SessionRoute() {
   const projectPickerWorkspaces = useMemo(() => workspaces.filter(workspace => !isTimekeepingProject(workspace)), [workspaces]);
   // The Files page and the project dialog browse this server's drives through one of its local projects.
   const filesWorkspaceId = (projectPickerWorkspaces.find(workspace => workspace.id === selectedWorkspaceId && workspace.workspaceType === "local") ?? projectPickerWorkspaces.find(workspace => workspace.workspaceType === "local"))?.id ?? null;
+  const calendarSources = projectPickerWorkspaces.flatMap(workspace => { const endpoint = resolveWorkspaceEndpoint(workspace, { baseUrl, token, hostToken }); return endpoint ? [{ id: workspace.id, name: workspace.displayNameResolved || workspace.name || workspace.id, workspaceId: endpoint.workspaceId, client: endpoint.client }] : []; });
   const observedAgents = useMemo(() => projectPickerWorkspaces.flatMap(workspace => {
     const projectId = workspaceServerId(workspace);
     if (!projectId) return [];
@@ -2292,6 +2293,8 @@ export function SessionRoute() {
     }
     useSearchNavigation.getState().setTarget(result.messageId || result.kind === "files" ? result : null);
     if (result.kind === "sessions") navigateToWorkspaceSession(result.workspaceId, result.id);
+    // A project opens its workspace, as a click on it in the sidebar does.
+    else if (result.kind === "projects") navigate(workspaceSessionRoute(result.workspaceId) + "?view=workspace");
     else navigate(workspaceProjectRoute(result.workspaceId));
   }, [navigate, navigateToWorkspaceSession]);
 
@@ -2907,7 +2910,9 @@ export function SessionRoute() {
           );
         } finally { recordingSessionStarting.current = false; }
       }}
-      projectCalendarView={<CalendarView projectId={selectedWorkspaceId} projectName={selectedWorkspace?.displayNameResolved || selectedWorkspaceId} client={selectedWorkspaceEndpoint?.client ?? client} personalClient={client} workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId} />}
+      projectCalendarView={<ProjectCalendarView
+        scoped={{ projectId: selectedWorkspaceId, projectName: selectedWorkspace?.displayNameResolved || selectedWorkspaceId, client: selectedWorkspaceEndpoint?.client ?? client, personalClient: client, workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId }}
+        all={{ client, projects: calendarSources, remoteSources: [] }} />}
       projectTasksView={(embedded, inWorkspace) =>
         <TasksPane embedded={embedded} onViewAll={() => navigate(workspaceTasksRoute(selectedWorkspaceId))} client={selectedWorkspaceEndpoint?.client ?? client} workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId} projectId={selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId} detailMode={inWorkspace ? "panel" : "inline"} onOpenInProject={(projectId, task) => {
           const route = openTaskProject({ projectId, task, workspaces, sourceBaseUrl: (selectedWorkspaceEndpoint?.client ?? client)?.baseUrl, localServer: { baseUrl, token }, panels: usePanelTabStore.getState() });
@@ -2982,9 +2987,7 @@ export function SessionRoute() {
         ) : mainPage === "files" ? (
           <FilesPage client={client} workspaceId={filesWorkspaceId} />
         ) : calendarPage ? (
-          <CalendarView client={client}
-            projects={projectPickerWorkspaces.flatMap(workspace => { const endpoint = resolveWorkspaceEndpoint(workspace, { baseUrl, token, hostToken }); return endpoint ? [{ id: workspace.id, name: workspace.displayNameResolved || workspace.name || workspace.id, workspaceId: endpoint.workspaceId, client: endpoint.client }] : []; })}
-            remoteSources={[]} />
+          <CalendarView client={client} projects={calendarSources} remoteSources={[]} />
         ) : homePage ? (
           <AppHome
             workspaces={sidebarWorkspaces}

@@ -10,9 +10,11 @@ export type SidebarContextValue = {
   activeProjectFeature: "workspace" | ProjectView | null;
   onOpenWorkspace: (workspaceId: string) => Promise<void>;
   onOpenProjectPage: (workspaceId: string, page: ProjectView) => Promise<void>;
+  /** Opens a project page as a tab in the project's workspace. */
+  onOpenProjectTab: (workspaceId: string, page: ProjectView, label: string) => Promise<void>;
   onOpenProjectFiles: (workspaceId: string) => void;
   projectFilesOpen?: boolean;
-  onOpenProjectWindow?: (workspaceId: string, page: "home" | "calendar" | "reviews" | "tasks" | "files") => void;
+  onOpenProjectWindow?: (workspaceId: string, page: "workspace" | "home" | "calendar" | "reviews" | "tasks" | "files") => void;
   developerMode: boolean;
   showSessionActions?: boolean;
   sessionStatusById?: Record<string, string>;
