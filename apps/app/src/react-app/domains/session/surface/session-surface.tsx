@@ -16,7 +16,7 @@ import { AssistantHistory, AssistantDateDivider, AssistantBlankDay } from "./ass
 import { useSessionHistory } from "./use-session-history";
 import { HISTORY_BATCH_SIZE, messagesAfter } from "./history-window";
 import { assistantBubbleMessages, assistantIsWriting } from "./assistant-bubbles";
-import { canPreviewAssistantSend, assistantOutgoingIsQueued, addAssistantOutgoingMessage, assistantOutgoingScope, mergeAssistantOutgoingMessages, rememberAcceptedSteeringMessages, removeAssistantOutgoingMessage, useAssistantOutgoingMessages } from "./assistant-outgoing-messages";
+import { canPreviewAssistantSend, assistantOutgoingIsQueued, addAssistantOutgoingMessage, assistantOutgoingScope, assistantSteeringIds, endAssistantOutgoingSteer, mergeAssistantOutgoingMessages, rememberAcceptedSteeringMessages, removeAssistantOutgoingMessage, useAssistantOutgoingMessages } from "./assistant-outgoing-messages";
 import { AssistantOnboardingConversation, type AssistantOnboardingControls } from "./assistant-onboarding-conversation";
 import { useSearchNavigation } from "@/react-app/shell/search-navigation";
 import { SessionSandbox } from "./session-sandbox";
@@ -1033,9 +1033,11 @@ export function SessionSurface(props: SessionSurfaceProps) {
     const confirmed = new Set(renderedMessages.map(message => message.id));
     rememberAcceptedSteeringMessages(outgoingScope, sharedQueue.state, confirmed);
     for (const entry of outgoingMessages) {
-      if (entry.scope === outgoingScope && (confirmed.has(entry.message.id) || assistantOutgoingIsQueued(entry.queueId, sharedQueue.state))) removeAssistantOutgoingMessage(entry.queueId);
+      if (entry.scope === outgoingScope && (confirmed.has(entry.message.id) || (!entry.steering && assistantOutgoingIsQueued(entry.queueId, sharedQueue.state)))) removeAssistantOutgoingMessage(entry.queueId);
     }
   }, [renderedMessages, outgoingMessages, outgoingScope, sharedQueue.state]);
+  const steeringIds = useMemo(() => assistantSteeringIds(outgoingMessages, outgoingScope), [outgoingMessages, outgoingScope]);
+  const visibleQueuedDrafts = useMemo(() => steeringIds.size ? queuedDrafts.filter(item => !steeringIds.has(item.id)) : queuedDrafts, [queuedDrafts, steeringIds]);
   const queryClient = useQueryClient();
   const { data: promptSuggestion } = useQuery<PromptSuggestion | null>({
     queryKey: promptSuggestionKey(props.workspaceId, props.sessionId),
@@ -1246,18 +1248,21 @@ export function SessionSurface(props: SessionSurfaceProps) {
     const steering = steer && chatStreaming && !editor.queuedDraftId;
     let outgoingId: string | undefined;
     let steerable = false;
+    let steerPreview = false;
     try {
       await submitComposerDraft(props.sessionId, editor, async () => {
         const localDraft = buildDraft(text, attachments);
         outgoingId = sharedQueue.reserve(localDraft, editor);
-        if (canPreviewAssistantSend(sharedQueue.state, chatStreaming, Boolean(editor.queuedDraftId), outgoingMessages.some(item => item.scope === outgoingScope), localDraft)) {
-          addAssistantOutgoingMessage(outgoingScope, outgoingId, localDraft);
+        // A message that steers shows in the chat at once, not in the queue it passes through.
+        steerPreview = steering && localDraft.mode === "prompt" && !localDraft.command;
+        if (steerPreview || canPreviewAssistantSend(sharedQueue.state, chatStreaming, Boolean(editor.queuedDraftId), outgoingMessages.some(item => item.scope === outgoingScope), localDraft)) {
+          addAssistantOutgoingMessage(outgoingScope, outgoingId, localDraft, steerPreview);
           if (props.assistantDate) sessionScroll.scrollToBottom("auto");
           else sessionScroll.followOwnSend();
         }
         const prepared = await prepareProjectAttachments(text, attachments);
         if (useAssistantOutgoingMessages.getState().entries.some(entry => entry.queueId === outgoingId))
-          addAssistantOutgoingMessage(outgoingScope, outgoingId, prepared.draft);
+          addAssistantOutgoingMessage(outgoingScope, outgoingId, prepared.draft, steerPreview);
         await sharedQueue.enqueue(prepared.draft, async queue => { await props.onSendDraft(prepared.draft, props.sessionId, { queue }); }, { ...editor, mentions: prepared.mentions }, outgoingId);
         // Slash commands and shell runs cannot join a running task; they wait their turn.
         steerable = prepared.draft.mode === "prompt" && !prepared.draft.command;
@@ -1273,6 +1278,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
     }
     finally { queueSubmitting.current = false; setQueueSaving(false); }
     if (steering && steerable && outgoingId) await steerQueuedDraft(outgoingId);
+    if (steerPreview && outgoingId) endAssistantOutgoingSteer(outgoingId);
   };
   const handleQueue = () => queueDraft(draft.trim());
   const handleSend = (options?: { queue?: boolean }) => queueDraft(draft.trim(), !options?.queue);
@@ -2262,7 +2268,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
         onSendDictation={text => queueDraft(text.trim())}
         onStop={handleAbort}
         busy={chatStreaming}
-        queuedCount={queuedDrafts.length}
+        queuedCount={visibleQueuedDrafts.length}
         disabled={model.transitionState !== "idle" || sendBlocked || queueSaving}
         inputDisabled={model.transitionState !== "idle"}
         modelUnavailable={modelUnavailable}
@@ -2331,10 +2337,10 @@ export function SessionSurface(props: SessionSurfaceProps) {
           realtimeVoiceActive={props.realtimeVoiceActive}
           onToggleRealtimeVoice={() => props.onRealtimeVoiceActiveChange?.(!props.realtimeVoiceActive)}
           onUploadInboxFiles={props.onUploadInboxFiles ?? handleUploadInboxFiles}
-          queueAccessory={queuePaused || queuedDrafts.length > 0 || editingQueuedDraftId ? (
-            <QueuedMessagesPanel messages={queuedDrafts} onRemove={removeQueuedDraft} onEdit={editQueuedDraft} onSteer={steerQueuedDraft} onReorder={reorderQueuedDrafts} editingId={editingQueuedDraftId} onCancelEdit={cancelQueuedEdit} paused={queuePaused} onResume={resumeQueue} disabled={sendBlocked || queueSaving} />
+          queueAccessory={queuePaused || visibleQueuedDrafts.length > 0 || editingQueuedDraftId ? (
+            <QueuedMessagesPanel messages={visibleQueuedDrafts} onRemove={removeQueuedDraft} onEdit={editQueuedDraft} onSteer={steerQueuedDraft} onReorder={reorderQueuedDrafts} editingId={editingQueuedDraftId} onCancelEdit={cancelQueuedEdit} paused={queuePaused} onResume={resumeQueue} disabled={sendBlocked || queueSaving} />
           ) : null}
-          compactTopSpacing={Boolean(subscriptionEndedAccessoryVisible || trialEndedNoticeVisible || connectNoticeVisible || composerQuestion || hasActivePlan || props.activePermission || queuedDrafts.length > 0)}
+          compactTopSpacing={Boolean(subscriptionEndedAccessoryVisible || trialEndedNoticeVisible || connectNoticeVisible || composerQuestion || hasActivePlan || props.activePermission || visibleQueuedDrafts.length > 0)}
           topAccessory={
             subscriptionEndedAccessoryVisible || trialEndedNoticeVisible || connectNoticeVisible || composerQuestion || hasActivePlan || props.activePermission ? (
               <div className={props.activePermission || composerQuestion ? "max-h-[50vh] overflow-y-auto" : undefined}>

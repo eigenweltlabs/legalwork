@@ -4,7 +4,7 @@ import type { UIMessage } from "ai";
 import type { ComposerDraft } from "../src/app/types";
 import { assistantBubbleMessages } from "../src/react-app/domains/session/surface/assistant-bubbles";
 import {
-  canPreviewAssistantSend, assistantOutgoingIsQueued, addAssistantOutgoingMessage, assistantOutgoingScope, isLocalOutgoingMessage,
+  canPreviewAssistantSend, assistantOutgoingIsQueued, addAssistantOutgoingMessage, assistantOutgoingScope, assistantSteeringIds, endAssistantOutgoingSteer, isLocalOutgoingMessage,
   mergeAssistantOutgoingMessages, moveAssistantOutgoingMessage, outgoingMessageId,
   rememberAcceptedSteeringMessages, removeAssistantOutgoingMessage, useAssistantOutgoingMessages,
   preparingAttachmentNames,
@@ -184,4 +184,19 @@ test("a server-side queue decision removes an optimistic bubble, including edits
     expect(canPreviewAssistantSend(queue, false, false, false, draft)).toBe(false);
     expect(mergeAssistantOutgoingMessages([], entries(), scope, queue)).toHaveLength(1);
   }
+});
+
+test("a message sent into a running task shows in the chat while it passes through the queue", () => {
+  addAssistantOutgoingMessage(scope, "steer-me", draft, true);
+  const queue: SessionQueue = { ...emptyQueue, entries: [{
+    id: "steer-me", status: "queued",
+    draft: { ...draft, attachments: [], editor: { mentions: {}, pasteParts: [] } },
+    execution: { kind: "prompt", text: "Hello" },
+  }] };
+  expect(assistantSteeringIds(entries(), scope)).toEqual(new Set(["steer-me"]));
+  expect(mergeAssistantOutgoingMessages([], entries(), scope, queue)).toHaveLength(1);
+  // A refused steer leaves the message queued, so it moves back to the queue.
+  endAssistantOutgoingSteer("steer-me");
+  expect(assistantSteeringIds(entries(), scope).size).toBe(0);
+  expect(mergeAssistantOutgoingMessages([], entries(), scope, queue)).toEqual([]);
 });
