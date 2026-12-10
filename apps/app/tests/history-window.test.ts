@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { UIMessage } from "ai";
-import { HISTORY_BATCH_SIZE, HISTORY_BATCH_COUNT, VIRTUAL_HISTORY_BATCH_COUNT, nearbyHistoryBatches, historyBatchMessages, messagesAfter, type HistoryBatch } from "../src/react-app/domains/session/surface/history-window";
+import { HISTORY_BATCH_SIZE, HISTORY_BATCH_COUNT, VIRTUAL_HISTORY_BATCH_COUNT, nearbyHistoryBatches, historyBatchMessages, liveBelow, messagesAfter, type HistoryBatch } from "../src/react-app/domains/session/surface/history-window";
 import { reconcileTranscriptMessages, resolvePagedForkBoundaryId } from "../src/react-app/domains/session/sync/transcript-reconcile";
 
 function message(index: number): UIMessage {
@@ -37,6 +37,16 @@ test("streaming updates change loaded messages without appending the remote live
   expect(messages).toHaveLength(140);
   expect(messages[50]?.parts).toEqual(changed.parts);
   expect(messages.some(item => item.id === "message-10000")).toBe(false);
+});
+
+test("a live message older than the loaded window stays out of its bottom", () => {
+  // The latest page holds a hidden message, so the 140 visible live messages
+  // reach one further back (message-139) than the page (message-140 on).
+  const pages = [batch(1)];
+  const live = [message(139), ...batch(1).messages.slice(1), message(280)];
+  const messages = historyBatchMessages([...pages, { count: live.length, messages: liveBelow(pages, live) }], live);
+  expect(messages.map(item => item.id).slice(-2)).toEqual(["message-279", "message-280"]);
+  expect(messages.some(item => item.id === "message-139")).toBe(false);
 });
 
 test("snapshots and live sends cannot grow the shared transcript cache indefinitely", () => {
