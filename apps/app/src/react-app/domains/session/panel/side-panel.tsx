@@ -208,6 +208,16 @@ export function TabDropZone({ pane, dragging, edge = false, splitBlocked = false
   const accepts = dragging !== null && (edge || dragging.pane !== pane);
 
   React.useEffect(() => {
+    const overlay = shield.current;
+    if (!overlay) return;
+    const hide = () => { overlay.hidden = true; };
+    // Keep this listener registered even if an earlier window drop listener
+    // rerenders the pane during capture. Moving the source can omit dragend.
+    window.addEventListener("drop", hide, true);
+    return () => window.removeEventListener("drop", hide, true);
+  }, [inset]);
+
+  React.useEffect(() => {
     const element = zone.current;
     if (!element) return;
     let preview: ReturnType<typeof createTabStripPreview> = null;
@@ -254,8 +264,11 @@ export function TabDropZone({ pane, dragging, edge = false, splitBlocked = false
       // lone tab that can relocate even at the cap; the store decides atomically.
       data.dropEffect = file ? "copy" : split && splitBlocked && dragging ? "none" : "move";
     };
-    const hideShield = () => { if (shield.current) shield.current.hidden = true; };
-    const stop = () => { hideShield(); setOver(null); clearInsertion(); };
+    const clearPreview = () => { setOver(null); clearInsertion(); };
+    const stop = () => {
+      if (shield.current) shield.current.hidden = true;
+      clearPreview();
+    };
     const leave = (event: DragEvent) => {
       if (!(event.relatedTarget instanceof Node) || !element.contains(event.relatedTarget)) { setOver(null); clearInsertion(); }
     };
@@ -274,11 +287,8 @@ export function TabDropZone({ pane, dragging, edge = false, splitBlocked = false
     };
     const cancel = (event: KeyboardEvent) => { if (event.key === "Escape") stop(); };
     const windowDrop = (event: DragEvent) => {
-      // Hide the input shield before the destination moves the source tab.
-      // Chromium can omit dragend after that move. Keep the insertion preview
-      // in the destination until its drop handler has read it.
-      if (event.target instanceof Node && element.contains(event.target)) hideShield();
-      else stop();
+      // Keep the destination's insertion preview until its drop handler reads it.
+      if (!(event.target instanceof Node) || !element.contains(event.target)) clearPreview();
     };
     // Regular pointer events resume after native dragging has ended.
     const resumePointerInput = () => { if (shield.current?.hidden === false) stop(); };
