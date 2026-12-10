@@ -48,13 +48,14 @@ function PanelTabItem({ className, ...props }: React.ComponentProps<typeof Reord
 function PanelTabScroller({ children }: { children: React.ReactNode }) {
   const viewport = React.useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotion();
-  const [hidden, setHidden] = React.useState({ start: false, end: false });
+  const [hidden, setHidden] = React.useState({ overflow: false, start: false, end: false });
   const update = React.useCallback(() => {
     const element = viewport.current;
     if (!element) return;
+    const overflow = element.scrollWidth > element.clientWidth + 1;
     const start = element.scrollLeft > 1;
     const end = element.scrollLeft + element.clientWidth < element.scrollWidth - 1;
-    setHidden(previous => previous.start === start && previous.end === end ? previous : { start, end });
+    setHidden(previous => previous.overflow === overflow && previous.start === start && previous.end === end ? previous : { overflow, start, end });
   }, []);
   // Tabs open, close and rename on re-render; the pane resizes without one.
   React.useLayoutEffect(update);
@@ -76,14 +77,16 @@ function PanelTabScroller({ children }: { children: React.ReactNode }) {
       className="shrink-0 text-muted-foreground"
       aria-label={t(direction < 0 ? "panel_tabs.scroll_left" : "panel_tabs.scroll_right")}
       title={t(direction < 0 ? "panel_tabs.scroll_left" : "panel_tabs.scroll_right")}
+      disabled={!(direction < 0 ? hidden.start : hidden.end)}
       onClick={() => scroll(direction)}
     >
       {direction < 0 ? <ChevronLeft /> : <ChevronRight />}
     </Button>
   );
+  // Both arrows stay while the tabs overflow, so reaching an end never resizes the strip mid-scroll.
   return (
     <>
-      {hidden.start && arrow(-1)}
+      {hidden.overflow && arrow(-1)}
       <div
         ref={viewport}
         className="no-scrollbar min-w-0 overflow-x-auto"
@@ -94,7 +97,7 @@ function PanelTabScroller({ children }: { children: React.ReactNode }) {
       >
         {children}
       </div>
-      {hidden.end && arrow(1)}
+      {hidden.overflow && arrow(1)}
     </>
   );
 }
