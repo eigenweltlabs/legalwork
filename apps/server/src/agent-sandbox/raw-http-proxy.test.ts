@@ -148,7 +148,8 @@ test(`${mode.name} uses pinned proxy targets, enterprise CA, NO_PROXY and Stop w
     expect(proxyRequests[0].target).toMatch(/^http:\/\/(127\.0\.0\.1|\[::1\]):/); expect(proxyRequests[0].host).toBe(`localhost:${originPort}`); expect(proxyRequests[0].authenticated).toBe(true);
     if (proxied.ok) expect(proxied.result.statusText).toBe("Proxy custom status");
     const tlsForwarded = await execute({ url: `http://localhost:${originPort}/tls-proxy-forward`, method: "GET", headers: {} }, { secureProxy: true });
-    expect(tlsForwarded.ok && Buffer.from(tlsForwarded.result.bodyBase64, "base64").toString()).toBe("proxy-positive");
+    expect(tlsForwarded).toMatchObject({ ok: true });
+    expect(tlsForwarded.ok &&Buffer.from(tlsForwarded.result.bodyBase64, "base64").toString()).toBe("proxy-positive");
     expect(originRequests).toHaveLength(0); expect(proxyRequests).toHaveLength(2);
     const bypassed = await execute({ url: `http://localhost:${originPort}/path`, method: "GET", headers: {} }, { noProxy: "localhost" });
     expect(bypassed.ok && Buffer.from(bypassed.result.bodyBase64, "base64").toString()).toBe("origin-positive");
