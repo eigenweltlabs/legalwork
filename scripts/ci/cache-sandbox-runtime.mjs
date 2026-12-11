@@ -36,7 +36,7 @@ export function verifyRuntimeCache(directory, key, kind, arch) {
   if (kind === 'runtime') {
     const manifest = JSON.parse(readFileSync(path.join(directory, 'manifest.json'), 'utf8'));
     assert.equal(manifest.architecture, arch === 'arm64' ? 'aarch64' : 'x86_64');
-    assert.equal(manifest.qemuVersion, '11.1.2');
+    assert.equal(manifest.qemuVersion, '11.1.4');
     for (const name of ['third-party-notices.txt', 'third-party-sbom.json']) assert.ok(manifest.files[name], `Missing license resource ${name}`);
     for (const [name, digest] of Object.entries(manifest.files)) assert.equal(receipt.files[name], digest, `Runtime manifest mismatch: ${name}`);
   }
