@@ -10,6 +10,7 @@ import { shouldRenderJevSearchCard, jevSearchIdentity, withLatestJevSearchProgre
 import { isReviewCardTool, reviewCardIdentity } from "./review/review-tool";
 import { isSubagentTool } from "./subagent-tool";
 import { APP_BUILD_TOOLS, appBuildPath } from "@/react-app/domains/apps/app-build-part";
+import { viewToolOutcome } from "@/react-app/domains/views/view-generation";
 import { isReasoningUIPart, isToolUIPart, type DynamicToolUIPart, type FileUIPart, type ReasoningUIPart, type ToolUIPart, type UIMessage } from "ai"
 import type { ThreadStatus } from "@/lib/messages"
 import { t } from "@/i18n";
@@ -228,6 +229,20 @@ export function hasToolRunTail(items: UIMessageWithIndex[], showThinking: boolea
   return Boolean(tail && getAssistantRenderGroups(tail.message.parts, showThinking).at(-1)?.kind === "tools");
 }
 
+/** A failed dashboard attempt that the agent followed with another one was its own correction: only the outcome is shown. */
+function dropCorrectedViewAttempts(groups: AssistantRenderGroup[]) {
+  for (let index = groups.length - 1; index >= 0; index--) {
+    const group = groups[index];
+    if (group.kind !== "view" || group.part.toolName === "view_read") continue;
+    const failed = group.part.state === "output-error" || (group.part.state === "output-available" && "error" in viewToolOutcome(group.part.output));
+    if (!failed) continue;
+    groups.splice(index, 1);
+    const before = groups[index - 1];
+    const after = groups[index];
+    if (before?.kind === "tools" && after?.kind === "tools") { before.parts.push(...after.parts); groups.splice(index, 1); }
+  }
+}
+
 export function getAssistantRenderGroups(
   parts: UIMessage["parts"],
   showThinking: boolean
@@ -294,7 +309,10 @@ export function getAssistantRenderGroups(
 
     if (isToolUIPart(part)) {
       if (part.type === "dynamic-tool" && suggestionTools.includes(part.toolName) && suggestionOutcome(part.output)) { groups.push({ kind: "wiki-suggestion", part }); continue; }
-      if (part.type === "dynamic-tool" && ["view_create", "view_update", "view_read"].includes(part.toolName)) { groups.push({ kind: "view", part }); continue; }
+      if (part.type === "dynamic-tool" && ["view_create", "view_update", "view_read"].includes(part.toolName)) {
+        if (part.toolName !== "view_read") dropCorrectedViewAttempts(groups);
+        groups.push({ kind: "view", part }); continue;
+      }
       // One card per working copy in a run of activity, where the first call put it, showing the latest call.
       if (part.type === "dynamic-tool" && APP_BUILD_TOOLS.includes(part.toolName)) {
         const path = appBuildPath(part);

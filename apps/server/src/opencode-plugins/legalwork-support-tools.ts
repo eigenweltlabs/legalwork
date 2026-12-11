@@ -44,7 +44,7 @@ async function call(path: "diagnostics" | "ticket", context: OpenCodeContext, dr
 export default Plugin.define({ id: "legalwork.support", async setup(ctx) {
   await ctx.tool.transform(editor => {
     editor.add(nativeTool(ctx, {
-      name: diagnostics, description: "Inspect recent technical errors in the current LegalWork chat and matching application log signals. Use for troubleshooting. Returns model and failed-tool metadata and diagnostic categories.",
+      name: diagnostics, description: GUIDANCE + " " + "Inspect recent technical errors in the current LegalWork chat and matching application log signals. Use for troubleshooting. Returns model and failed-tool metadata and diagnostic categories.",
       schema: z.strictObject({}), execute: (_input, context) => call("diagnostics", context),
     }));
     const ticket = nativeTool(ctx, {
@@ -64,7 +64,6 @@ export default Plugin.define({ id: "legalwork.support", async setup(ctx) {
       delete event.tools[submit];
       return;
     }
-    event.system.push({ type: "text", text: GUIDANCE });
     if (!event.tools[submit]) return;
     try {
       const session = await ctx.session.get({ sessionID: event.sessionID });

@@ -140,6 +140,18 @@ test("an agent captures an authorized source into real Markdown through the serv
   ]);
   expect(JSON.parse(await tool.view_catalog.execute({})).components.Board).toContain("Board");
   const input = { version: 1, title: "Closing review", mode: "report", catalog: "legalwork-1", program: 'root = Text("Closing review")', queries: {} };
+  const catalog = JSON.parse(await tool.view_catalog.execute({}));
+  expect(JSON.stringify(catalog.inputShapes.queries)).toContain("directoryId");
+  expect(JSON.stringify(catalog.inputShapes.datasets)).toContain("rows");
+  expect(JSON.parse(await tool.view_catalog.execute({ component: "Board" }))).not.toHaveProperty("inputShapes");
+  const wrongOp = JSON.parse(await tool.view_create.execute({ input: { ...input, queries: { open: { source: "backOffice", directoryId: "d1", objectId: "matters", fields: ["title"], filters: [{ field: "status", op: "equals" }] } } } }));
+  expect(wrongOp).toMatchObject({ ok: false, code: "invalid_view_input" });
+  expect(wrongOp.error).toContain("queries.open.filters[0].op");
+  expect(wrongOp.error).not.toContain("Unrecognized key");
+  expect(wrongOp.error).toContain("view_catalog().inputShapes");
+  const wrongSort = JSON.parse(await tool.view_create.execute({ input: { ...input, queries: { open: { fields: ["title"], sort: [{ field: "due", dir: "asc" }] } } } }));
+  expect(wrongSort.error).toContain("queries.open.sort[0]");
+  expect(wrongSort.error).not.toContain("directoryId");
   const { content_is_data, ...dataset } = queried;
   expect(content_is_data).toBe(true);
   const projectPreview = previewResult.parse(await tool.view_create.executeResult({ input: { ...input, datasets: { reviewed: dataset } } }));

@@ -1,11 +1,6 @@
 ---
 name: legalwork-app-icon
-description: >-
-  Design the icon of a LegalWork app as a real app icon: a coloured tile with one bold symbol, drawn as a
-  self-contained SVG. Use whenever you build an app (every app needs one), and when the user asks for a new,
-  nicer, different or branded icon or logo for an app ("mach ein schöneres App-Icon", "use our logo", "other
-  colours"), or gives you a picture to use as the icon ("nimm das als Icon" with an attached SVG or PNG). Not for
-  icons inside an app's own screens.
+description: Design a LegalWork app's icon (a coloured tile with one bold symbol, as SVG) when building an app or when the user asks for a new or branded app icon.
 ---
 
 # App icons

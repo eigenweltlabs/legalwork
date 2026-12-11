@@ -1,14 +1,6 @@
 ---
 name: docx-edit
-description: >-
-  Firm-owned Word (.docx) reading + editing. Use whenever the user wants to work with
-  a Word document: read/answer questions about a contract ("what's the salary / term /
-  governing law"), check a value against a threshold, redline or comment on a clause,
-  or accept/adopt or reject tracked changes. Reads the FULL document — including clauses
-  laid out in tables — and writes tracked-change redlines + comments as reviewable
-  suggestions anywhere in the document. Three backends: the LegalWork in-app editor,
-  the Microsoft Word add-in, and a self-contained file pipeline when no live document
-  is open.
+description: Read and redline Word (.docx) files with tracked changes and comments, including clauses in tables, through the in-app editor, the Word add-in, or a file pipeline when no live document is open.
 ---
 
 # Word (.docx) reading + editing

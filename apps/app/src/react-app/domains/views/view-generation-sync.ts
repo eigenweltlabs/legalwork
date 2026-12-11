@@ -36,6 +36,16 @@ function editSource(context: Context, value: unknown, entries: Record<string, Vi
   return {};
 }
 
+/** The agent's retry takes over this chat's tab of a failed attempt instead of opening a second one. */
+function failedDraftTab(context: Context, entries: Record<string, ViewGeneration>) {
+  const panel = usePanelTabStore.getState().sessions[workspacePanelKey(context.workspaceId)];
+  return panel?.tabs.find((tab): tab is ViewDraftTab => {
+    if (tab.type !== "view-draft" || tab.serverUrl !== context.serverUrl) return false;
+    const entry = entries[latestDraftId(tab.generationId, entries)];
+    return entry?.workspaceId === context.workspaceId && entry.sessionId === context.sessionId && entry.status === "failed" && !entry.preview;
+  });
+}
+
 /** Observe the transcript independently of collapsed tool cards or visible tabs. */
 export async function syncViewGeneration(context: Context, part: DynamicToolUIPart, open: (tab: ViewDraftTab) => void) {
   if (part.toolName !== "view_create" && part.toolName !== "view_update") return;
@@ -45,10 +55,14 @@ export async function syncViewGeneration(context: Context, part: DynamicToolUIPa
   if (part.state === "input-streaming" || part.state === "input-available") {
     if (previous?.status === "saved" || previous?.status === "preview" || previous?.status === "failed") return;
     const input = viewProgramInput(part.input);
-    const next: ViewGeneration = { ...previous, ...context, toolCallId: part.toolCallId, title: input.title === "Creating view…" ? previous?.title ?? input.title : input.title,
+    const next: ViewGeneration = { ...previous, ...context, toolCallId: part.toolCallId, title: input.title || previous?.title || "",
       program: input.program || previous?.program || "", status: "streaming" };
     store.update(id, next);
-    if (part.toolName === "view_create" && !previous && context.autoOpen !== false) open(viewDraftTab(id, next));
+    if (part.toolName === "view_create" && !previous && context.autoOpen !== false) {
+      const failed = failedDraftTab(context, store.entries);
+      if (failed) usePanelTabStore.getState().replaceTab(failed.id, viewDraftTab(id, next));
+      else open(viewDraftTab(id, next));
+    }
     const metadata = part.callProviderMetadata?.opencode;
     const raw = record(metadata) && typeof metadata.rawInput === "string" ? metadata.rawInput : "";
     const args = raw ? (await parsePartialJson(raw)).value : part.input;
@@ -57,7 +71,7 @@ export async function syncViewGeneration(context: Context, part: DynamicToolUIPa
     const source = part.toolName === "view_update" ? editSource(context, args, store.entries) : {};
     const parent = source.replacesId ? store.entries[source.replacesId] : undefined;
     const update = { ...next, ...source, layoutEdit: next.layoutEdit || (Boolean(parent) && record(args) && typeof args.program === "string"),
-      title: partial.title === "Creating view…" ? parent?.title ?? source.sourceTab?.label ?? next.title : partial.title,
+      title: partial.title || parent?.title || source.sourceTab?.label || next.title,
       program: partial.program.length > next.program.length ? partial.program : next.program };
     store.update(id, update);
     if (part.toolName === "view_update" && context.autoOpen !== false && !previous?.replacesId && !previous?.sourceTab) {

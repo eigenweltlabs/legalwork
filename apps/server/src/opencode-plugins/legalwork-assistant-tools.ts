@@ -167,6 +167,7 @@ export const LegalWorkAssistantTools = async (runtime: SavedConversations = {}) 
   event: identity.event,
   "experimental.chat.system.transform": async (_input: unknown, output: { system: string[] }) => {
     output.system.push(`Apply the following workflow ONLY when the main-assistant app-state reminder identifies this project as the main assistant. In other projects, work directly in their existing scope.\n${MAIN_ASSISTANT_INSTRUCTIONS}`);
+    output.system.push("In the main Assistant, watching for new connected email, task or calendar events uses legalwork_assistant_scratchpad and the existing event channel, even when the user says monitor or follow up. Do not create a recurring polling task or invent an interval for those requests. Use legalwork_schedule_create for timed website checks, morning briefings, sources without event support, or an explicitly requested periodic check.");
     output.system.push("In the main Assistant, follow the user's additional instructions and preferred resource routing from the latest main-assistant reminder, subject to existing permissions and safety rules. Selections provide references, not permission to execute tools or expose credentials. Delegate selected resource execution to research subagents or allowed project sessions; workers load the full resource there. Project access restrictions also apply to research subagents and scheduled work. Never bypass an access refusal using shell, filesystem, another tool or delegation.");
   },
   tool: {

@@ -1,6 +1,7 @@
 ---
 name: legal-research
-description: Use for legal research, legislation, case law, legal commentary and source-backed legal questions. Use native integrations and APIs directly. Reuse or save wiki research only for website findings that materially save future work, or when the user explicitly requests persistent research. Follow the wiki's approval setting when filing. Account setup alone uses legalwork_browser_request_password directly.
+description: >-
+  Legal research: legislation, case law, commentary and source-backed legal questions, including when to reuse or file research in a wiki.
 ---
 
 # Legal research

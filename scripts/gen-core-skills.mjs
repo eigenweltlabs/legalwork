@@ -55,6 +55,16 @@ const FILES = [
   { source: "commands/sign.md", path: ".opencode/commands/sign.md" },
   // benchmark-task: create a LegalWork benchmark task from chat (uses the benchmark_create_task tool).
   { source: "skills/benchmark-task/SKILL.md", path: ".opencode/skills/benchmark-task/SKILL.md" },
+  // Playbooks the base prompt routes to; loaded on demand instead of sitting in every system prompt.
+  { source: "skills/legalwork-documents/SKILL.md", path: ".opencode/skills/legalwork-documents/SKILL.md" },
+  { source: "skills/legalwork-browser/SKILL.md", path: ".opencode/skills/legalwork-browser/SKILL.md" },
+  { source: "skills/legalwork-file-storage/SKILL.md", path: ".opencode/skills/legalwork-file-storage/SKILL.md" },
+  { source: "skills/legalwork-tasks/SKILL.md", path: ".opencode/skills/legalwork-tasks/SKILL.md" },
+  { source: "skills/legalwork-scheduling/SKILL.md", path: ".opencode/skills/legalwork-scheduling/SKILL.md" },
+  { source: "skills/legalwork-back-office/SKILL.md", path: ".opencode/skills/legalwork-back-office/SKILL.md" },
+  { source: "skills/legalwork-project-setup/SKILL.md", path: ".opencode/skills/legalwork-project-setup/SKILL.md" },
+  { source: "skills/legalwork-wiki/SKILL.md", path: ".opencode/skills/legalwork-wiki/SKILL.md" },
+  { source: "skills/legalwork-skill-authoring/SKILL.md", path: ".opencode/skills/legalwork-skill-authoring/SKILL.md" },
 ];
 
 const i18n = generateHelpI18n();

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CORE_OPENCODE_FILES } from "../core-skills.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,6 +15,9 @@ async function LegalWorkExtensionsPreview(context: OpenCodeContext = {}) {
   return plugin;
 }
 function inputSchema(input: unknown) { return z.fromJSONSchema(z.record(z.string(), z.unknown()).parse(input)); }
+/** Document rules load with the legalwork-documents skill; the fixed system text carries none of them. */
+const DOCUMENTS_SKILL = CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legalwork-documents/SKILL.md")?.content ?? "";
+
 async function fixedSystem(plugin: Awaited<ReturnType<typeof LegalWorkExtensionsPreview>>, sessionID = "ses_test") {
   const system: Array<{ type: "text"; text: string }> = [];
   const event = { sessionID, agent: "legalwork", system };
@@ -466,7 +470,8 @@ test("opens workspace and connected files in the engine session, then exposes li
     { actionId: "documents.open", args: { sessionId: "ses_this", path: "Matter/draft.docx", connectionId: "team:s3" } },
     { actionId: "documents.open", args: { sessionId: "ses_this", path: "Templates/Pitch.pptx", connectionId: "team:s3", copyTo: "Client pitch.pptx" } },
   ]);
-  const output = await fixedSystem(plugin, "ses_this");
+  expect(await fixedSystem(plugin, "ses_this")).toBe("");
+  const output = DOCUMENTS_SKILL;
   expect(output).toContain("inapp_documents_open");
   expect(output).toContain("inapp_md_*");
   expect(output).toContain("Source reading, extraction and wiki imports never require opening a viewer");
@@ -525,7 +530,8 @@ describe("PowerPoint visual feedback", () => {
     expect(calls).toEqual([{ actionId: "office.agent_tool", args: { sessionId: "ses_slides", path: "Deck.pptx", format: "pptx", toolName: "add_slide", args } }]);
     await plugin.tool.inapp_pptx_add_slide.execute(args, { sessionID: "other" });
     expect(calls).toHaveLength(1);
-    const output = await fixedSystem(plugin, "ses_slides");
+    expect(await fixedSystem(plugin, "ses_slides")).toBe("");
+  const output = DOCUMENTS_SKILL;
     expect(output).toContain("inapp_pptx_add_slide");
     expect(output).toMatch(/do not [^\n.]*probe internal app bundles/i);
   });
@@ -543,7 +549,8 @@ describe("PowerPoint visual feedback", () => {
     expect(calls).toEqual([{ actionId: "office.agent_tool", args: { sessionId: "ses_slides", path: "Deck.pptx", format: "pptx", toolName: "read_presentation", args: { path: "Deck.pptx" } } }]);
     if (typeof result !== "string") throw new Error("A read must not return image attachments");
     expect(JSON.parse(result).result.data.slides).toHaveLength(2);
-    const instructions = await fixedSystem(plugin, "ses_slides");
+    expect(await fixedSystem(plugin, "ses_slides")).toBe("");
+  const instructions = DOCUMENTS_SKILL;
     expect(instructions).toContain("inapp_pptx_read_presentation");
     expect(instructions).toContain("Do not loop over slides just to read the deck");
     await plugin.tool.inapp_pptx_read_presentation.execute({ path: "Deck.pptx" }, { sessionID: "other-session" });
@@ -570,7 +577,8 @@ describe("PowerPoint visual feedback", () => {
       expect(JSON.parse(edit)).toMatchObject({ result: { data: { layout: { warnings: [{ kind: "text_overlap" }] } } } });
       expect(JSON.parse(edit).result.data.preview).toBeUndefined();
     }
-    const instructions = await fixedSystem(plugin, "ses_slides");
+    expect(await fixedSystem(plugin, "ses_slides")).toBe("");
+  const instructions = DOCUMENTS_SKILL;
     expect(instructions).toContain("Do not request a preview after every read or individual edit");
     expect(result.content).toContainEqual({ type: "file", mime: "image/png", uri: "data:image/png;base64,cHJldmlldw==", name: "slide-3.png" });
     const text = typeof result.content === "string" ? result.content : (result.content ?? []).flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
@@ -620,7 +628,8 @@ describe("project-scoped document controls", () => {
 describe("requested document navigation", () => {
   test("instructions require a user request without quote or confirmation fields", async () => {
     const plugin = await LegalWorkExtensionsPreview();
-    const output = await fixedSystem(plugin);
+    expect(await fixedSystem(plugin)).toBe("");
+  const output = DOCUMENTS_SKILL;
     expect(output).toContain("ONLY when the user explicitly asks");
     expect(Object.keys(z.object({properties:z.record(z.string(),z.unknown())}).parse(plugin.tool.inapp_documents_navigate.input).properties)).toEqual(["path", "target"]);
   });

@@ -60,8 +60,9 @@ describe("LegalWork Word tools", () => {
 
       expect(reminder).toContain("You are working inside Microsoft Word right now");
       expect(reminder).toContain("NDA Example.docx");
-      expect(system).toContain("## Microsoft Word document tools");
-      expect(system).not.toContain("NDA Example.docx");
+      // The word_* rules arrive with the pane reminder, only while the pane is connected.
+      expect(reminder).toContain("## Microsoft Word document tools");
+      expect(system).toBe("");
     } finally {
       globalThis.fetch = originalFetch;
       if (originalUrl === undefined) delete process.env.LEGALWORK_SERVER_URL;

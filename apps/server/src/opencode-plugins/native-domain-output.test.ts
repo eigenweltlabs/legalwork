@@ -19,6 +19,8 @@ test("all domain tools advertise truthful JSON outputs and reuse authoritative r
    expect(JSON.stringify(runtime.tools.get("legalwork_email_draft")?.output)).toContain('"revision"');
    expect(runtime.tools.get("legalwork_schedule_clock")?.output).toMatchObject({type:"object",properties:{currentTime:{type:"string"},timeZone:{type:"string"}}});
    expect(JSON.stringify(runtime.tools.get("view_create")?.output)).toContain('"datasets"');
+   // The query and dataset shapes live in view_catalog(); the tools check them exactly.
+   for(const name of["view_create","view_update"]){const input=JSON.stringify(runtime.tools.get(name)?.input);expect(input,name).not.toContain("directoryId");expect(input,name).toContain("view_catalog().inputShapes.queries");}
    expect(JSON.stringify(runtime.tools.get("legalwork_review_get")?.output)).toContain('"cells"');
  }finally{await runtime.close();}
 });

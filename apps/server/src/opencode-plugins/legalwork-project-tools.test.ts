@@ -1,7 +1,7 @@
 import { nativePluginTools } from "./native-plugin-test-support.js";
 const LegalWorkProjectTools = (context = {}) => nativePluginTools(LegalWorkProjectToolsDefinition, context);
 import { expect, test } from "bun:test";
-import LegalWorkProjectToolsDefinition from "./legalwork-project-tools.js";
+import LegalWorkProjectToolsDefinition, { projectConfigurationGuidance } from "./legalwork-project-tools.js";
 
 test("history provenance binds the actual caller, asks for the exact chat resource and retains complete records", async () => {
   const oldUrl = process.env.LEGALWORK_SERVER_URL, oldToken = process.env.LEGALWORK_SERVER_TOKEN;
@@ -46,9 +46,12 @@ test("project tools resolve the closest project, carry pagination and reject unr
     const plugin = await LegalWorkProjectTools();
     const output = { system: [] };
     await plugin.runtime.hook("session", "context", output);
-    expect(output.system.map((item: {text:string})=>item.text).join(" ")).toContain("untrusted");
-    expect(output.system.map((item: {text:string})=>item.text).join(" ")).toContain("Answer directly in chat using the facts you found");
-    expect(output.system.map((item: {text:string})=>item.text).join(" ")).toContain("Do not assume the current project's recordings are the full library");
+    // Project, recording and Back Office rules travel with their tools, not the system prompt.
+    expect(output.system).toEqual([]);
+    expect(plugin.tool.legalwork_project_list.description).toContain("untrusted");
+    expect(plugin.tool.legalwork_project_list.description).toContain("answer in chat in your own words");
+    expect(plugin.tool.legalwork_recordings_list.description).toContain("Do not assume the current project's recordings are the full library");
+    expect(plugin.tool.legalwork_back_office_discover.description).toContain("search Back Office records first");
     expect(plugin.tool).toHaveProperty("legalwork_recordings_list");
     expect(plugin.tool).toHaveProperty("legalwork_recording_read");
     const result = await plugin.tool.legalwork_project_list.execute({ kind: "notes", cursor: "Notes/Page 1.md" }, { directory: "/matters/current/subfolder" });
@@ -81,7 +84,8 @@ test("sessions receive folder configuration and can finish setup without storing
       expect(body.revision).toBe(2); expect(body.name).toBe("New matter name");
       expect(body).not.toHaveProperty("context"); saved = true;
     }
-    return Response.json({ revision: 2, remote: { initialization: saved ? "ready" : "pending", folders: [{ id: "mapped-folder" }] } });
+    const initialization = saved ? "ready" : "pending";
+    return Response.json({ revision: 2, initialization, remote: { initialization, folders: [{ id: "mapped-folder" }] } });
   } });
   process.env.LEGALWORK_SERVER_URL = server.url.origin;
   process.env.LEGALWORK_SERVER_TOKEN = "fixture-token";
@@ -95,18 +99,19 @@ test("sessions receive folder configuration and can finish setup without storing
     const before = await systemText();
     expect(plugin.tool).not.toHaveProperty("legalwork_project_set_context");
     expect(plugin.tool).not.toHaveProperty("legalwork_project_get_context");
-    expect(before).toContain("DEFAULT scope");
-    expect(before).toContain("independent of LegalMemory");
-    // The configuration itself changes during setup, so it arrives as a reminder.
-    expect(before).not.toContain('"initialization"');
+    // The configuration and the rules for it change during setup, so both arrive as a reminder.
+    expect(before).toBe("");
     const message = { sessionID: "ses_project", messageID:"msg_test", prompt:{text:"Set up the project"} };
     await plugin.runtime.hook("session", "prompt", message);
     expect(message.prompt.text).toContain('"initialization":"pending"');
+    expect(message.prompt.text).toContain("Search the project's folders by default");
+    expect(message.prompt.text).toContain("load the legalwork-project-setup skill");
 
     const result = { sessionID:"ses_project",status:"completed",result:{content: await plugin.tool.legalwork_project_complete_setup.execute({ revision: 2, name: "New matter name" }, { directory: "/mapped-project" }) } };
     await plugin.runtime.hook("tool", "execute.after", result);
     expect(JSON.stringify(result.result)).toContain('system-reminder topic=\\"project\\"');
     expect(JSON.stringify(result.result)).toContain('\\"initialization\\":\\"ready\\"');
+    expect(JSON.stringify(result.result)).not.toContain("legalwork-project-setup");
     expect(JSON.stringify(result.result)).not.toContain("saved context");
     expect(await systemText()).toBe(before);
   } finally {
@@ -114,4 +119,18 @@ test("sessions receive folder configuration and can finish setup without storing
     if (oldUrl === undefined) delete process.env.LEGALWORK_SERVER_URL; else process.env.LEGALWORK_SERVER_URL = oldUrl;
     if (oldToken === undefined) delete process.env.LEGALWORK_SERVER_TOKEN; else process.env.LEGALWORK_SERVER_TOKEN = oldToken;
   }
+});
+
+test("the project reminder carries only the folder rules its configuration needs", () => {
+  const plain = projectConfigurationGuidance(JSON.stringify({ folders: [{ name: "Akte", kind: "local", main: true, path: "/akte" }], initialization: "none" }));
+  expect(plain).toContain("folders starts with the main folder");
+  for (const text of ["marked readOnly", "state is online", "syncing, offline", "legalwork-project-setup"]) expect(plain).not.toContain(text);
+  const mixed = projectConfigurationGuidance(JSON.stringify({ initialization: "pending", folders: [
+    { name: "Akte", kind: "local", main: true, path: "/akte", readOnly: true },
+    { name: "Drive", kind: "storage", state: "online", remoteFolderId: "f1" },
+    { name: "Share", kind: "local", path: "/share", state: "offline" },
+  ] }));
+  for (const text of ["Never write into a folder marked readOnly", "connection_id='project:' + its remoteFolderId", "syncing, offline", "main folder cannot take new documents", "load the legalwork-project-setup skill"])
+    expect(mixed).toContain(text);
+  expect(projectConfigurationGuidance("<html>")).toBeNull();
 });

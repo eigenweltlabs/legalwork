@@ -7,10 +7,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 
 import { CORE_OPENCODE_FILES } from "./core-skills.js";
+import { LEGALWORK_AGENT_PROMPT } from "./legalwork-runtime-config.js";
 import { listSkills } from "./skills.js";
 import { ensureCoreOpencodeFiles } from "./workspace-init.js";
-import LegalWorkCapabilitiesKnowledge from "./opencode-plugins/legalwork-capabilities-knowledge.js";
-import { nativePluginTestRuntime } from "./opencode-plugins/native-plugin-test-support.js";
 import { readSkillPackageFile, skillPackageDirectory } from "./skill-package.js";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -177,11 +176,9 @@ describe("bundled LegalWork help", () => {
   });
 
   test("the product-help router refers to an installed, valid skill", async () => {
-    const plugin = nativePluginTestRuntime();
-    try {
-      await plugin.start(LegalWorkCapabilitiesKnowledge);
-      const output: { sessionID: string; agent: string; system: Array<{ type: "text"; text: string }> } = { sessionID: "help", agent: "build", system: [] };
-      await plugin.hook("session", "context", output);
+    {
+      // The base agent prompt routes product questions to the bundled help skill.
+      const output = { system: [{ type: "text", text: LEGALWORK_AGENT_PROMPT }] };
       await withWorkspace(async (root) => {
         await ensureCoreOpencodeFiles(root);
         const skills = await listSkills(root, false);
@@ -190,6 +187,6 @@ describe("bundled LegalWork help", () => {
         if (!help) throw new Error("Product help was not installed");
         expect(output.system.map(part => part.text).join("\n")).toContain(help.name);
       });
-    } finally { await plugin.close(); }
+    }
   });
 });

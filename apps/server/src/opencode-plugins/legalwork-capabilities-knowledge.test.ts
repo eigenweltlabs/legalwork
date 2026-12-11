@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { join, resolve, sep } from "node:path";
+import { CORE_OPENCODE_FILES } from "../core-skills.js";
 import LegalWorkCapabilitiesKnowledge from "./legalwork-capabilities-knowledge.js";
 import { nativePluginTestRuntime } from "./native-plugin-test-support.js";
 
@@ -8,14 +9,15 @@ afterEach(async () => { for (const runtime of runtimes.splice(0)) await runtime.
 async function pluginRuntime(directory?: string) { const runtime = nativePluginTestRuntime(directory); runtimes.push(runtime); await runtime.start(LegalWorkCapabilitiesKnowledge); return runtime; }
 
 describe("LegalWork capabilities knowledge plugin", () => {
-  test("injects local desktop product guidance", async () => {
+  test("keeps product how-to in the bundled help skill, out of the system prompt", async () => {
     const plugin = await pluginRuntime();
     const output: { system: Array<{ text: string }> } = { system: [] };
 
     await plugin.hook("session", "context", output);
 
-    expect(output.system.map(part => part.text).join("\n")).toContain("local-first desktop app");
-    expect(output.system.map(part => part.text).join("\n")).toContain("workspace-relative path");
+    expect(output.system).toEqual([]);
+    const help = CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legalwork-help/SKILL.md")?.content;
+    for (const section of ["## Adding AI Providers", "## Enabling Computer Use", "## Connecting MCP Extensions", "## Support and troubleshooting"]) expect(help).toContain(section);
   });
 
   test("reports the project prompt as a reminder, resolving native project paths without matching neighbouring folders", async () => {
