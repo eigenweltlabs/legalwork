@@ -1,11 +1,11 @@
 import { afterAll, afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import { access, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import * as os from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { cloudProbeTtlMs, configuredCloudRoots, forgetCloudFolderAnswers, isCloudFolder, isMacCloudFolder, isWithinCloudRoot, rememberedCloudProbe, syncClientRoots } from "./cloud-folder.js";
-import { isTresoritDrive } from "./cloud-folder-windows.js";
+import { isTresoritDrive, syncedTresors } from "./cloud-folder-windows.js";
 
 test("File Provider folders include their nested projects and fully local contents", () => {
   expect(isMacCloudFolder("/Users/test/Library/CloudStorage/OneDrive-Firm/Matters", "/Users/test")).toBe(true);
@@ -303,4 +303,18 @@ test("a mapped drive is Tresorit Drive by its address, whatever its letter", () 
   expect(isTresoritDrive("\\\\tresoritdrive_0123abcd.drive.tresorit.com\\Tresorit Drive(0000-1111)")).toBe(true);
   expect(isTresoritDrive("\\\\fileserver\\matters")).toBe(false);
   expect(isTresoritDrive("\\\\fileserver\\drive.tresorit.com")).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("Tresorit Drive's links are the tresors synced to this computer, wherever their folders are", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "synced-tresors-")));
+  try {
+    const drive = join(root, "T"), elsewhere = join(root, "Akten", "Mandate");
+    await mkdir(join(drive, "Archiv"), { recursive: true });
+    await mkdir(elsewhere, { recursive: true });
+    await symlink(elsewhere, join(drive, "Mandate"));
+    await symlink(join(root, "Fehlt"), join(drive, "Weg"));
+    expect(await syncedTresors([drive, "\\\\tresoritdrive_ab12.drive.tresorit.com\\Tresorit Drive(AB-12)"])).toEqual([{ name: "Tresorit", root: elsewhere, partial: true, path: "Mandate" }]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
