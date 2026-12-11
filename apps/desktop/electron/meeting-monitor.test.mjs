@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { MacMeetingProbe, startMacMeetingHelper } from "./audio/mac-meeting-probe.mjs";
+import { macOsAtLeast } from "./audio/mac-version.mjs";
 import { MeetingMonitor, meetingCandidate } from "./audio/meeting-monitor.mjs";
 
 const zoom = { bundleId: "us.zoom.xos", inputActive: true, documents: [] };
@@ -129,6 +133,57 @@ test("unsupported platforms remain unavailable without inspecting meeting activi
   t.after(() => restarted.dispose());
   await restarted.initialize();
   assert.equal(restarted.status().detectionSupported, false);
+});
+
+const helperPath = fileURLToPath(new URL("../resources/helpers/LegalWorkKeyMonitor", import.meta.url));
+const helperSkip = process.platform !== "darwin" ? "macOS only"
+  : !existsSync(helperPath) ? "build the key monitor first: node scripts/build-key-monitor.mjs" : false;
+
+test("macOS polls reuse one helper process", { skip: helperSkip, timeout: 30000 }, async t => {
+  let launches = 0;
+  const probe = new MacMeetingProbe({ executable: () => { launches += 1; return helperPath; } });
+  t.after(() => probe.dispose());
+  for (let i = 0; i < 3; i++) {
+    const result = await probe.poll();
+    assert.equal(result.supported, macOsAtLeast(14, 2));
+    assert.ok(Array.isArray(result.processes));
+  }
+  assert.equal(launches, 1);
+});
+
+test("the macOS helper answers each request and stops when the app releases it", { skip: helperSkip, timeout: 30000 }, async () => {
+  const helper = startMacMeetingHelper(helperPath);
+  const messages = [];
+  const next = () => new Promise(resolve => helper.once("message", resolve));
+  messages.push(await next());
+  helper.postMessage("poll"); messages.push(await next());
+  helper.postMessage("poll"); messages.push(await next());
+  assert.equal(messages[0], "ready");
+  for (const reply of messages.slice(1)) assert.equal(typeof reply.supported, "boolean");
+  const exited = new Promise(resolve => helper.once("exit", resolve));
+  await helper.terminate();
+  await exited;
+});
+
+test("a missing macOS helper reports detection unavailable and is not relaunched every poll", { skip: process.platform !== "darwin" ? "macOS only" : false }, async t => {
+  let launches = 0;
+  const probe = new MacMeetingProbe({ executable: () => { launches += 1; return path.join(os.tmpdir(), "legalwork-no-such-helper"); } });
+  t.after(() => probe.dispose());
+  assert.deepEqual(await probe.poll(), { supported: false, processes: [] });
+  assert.deepEqual(await probe.poll(), { supported: false, processes: [] });
+  assert.equal(launches, 1);
+});
+
+test("macOS detection starts no helper until it polls, and none while switched off", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "legalwork-meeting-test-"));
+  const monitor = new MeetingMonitor({ app: { getPath: () => directory }, platform: "darwin", onChange() {}, onStart() {} });
+  t.after(async () => { monitor.dispose(); await rm(directory, { recursive: true, force: true }); });
+  if (!macOsAtLeast(14, 2)) { assert.equal(monitor.macProbe, null); return; }
+  assert.ok(monitor.macProbe instanceof MacMeetingProbe);
+  assert.equal(monitor.macProbe.child, null);
+  await monitor.setDetection(false);
+  await monitor.poll();
+  assert.equal(monitor.macProbe.child, null);
 });
 
 test("unsupported detection keeps manual meeting recording available", async t => {
