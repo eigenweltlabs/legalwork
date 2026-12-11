@@ -54,7 +54,17 @@ The assistant can read S/MIME email, which Outlook and Gmail otherwise show as a
 - **Windows:** The certificate Outlook uses must be installed for your Windows user, with its private key, under **Personal > Certificates** in **Manage user certificates**. If your certificate is on a smart card, insert the card; Windows may ask for its PIN.
 - **Mac:** Import the certificate with its private key into your **login** keychain in **Keychain Access**. When macOS asks whether `security` may use the key, choose **Allow**. Avoid **Always Allow**: it would let any program on your Mac use the key through that tool without asking you.
 
-Signed email is opened too, but LegalWork does not check the signature. Check a signature in Outlook if it matters. LegalWork cannot yet decrypt email that uses AES-GCM (authenticated) encryption; open those emails in Outlook.
+LegalWork cannot yet decrypt email that uses AES-GCM (authenticated) encryption; open those emails in Outlook.
+
+### Check a signed email
+
+When an email is signed with S/MIME, LegalWork checks the signature the way Outlook does, and the assistant tells you the result. A signature counts as verified only when all three hold:
+
+- The email was not changed after it was signed.
+- Your computer trusts the sender's certificate: a certificate authority your Windows or Mac trusts issued it, it is still valid, and it was not revoked.
+- The certificate belongs to the sender: its email address is the address in the email's **From** line.
+
+Ask, for example, "Is the signature of this email valid?". The assistant names who signed it, or tells you why the signature could not be verified. LegalWork uses the certificate authorities that Windows or your Mac's keychain trust; to trust your firm's own certificate authority, install it there as your IT administrator describes. Treat an email whose signature is not verified with the same caution as an unsigned one. No setup is needed to check signatures, and checking does not need your own certificate.
 
 ## Drafts and sending
 
@@ -87,6 +97,10 @@ If a saved draft changes in Gmail or Outlook, LegalWork can require you to revie
 | Assistant says no certificate can decrypt an email | Install your S/MIME certificate with its private key as described in [Encrypted and signed email](#encrypted-and-signed-email-smime), then ask again. A certificate without its private key, or one for another mailbox, cannot decrypt the email. |
 | Assistant says Windows did not unlock your S/MIME key | The PIN or password prompt was cancelled. Insert your smart card if you use one, ask again, then enter the PIN or password when Windows asks. |
 | Assistant says an encrypted email is damaged or uses an unsupported method | Open the email in Outlook. LegalWork reads S/MIME email encrypted with AES or Triple DES and an RSA certificate. |
+| Assistant says a signature is not verified because the email was changed | Someone or something changed the email after it was signed, for example a mail server that adds a footer. Ask the sender to confirm the content another way. |
+| Assistant says the sender's certificate is not trusted | The certificate authority that issued it is not trusted on this computer, or the certificate was revoked. If the sender uses your firm's own certificate authority, ask your IT administrator to install it. |
+| Assistant says the certificate has expired or belongs to someone else | The signature cannot vouch for the sender. Confirm the email with the sender another way. |
+| Assistant says Windows could not check whether the certificate was revoked | The signature is verified, but Windows could not reach the list of revoked certificates, for example when you are offline. Ask again when you are online if it matters. |
 | Organization blocks consent | Give the administrator the provider's error and application details. |
 | Connection needs refreshing | Use **Refresh**, **Test connection**, then **Reconnect** if authorization expired. |
 | LegalWork cannot find the chat's project folder | Restore the folder at its original location, or open a chat in the project where you now want to save the attachment and retry the download. |
