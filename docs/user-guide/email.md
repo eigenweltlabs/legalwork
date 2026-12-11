@@ -58,10 +58,10 @@ LegalWork cannot yet decrypt email that uses AES-GCM (authenticated) encryption;
 
 ### Check a signed email
 
-When an email is signed with S/MIME, LegalWork checks the signature the way Outlook does, and the assistant tells you the result. A signature counts as verified only when all three hold:
+When an email is signed with S/MIME, LegalWork checks the signature the way Outlook does. The assistant tells you the result when you ask, and warns you on its own only when an email was changed after it was signed. A signature counts as verified only when all of these hold:
 
-- The email was not changed after it was signed.
-- Your computer trusts the sender's certificate: a certificate authority your Windows or Mac trusts issued it, it is still valid, and it was not revoked.
+- The email's text and attachments were not changed after it was signed. Its subject and date are not part of the signature.
+- Your computer trusts the sender's certificate: a certificate authority your Windows or Mac trusts issued it for signing email, it is still valid, and it was not revoked.
 - The certificate belongs to the sender: its email address is the address in the email's **From** line.
 
 Ask, for example, "Is the signature of this email valid?". The assistant names who signed it, or tells you why the signature could not be verified. LegalWork uses the certificate authorities that Windows or your Mac's keychain trust; to trust your firm's own certificate authority, install it there as your IT administrator describes. Treat an email whose signature is not verified with the same caution as an unsigned one. No setup is needed to check signatures, and checking does not need your own certificate.
@@ -99,7 +99,7 @@ If a saved draft changes in Gmail or Outlook, LegalWork can require you to revie
 | Assistant says an encrypted email is damaged or uses an unsupported method | Open the email in Outlook. LegalWork reads S/MIME email encrypted with AES or Triple DES and an RSA certificate. |
 | Assistant says a signature is not verified because the email was changed | Someone or something changed the email after it was signed, for example a mail server that adds a footer. Ask the sender to confirm the content another way. |
 | Assistant says the sender's certificate is not trusted | The certificate authority that issued it is not trusted on this computer, or the certificate was revoked. If the sender uses your firm's own certificate authority, ask your IT administrator to install it. |
-| Assistant says the certificate has expired or belongs to someone else | The signature cannot vouch for the sender. Confirm the email with the sender another way. |
+| Assistant says the certificate has expired, belongs to someone else or is not meant for signing email | The signature cannot vouch for the sender. Confirm the email with the sender another way. |
 | Assistant says Windows could not check whether the certificate was revoked | The signature is verified, but Windows could not reach the list of revoked certificates, for example when you are offline. Ask again when you are online if it matters. |
 | Organization blocks consent | Give the administrator the provider's error and application details. |
 | Connection needs refreshing | Use **Refresh**, **Test connection**, then **Reconnect** if authorization expired. |
