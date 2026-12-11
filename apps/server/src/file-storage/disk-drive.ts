@@ -204,8 +204,8 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
     const root = await driveRoot();
     const names = await readdir(directoryPath, { withFileTypes: true }).catch(() => { throw missing(); });
     const entries = (await Promise.all(names
-      // What sync apps and Office leave beside documents, and LegalWork's own notes, are not documents.
-      .filter((item) => !item.name.startsWith(".") && !item.name.startsWith("~$") && (item.isFile() || item.isDirectory() || item.isSymbolicLink()))
+      // What sync apps, Windows and Office leave beside documents, and LegalWork's own notes, are not documents.
+      .filter((item) => !item.name.startsWith(".") && !item.name.startsWith("~$") && item.name.toLowerCase() !== "desktop.ini" && (item.isFile() || item.isDirectory() || item.isSymbolicLink()))
       .map(async (item): Promise<StorageEntry | null> => {
         const local = join(directoryPath, item.name);
         // A link shows as what it leads to, when that is where the drive may go (a synced tresor in Tresorit Drive).

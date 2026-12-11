@@ -67,6 +67,8 @@ test.skipIf(process.platform === "win32")("a link in a sync app's drive into its
   const drive = join(home, "Dropbox"), synced = join(home, "Dropbox (Kanzlei)");
   await mkdir(join(synced, "Mandat"), { recursive: true });
   await writeFile(join(synced, "Mandat", "Vertrag.txt"), "Entwurf");
+  // Tresorit marks a synced tresor's folder with a desktop.ini, as Windows does, not a document.
+  await writeFile(join(synced, "Mandat", "desktop.ini"), "[.ShellClassInfo]");
   await mkdir(join(root, "Privat"));
   await writeFile(join(root, "Privat", "Notiz.txt"), "privat");
   await mkdir(join(home, ".dropbox"));
