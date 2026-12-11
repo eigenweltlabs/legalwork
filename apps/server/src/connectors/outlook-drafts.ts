@@ -90,7 +90,7 @@ async function uploadRange(url: URL, data: Buffer, start: number, end: number) {
   for (let attempt = 0; ; attempt++) {
     let response: Response | undefined;
     try {
-      response = await fetch(url, { method: "PUT", redirect: "error", signal: AbortSignal.timeout(120_000), body: data.subarray(start, end),
+      response = await fetch(url, { method: "PUT", redirect: "error", signal: AbortSignal.timeout(120_000), body: new Uint8Array(data.subarray(start, end)),
         headers: { "Content-Type": "application/octet-stream", "Content-Range": `bytes ${start}-${end - 1}/${data.length}` } });
     } catch { response = undefined; }
     if (response?.ok) return response;
