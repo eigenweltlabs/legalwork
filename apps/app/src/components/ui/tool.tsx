@@ -107,7 +107,7 @@ const Tool = ({ title, toolPart, defaultOpen = false, className }: ToolProps) =>
           <span className="shrink-0 text-xs opacity-50">· {t("tool_run.failed")}</span>
         ) : null}
       </CollapsibleTrigger>
-      <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden text-sm transition-[height] duration-150 ease-out data-starting-style:h-0 data-ending-style:h-0 [&[hidden]:not([hidden='until-found'])]:hidden">
+      <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden text-sm transition-[height] duration-[var(--lw-duration-fast)] ease-[var(--lw-ease-out)] data-starting-style:h-0 data-ending-style:h-0 [&[hidden]:not([hidden='until-found'])]:hidden">
         <div className="bg-muted mt-2 flex flex-col gap-2 rounded-lg p-2 text-xs">
           {hasInput ? (
             inputDiff !== null ? (

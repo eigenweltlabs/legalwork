@@ -99,7 +99,7 @@ export function CreateWorkspaceLocalPanel(
   return (
     <>
       <div
-        className={`${modalBodyClass} transition-opacity duration-300 ${props.submitting ? "pointer-events-none opacity-40" : "opacity-100"}`}
+        className={`${modalBodyClass} transition-opacity duration-[var(--lw-duration-slow)] ${props.submitting ? "pointer-events-none opacity-40" : "opacity-100"}`}
       >
         <div className="space-y-5">
           <div className="space-y-3">
@@ -157,7 +157,7 @@ export function CreateWorkspaceLocalPanel(
               type="button"
               onClick={props.onPickFolder}
               disabled={props.pickingFolder || props.submitting}
-              className="group flex w-full items-center gap-3.5 rounded-2xl border border-dashed border-dls-border bg-dls-hover p-4 text-left transition-all duration-150 hover:border-[rgba(var(--dls-accent-rgb),0.35)] hover:bg-dls-surface hover:shadow-[var(--dls-card-shadow)] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.16)] disabled:cursor-not-allowed disabled:opacity-60"
+              className="group flex w-full items-center gap-3.5 rounded-2xl border border-dashed border-dls-border bg-dls-hover p-4 text-left transition-[border-color,background-color,box-shadow] duration-[var(--lw-duration-fast)] hover:border-[rgba(var(--dls-accent-rgb),0.35)] hover:bg-dls-surface hover:shadow-[var(--dls-card-shadow)] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.16)] disabled:cursor-not-allowed disabled:opacity-60"
             >
               <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-surface text-dls-secondary transition-colors group-hover:text-dls-accent">
                 {props.pickingFolder ? (
@@ -224,7 +224,7 @@ export function CreateWorkspaceLocalPanel(
                   </div>
                   <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
                     <div
-                      className={`text-[12px] ${stepTextClass(step.status)} transition-colors duration-200`.trim()}
+                      className={`text-[12px] ${stepTextClass(step.status)} transition-colors duration-[var(--lw-duration-base)]`.trim()}
                     >
                       {step.label}
                     </div>

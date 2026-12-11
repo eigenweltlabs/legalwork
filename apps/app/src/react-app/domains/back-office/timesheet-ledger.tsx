@@ -1,4 +1,5 @@
 import { useTimeEntryRemoval } from "./time-entry-removal";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { TimeCaptureSheet } from "./time-record-sheet";
 import {
   labelForCode,
@@ -1304,24 +1305,29 @@ export function TimesheetLedger({
               >
                 <label>
                   {t("timesheets.ledger.workers")}
-                  <select
-                    aria-label={t("timesheets.ledger.workers")}
+                  <Select
                     disabled={busy}
                     value={item.workerId}
-                    onChange={(e) => {
-                      const workerId = e.currentTarget.value;
+                    items={[{ value: "", label: t("timesheets.pick_person") }, ...people.map((p) => ({ value: p.id, label: p.label }))]}
+                    onValueChange={(workerId) => {
+                      if (workerId === null) return;
                       setParticipants((items) =>
                         items.map((p) => (p.key === item.key ? { ...p, workerId } : p)),
                       );
                     }}
                   >
-                    <option value="">{t("timesheets.pick_person")}</option>
-                    {people.map((p) => (
-                      <option value={p.id} key={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger size="sm" aria-label={t("timesheets.ledger.workers")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="start">
+                      <SelectItem value="">{t("timesheets.pick_person")}</SelectItem>
+                      {people.map((p) => (
+                        <SelectItem value={p.id} key={p.id}>
+                          {p.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </label>
                 {(["billableWork", "nonBillable", "charge"] as const).map((field) => (
                   <label key={field}>

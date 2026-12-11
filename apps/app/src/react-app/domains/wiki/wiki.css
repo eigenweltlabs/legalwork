@@ -10,7 +10,7 @@
 .wiki-switcher > svg { flex-shrink: 0; color: var(--muted-foreground); }
 .wiki-switcher-group { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .wiki-switcher-group > .wiki-switcher { flex: 1; min-width: 0; width: auto; }
-.wiki-switcher-settings { display: inline-flex; visibility: hidden; opacity: 0; pointer-events: none; transition: opacity 150ms; }
+.wiki-switcher-settings { display: inline-flex; visibility: hidden; opacity: 0; pointer-events: none; transition: opacity var(--lw-duration-fast) var(--lw-ease-standard); }
 .wiki-switcher-group:hover > .wiki-switcher-settings { visibility: visible; opacity: 1; pointer-events: auto; }
 .wiki-explorer-search { display: flex; align-items: center; gap: 3px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--background); }
 .wiki-explorer-search input { min-width: 0; height: 30px; font-size: 12px; box-shadow: none; }

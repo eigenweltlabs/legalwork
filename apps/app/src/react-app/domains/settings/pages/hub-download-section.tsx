@@ -40,6 +40,7 @@ import { workflowDisplayName } from "../state/workflow-document";
 import { Button as LibraryButton } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 /**
  * Firm-hub "download" surface for a single kind. Lists the items your firm has
@@ -327,18 +328,23 @@ export function HubDownloadSection({
       {members.length > 1 ? (
         <div className="flex items-center gap-2">
           <span className="text-xs text-subtext">{t("firm_hub.filter_by_member")}</span>
-          <select
+          <Select
             value={memberFilter ?? ""}
-            onChange={(event) => setMemberFilter(event.currentTarget.value || null)}
-            className="rounded-lg border border-subtle bg-transparent px-2 py-1 text-sm text-ink focus:border-brand focus:outline-none"
+            items={[{ value: "", label: t("firm_hub.all_members") }, ...members.map((member) => ({ value: member.id, label: member.label }))]}
+            onValueChange={(value) => setMemberFilter(value || null)}
           >
-            <option value="">{t("firm_hub.all_members")}</option>
-            {members.map((member) => (
-              <option key={member.id} value={member.id}>
-                {member.label}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger size="sm" aria-label={t("firm_hub.filter_by_member")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectItem value="">{t("firm_hub.all_members")}</SelectItem>
+              {members.map((member) => (
+                <SelectItem key={member.id} value={member.id}>
+                  {member.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       ) : null}
       <div ref={listRef} className={kind === "workflow" ? "min-h-0 flex-1 overflow-y-auto" : undefined}>

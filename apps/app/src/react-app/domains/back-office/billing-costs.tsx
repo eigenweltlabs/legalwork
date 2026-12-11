@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import { t } from "@/i18n";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { TimeEntry } from "@legalwork/types/timesheet";
 import { feeSummary, type BillingProps } from "./billing-components";
 import { adjustedTimeEntry } from "@legalwork/types/timesheet";
@@ -36,11 +37,12 @@ export function BillingCosts({ rows, state, onCommand }: BillingProps & { rows: 
       <div className="bo-view-toolbar">
         <label>
           {t("back_office.billing.group_by")}
-          <select
+          <Select
             value={group}
-            onChange={(e) => {
+            items={Object.entries(labels).map(([value, name]) => ({ value, label: t(name) }))}
+            onValueChange={(value) => {
               const key = (["workProductId", "clientId", "matterId", "workerId"] as const).find(
-                (g) => g === e.target.value,
+                (g) => g === value,
               );
               if (key) {
                 setGroup(key);
@@ -48,12 +50,17 @@ export function BillingCosts({ rows, state, onCommand }: BillingProps & { rows: 
               }
             }}
           >
-            {Object.entries(labels).map(([key, name]) => (
-              <option key={key} value={key}>
-                {t(name)}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger size="sm" aria-label={t("back_office.billing.group_by")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="start">
+              {Object.entries(labels).map(([key, name]) => (
+                <SelectItem key={key} value={key}>
+                  {t(name)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </label>
       </div>
       <div className="bo-billing-body">

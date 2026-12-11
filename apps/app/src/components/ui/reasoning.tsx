@@ -150,7 +150,7 @@ function ReasoningContent({
     <div
       ref={contentRef}
       className={cn(
-        "overflow-hidden transition-[max-height] duration-150 ease-out",
+        "overflow-hidden transition-[max-height] duration-[var(--lw-duration-fast)] ease-[var(--lw-ease-out)]",
         className
       )}
       style={{

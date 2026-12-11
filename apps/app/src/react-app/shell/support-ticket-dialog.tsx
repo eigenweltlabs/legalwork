@@ -39,7 +39,7 @@ export function SupportTicketDialog() {
   return (
     <AlertDialog open onOpenChange={open => { if (!open) reply(confirmation.id, "cancel"); }}>
       <AlertDialogContent initialFocus={cancelButton}
-        className="h-[min(16.5rem,calc(100dvh-2rem))] w-[calc(100%-2rem)] grid-rows-[minmax(0,1fr)_auto] gap-4 sm:max-w-sm data-open:zoom-in-100 data-closed:zoom-out-100">
+        className="h-[min(16.5rem,calc(100dvh-2rem))] w-[calc(100%-2rem)] grid-rows-[minmax(0,1fr)_auto] gap-4 sm:max-w-sm data-starting-style:scale-100 data-ending-style:scale-100">
         <AlertDialogCancel ref={cancelButton} aria-label={t("common.cancel")} variant="ghost" size="icon-sm"
           className="absolute end-4 top-4">
           <X aria-hidden />
