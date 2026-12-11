@@ -784,7 +784,8 @@ test("S/MIME email is read from its full MIME and its inner attachments download
     : { id: "message-1", subject: "Synthetic", body: { contentType: "html", content: "" }, hasAttachments: true },
   { response: async (path: string) => { paths.push(path); return new Response(raw); }, assertWrite: async () => {} });
   const result = await outlookAdapter.get(outlook, { messageId: "message-1" });
-  expect(result).toMatchObject({ bodyType: "text", smime: { encrypted: false, signed: true }, attachments: [{ id: "smime:0", filename: "Brief.pdf", mimeType: "application/pdf", size: 14 }] });
+  // The synthetic signature has no signer, so it is never verified.
+  expect(result).toMatchObject({ bodyType: "text", smime: { encrypted: false, signed: true, signature: { verified: false, signer: null } }, attachments: [{ id: "smime:0", filename: "Brief.pdf", mimeType: "application/pdf", size: 14 }] });
   expect(result.body.trim()).toBe("Signed matter update");
   expect(paths).toEqual(["/v1.0/me/messages/message-1/$value"]);
   const attachment = await outlookAdapter.attachment(outlook, { messageId: "message-1", attachmentId: "smime:0" });
@@ -797,6 +798,15 @@ test("S/MIME email is read from its full MIME and its inner attachments download
   { response: async () => new Response(null), assertWrite: async () => {} });
   expect(await gmailAdapter.get(gmail, { messageId: "gmail-1" })).toMatchObject({ smime: { signed: true }, attachments: [{ id: "smime:0", filename: "Brief.pdf" }] });
   expect(await (await gmailAdapter.attachment(gmail, { messageId: "gmail-1", attachmentId: "smime:0" })).response.text()).toBe("%PDF synthetic");
+  // Gmail shows clear-signed email as multipart/signed, which is S/MIME only with a pkcs7-signature.
+  const signedType = 'multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; boundary="s"';
+  const clearSigned = Buffer.from(`From: sender@example.test\r\nContent-Type: ${signedType}\r\n\r\n--s\r\nContent-Type: text/plain\r\n\r\nClear-signed update\r\n--s\r\nContent-Type: application/pkcs7-signature\r\nContent-Transfer-Encoding: base64\r\n\r\n${signed.toString("base64")}\r\n--s--\r\n`);
+  const clear = Object.assign(async (path: string) => path.includes("format=raw") ? { raw: clearSigned.toString("base64url") }
+    : { id: "gmail-2", payload: { mimeType: "multipart/signed", headers: [{ name: "Content-Type", value: signedType }] } },
+  { response: async () => new Response(null), assertWrite: async () => {} });
+  const clearResult = await gmailAdapter.get(clear, { messageId: "gmail-2" });
+  expect(clearResult).toMatchObject({ smime: { encrypted: false, signed: true, signature: { verified: false } } });
+  expect(clearResult.body.trim()).toBe("Clear-signed update");
 
   // A signed document attached to an ordinary email is not S/MIME email: it stays a normal attachment.
   const contract = Object.assign(async (path: string) => path.includes("/attachments")

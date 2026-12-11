@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ApiError } from "../errors.js";
 import type { ConnectorRequest, StreamingConnectorRequest } from "./request.js";
 import { nativePagePath } from "./native.js";
-import { isSmimePart, openSmime, responseBuffer } from "./smime.js";
+import { checkSignature, isSmimeMessage, isSmimePart, openSmime, responseBuffer } from "./smime.js";
 
 const account = { connectionId: z.string().min(1).max(500).optional() };
 const outlookReadOptions = { headers: { Prefer: 'IdType="ImmutableId"' } };
@@ -63,13 +63,13 @@ function gmailAttachments(part: GmailPart | undefined): { id: string; providerId
   return [...own, ...(part.parts ?? []).flatMap(gmailAttachments)];
 }
 
-/** Read S/MIME email from its full MIME. Its attachments get smime:<n> identifiers. */
+/** Read S/MIME email from its full MIME and check its signature. Its attachments get smime:<n> identifiers. */
 async function smimeView(load: () => Promise<Buffer>) {
   try {
     const content = await openSmime(await load());
     return { body: content.text || content.html, bodyType: content.text ? "text" : "html",
       attachments: content.attachments.map((item, index) => ({ id: `smime:${index}`, filename: item.filename, mimeType: item.mimeType, size: item.content.length })),
-      smime: { encrypted: content.encrypted, signed: content.signed } };
+      smime: { encrypted: content.encrypted, signed: content.signed, signature: await checkSignature(content) } };
   } catch (error) {
     if (error instanceof ApiError && error.code.startsWith("smime_")) return { smime: { error: error.message } };
     throw error;
@@ -117,7 +117,8 @@ export const gmailAdapter = {
     const text = gmailBody(message.payload, "text/plain");
     const result = { ...gmailSummary(message), body: text || gmailBody(message.payload, "text/html"), bodyType: text ? "text" : "html",
       attachments: gmailAttachments(message.payload).map(({ providerId: _providerId, ...attachment }) => attachment) };
-    return isSmimePart(message.payload?.mimeType) ? { ...result, ...await smimeView(() => gmailMime(request, input.messageId)) } : result;
+    const contentType = message.payload?.headers?.find((header) => header.name.toLowerCase() === "content-type")?.value ?? message.payload?.mimeType;
+    return isSmimeMessage(contentType) ? { ...result, ...await smimeView(() => gmailMime(request, input.messageId)) } : result;
   },
   async attachment(request: StreamingConnectorRequest, input: z.infer<typeof mailAttachmentInput>): Promise<MailAttachment> {
     if (input.attachmentId.startsWith("smime:")) return smimeAttachment(() => gmailMime(request, input.messageId), input.attachmentId);
@@ -167,7 +168,7 @@ export const outlookAdapter = {
       attachments: attachments.map((entry) => ({ id: entry.id, filename: entry.name, mimeType: entry.contentType, size: entry.size })) };
     const contentType = message.internetMessageHeaders?.find((header) => header.name.toLowerCase() === "content-type")?.value;
     // Outlook shows an S/MIME email as one smime.p7m attachment; other .p7m files are signed documents.
-    return isSmimePart(contentType) || attachments.some((entry) => isSmimePart(null, entry.name))
+    return isSmimeMessage(contentType) || attachments.some((entry) => isSmimePart(null, entry.name))
       ? { ...result, ...await smimeView(() => outlookMime(request, input.messageId)) } : result;
   },
   async attachment(request: StreamingConnectorRequest, input: z.infer<typeof mailAttachmentInput>): Promise<MailAttachment> {
