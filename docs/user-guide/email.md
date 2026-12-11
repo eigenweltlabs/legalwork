@@ -85,6 +85,7 @@ If a saved draft changes in Gmail or Outlook, LegalWork can require you to revie
 | Card says the email exceeds the provider's upload limit | Remove or shrink attachments, or share large files through a link, then save again. For Gmail keep attachments to about 18 MB in total. |
 | Card says **Outlook kept this draft without all of its attachments** | The upload stopped and LegalWork could not remove the incomplete draft. Delete it from **Drafts** in Outlook, then use the save action again. |
 | Assistant says no certificate can decrypt an email | Install your S/MIME certificate with its private key as described in [Encrypted and signed email](#encrypted-and-signed-email-smime), then ask again. A certificate without its private key, or one for another mailbox, cannot decrypt the email. |
+| Assistant says Windows did not unlock your S/MIME key | The PIN or password prompt was cancelled. Insert your smart card if you use one, ask again, then enter the PIN or password when Windows asks. |
 | Assistant says an encrypted email is damaged or uses an unsupported method | Open the email in Outlook. LegalWork reads S/MIME email encrypted with AES or Triple DES and an RSA certificate. |
 | Organization blocks consent | Give the administrator the provider's error and application details. |
 | Connection needs refreshing | Use **Refresh**, **Test connection**, then **Reconnect** if authorization expired. |

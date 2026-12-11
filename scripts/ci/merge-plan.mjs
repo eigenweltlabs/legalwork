@@ -171,7 +171,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     areas: JSON.stringify(portableJobs(files, packageReach(files))), full_engine: plan.fullEngine, engine: native, sandbox: plan.targets.length > 0, targets: JSON.stringify(plan.targets),
     focused: JSON.stringify(plan.focused), host_checks: JSON.stringify(host),
     renderer: electron.includes('renderer'), electron: JSON.stringify(electron),
-    windows_drafts: has(/(?:apps\/server\/src\/(?:email-drafts|calendar-event-drafts)\/|apps\/server\/src\/connectors\/smime|apps\/desktop\/.*(?:outlook|mail-draft|support-bundle|windows-update)|scripts\/test-drafts|scripts\/release\/windows-signing)/),
+    windows_drafts: has(/(?:apps\/server\/src\/(?:email-drafts|calendar-event-drafts)\/|apps\/server\/src\/(?:connectors|windows-native)\/smime|apps\/desktop\/.*(?:outlook|mail-draft|support-bundle|windows-update)|scripts\/test-drafts|scripts\/release\/windows-signing)/),
     windows_meetings: has(/^apps\/desktop\/.*(?:meeting|recorder|capture-helper)/),
   };
   for (const [name, value] of Object.entries(result)) appendFileSync(process.env.GITHUB_OUTPUT, name + '=' + value + '\n');
