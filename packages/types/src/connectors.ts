@@ -40,7 +40,8 @@ export const connectorStatusSchema = z.object({
 export type ConnectorStatus = z.infer<typeof connectorStatusSchema>;
 export const connectorCalendarColorSchema = z.string().regex(/^#[0-9a-f]{6}$/i).transform(value => value.toLowerCase()).nullable().catch(null);
 export const connectorCalendarListSchema = z.object({
-  calendars: z.array(z.object({ id: z.string(), name: z.string(), color: connectorCalendarColorSchema.optional() })), nextPageToken: z.string().nullish(),
+  calendars: z.array(z.object({ id: z.string(), name: z.string(), color: connectorCalendarColorSchema.optional(),
+    canWrite: z.boolean().default(false), canAddMeet: z.boolean().default(false), primary: z.boolean().default(false), timeZone: z.string().nullish() })), nextPageToken: z.string().nullish(),
 });
 export const connectorCalendarEventSchema = z.object({
   id: z.string(), title: z.string(), start: z.string().nullable(), end: z.string().nullable(), allDay: z.boolean(),
@@ -54,7 +55,18 @@ export const connectorCalendarEventSchema = z.object({
   conference: z.object({ url: z.string().nullish() }).nullish(),
   attachments: z.array(z.object({ title: z.string().optional(), fileUrl: z.string().optional() })).default([]),
   hasAttachments: z.boolean().optional(), source: z.object({ title: z.string().optional(), url: z.string().optional() }).nullish(),
+  /** Provider version used to reject changes made against an outdated copy. */
+  etag: z.string().nullish(),
+  /** Whether this calendar's copy is the organizer's; an attendee's copy can only be removed. */
+  isOrganizer: z.boolean().default(true), canEdit: z.boolean().default(true),
+  /** The series this occurrence belongs to, for "all events in the series". */
+  seriesId: z.string().nullish(),
 });
+/** A connected-calendar event as the Calendar page creates or changes it. All-day ends are exclusive dates. */
+export type ConnectorCalendarEventFields = {
+  title: string; description?: string; location?: string; start: string; end: string; allDay: boolean; timeZone?: string; reminders?: number[];
+};
+export type ConnectorCalendarEventScope = "occurrence" | "series";
 export const connectorCalendarEventsSchema = z.object({
   events: z.array(connectorCalendarEventSchema), nextPageToken: z.string().nullish(),
 });

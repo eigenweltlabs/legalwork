@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, FolderOpen, Bell, CalendarDays, ChevronDown, ChevronRight, ListFilter, Circle, CircleCheck, ExternalLink, Loader2, MessageSquarePlus, Timer, Trash2 } from "lucide-react";
 import type { CalendarItem } from "@legalwork/types/calendar";
 import type { BackOfficeLinkChanges, LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -24,6 +24,7 @@ import { useTaskMembers } from "../tasks/tasks-queries";
 import { calendarError, calendarKindLabel, formatCalendarDay } from "./calendar-format";
 import { useWorkspace } from "../../shell/workspace-provider";
 import { startCalendarSession } from "./start-calendar-session";
+import type { CalendarDestinations, CalendarEntrySeed } from "./connected-event-form";
 
 const UNASSIGNED = "__unassigned__";
 
@@ -42,7 +43,17 @@ export function CalculationDetails({ item }: { item: CalendarItem }) {
   </Collapsible>;
 }
 
-export function DeadlineDialog(props: { client: LegalworkServerClient; workspaceId: string; projectId: string; projectName: string; projects?: CalendarSource[]; item: CalendarItem | null; day: string; onClose: () => void; onSaved: () => void }) {
+type DeadlineProps = { client: LegalworkServerClient; workspaceId: string; projectId: string; projectName: string; projects?: CalendarSource[]; item: CalendarItem | null; day: string; onClose: () => void; onSaved: () => void };
+
+export function DeadlineDialog(props: DeadlineProps) {
+  const [busy, setBusy] = useState(false);
+  return <Dialog open onOpenChange={open => { if (!open && !busy) props.onClose(); }}>
+    <ItemDialogContent><DeadlineForm {...props} onBusy={setBusy} /></ItemDialogContent>
+  </Dialog>;
+}
+
+/** A deadline's fields, inside a dialog its caller provides; a new one can be redirected to a connected calendar. */
+export function DeadlineForm(props: DeadlineProps & { seed?: CalendarEntrySeed; destinations?: CalendarDestinations; onBusy: (busy: boolean) => void }) {
   const [item, setItem] = useState(props.item);
   const navigate = useNavigate();
   const sessionContext = useWorkspace();
@@ -55,8 +66,8 @@ export function DeadlineDialog(props: { client: LegalworkServerClient; workspace
   const [attachmentPaths, setAttachmentPaths] = useState(item?.attachmentPaths ?? []), [sessionIds, setSessionIds] = useState(item?.sessionIds ?? []);
   const [uploading, setUploading] = useState(false);
   const ids = { title: useId(), description: useId(), source: useId(), timeZone: useId(), reason: useId(), reviewed: useId() };
-  const [title, setTitle] = useState(item?.title ?? "");
-  const [description, setDescription] = useState(item?.description ?? "");
+  const [title, setTitle] = useState(item?.title ?? props.seed?.title ?? "");
+  const [description, setDescription] = useState(item?.description ?? props.seed?.description ?? "");
   const [day, setDay] = useState(item?.start?.slice(0, 10) ?? props.day);
   const originalSource = item?.provenance.kind === "manual" ? item.provenance.source : "";
   const [source, setSource] = useState(originalSource), [reason, setReason] = useState("");
@@ -75,6 +86,8 @@ export function DeadlineDialog(props: { client: LegalworkServerClient; workspace
   const dateChanged = Boolean(item && (day !== item.start?.slice(0, 10) || timeZone !== item.timeZone));
   const needsReason = item?.provenance.kind === "calculated" && dateChanged;
   const busy = saving || deleting || uploading || starting;
+  const onBusy = props.onBusy;
+  useEffect(() => onBusy(busy), [onBusy, busy]);
   const reminderItems = [
     { value: "none", label: t("calendar.reminder_none") }, { value: "0", label: t("calendar.at_start") },
     { value: "60", label: t("calendar.reminder_hour") }, { value: "1440", label: t("calendar.reminder_day") }, { value: "10080", label: t("calendar.reminder_week") },
@@ -128,8 +141,7 @@ export function DeadlineDialog(props: { client: LegalworkServerClient; workspace
       toast.success(t("calendar.deleted")); props.onSaved();
     } catch (error) { toast.error(calendarError(error)); } finally { setDeleting(false); }
   };
-  return <Dialog open onOpenChange={open => { if (!open && !busy) props.onClose(); }}>
-    <ItemDialogContent>
+  return <>
       <form className="flex min-h-0 flex-col" onSubmit={event => { event.preventDefault(); void save(); }}>
         <DialogHeader className="flex-row items-center justify-between shrink-0 border-b border-border/60 px-6 py-3.5 pe-14">
           <DialogTitle><ItemDetailLabel icon={item && item.kind !== "deadline" ? <CalendarDays /> : <Timer />}>{item ? calendarKindLabel(item.kind) : t("calendar.add")}</ItemDetailLabel></DialogTitle>
@@ -151,7 +163,13 @@ export function DeadlineDialog(props: { client: LegalworkServerClient; workspace
             {Boolean(members.data?.length || item?.assigneeUserId) && <PropertyChip label={t("calendar.assignee")} value={assignee} disabled={busy}
               items={assigneeItems.map(option => ({ ...option, leading: <AssigneeMark name={option.value === UNASSIGNED ? null : option.primary} /> }))} onChange={setAssignee} />}
 
-            {!item && props.projects?.length ? <PropertyChip label={t("calendar.project")} value={project.id} disabled={busy}
+            {!item && props.destinations ? <PropertyChip label={t("calendar.destination")} value={`project:${project.id}`} disabled={busy} items={props.destinations.items}
+              onChange={value => {
+                const next = props.projects?.find(entry => `project:${entry.id}` === value);
+                if (next) { if (next.client.baseUrl !== client.baseUrl) setLinks(undefined); setProject(next); setAttachmentPaths([]); setSessionIds([]); setAssignee(UNASSIGNED); }
+                if (value !== `project:${project.id}`) props.destinations?.onPick(value, { title, description, day });
+              }} />
+            : !item && props.projects?.length ? <PropertyChip label={t("calendar.project")} value={project.id} disabled={busy}
               items={props.projects.map(value => ({ value: value.id, label: value.name, leading: <FolderOpen className="size-3.5" /> }))}
               onChange={value => { const next = props.projects?.find(entry => entry.id === value); if (next) { if (next.client.baseUrl !== client.baseUrl) setLinks(undefined); setProject(next); setAttachmentPaths([]); setSessionIds([]); setAssignee(UNASSIGNED); } }} />
             : <Button type="button" variant="outline" size="sm" className="h-8 max-w-full gap-2 px-2.5 text-xs" title={project.name} disabled={busy} onClick={() => { props.onClose(); navigate(workspaceProjectRoute(project.id)); }}><FolderOpen className="size-3.5 shrink-0 text-muted-foreground" /><span className="truncate">{project.name}</span><ArrowUpRight className="size-3 shrink-0 text-muted-foreground" /></Button>}
@@ -179,6 +197,5 @@ export function DeadlineDialog(props: { client: LegalworkServerClient; workspace
           <Button type="submit" disabled={busy || !title.trim() || !day || (needsReason && !reason.trim())} aria-busy={saving}>{saving && <Loader2 className="animate-spin" />}{t(item ? "calendar.save" : "calendar.add")}</Button>
         </DialogFooter>
       </form>
-    </ItemDialogContent>
-  </Dialog>;
+  </>;
 }
