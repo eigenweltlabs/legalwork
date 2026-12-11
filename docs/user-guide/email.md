@@ -47,6 +47,15 @@ Attachments are saved in your project under `.legalwork/attachments/email/`, ins
 
 The assistant receives the saved file's path, name, type and size, and can use that path to read or open it. File contents are not inserted into the chat as encoded data. There is no LegalWork attachment-download size limit; mailbox-provider restrictions and available disk space still apply. Downloads require an authorized project folder and are unavailable on a read-only worker. They do not require **Allow write access** to the mailbox.
 
+## Encrypted and signed email (S/MIME)
+
+The assistant can read S/MIME email, which Outlook and Gmail otherwise show as an empty message with a `smime.p7m` attachment. LegalWork decrypts it on your computer with your own S/MIME certificate; the certificate and its private key never leave the computer. Ask the assistant to read the email as usual. It receives the text and the attachments inside the encrypted email, and can download those attachments into your project like any other.
+
+- **Windows:** The certificate Outlook uses must be installed for your Windows user, with its private key, under **Personal > Certificates** in **Manage user certificates**. If your certificate is on a smart card, insert the card; Windows may ask for its PIN.
+- **Mac:** Import the certificate with its private key into your **login** keychain in **Keychain Access**. When macOS asks whether `security` may use the key, choose **Allow** or **Always Allow**.
+
+Signed email is opened too, but LegalWork does not check the signature. Check a signature in Outlook if it matters. LegalWork cannot yet decrypt email that uses AES-GCM (authenticated) encryption; open those emails in Outlook.
+
 ## Drafts and sending
 
 Ask the assistant to draft an email. If exactly one email account is connected and active, the preview uses that account automatically. If both Gmail and Outlook Email are connected, the assistant asks which account to use. You can name the account in your request to choose it directly. With no active email account, the assistant prepares an ordinary local draft. Ask for a **local draft without a connected account** if that is what you want even when an account is connected. Outlook Calendar alone does not count as an email connection.
@@ -56,6 +65,8 @@ The assistant can prepare a local email preview containing recipients, subject, 
 Your edits in the card are kept automatically; there is no separate step to save them. Nothing goes to your mailbox until you use the save or send action. If the assistant changes the same draft while you are typing, your edits are kept and the card offers **Use assistant's version** or **Keep mine**. Event cards work the same way.
 
 **Allow write access** and provider consent are separate requirements. Turning the setting on does not expand an account's previously granted scopes; use **Reconnect** if it only has read permissions. Turning it off blocks LegalWork write actions but does not revoke provider-side permissions.
+
+A draft's attachments can total up to 20 MB. Outlook accepts the full 20 MB: LegalWork uploads larger attachments to the saved draft in parts. Your organization's Exchange message size limit still applies; its default is 35 MB. Gmail accepts emails up to 25 MB, and attachments grow by about a third when an email is sent, so keep Gmail attachments to about 18 MB.
 
 If a saved draft changes in Gmail or Outlook, LegalWork can require you to review the provider's version instead of sending an outdated local copy. If delivery is marked uncertain, check the mailbox before retrying. A lost response is not proof that sending failed.
 
@@ -71,6 +82,10 @@ If a saved draft changes in Gmail or Outlook, LegalWork can require you to revie
 | Assistant reports invalid draft details | Ask it to correct the listed fields and retry with the same connected account. This error occurs before a mailbox write and does not require reconnecting. Previously created local drafts stay local; request a new draft using the named connection. |
 | Card says **Check the To field** (or Cc, Bcc) | An address is incomplete, for example missing `.com`. Correct it in the card and use the save or send action again. Nothing was sent to your mailbox. |
 | Card says **Gmail rejected this request** or **Outlook rejected this request** | The mailbox refused the draft and did not save or send it. Check the recipients and other details, then use the save or send action again. |
+| Card says the email exceeds the provider's upload limit | Remove or shrink attachments, or share large files through a link, then save again. For Gmail keep attachments to about 18 MB in total. |
+| Card says **Outlook kept this draft without all of its attachments** | The upload stopped and LegalWork could not remove the incomplete draft. Delete it from **Drafts** in Outlook, then use the save action again. |
+| Assistant says no certificate can decrypt an email | Install your S/MIME certificate with its private key as described in [Encrypted and signed email](#encrypted-and-signed-email-smime), then ask again. A certificate without its private key, or one for another mailbox, cannot decrypt the email. |
+| Assistant says an encrypted email is damaged or uses an unsupported method | Open the email in Outlook. LegalWork reads S/MIME email encrypted with AES or Triple DES and an RSA certificate. |
 | Organization blocks consent | Give the administrator the provider's error and application details. |
 | Connection needs refreshing | Use **Refresh**, **Test connection**, then **Reconnect** if authorization expired. |
 | LegalWork cannot find the chat's project folder | Restore the folder at its original location, or open a chat in the project where you now want to save the attachment and retry the download. |
