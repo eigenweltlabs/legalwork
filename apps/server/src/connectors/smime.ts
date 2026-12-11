@@ -21,6 +21,7 @@ type Verify = (signedData: Buffer, content?: Buffer) => Promise<SignatureCheck>;
 const MAX_SMIME_BYTES = 64 * 1024 * 1024;
 const PKCS7_MIME = /^\s*application\/(?:x-)?pkcs7-mime\b/i;
 const PKCS7_SIGNATURE = /^\s*application\/(?:x-)?pkcs7-signature\b/i;
+const CLEAR_SIGNED = /^\s*multipart\/signed\b[^]*pkcs7-signature/i;
 const CMS_TYPES: Record<string, "enveloped" | "signed" | "auth-enveloped"> = {
   "2a864886f70d010703": "enveloped", // 1.2.840.113549.1.7.3
   "2a864886f70d010702": "signed", // 1.2.840.113549.1.7.2
@@ -36,7 +37,7 @@ export function isSmimePart(mimeType: string | null | undefined, filename?: stri
 
 /** Whether a message's Content-Type is S/MIME: an envelope, or clear-signed with an S/MIME signature. */
 export function isSmimeMessage(contentType: string | null | undefined) {
-  return isSmimePart(contentType) || /^\s*multipart\/signed\b[^]*pkcs7-signature/i.test(contentType ?? "");
+  return isSmimePart(contentType) || CLEAR_SIGNED.test(contentType ?? "");
 }
 
 // A minimal BER reader for the CMS structures S/MIME uses, including the
@@ -95,7 +96,8 @@ export function signedContent(data: Buffer) {
 
 const value = (data: Buffer, node: Node) => data.subarray(node.body, node.end);
 const same = (data: Buffer, a: Node | undefined, b: Node | undefined) => !!a && !!b && a.id === b.id && value(data, a).equals(value(data, b));
-const OIDS = { commonName: "550403", emailAddress: "2a864886f70d010901", subjectKeyId: "551d0e", altName: "551d11" };
+const OIDS = { commonName: "550403", emailAddress: "2a864886f70d010901", subjectKeyId: "551d0e", altName: "551d11", keyUsage: "551d0f", extKeyUsage: "551d25",
+  emailProtection: "2b06010505070304", anyExtendedKeyUsage: "551d2500" };
 
 function text(data: Buffer, node: Node) {
   // BMPString is UTF-16 big-endian; the other string types S/MIME certificates use are UTF-8 compatible.
@@ -111,9 +113,10 @@ function time(data: Buffer, node: Node | undefined) {
   return Date.UTC(year, Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6] ?? 0));
 }
 
-/** The signing certificate's name, email addresses and validity, found by the first signer's identifier
- * among the certificates the signature carries. Null when it is not there or cannot be read. */
-export function signerCertificate(data: Buffer) {
+/** The signing certificate's name, email addresses, validity and whether it may sign email, found by the
+ * first signer's identifier among the certificates the signature carries. Null when it is not there, cannot
+ * be read, or more than one certificate matches: the operating system might then check another one. */
+function signerCertificate(data: Buffer) {
   try {
     const [, wrapper] = children(data, read(data, 0, data.length));
     const [content] = wrapper?.id === 0xa0 ? children(data, wrapper) : [];
@@ -125,6 +128,7 @@ export function signerCertificate(data: Buffer) {
     if (!certificates || !signer) return null;
     // The signer is named by IssuerAndSerialNumber, or by [0] SubjectKeyIdentifier.
     const [signerIssuer, signerSerial] = signer.id === 0x30 ? children(data, signer) : [];
+    const found = [];
     for (const certificate of children(data, certificates)) {
       const tbs = children(data, children(data, certificate)[0]);
       const [serial, , issuer, validity, subject] = tbs[0]?.id === 0xa0 ? tbs.slice(1) : tbs;
@@ -145,8 +149,16 @@ export function signerCertificate(data: Buffer) {
       const altName = extensions.get(OIDS.altName);
       const emails = [...(altName ? children(data, altName).filter(name => name.id === 0x81).map(name => text(data, name)) : []), ...attribute(OIDS.emailAddress)];
       const [notBefore, notAfter] = children(data, validity).map(node => time(data, node));
-      return { name: attribute(OIDS.commonName)[0] ?? null, emails: [...new Set(emails.map(email => email.trim().toLowerCase()))], notBefore, notAfter };
+      // RFC 8550 4.4: key usage, if present, allows digital signatures or non-repudiation; extended key
+      // usage, if present, includes email protection.
+      const keyUsage = extensions.get(OIDS.keyUsage), extKeyUsage = extensions.get(OIDS.extKeyUsage);
+      const usages = extKeyUsage ? children(data, extKeyUsage).map(item => value(data, item).toString("hex")) : null;
+      // Key usage is a BIT STRING: its first byte counts unused bits, the next holds digitalSignature (0x80) and nonRepudiation (0x40).
+      const signs = !keyUsage || (keyUsage.id === 0x03 && keyUsage.end > keyUsage.body + 1 && (data[keyUsage.body + 1] & 0xc0) !== 0);
+      const signsEmail = signs && (!usages || usages.includes(OIDS.emailProtection) || usages.includes(OIDS.anyExtendedKeyUsage));
+      found.push({ name: attribute(OIDS.commonName)[0] ?? null, emails: [...new Set(emails.map(email => email.trim().toLowerCase()))], notBefore, notAfter, signsEmail });
     }
+    return found.length === 1 ? found[0] : null;
   } catch { /* An unreadable certificate is reported as missing. */ }
   return null;
 }
@@ -154,7 +166,7 @@ export function signerCertificate(data: Buffer) {
 const PROBLEMS: Record<Exclude<SignatureCheck, "good" | "revocation_unknown">, string> = {
   changed: "The email was changed after it was signed, or its signature is damaged.",
   untrusted: "The sender's certificate is not trusted on this computer: it was not issued by a certificate authority this computer trusts, or it was revoked.",
-  expired: "The sender's certificate has expired or is not valid yet.",
+  expired: "The sender's certificate has expired or is not valid yet, so the signature cannot vouch for the sender.",
   revoked: "The sender's certificate has been revoked.",
   no_certificate: "The email does not include a readable certificate of the sender, so its signature cannot be checked.",
   unsupported: "The signature uses a method LegalWork cannot check.",
@@ -171,14 +183,16 @@ async function checkLayer({ signedData, content }: SignedLayer, from: string | n
   if (check === "untrusted" && ((certificate?.notAfter ?? now) < now || (certificate?.notBefore ?? now) > now)) check = "expired";
   if (check !== "good" && check !== "revocation_unknown") return { verified: false, signer, problem: PROBLEMS[check] };
   if (!certificate) return { verified: false, signer, problem: PROBLEMS.no_certificate };
+  if (!certificate.signsEmail) return { verified: false, signer, problem: "The sender's certificate is not meant for signing email." };
   if (!from || !certificate.emails.includes(from)) {
     return { verified: false, signer, problem: `The signing certificate belongs to ${certificate.emails.join(", ") || certificate.name || "no email address"}, not to the sender${from ? ` ${from}` : ""}.` };
   }
   return { verified: true, signer, ...(check === "revocation_unknown" ? { note: "Windows could not check whether the sender's certificate was revoked." } : {}) };
 }
 
-/** Check each signature as email programs do: the content is unchanged, this computer trusts the
- * certificate, and it belongs to the sender. The first failure, or the outermost signature's result. */
+/** Check each signature as email programs do: the signed text and attachments are unchanged, this computer
+ * trusts the certificate, it may sign email, and it belongs to the sender. The first failure, or the
+ * outermost signature's result. */
 export async function checkSignature(content: SmimeContent, verify: Verify = verifySignedData): Promise<SmimeSignature | undefined> {
   // A signature LegalWork cannot locate, such as one on a part inside the email, is never reported as missing.
   if (content.signed && !content.signatures.length) return { verified: false, signer: null, problem: PROBLEMS.failed };
@@ -287,43 +301,59 @@ function cms(content: ArrayBuffer | Uint8Array | string) {
   return data[0] === 0x30 ? data : Buffer.from(data.toString("latin1").replace(/-----[^-]*-----|\s/g, ""), "base64");
 }
 
-/** The signed bytes of a clear-signed message: its first body part exactly as sent, with CRLF line ends (RFC 8551 3.1.1). */
-function clearSignedContent(mime: Buffer, boundary: string) {
-  const delimiter = Buffer.from(`--${boundary}`);
-  const lines: number[] = [];
-  for (let at = mime.indexOf(delimiter); at >= 0 && lines.length < 2; at = mime.indexOf(delimiter, at + delimiter.length)) {
-    const rest = mime.subarray(at + delimiter.length, Math.max(at + delimiter.length, mime.indexOf(0x0a, at))).toString("latin1");
-    if ((at === 0 || mime[at - 1] === 0x0a) && /^[ \t]*\r?$/.test(rest)) lines.push(at);
+/** The two body parts of a clear-signed message: the signed part exactly as sent, with CRLF line ends
+ * (RFC 8551 3.1.1), and the signature part. Null unless the body holds exactly these two parts.
+ * Delimiters count only after the header block, and every line is looked at once. */
+function splitClearSigned(mime: Buffer, contentType: string) {
+  const boundary = /;\s*boundary\s*=\s*(?:"([^"]{1,70})"|([^\s;"]{1,70}))/i.exec(contentType);
+  if (!boundary) return null;
+  const dash = `--${boundary[1] ?? boundary[2]}`;
+  const lines = mime.toString("latin1").split("\n").map(line => line.endsWith("\r") ? line.slice(0, -1) : line);
+  const body = lines.indexOf("") + 1;
+  if (!body) return null;
+  const parts: string[][] = [];
+  let closed = false;
+  for (const line of lines.slice(body)) {
+    // A delimiter may be followed by spaces or tabs; the closing one ends with "--".
+    const delimiter = line.startsWith(dash) ? /^(--)?[ \t]*$/.exec(line.slice(dash.length)) : null;
+    if (delimiter?.[1]) { closed = true; break; }
+    if (delimiter) parts.push([]);
+    else parts[parts.length - 1]?.push(line);
   }
-  if (lines.length < 2) return null;
-  // The line break before the next delimiter belongs to the delimiter.
-  const start = mime.indexOf(0x0a, lines[0]) + 1, end = lines[1] - (mime[lines[1] - 2] === 0x0d ? 2 : 1);
-  return end > start ? Buffer.from(mime.subarray(start, end).toString("latin1").replace(/\r?\n/g, "\r\n"), "latin1") : null;
+  if (!closed || parts.length !== 2) return null;
+  return { content: Buffer.from(parts[0].join("\r\n"), "latin1"), signature: Buffer.from(parts[1].join("\r\n"), "latin1") };
 }
 
-/** Unwrap S/MIME layers (encrypted, opaque-signed, or both) and return the readable message.
- * Clear-signed messages are already readable; their signature part is omitted. A signed document
- * such as Vertrag.pdf.p7m is an ordinary attachment, never a layer. */
+/** Unwrap S/MIME layers (encrypted, opaque-signed, clear-signed, in any order) and return the readable
+ * message. A clear-signed message is read from its signed part alone, so nothing outside the signed
+ * bytes is ever shown as signed. A signed document such as Vertrag.pdf.p7m is an attachment, never a layer. */
 export async function openSmime(mime: Buffer, decrypt: Decrypt = decryptEnvelopedData): Promise<SmimeContent> {
   if (mime.length > MAX_SMIME_BYTES) throw new ApiError(413, "smime_too_large", "This email is too large to open in LegalWork. Open it in Outlook.");
   const { default: PostalMime } = await import("postal-mime");
+  // Email content is untrusted: a parser failure means a damaged email, never a server error.
+  const parse = (data: Buffer) => PostalMime.parse(data, { attachmentEncoding: "arraybuffer", maxNestingDepth: 32, maxHeadersSize: 256 * 1024 }).catch(() => { throw invalid(); });
   let encrypted = false, signed = false, from: string | null = null;
   const signatures: SignedLayer[] = [];
   for (let layer = 0; layer < 5; layer++) {
-    // Email content is untrusted: a parser failure means a damaged email, never a server error.
-    const email = await PostalMime.parse(mime, { attachmentEncoding: "arraybuffer", maxNestingDepth: 32, maxHeadersSize: 256 * 1024 }).catch(() => { throw invalid(); });
+    const email = await parse(mime);
     if (layer === 0 && email.from && "address" in email.from) from = email.from.address?.trim().toLowerCase() || null;
     const type = email.headers.find(header => header.key === "content-type")?.value ?? "";
+    const parts = /^\s*multipart\/signed\b/i.test(type) ? splitClearSigned(mime, type) : null;
+    const [signature] = parts ? (await parse(parts.signature)).attachments : [];
+    if (parts && signature && PKCS7_SIGNATURE.test(signature.mimeType)) {
+      signed = true;
+      signatures.push({ signedData: cms(signature.content), content: parts.content });
+      mime = parts.content;
+      continue;
+    }
     const [part] = email.attachments;
     if (!part || !(PKCS7_MIME.test(type) || (!email.text && !email.html && email.attachments.length === 1 && isSmimePart(null, part.filename)))) {
-      // Only the signature of the message itself is omitted: the last part of a multipart/signed message.
+      // A clear-signed message whose parts cannot be told apart is shown without its signature
+      // part, and with no signature, so it is reported as one that could not be checked.
+      const clearSigned = CLEAR_SIGNED.test(type);
       const last = email.attachments[email.attachments.length - 1];
-      const clearSigned = /^\s*multipart\/signed\b/i.test(type) && !!last && PKCS7_SIGNATURE.test(last.mimeType);
-      const attachments = clearSigned ? email.attachments.slice(0, -1) : email.attachments;
-      const boundary = clearSigned ? /\bboundary\s*=\s*(?:"([^"]+)"|([^\s;]+))/i.exec(type) : null;
-      const content = boundary ? clearSignedContent(mime, boundary[1] ?? boundary[2]) : null;
-      if (last && content) signatures.push({ signedData: cms(last.content), content });
-      return { text: email.text ?? "", html: email.html ?? "", encrypted, signed: signed || clearSigned, from, signatures,
+      const attachments = clearSigned && last && PKCS7_SIGNATURE.test(last.mimeType) ? email.attachments.slice(0, -1) : email.attachments;
+      return { text: email.text ?? "", html: email.html ?? "", encrypted, signed: signed || clearSigned, from, signatures: clearSigned ? [] : signatures,
         attachments: attachments.map(item => ({ filename: item.filename ?? "attachment", mimeType: item.mimeType, content: bytes(item.content) })) };
     }
     const data = cms(part.content);

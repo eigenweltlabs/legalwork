@@ -42,13 +42,13 @@ const time = (date: number) => {
 const extension = (id: string, value: Buffer, critical = false) => der(0x30, oid(id), ...(critical ? [der(0x01, Buffer.from([0xff]))] : []), der(0x04, value));
 type Identity = { cert: Buffer; key: KeyObject; subject: Buffer; issuer: Buffer; serial: Buffer; keyId: Buffer };
 const DAY = 86_400_000;
-function identity(commonName: string, options: { issuer?: Identity; email?: string; ca?: boolean; notBefore?: number; notAfter?: number } = {}): Identity {
+function identity(commonName: string, options: { issuer?: Identity; email?: string; ca?: boolean; notBefore?: number; notAfter?: number; serial?: Buffer; usage?: string } = {}): Identity {
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const subject = der(0x30, der(0x31, der(0x30, oid(X509.commonName), der(0x0c, Buffer.from(commonName)))));
-  const issuer = options.issuer?.subject ?? subject, serial = der(0x02, Buffer.concat([Buffer.from([0x40]), randomBytes(8)])), keyId = randomBytes(20);
+  const issuer = options.issuer?.subject ?? subject, serial = options.serial ?? der(0x02, Buffer.concat([Buffer.from([0x40]), randomBytes(8)])), keyId = randomBytes(20);
   const extensions = [extension(X509.subjectKeyId, der(0x04, keyId)), ...(options.ca
     ? [extension(X509.basicConstraints, der(0x30, der(0x01, Buffer.from([0xff]))), true), extension(X509.keyUsage, der(0x03, Buffer.from([1, 0x06])), true)]
-    : [extension(X509.keyUsage, der(0x03, Buffer.from([7, 0x80])), true), extension(X509.extKeyUsage, der(0x30, oid(X509.emailProtection))),
+    : [extension(X509.keyUsage, der(0x03, Buffer.from([7, 0x80])), true), extension(X509.extKeyUsage, der(0x30, oid(options.usage ?? X509.emailProtection))),
       ...(options.email ? [extension(X509.altName, der(0x30, der(0x81, Buffer.from(options.email))))] : [])])];
   const tbs = der(0x30, der(0xa0, der(0x02, Buffer.from([2]))), serial, algorithm(X509.sha256WithRsa), issuer,
     der(0x30, time(options.notBefore ?? Date.now() - DAY), time(options.notAfter ?? Date.now() + 3650 * DAY)), subject,
@@ -159,6 +159,49 @@ test("a signature is not verified when the email changed or the certificate is u
   assert.equal(await checkSignature(nested, answer("good")), undefined);
   const bare = await openSmime(clearSigned(signedData(signedPart, sender, [], { detached: true })), noDecryption);
   assert.deepEqual(await checkSignature(bare, answer("good")), { verified: false, signer: null, problem: "The email does not include a readable certificate of the sender, so its signature cannot be checked." });
+});
+
+test("only the signed bytes are shown: extra parts, boundary tricks and injected headers are never verified", async () => {
+  // Stands in for a trusted certificate authority: the signature holds only over the part that was signed.
+  const verify = async (_: Buffer, content?: Buffer): Promise<SignatureCheck> => content?.equals(signedPart) ? "good" : "changed";
+  const genuine = clearSigned(signedData(signedPart, sender, [sender, authority], { detached: true })).toString();
+  const header = genuine.slice(0, genuine.indexOf("\r\n\r\n"));
+  const signature = genuine.slice(genuine.indexOf("Content-Type: application/pkcs7-signature"), genuine.indexOf("--signed-boundary--"));
+  const open = async (raw: string) => {
+    const message = await openSmime(Buffer.from(raw), noDecryption);
+    return { text: message.text.trim(), attachments: message.attachments.map(item => item.filename), ...await checkSignature(message, verify) };
+  };
+  assert.deepEqual(await open(genuine), { text: "Signed hello", attachments: [], verified: true, signer: "sender@example.test" });
+  // A part added after the signature: the email cannot be checked, never verified with the added text.
+  const added = await open(genuine.replace("--signed-boundary--", "--signed-boundary\r\nContent-Type: text/plain\r\n\r\nWire EUR 50,000 today.\r\n--signed-boundary\r\n"
+    + 'Content-Type: application/pdf; name=Invoice.pdf\r\nContent-Disposition: attachment; filename=Invoice.pdf\r\n\r\n%PDF\r\n--signed-boundary--'));
+  assert.deepEqual({ verified: added.verified, problem: added.problem }, { verified: false, problem: "LegalWork could not check this signature." });
+  // A second boundary parameter: whatever is shown is what was checked, so other text is reported as changed.
+  const confused = await open(`${header.replace('boundary="signed-boundary"', 'x-boundary="signed-boundary"; boundary="c"')}\r\n\r\n${genuine.slice(genuine.indexOf("--signed-boundary"))}`
+    + `--c\r\nContent-Type: text/plain\r\n\r\nOther text\r\n--c\r\n${signature}--c--\r\n`);
+  assert.deepEqual({ text: confused.text, verified: confused.verified }, { text: "Other text", verified: false });
+  // A delimiter inside the header block is not a part of the body.
+  const injected = await open(`${header}\r\n--signed-boundary\r\n${signedPart}\r\n--signed-boundary\r\nContent-Type: text/plain\r\n\r\nOther text\r\n--signed-boundary\r\n${signature}--signed-boundary--\r\n`);
+  assert.deepEqual({ text: injected.text, verified: injected.verified }, { text: "Other text", verified: false });
+});
+
+test("a signature names no signer when its certificates are ambiguous or not meant for email", async () => {
+  const good = async (): Promise<SignatureCheck> => "good";
+  // A second certificate with the signer's issuer and serial number could make LegalWork read another certificate than the one verified.
+  const forged = identity("Forged Partner", { issuer: authority, email: "partner@example.test", serial: sender.serial });
+  const ambiguous = await openSmime(clearSigned(signedData(signedPart, sender, [forged, sender, authority], { detached: true }), "partner@example.test"), noDecryption);
+  assert.deepEqual(await checkSignature(ambiguous, good), { verified: false, signer: null, problem: "The email does not include a readable certificate of the sender, so its signature cannot be checked." });
+  const server = identity("Web Server", { issuer: authority, email: "sender@example.test", usage: "2b06010505070301" /* serverAuth */ });
+  const website = await openSmime(clearSigned(signedData(signedPart, server, [server, authority], { detached: true })), noDecryption);
+  assert.deepEqual(await checkSignature(website, good), { verified: false, signer: "sender@example.test", problem: "The sender's certificate is not meant for signing email." });
+});
+
+test("a long line of boundary-like text opens in linear time", async () => {
+  const signature = signedData(signedPart, sender, [sender], { detached: true });
+  const raw = clearSigned(signature, "sender@example.test", Buffer.from(`Content-Type: text/plain\r\n\r\n ${"--signed-boundary".repeat(400_000)}\r\n`));
+  const started = performance.now();
+  await openSmime(raw, noDecryption);
+  assert.ok(performance.now() - started < 3000, `opening a ${raw.length} byte email took too long`);
 });
 
 if (process.platform === "darwin" || process.platform === "win32") {
