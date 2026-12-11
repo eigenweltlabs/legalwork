@@ -166,7 +166,8 @@ export const outlookAdapter = {
     const result = { ...outlookSummary(message), body: message.body?.content ?? "", bodyType: message.body?.contentType ?? "text",
       attachments: attachments.map((entry) => ({ id: entry.id, filename: entry.name, mimeType: entry.contentType, size: entry.size })) };
     const contentType = message.internetMessageHeaders?.find((header) => header.name.toLowerCase() === "content-type")?.value;
-    return isSmimePart(contentType) || attachments.some((entry) => isSmimePart(entry.contentType, entry.name))
+    // Outlook shows an S/MIME email as one smime.p7m attachment; other .p7m files are signed documents.
+    return isSmimePart(contentType) || attachments.some((entry) => isSmimePart(null, entry.name))
       ? { ...result, ...await smimeView(() => outlookMime(request, input.messageId)) } : result;
   },
   async attachment(request: StreamingConnectorRequest, input: z.infer<typeof mailAttachmentInput>): Promise<MailAttachment> {

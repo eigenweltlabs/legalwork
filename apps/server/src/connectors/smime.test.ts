@@ -59,6 +59,19 @@ test("unsupported, damaged and hostile S/MIME content fails with a readable erro
   let nested = der(0x04, Buffer.from("x"));
   for (let depth = 0; depth < 200; depth++) nested = ber(0x24, nested);
   await assert.rejects(openSmime(smimeMessage(ber(0x30, oid(OID.signed), ber(0xa0, ber(0x30, der(0x02, Buffer.from([1])), der(0x31), ber(0x30, oid(OID.data), ber(0xa0, nested))))), "signed-data"), noDecryption), { code: "smime_invalid" });
+  // MIME nested deeper than the parser allows inside a signature anyone can make.
+  const deep = Buffer.from(`${'Content-Type: multipart/mixed; boundary="n"\r\n\r\n--n\r\n'.repeat(300)}Content-Type: text/plain\r\n\r\nx\r\n`);
+  await assert.rejects(openSmime(smimeMessage(opaqueSigned(deep), "signed-data"), noDecryption), { code: "smime_invalid" });
+});
+
+test("signed documents and signature files attached to an email stay attachments", async () => {
+  const attachment = (name: string, type: string) => [`--mixed`, `Content-Type: ${type}; name="${name}"`, `Content-Disposition: attachment; filename="${name}"`, "Content-Transfer-Encoding: base64", "", pdf.toString("base64")];
+  const email = (...parts: string[][]) => Buffer.from(["From: sender@example.test", 'Content-Type: multipart/mixed; boundary="mixed"', "", ...parts.flat(), "--mixed--", ""].join("\r\n"));
+  // A CAdES-signed contract, as courts and registries send it, is not an S/MIME layer.
+  const contract = await openSmime(email(attachment("Vertrag.pdf.p7m", "application/pkcs7-mime")), noDecryption);
+  assert.deepEqual({ signed: contract.signed, attachments: contract.attachments.map(item => item.filename) }, { signed: false, attachments: ["Vertrag.pdf.p7m"] });
+  const detached = await openSmime(email(["--mixed", "Content-Type: text/plain", "", "Anbei die Anlage."], attachment("Anlage.pdf", "application/pdf"), attachment("Anlage.pdf.p7s", "application/pkcs7-signature")), noDecryption);
+  assert.deepEqual({ signed: detached.signed, attachments: detached.attachments.map(item => item.filename) }, { signed: false, attachments: ["Anlage.pdf", "Anlage.pdf.p7s"] });
 });
 
 if (process.platform === "win32") {

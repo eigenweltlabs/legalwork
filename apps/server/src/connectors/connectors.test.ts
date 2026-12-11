@@ -798,6 +798,13 @@ test("S/MIME email is read from its full MIME and its inner attachments download
   expect(await gmailAdapter.get(gmail, { messageId: "gmail-1" })).toMatchObject({ smime: { signed: true }, attachments: [{ id: "smime:0", filename: "Brief.pdf" }] });
   expect(await (await gmailAdapter.attachment(gmail, { messageId: "gmail-1", attachmentId: "smime:0" })).response.text()).toBe("%PDF synthetic");
 
+  // A signed document attached to an ordinary email is not S/MIME email: it stays a normal attachment.
+  const contract = Object.assign(async (path: string) => path.includes("/attachments")
+    ? { value: [{ id: "provider-contract", name: "Vertrag.pdf.p7m", contentType: "application/pkcs7-mime", size: 900 }] }
+    : { id: "message-2", subject: "Contract", body: { contentType: "text", content: "Attached." }, hasAttachments: true },
+  { response: async () => { throw new Error("Unexpected MIME download"); }, assertWrite: async () => {} });
+  expect(await outlookAdapter.get(contract, { messageId: "message-2" })).toMatchObject({ body: "Attached.", attachments: [{ id: "provider-contract", filename: "Vertrag.pdf.p7m" }] });
+
   // Without a usable certificate the email stays listed with the reason, never a guess at its content.
   raw = mime(encrypted, "enveloped-data");
   expect(await outlookAdapter.get(outlook, { messageId: "message-1" })).toMatchObject({ body: "", attachments: [{ id: "provider-p7m" }], smime: { error: expect.any(String) } });

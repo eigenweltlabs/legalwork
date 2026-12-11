@@ -132,18 +132,23 @@ function bytes(content: ArrayBuffer | Uint8Array | string) {
 }
 
 /** Unwrap S/MIME layers (encrypted, opaque-signed, or both) and return the readable message.
- * Clear-signed messages are already readable; their signature part is omitted. */
+ * Clear-signed messages are already readable; their signature part is omitted. A signed document
+ * such as Vertrag.pdf.p7m is an ordinary attachment, never a layer. */
 export async function openSmime(mime: Buffer, decrypt: Decrypt = decryptEnvelopedData): Promise<SmimeContent> {
   if (mime.length > MAX_SMIME_BYTES) throw new ApiError(413, "smime_too_large", "This email is too large to open in LegalWork. Open it in Outlook.");
   const { default: PostalMime } = await import("postal-mime");
   let encrypted = false, signed = false;
   for (let layer = 0; layer < 5; layer++) {
-    const email = await PostalMime.parse(mime, { attachmentEncoding: "arraybuffer" });
+    // Email content is untrusted: a parser failure means a damaged email, never a server error.
+    const email = await PostalMime.parse(mime, { attachmentEncoding: "arraybuffer", maxNestingDepth: 32, maxHeadersSize: 256 * 1024 }).catch(() => { throw invalid(); });
     const type = email.headers.find(header => header.key === "content-type")?.value ?? "";
     const [part] = email.attachments;
-    if (!part || !(PKCS7_MIME.test(type) || (!email.text && !email.html && email.attachments.length === 1 && isSmimePart(part.mimeType, part.filename)))) {
-      const attachments = email.attachments.filter(item => !PKCS7_SIGNATURE.test(item.mimeType));
-      return { text: email.text ?? "", html: email.html ?? "", encrypted, signed: signed || attachments.length < email.attachments.length,
+    if (!part || !(PKCS7_MIME.test(type) || (!email.text && !email.html && email.attachments.length === 1 && isSmimePart(null, part.filename)))) {
+      // Only the signature of the message itself is omitted: the last part of a multipart/signed message.
+      const last = email.attachments[email.attachments.length - 1];
+      const clearSigned = /^\s*multipart\/signed\b/i.test(type) && !!last && PKCS7_SIGNATURE.test(last.mimeType);
+      const attachments = clearSigned ? email.attachments.slice(0, -1) : email.attachments;
+      return { text: email.text ?? "", html: email.html ?? "", encrypted, signed: signed || clearSigned,
         attachments: attachments.map(item => ({ filename: item.filename ?? "attachment", mimeType: item.mimeType, content: bytes(item.content) })) };
     }
     let data = bytes(part.content);
