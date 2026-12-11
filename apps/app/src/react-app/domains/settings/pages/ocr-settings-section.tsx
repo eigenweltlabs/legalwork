@@ -38,6 +38,9 @@ const ocrStatusLabels: Record<Engine["status"], () => string> = {
   "not-installed": () => t("ocr.status_not-installed"),
   unsupported: () => t("ocr.status_unsupported"),
   "missing-key": () => t("ocr.status_missing-key"),
+  disabled: () => t("ocr.status_disabled"),
+  unavailable: () => t("ocr.status_unavailable"),
+  disconnected: () => t("ocr.status_disconnected"),
 };
 const ocrStatusLabel = (status: Engine["status"]) => ocrStatusLabels[status]();
 const ocrInstallLabels: Record<NonNullable<OcrSettingsView["installation"]>["stage"], () => string> = {
@@ -174,6 +177,7 @@ export function OcrSettingsSection({ client }: { client: Pick<LegalworkServerCli
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-sm">{engine.kind === "local" ? engineLabel(engine) : engine.model}</p>
             {selected ? <SettingsStatusBadge tone={engine.status === "ready" ? "ready" : "neutral"} label={t("ocr.default")} className="min-h-6 px-2" /> : null}
+            {!selected && settings.fallbackEngineId === engine.id ? <SettingsStatusBadge tone="neutral" label={t("ocr.fallback")} className="min-h-6 px-2" /> : null}
           </div>
           <p className="text-xs text-dls-secondary">{ocrStatusLabel(engine.status)}</p>
           {engine.kind === "local" ? <p className="mt-1 text-xs text-dls-secondary">{t(engine.model === "pp-ocrv6-small" ? "ocr.fast_description" : "ocr.quality_description")}</p> : null}
@@ -241,7 +245,8 @@ export function OcrSettingsSection({ client }: { client: Pick<LegalworkServerCli
             <ScanText size={20} className="shrink-0 text-dls-text" />
             <div className="min-w-0">
               <p className="truncate text-sm font-medium">{engine.label}</p>
-              <p className="truncate text-xs text-dls-secondary" title={engine.endpoint}>{engine.endpoint}</p>
+              {engine.managed ? <p className="text-xs text-dls-secondary">{t("ocr.cloud_managed_description")}</p>
+                : <p className="truncate text-xs text-dls-secondary" title={engine.endpoint}>{engine.endpoint}</p>}
               {engine.firmKey ? <FirmItemNote /> : null}
             </div>
           </div>
@@ -250,9 +255,9 @@ export function OcrSettingsSection({ client }: { client: Pick<LegalworkServerCli
             <Button variant="outline" size="sm" disabled={disabled} onClick={() => setKeyFor(engine)}>
               {t(engine.keyConfigured ? "org_policy.change_own_key" : "org_policy.add_own_key")}
             </Button>
-          ) : engine.firmKey ? null : <ProviderActionsMenu name={engine.label} disabled={disabled}>
+          ) : engine.firmKey || engine.managed ? null : <ProviderActionsMenu name={engine.label} disabled={disabled}>
             <DropdownMenuItem onClick={() => {
-              if (engine.kind === "local") return;
+              if (engine.kind === "local" || engine.kind === "cloud-ocr") return;
               setFormError(null); setDraft({ id: engine.id, kind: engine.kind, authentication: engine.authentication ?? "api-key", label: engine.label, endpoint: engine.endpoint ?? "", model: engine.model, languages: engine.languages, apiKey: "" });
             }}>{t("ocr.edit")}</DropdownMenuItem>
             <DropdownMenuItem variant="destructive" onClick={() => setRemoving(engine)}>{t("ocr.remove")}</DropdownMenuItem>

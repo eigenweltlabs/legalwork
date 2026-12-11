@@ -211,6 +211,22 @@ await store.write(settings);
 // Recreate the service with this settings snapshot after saving changes.
 ```
 
+The built-in `cloud-ocr` engines (`google-document-ocr-eu`, `google-document-ocr-us`)
+are not custom models: they store no endpoint or key and cannot be edited.
+`cloud-ocr.ts` asks the platform's `GET /api/desktop/ocr` which model the firm's
+region offers, then posts one PNG page (at most 8 MiB, re-encoded if needed) to
+the member's own gateway at `/v1/ocr/google-document-ai` with the subscription
+key. Only 429, 502 and 503 are retried; the gateway answers those before charging.
+The result is text only, without regions.
+
+The default is resolved each time a service is built (`OcrManager.defaultFor`): the
+firm's policy default, else `defaultEngineId` when the member chose it while cloud
+OCR was offered (`automaticDefault: false`). Otherwise, or when the firm names a
+cloud model, the cloud model reads while its status is `ready`, and the member's
+own `defaultEngineId` (or `local-fast`) is the fallback that reads whenever it is
+not. Choosing a cloud model keeps `defaultEngineId` as that fallback. Settings
+saved before this flag read with cloud OCR too, their saved model as the fallback.
+
 Custom models support three explicit API types:
 
 - `chat-completions`: vision Chat Completions with inline image data, `max_tokens`,

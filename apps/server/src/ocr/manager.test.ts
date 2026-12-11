@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { OcrManager } from "./manager.js";
+import { ocrTestPage } from "./runtime.js";
+import type { CloudOcrRuntime } from "./index.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -28,7 +30,7 @@ test("auth changes never retain or forward old credentials to another origin", a
   const ocr = await manager();
   const id = await ocr.saveServer(input);
   const original = (await ocr.store.read()).engines.find((engine) => engine.id === id);
-  if (!original || original.kind === "local" || !original.apiKeyRef) throw new Error("Missing credential");
+  if (!original || original.kind === "local" || original.kind === "cloud-ocr" || !original.apiKeyRef) throw new Error("Missing credential");
   await expect(ocr.saveServer({ ...input, authentication: "none", apiKey: undefined }, id)).rejects.toThrow("localhost");
   const localInput = { ...input, kind: "paddleocr", endpoint: "http://127.0.0.1:8080/layout-parsing", authentication: "none", apiKey: undefined };
   await ocr.saveServer(localInput, id);
@@ -132,4 +134,103 @@ test("sample test uses saved server credentials and returns no model content", a
     expect(await ocr.test(id)).toEqual({ ok: true });
     expect(received).toBe(true);
   } finally { server.stop(true); }
+});
+
+test("managed cloud OCR: only the offered region shows, it needs a ready account, and it cannot be edited", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ocr-settings-")); roots.push(root);
+  const statuses: Record<string, Awaited<ReturnType<CloudOcrRuntime["status"]>>> = { "google-document-ocr-eu": "disabled", "google-document-ocr-us": "not-offered" };
+  const pages: string[] = [];
+  const ocr = new OcrManager(root, undefined, undefined, {
+    status: async (model) => statuses[model],
+    recognize: async (model) => { pages.push(model); return { text: "Cloud text", regions: [], truncated: false }; },
+  });
+  let view = await ocr.view();
+  expect(view.engines.map((engine) => engine.id)).toEqual(["local-fast", "local-quality", "cloud-google-eu"]);
+  expect(view.engines[2]).toMatchObject({ kind: "cloud-ocr", managed: true, status: "disabled", keyConfigured: false });
+  expect(view.engines[2].endpoint).toBeUndefined();
+  // Each state says what is missing: a firm that turned it off is not asked to sign in.
+  await expect(ocr.setDefault("cloud-google-eu")).rejects.toThrow("not available for your firm");
+  statuses["google-document-ocr-eu"] = "disconnected";
+  await expect(ocr.setDefault("cloud-google-eu")).rejects.toThrow("Sign in");
+
+  statuses["google-document-ocr-eu"] = "ready";
+  await ocr.setDefault("cloud-google-eu");
+  const service = await ocr.service();
+  expect(service.listEngines().find((engine) => engine.id === "cloud-google-eu")).toMatchObject({ execution: "remote", regions: false });
+  await service.extract({ sourceId: "test", engineId: "cloud-google-eu", languages: ["en"], pages: [await ocrTestPage()] });
+  expect(pages).toEqual(["google-document-ocr-eu"]);
+
+  await expect(ocr.saveServer(input, "cloud-google-eu")).rejects.toThrow("Custom OCR model not found");
+  await expect(ocr.removeServer("cloud-google-eu")).rejects.toThrow("Custom OCR model not found");
+
+  // A region the firm's platform no longer offers disappears, and the small local model reads instead.
+  statuses["google-document-ocr-eu"] = "not-offered";
+  view = await ocr.view();
+  expect(view.engines.map((engine) => engine.id)).toEqual(["local-fast", "local-quality"]);
+  expect(view.defaultEngineId).toBe("local-fast");
+});
+
+test("cloud OCR reads by default while the firm offers it, and the member's own model whenever it does not", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ocr-settings-")); roots.push(root);
+  const statuses: Record<string, Awaited<ReturnType<CloudOcrRuntime["status"]>>> = { "google-document-ocr-eu": "ready", "google-document-ocr-us": "not-offered" };
+  let firmDefault: string | null = null;
+  const ocr = new OcrManager(root, async () => ({ engines: [], defaultEngineId: firmDefault, allowCustom: true, resolveFirmKey: async () => undefined }), undefined, {
+    status: async (model) => statuses[model],
+    recognize: async () => ({ text: "Cloud text", regions: [], truncated: false }),
+  });
+  const reads = async () => {
+    const view = await ocr.view(), service = await ocr.service(), member = await ocr.memberSettings();
+    expect(service.defaultEngineId).toBe(view.defaultEngineId);
+    if (firmDefault === null) expect(member.defaultEngineId).toBe(view.defaultEngineId);
+    return [view.defaultEngineId, view.fallbackEngineId];
+  };
+  expect(await reads()).toEqual(["cloud-google-eu", "local-fast"]);
+  for (const status of ["disabled", "unavailable", "disconnected", "not-offered"] as const) {
+    statuses["google-document-ocr-eu"] = status;
+    expect(await reads()).toEqual(["local-fast", undefined]);
+  }
+  statuses["google-document-ocr-eu"] = "ready";
+  expect(await reads()).toEqual(["cloud-google-eu", "local-fast"]);
+
+  // A model the member chooses while cloud OCR is on is used instead of it.
+  const id = await ocr.saveServer(input);
+  await ocr.setDefault(id);
+  expect(await reads()).toEqual([id, undefined]);
+  // Back to cloud OCR, that model reads whenever cloud OCR cannot.
+  await ocr.setDefault("cloud-google-eu");
+  expect(await reads()).toEqual(["cloud-google-eu", id]);
+  statuses["google-document-ocr-eu"] = "disabled";
+  expect(await reads()).toEqual([id, undefined]);
+  statuses["google-document-ocr-eu"] = "ready";
+  expect(await reads()).toEqual(["cloud-google-eu", id]);
+  // Removing it leaves the small local model as the fallback.
+  await ocr.removeServer(id);
+  expect(await reads()).toEqual(["cloud-google-eu", "local-fast"]);
+
+  // A local model chosen while cloud OCR is on keeps scans on this computer.
+  const saved = await ocr.store.read();
+  await writeFile(ocr.store.path, JSON.stringify({ ...saved, defaultEngineId: "local-fast", automaticDefault: false }));
+  expect(await reads()).toEqual(["local-fast", undefined]);
+  // A model saved before cloud OCR existed becomes the fallback.
+  await writeFile(ocr.store.path, JSON.stringify({ ...saved, defaultEngineId: "local-quality", automaticDefault: undefined }));
+  expect(await reads()).toEqual(["cloud-google-eu", "local-quality"]);
+  statuses["google-document-ocr-eu"] = "disabled";
+  expect(await reads()).toEqual(["local-quality", undefined]);
+  statuses["google-document-ocr-eu"] = "ready";
+
+  // The firm's default decides; a cloud model it names also gives way to the member's own model.
+  firmDefault = "local-fast";
+  expect(await reads()).toEqual(["local-fast", undefined]);
+  firmDefault = "cloud-google-eu";
+  expect(await reads()).toEqual(["cloud-google-eu", "local-quality"]);
+  statuses["google-document-ocr-eu"] = "disabled";
+  expect(await reads()).toEqual(["local-quality", undefined]);
+});
+
+test("settings saved before cloud OCR gain the built-in cloud engines without losing their own", async () => {
+  const ocr = await manager();
+  const id = await ocr.saveServer(input);
+  const saved = await ocr.store.read();
+  await writeFile(ocr.store.path, JSON.stringify({ ...saved, engines: saved.engines.filter((engine) => engine.kind !== "cloud-ocr") }));
+  expect((await ocr.store.read()).engines.map((engine) => engine.id)).toEqual(["local-fast", "local-quality", id, "cloud-google-eu", "cloud-google-us"]);
 });

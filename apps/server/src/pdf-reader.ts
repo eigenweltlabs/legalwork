@@ -80,8 +80,9 @@ export class PdfReader {
     if (options.ocr === true && options.text === true) for (const page of required) page.native_text = page.text;
     if (!required.length) return { source_hash, page_count: native.pageCount, extraction: "native", complete: pages.every(page => page.embedded_text_chars > 0), pages };
     if (required.length > 100) throw new ApiError(400, "pdf_ocr_pages", "OCR was not started: at most 100 pages can be recognized per call. Select fewer source pages with pages, or use text=true without ocr for embedded text. offset/limit only paginate returned text and do not reduce OCR work.");
-    // Serialize OCR across reads. A cancelled request must not release the slot
-    // while an earlier operation still owns the model process.
+    // Serialize OCR across reads; pages of one read can overlap on remote engines.
+    // A cancelled request must not release the slot while an earlier operation
+    // still owns the model process, so every started page drains first.
     // A read is awaited by its caller (an agent's tool in a chat turn): a background-work job that starts at once and
     // holds other heavy work back until it is done.
     const operation = this.pending.catch(() => undefined).then(() => backgroundWork().run({ kind: "ocr", origin: "interactive", label: "Read PDF", signal }, async job => {
@@ -91,33 +92,52 @@ export class PdfReader {
       let document: Awaited<ReturnType<typeof openDocument>> | undefined;
       try {
         const snapshot = await this.ocr.serviceSnapshot();
-        service = snapshot.service;
+        const current = service = snapshot.service;
+        const engine = current.listEngines().find(item => item.id === current.defaultEngineId);
+        const pending: typeof required = [];
+        let completed = 0;
         for (const page of required) {
           signal.throwIfAborted();
           const key = `${source_hash}:${snapshot.fingerprint}:${page.page}`;
           const cached = this.cache.get(key);
-          if (cached !== undefined) { page.text = cached; page.extraction = "ocr"; continue; }
+          if (cached !== undefined) { page.text = cached; page.extraction = "ocr"; job.progress(++completed); continue; }
           const failed = this.failures.get(key);
           if (failed && failed.until > Date.now()) {
             page.error = `${failed.error} OCR was not repeated for this unchanged page and configuration. Resolve the problem or wait one minute before retrying.`;
             continue;
           }
           this.failures.delete(key);
-          try {
-            document ??= await render();
-            const rendered = await document.page(page.page, signal);
-            const result = await service.extract({ sourceId: source_hash, pages: [rendered.image], languages: [], signal });
-            const recognized = result.pages[0];
-            if (!recognized?.text.trim() || recognized.truncated) throw new Error(recognized?.truncated ? "OCR output was truncated." : "OCR returned no readable text.");
-            page.text = recognized.text; page.extraction = "ocr";
-            this.remember(key, page.text);
-            job.progress(required.indexOf(page) + 1);
-          } catch (error) {
-            signal.throwIfAborted();
-            page.error = error instanceof Error ? error.message : "Could not recognize this page.";
-            if (this.failures.size >= 1000) this.failures.delete(this.failures.keys().next().value!);
-            this.failures.set(key, { error: page.error, until: Date.now() + 60000 });
-          }
+          pending.push(page);
+        }
+        if (pending.length) {
+          const opened = document = await render();
+          let next = 0;
+          const worker = async () => {
+            while (next < pending.length) {
+              signal.throwIfAborted();
+              const page = pending[next++];
+              const key = `${source_hash}:${snapshot.fingerprint}:${page.page}`;
+              try {
+                const rendered = await opened.page(page.page, signal);
+                const result = await current.extract({ sourceId: source_hash, pages: [rendered.image], languages: [], signal });
+                const recognized = result.pages[0];
+                if (!recognized?.text.trim() || recognized.truncated) throw new Error(recognized?.truncated ? "OCR output was truncated." : "OCR returned no readable text.");
+                page.text = recognized.text; page.extraction = "ocr";
+                this.remember(key, page.text);
+                job.progress(++completed);
+              } catch (error) {
+                signal.throwIfAborted();
+                page.error = error instanceof Error ? error.message : "Could not recognize this page.";
+                if (this.failures.size >= 1000) this.failures.delete(this.failures.keys().next().value!);
+                this.failures.set(key, { error: page.error, until: Date.now() + 60000 });
+              }
+            }
+          };
+          // Remote engines read several pages at once; one extra rendered page waits at the engine's own gate.
+          // Local models read one page at a time to bound memory.
+          const workers = engine?.execution === "remote" ? Math.max(1, engine.concurrentPages ?? 1) + 1 : 1;
+          await Promise.allSettled(Array.from({ length: Math.min(workers, pending.length) }, worker));
+          signal.throwIfAborted();
         }
       } catch (error) {
         signal.throwIfAborted();
