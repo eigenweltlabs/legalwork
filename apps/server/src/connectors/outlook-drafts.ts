@@ -12,6 +12,7 @@ const REQUEST_BYTES = 3 * 1024 * 1024;
 const UPLOAD_HOSTS = ["outlook.office.com", "outlook.office365.com"];
 const immutableIds = { Prefer: 'IdType="ImmutableId"' };
 const savedMessage = z.object({ id: z.string(), changeKey: z.string(), webLink: z.string().optional() });
+const attachmentPage = z.object({ value: z.array(z.object({ id: z.string() })), "@odata.nextLink": z.string().optional() });
 
 async function createFromMime(request: StreamingConnectorRequest, mime: Buffer) {
   return parseNative(savedMessage, await request("/v1.0/me/messages", { method: "POST", rawBody: new Blob([mime.toString("base64")]), headers: { "Content-Type": "text/plain", ...immutableIds } }));
@@ -33,13 +34,21 @@ export async function saveOutlookDraft(request: StreamingConnectorRequest, draft
       if (typeof item.content === "string") throw new ApiError(500, "connector_attachment_invalid", "An attachment could not be read.");
       await addAttachment(request, path, item.filename ?? "attachment", item.mimeType, item.content instanceof ArrayBuffer ? Buffer.from(item.content) : Buffer.from(item.content));
     }
-    const stored = parseNative(z.object({ value: z.array(z.object({ id: z.string() })) }), await request(`${path}/attachments?$select=id&$top=100`, { headers: immutableIds }));
-    if (stored.value.length !== attachments.length) throw new ApiError(502, "connector_api_invalid", "Outlook did not keep every attachment.");
+    let stored = 0;
+    for (let page: string | undefined = `${path}/attachments?$select=id&$top=100`; page;) {
+      const result: z.infer<typeof attachmentPage> = parseNative(attachmentPage, await request(page, { headers: immutableIds }));
+      stored += result.value.length;
+      // Graph lists at most 100 attachments per page. Its next-page link never leaves Graph.
+      const next: URL | undefined = result["@odata.nextLink"] ? new URL(result["@odata.nextLink"]) : undefined;
+      page = next?.origin === "https://graph.microsoft.com" ? `${next.pathname}${next.search}` : undefined;
+    }
+    if (stored !== attachments.length) throw new ApiError(502, "connector_api_invalid", "Outlook did not keep every attachment.");
     const current = parseNative(z.object({ changeKey: z.string(), isDraft: z.boolean() }), await request(`${path}?$select=changeKey,isDraft`, { headers: immutableIds }));
     if (!current.isDraft) throw new ApiError(502, "connector_api_invalid", "Outlook did not keep the email as a draft.");
     return { ...saved, changeKey: current.changeKey };
   } catch (error) {
-    const removed = await request(path, { method: "DELETE", empty: true, headers: immutableIds })
+    // DELETE would only move the incomplete draft to Deleted Items.
+    const removed = await request(`${path}/permanentDelete`, { method: "POST", empty: true, headers: immutableIds })
       .then(() => true, (cleanup: unknown) => cleanup instanceof ApiError && cleanup.status === 404);
     if (!removed) throw new ApiError(502, "connector_draft_incomplete", "Outlook kept this draft without all of its attachments. Delete it from Outlook Drafts, then try again.");
     // Nothing remains in the mailbox, so the reviewed draft can be saved again.

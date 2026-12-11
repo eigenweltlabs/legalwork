@@ -15,7 +15,7 @@ import { requireLocalOAuthSendAccess } from "./local-oauth.js";
 import { createConnectorRequest } from "./request.js";
 import { calendarCreateInput, calendarEventInput, googleCalendarUpdateInput, googleCalendarAdapter, outlookCalendarAdapter } from "./calendar.js";
 import { mailDraftInput } from "./mail.js";
-import { parseNative } from "./native.js";
+import { boundedDownload, parseNative } from "./native.js";
 import { saveOutlookDraft } from "./outlook-drafts.js";
 import { connectorWorkspace } from "./workspace.js";
 import { announceSyncChange } from "../app-sync-events.js";
@@ -218,7 +218,8 @@ export async function reloadConnectorEmailDraft(config: ServerConfig, workspace:
     const versionSchema = z.object({ isDraft: z.boolean(), changeKey: z.string().min(1) });
     const before = parseNative(versionSchema, await request(`${path}?$select=isDraft,changeKey`, { headers }));
     if (!before.isDraft) throw new ApiError(409, "connector_draft_changed", "This email is no longer an Outlook draft. Check the mail app before continuing.");
-    const mime = parseNative(z.object({ dataBase64: z.string() }), await request(`${path}/$value`, { headers, bytes: true }));
+    // An Outlook draft may be up to 35 MB, more than a connector download.
+    const mime = await boundedDownload(await request.response(`${path}/$value`, { headers, bytes: true }), 35 * 1024 * 1024);
     const after = parseNative(versionSchema, await request(`${path}?$select=isDraft,changeKey`, { headers }));
     if (!after.isDraft || before.changeKey !== after.changeKey) throw new ApiError(409, "connector_draft_changed", "This draft changed while reloading from Outlook. Try reloading again.");
     return prepareEmailDraftReload(workspace.path, { ...initial, delivery: { ...delivery, version: after.changeKey } }, Buffer.from(mime.dataBase64, "base64"));

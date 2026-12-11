@@ -22,7 +22,7 @@ const prior = new Map(["EIGENWELT_PLATFORM_URL", "LEGALWORK_RUNTIME_DB", "LEGALW
 let root: string, config: ServerConfig;
 let requests: { url: URL; method: string; body: string; headers: Headers }[];
 let googleEvent: Record<string, unknown>, meetAllowed: boolean, calendarRole: string;
-let changed = false, failSend = false, failReload = false, rejectDraft = false, editDuringReload = false, gmailMime = "", outlookMime = "";
+let changed = false, failSend = false, failReload = false, rejectDraft = false, editDuringReload = false, gmailMime = "", outlookMime = "", reloadPadding = 0;
 let outlookAttachments: { name: string; contentType: string; data: Buffer }[] = [], uploadFailures: number[] = [], upload: { name: string; contentType: string; chunks: Buffer[] } | undefined;
 const stops: (() => Promise<unknown> | unknown)[] = [];
 const owner = JSON.stringify(["https://draft-broker.test", "firm", "user"]);
@@ -44,7 +44,7 @@ beforeEach(async () => {
   for (const id of ["gmail", "outlook", "google-calendar"]) await writeConnectorConnections(config, owner, id, [{ id: `${id}-account`, nangoConnectionId: `${id}-private`, createdAt: null, needsReconnect: false }]);
   for (const id of ["gmail", "outlook", "google-calendar", "outlook-calendar"]) await saveConnectorWriteSetting(config, id, { writeAccess: true });
   for (const id of ["outlook", "outlook-calendar"]) await recordConnectorActivation(config, id, "outlook-account", true);
-  requests = []; changed = false; failSend = false; failReload = false; rejectDraft = false; editDuringReload = false; gmailMime = ""; outlookMime = "";
+  requests = []; changed = false; failSend = false; failReload = false; rejectDraft = false; editDuringReload = false; gmailMime = ""; outlookMime = ""; reloadPadding = 0;
   outlookAttachments = []; uploadFailures = []; upload = undefined;
   meetAllowed = true; calendarRole = "owner";
   googleEvent = { id: "existing-event", etag: '"original-version"', summary: "Original meeting", description: "Original description", location: "Original room", start: { dateTime: "2026-10-14T16:00:00+02:00", timeZone: "Europe/Berlin" }, end: { dateTime: "2026-10-14T17:00:00+02:00", timeZone: "Europe/Berlin" }, attendees: [{ email: "guest@example.com", responseStatus: "accepted" }], organizer: { email: "fixture@example.com" }, reminders: { useDefault: true }, extendedProperties: { private: { fixture: "preserve" } }, htmlLink: "https://calendar.google.com/calendar/event?eid=fixture" };
@@ -96,14 +96,17 @@ beforeEach(async () => {
     }
     if (url.hostname === "graph.microsoft.com") {
       if (url.pathname.endsWith("/send")) return failSend ? new Response(null, { status: 500 }) : new Response(null, { status: 202 });
-      if (method === "DELETE") { outlookAttachments = []; return new Response(null, { status: 204 }); }
+      if (url.pathname.endsWith("/permanentDelete")) { outlookAttachments = []; return new Response(null, { status: 204 }); }
       if (url.pathname.endsWith("/attachments/createUploadSession")) {
         const item = z.object({ AttachmentItem: z.object({ attachmentType: z.literal("file"), name: z.string(), size: z.number(), contentType: z.string() }) }).parse(JSON.parse(body)).AttachmentItem;
         upload = { name: item.name, contentType: item.contentType, chunks: [] };
         return Response.json({ uploadUrl: "https://outlook.office.com/api/v2.0/Users('fixture')/Messages('outlook-draft')/AttachmentSessions('session')?authtoken=fixture-upload", nextExpectedRanges: ["0"] });
       }
       if (url.pathname.endsWith("/attachments")) {
-        if (method === "GET") return Response.json({ value: outlookAttachments.map((_, index) => ({ id: `attachment-${index}` })) });
+        // One attachment per page, so every listing follows Graph's next-page links.
+        const skip = Number(url.searchParams.get("$skip") ?? 0);
+        if (method === "GET") return Response.json({ value: outlookAttachments.slice(skip, skip + 1).map((_, index) => ({ id: `attachment-${skip + index}` })),
+          ...(skip + 1 < outlookAttachments.length ? { "@odata.nextLink": `https://graph.microsoft.com${url.pathname}?$select=id&$top=1&$skip=${skip + 1}` } : {}) });
         const item = z.object({ name: z.string(), contentType: z.string(), contentBytes: z.string() }).parse(JSON.parse(body));
         outlookAttachments.push({ name: item.name, contentType: item.contentType, data: Buffer.from(item.contentBytes, "base64") });
         return Response.json({ id: `attachment-${outlookAttachments.length}` }, { status: 201 });
@@ -112,7 +115,8 @@ beforeEach(async () => {
       if (method === "GET") {
         if (failReload) return new Response(null, { status: 404 });
         if (url.pathname.endsWith("/$value")) {
-          const mime = mailboxMime(outlookMime, "base64");
+          // Padding after the last line stands for a large draft; MIME readers ignore it.
+          const mime = mailboxMime(outlookMime, "base64") + " ".repeat(reloadPadding);
           if (editDuringReload) changed = !changed;
           return new Response(mime, { headers: { "Content-Type": "message/rfc822" } });
         }
@@ -309,7 +313,7 @@ test("a failed Outlook attachment upload removes the incomplete draft and keeps 
     const { draft } = await prepareConnectorEmailDraft(config, "outlook", { ...email, attachments: [{ path: "large.pdf", contentType: "application/pdf" }] }, { directory: root });
     uploadFailures = [400];
     await expect(deliverConnectorEmailDraft(config, workspace(), draft.id, draft.revision, "save")).rejects.toMatchObject({ status: 409, code: "connector_attachment_upload_failed" });
-    expect(requests.filter(item => item.method === "DELETE").map(item => item.url.pathname)).toEqual(["/v1.0/me/messages/outlook-draft"]);
+    expect(requests.filter(item => item.method === "POST" && item.url.pathname.endsWith("/permanentDelete")).map(item => item.url.pathname)).toEqual(["/v1.0/me/messages/outlook-draft/permanentDelete"]);
     expect(EmailDraftSchema.parse(await readDraft(root, draft.id))).toEqual(draft);
     const saved = await deliverConnectorEmailDraft(config, workspace(), draft.id, draft.revision, "save");
     expect(saved.draft.delivery?.state).toBe("saved");
@@ -386,6 +390,15 @@ test("provider edits stop sends, and an ambiguous send failure persists across r
     expect(requests).toHaveLength(before);
   }
   expect(requests.filter(item => item.url.pathname.endsWith("/send"))).toHaveLength(2);
+});
+
+test("an Outlook draft larger than a connector download still reloads", async () => {
+  const { draft } = await prepareMail("outlook");
+  const saved = await deliverConnectorEmailDraft(config, workspace(), draft.id, draft.revision, "save");
+  changed = true; reloadPadding = 21 * 1024 * 1024;
+  const reloaded = await reloadConnectorEmailDraft(config, workspace(), draft.id, saved.draft.revision);
+  expect(reloaded.draft.subject).toBe("Changed by another editor");
+  expect(reloaded.draft.delivery?.version).toBe("changed-version");
 });
 
 test("reloading a conflicting mailbox draft refreshes reviewed content and version, then a separate send succeeds", async () => {

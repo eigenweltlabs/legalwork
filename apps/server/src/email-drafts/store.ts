@@ -104,7 +104,8 @@ export function editableDraftMetadata(current: unknown) {
 
 /** Called inside the draft write lock; retain the provider MIME exactly, including inline parts. */
 export async function prepareEmailDraftReload(root: string, draft: EmailDraft, content: Buffer) {
-  if (content.length > 25 * 1024 * 1024) throw new ApiError(413, "connector_email_size", "This mailbox draft is too large to reload.");
+  // Outlook drafts may be up to 35 MB; the attachments are still limited below.
+  if (content.length > 35 * 1024 * 1024) throw new ApiError(413, "connector_email_size", "This mailbox draft is too large to reload.");
   // The MIME parser loads with the first reload, not with the server.
   const { default: PostalMime } = await import("postal-mime");
   const message = await PostalMime.parse(content, { attachmentEncoding: "base64", maxNestingDepth: 32, maxHeadersSize: 256 * 1024, forceRfc822Attachments: true, maxRfc822NestingDepth: 0 })
