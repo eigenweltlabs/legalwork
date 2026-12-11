@@ -49,6 +49,9 @@ runs:
       shell: msys2 {0}
       run: |
         cc -O2 -municode -static scripts/sandbox/host-windows.c -o apps/server/resources/agent-sandbox/runtime/legalwork-host.exe
+        # Name a library QEMU cannot load before packaging stops on its exit code.
+        qemu=/${{ inputs.prefix }}/bin/qemu-system-${{ inputs.qemu }}.exe
+        "$qemu" --version || { echo "::error::$qemu --version exited $?"; ldd "$qemu" | grep -vi ' /c/windows/' || true; exit 1; }
         node scripts/sandbox/package-runtime.mjs "$(cygpath -w /${{ inputs.prefix }}/bin/qemu-system-${{ inputs.qemu }}.exe)"
     - name: Build QEMU (Linux)
       if: runner.os == 'Linux'

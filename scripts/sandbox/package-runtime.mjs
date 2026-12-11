@@ -15,7 +15,8 @@ const executable = `qemu-system-${architecture}${extension}`;
 if (basename(source) !== executable) throw new Error(`Expected ${executable}`);
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8' });
-  if (result.status !== 0) throw new Error(`${command} failed: ${result.stderr ?? result.error}`);
+  // Windows reports a library that fails to load only as an NTSTATUS exit code.
+  if (result.status !== 0) throw new Error(`${command} failed (exit ${result.status === null ? result.signal : '0x' + (result.status >>> 0).toString(16)}): ${result.stderr || result.error}`);
   return result.stdout;
 }
 const version = run(source, ['--version']).split('\n')[0];
