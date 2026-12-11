@@ -96,7 +96,9 @@ const unavailable = () => new ApiError(422, "smime_unavailable", "Windows could 
 
 function run(command: string, args: string[], input: Buffer) {
   return new Promise<{ code: number | null; stdout: Buffer }>((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"] });
+    // macOS finds the login keychain through HOME, which LegalWork may point at its own folder.
+    // Without HOME it uses the account's real home folder.
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, HOME: undefined } });
     const stdout: Buffer[] = [];
     let size = 0;
     // Leave time to allow keychain access or unlock a smart card.
