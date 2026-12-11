@@ -19,7 +19,7 @@ function run(command, args) {
   return result.stdout;
 }
 const version = run(source, ['--version']).split('\n')[0];
-if (!version.includes('11.1.2')) throw new Error(`Expected reviewed QEMU 11.1.2, got ${version}`);
+if (!version.includes('11.1.4')) throw new Error(`Expected reviewed QEMU 11.1.4, got ${version}`);
 if (process.platform === 'win32' && !/^whpx\s*$/m.test(run(source, ['-accel', 'help']))) {
   throw new Error('Windows QEMU must include Windows Hypervisor Platform acceleration');
 }
@@ -67,7 +67,7 @@ function bundle(original) {
 }
 bundle(source);
 const notices = ['LegalWork protected execution runtime',
-  'QEMU 11.1.2 source: https://download.qemu.org/qemu-11.1.2.tar.xz',
+  'QEMU 11.1.4 source: https://download.qemu.org/qemu-11.1.4.tar.xz',
   'Build scripts and modifications: scripts/sandbox and apps/server/resources/agent-sandbox in the LegalWork source tree.',
   'Windows package sources: https://mirror.msys2.org/mingw/sources/',
   'Guest package copyrights remain in /usr/share/doc inside the guest.'];
@@ -112,5 +112,5 @@ for (const name of readdirSync(destination).sort()) {
   if (name === 'manifest.json') continue;
   files[name] = createHash('sha256').update(readFileSync(join(destination, name))).digest('hex');
 }
-writeFileSync(join(destination, 'manifest.json'), JSON.stringify({ version: 1, architecture, qemuVersion: '11.1.2', files }, null, 2) + '\n');
+writeFileSync(join(destination, 'manifest.json'), JSON.stringify({ version: 1, architecture, qemuVersion: '11.1.4', files }, null, 2) + '\n');
 console.log(`Bundled ${executable} and ${copied.size - 1} libraries in ${destination}`);

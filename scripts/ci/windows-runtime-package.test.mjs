@@ -55,7 +55,7 @@ function fixture(architecture, run, { sdl = true } = {}) {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     child.spawnSync = (command, args) => {
       assert.equal(command, ${JSON.stringify(join(bin, executable))});
-      if (args[0] === '--version') return { status: 0, stdout: 'QEMU emulator version 11.1.2\\n' };
+      if (args[0] === '--version') return { status: 0, stdout: 'QEMU emulator version 11.1.4\\n' };
       assert.deepEqual(args, ['-accel', 'help']);
       return { status: 0, stdout: 'Accelerators supported in QEMU binary:\\nwhpx\\ntcg\\n' };
     };

@@ -50,7 +50,7 @@ for (const [prefix, packageName] of [['ucrt64', 'mingw-w64-ucrt-x86_64'], ['clan
     assert.equal(result.status, 0, result.stderr);
     const downloads = result.calls.filter(([command]) => command === 'curl').map(([, url]) => url);
     const expected = ['', '-common', '-guest-agent', '-image-util'].map(suffix =>
-      `https://repo.msys2.org/mingw/${prefix}/${packageName}-qemu${suffix}-11.1.2-1-any.pkg.tar.zst`);
+      `https://repo.msys2.org/mingw/${prefix}/${packageName}-qemu${suffix}-11.1.4-1-any.pkg.tar.zst`);
     assert.deepEqual(downloads, expected.flatMap(url => [url, `${url}.sig`]));
     const transactions = result.calls.filter(([command]) => command === 'pacman');
     assert.deepEqual(transactions[0], ['pacman', '-S', '--noconfirm', '--needed', `${packageName}-cc`]);
