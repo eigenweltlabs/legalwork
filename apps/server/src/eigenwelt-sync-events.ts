@@ -23,6 +23,9 @@ import { pokeWikiSync, setWikiSyncPoked } from "./wiki/sync.js";
  * missed. The platform ends each stream before the token it was opened with
  * runs out; this connects again, with a fresh one.
  *
+ * A project poke names no project, and need not: its round asks the firm's
+ * list what changed (with this member's access) and goes through only those.
+ *
  * A resync is the costly poke: it re-reads everything of the firm, project by
  * project. So the one after the platform's own orderly end of a stream leaves
  * the projects out (nothing was missed), and a connection that keeps dropping
@@ -94,9 +97,10 @@ export function resyncGate(now: () => number = Date.now): (gapMs?: number) => { 
 function catchUp(config: ServerConfig): OnPoke {
   const gate = resyncGate();
   let later: ReturnType<typeof setTimeout> | null = null;
-  const pull = (poke: SyncPoke) => {
+  // `whole`: through every project; else the project round takes those the firm's list says changed.
+  const pull = (poke: SyncPoke, whole = false) => {
     if (poke.backOffice) scheduleBackOfficeSync(config);
-    if (poke.projects) scheduleProjectSync(config, POKE_DELAY_MS);
+    if (poke.projects) scheduleProjectSync(config, POKE_DELAY_MS, false, undefined, !whole);
     if (poke.wikis) pokeWikiSync(config);
     if (poke.tasks) scheduleTaskSync(config, POKE_DELAY_MS);
     if (poke.policy) void scheduleOrgPolicySync(config, { force: true }).then(() => scheduleBackOfficeSync(config), () => scheduleBackOfficeSync(config));
@@ -114,7 +118,7 @@ function catchUp(config: ServerConfig): OnPoke {
       // What the poke names besides goes now.
       return pull(poke);
     }
-    pull({ backOffice: true, projects: plan.walk || poke.projects, wikis: plan.walk || poke.wikis, tasks: true, policy: true, hub: true });
+    pull({ backOffice: true, projects: plan.walk || poke.projects, wikis: plan.walk || poke.wikis, tasks: true, policy: true, hub: true }, plan.walk);
   };
   return onPoke;
 }
