@@ -53,7 +53,7 @@ for (const [prefix, packageName] of [['ucrt64', 'mingw-w64-ucrt-x86_64'], ['clan
       `https://repo.msys2.org/mingw/${prefix}/${packageName}-qemu${suffix}-11.1.4-1-any.pkg.tar.zst`);
     assert.deepEqual(downloads, expected.flatMap(url => [url, `${url}.sig`]));
     const transactions = result.calls.filter(([command]) => command === 'pacman');
-    assert.deepEqual(transactions[0], ['pacman', '-S', '--noconfirm', '--needed', `${packageName}-cc`]);
+    assert.deepEqual(transactions[0], ['pacman', '-S', '--noconfirm', '--needed', `${packageName}-cc`, `${packageName}-ncurses`]);
     assert.equal(transactions.length, 2);
     assert.deepEqual(transactions[1].slice(0, 4), ['pacman', '-U', '--noconfirm', '--needed']);
     assert.deepEqual(transactions[1].slice(4).map(path => path.split('/').at(-1)), expected.map(url => url.split('/').at(-1)));
