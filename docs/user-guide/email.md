@@ -52,7 +52,7 @@ The assistant receives the saved file's path, name, type and size, and can use t
 The assistant can read S/MIME email, which Outlook and Gmail otherwise show as an empty message with a `smime.p7m` attachment. LegalWork decrypts it on your computer with your own S/MIME certificate; the certificate and its private key never leave the computer. Ask the assistant to read the email as usual. It receives the text and the attachments inside the encrypted email, and can download those attachments into your project like any other.
 
 - **Windows:** The certificate Outlook uses must be installed for your Windows user, with its private key, under **Personal > Certificates** in **Manage user certificates**. If your certificate is on a smart card, insert the card; Windows may ask for its PIN.
-- **Mac:** Import the certificate with its private key into your **login** keychain in **Keychain Access**. When macOS asks whether `security` may use the key, choose **Allow** or **Always Allow**.
+- **Mac:** Import the certificate with its private key into your **login** keychain in **Keychain Access**. When macOS asks whether `security` may use the key, choose **Allow**. Avoid **Always Allow**: it would let any program on your Mac use the key through that tool without asking you.
 
 Signed email is opened too, but LegalWork does not check the signature. Check a signature in Outlook if it matters. LegalWork cannot yet decrypt email that uses AES-GCM (authenticated) encryption; open those emails in Outlook.
 
