@@ -6,6 +6,12 @@
  * smart card PIN or key password prompt, so those calls run on Koffi's worker
  * threads and never block the server.
  * https://learn.microsoft.com/windows/win32/api/wincrypt/ns-wincrypt-cmsg_ctrl_key_trans_decrypt_para
+ *
+ * Checks S/MIME signatures (CMS signed data) the way Outlook does: the signature
+ * against the signer's certificate from the message, then that certificate's
+ * chain to a root this Windows user trusts, with revocation checked. Revocation
+ * checks can download lists, so the chain is built on a worker thread too.
+ * https://learn.microsoft.com/windows/win32/api/wincrypt/nf-wincrypt-certgetcertificatechain
  */
 import type * as KoffiModule from "koffi";
 import { hresultError, loadKoffi } from "./index.js";
@@ -17,6 +23,10 @@ type NativeFunction = ReturnType<KoffiModule.LibraryHandle["func"]>;
 export type WindowsSmime = {
   /** The decrypted content. Throws an error whose `code` is the Windows error, e.g. CRYPT_E_NO_DECRYPT_CERT. */
   decrypt(envelopedData: Buffer): Promise<Buffer>;
+  /** Checks the first signer of signed data; `content` is the signed content of a detached signature.
+   * `error` is the Windows error of the signature check, 0 when it holds; `trust` then has the
+   * certificate chain's CERT_TRUST_* error bits, 0 for a trusted chain. */
+  verify(signedData: Buffer, content?: Buffer): Promise<{ error: number; trust: number }>;
 };
 
 const ENCODING = 0x00010001; // X509_ASN_ENCODING | PKCS_7_ASN_ENCODING
@@ -30,6 +40,10 @@ const CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG = 0x00010000;
 const CERT_NCRYPT_KEY_SPEC = 0xffffffff;
 const CRYPT_E_NO_DECRYPT_CERT = 0x8009200c;
 const CRYPT_E_UNEXPECTED_MSG_TYPE = 0x8009200a;
+const CERT_STORE_PROV_MSG = 1, CMSG_DETACHED_FLAG = 0x4, CMSG_SIGNED = 2, CMSG_SIGNER_CERT_ID_PARAM = 38;
+const CMSG_CTRL_VERIFY_SIGNATURE_EX = 19, CMSG_VERIFY_SIGNER_CERT = 2;
+const CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT = 0x40000000;
+const CRYPT_E_NOT_FOUND = 0x80092004, E_FAIL = 0x80004005;
 
 function createBindings(koffi: Koffi): WindowsSmime {
   const crypt32 = koffi.load("crypt32.dll");
@@ -60,6 +74,21 @@ function createBindings(koffi: Koffi): WindowsSmime {
   // Called on a worker thread: they may wait for a PIN or password.
   const CryptAcquireCertificatePrivateKey = crypt32.func("int __stdcall CryptAcquireCertificatePrivateKey(intptr_t cert, uint32 flags, void *para, void *key, void *keySpec, void *callerFree)");
   const CryptMsgControl = crypt32.func("int __stdcall CryptMsgControl(intptr_t message, uint32 flags, uint32 type, LW_CMSG_CTRL_KEY_TRANS_DECRYPT_PARA *para)");
+
+  const VERIFY_PARA = koffi.struct("LW_CMSG_CTRL_VERIFY_SIGNATURE_EX_PARA", { cbSize: "uint32", hCryptProv: "uintptr_t", dwSignerIndex: "uint32", dwSignerType: "uint32", pvSigner: "uintptr_t" });
+  const ENHKEY_USAGE = koffi.struct("LW_CERT_ENHKEY_USAGE", { cUsageIdentifier: "uint32", rgpszUsageIdentifier: "uintptr_t" });
+  const USAGE_MATCH = koffi.struct("LW_CERT_USAGE_MATCH", { dwType: "uint32", Usage: ENHKEY_USAGE });
+  const CHAIN_PARA = koffi.struct("LW_CERT_CHAIN_PARA", { cbSize: "uint32", RequestedUsage: USAGE_MATCH });
+  // The same functions, typed for a message handle and a CERT_ID in native memory.
+  const CertOpenMessageStore: (provider: number, encoding: number, prov: number, flags: number, message: number) => number =
+    crypt32.func("intptr_t __stdcall CertOpenStore(intptr_t provider, uint32 encoding, intptr_t prov, uint32 flags, intptr_t message)");
+  const CertFindCertificateById: (store: number, encoding: number, flags: number, type: number, id: Pointer, previous: number) => number =
+    crypt32.func("intptr_t __stdcall CertFindCertificateInStore(intptr_t store, uint32 encoding, uint32 flags, uint32 type, void *id, intptr_t previous)");
+  const CryptMsgVerify: (message: number, flags: number, type: number, para: { cbSize: number; hCryptProv: number; dwSignerIndex: number; dwSignerType: number; pvSigner: number }) => number =
+    crypt32.func("int __stdcall CryptMsgControl(intptr_t message, uint32 flags, uint32 type, LW_CMSG_CTRL_VERIFY_SIGNATURE_EX_PARA *para)");
+  const CertFreeCertificateChain: (chain: Pointer) => void = crypt32.func("void __stdcall CertFreeCertificateChain(void *chain)");
+  // Called on a worker thread: it may download revocation lists.
+  const CertGetCertificateChain = crypt32.func("int __stdcall CertGetCertificateChain(intptr_t engine, intptr_t cert, void *time, intptr_t store, LW_CERT_CHAIN_PARA *para, uint32 flags, void *reserved, void *chain)");
 
   // 0 when the call succeeded, else its error. Koffi restores GetLastError for async callbacks.
   const inWorker = (fn: NativeFunction, ...args: unknown[]) => new Promise<number>((resolve, reject) => {
@@ -121,6 +150,42 @@ function createBindings(koffi: Koffi): WindowsSmime {
         throw hresultError("CryptMsgControl", failure);
       } finally {
         for (const store of stores) CertCloseStore(store, 0);
+        CryptMsgClose(message);
+      }
+    },
+
+    async verify(signedData, content) {
+      const message = CryptMsgOpenToDecode(ENCODING, content ? CMSG_DETACHED_FLAG : 0, 0, 0, null, null);
+      if (!message) throw hresultError("CryptMsgOpenToDecode", GetLastError());
+      let store = 0, cert = 0;
+      const failed = () => ({ error: GetLastError() || E_FAIL, trust: 0 });
+      try {
+        // Detached content follows the signature, each in a final update.
+        if (!CryptMsgUpdate(message, signedData, signedData.length, 1) || (content && !CryptMsgUpdate(message, content, content.length, 1))) return failed();
+        if (param(message, CMSG_TYPE_PARAM, 0).readUInt32LE(0) !== CMSG_SIGNED) return { error: CRYPT_E_UNEXPECTED_MSG_TYPE, trust: 0 };
+        // The certificates the message carries: the signer's and its intermediates.
+        store = CertOpenMessageStore(CERT_STORE_PROV_MSG, ENCODING, 0, 0, message);
+        const size: [number] = [0];
+        if (!store || !CryptMsgGetParam(message, CMSG_SIGNER_CERT_ID_PARAM, 0, null, size)) return failed();
+        // The CERT_ID points into itself: keep it in native memory while searching.
+        const id = koffi.alloc("uint8", size[0]);
+        try {
+          if (!CryptMsgGetParam(message, CMSG_SIGNER_CERT_ID_PARAM, 0, id, size)) return failed();
+          cert = CertFindCertificateById(store, ENCODING, 0, CERT_FIND_CERT_ID, id, 0);
+        } finally { koffi.free(id); }
+        if (!cert) return { error: CRYPT_E_NOT_FOUND, trust: 0 };
+        if (!CryptMsgVerify(message, 0, CMSG_CTRL_VERIFY_SIGNATURE_EX, { cbSize: koffi.sizeof(VERIFY_PARA), hCryptProv: 0, dwSignerIndex: 0, dwSignerType: CMSG_VERIFY_SIGNER_CERT, pvSigner: cert })) return failed();
+        const chainOut = Buffer.alloc(pointerSize);
+        const chainPara = { cbSize: koffi.sizeof(CHAIN_PARA), RequestedUsage: { dwType: 0, Usage: { cUsageIdentifier: 0, rgpszUsageIdentifier: 0 } } };
+        const chained = await inWorker(CertGetCertificateChain, 0, cert, null, store, chainPara, CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, null, chainOut);
+        if (chained) return { error: chained, trust: 0 };
+        const chain: Pointer = koffi.decode(chainOut, "void *");
+        // CERT_CHAIN_CONTEXT: cbSize, then TrustStatus.dwErrorStatus.
+        try { return { error: 0, trust: koffi.decode(chain, 4, "uint32") }; }
+        finally { CertFreeCertificateChain(chain); }
+      } finally {
+        if (cert) CertFreeCertificateContext(cert);
+        if (store) CertCloseStore(store, 0);
         CryptMsgClose(message);
       }
     },

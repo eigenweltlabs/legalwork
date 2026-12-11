@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { win32 } from "node:path";
-import { cmsKind, decryptEnvelopedData, openSmime, signedContent } from "./smime.js";
+import { checkSignature, cmsKind, decryptEnvelopedData, openSmime, signedContent, verifySignedData, type SignatureCheck } from "./smime.js";
 import { windowsHostEnvironment } from "../agent-sandbox/host-windows.js";
 
 // Synthetic CMS structures: DER for fixed parts, BER indefinite lengths where mail clients use them.
@@ -29,6 +30,51 @@ const smimeMessage = (cms: Buffer, smimeType: string) => Buffer.from([
 const opaqueSigned = (content: Buffer) => ber(0x30, oid(OID.signed), ber(0xa0, ber(0x30, der(0x02, Buffer.from([1])), der(0x31, der(0x30, oid(OID.sha256))),
   ber(0x30, oid(OID.data), ber(0xa0, ber(0x24, der(0x04, content.subarray(0, 40)), der(0x04, content.subarray(40))))), der(0x31))));
 const noDecryption = async () => { throw new Error("Unexpected decryption"); };
+
+// Synthetic certificates and CMS signatures, built here so they never expire and need no tools.
+const X509 = { sha256WithRsa: "2a864886f70d01010b", rsa: "2a864886f70d010101", contentType: "2a864886f70d010903", messageDigest: "2a864886f70d010904", commonName: "550403",
+  basicConstraints: "551d13", keyUsage: "551d0f", extKeyUsage: "551d25", altName: "551d11", subjectKeyId: "551d0e", emailProtection: "2b06010505070304" };
+const algorithm = (id: string) => der(0x30, oid(id), der(0x05));
+const time = (date: number) => {
+  const digits = new Date(date).toISOString().replace(/\D/g, "").slice(0, 14);
+  return digits < "2050" ? der(0x17, Buffer.from(`${digits.slice(2)}Z`)) : der(0x18, Buffer.from(`${digits}Z`));
+};
+const extension = (id: string, value: Buffer, critical = false) => der(0x30, oid(id), ...(critical ? [der(0x01, Buffer.from([0xff]))] : []), der(0x04, value));
+type Identity = { cert: Buffer; key: KeyObject; subject: Buffer; issuer: Buffer; serial: Buffer; keyId: Buffer };
+const DAY = 86_400_000;
+function identity(commonName: string, options: { issuer?: Identity; email?: string; ca?: boolean; notBefore?: number; notAfter?: number } = {}): Identity {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const subject = der(0x30, der(0x31, der(0x30, oid(X509.commonName), der(0x0c, Buffer.from(commonName)))));
+  const issuer = options.issuer?.subject ?? subject, serial = der(0x02, Buffer.concat([Buffer.from([0x40]), randomBytes(8)])), keyId = randomBytes(20);
+  const extensions = [extension(X509.subjectKeyId, der(0x04, keyId)), ...(options.ca
+    ? [extension(X509.basicConstraints, der(0x30, der(0x01, Buffer.from([0xff]))), true), extension(X509.keyUsage, der(0x03, Buffer.from([1, 0x06])), true)]
+    : [extension(X509.keyUsage, der(0x03, Buffer.from([7, 0x80])), true), extension(X509.extKeyUsage, der(0x30, oid(X509.emailProtection))),
+      ...(options.email ? [extension(X509.altName, der(0x30, der(0x81, Buffer.from(options.email))))] : [])])];
+  const tbs = der(0x30, der(0xa0, der(0x02, Buffer.from([2]))), serial, algorithm(X509.sha256WithRsa), issuer,
+    der(0x30, time(options.notBefore ?? Date.now() - DAY), time(options.notAfter ?? Date.now() + 3650 * DAY)), subject,
+    publicKey.export({ type: "spki", format: "der" }), der(0xa3, der(0x30, ...extensions)));
+  const signature = sign("sha256", tbs, options.issuer?.key ?? privateKey);
+  return { cert: der(0x30, tbs, algorithm(X509.sha256WithRsa), der(0x03, Buffer.concat([Buffer.from([0]), signature]))), key: privateKey, subject, issuer, serial, keyId };
+}
+/** CMS signed data over `content`, signed by `signer` and carrying `certificates`; detached leaves the content out. */
+function signedData(content: Buffer, signer: Identity, certificates: Identity[], options: { detached?: boolean; byKeyId?: boolean } = {}) {
+  const attributes = [der(0x30, oid(X509.contentType), der(0x31, oid(OID.data))), der(0x30, oid(X509.messageDigest), der(0x31, der(0x04, createHash("sha256").update(content).digest())))]
+    .sort(Buffer.compare);
+  const signature = sign("sha256", der(0x31, ...attributes), signer.key);
+  const signerId = options.byKeyId ? der(0x80, signer.keyId) : der(0x30, signer.issuer, signer.serial);
+  const signerInfo = der(0x30, der(0x02, Buffer.from([options.byKeyId ? 3 : 1])), signerId, algorithm(OID.sha256), der(0xa0, ...attributes), algorithm(X509.rsa), der(0x04, signature));
+  return der(0x30, oid(OID.signed), der(0xa0, der(0x30, der(0x02, Buffer.from([options.byKeyId ? 3 : 1])), der(0x31, algorithm(OID.sha256)),
+    der(0x30, oid(OID.data), ...(options.detached ? [] : [der(0xa0, der(0x04, content))])),
+    ...(certificates.length ? [der(0xa0, ...certificates.map(item => item.cert))] : []), der(0x31, signerInfo))));
+}
+const signedPart = Buffer.from(["Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: 7bit", "", "Signed hello", ""].join("\r\n"));
+const clearSigned = (signature: Buffer, from = "sender@example.test", part = signedPart) => Buffer.from([
+  `From: Synthetic Sender <${from}>`, "To: recipient@example.test", "Subject: Synthetic signed", "MIME-Version: 1.0",
+  'Content-Type: multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; boundary="signed-boundary"', "", "This is an S/MIME signed message.",
+  "--signed-boundary", part.toString(), "--signed-boundary", "Content-Type: application/pkcs7-signature; name=smime.p7s", "Content-Transfer-Encoding: base64",
+  'Content-Disposition: attachment; filename="smime.p7s"', "", ...(signature.toString("base64").match(/.{1,76}/g) ?? []), "--signed-boundary--", ""].join("\r\n"));
+const authority = identity("Synthetic S/MIME CA", { ca: true });
+const sender = identity("Synthetic Sender", { issuer: authority, email: "Sender@Example.test" });
 
 test("opaque-signed email with indefinite lengths and chunked content unwraps to its text and attachments", async () => {
   const cms = opaqueSigned(inner);
@@ -74,6 +120,61 @@ test("signed documents and signature files attached to an email stay attachments
   assert.deepEqual({ signed: detached.signed, attachments: detached.attachments.map(item => item.filename) }, { signed: false, attachments: ["Anlage.pdf", "Anlage.pdf.p7s"] });
 });
 
+test("clear-signed, opaque-signed and encrypted signed email report a verified signature from the sender's certificate", async () => {
+  const calls: { signedData: Buffer; content?: Buffer }[] = [];
+  const good = async (signedData: Buffer, content?: Buffer): Promise<SignatureCheck> => { calls.push({ signedData, content }); return "good"; };
+  const detached = signedData(signedPart, sender, [sender, authority], { detached: true });
+  const clear = await openSmime(clearSigned(detached), noDecryption);
+  assert.equal(clear.text.trim(), "Signed hello");
+  assert.deepEqual(await checkSignature(clear, good), { verified: true, signer: "sender@example.test" });
+  assert.ok(calls[0].signedData.equals(detached));
+  assert.ok(calls[0].content?.equals(signedPart), "the signed bytes are the first part exactly as sent");
+  const opaque = signedData(inner, sender, [sender, authority], { byKeyId: true });
+  assert.deepEqual(await checkSignature(await openSmime(smimeMessage(opaque, "signed-data"), noDecryption), good), { verified: true, signer: "sender@example.test" });
+  assert.equal(calls[1].content, undefined);
+  const enveloped = der(0x30, oid(OID.enveloped), der(0xa0, der(0x30, der(0x02, Buffer.from([0])))));
+  const encrypted = await openSmime(smimeMessage(enveloped, "enveloped-data"), async () => clearSigned(detached));
+  assert.deepEqual({ encrypted: encrypted.encrypted, signed: encrypted.signed }, { encrypted: true, signed: true });
+  assert.deepEqual(await checkSignature(encrypted, good), { verified: true, signer: "sender@example.test" });
+  assert.equal(await checkSignature(await openSmime(smimeMessage(enveloped, "enveloped-data"), async () => inner), good), undefined);
+});
+
+test("a signature is not verified when the email changed or the certificate is untrusted, expired, missing or someone else's", async () => {
+  const answer = (check: SignatureCheck) => async () => check;
+  const message = await openSmime(clearSigned(signedData(signedPart, sender, [sender, authority], { detached: true })), noDecryption);
+  assert.deepEqual(await checkSignature(message, answer("changed")), { verified: false, signer: "sender@example.test", problem: "The email was changed after it was signed, or its signature is damaged." });
+  assert.match((await checkSignature(message, answer("untrusted")))?.problem ?? "", /not trusted on this computer/);
+  assert.deepEqual(await checkSignature(message, answer("revocation_unknown")), { verified: true, signer: "sender@example.test", note: "Windows could not check whether the sender's certificate was revoked." });
+  assert.deepEqual(await checkSignature(message, async () => { throw new Error("The tool crashed"); }), { verified: false, signer: "sender@example.test", problem: "LegalWork could not check this signature." });
+  // macOS reports an expired certificate as untrusted; its dates tell them apart.
+  const expired = identity("Expired Sender", { issuer: authority, email: "sender@example.test", notBefore: Date.now() - 400 * DAY, notAfter: Date.now() - 30 * DAY });
+  const old = await openSmime(clearSigned(signedData(signedPart, expired, [expired, authority], { detached: true })), noDecryption);
+  assert.match((await checkSignature(old, answer("untrusted")))?.problem ?? "", /has expired/);
+  const forged = await openSmime(clearSigned(signedData(signedPart, sender, [sender, authority], { detached: true }), "boss@example.test"), noDecryption);
+  assert.deepEqual(await checkSignature(forged, answer("good")), { verified: false, signer: "sender@example.test", problem: "The signing certificate belongs to sender@example.test, not to the sender boss@example.test." });
+  const nested = await openSmime(Buffer.from(clearSigned(signedData(signedPart, sender, [sender], { detached: true })).toString()
+    .replace(/Content-Type: multipart\/signed;/, 'Content-Type: multipart/mixed; boundary="outer"\r\n\r\n--outer\r\nContent-Type: multipart/signed;').replace("--signed-boundary--\r\n", "--signed-boundary--\r\n--outer--\r\n")), noDecryption);
+  // A signed part inside another part does not make the email signed, so nothing is claimed about it.
+  assert.equal(nested.signed, false);
+  assert.equal(await checkSignature(nested, answer("good")), undefined);
+  const bare = await openSmime(clearSigned(signedData(signedPart, sender, [], { detached: true })), noDecryption);
+  assert.deepEqual(await checkSignature(bare, answer("good")), { verified: false, signer: null, problem: "The email does not include a readable certificate of the sender, so its signature cannot be checked." });
+});
+
+if (process.platform === "darwin" || process.platform === "win32") {
+  test("the operating system rejects changed content and a certificate authority it does not trust", async () => {
+    const detached = signedData(signedPart, sender, [sender, authority], { detached: true });
+    assert.equal(await verifySignedData(detached, Buffer.from(signedPart.toString().replace("hello", "HELLO"))), "changed");
+    const opaque = signedData(inner, sender, [sender, authority]);
+    const tampered = Buffer.from(opaque);
+    tampered[tampered.indexOf(inner) + 5] ^= 1;
+    assert.equal(await verifySignedData(tampered), "changed");
+    // Nothing on this computer trusts the synthetic authority.
+    assert.equal(await verifySignedData(detached, signedPart), "untrusted");
+    assert.equal(await verifySignedData(opaque), "untrusted");
+  });
+}
+
 if (process.platform === "win32") {
   // Outlook keeps S/MIME keys in the user's certificate store, through either an
   // older CryptoAPI provider or a CNG key storage provider. Test both, and an email
@@ -112,5 +213,25 @@ ConvertTo-Json -Compress -InputObject $results
     } finally {
       await powershell(cases.filter(item => !item.removed).map(item => `Remove-Item -Path 'Cert:\\CurrentUser\\My\\${item.thumbprint}' -DeleteKey`).join("\n"));
     }
+  });
+
+  test("Windows verifies a signature whose certificate chains to a trusted root, and reports expired and untrusted ones", async () => {
+    // The computer's root store takes a certificate without a prompt; the CI runner is an administrator.
+    const root = (action: "Add" | "Remove") => powershell(`$ErrorActionPreference = 'Stop'
+$bytes = [Convert]::FromBase64String('${authority.cert.toString("base64")}')
+$store = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
+$store.Open('ReadWrite'); $store.${action}((New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(,$bytes))); $store.Close()`);
+    await root("Add");
+    try {
+      const detached = signedData(signedPart, sender, [sender, authority], { detached: true });
+      // The synthetic certificates name no revocation list, so Windows may report revocation as unknown.
+      assert.match(await verifySignedData(detached, signedPart), /^(good|revocation_unknown)$/);
+      assert.match(await verifySignedData(signedData(inner, sender, [sender, authority], { byKeyId: true })), /^(good|revocation_unknown)$/);
+      assert.equal((await checkSignature(await openSmime(clearSigned(detached))))?.verified, true);
+      const expired = identity("Expired Sender", { issuer: authority, email: "sender@example.test", notBefore: Date.now() - 400 * DAY, notAfter: Date.now() - 30 * DAY });
+      assert.equal(await verifySignedData(signedData(signedPart, expired, [expired, authority], { detached: true }), signedPart), "expired");
+      const stranger = identity("Synthetic Stranger", { email: "sender@example.test" });
+      assert.equal(await verifySignedData(signedData(signedPart, stranger, [stranger], { detached: true }), signedPart), "untrusted");
+    } finally { await root("Remove"); }
   });
 }
