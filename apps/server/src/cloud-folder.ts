@@ -191,8 +191,10 @@ export async function isCloudFolder(path: string, options: { fresh?: boolean } =
 /**
  * A sync app's folder on this computer: the service, and where its files
  * start. `partial`: it holds only the folders chosen for this computer.
+ * `path`: the folder in the service it is, when it is one synced on its own
+ * (a tresor synced to a folder of its choice).
  */
-export type CloudRoot = { service: string; root: string; partial?: true };
+export type CloudRoot = { service: string; root: string; partial?: true; path?: string };
 
 /**
  * The service a sync folder belongs to, from its folder or registration
@@ -228,5 +230,5 @@ export function cloudPlace(path: string, roots: CloudRoot[], platform: NodeJS.Pl
   const paths = platform === "win32" ? win32 : posix;
   const root = roots.filter((item) => isWithinCloudRoot(path, [item.root], platform)).sort((a, b) => b.root.length - a.root.length)[0];
   if (!root) return undefined;
-  return { service: root.service, path: paths.relative(root.root, path).split(/[\\/]+/).filter(Boolean).join("/") };
+  return { service: root.service, path: [root.path, ...paths.relative(root.root, path).split(/[\\/]+/)].filter(Boolean).join("/") };
 }

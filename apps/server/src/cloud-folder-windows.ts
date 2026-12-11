@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { win32 } from "node:path";
+import { readdir, realpath } from "node:fs/promises";
+import { join, win32 } from "node:path";
 import { expandEnvironment, windowsNative, windowsPathContains, type RegistryRoot, type WindowsNative } from "./windows-native/index.js";
 
 const SYNC_ROOTS = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager";
@@ -60,8 +61,10 @@ export async function isWindowsCloudFolder(path: string, userHome: string): Prom
   const native = windowsNative();
   if (!native) throw new Error("Windows API access is unavailable");
   if (windowsCloudFolder(native, path, scriptEnv(userHome))) return true;
-  // Tresorit Drive by its drive letter.
-  return tresoritDriveRoots(native).some((root) => windowsPathContains(root, win32.resolve(path)));
+  // Tresorit Drive by its drive letter, and a tresor synced from it to a folder of its own.
+  const drives = tresoritDriveRoots(native);
+  if (drives.some((root) => windowsPathContains(root, win32.resolve(path)))) return true;
+  return (await syncedTresors(drives)).some((tresor) => windowsPathContains(tresor.root, win32.resolve(path)));
 }
 
 const TRESORIT_DRIVE = /^\\\\[^\\]+\.drive\.tresorit\.com\\/i;
@@ -70,6 +73,23 @@ export const isTresoritDrive = (address: string) => TRESORIT_DRIVE.test(address)
 /** Tresorit Drive's letters and addresses, read from Windows' mapped drives. */
 function tresoritDriveRoots(native: WindowsNative): string[] {
   return native.networkDrives().flatMap(({ drive, address }) => TRESORIT_DRIVE.test(address) ? [`${drive}\\`, address] : []);
+}
+
+type WindowsCloudRoot = { name: string; root: string; partial?: true; path?: string };
+
+/**
+ * The tresors synced to this computer: Tresorit Drive shows each as a link
+ * to its sync folder, which may be anywhere. `path`: the tresor.
+ */
+export async function syncedTresors(drives: string[]): Promise<WindowsCloudRoot[]> {
+  const tresors: WindowsCloudRoot[] = [];
+  for (const drive of drives.filter((drive) => !drive.startsWith("\\\\"))) {
+    for (const entry of await readdir(drive, { withFileTypes: true }).catch(() => [])) {
+      const root = entry.isSymbolicLink() ? await realpath(join(drive, entry.name)).catch(() => null) : null;
+      if (root) tresors.push({ name: "Tresorit", root, partial: true, path: entry.name });
+    }
+  }
+  return tresors;
 }
 
 /** A registered root as Windows reads it: variables expanded, a bare drive letter as that drive. */
@@ -84,11 +104,11 @@ function registeredRoot(root: string, env: NodeJS.ProcessEnv): string | null {
  * or the app: its registration name and root. Reads the registry and folder
  * names only, as the cloud check does.
  */
-export async function windowsCloudRoots(userHome: string): Promise<{ name: string; root: string; partial?: true }[]> {
+export async function windowsCloudRoots(userHome: string): Promise<WindowsCloudRoot[]> {
   const native = windowsNative();
   if (!native) return [];
   const env = scriptEnv(userHome);
-  const roots: { name: string; root: string; partial?: true }[] = [];
+  const roots: WindowsCloudRoot[] = [];
   const add = (name: string, root: string | null, partial?: true) => { const at = root && registeredRoot(root, env); if (at) roots.push({ name, root: at, ...(partial ? { partial } : {}) }); };
   const sid = native.currentUserSid();
   for (const provider of native.registrySubkeys("HKLM", SYNC_ROOTS) ?? []) {
@@ -106,7 +126,9 @@ export async function windowsCloudRoots(userHome: string): Promise<{ name: strin
   const tresorit = win32.join(env.USERPROFILE ?? "", "Tresorit");
   // Only the tresors chosen to sync to this computer: Tresorit Drive has them all.
   if (existsSync(win32.join(env.LOCALAPPDATA ?? "", "Tresorit")) && existsSync(tresorit)) add("Tresorit", tresorit, true);
-  // Tresorit Drive, by its drive letter and by the address paths resolve to.
-  for (const root of tresoritDriveRoots(native)) roots.push({ name: "Tresorit", root });
+  // Tresorit Drive, by its drive letter and by the address paths resolve to, and the tresors synced from it.
+  const drives = tresoritDriveRoots(native);
+  for (const root of drives) roots.push({ name: "Tresorit", root });
+  roots.push(...await syncedTresors(drives));
   return roots;
 }

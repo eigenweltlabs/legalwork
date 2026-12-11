@@ -44,7 +44,7 @@ const isFolder = (path: string) => stat(path).then((info) => info.isDirectory(),
 /**
  * In the drive, or in another folder of its sync app here that a link in the
  * drive leads to: Tresorit Drive shows a tresor synced to this computer as a
- * link to the tresor's folder in Tresorit's sync folder.
+ * link to its sync folder, wherever that is.
  */
 async function reachable(root: string, path: string, service: string | undefined): Promise<boolean> {
   if (within(root, path)) return true;
