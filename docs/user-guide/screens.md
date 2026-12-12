@@ -22,7 +22,9 @@ Use this map when you know what you want to do but not where to start. The assis
 | Back Office > Create | Create a record with the same short form used in project and relation pickers | [Back Office](back-office.md) |
 | Back Office > Data model > object > Settings | Choose which fields appear immediately in short creation forms | [Short forms](back-office.md#choose-the-fields-in-short-forms) |
 | Back Office > record > History | Inspect changes, compare previous values, check attribution and download signed history | [Back Office history](back-office.md#history-and-verification) |
-| Project Home | Link matters, clients, people or organisations directly; see clients via linked matters, notes and upcoming deadlines | [Projects](projects-sharing.md) |
+| Project Home | Link matters, clients, people or organisations directly; fill in the fields your firm added to projects; see each linked matter's file number and clients, notes and upcoming deadlines | [Projects](projects-sharing.md) |
+| Back Office > More > Projects | See and edit every project's fields as a table; open a project from its record | [Back Office](back-office.md#projects-in-back-office) |
+| Back Office > a matter or client > Projects | See and open the projects linked to that matter or client | [Back Office](back-office.md#projects-in-back-office) |
 | Create project > Template | Choose which quick actions and project details are available | [Projects](projects-sharing.md) |
 | Project Home / Create project > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |

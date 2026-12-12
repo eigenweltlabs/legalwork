@@ -40,7 +40,11 @@ During migration, the startup screen shows the current stage and project, with a
 
 **Set up from existing files**, when selected, starts an assistant chat to inspect the chosen material and establish the project. It can fill supported project details, identify concrete tasks and add useful source notes. It needs an existing folder among the project's folders. Leave it off to create the project without starting that work. Review any extracted details and dates against their sources.
 
-On **Project Home**, open **Project details**. Click **Not set** beside a record field or click a linked record’s name to open its dropdown. Search for a record or choose **Create** to add one. A single selection saves immediately. For a field that allows several records, each click saves the link and leaves the picker open. Clients from linked matters appear with **via [matter name]** unless already linked directly.
+On **Project Home**, open **Project details**. Click **Not set** beside a record field or click a linked record’s name to open its dropdown. Search for a record or choose **Create** to add one. A single selection saves immediately. For a field that allows several records, each click saves the link and leaves the picker open. A project can link several matters, and a matter can belong to several projects.
+
+Below the fields, **From the linked matters** shows each linked matter with its file number and clients. These belong to the matter: click the matter's or a client's name to open and change it in Back Office.
+
+Every project is also a record in **Back Office > More > Projects**. Fields your firm adds to the Projects type under **Data model** appear in **Project details** of every project, where you fill them in as usual. A matter or client linked to the project in Back Office appears there too. See [Back Office](back-office.md#projects-in-back-office).
 
 In **Customize fields**, choose **Add field**, enter its **Field name** and choose its **Field type**. For a selection field, enter its comma-separated options. For a record field, choose the Back Office object it links to. Save the fields, then enter values in **Project details**. During project creation, you can also use the template’s quick actions to link records.
 

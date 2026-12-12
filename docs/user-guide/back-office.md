@@ -28,6 +28,16 @@ In **Create project**, choose a template below the project name. The **Legal Mat
 
 Clients link directly to a person or an organisation. There is no separate Client type to keep in sync with those links.
 
+### Projects in Back Office
+
+Every project is a record of the **Projects** type. Open **More > Projects** to see them in a table, sort, filter and edit their fields like other records. Changing a field there changes the project. Projects are created only on the **Projects** page with **Create project**, and leave the table only with their project. So the Projects table has no **Create** button, no **Add new** row and no **Archive**.
+
+Open a project's record to see its fields. **Open project** takes you to its Project Home. If the project is not on this computer, the panel says **This project is not on this computer.**
+
+A project links one or more matters and clients, and a matter can belong to several projects. Open a matter or a client: its panel lists its **Projects**. Click one to open it. A project marked **Not on this computer** opens its Back Office record instead.
+
+To give every project another field, such as a court case number, open **Data model**, choose **Projects** and add the field. It appears in **Project details** of every project. The fields LegalWork needs (Name, Matters, Clients and Project type) are locked, like those of Matters and Clients.
+
 A table scrolls continuously through its records. Search, filters, sorting and column totals cover the full result set. **Select all rows** selects every matching record, including rows below the screen. Check the selected count before choosing **Archive** or **Restore**.
 
 Drag the resize handle at a column's right edge to change its width. With the handle focused, use **Left Arrow** and **Right Arrow** for small adjustments. Drag the column name to move the column.
