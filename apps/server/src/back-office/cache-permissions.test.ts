@@ -10,12 +10,12 @@ const stores: BackOfficeStore[] = [];
 afterEach(() => { for (const store of stores.splice(0)) store.close(); });
 const snapshot = (records: BackOfficeRecord[], accepted: string[] = []): BackOfficeSnapshot => ({ protocol: 1, model: defaultBackOfficeModel(), records, views: [], cursor: 1, accepted, conflicts: [] });
 
-async function fixture() {
+async function fixture(ownerId = "another-lawyer") {
   const storage = memoryBackOfficeAuditStorage();
   const store = new BackOfficeStore(await openSqlite(":memory:"), storage);
   stores.push(store);
   const created = store.saveRecord("firm", editor, { objectId: "companies", revision: 0, sourceId: "copied-source-reference", values: { name: "Copied client name", vatId: "Confidential tax reference", email: "old@example.test" }, access: "members", members: [editor.userId, "copied-member"] });
-  const remote = { ...created, ownerId: "another-lawyer" };
+  const remote = { ...created, ownerId };
   store.receive("firm", snapshot([remote], [store.pending("firm")[0].change.id]), editor);
   const head = storage.heads().at(-1)!;
   return { store, storage, remote, head };
@@ -108,7 +108,8 @@ test("complete disconnection removes copied fields and blocks remaining authored
 });
 
 test("authored source and sharing changes survive a later separate field edit in conflict review", async () => {
-  const { store, remote } = await fixture();
+  // Changing sharing and archiving take `manage`, which the owner has.
+  const { store, remote } = await fixture(editor.userId);
   const updated = store.saveRecord("firm", editor, { ...remote, sourceId: "authored-source", access: "org", members: [], values: {} });
   const operation = store.pending("firm")[0].change.id;
   expect(store.pending("firm")[0].change.changedMetadata).toEqual(["sourceId", "sharing"]);
@@ -119,7 +120,7 @@ test("authored source and sharing changes survive a later separate field edit in
 });
 
 test("record edits and archive merge independent revisions and preserve competing values", async () => {
-  const { store, remote } = await fixture();
+  const { store, remote } = await fixture(editor.userId);
   const patch = (values: BackOfficeRecord["values"], expectedValues: BackOfficeRecord["values"], archived?: boolean) =>
     store.saveRecord("firm", editor, { id: remote.id, objectId: remote.objectId, revision: remote.revision, values, expectedValues, archived });
   const renamed = patch({ name: "New name" }, { name: remote.values.name });

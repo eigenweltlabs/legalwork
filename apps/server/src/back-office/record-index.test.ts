@@ -70,7 +70,7 @@ test("any audited write is indexed, and a failed one leaves the index as it was"
   const store = await open();
   const client = save(store, { objectId: "clients", revision: 0, values: { name: "Client" } });
   store.transaction(() => store.db.run(
-    "UPDATE bo_records SET data=json_set(data,'$.ownerId','someone','$.members',json('[\"x\"]'),'$.access','members') WHERE scope='local' AND id=?", [client.id]));
+    "UPDATE bo_records SET data=json_set(json_remove(data,'$.sharing'),'$.ownerId','someone','$.members',json('[\"x\"]'),'$.access','members') WHERE scope='local' AND id=?", [client.id]));
   expect(access(store, "local", client.id)).toEqual(["user:x:edit"]);
   expect(fresh(store, "local").index.find(row => row.record_id === client.id)?.owner_id).toBe("someone");
 

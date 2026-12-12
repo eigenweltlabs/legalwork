@@ -15,7 +15,7 @@ import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
 import { scheduleBackOfficeSync } from "./sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
-import { backOfficeRecordUrl, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
+import { backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, canonicalBackOfficeAudit, readableBackOfficeRecord, sameBackOfficeSharing, type BackOfficeAccessEntry, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./schema.js";
 
 const PROJECTS = "projects";
 /** The `projectType` option of each built-in project template. */
@@ -114,12 +114,15 @@ function saveState(directory: Directory, id: string, state: State) {
 }
 
 /**
- * Who the record is shared with, as the project is (until access rules, step 3):
- * private to its owner, its members, or the whole firm. Never its matters' people.
+ * Who the record is shared with, as the project is (until the firm's project tables
+ * use the same list): private to its owner, its members, or the whole firm, each
+ * with `edit`. Whether it also follows its matters stays the record's own.
  */
-function sharing(directory: Directory, link: ProjectLink | null): Pick<BackOfficeRecord, "access" | "members"> {
-  if (directory.scope === "local" || !link || link.orgId !== directory.scope) return { access: "members", members: [] };
-  return link.settings.access === "org" ? { access: "org", members: [] } : { access: "members", members: [...link.settings.memberIds] };
+function sharing(directory: Directory, link: ProjectLink | null, record: BackOfficeRecord | null): BackOfficeSharing {
+  const follows = record ? backOfficeSharing(record).follows : false;
+  if (directory.scope === "local" || !link || link.orgId !== directory.scope) return { entries: [], follows };
+  return { entries: link.settings.access === "org" ? [{ kind: "firm", role: "edit" }]
+    : [...new Set(link.settings.memberIds)].map((id): BackOfficeAccessEntry => ({ kind: "user", id, role: "edit" })), follows };
 }
 
 /** Matters the legacy `projectLinks` rows link this project to. */
@@ -220,15 +223,15 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details
       else rename = theirs;
     }
   }
-  const shared = sharing(directory, link);
-  const reshare = Boolean(record && owner && scope !== "local" && (record.ownerId === actor.userId || actor.model) &&
-    (record.access !== shared.access || key(record.members) !== key(shared.members)));
+  const shared = sharing(directory, link, record);
+  const reshare = Boolean(record && owner && scope !== "local" && backOfficeRoleAllows(store.role(scope, record, actor), "manage") &&
+    !sameBackOfficeSharing(backOfficeSharing(record), shared));
   const restore = Boolean(record?.archivedAt && (owner || scope === "local"));
   if (!record || Object.keys(writes).length || reshare || restore) {
     record = store.saveRecord(scope, actor, {
       id, objectId: PROJECTS, values: writes,
-      ...(record ? { revision: record.revision } : { create: true, revision: 0, ...shared }),
-      ...(reshare ? shared : {}), ...(restore ? { archived: false } : {}),
+      ...(record ? { revision: record.revision } : { create: true, revision: 0, sharing: shared }),
+      ...(reshare ? { sharing: shared } : {}), ...(restore ? { archived: false } : {}),
     });
     changed(config, directory);
   }

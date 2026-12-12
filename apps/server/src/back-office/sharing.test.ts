@@ -1,0 +1,129 @@
+import { afterEach, expect, test } from "bun:test";
+import { openSqlite } from "../runtime-db.js";
+import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
+import { accessRuleState, recordSharing } from "./sharing.js";
+import { BackOfficeStore } from "./store.js";
+import { defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing } from "./schema.js";
+
+const member = (userId: string, admin = false): BackOfficeActor => ({ userId, model: true, edit: true, finance: true, admin });
+const owner = member("owner"), ada = member("ada"), tim = member("tim"), admin = member("admin", true);
+const at = new Date(0).toISOString();
+const stores: BackOfficeStore[] = [];
+afterEach(() => { for (const store of stores.splice(0)) store.close(); });
+
+/** A computer's store holding the firm's records as the firm sent them. */
+async function firm(records: BackOfficeRecord[], model = defaultBackOfficeModel()) {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  store.receive("firm", { protocol: 1, model, records, views: [], cursor: 1, accepted: [], conflicts: [] }, owner);
+  return store;
+}
+const firmWide: BackOfficeSharing = { entries: [{ kind: "firm", role: "edit" }], follows: false };
+const record = (objectId: string, values: BackOfficeRecord["values"], sharing: BackOfficeSharing = firmWide): BackOfficeRecord => ({
+  id: crypto.randomUUID(), objectId, values, sourceId: null, revision: 1, schemaRevision: 1, ownerId: owner.userId, createdAt: at, updatedAt: at, archivedAt: null,
+  sharing, access: sharing.entries.some(entry => entry.kind === "firm") ? "org" : "members",
+  members: sharing.entries.flatMap(entry => entry.kind === "user" ? [entry.id] : []) });
+const readable = (store: BackOfficeStore, actor: BackOfficeActor) => store.records("firm", actor).map(row => row.id).sort();
+const withRule = (model: BackOfficeModel, objectId: string, accessRule: BackOfficeModel["objects"][number]["accessRule"]): BackOfficeModel =>
+  ({ ...model, objects: model.objects.map(object => object.id === objectId ? { ...object, accessRule } : object) });
+
+test("with no rule set, records are the firm's to edit and a project only its creator's, as before", async () => {
+  const store = await firm([]);
+  const client = store.saveRecord("firm", owner, { objectId: "clients", revision: 0, values: { name: "Mandantin" } });
+  expect(client).toMatchObject({ access: "org", members: [], sharing: firmWide });
+  expect(store.role("firm", client, tim)).toBe("edit");
+  expect(store.role("firm", client, owner)).toBe("manage");
+  // An admin is no one special on a record.
+  expect(store.role("firm", client, admin)).toBe("edit");
+  const project = store.saveRecord("firm", owner, { objectId: "projects", revision: 0, values: { name: "Projekt" }, access: "members", members: [] });
+  expect(project.sharing).toEqual({ entries: [], follows: false });
+  expect(store.canRead("firm", project, tim)).toBe(false);
+  expect(accessRuleState(store, "firm", tim, "projects")).toMatchObject({ rule: { newRecords: "creator", follow: { fieldId: "matters" } }, explicit: false, canChange: false });
+  expect(accessRuleState(store, "local", tim, "clients")).toMatchObject({ rule: { newRecords: "everyone" }, canChange: true });
+});
+
+test("a matter restricted to two people goes, with what follows it and what names it, from a third member, and comes back", async () => {
+  const two: BackOfficeSharing = { entries: [{ kind: "user", id: ada.userId, role: "edit" }], follows: false };
+  const matter = record("matters", { name: "Akte" }, two);
+  const project = record("projects", { name: "Projekt", matters: [matter.id] }, { entries: [], follows: true });
+  const contact = record("timeEntries", { description: "Telefonat", matter: matter.id });
+  const store = await firm([matter, project, contact]);
+  expect(readable(store, ada)).toEqual([matter.id, project.id, contact.id].sort());
+  expect(readable(store, tim)).toEqual([]);
+  expect(() => store.saveRecord("firm", tim, { id: project.id, objectId: "projects", revision: 1, values: { name: "Nein" } })).toThrow(/unavailable/);
+  // At the next sync the firm stops sending them, and they go from Tim's computer.
+  const tims = await firm([matter, project, contact]);
+  tims.receive("firm", { protocol: 1, model: tims.model("firm"), records: [], views: [], cursor: 2, accepted: [], conflicts: [] }, tim);
+  expect(tims.raw("firm", matter.id)).toBeNull();
+  // Opened again, they come back.
+  const reopened = await firm([{ ...matter, revision: 2, sharing: firmWide, access: "org", members: [] }, project, contact]);
+  expect(readable(reopened, tim)).toEqual([matter.id, project.id, contact.id].sort());
+  // Through following, Ada has the project as she has the matter, at most to edit, and the screens name her.
+  expect(recordSharing(store, "firm", ada, project.id)).toMatchObject({ role: "edit", follows: true, follow: { fieldId: "matters" },
+    followers: expect.arrayContaining([expect.objectContaining({ kind: "user", id: ada.userId, role: "edit", through: [matter.id] })]) });
+});
+
+test("view reads, edit changes values, manage and the owner change sharing and archive", async () => {
+  const shared = record("clients", { name: "Geteilt" }, { entries: [
+    { kind: "user", id: ada.userId, role: "view" }, { kind: "user", id: tim.userId, role: "edit" }, { kind: "user", id: admin.userId, role: "manage" }], follows: false });
+  const store = await firm([shared]);
+  expect(() => store.saveRecord("firm", ada, { id: shared.id, objectId: "clients", revision: 1, values: { name: "Von Ada" } })).toThrow(/view|edit/i);
+  const edited = store.saveRecord("firm", tim, { id: shared.id, objectId: "clients", revision: 1, values: { name: "Von Tim" } });
+  expect(() => store.saveRecord("firm", tim, { id: shared.id, objectId: "clients", revision: edited.revision, values: {}, sharing: firmWide })).toThrow(/manage/);
+  expect(() => store.saveRecord("firm", tim, { ...edited, archived: true })).toThrow(/manage/);
+  expect(() => store.saveRecord("firm", tim, { ...edited, access: "org", members: [] })).toThrow(/manage/);
+  const archived = store.saveRecord("firm", admin, { ...edited, archived: true });
+  const opened = store.saveRecord("firm", owner, { id: shared.id, objectId: "clients", revision: archived.revision, values: {}, archived: false, sharing: firmWide });
+  expect(opened).toMatchObject({ access: "org", members: [], sharing: firmWide });
+  expect(store.pending("firm").at(-1)?.change.changedMetadata).toEqual(expect.arrayContaining(["sharing", "archive"]));
+  // An edit that sends the record's sharing back unchanged (as older versions do) keeps it.
+  const kept = store.saveRecord("firm", tim, { ...opened, values: { ...opened.values, name: "Wieder Tim" } });
+  expect(kept.sharing).toEqual(firmWide);
+});
+
+test("the linked rule works in both relation directions, and a cycle does not hang", async () => {
+  let model = withRule(defaultBackOfficeModel(), "clients", { newRecords: "linked", follow: { objectId: "matters", fieldId: "clients" } });
+  model = withRule(model, "matters", { newRecords: "linked", follow: { fieldId: "clients" } });
+  const client = record("clients", { name: "Folgt" }, { entries: [], follows: true });
+  const matter = record("matters", { name: "Folgt auch", clients: [client.id] }, { entries: [{ kind: "user", id: tim.userId, role: "view" }], follows: true });
+  const store = await firm([client, matter], model);
+  // The client follows the matter that names it (inverse); the matter follows its clients (own field): a cycle.
+  expect(store.role("firm", client, tim)).toBe("view");
+  expect(store.role("firm", matter, tim)).toBe("view");
+  expect(store.role("firm", client, ada)).toBeNull();
+  // A new client gets its rule: following, no entries.
+  expect(store.saveRecord("firm", owner, { objectId: "clients", revision: 0, values: { name: "Neu" } }).sharing).toEqual({ entries: [], follows: true });
+});
+
+test("a rule changes new records only, a member may not change it at a firm, and apply counts and changes the rest", async () => {
+  const store = await firm([]);
+  const model = store.model("firm");
+  expect(() => store.saveModel("firm", tim, withRule(model, "clients", { newRecords: "creator" }), model.revision)).toThrow(/administrators/);
+  // A member's model edit without the rules (an older version) keeps them.
+  const local = await firm([]);
+  const before = local.saveRecord("local", owner, { objectId: "clients", revision: 0, values: { name: "Alt" } });
+  const other = local.saveRecord("local", ada, { objectId: "clients", revision: 0, values: { name: "Adas" } });
+  const ruled = local.saveModel("local", owner, withRule(local.model("local"), "clients", { newRecords: "creator" }), local.model("local").revision);
+  expect(local.raw("local", before.id)?.sharing).toEqual(firmWide);
+  local.saveModel("local", owner, { ...ruled, objects: ruled.objects.map(({ accessRule: _rule, ...object }) => object) }, ruled.revision);
+  expect(local.model("local").objects.find(object => object.id === "clients")?.accessRule).toEqual({ newRecords: "creator" });
+  expect(local.applyAccessRule("local", owner, "clients", false)).toEqual({ changed: 2, privateToOthers: 0, applied: false });
+  expect(local.raw("local", before.id)?.sharing).toEqual(firmWide);
+  expect(local.applyAccessRule("local", owner, "clients", true)).toEqual({ changed: 2, privateToOthers: 0, applied: true });
+  expect(local.raw("local", other.id)).toMatchObject({ ownerId: ada.userId, access: "members", members: [], sharing: { entries: [], follows: false } });
+  expect(local.applyAccessRule("local", owner, "clients", false)).toEqual({ changed: 0, privateToOthers: 0, applied: false });
+  expect(() => store.applyAccessRule("firm", admin, "clients", false)).toThrow(/firm/);
+});
+
+test("a record without sharing (from before) reads as today, and a private project's record stays its owner's", async () => {
+  const { sharing: _none, ...legacy } = record("clients", { name: "Alt" }, { entries: [{ kind: "user", id: ada.userId, role: "edit" }], follows: false });
+  const project = record("projects", { name: "Privat" }, { entries: [], follows: false });
+  const store = await firm([legacy, project]);
+  expect(store.role("firm", legacy, ada)).toBe("edit");
+  expect(store.role("firm", legacy, tim)).toBeNull();
+  expect(recordSharing(store, "firm", owner, legacy.id).entries).toEqual([{ kind: "user", id: ada.userId, role: "edit", name: null }]);
+  // An edit of its values leaves its sharing absent, as an older version keeps it.
+  expect(store.saveRecord("firm", ada, { id: legacy.id, objectId: "clients", revision: 1, values: { name: "Neu" } }).sharing).toBeUndefined();
+  for (const actor of [owner, { ...owner, replicaId: "second-computer" }]) expect(store.canRead("firm", project, actor)).toBe(true);
+  for (const actor of [ada, admin]) expect(store.canRead("firm", project, actor)).toBe(false);
+});

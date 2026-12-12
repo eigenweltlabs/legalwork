@@ -16,7 +16,8 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { attachFile, attachedFile, historicalFile, fileFromHistory, fileField } from "./files.js";
 import { loadAttachedFile } from "./file-sync.js";
-import { BACK_OFFICE_FILE_LIMIT, BackOfficeCreateBatchSchema, BackOfficeModelSchema, isInternalBackOfficeObject } from "./schema.js";
+import { BACK_OFFICE_FILE_LIMIT, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, isInternalBackOfficeObject } from "./schema.js";
+import { accessRuleState, firmAccessRule, modelWithAccessRule, recordSharing } from "./sharing.js";
 import {
   readableBackOfficeRecord,
   type BackOfficeRecord,
@@ -552,6 +553,41 @@ export function registerBackOfficeRoutes(options: {
         snapshot.conflicts[0].message,
       );
     return { model: snapshot.model };
+  });
+  // Access (docs/back-office.md, "Access"): a record's sharing, and a type's rule for new records.
+  route("GET", "/records/:id/sharing", async (ctx, store, { scope, actor }) => recordSharing(store, scope, actor, ctx.params.id));
+  route("PUT", "/records/:id/sharing", async (ctx, store, { scope, actor }) => {
+    const body = z.object({ revision: z.number().int().positive(), sharing: BackOfficeSharingSchema }).parse(await input(ctx));
+    const record = store.raw(scope, ctx.params.id);
+    if (!record || !store.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record", "The record is unavailable.");
+    store.saveRecord(scope, actor, { id: record.id, objectId: record.objectId, revision: body.revision, values: {}, sharing: body.sharing });
+    return recordSharing(store, scope, actor, record.id);
+  });
+  route("GET", "/objects/:object/access-rule", async (ctx, store, { scope, actor }) => accessRuleState(store, scope, actor, ctx.params.object));
+  route("PUT", "/objects/:object/access-rule", async (ctx, store, { scope, actor }) => {
+    const body = z.object({ revision: z.number().int().nonnegative(), rule: BackOfficeAccessRuleSchema }).parse(await input(ctx));
+    const model = modelWithAccessRule(store.model(scope), ctx.params.object, body.rule);
+    if (scope === "local") store.saveModel(scope, actor, model, body.revision);
+    else {
+      if (!actor.admin) throw new ApiError(403, "back_office_access_rule", "Only firm administrators can change who sees new records.");
+      store.requireAccount(scope, actor);
+      const snapshot = await backOfficePlatform(options.config, [{ id: randomUUID(), kind: "model", baseRevision: body.revision, schemaRevision: body.revision, data: model }], actor.principalKey);
+      const replicaId = store.receive(scope, snapshot, actor);
+      if (replicaId) actor.replicaId = replicaId;
+      if (snapshot.conflicts.length) throw new ApiError(409, "back_office_model", snapshot.conflicts[0].message);
+    }
+    return accessRuleState(store, scope, actor, ctx.params.object);
+  });
+  // "Apply to existing": `apply: false` counts first (`changed`, and of those `privateToOthers`).
+  route("POST", "/objects/:object/access-rule/apply", async (ctx, store, { scope, actor }) => {
+    const { apply } = z.object({ apply: z.boolean() }).parse(await input(ctx));
+    if (scope === "local") return store.applyAccessRule(scope, actor, ctx.params.object, apply);
+    const result = await firmAccessRule(options.config, actor, { objectId: ctx.params.object, rule: accessRuleState(store, scope, actor, ctx.params.object).rule, apply });
+    if (result.applied) {
+      await syncBackOffice(options.config);
+      await refreshBackOfficeActor(options.config, scope, actor);
+    }
+    return result;
   });
   route("POST", "/views", async (ctx, store, { scope, actor }) => ({
     view: store.saveView(scope, actor, await input(ctx)),

@@ -39,10 +39,22 @@ import {
   validateBackOfficeValues,
   validateBackOfficeView,
   visibleBackOfficeRecord,
+  accessRulesChanged,
+  backOfficeNewSharing,
+  backOfficeRecordRole,
+  backOfficeRoleAllows,
+  backOfficeSharing,
+  BackOfficeSharingSchema,
+  sameBackOfficeSharing,
+  withBackOfficeSharing,
+  withKnownAccessRules,
   upgradeBackOfficeModel,
   upgradeBackOfficeRecord,
   upgradeBackOfficeView,
+  type BackOfficeAccessLookup,
+  type BackOfficeAccessRole,
   type BackOfficeActor,
+  type BackOfficeSharing,
   type BackOfficeChange,
   type BackOfficeModel,
   type BackOfficeRecord,
@@ -113,7 +125,14 @@ const inputRecord = z.object({
   archived: z.boolean().optional(),
   access: z.enum(["org", "members"]).optional(),
   members: z.array(z.string()).max(500).optional(),
+  /** The record's sharing (docs/back-office.md, "Access"); `access` and `members` say the same the old way. */
+  sharing: BackOfficeSharingSchema.optional(),
 });
+/** Whether two sharings say the same as `access` and `members`. */
+function sameLegacySharing(a: BackOfficeSharing, b: BackOfficeSharing) {
+  const legacy = (sharing: BackOfficeSharing) => { const { access, members } = withBackOfficeSharing({ access: "org", members: [] }, sharing); return { access, members: [...members].sort() }; };
+  return canonicalBackOfficeAudit(legacy(a)) === canonicalBackOfficeAudit(legacy(b));
+}
 function conflict(
   message = "This edit conflicts with a newer change.",
 ): never {
@@ -327,7 +346,7 @@ export class BackOfficeStore {
     this.requireIdentity(scope, actor);
     if (scope === "local" || !actor.principalKey) return;
     const current = this.cachedPolicyActor(scope);
-    if (!current || (actor.model && !current.model) || (actor.edit && !current.edit) || (actor.finance && !current.finance))
+    if (!current || (actor.model && !current.model) || (actor.edit && !current.edit) || (actor.finance && !current.finance) || (actor.admin && !current.admin))
       throw new ApiError(403, "back_office_permissions_changed", "Your current permissions do not allow this action.");
   }
   private cachedPolicyActor(scope: string): BackOfficeActor | null {
@@ -343,7 +362,7 @@ export class BackOfficeStore {
     return value?.enabled ? { userId: account.userId, principalKey: account.principalKey,
       model: admin || value.modelEditors.includes(account.userId),
       edit: admin || value.directoryEditors.includes(account.userId),
-      finance: value.billingMembers.includes(account.userId),
+      finance: value.billingMembers.includes(account.userId), admin,
     } : null;
   }
   currentCachedActor(scope: string): BackOfficeActor | null {
@@ -523,6 +542,7 @@ export class BackOfficeStore {
         sourceId: changedMetadata.includes("sourceId") ? record.sourceId : undefined,
         access: changedMetadata.includes("sharing") ? record.access : "org",
         members: changedMetadata.includes("sharing") ? record.members : [],
+        sharing: changedMetadata.includes("sharing") ? record.sharing : undefined,
       };
     }
     const change: BackOfficeChange = {
@@ -555,14 +575,21 @@ export class BackOfficeStore {
       ? BackOfficeRecordSchema.parse(JSON.parse(row.data))
       : null;
   }
-  canRead(scope: string, record: BackOfficeRecord, actor: BackOfficeActor) {
-    if (!visibleBackOfficeRecord(record, actor)) return false;
-    const matter = record.values.matter;
-    if (typeof matter === "string" && matter !== record.id) {
-      const parent = this.raw(scope, matter);
-      if (!parent || !visibleBackOfficeRecord(parent, actor)) return false;
-    }
-    return true;
+  /** The records this computer holds, as access is decided with them (backOfficeRecordRole). */
+  accessLookup(scope: string): BackOfficeAccessLookup {
+    return {
+      record: id => this.raw(scope, id) ?? undefined,
+      linking: (objectId, fieldId, id) => this.db.all(
+        "SELECT data FROM bo_records r WHERE scope=? AND object_id=? AND EXISTS (SELECT 1 FROM json_each(r.data,'$.values.'||?) WHERE value=?)",
+        [scope, objectId, fieldId, id]).map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data)))),
+    };
+  }
+  /** The actor's role on a record here (null: they cannot read it). */
+  role(scope: string, record: BackOfficeRecord, actor: BackOfficeActor, model = this.model(scope)): BackOfficeAccessRole | null {
+    return backOfficeRecordRole(record, actor, model, this.accessLookup(scope));
+  }
+  canRead(scope: string, record: BackOfficeRecord, actor: BackOfficeActor, model?: BackOfficeModel) {
+    return this.role(scope, record, actor, model) !== null;
   }
   records(
     scope: string,
@@ -587,7 +614,7 @@ export class BackOfficeStore {
         return object &&
           !object.archived &&
           Boolean(record.archivedAt) === archived &&
-          this.canRead(scope, record, actor)
+          this.canRead(scope, record, actor, model)
           ? [readableBackOfficeRecord(record, object, actor)]
           : [];
       });
@@ -639,9 +666,10 @@ export class BackOfficeStore {
             "back_office_record",
             "The record is unavailable.",
           );
+        const role = existing ? this.role(scope, existing, actor, model) : null;
         if (
           existing &&
-          (!this.canRead(scope, existing, actor) ||
+          (!role ||
             existing.objectId !== object.id)
         )
           throw new ApiError(
@@ -649,6 +677,18 @@ export class BackOfficeStore {
             "back_office_record",
             "The record is unavailable.",
           );
+        // The sharing asked for: the entries, or `access` and `members` the old way; a new record gets its type's rule.
+        // `access` and `members` that differ from the entries sent with them (a whole record sent back changed) win.
+        const legacy = parsed.access !== undefined || parsed.members !== undefined;
+        const old = legacy ? backOfficeSharing({ access: parsed.access ?? existing?.access ?? "org", members: parsed.members ?? existing?.members ?? [] }) : undefined;
+        const asked = parsed.sharing && (!old || sameLegacySharing(parsed.sharing, old)) ? parsed.sharing : old;
+        const sharing = asked ?? (existing ? undefined : backOfficeNewSharing(object));
+        const sharingChanged = Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
+        const archiving = Boolean(existing && parsed.archived !== undefined && parsed.archived !== Boolean(existing.archivedAt));
+        if ((sharingChanged || archiving) && !backOfficeRoleAllows(role, "manage"))
+          throw new ApiError(403, "back_office_access", "Only people who manage this record can change its sharing or archive it.");
+        if (existing && Object.keys(parsed.values).length && !backOfficeRoleAllows(role, "edit"))
+          throw new ApiError(403, "back_office_forbidden", "This record is shared with you to view only.");
         if (object.id === "timeEntries" && scope !== "local") {
           const memberFor = (contact: BackOfficeRecord["values"][string] | undefined) =>
             typeof contact === "string" ? timeMemberUserId(scope, this.raw(scope, contact)) : undefined;
@@ -668,8 +708,7 @@ export class BackOfficeStore {
           throw new ApiError(409,"timesheet_managed","Edit this entry in Timesheets to preserve its reviewed revision.");
         if (parsed.create && existing) {
           if (parsed.revision === 0 && existing.revision === 1 && existing.ownerId === actor.userId &&
-              parsed.sourceId === undefined && existing.sourceId == null && existing.access === (parsed.access ?? "org") &&
-              canonicalBackOfficeAudit(existing.members) === canonicalBackOfficeAudit(parsed.members ?? []) &&
+              parsed.sourceId === undefined && existing.sourceId == null && sameBackOfficeSharing(backOfficeSharing(existing), asked ?? backOfficeNewSharing(object)) &&
               parsed.archived === undefined && !existing.archivedAt &&
               canonicalBackOfficeAudit(existing.values) === canonicalBackOfficeAudit({ ...defaultBackOfficeValues(object), ...parsed.values }))
             return readableBackOfficeRecord(existing, object, actor);
@@ -684,23 +723,9 @@ export class BackOfficeStore {
         }
         const revision = existing?.revision ?? 0;
         const mergeable = existing && parsed.revision > 0 && parsed.revision <= revision &&
-          !parsed.create && parsed.sourceId === undefined && parsed.access === undefined && parsed.members === undefined &&
+          !parsed.create && parsed.sourceId === undefined && !legacy && parsed.sharing === undefined &&
           (parsed.expectedValues !== undefined || (parsed.archived !== undefined && !Object.keys(parsed.values).length));
         if (revision !== parsed.revision && !mergeable) conflict();
-        if (
-          existing &&
-          ((parsed.access !== undefined && parsed.access !== existing.access) ||
-            (parsed.members !== undefined &&
-              JSON.stringify(parsed.members) !==
-                JSON.stringify(existing.members))) &&
-          existing.ownerId !== actor.userId &&
-          !actor.model
-        )
-          throw new ApiError(
-            403,
-            "back_office_access",
-            "Only the owner or a model administrator can change sharing.",
-          );
         const recordId = existing?.id ?? parsed.id ?? randomUUID();
         const values = { ...(existing ? existing.values : defaultBackOfficeValues(object)) };
         for (const [id, raw] of Object.entries(parsed.values)) {
@@ -752,7 +777,7 @@ export class BackOfficeStore {
                 !related ||
                 related.archivedAt ||
                 related.objectId !== field.target ||
-                !this.canRead(scope, related, actor)
+                !this.canRead(scope, related, actor, model)
               )
                 throw new ApiError(
                   400,
@@ -813,7 +838,7 @@ export class BackOfficeStore {
             "This project and matter are already linked, or the matter is missing.",
           );
         const now = new Date().toISOString();
-        const record = BackOfficeRecordSchema.parse({
+        const saved = BackOfficeRecordSchema.parse({
           ...existing,
           id: recordId,
           objectId: object.id,
@@ -825,8 +850,6 @@ export class BackOfficeStore {
           revision: revision + 1,
           schemaRevision: model.revision,
           ownerId: existing?.ownerId ?? actor.userId,
-          access: parsed.access ?? existing?.access ?? "org",
-          members: parsed.members ?? existing?.members ?? [],
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
           archivedAt:
@@ -836,6 +859,7 @@ export class BackOfficeStore {
                 ? now
                 : null,
         });
+        const record = sharing && (!existing || sharingChanged) ? withBackOfficeSharing(saved, sharing) : saved;
         this.db.run(
           "INSERT INTO bo_records VALUES(?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data",
           [scope, record.id, record.objectId, JSON.stringify(record)],
@@ -854,9 +878,7 @@ export class BackOfficeStore {
         const changedMetadata: NonNullable<BackOfficeChange["changedMetadata"]> = [];
         if (parsed.sourceId !== undefined && parsed.sourceId !== existing?.sourceId)
           changedMetadata.push("sourceId");
-        if ((parsed.access !== undefined && parsed.access !== existing?.access) ||
-          (parsed.members !== undefined && JSON.stringify(parsed.members) !== JSON.stringify(existing?.members)))
-          changedMetadata.push("sharing");
+        if (sharingChanged) changedMetadata.push("sharing");
         if (parsed.archived !== undefined && parsed.archived !== Boolean(existing?.archivedAt))
           changedMetadata.push("archive");
         this.enqueue(
@@ -954,7 +976,7 @@ export class BackOfficeStore {
         "back_office_model",
         "Only model administrators can change the data model.",
       );
-    const candidate = BackOfficeModelSchema.parse(input);
+    const parsed = BackOfficeModelSchema.parse(input);
     return this.transaction(
       () => {
         this.requireAccount(scope, actor);
@@ -963,6 +985,10 @@ export class BackOfficeStore {
           conflict(
             "The data model changed while you were editing.",
           );
+        // A type sent without its rule keeps it; changing one is for firm admins (in `local`, the user).
+        const candidate = withKnownAccessRules(current, parsed);
+        if (scope !== "local" && !actor.admin && accessRulesChanged(current, candidate))
+          throw new ApiError(403, "back_office_access_rule", "Only firm administrators can change who sees new records.");
         this.requireModelSupport(scope, candidate);
         try {
           assertModelChange(current, candidate);
@@ -1018,6 +1044,29 @@ export class BackOfficeStore {
       },
       { actor, action: "model.update" },
     );
+  }
+  /**
+   * "Apply to existing" in this computer's own directory (the firm does it for its
+   * own: firmAccessRule): every record of the type gets what its rule gives a new
+   * one, owners kept, or only counted (`apply: false`).
+   */
+  applyAccessRule(scope: string, actor: BackOfficeActor, objectId: string, apply: boolean) {
+    if (scope !== "local") throw new ApiError(409, "back_office_access_rule", "Your firm applies rules to its records.");
+    return this.transaction(() => {
+      const object = this.model(scope).objects.find(item => item.id === objectId && !item.archived);
+      if (!object) throw new ApiError(404, "back_office_object", "The object is unavailable.");
+      const sharing = backOfficeNewSharing(object), now = new Date().toISOString();
+      const changed = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id=?", [scope, objectId])
+        .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))))
+        .filter(record => !sameBackOfficeSharing(backOfficeSharing(record), sharing));
+      const privateToOthers = changed.filter(record => record.ownerId !== actor.userId && !backOfficeSharing(record).entries.some(entry => entry.kind === "firm")).length;
+      if (apply) for (const record of changed) {
+        const next = withBackOfficeSharing({ ...record, revision: record.revision + 1, updatedAt: now }, sharing);
+        this.db.run("UPDATE bo_records SET data=? WHERE scope=? AND id=?", [JSON.stringify(next), scope, record.id]);
+        this.audit(scope, actor, "record.update", record.id, { before: record, after: next });
+      }
+      return { changed: changed.length, privateToOthers, applied: apply };
+    }, { actor, action: "access.apply-rule" });
   }
   views(scope: string): BackOfficeView[] {
     return this.db
@@ -1333,6 +1382,7 @@ export class BackOfficeStore {
             sourceId: metadata?.includes("sourceId") ? draft.sourceId : projected.sourceId,
             access: metadata?.includes("sharing") ? draft.access : projected.access,
             members: metadata?.includes("sharing") ? draft.members : projected.members,
+            sharing: metadata?.includes("sharing") ? draft.sharing : projected.sharing,
             archivedAt: metadata?.includes("archive") ? draft.archivedAt : projected.archivedAt,
           };
         }
@@ -1340,7 +1390,8 @@ export class BackOfficeStore {
         // present in the authorized projection. That is not an access change.
         if (previous && (Object.keys(previous.values).some(id => !(id in projected.values)) ||
             previous.fieldPreviews?.some(field => !projected.fieldPreviews?.some(next => next.id === field.id)) ||
-            previous.access !== record.access || previous.ownerId !== record.ownerId || canonicalBackOfficeAudit(previous.members) !== canonicalBackOfficeAudit(record.members))) revoked = true;
+            previous.access !== record.access || previous.ownerId !== record.ownerId || canonicalBackOfficeAudit(previous.members) !== canonicalBackOfficeAudit(record.members) ||
+            !sameBackOfficeSharing(backOfficeSharing(previous), backOfficeSharing(record)))) revoked = true;
         if (previous && JSON.stringify(previous) === JSON.stringify(projected)) continue;
         if (incremental) changedIds.push(record.id);
         this.db.run(
@@ -1411,7 +1462,7 @@ export class BackOfficeStore {
     const same = (a: BackOfficeValue | undefined, b: BackOfficeValue | undefined) => canonicalBackOfficeAudit(a ?? null) === canonicalBackOfficeAudit(b ?? null);
     return (change.changedFields ?? []).every(id => same(remote.values[id], draft.values[id])) &&
       (change.changedMetadata ?? []).every(key => key === "archive" ? Boolean(remote.archivedAt) === Boolean(draft.archivedAt)
-        : key === "sharing" ? remote.access === draft.access && same(remote.members, draft.members) : remote.sourceId === draft.sourceId);
+        : key === "sharing" ? sameBackOfficeSharing(backOfficeSharing(remote), backOfficeSharing(draft)) : remote.sourceId === draft.sourceId);
   }
 
   /** Current permissions also apply to cached values and copied proposal data. */
@@ -1443,7 +1494,7 @@ export class BackOfficeStore {
       const records = rows.map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
       for (const record of records) {
         const object = model.objects.find(object => object.id === record.objectId);
-        if (!object || !this.canRead(scope, record, actor)) {
+        if (!object || !this.canRead(scope, record, actor, model)) {
           this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, record.id]);
           revoked = true;
           continue;
@@ -1458,7 +1509,7 @@ export class BackOfficeStore {
       // Saved filters only require membership checks for IDs they reference.
       const readableIds = { has: (id: string) => {
         const record = this.raw(scope, id);
-        return !!record && this.canRead(scope, record, actor);
+        return !!record && this.canRead(scope, record, actor, model);
       } };
       for (const entry of this.pending(scope, 0, actor)) {
         const change = entry.change;
@@ -1497,13 +1548,14 @@ export class BackOfficeStore {
           if (field?.type !== "relation" || value === null) return true;
           return (Array.isArray(value) ? value : [value]).every(id => {
             const related = typeof id === "string" ? this.raw(scope, id) : null;
-            return related && this.canRead(scope, related, actor);
+            return related && this.canRead(scope, related, actor, model);
           });
         }));
         const reduced = canonicalBackOfficeAudit(record.values) !== canonicalBackOfficeAudit(filtered);
         const next = { ...change, changedFields: Object.keys(filtered), data: { ...record, values: filtered,
           sourceId: current || change.baseRevision === 0 ? record.sourceId : undefined,
           members: current || change.baseRevision === 0 ? record.members : [],
+          sharing: current || change.baseRevision === 0 ? record.sharing : undefined,
         } };
         const blocked = reduced || (!current && change.baseRevision > 0) || !actor.edit;
         if (JSON.stringify(next) !== JSON.stringify(change) || (blocked && !entry.error))
@@ -1561,7 +1613,7 @@ export class BackOfficeStore {
           const field = object?.fields.find(field => field.id === id);
           return authored.has(id) && field?.visibility === "normal" && field.type !== "file" && field.type !== "relation" && !["feeAgreements", "billingItems", "invoices"].includes(record.objectId);
         }));
-        this.db.run("UPDATE bo_outbox SET data=? WHERE scope=? AND id=?", [JSON.stringify({ ...change, changedFields: Object.keys(values), changedMetadata: [], data: { ...record, values, sourceId: undefined, members: [], access: "org" } }), scope, change.id]);
+        this.db.run("UPDATE bo_outbox SET data=? WHERE scope=? AND id=?", [JSON.stringify({ ...change, changedFields: Object.keys(values), changedMetadata: [], data: { ...record, values, sourceId: undefined, members: [], access: "org", sharing: undefined } }), scope, change.id]);
       }
       for (const table of ["bo_records", "bo_models", "bo_views"])
         this.db.run(`DELETE FROM ${table} WHERE scope=?`, [scope]);
@@ -1734,6 +1786,7 @@ export class BackOfficeStore {
       if (!metadata || metadata.includes("sharing")) {
         record.access = proposed.access;
         record.members = proposed.members;
+        record.sharing = proposed.sharing;
       }
       if (!metadata || metadata.includes("archive")) record.archivedAt = proposed.archivedAt;
     }

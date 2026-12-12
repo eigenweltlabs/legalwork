@@ -35,6 +35,7 @@ export async function backOfficeAccess(
       model: admin || value.modelEditors.includes(account.userId),
       edit: admin || value.directoryEditors.includes(account.userId),
       finance: value.billingMembers.includes(account.userId),
+      admin,
     };
     const store = team ? await backOfficeStore(config) : await existingBackOfficeStore(config);
     if (store) {
@@ -47,7 +48,7 @@ export async function backOfficeAccess(
     }
   }
   if (!team)
-    return { scope: "local", actor: { userId: "local", model: true, edit: true, finance: true }, sharingAllowed: false };
+    return { scope: "local", actor: { userId: "local", model: true, edit: true, finance: true, admin: true }, sharingAllowed: false };
   if (!account || !active || !principalKey)
     throw new ApiError(403, "back_office_firm", "Sign in to your firm to open team records.");
   if (!actor)
