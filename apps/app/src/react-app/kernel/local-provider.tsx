@@ -52,6 +52,11 @@ export type LocalPreferences = {
    * as 0 and get the current default applied once.
    */
   showThinkingDefaultVersion: number;
+  /**
+   * After a reply, ask the chat model for a short follow-up and show it in the
+   * empty message box. Each suggestion is one more model request.
+   */
+  promptSuggestions: boolean;
   /** When to exclude the window from screen shares / recordings. */
   hideAppMode: HideAppMode;
   modelVariant: string | null;
@@ -118,6 +123,7 @@ const INITIAL_PREFS: LocalPreferences = {
   // 0, not the current version: readPersisted fills missing fields from here,
   // so an older store must still look "behind" for applyShowThinkingDefault.
   showThinkingDefaultVersion: 0,
+  promptSuggestions: true,
   hideAppMode: "recording",
   modelVariant: null,
   defaultModel: null,

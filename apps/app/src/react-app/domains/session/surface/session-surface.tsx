@@ -114,6 +114,7 @@ import { useReactRenderWatchdog } from "@/react-app/shell/react-render-watchdog"
 import { SessionDebugPanel } from "./debug-panel";
 import { deriveRenderedSessionMessages, resolveRenderedSessionSnapshot } from "./session-render-state";
 import { useLocal } from "@/react-app/kernel/local-provider";
+import { useOrgPolicy } from "@/react-app/domains/connections/org-policy";
 import { useRecorderStore } from "@/react-app/domains/recorder/recorder-store";
 import { parseWorkspaceAttachmentMention, createWorkspaceAttachmentMention, uploadWorkspaceAttachment, referenceWorkspaceFile } from "./composer/workspace-attachment";
 import { deriveSessionRenderModel } from "@/react-app/domains/session/sync/transition-controller";
@@ -1039,10 +1040,14 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const steeringIds = useMemo(() => assistantSteeringIds(outgoingMessages, outgoingScope), [outgoingMessages, outgoingScope]);
   const visibleQueuedDrafts = useMemo(() => steeringIds.size ? queuedDrafts.filter(item => !steeringIds.has(item.id)) : queuedDrafts, [queuedDrafts, steeringIds]);
   const queryClient = useQueryClient();
+  // Settings → Customization, or the firm's policy. Off: no suggestion is asked for
+  // (session-sync generates only for a chat that subscribes) and none is shown.
+  const firmPromptSuggestions = useOrgPolicy("chat.promptSuggestions");
+  const promptSuggestionsOn = firmPromptSuggestions ? firmPromptSuggestions.value : local.prefs.promptSuggestions;
   const { data: promptSuggestion } = useQuery<PromptSuggestion | null>({
     queryKey: promptSuggestionKey(props.workspaceId, props.sessionId),
     queryFn: skipToken,
-    subscribed: props.active !== false && !onboardingNeeded,
+    subscribed: promptSuggestionsOn && props.active !== false && !onboardingNeeded,
     gcTime: Infinity,
   });
   const openTargets = useMemo(() => deriveOpenTargets(history.messages), [history.messages]);
@@ -2259,7 +2264,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
           assistantName={props.assistantDate ? props.assistantName ?? t("assistant.title") : undefined}
           active={props.active}
           draft={draft}
-          suggestion={props.active !== false && !onboardingNeeded && !props.activePermission && !props.activeQuestion ? promptSuggestion?.text ?? undefined : undefined}
+          suggestion={promptSuggestionsOn && props.active !== false && !onboardingNeeded && !props.activePermission && !props.activeQuestion ? promptSuggestion?.text ?? undefined : undefined}
           onAcceptSuggestion={(text) => acceptPromptSuggestion(props.workspaceId, props.sessionId, text)}
           onDismissSuggestion={handleDismissPromptSuggestion}
           mentions={mentions}

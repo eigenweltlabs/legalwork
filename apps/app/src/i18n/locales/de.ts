@@ -5575,6 +5575,8 @@ const de = {
   "settings.sandbox_requires_desktop": "Die Sandbox-Prüfung erfordert die Desktop-App",
   "settings.search_models": "Modelle durchsuchen…",
   "settings.send_feedback": "Feedback senden",
+  "settings.prompt_suggestions": "Folgenachrichten vorschlagen",
+  "settings.prompt_suggestions_desc": "Schlägt nach einer Antwort eine kurze nächste Nachricht im leeren Eingabefeld vor. Jeder Vorschlag ist eine zusätzliche Anfrage an das Chat-Modell.",
   "settings.show_model_reasoning": "Denkprozess des Modells anzeigen",
   "settings.show_model_reasoning_desc":
     "Denkprotokolle in der Oberfläche aufklappen, wenn ein Modell sie bereitstellt.",
@@ -9198,6 +9200,8 @@ const de = {
   "org_policy.set_tools_bash": "Die Berechtigung für Computerbefehle wurde von Ihrem Admin festgelegt.",
   "org_policy.set_tools_edit_bash": "Die Berechtigungen zum Bearbeiten von Dateien und für Computerbefehle wurden von Ihrem Admin festgelegt.",
   "org_policy.set_folders": "Der Zugriff auf Ordner außerhalb des Workspace wurde von Ihrem Admin festgelegt.",
+  "org_policy.prompt_suggestions_on": "Vorschläge für Folgenachrichten wurden von Ihrem Admin aktiviert.",
+  "org_policy.prompt_suggestions_off": "Vorschläge für Folgenachrichten wurden von Ihrem Admin deaktiviert.",
   "org_policy.auto_check_on": "Die automatische Suche nach Updates wurde von Ihrem Admin aktiviert.",
   "org_policy.auto_check_off": "Die automatische Suche nach Updates wurde von Ihrem Admin deaktiviert.",
   "org_policy.auto_download_on": "Das automatische Herunterladen von Updates wurde von Ihrem Admin aktiviert.",

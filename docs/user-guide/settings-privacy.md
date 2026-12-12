@@ -15,7 +15,7 @@ Open **Settings** using the gear at the bottom left, directly above your account
 | Personalisation | Custom instruction additions, response personality and deletion of legacy local memories. |
 | Notifications | Task arrivals, due/overdue reminders, notification scope and system/badge delivery. |
 | Tool Permissions | Which tool actions may proceed automatically or require approval, across workspaces. |
-| Customization | App language, task suggestions and display of reasoning. Appearance, project defaults, branding and new-window choices depend on the build. |
+| Customization | App language, task suggestions, follow-up suggestions and display of reasoning. Appearance, project defaults, branding and new-window choices depend on the build. |
 | Secrets | Browser passwords and environment variables for services and integrations. |
 | Privacy | Usage analytics and online model-catalog updates. |
 | Updates | Version/channel, update checks, download and install/restart controls. |
