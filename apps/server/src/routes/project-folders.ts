@@ -1,4 +1,5 @@
 import { workspaceContentPath } from "../project-storage.js";
+import { readProjectRecord } from "../back-office/project-records.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
@@ -196,6 +197,8 @@ export function registerProjectFolderRoutes(options: {
     return jsonResponse({
       projectId: workspace.id, name: workspace.displayName?.trim() || workspace.name,
       revision: details.revision, fields: details.fields,
+      // The project's Back Office record: its matters, clients and the fields the firm gave every project.
+      record: await readProjectRecord(config, details.projectId).catch(() => null),
       localFolder: workspaceContentPath(workspace),
       ...(folders.length ? { folders, notesFolder: join(workspace.path, "Notes") } : {}),
       ...(connected.length ? { connectedFolders: connected } : {}),

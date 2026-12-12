@@ -26,7 +26,7 @@ Project creation accepts an optional `matters: {directoryId, recordIds}` on the 
 
 ## Record index
 
-Both stores keep what each record's JSON says about its links, access, owner and dates as rows beside it, for later access rules, matter–project links, queries and sync by container. A matter's projects are read from them (`matterProjects` in `project-records.ts`); nothing else reads them yet. The JSON stays the source; the index is derived and can always be rebuilt from it.
+Both stores keep what each record's JSON says about its links, access, owner and dates as rows beside it, for later access rules, matter–project links, queries and sync by container. A matter's or client's projects are read from them (`linkedProjects` in `project-records.ts`, which the record page of a matter or client lists); nothing else reads them yet. The JSON stays the source; the index is derived and can always be rebuilt from it.
 
 - Relations: one row per link (record, field, target record), indexed both ways. A field counts while the model calls it a relation, so a model change re-indexes the directory.
 - Access: one row per entry (record, kind `user`, `group` or `firm`, principal, role `view`, `edit` or `manage`). Today's `access: "org"` is a `firm` entry, each of `members` a `user` entry, all with `edit`.
@@ -47,6 +47,10 @@ Template 9 adds the protected `projects` type: every project is one of its recor
 - A refused change to a project record is never a conflict to resolve: the firm's record wins (another computer made it first, or edited since) and the project follows it. Two computers making the same record thus end with one.
 - A project taken off the list archives its record, unless it is a firm record of a project the firm keeps. Added again, the record is restored.
 - A firm whose data service is still at template 7 has no `projects` type: there, project.json stays the only source until it upgrades (its next sync does).
+- In Back Office the Projects table edits records only. Creating, archiving or restoring a project record there is refused (`back_office_project_record`, also in batches); the screens offer neither, and its record panel opens the project instead (or says it is not on this computer). A record comes with its project and goes with it.
+- A matter's record page lists its projects, a client's those whose Clients name it (`GET /back-office/linked-projects/:id`, from the record index, each with its project on this computer or `null`). A project not on this computer opens its record.
+- Project Home shows the details as before, plus the record's fields its details lack: fields the firm added to the type (model editor), and Matters or Clients linked in Back Office that no detail shows. Each linked matter shows its file number and clients, read-only, with a way to the matter: those details live on the matter.
+- Agent: `legalwork_project_get_details` returns the record (`record`, null without one), `legalwork_project_back_office_context` the record (`project`) and what its relations link to. A matter's projects are a query on `projects` (`matters` contains the matter).
 
 ## Team sync
 

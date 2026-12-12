@@ -13,7 +13,7 @@ import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
-import { archiveProjectRecord, matterProjects, saveProjectRecordEdit, syncProjectRecord } from "./project-records.js";
+import { archiveProjectRecord, linkedProjects, saveProjectRecordEdit, syncProjectRecord } from "./project-records.js";
 import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSnapshot } from "./schema.js";
 import { BackOfficeStore, backOfficeStore, closeBackOfficeStoreForTests } from "./store.js";
 import { cancelScheduledBackOfficeSync } from "./sync.js";
@@ -69,7 +69,7 @@ test("a new project is one record holding its details; what has no place there s
   await syncProjectRecord(config, akte);
   await syncProjectRecord(config, akte);
   expect(projects(store).map(record => [record.id, record.revision])).toEqual([[details.projectId ?? "", revision ?? 0]]);
-  expect(matterProjects(store, "local", LOCAL, matter.id).map(record => record.id)).toEqual([details.projectId ?? ""]);
+  expect(linkedProjects(store, "local", LOCAL, matter.id).map(record => record.id)).toEqual([details.projectId ?? ""]);
 });
 
 test("an existing project gets its id and record once; its legacy projectLinks rows join its matters", async () => {

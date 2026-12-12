@@ -54,7 +54,7 @@ import {
 import { verifyBackOfficeHistoryExport } from "./history-export.js";
 import { workspaceContentPath } from "../project-storage-paths.js";
 import { readProjectDetails } from "../project-store.js";
-import { syncProjectRecords } from "./project-records.js";
+import { linkedProjects, localProjectWorkspaces, syncProjectRecords } from "./project-records.js";
 import { appRefused, requestAppGrant, type AppGrant } from "../apps/access.js";
 
 /**
@@ -64,6 +64,10 @@ import { appRefused, requestAppGrant, type AppGrant } from "../apps/access.js";
  */
 const APP_ROUTES = new Set(["GET ", "GET /record-page", "GET /records/:object", "POST /records"]);
 
+
+/** Projects records are made, archived and restored with their projects, never on their own (docs/back-office.md, "Project records"). */
+const projectRecordRefused = () => new ApiError(400, "back_office_project_record",
+  "A project's record is created with its project (Projects > Create project) and removed with it. Here you can change its fields.");
 
 function recordDigest(record: BackOfficeRecord) {
   return createHash("sha256").update(JSON.stringify(record)).digest("hex");
@@ -408,6 +412,10 @@ export function registerBackOfficeRoutes(options: {
       throw new ApiError(409, "back_office_directory_changed", "These changes could not be saved with the current account.");
     if (expectedReplicaId !== undefined && actor.replicaId !== expectedReplicaId)
       throw new ApiError(409, "back_office_replica_changed", "The directory is updating.");
+    // A project's record comes and goes with its project (project-records.ts): here its fields are edited, nothing more.
+    const project = typeof body.id === "string" ? store.raw(scope, body.id) : null;
+    if (body.objectId === "projects" && (project?.objectId !== "projects" || body.create === true || body.archived !== undefined))
+      throw projectRecordRefused();
     const memberId = timekeeperUserId === undefined ? undefined : z.string().min(1).max(200).parse(timekeeperUserId);
     const existing = body.objectId === "timeEntries" && typeof body.id === "string" ? store.raw(scope, body.id) : null;
     if (body.objectId === "timeEntries" && body.archived === true) {
@@ -491,6 +499,7 @@ export function registerBackOfficeRoutes(options: {
         try {
           if (ids.has(record.id)) throw new ApiError(400, "back_office_duplicate_id", "This ID occurs twice in the batch.");
           if (isInternalBackOfficeObject(record.objectId)) throw new ApiError(400, "back_office_object", "Internal objects cannot be imported.");
+          if (record.objectId === "projects") throw projectRecordRefused();
           store.saveRecord(scope, actor, { ...record, create: true, revision: 0 });
           ids.add(record.id);
         } catch (error) {
@@ -836,6 +845,15 @@ export function registerBackOfficeRoutes(options: {
     changeNativeLinks(store,access,await nativeSources(options.config, body),body,body.add,body.remove);
     return { saved:true };
   });
+  // A matter's or client's projects (its record: the project itself), each with its project on this computer, if any.
+  route("GET", "/linked-projects/:id", async (ctx, store, { scope, actor }) => {
+    const record = store.raw(scope, ctx.params.id);
+    if (!record || !store.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record_missing", "This record is unavailable.");
+    const field = record.objectId === "matters" ? "matters" : record.objectId === "clients" ? "clients" : null;
+    const projects = field ? linkedProjects(store, scope, actor, record.id, field) : record.objectId === "projects" ? [record] : [];
+    const local = await localProjectWorkspaces(options.config);
+    return { projects: projects.map(project => ({ id: project.id, name: String(project.values.name ?? ""), workspaceId: local.get(project.id) ?? null })) };
+  });
   route("GET", "/projects", async () => ({
     projects: options.config.workspaces.map((workspace) => ({
       id: workspace.id,
@@ -853,7 +871,7 @@ export function registerBackOfficeRoutes(options: {
       const workspace = await options.resolveWorkspace(options.config, ctx.params.id);
       const details = await readProjectDetails(workspace.path);
       const team = ctx.url.searchParams.get("scope") === "team" ? true : ctx.url.searchParams.get("scope") === "local" ? false : undefined;
-      return options.jsonResponse(projectBackOfficeReferences(await projectReferenceDirectory(options.config, team), details.fields));
+      return options.jsonResponse(projectBackOfficeReferences(await projectReferenceDirectory(options.config, team), details.fields, details.projectId));
     },
   );
 }

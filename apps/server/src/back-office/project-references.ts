@@ -66,15 +66,20 @@ export async function projectReferenceOptions(config: ServerConfig, field: Refer
   };
 }
 
-/** Resolve identities with current directory permissions, never copied record names. */
-export function projectBackOfficeReferences(context: Awaited<ReturnType<typeof projectReferenceDirectory>>, projectFields: ProjectField[]) {
+/**
+ * Resolve identities with current directory permissions, never copied record names.
+ * With the project's record id, its record (`project`) and what its relations link
+ * to (its matters, clients and any relation the firm added) are part of it.
+ */
+export function projectBackOfficeReferences(context: Awaited<ReturnType<typeof projectReferenceDirectory>>, projectFields: ProjectField[], projectId?: string) {
   context.store.requireAccount(context.scope, context.actor);
   const fields = projectFields.flatMap(field => field.type === "backoffice" && field.value?.directoryId === context.directoryId && !isInternalBackOfficeObject(field.objectId)
     ? [{ id: field.id, label: field.label, objectId: field.objectId, records: context.records.filter(record => record.objectId === field.objectId && field.value?.recordIds.includes(record.id)) }] : []);
+  const project = context.records.find(record => record.id === projectId && record.objectId === "projects") ?? null;
   const records = [...new Map(fields.flatMap(field => field.records).map(record => [record.id, record])).values()];
   const available = new Map(context.records.map(record => [record.id, record]));
-  const seen = new Set(records.map(record => record.id));
-  for (const record of records) {
+  const seen = new Set([...records.map(record => record.id), ...(project ? [project.id] : [])]);
+  const follow = (record: (typeof records)[number]) => {
     const object = context.model.objects.find(object => object.id === record.objectId);
     for (const field of object?.fields ?? []) {
       if (field.type !== "relation" || !field.target || isInternalBackOfficeObject(field.target)
@@ -88,6 +93,8 @@ export function projectBackOfficeReferences(context: Awaited<ReturnType<typeof p
         seen.add(id); records.push(related);
       }
     }
-  }
-  return { directoryId: context.directoryId, fields, records, matters: records.filter(record => record.objectId === "matters"), clients: records.filter(record => record.objectId === "clients") };
+  };
+  if (project) follow(project);
+  for (const record of records) follow(record);
+  return { directoryId: context.directoryId, project, fields, records, matters: records.filter(record => record.objectId === "matters"), clients: records.filter(record => record.objectId === "clients") };
 }

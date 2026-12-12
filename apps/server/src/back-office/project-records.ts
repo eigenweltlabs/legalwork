@@ -15,7 +15,7 @@ import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
 import { scheduleBackOfficeSync } from "./sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
-import { canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
+import { backOfficeRecordUrl, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 
 const PROJECTS = "projects";
 /** The `projectType` option of each built-in project template. */
@@ -305,14 +305,35 @@ export async function archiveProjectRecord(config: ServerConfig, workspace: Work
   }
 }
 
-/** A matter's projects, from the record index (the `matters` relation), as this actor may read them. */
-export function matterProjects(store: BackOfficeStore, scope: string, actor: BackOfficeActor, matterId: string): BackOfficeRecord[] {
+/**
+ * A matter's projects (or a client's, through `clients`), from the record index,
+ * as this actor may read them.
+ */
+export function linkedProjects(store: BackOfficeStore, scope: string, actor: BackOfficeActor, targetId: string, field: "matters" | "clients" = "matters"): BackOfficeRecord[] {
   const object = store.model(scope).objects.find(object => object.id === PROJECTS);
   if (!object) return [];
   return store.db.all(`SELECT r.record_id FROM bo_record_relations r JOIN bo_record_index i ON i.scope=r.scope AND i.record_id=r.record_id
-    WHERE r.scope=? AND r.target_id=? AND r.field_id='matters' AND i.object_id=? AND i.archived_at IS NULL ORDER BY r.record_id`, [scope, matterId, PROJECTS])
+    WHERE r.scope=? AND r.target_id=? AND r.field_id=? AND i.object_id=? AND i.archived_at IS NULL ORDER BY r.record_id`, [scope, targetId, field, PROJECTS])
     .flatMap(row => {
       const record = store.raw(scope, String(row.record_id));
       return record && store.canRead(scope, record, actor) ? [readableBackOfficeRecord(record, object, actor)] : [];
     });
+}
+
+/** The projects on this computer, by their record id (`projectId`). */
+export async function localProjectWorkspaces(config: ServerConfig): Promise<Map<string, string>> {
+  const local = new Map<string, string>();
+  await Promise.all(config.workspaces.filter(isProject).map(async workspace => {
+    const id = (await readProjectDetails(workspace.path).catch(() => null))?.projectId;
+    if (id) local.set(id, workspace.id);
+  }));
+  return local;
+}
+
+/** The project's record as this computer's directory holds it, with its Back Office link; null without one. */
+export async function readProjectRecord(config: ServerConfig, projectId: string | undefined) {
+  const directory = projectId ? await projectDirectory(config) : null;
+  const record = directory && projectId ? directory.store.raw(directory.scope, projectId) : null;
+  if (!directory || !record || record.objectId !== PROJECTS || !directory.store.canRead(directory.scope, record, directory.actor)) return null;
+  return { ...readableBackOfficeRecord(record, directory.object, directory.actor), url: backOfficeRecordUrl(record) };
 }
