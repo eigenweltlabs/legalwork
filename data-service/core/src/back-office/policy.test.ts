@@ -25,10 +25,10 @@ describe("whether a firm's records sync", () => {
     }
   });
 
-  it("needs a subscription for Back Office; one turned off says so first", () => {
-    expect(recordSync(entries({}), false).backOffice).toBe("unsubscribed");
-    expect(recordSync(entries({ records: true }), false).backOffice).toBe("unsubscribed");
+  it("needs a subscription for both; one turned off says so first", () => {
+    expect(recordSync(entries({}), false)).toEqual({ backOffice: "unsubscribed", projects: "unsubscribed" });
+    expect(recordSync(entries({ records: true }), false)).toEqual({ backOffice: "unsubscribed", projects: "unsubscribed" });
     expect(recordSync(entries({ records: false }), false)).toEqual({ backOffice: "off", projects: "off" });
-    expect(recordSync(entries({ backOffice: false }), false).backOffice).toBe("off");
+    expect(recordSync(entries({ backOffice: false, projects: false }), false)).toEqual({ backOffice: "off", projects: "unsubscribed" });
   });
 });

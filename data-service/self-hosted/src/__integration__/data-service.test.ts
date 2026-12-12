@@ -1232,6 +1232,21 @@ describe("Legal storage and projects at the firm", () => {
       expect(await desktop(await token(member, unsubscribed))).toMatchObject({ recordSync: { backOffice: "unsubscribed" }, entries: { "backOffice.sync": { value: { enabled: false } } } });
       expect(await read(await call("GET", "/api/back-office", await token(member, unsubscribed)))).toMatchObject({ code: "not_entitled" });
     });
+
+    it("without a subscription no project is stored at the firm or served from it, as unset or on", async () => {
+      const owner = await token(admin), shared = randomUUID();
+      await ok(await call("POST", "/api/projects", owner, { id: shared, name: "Shared before", scope, access: "org" }), 201);
+      const lapsed = await token(admin, unsubscribed), colleague = await token(member, unsubscribed);
+      for (const policy of [{}, { "records.sync": enforced({ enabled: true }) }]) {
+        await ok(await setPolicy(policy));
+        expect(await desktop(colleague)).toMatchObject({ recordSync: { backOffice: "unsubscribed", projects: "unsubscribed" },
+          entries: { "sharing.projects": { value: { allow: false } }, "backOffice.sync": { value: { enabled: false } } } });
+        for (const path of ["/api/projects", `/api/projects/${shared}`, `/api/projects/${shared}/files`, `/api/projects/${shared}/items`])
+          expect(await read(await call("GET", path, colleague)), path).toMatchObject({ code: "not_entitled" });
+        expect(await read(await create(lapsed, "Private"))).toMatchObject({ code: "not_entitled" });
+      }
+      await ok(await call("DELETE", `/api/projects/${shared}`, lapsed));
+    });
   });
 
   it("keeps the folders a project shares, in order; projects sit in no folder", async () => {
