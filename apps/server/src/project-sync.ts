@@ -242,6 +242,9 @@ export function configureProjectSync(config: ServerConfig, host: Host): void {
   hosts.set(keyOf(config), host);
 }
 
+/** A project was set up here from its record (Open project): the app reloads its list. */
+export const noteProjectArrived = (config: ServerConfig) => workspacesChanged(config);
+
 /** The project list changed (a project arrived, left or was renamed): the app reloads it. */
 function workspacesChanged(config: ServerConfig): void {
   const key = keyOf(config);
@@ -548,11 +551,12 @@ async function pushPersonalization(platform: ProjectSyncPlatform, client: Intake
 // --- Pull ------------------------------------------------------------------------
 
 /** A registered local project whose folder already carries this firm project's id. */
-async function registeredCopy(config: ServerConfig, store: ProjectSyncStore, projectId: string, sharedFolder?: string): Promise<WorkspaceInfo | null> {
+async function registeredCopy(config: ServerConfig, store: ProjectSyncStore, projectId: string, sharedFolder?: string, owner = false): Promise<WorkspaceInfo | null> {
   for (const workspace of config.workspaces) {
     if (store.linkByWorkspace(workspace.id)) continue;
     const details = await readProjectDetails(workspace.path).catch(() => null);
-    if (details?.syncProjectId === projectId) return workspace;
+    // Also the owner's own project of this id that is not at the firm yet (a colleague opened its record first).
+    if (details?.syncProjectId === projectId || (owner && details?.projectId === projectId)) return workspace;
     // One of the member's own projects already is the project's shared folder.
     if (sharedFolder && resolve(workspaceContentPath(workspace)) === resolve(sharedFolder)) return workspace;
   }
@@ -628,7 +632,7 @@ async function applyRemoteProjectDetails(config: ServerConfig, store: ProjectSyn
 async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: string, remote: RemoteProject): Promise<boolean> {
   // The project's folder on a network drive or in a cloud service, when this computer has it too.
   const shared = remote.remote && remote.layout !== 2 ? await findSharedProjectFolder(remote.remote).catch(() => undefined) : undefined;
-  let registered = await registeredCopy(config, store, remote.id, shared);
+  let registered = await registeredCopy(config, store, remote.id, shared, remote.role === "owner");
   if (registered && remote.role !== "owner") {
     if (store.isRemoved(remote.id)) return false;
     const offer = store.offer(remote.id);
@@ -1672,12 +1676,12 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
  * they share it. Without a firm it waits here, and goes up once signed in.
  * One its owner stopped syncing stays here.
  */
-export async function recordProject(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
+export async function recordProject(config: ServerConfig, workspace: WorkspaceInfo, sharing: Omit<ProjectSyncSettings, "scope"> = { access: "members", memberIds: [] }): Promise<void> {
   const { orgId } = await connectedOrg(config);
   if (orgId === null || workspace.preset === "wiki" || workspace.preset === "main-assistant" || await syncHeld(config)) return;
   const store = await projectSyncStore(config);
   if (store.linkByWorkspace(workspace.id) || store.isStopped(workspace.id, orgId) || store.pendingOffers(orgId).some((offer) => offer.workspaceId === workspace.id) || !await layoutTwo(workspace)) return;
-  await saveProjectSyncSettings(config, workspace, { access: "members", memberIds: [], scope: LAYOUT_TWO_SCOPE })
+  await saveProjectSyncSettings(config, workspace, { ...sharing, scope: LAYOUT_TWO_SCOPE })
     .catch((error: unknown) => console.warn("[project-sync] A project could not be recorded at the firm yet.", messageOf(error)));
 }
 

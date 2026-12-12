@@ -92,17 +92,22 @@ export async function firmMembers(config: ServerConfig, scope: string, actor: Ba
   return store.listMembers(scope);
 }
 
-/** A type's rule as it applies (`explicit`: set in the model, else today's default) and whether the caller may change it. */
+/**
+ * A type's rule as it applies (`explicit`: set in the model, else today's default) and whether the caller may change it.
+ * For matters also `createProjects`: whether a new matter gets a project.
+ */
 export function accessRuleState(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string) {
   const model = store.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived);
   if (!object) throw new ApiError(404, "back_office_object", "The object is unavailable.");
-  return { objectId, revision: model.revision, rule: backOfficeAccessRule(object), explicit: Boolean(object.accessRule), canChange: scope === "local" || Boolean(actor.admin) };
+  return { objectId, revision: model.revision, rule: backOfficeAccessRule(object), explicit: Boolean(object.accessRule), canChange: scope === "local" || Boolean(actor.admin),
+    ...(objectId === "matters" ? { createProjects: Boolean(object.createProjects) } : {}) };
 }
 
-/** The model with this type's rule. */
-export function modelWithAccessRule(model: BackOfficeModel, objectId: string, rule: BackOfficeAccessRule): BackOfficeModel {
+/** The model with this type's rule, or (matters) whether a new one gets a project. */
+export function modelWithAccessRule(model: BackOfficeModel, objectId: string, change: { rule?: BackOfficeAccessRule; createProjects?: boolean }): BackOfficeModel {
   if (!model.objects.some(item => item.id === objectId && !item.archived)) throw new ApiError(404, "back_office_object", "The object is unavailable.");
-  return { ...model, objects: model.objects.map(item => item.id === objectId ? { ...item, accessRule: rule } : item) };
+  return { ...model, objects: model.objects.map(item => item.id === objectId ? { ...item,
+    ...(change.rule ? { accessRule: change.rule } : {}), ...(change.createProjects === undefined ? {} : { createProjects: change.createProjects }) } : item) };
 }
 
 /** "Apply to existing" at the firm, which holds the records the admin cannot read. */

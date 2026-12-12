@@ -1,6 +1,6 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,7 +29,7 @@ import * as cloudConnections from "./file-storage/cloud-connections.js";
 import { buildLegalworkRuntimeSettings } from "./legalwork-runtime-config.js";
 import { addConnection, chooseConnectionFolder, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, setConnectionShared, settleProjects } from "./project-connections.js";
 import { syncExcluded } from "./project-file-sync.js";
-import { readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
+import { ensureProjectId, readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
 import * as eigenweltProjects from "./eigenwelt-projects.js";
 import * as orgPolicy from "./org-policy.js";
 import { projectItemsStorage } from "./project-items-storage.js";
@@ -45,6 +45,7 @@ import {
   noteProjectRenamed,
   projectSyncOverview,
   projectSyncStatus,
+  recordProject,
   resolveProjectSync,
   runProjectSync,
   saveProjectSyncSettings,
@@ -109,6 +110,8 @@ function fakeFirm() {
     connections: Map<string, RemoteProjectConnection>;
   };
   const projects = new Map<string, Stored>();
+  /** Projects whose record came first, by the record's owner: the firm makes them theirs, whoever opens them (recordFirst). */
+  const owners = new Map<string, string>();
   const userOf = (client: IntakeClient) => client.platformToken.replace(/^tok_/, "");
   const visible = (stored: Stored, userId: string) =>
     !stored.deleted &&
@@ -140,7 +143,7 @@ function fakeFirm() {
     createProject: async (client, input) => {
       const now = tick();
       const stored: Stored = {
-        record: { ...input, ownerUserId: userOf(client), createdAt: now, updatedAt: now },
+        record: { ...input, ownerUserId: owners.get(input.id) ?? userOf(client), createdAt: now, updatedAt: now },
         deleted: false,
         personalizationAt: input.personalizationPrompt === undefined ? null : now,
         files: projects.get(input.id)?.files ?? new Map(),
@@ -284,7 +287,7 @@ function fakeFirm() {
       };
     },
   };
-  return { platform, projects };
+  return { platform, projects, owners };
 }
 
 /** One member's computer: its own server config, runtime DB and projects folder. */
@@ -1438,6 +1441,37 @@ describe("project sync between computers", () => {
     expect(tasks.getTask(task.id)?.sync.orgId).toBeNull();
     tasks.patchTask(task.id, { title: "Frist prüfen (lokal)" }, actor);
     expect(tasks.listOutbox().filter((entry) => entry.taskId === task.id)).toEqual([]);
+  });
+});
+
+describe("a matter's automatic project, opened", () => {
+  test("by a colleague first: the firm makes it its record owner's, the colleague's copy is a member's, and the owner's own project of that id takes it up", async () => {
+    const { platform, projects, owners } = fakeFirm();
+    const owner = await machine("user_anna", "Anna"), member = await machine("user_ben", "Ben");
+    const id = randomUUID();
+    owners.set(id, owner.userId);
+    // Ben opens it (POST /workspaces/open-project): its own folder here under the record's id, recorded at the firm as the record is shared.
+    const opened = await layoutTwoProject(member.config, "Meyer ./. Schulz");
+    await ensureProjectId(opened.path, id);
+    await recordProject(member.config, opened, { access: "members", memberIds: [], roles: {} });
+    expect((await runProjectSync(member.config, { platform })).error).toBeNull();
+    expect(projects.get(id)?.record.ownerUserId).toBe(owner.userId);
+    expect((await projectSyncStore(member.config)).linkByWorkspace(opened.id)).toMatchObject({ projectId: id, role: "member", ownerUserId: owner.userId, confirmed: true });
+    // Anna had it here already under its id, not at the firm: that folder becomes hers at the firm, not a second one.
+    const hers = await localProject(owner.config, "Meyer ./. Schulz");
+    await ensureProjectId(hers.path, id);
+    expect((await runProjectSync(owner.config, { platform })).error).toBeNull();
+    expect(projectsOf(owner.config).map((workspace) => workspace.id)).toEqual([hers.id]);
+    expect((await projectSyncStore(owner.config)).linkByWorkspace(hers.id)).toMatchObject({ projectId: id, role: "owner", origin: "local" });
+  });
+
+  test.each(["off", "unsubscribed"] as const)("with sync %s: it is set up on this computer only", async (held) => {
+    const owner = await machine("user_anna", "Anna");
+    const sync = spyOn(orgPolicy, "recordSyncState").mockImplementation(async () => held);
+    cleanups.push(async () => { sync.mockRestore(); });
+    const opened = await layoutTwoProject(owner.config, "Meyer ./. Schulz");
+    await recordProject(owner.config, opened, { access: "members", memberIds: [] });
+    expect((await projectSyncStore(owner.config)).linkByWorkspace(opened.id)).toBeNull();
   });
 });
 

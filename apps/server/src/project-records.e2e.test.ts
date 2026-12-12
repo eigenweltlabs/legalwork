@@ -8,6 +8,9 @@ import { startServer } from "./server.js";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import { nativePluginTools } from "./opencode-plugins/native-plugin-test-support.js";
 import ProjectTools from "./opencode-plugins/legalwork-project-tools.js";
+import { matterProjectId } from "./back-office/matter-projects.js";
+import { taskStore } from "./task-store.js";
+import { calendarStore } from "./calendar/store.js";
 
 const stateSchema = z.object({ directoryId: z.string(), model: BackOfficeModelSchema });
 const linkedSchema = z.object({ projects: z.array(z.object({ id: z.string(), name: z.string(), workspaceId: z.string().nullable() })) });
@@ -73,6 +76,75 @@ test("a matter lists its projects, a project's record is only edited in Back Off
     expect(projects.find(row => row.id === filledId)?.values.projectType).toBe("Legal Matter");
   } finally {
     await plugin?.close(); await server.stop();
+    for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("with the switch on, a new matter gets one project record; Open project sets it up here; the matter shows its projects and their work", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-matter-projects-e2e-"));
+  const previous = { LEGALWORK_DATA_DIR: process.env.LEGALWORK_DATA_DIR, LEGALWORK_TOKEN_STORE: process.env.LEGALWORK_TOKEN_STORE };
+  process.env.LEGALWORK_DATA_DIR = join(root, "data"); process.env.LEGALWORK_TOKEN_STORE = join(root, "tokens.json");
+  const config = backOfficeTestConfig(root, { token: "owner", projectsDirectory: join(root, "projects"), corsOrigins: ["*"], authorizedRoots: [root] });
+  const server = await startServer(config), url = `http://127.0.0.1:${server.port}`;
+  const request = (path: string, body?: unknown, method = body === undefined ? "GET" : "POST") => fetch(`${url}${path}`, { method, headers: { authorization: "Bearer owner", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const json = async (response: Response) => { expect(response.status, await response.clone().text()).toBeLessThan(300); return response.json(); };
+  const save = async (body: Record<string, unknown>) => BackOfficeRecordSchema.parse(z.object({ record: z.unknown() }).parse(await json(await request("/back-office/records", body))).record);
+  const projects = async () => z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/records/projects"))).records;
+  const work = z.object({ kind: z.enum(["task", "deadline"]), title: z.string(), date: z.string().nullable(), workspaceId: z.string(), project: z.string() });
+  const linked = z.object({ projects: z.array(z.object({ id: z.string(), name: z.string(), workspaceId: z.string().nullable(), canOpen: z.boolean() })), work: z.array(work).optional() });
+  try {
+    // Off: a matter gets no project.
+    const before = await save({ objectId: "matters", revision: 0, values: { name: "Ohne Projekt" } });
+    expect(await projects()).toEqual([]);
+    const rule = z.object({ revision: z.number(), createProjects: z.boolean(), canChange: z.boolean() });
+    const off = rule.parse(await json(await request("/back-office/objects/matters/access-rule")));
+    expect(off).toMatchObject({ createProjects: false, canChange: true });
+    expect(rule.parse(await json(await request("/back-office/objects/matters/access-rule", { revision: off.revision, createProjects: true }, "PUT"))).createProjects).toBe(true);
+    expect(await projects()).toEqual([]);
+
+    // On: each new matter, saved alone or imported in one request, gets one, however often it is saved.
+    const matter = await save({ objectId: "matters", revision: 0, values: { name: "Acme ./. Beta" } });
+    await save({ id: matter.id, objectId: "matters", revision: matter.revision, values: { name: "Acme ./. Beta GmbH" } });
+    const { directoryId } = z.object({ directoryId: z.string() }).parse(await json(await request("/back-office")));
+    const imported = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    await json(await request("/back-office/records/batch", { directoryId, records: imported.map((id, index) => ({ id, objectId: "matters", values: { name: `Import ${index}` } })) }));
+    const made = await projects();
+    expect(made.map(row => row.id).sort()).toEqual([matter.id, ...imported].map(matterProjectId).sort());
+    expect(made.find(row => row.id === matterProjectId(matter.id))).toMatchObject({
+      values: { name: "Acme ./. Beta", matters: [matter.id], projectType: "Legal Matter" }, sharing: { entries: [], follows: true } });
+    expect(linked.parse(await json(await request(`/back-office/linked-projects/${before.id}`))).projects).toEqual([]);
+
+    // The matter lists it, not on this computer, to open.
+    const projectId = matterProjectId(matter.id);
+    expect(linked.parse(await json(await request(`/back-office/linked-projects/${matter.id}`)))).toEqual({
+      projects: [{ id: projectId, name: "Acme ./. Beta", workspaceId: null, canOpen: true }], work: [] });
+    // Open project: its own folder here, with the record's id, name and matter; without an account, here only.
+    const opened = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/open-project", { projectId, templateLanguage: "en" })));
+    const details = z.object({ projectId: z.string(), fields: z.array(z.object({ type: z.string(), value: z.unknown() })) })
+      .parse(await json(await request(`/workspace/${opened.activeId}/project`)));
+    expect(details.projectId).toBe(projectId);
+    expect(details.fields.find(field => field.type === "backoffice")?.value).toEqual({ directoryId, recordIds: [matter.id] });
+    expect(config.workspaces.find(workspace => workspace.id === opened.activeId)?.name).toBe("Acme ./. Beta");
+    expect((await projects()).filter(row => row.id === projectId)).toHaveLength(1);
+    expect(z.object({ code: z.string() }).parse(await (await request("/workspaces/open-project", { projectId })).json()).code).toBe("project_already_here");
+    expect((await request("/workspaces/open-project", { projectId: crypto.randomUUID() })).status).toBe(404);
+
+    // Its open tasks and coming deadlines show on the matter, each naming its project.
+    (await taskStore(config)).createTask({ projectId: opened.activeId, title: "Klage prüfen", dueDate: "2099-01-02" }, { userId: null, name: null, email: null });
+    const tasks = await taskStore(config), done = tasks.createTask({ projectId: opened.activeId, title: "Erledigt" }, { userId: null, name: null, email: null });
+    tasks.patchTask(done.id, { status: "done" }, { userId: null, name: null, email: null });
+    (await calendarStore(config)).create(opened.activeId, { title: "Berufungsfrist", kind: "deadline", start: "2099-01-01" });
+    (await calendarStore(config)).create(opened.activeId, { title: "Vorbei", kind: "deadline", start: "2000-01-01" });
+    expect(linked.parse(await json(await request(`/back-office/linked-projects/${matter.id}`)))).toEqual({
+      projects: [{ id: projectId, name: "Acme ./. Beta", workspaceId: opened.activeId, canOpen: false }],
+      work: [
+        { kind: "deadline", title: "Berufungsfrist", date: "2099-01-01", workspaceId: opened.activeId, project: "Acme ./. Beta" },
+        { kind: "task", title: "Klage prüfen", date: "2099-01-02", workspaceId: opened.activeId, project: "Acme ./. Beta" },
+      ].map(row => expect.objectContaining(row)),
+    });
+  } finally {
+    await server.stop();
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     await rm(root, { recursive: true, force: true });
   }

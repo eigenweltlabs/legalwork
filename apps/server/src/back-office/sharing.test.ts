@@ -3,6 +3,7 @@ import { openSqlite } from "../runtime-db.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { accessRuleState, recordSharing } from "./sharing.js";
 import { BackOfficeStore } from "./store.js";
+import { matterProjectId } from "./matter-projects.js";
 import { backOfficeMayLink, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing } from "./schema.js";
 
 const member = (userId: string, admin = false): BackOfficeActor => ({ userId, model: true, edit: true, finance: true, admin });
@@ -180,4 +181,27 @@ test("the agent never changes who sees a record or a type's rule; it still edits
   const local = await firm([]);
   const model = local.model("local");
   expect(() => local.saveModel("local", agent, withRule(model, "clients", { newRecords: "creator" }), model.revision)).toThrow(/Only a person/);
+});
+
+test("a new matter's project: made here in the local directory only, never twice; at a firm the firm makes it, and only admins change the switch", async () => {
+  const on = (model: BackOfficeModel): BackOfficeModel => ({ ...model, objects: model.objects.map(object => object.id === "matters" ? { ...object, createProjects: true } : object) });
+  const store = await firm([], on(defaultBackOfficeModel()));
+  store.saveRecord("firm", owner, { objectId: "matters", revision: 0, values: { name: "Akte" } });
+  expect(store.records("firm", owner, "projects")).toEqual([]);
+  // An older version's model (no switch) keeps it; turning it off is for firm admins.
+  const current = store.model("firm");
+  const { createProjects: _on, ...matters } = current.objects.find(object => object.id === "matters") ?? current.objects[0];
+  expect(() => store.saveModel("firm", owner, { ...current, objects: current.objects.map(object => object.id === "matters" ? { ...matters, createProjects: false } : object) }, current.revision))
+    .toThrow("Only firm administrators");
+  expect(accessRuleState(store, "firm", owner, "matters")).toMatchObject({ createProjects: true, canChange: false });
+
+  store.saveModel("local", owner, on(store.model("local")), store.model("local").revision);
+  const matter = store.saveRecord("local", owner, { objectId: "matters", revision: 0, values: { name: "Lokale Akte" } });
+  const [project] = store.records("local", owner, "projects");
+  expect(project).toMatchObject({ id: matterProjectId(matter.id), ownerId: owner.userId, values: { name: "Lokale Akte", matters: [matter.id], projectType: "Legal Matter" }, sharing: { entries: [], follows: true } });
+  store.saveRecord("local", owner, { id: matter.id, objectId: "matters", revision: matter.revision, values: { name: "Umbenannt" } });
+  expect(store.records("local", owner, "projects").map(row => row.id)).toEqual([project.id]);
+  // Archiving the matter leaves its project alone.
+  store.saveRecord("local", owner, { id: matter.id, objectId: "matters", revision: matter.revision + 1, values: {}, archived: true });
+  expect(store.records("local", owner, "projects").map(row => row.archivedAt)).toEqual([null]);
 });

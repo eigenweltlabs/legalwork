@@ -4,18 +4,24 @@
 // and a copy of the record's values, which older code paths and project sync read.
 import { stat } from "node:fs/promises";
 import { z } from "zod";
-import type { ProjectDetails, ProjectField } from "@legalwork/types/workspace";
+import type { ProjectDetails, ProjectField, ProjectRecordReference, ProjectSyncRole, ProjectSyncSettings } from "@legalwork/types/workspace";
 import { ensureProjectId, readProjectDetails, updateProjectDetails } from "../project-store.js";
 import { projectSyncStore } from "../project-sync-store.js";
 import { noteProjectDetailsSaved, noteProjectRenamed } from "../project-sync.js";
 import { renameRegisteredWorkspace } from "../routes/workspaces.js";
+import { ApiError } from "../errors.js";
 import { isTimekeepingProject } from "../native-shared-values.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
 import { scheduleBackOfficeSync } from "./sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
-import { backOfficeRecordUrl, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
+import { taskStore } from "../task-store.js";
+import { calendarStore } from "../calendar/store.js";
+import { calendarVisible } from "../calendar/service.js";
+import { connectedTaskOrgId } from "../tasks-api.js";
+import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
+import { backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeAccessRole, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 
 const PROJECTS = "projects";
 /** The `projectType` option of each built-in project template. */
@@ -308,6 +314,34 @@ export function linkedProjects(store: BackOfficeStore, scope: string, actor: Bac
     });
 }
 
+/** Per project: at most this many open tasks and as many coming deadlines. */
+const WORK_PER_PROJECT = 20;
+
+/**
+ * The open tasks and coming deadlines (from today) of these projects on this
+ * computer, as this computer has them, soonest first (undated tasks last), each
+ * naming its project.
+ */
+export async function projectWork(config: ServerConfig, projects: { workspaceId: string; name: string }[]) {
+  if (!projects.length) return [];
+  const [tasks, calendars, connection] = await Promise.all([taskStore(config), calendarStore(config), readEigenweltConnection(config)]);
+  const org = connectedTaskOrgId(connection), today = new Date().toISOString().slice(0, 10);
+  const work: { kind: "task" | "deadline"; id: string; title: string; date: string | null; workspaceId: string; project: string }[] = [];
+  for (const { workspaceId, name } of projects) {
+    for (const task of tasks.listTasks({ projectId: workspaceId, statuses: ["open", "in_progress"], sort: "due", order: "asc", limit: WORK_PER_PROJECT }, org).tasks)
+      work.push({ kind: "task", id: task.id, title: task.title, date: task.dueDate, workspaceId, project: name });
+    const workspace = config.workspaces.find(item => item.id === workspaceId);
+    if (!workspace || !(await calendarVisible(config, workspace))) continue;
+    const deadlines = calendars.list(workspaceId).flatMap(item => {
+      const date = item.start?.slice(0, 10);
+      return item.kind === "deadline" && item.status === "active" && date && date >= today ? [{ item, date }] : [];
+    }).sort((a, b) => a.date.localeCompare(b.date)).slice(0, WORK_PER_PROJECT);
+    for (const { item, date } of deadlines) work.push({ kind: "deadline", id: item.id, title: item.title, date, workspaceId, project: name });
+  }
+  const key = (row: { date: string | null }) => row.date ?? "~";
+  return work.sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+}
+
 /** The projects on this computer, by their record id (`projectId`). */
 export async function localProjectWorkspaces(config: ServerConfig): Promise<Map<string, string>> {
   const local = new Map<string, string>();
@@ -316,6 +350,34 @@ export async function localProjectWorkspaces(config: ServerConfig): Promise<Map<
     if (id) local.set(id, workspace.id);
   }));
   return local;
+}
+
+const SYNC_ROLE: Record<BackOfficeAccessRole, ProjectSyncRole> = { view: "viewer", edit: "editor", manage: "manager" };
+
+/**
+ * A project that is only its record so far (a matter's automatic project), to set
+ * up here: its name, its matters and its sharing as the firm keeps it for a project.
+ * Only for who may edit the record, and not when it is here already.
+ */
+export async function projectToOpen(config: ServerConfig, projectId: string): Promise<{ name: string; matters?: ProjectRecordReference; sharing: Omit<ProjectSyncSettings, "scope"> }> {
+  const directory = await projectDirectory(config);
+  const record = directory?.store.raw(directory.scope, projectId);
+  if (!directory || !record || record.objectId !== PROJECTS || record.archivedAt || !directory.store.canRead(directory.scope, record, directory.actor))
+    throw new ApiError(404, "project_record_missing", "This project is unavailable.");
+  if (!backOfficeRoleAllows(directory.store.role(directory.scope, record, directory.actor), "edit"))
+    throw new ApiError(403, "project_record_view_only", "This project is shared with you to view only.");
+  const workspaceId = (await localProjectWorkspaces(config)).get(projectId);
+  if (workspaceId) throw new ApiError(409, "project_already_here", "This project is on this computer already.", { workspaceId });
+  const matters = readable(directory, "matters", Array.isArray(record.values.matters) ? record.values.matters.filter((id): id is string => typeof id === "string") : []);
+  const { entries } = backOfficeSharing(record);
+  const firm = entries.find(entry => entry.kind === "firm");
+  const people = entries.flatMap(entry => entry.kind === "user" && entry.id !== record.ownerId ? [entry] : []);
+  return {
+    name: String(record.values.name ?? "").trim() || "Project",
+    ...(matters.length ? { matters: { directoryId: directory.directoryId, recordIds: matters } } : {}),
+    sharing: { access: firm ? "org" : "members", memberIds: people.map(entry => entry.id), ...(firm ? { orgRole: SYNC_ROLE[firm.role] } : {}),
+      roles: Object.fromEntries(people.map(entry => [entry.id, SYNC_ROLE[entry.role]])) },
+  };
 }
 
 /** The project's record as this computer's directory holds it, with its Back Office link; null without one. */

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProject, projectHome, recoverLocalProject, workspaceContentPath } from "../project-storage.js";
 import { prepareManagedCoreLibrary } from "../managed-core-library.js";
 import { validateProjectReferences, projectReferenceOptions } from "../back-office/project-references.js";
-import { archiveProjectRecord, saveProjectRecordEdit, syncProjectRecord } from "../back-office/project-records.js";
+import { archiveProjectRecord, projectToOpen, saveProjectRecordEdit, syncProjectRecord } from "../back-office/project-records.js";
 import type { registerProjectFolderRoutes } from "./project-folders.js";
 import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
@@ -23,11 +23,11 @@ import { ensureDir, exists, shortId } from "../utils.js";
 import { ensureWorkspaceFiles } from "../workspace-init.js";
 import { workspaceIdForPath } from "../workspaces.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
-import { initializeProjectFields, parseProjectFields, createDefaultProjectFolder, defaultProjectRoot, readProjectDetails, updateProjectDetails, updateProjectFieldValues } from "../project-store.js";
+import { initializeProjectFields, parseProjectFields, createDefaultProjectFolder, defaultProjectRoot, ensureProjectId, readProjectDetails, updateProjectDetails, updateProjectFieldValues } from "../project-store.js";
 import { WikiStore } from "../wiki/store.js";
 import { createProjectConnections } from "../project-connections.js";
 import { migrateLegacyProject } from "../project-legacy-migration.js";
-import { recordProject } from "../project-sync.js";
+import { noteProjectArrived, recordProject } from "../project-sync.js";
 import { revokeWikiProjectEverywhere } from "../wiki/project-access.js";
 import { assertProjectFolderIndependent } from "../wiki/workspace-safety.js";
 
@@ -363,9 +363,10 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     return jsonResponse(await projectReferenceOptions(config, field, query));
   });
 
-  const createLocalWorkspace = async (ctx: RequestContext, newProjectOnly = false) => {
+  /** `opened`: a project that so far is only its record, set up here under its id (POST /workspaces/open-project). */
+  const createLocalWorkspace = async (ctx: RequestContext, newProjectOnly = false, opened?: { projectId: string; body: Record<string, unknown>; sharing: Parameters<typeof recordProject>[2] }) => {
     ensureWritable(config);
-    const body = await readJsonBody(ctx.request);
+    const body = opened?.body ?? await readJsonBody(ctx.request);
     if (newProjectOnly) {
       requireClientScope(ctx, "collaborator");
       if (Object.keys(body).some((key) => !["name", "templateId", "templateLanguage", "projectFields", "matters"].includes(key)))
@@ -419,6 +420,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
 
     const registeredBefore = new Set(config.workspaces.map((entry) => entry.id));
     let { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields });
+    if (opened) await ensureProjectId(workspace.path, opened.projectId);
     if (layoutTwo) {
       const cloud = options.projectFolders?.reference;
       workspace = await createProjectConnections(config, workspace, folderInputs.data ?? [], cloud && ((target, connectionId, path) => cloud(target, connectionId, path, ctx)))
@@ -427,8 +429,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
           if (newProjectId) await rm(projectHome(config, newProjectId), { recursive: true, force: true });
           throw error;
         });
-      // At the firm from the start, private to its owner: its notes and reviews live there too.
-      await recordProject(config, workspace);
+      // At the firm from the start, private to its owner: its notes and reviews live there too. Opened: as its record is shared.
+      await recordProject(config, workspace, opened?.sharing);
     }
     if (preparedFolders?.length || initializeFromFolders)
       await options.projectFolders?.attach(workspace, preparedFolders ?? [], initializeFromFolders);
@@ -444,6 +446,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       }
     }
     onWorkspacesChanged();
+    // The app's project list takes it up as it takes up one that arrived from the firm.
+    if (opened) noteProjectArrived(config);
     // Its record, with the details it was made with (and the template's project type).
     await syncProjectRecord(config, workspace, { templateId: body.templateId });
 
@@ -469,6 +473,18 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     }, 201);
   };
   addRoute(routes, "POST", "/workspaces/local", "host", (ctx) => createLocalWorkspace(ctx));
+  // Open project: a project that is only its record so far (a matter's automatic project) is set up here as
+  // Create project sets one up, in its own folder, with the record's id, name and matters (docs/back-office.md, "Automatic projects").
+  addRoute(routes, "POST", "/workspaces/open-project", "host", async (ctx) => {
+    const input = z.object({ projectId: z.string().uuid(), templateLanguage: z.enum(["en", "de"]).default("en") }).parse(await readJsonBody(ctx.request));
+    const record = await projectToOpen(config, input.projectId);
+    const templates = await readProjectTemplates(config);
+    return createLocalWorkspace(ctx, false, { projectId: input.projectId, sharing: record.sharing, body: {
+      name: record.name, folderMode: "default", preset: "starter", templateLanguage: input.templateLanguage,
+      ...(templates.templates.some(template => template.id === "legal_matter") ? { templateId: "legal_matter" } : {}),
+      ...(record.matters ? { matters: record.matters } : {}),
+    } });
+  });
   // Agents can create a fresh project using collaborator permissions, without host folder-registration access.
   addRoute(routes, "POST", "/workspaces/projects", "client", (ctx) => createLocalWorkspace(ctx, true));
 

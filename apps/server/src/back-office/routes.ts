@@ -16,7 +16,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { attachFile, attachedFile, historicalFile, fileFromHistory, fileField } from "./files.js";
 import { loadAttachedFile } from "./file-sync.js";
-import { BACK_OFFICE_FILE_LIMIT, accessRulesChanged, withKnownAccessRules, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, isInternalBackOfficeObject } from "./schema.js";
+import { BACK_OFFICE_FILE_LIMIT, accessRulesChanged, withKnownAccessRules, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, backOfficeRoleAllows, isInternalBackOfficeObject } from "./schema.js";
 import { accessRuleState, firmAccessRule, firmMembers, modelWithAccessRule, recordSharing } from "./sharing.js";
 import {
   readableBackOfficeRecord,
@@ -55,7 +55,7 @@ import {
 import { verifyBackOfficeHistoryExport } from "./history-export.js";
 import { workspaceContentPath } from "../project-storage-paths.js";
 import { readProjectDetails } from "../project-store.js";
-import { linkedProjects, localProjectWorkspaces, syncProjectRecords } from "./project-records.js";
+import { linkedProjects, localProjectWorkspaces, projectWork, syncProjectRecords } from "./project-records.js";
 import { appRefused, requestAppGrant, type AppGrant } from "../apps/access.js";
 
 /**
@@ -567,12 +567,15 @@ export function registerBackOfficeRoutes(options: {
   });
   route("GET", "/objects/:object/access-rule", async (ctx, store, { scope, actor }) => accessRuleState(store, scope, actor, ctx.params.object));
   route("PUT", "/objects/:object/access-rule", async (ctx, store, { scope, actor }) => {
-    const body = z.object({ revision: z.number().int().nonnegative(), rule: BackOfficeAccessRuleSchema }).parse(await input(ctx));
+    // The rule, or for matters "Create a project with every new matter".
+    const body = z.union([z.object({ revision: z.number().int().nonnegative(), rule: BackOfficeAccessRuleSchema }),
+      z.object({ revision: z.number().int().nonnegative(), createProjects: z.boolean() })]).parse(await input(ctx));
     refuseAgentAccessChange(actor);
-    const model = modelWithAccessRule(store.model(scope), ctx.params.object, body.rule);
+    const model = modelWithAccessRule(store.model(scope), ctx.params.object, body);
     if (scope === "local") store.saveModel(scope, actor, model, body.revision);
     else {
-      if (!actor.admin) throw new ApiError(403, "back_office_access_rule", "Only firm administrators can change who sees new records.");
+      if (!actor.admin) throw new ApiError(403, "rule" in body ? "back_office_access_rule" : "back_office_create_projects",
+        "rule" in body ? "Only firm administrators can change who sees new records." : "Only firm administrators can change whether new matters get a project.");
       store.requireAccount(scope, actor);
       const snapshot = await backOfficePlatform(options.config, [{ id: randomUUID(), kind: "model", baseRevision: body.revision, schemaRevision: body.revision, data: model }], actor.principalKey);
       const replicaId = store.receive(scope, snapshot, actor);
@@ -885,14 +888,20 @@ export function registerBackOfficeRoutes(options: {
     changeNativeLinks(store,access,await nativeSources(options.config, body),body,body.add,body.remove);
     return { saved:true };
   });
-  // A matter's or client's projects (its record: the project itself), each with its project on this computer, if any.
+  // A matter's or client's projects (its record: the project itself), each with its project on this computer, if any,
+  // and whether this user may open one that is not (edit on its record). A matter's also the work of those here.
   route("GET", "/linked-projects/:id", async (ctx, store, { scope, actor }) => {
     const record = store.raw(scope, ctx.params.id);
     if (!record || !store.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record_missing", "This record is unavailable.");
     const field = record.objectId === "matters" ? "matters" : record.objectId === "clients" ? "clients" : null;
-    const projects = field ? linkedProjects(store, scope, actor, record.id, field) : record.objectId === "projects" ? [record] : [];
+    const projects = (field ? linkedProjects(store, scope, actor, record.id, field) : record.objectId === "projects" ? [record] : []).map(project => ({ id: project.id, name: String(project.values.name ?? "") }));
     const local = await localProjectWorkspaces(options.config);
-    return { projects: projects.map(project => ({ id: project.id, name: String(project.values.name ?? ""), workspaceId: local.get(project.id) ?? null })) };
+    const editable = (id: string) => { const raw = store.raw(scope, id); return Boolean(raw && backOfficeRoleAllows(store.role(scope, raw, actor), "edit")); };
+    const here = projects.flatMap(project => { const workspaceId = local.get(project.id); return workspaceId ? [{ workspaceId, name: project.name }] : []; });
+    return {
+      projects: projects.map(project => ({ ...project, workspaceId: local.get(project.id) ?? null, canOpen: !local.has(project.id) && editable(project.id) })),
+      ...(field === "matters" ? { work: await projectWork(options.config, here) } : {}),
+    };
   });
   route("GET", "/projects", async () => ({
     projects: options.config.workspaces.map((workspace) => ({

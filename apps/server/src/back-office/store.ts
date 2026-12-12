@@ -8,6 +8,7 @@ import { isTimeMemberSource, memberSource, timeMemberContactId, timeMemberUserId
 import { authenticateBackOfficeJournalInSlices, BackOfficeJournal } from "./journal.js";
 import { ensureRecordIndex, RECORD_INDEX_TABLES, refreshRecordIndex } from "./record-index.js";
 import { backOfficeAuthorKey, backOfficePrincipalKey } from "./principal.js";
+import { matterProjectId } from "./matter-projects.js";
 import {
   openBackOfficeAuditStorage,
   memoryBackOfficeAuditStorage,
@@ -40,6 +41,8 @@ import {
   validateBackOfficeView,
   visibleBackOfficeRecord,
   accessRulesChanged,
+  backOfficeMatterProject,
+  createProjectsChanged,
   backOfficeNewSharing,
   backOfficeRecordRole,
   backOfficeMayLink,
@@ -901,6 +904,9 @@ export class BackOfficeStore {
           changedMetadata,
           existing ?? undefined,
         );
+        // A new matter gets its project here only in this computer's own directory; a firm's makes it itself.
+        const project = scope === "local" && !existing ? backOfficeMatterProject(model, record, matterProjectId(record.id)) : null;
+        if (project && !this.raw(scope, project.id)) this.saveRecord(scope, actor, { ...project, create: true, revision: 0 });
         return readableBackOfficeRecord(record, object, actor);
       },
       { actor, action: "record.write" },
@@ -1000,6 +1006,8 @@ export class BackOfficeStore {
         if (accessRulesChanged(current, candidate)) refuseAgentAccessChange(actor);
         if (scope !== "local" && !actor.admin && accessRulesChanged(current, candidate))
           throw new ApiError(403, "back_office_access_rule", "Only firm administrators can change who sees new records.");
+        if (scope !== "local" && !actor.admin && createProjectsChanged(current, candidate))
+          throw new ApiError(403, "back_office_create_projects", "Only firm administrators can change whether new matters get a project.");
         this.requireModelSupport(scope, candidate);
         try {
           assertModelChange(current, candidate);
