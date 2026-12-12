@@ -22,6 +22,7 @@ import {
   accessRulesChanged,
   backOfficeAccessRule,
   backOfficeNewSharing,
+  backOfficeMayLink,
   backOfficeMayShare,
   backOfficeRoleAllows,
   backOfficeSharing,
@@ -424,6 +425,8 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
                     "invalid_request",
                     "Choose an accessible related record.",
                   );
+                if (!backOfficeMayLink(model, object.id, field.id, related, existing?.values[key], () => directoryRole(related, records, actor, model)))
+                  throw new IntakeError(403, "forbidden", "You need edit access to the linked record to link it here.");
               }
             values[key] = value;
           }

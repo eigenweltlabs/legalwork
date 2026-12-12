@@ -1450,6 +1450,22 @@ describe("Back Office access at the firm", () => {
     const { sharing: _none, ...olderClient } = create("clients", { name: "Von älterer Version" }).data;
     const created = await saved(memberToken, { ...create("clients", {}), data: olderClient });
     expect(created.sharing).toEqual({ entries: [], follows: true });
+    resetIntakeRateLimits();
+
+    // Naming a client that follows the matters naming it takes edit on it: a viewer cannot open it to their own matter's people.
+    const followed = await saved(memberToken, create("clients", { name: "Gefolgt" }, { access: "members", sharing: { entries: [{ kind: "user", id: admin, role: "view" }, { kind: "user", id: third, role: "edit" }], follows: true } }));
+    const team: Sharing = { entries: [{ kind: "user", id: admin, role: "edit" }], follows: false };
+    expect((await one(adminToken, create("matters", { name: "Admins Akte", clients: [followed.id] }, { ownerId: admin, access: "members", sharing: { entries: [], follows: false } }))).conflict).toMatch(/edit access to the linked record/);
+    let named = await saved(thirdToken, create("matters", { name: "Tims Akte", clients: [followed.id] }, { ownerId: third, access: "members", members: [admin], sharing: team }));
+    // The matter's people get the client: the admin now edits it.
+    await saved(adminToken, edit(followed, { values: { name: "Gefolgt, bearbeitet" } }));
+    // Other fields of a matter naming it, and removing the link, need no more than the matter.
+    named = await saved(adminToken, edit(named, { values: { name: "Umbenannt" } }));
+    named = await saved(adminToken, edit(named, { values: { clients: [] } }));
+    expect(named.values.clients).toEqual([]);
+    // A client that does not follow is named by whoever can read it, as today.
+    const plain = await saved(memberToken, create("clients", { name: "Folgt nicht" }, { access: "members", sharing: { entries: [{ kind: "user", id: admin, role: "view" }], follows: false } }));
+    expect((await saved(adminToken, create("matters", { name: "Mit Mandant", clients: [plain.id] }, { ownerId: admin, access: "members", sharing: { entries: [], follows: false } }))).values.clients).toEqual([plain.id]);
   });
 
   it("keeps one sharing per project: the project routes and its record say the same, and a record that follows its matters opens the project's content", async () => {

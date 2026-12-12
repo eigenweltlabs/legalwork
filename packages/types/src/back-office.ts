@@ -734,6 +734,17 @@ const higher = (a: BackOfficeAccessRole | null, b: BackOfficeAccessRole | null) 
 const relationIds = (value: unknown) => (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string");
 
 /** A type's rule. Without one, today's: projects are their creator's (following their matters when asked), the rest everyone's. */
+/**
+ * Whether the actor may add `target` to `fieldId` of a record of `objectId` (beside reading it).
+ * A target that follows the records naming it there opens to their people, so adding it
+ * takes `edit` on it; a link already there (`before`) may stay or go.
+ */
+export function backOfficeMayLink(model: BackOfficeModel, objectId: string, fieldId: string, target: BackOfficeRecord, before: unknown, role: () => BackOfficeAccessRole | null) {
+  const object = model.objects.find(item => item.id === target.objectId);
+  const follow = object && backOfficeAccessRule(object).follow;
+  return !(follow?.objectId === objectId && follow.fieldId === fieldId && backOfficeSharing(target).follows) ||
+    relationIds(before).includes(target.id) || backOfficeRoleAllows(role(), "edit");
+}
 export function backOfficeAccessRule(object: Pick<BackOfficeObject, "id" | "accessRule">): BackOfficeAccessRule {
   return object.accessRule ?? (object.id === "projects" ? { newRecords: "creator", follow: { fieldId: "matters" } } : { newRecords: "everyone" });
 }

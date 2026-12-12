@@ -3,7 +3,7 @@ import { openSqlite } from "../runtime-db.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { accessRuleState, recordSharing } from "./sharing.js";
 import { BackOfficeStore } from "./store.js";
-import { defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing } from "./schema.js";
+import { backOfficeMayLink, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing } from "./schema.js";
 
 const member = (userId: string, admin = false): BackOfficeActor => ({ userId, model: true, edit: true, finance: true, admin });
 const owner = member("owner"), ada = member("ada"), tim = member("tim"), admin = member("admin", true);
@@ -97,6 +97,30 @@ test("a firm admin changes the sharing of any record they can read, and gains no
   expect(store.canRead("firm", store.raw("firm", matter.id) ?? matter, admin)).toBe(false);
   expect(() => store.saveRecord("firm", admin, { id: closed.id, objectId: "matters", revision: 1, values: {}, sharing: firmWide })).toThrow(/unavailable/);
   expect(() => recordSharing(store, "firm", admin, closed.id)).toThrow(/unavailable/);
+});
+
+test("naming a record that follows the records naming it takes edit on it; links already there may stay or go", async () => {
+  const model = withRule(defaultBackOfficeModel(), "clients", { newRecords: "linked", follow: { objectId: "matters", fieldId: "clients" } });
+  const client = record("clients", { name: "Folgt" }, { entries: [{ kind: "user", id: ada.userId, role: "view" }, { kind: "user", id: tim.userId, role: "edit" }], follows: true });
+  const plain = record("clients", { name: "Folgt nicht" }, { entries: [{ kind: "user", id: ada.userId, role: "view" }], follows: false });
+  const store = await firm([client, plain], model);
+  expect(() => store.saveRecord("firm", ada, { objectId: "matters", revision: 0, values: { name: "Adas Akte", clients: [client.id] } })).toThrow(/edit access to the linked record/);
+  const matter = store.saveRecord("firm", tim, { objectId: "matters", revision: 0, values: { name: "Tims Akte", clients: [client.id] }, sharing: { entries: [{ kind: "user", id: owner.userId, role: "view" }], follows: false } });
+  // The matter's people get the client (with their role there).
+  expect(store.role("firm", client, owner)).toBe("manage");
+  const shared = store.saveRecord("firm", tim, { id: matter.id, objectId: "matters", revision: matter.revision, values: {}, sharing: { entries: [{ kind: "user", id: ada.userId, role: "edit" }], follows: false } });
+  expect(store.role("firm", client, ada)).toBe("edit");
+  // Editing the matter gives edit on the client while it names it, so the case of a matter editor without
+  // edit on the client is the check's own: a link already there may stay or go, whatever the role.
+  expect(backOfficeMayLink(model, "matters", "clients", client, [client.id], () => "view")).toBe(true);
+  expect(backOfficeMayLink(model, "matters", "clients", client, [], () => "view")).toBe(false);
+  expect(backOfficeMayLink(model, "matters", "leadLawyer", client, [], () => "view")).toBe(true);
+  const renamed = store.saveRecord("firm", ada, { id: matter.id, objectId: "matters", revision: shared.revision, values: { name: "Umbenannt", clients: [client.id] } });
+  const unlinked = store.saveRecord("firm", ada, { id: matter.id, objectId: "matters", revision: renamed.revision, values: { clients: [] } });
+  expect(unlinked.values.clients).toEqual([]);
+  expect(store.role("firm", client, ada)).toBe("view");
+  // A client that does not follow is named by whoever can read it, as today.
+  expect(store.saveRecord("firm", ada, { objectId: "matters", revision: 0, values: { name: "Mit Mandant", clients: [plain.id] } }).values.clients).toEqual([plain.id]);
 });
 
 test("the linked rule works in both relation directions, and a cycle does not hang", async () => {

@@ -42,6 +42,7 @@ import {
   accessRulesChanged,
   backOfficeNewSharing,
   backOfficeRecordRole,
+  backOfficeMayLink,
   backOfficeMayShare,
   backOfficeRoleAllows,
   backOfficeSharing,
@@ -791,6 +792,8 @@ export class BackOfficeStore {
                   "back_office_relation",
                   "Choose an accessible record from the target object.",
                 );
+              if (!backOfficeMayLink(model, object.id, field.id, related, existing?.values[id], () => this.role(scope, related, actor, model)))
+                throw new ApiError(403, "back_office_relation_access", "You need edit access to the linked record to link it here.");
             }
           }
           values[id] = value;
