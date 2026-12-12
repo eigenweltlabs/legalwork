@@ -35,6 +35,11 @@ export default Plugin.define({ id: "legalwork.costs", async setup(ctx) {
       const expected = new URL(base), actual = new URL(event.request.url);
       if (actual.origin !== expected.origin || !actual.pathname.startsWith(expected.pathname.replace(/\/$/, "") + "/") ||
         !/\/(?:chat\/completions|responses)\/?$/.test(actual.pathname)) return;
+      // The gateway keeps this tag with the request's cost (LiteLLM request
+      // tags), so spend per kind, such as follow-up suggestions (`generate`),
+      // can be summed for every firm. Only the kind: never ids or content.
+      const tags = [event.request.headers.get("x-litellm-tags"), `legalwork-kind-${event.kind}`];
+      event.request.headers.set("x-litellm-tags", tags.filter(Boolean).join(","));
       admitted.set(event.request, { sessionId: event.sessionID, modelId: event.model.id,
         kind: event.kind, createdAt: Date.now() });
     } catch { /* Cost observation never prevents model work. */ }
