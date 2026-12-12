@@ -90,8 +90,9 @@ export function isDriveFolder(folder: Pick<ProjectFolder, "kind" | "remote">): b
 }
 
 /** The drive a project's folder is on: its own path's, or for a colleague's, where this computer has it or else its service's here. */
-export function folderDrive(drives: StorageRoot[], folder: Pick<ProjectFolderStatus, "kind" | "path" | "localPath" | "remote">): StorageRoot | undefined {
-  if (folder.kind === "local") return driveOf(drives, folder.path);
+export function folderDrive(drives: StorageRoot[], folder: Pick<ProjectFolderStatus, "kind" | "path" | "localPath" | "remote" | "service">): StorageRoot | undefined {
+  // One a sync app syncs on its own folder here (a tresor): that app's drive.
+  if (folder.kind === "local") return driveOf(drives, folder.path) ?? (folder.service ? drives.find((drive) => drive.service === folder.service) : undefined);
   if (!isDriveFolder(folder)) return undefined;
   return driveOf(drives, folder.localPath) ?? drives.find((drive) => drive.service === folder.remote?.connectionName);
 }
