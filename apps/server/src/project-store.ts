@@ -40,6 +40,7 @@ const detailsSchema = z.object({
   fields: projectFieldsSchema,
   personalizationPrompt: z.string().max(MAX_CUSTOM_INSTRUCTIONS_LENGTH).optional(),
   syncProjectId: z.string().uuid().optional(),
+  projectId: z.string().uuid().optional(),
   remote: projectRemoteSchema.optional(),
   localFolders: z.array(projectLocalFolderSchema).max(30).optional(),
   sharedFolders: z.array(projectSharedFolderSchema).max(30).optional(),
@@ -179,24 +180,40 @@ export async function updateProjectFieldValues(root: string, input: unknown, val
   });
 }
 
-/** Record (or clear) the firm's id for the project, beside its details. */
-export async function setProjectSyncId(root: string, syncProjectId: string | null): Promise<ProjectDetails> {
+/**
+ * Record (or clear) the firm's id for the project, beside its details. The
+ * firm's id is the project's own id too; cleared with `renew`, the project
+ * becomes another one (a colleague's copy kept as their own project).
+ */
+export async function setProjectSyncId(root: string, syncProjectId: string | null, renew = false): Promise<ProjectDetails> {
   return writeProjectDetails(root, (current) =>
-    syncProjectId === null ? { ...current, syncProjectId: undefined } : { ...current, syncProjectId },
+    syncProjectId === null
+      ? { ...current, syncProjectId: undefined, ...(renew ? { projectId: randomUUID() } : {}) }
+      : { ...current, syncProjectId, projectId: syncProjectId },
   );
+}
+
+/** The project's one id (ProjectDetails.projectId), given once: the firm's id when it has one already. */
+export async function ensureProjectId(root: string, id?: string): Promise<ProjectDetails> {
+  const current = await readProjectDetails(root);
+  if (current.projectId && (!id || current.projectId === id)) return current;
+  // Its details are as they were: a project without saved details still shows the current defaults (revision 0).
+  return writeProjectDetails(root, (latest) => latest.projectId && (!id || latest.projectId === id) ? latest
+    : { ...latest, projectId: id ?? latest.syncProjectId ?? randomUUID() }, false);
 }
 
 /** One write at a time per folder, each against the details as they stand. */
 async function writeProjectDetails(
   root: string,
   change: (current: ProjectDetails) => ProjectDetails | Promise<ProjectDetails>,
+  bump = true,
 ): Promise<ProjectDetails> {
   const previous = writes.get(root) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
     .then(async () => {
       const current = await readProjectDetails(root);
-      const updated: ProjectDetails = { ...await change(current), version: 1, revision: current.revision + 1 };
+      const updated: ProjectDetails = { ...await change(current), version: 1, revision: current.revision + (bump ? 1 : 0) };
       const path = await metadataPath(root, true);
       const temporary = `${path}.${randomUUID()}.tmp`;
       try {

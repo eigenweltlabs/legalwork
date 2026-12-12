@@ -200,6 +200,12 @@ export type ProjectDetails = {
    * same project rather than becoming a second copy of it.
    */
   syncProjectId?: string;
+  /**
+   * The project's one id: its Back Office record's id and, once the firm keeps
+   * it, the firm's id for it (`syncProjectId`). Given when the project is made,
+   * or the first time this version opens it.
+   */
+  projectId?: string;
 };
 
 /**
