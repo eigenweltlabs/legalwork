@@ -29,7 +29,7 @@ import {
 } from "@/app/lib/storage-file-drag";
 import { hasWorkspaceFileDrag, readWorkspaceFileDrag, type WorkspaceFileDragItem } from "@/app/lib/workspace-file-drag";
 import type { ComposerAttachment, McpStatusMap, ModelRef, SkillCard, SlashCommandOption } from "@/app/types";
-import { formatBytes } from "@/app/utils";
+import { formatBytes, isMacPlatform } from "@/app/utils";
 import { t } from "@/i18n";
 import { FusionModelMultiSelect } from "@/components/fusion-model-multi-select";
 import { ModelBehaviorSelect } from "@/components/model-behavior-select";
@@ -69,7 +69,8 @@ type ComposerProps = {
   onDismissSuggestion?: () => void;
   mentions: Record<string, ComposerMentionKind>;
   onDraftChange: (value: string) => void;
-  onSend: () => void | Promise<void>;
+  /** While the agent works, a send steers it; `queue` waits for the current task instead. */
+  onSend: (options?: { queue?: boolean }) => void | Promise<void>;
   onSendDictation?: (draft: string) => void | Promise<void>;
   onStop: () => void | Promise<void>;
   busy: boolean;
@@ -281,7 +282,7 @@ export function ReactSessionComposer(props: ComposerProps) {
   }, [props.fusionEnabled, props.onToggleFusion]);
 
   // Follow-up message UX (only relevant while the agent is busy):
-  // - Enter submits to the session queue while the agent is busy.
+  // - Enter steers the agent while it is busy; Cmd/Ctrl+Enter adds to the queue instead.
   // - Escape arms a "Hit Escape again to stop the agent" prompt for 3s;
   //   a second Escape within that window stops the agent.
   const [escapeArmed, setEscapeArmed] = useState(false);
@@ -321,10 +322,10 @@ export function ReactSessionComposer(props: ComposerProps) {
   }, []);
 
   // The session owns the queue decision so keyboard and button sends agree.
-  const handleEditorSubmit = useCallback(() => {
+  const handleEditorSubmit = useCallback(({ queue }: { queue: boolean }) => {
     if (props.uploading || props.disabled || dictation.active) return;
     if (!props.draft.trim() && !props.attachments.length) return;
-    void props.onSend();
+    void props.onSend({ queue });
   }, [props.uploading, props.disabled, props.draft, props.attachments, props.onSend, dictation.active]);
 
   const slashCommandQuery = getSlashCommandQuery(props.draft);
@@ -1280,18 +1281,18 @@ export function ReactSessionComposer(props: ComposerProps) {
                       {!props.assistantName && <span>{t("composer.stop")}</span>}
                     </button>
                     <ComposerSendButton
-                      onClick={canSend ? props.onSend : undefined}
+                      onClick={canSend ? (event) => props.onSend({ queue: event.metaKey || event.ctrlKey }) : undefined}
                       disabled={!canSend || props.disabled}
                       iconOnly={Boolean(props.assistantName)}
                       queued
                       highlighted={canSend}
-                      title={t("composer.queue_hint")}
-                      label={t("composer.add_to_queue")}
+                      title={t("composer.steer_or_queue_hint", { shortcut: isMacPlatform() ? "⌘↵" : "Ctrl+Enter" })}
+                      label={t("composer.steer")}
                     />
                   </>
                 ) : (
                   <ComposerSendButton
-                    onClick={canSend ? props.onSend : undefined}
+                    onClick={canSend ? () => props.onSend() : undefined}
                     disabled={props.disabled || !canSend}
                     iconOnly={Boolean(props.assistantName)}
                     label={t(props.assistantName ? "assistant.send_message" : "composer.run_task")}

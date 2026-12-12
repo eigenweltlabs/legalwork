@@ -40,6 +40,7 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
     const { calendar, deadlines } = await import(${source(new URL("../../../packages/app-kit/src/sdk/calendar.ts", import.meta.url))});
     const { projects } = await import(${source(new URL("../../../packages/app-kit/src/sdk/projects.ts", import.meta.url))});
     const { ui } = await import(${source(new URL("../../../packages/app-kit/src/sdk/ui.ts", import.meta.url))});
+    const { secret, web } = await import(${source(new URL("../../../packages/app-kit/src/sdk/web.ts", import.meta.url))});
     connect();
 
     const root = process.env.XDG_CONFIG_HOME, folder = join(root, "project"), assistant = join(root, "assistant");
@@ -47,14 +48,21 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
     await mkdir(join(assistant, ".git"), { recursive: true });
     const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16"/></svg>';
     const CODE = 'import { Page } from "@legalwork/app-kit";\\n\\nexport default function App() {\\n  return <Page title="Fixture">Nothing yet</Page>;\\n}\\n';
-    const PLANNER = { backOffice: { read: ["matters"], write: [] }, tasks: "write", calendar: "write" };
-    const NOTHING = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" };
+    const PLANNER = { backOffice: { read: ["matters"], write: [] }, tasks: "write", calendar: "write", project: "read" };
+    const NOTHING = { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none", project: "none" };
     for (const [id, permissions] of [["planner-app", PLANNER], ["plain-app", NOTHING]]) {
       const files = { "app.json": JSON.stringify({ id, name: id, version: "1.0.0", runtime: 1, permissions }), "icon.svg": ICON, "src/App.tsx": CODE };
       for (const [path, content] of Object.entries(files)) {
         await mkdir(dirname(join(folder, "Apps", id, path)), { recursive: true });
         await writeFile(join(folder, "Apps", id, path), content);
       }
+    }
+    // An app that reaches another service with the member's key.
+    const PEP = { "app.json": JSON.stringify({ id: "pep-app", name: "PEP check", version: "1.0.0", runtime: 1, permissions: NOTHING,
+      secrets: [{ name: "PEP_API_KEY", description: "API key of your PEP screening account", hosts: ["api.pep-check.example"] }] }), "icon.svg": ICON, "src/App.tsx": CODE };
+    for (const [path, content] of Object.entries(PEP)) {
+      await mkdir(dirname(join(folder, "Apps", "pep-app", path)), { recursive: true });
+      await writeFile(join(folder, "Apps", "pep-app", path), content);
     }
     const config = { host: "127.0.0.1", port: 0, token: "test", hostToken: "host", configPath: join(root, "server.json"),
       approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: [],
@@ -67,7 +75,7 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
 
     /** Opens an app the way a tab does: its context for the kit, its bridge for the window. */
     const shown = [];
-    function open(id, permissions, project) {
+    function open(id, permissions, project, requestSecret) {
       const context = { app: { id, name: id, version: "1.0.0" }, surface: project ? "project" : "page", project, theme: "light", locale: "en", mode: "live" };
       setContext(context);
       handle = createAppBridge({
@@ -77,6 +85,7 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
         openTask: (taskId, title) => shown.push("task:" + taskId + ":" + title),
         askAssistant: () => false,
         onSaved: (area) => shown.push("saved:" + area),
+        ...(requestSecret ? { requestSecret } : {}),
       });
     }
     const refusal = async (call) => {
@@ -143,6 +152,10 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
       await host("/workspace/project/project", "PATCH", { revision: details.revision,
         fields: template.fields.map((field) => field.type === "backoffice" && field.objectId === "matters" ? { ...field, value: { directoryId: directory.directoryId, recordIds: [matter.id] } } : field) });
       assert.deepEqual((await request("project.records", {})).records.map((record) => [record.objectId, record.values.name]), [["matters", "Alpha lease dispute"]]);
+      // What the member filled in about the project, with the matter it names.
+      const here = await projects.current();
+      assert.deepEqual([here.id, here.name, here.fields.find((field) => field.id === "matter")], ["project", "Alpha lease",
+        { id: "matter", label: "Matters", type: "record", value: "Alpha lease dispute", records: [{ objectId: "matters", id: matter.id, name: "Alpha lease dispute" }], unavailable: 0 }]);
       assert.deepEqual((await db.table("matters").list()).map((record) => record.values.name), ["Alpha lease dispute"]);
       assert.equal((await refusal(() => db.table("matters").create({ name: "Refused" }))).code, "scope");
 
@@ -163,6 +176,7 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
       const noTab = await refusal(() => calendar.list({ ...year, scope: "project" }));
       assert.deepEqual([noTab.code, noTab.message], ["unavailable", "Open the app in a project: it asks for the calendar of the project it is open in."]);
       assert.deepEqual((await request("project.records", {})).records, []);
+      assert.equal(await projects.current(), null);
 
       // Changing an entry names it as the app read it.
       const read = all.find((entry) => entry.title === "Reply to the chamber");
@@ -194,7 +208,7 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
       open("plain-app", NOTHING, project);
       assert.equal((await deadlines.calculate(facts)).deadlineDay, "2026-03-02");
       const asks = [() => tasks.list(), () => tasks.create({ title: "Refused" }), () => calendar.list(year), () => calendar.addDeadline({ title: "Refused", input: facts }),
-        () => calendar.update(deadline, { title: "Refused" }), () => calendar.confirm(deadline), () => calendar.remove(deadline), () => projects.list(), () => db.table("matters").list()];
+        () => calendar.update(deadline, { title: "Refused" }), () => calendar.confirm(deadline), () => calendar.remove(deadline), () => projects.list(), () => projects.current(), () => db.table("matters").list()];
       for (const call of asks) assert.equal((await refusal(call)).code, "scope");
       assert.deepEqual((await request("project.records", {})).records, []);
 
@@ -208,6 +222,33 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
       open("planner-app", PLANNER, project);
       assert.deepEqual((await tasks.list()).map((each) => each.title).sort(), ["Call the client", "File the statement of defence", "From the page"]);
       assert.deepEqual((await calendar.list(year)).filter((entry) => entry.kind !== "task").map((entry) => [entry.title, entry.revision, entry.verified]), [["Statement of defence", 1, false], ["Hearing", 1, false]]);
+      // --- A key the member has not entered: LegalWork asks beside the app, then sends -----------
+      assert.equal((await host("/apps/register", "POST", { path: "Apps/pep-app", workspaceId: "project" })).ok, true);
+      assert.equal((await host("/apps/pep-app/save", "POST")).app?.id, "pep-app");
+      const screen = () => web.fetch("https://api.pep-check.example/v1", { headers: { Authorization: "Bearer " + secret("PEP_API_KEY") } });
+      // Where nobody can be asked (a hidden check mount), the app hears which key is missing.
+      open("pep-app", NOTHING, project);
+      const unasked = await refusal(screen);
+      assert.deepEqual([unasked.code, unasked.details], ["secret_missing", { name: "PEP_API_KEY" }]);
+      // The member closes LegalWork's card: the app hears the same, and was asked about once.
+      const asked = [];
+      open("pep-app", NOTHING, project, async (name) => { asked.push(name); return false; });
+      assert.equal((await refusal(screen)).code, "secret_missing");
+      assert.deepEqual(asked, ["PEP_API_KEY"]);
+      // The member enters it in the card: the request goes out again, with it. The app never holds it.
+      const value = "pk_live_e2e_7d1c4b";
+      open("pep-app", NOTHING, project, async (name) => {
+        asked.push(name);
+        await host("/apps/pep-app/secrets/" + name, "PUT", { value, hosts: ["api.pep-check.example"] });
+        return true;
+      });
+      const sent = await screen().then((answer) => answer, (error) => error);
+      // This computer may not reach the service: that is the network's answer, never a missing key.
+      assert.ok(!(sent instanceof AppError) || sent.code !== "secret_missing", String(sent));
+      assert.ok(!JSON.stringify(sent).includes(value));
+      assert.deepEqual(asked, ["PEP_API_KEY", "PEP_API_KEY"]);
+      assert.deepEqual((await host("/apps/pep-app/secrets")).secrets.map((each) => [each.name, each.source]), [["PEP_API_KEY", "own"]]);
+
       console.log("app end-to-end checks passed");
     } finally { await server.stop(); }
     process.exit(0);

@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { APP_FRAME_CSP, APP_FRAME_SANDBOX } from "@legalwork/app-kit/document";
+import { APP_FRAME_CSP, APP_FRAME_INTERNET_CSP, APP_FRAME_SANDBOX } from "@legalwork/app-kit/document";
 import { z } from "zod";
 
 import { APP_ISSUE_CODES } from "../src/apps/issues.js";
@@ -199,7 +199,11 @@ LegalWork mounts the registered snapshot in a frame with \`sandbox="${APP_FRAME_
 ${APP_FRAME_CSP.split("; ").join(";\n")}
 \`\`\`
 
-- No network: \`fetch\`, \`XMLHttpRequest\`, \`WebSocket\`, \`EventSource\`, images, fonts or scripts from a URL all fail. Data comes from LegalWork: Back Office records through \`db\` and the record hooks, tasks through \`tasks\`, calendars through \`calendar\`, deadlines from \`deadlines\`.
+An app whose \`${APP_MANIFEST_FILE}\` sets \`permissions.internet\` to \`true\` gets the same policy with \`${APP_FRAME_INTERNET_CSP.split("; ").find((directive) => directive.startsWith("connect-src"))}\`.
+
+- Without \`permissions.internet\` no network: \`fetch\`, \`XMLHttpRequest\`, \`WebSocket\` and \`EventSource\` fail. Data comes from LegalWork: Back Office records through \`db\` and the record hooks, tasks through \`tasks\`, calendars through \`calendar\`, deadlines from \`deadlines\`.
+- With it, those requests reach other services over HTTPS (and WSS), when the service answers apps (\`Access-Control-Allow-Origin\`); the frame has no origin of its own, so it sends \`Origin: null\` and no cookies. The App Store shows the member and the firm that the app has internet access.
+- Never, with or without it: scripts, styles, fonts, images or media from a URL. Show an image a service returns as a blob: URL.
 - No browser storage: \`localStorage\`, \`sessionStorage\`, \`indexedDB\` and \`document.cookie\` throw. Keep what the user is doing in React state and everything that must last in Back Office records.
 - No access to the LegalWork window, the user's files or other apps. The only way out is \`${APP_KIT_MODULE}\`.
 - The app reads only the objects under \`permissions.backOffice.read\` and \`.write\` and writes only those under \`.write\`. It reads tasks and calendars only with \`permissions.tasks\` and \`permissions.calendar\`, and changes them only where that says \`"write"\`; with either it may list the user's projects. LegalWork checks every call against \`${APP_MANIFEST_FILE}\` again where the data is kept, and an app never does more than the user may do themselves.

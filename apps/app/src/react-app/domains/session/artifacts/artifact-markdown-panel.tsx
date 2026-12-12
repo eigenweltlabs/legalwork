@@ -399,7 +399,7 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
           {t("markdown.edits_still_here_download", { error: saveError })}
         </div>}
       <div className="min-h-0 flex-1 overflow-hidden" inert={access.status === "offering" || access.status === "releasing"}>
-        {streamingPreview ? <div className="h-full overflow-auto" aria-label={t("markdown.agent_writing")}><MarkdownPreview content={stream.content} /></div> : draft ? <ArtifactMarkdownEditor value={draft.content} baseline={draft.baseline} readOnly={localReadOnly} onChange={onChange} flushRef={flushEditor} imageUpload={imageUpload} imagePreview={imagePreview} onOpenLink={openEditorLink} openLinkOnClick={isMarkdownFileLink} />
+        {streamingPreview ? <div className="lw-document-scroll h-full overflow-auto" aria-label={t("markdown.agent_writing")}><MarkdownPreview content={stream.content} /></div> : draft ? <ArtifactMarkdownEditor value={draft.content} baseline={draft.baseline} readOnly={localReadOnly} onChange={onChange} flushRef={flushEditor} imageUpload={imageUpload} imagePreview={imagePreview} onOpenLink={openEditorLink} openLinkOnClick={isMarkdownFileLink} />
           : query.isError ? <PreviewError message={query.error instanceof Error ? query.error.message : t("markdown.open_failed")} /> : <PreviewLoading />}
       </div>
     </ArtifactFrame>

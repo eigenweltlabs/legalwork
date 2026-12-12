@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { strings } from "../i18n";
-import type { AppRecord, CalendarEntry, CalendarRange, ListOptions, ObjectDef, Project, Task, TaskListOptions } from "../types";
+import type { AppRecord, CalendarEntry, CalendarRange, ListOptions, ObjectDef, Project, ProjectDetails, Task, TaskListOptions } from "../types";
 import { useAppContext } from "./context";
 import { knownLookup } from "./db";
 import { AppError } from "./errors";
@@ -133,6 +133,12 @@ export function useCalendar(range: CalendarRange): { entries: CalendarEntry[]; l
 export function useProjects(): { projects: Project[]; loading: boolean; error: AppError | null } {
   const snapshot = useSyncExternalStore(store.projects.subscribe, store.projects.getSnapshot, store.projects.getSnapshot);
   return { projects: snapshot.data ?? NO_PROJECTS, loading: snapshot.data === undefined && !snapshot.error, error: snapshot.error };
+}
+
+/** The project the app is open in, with what the member filled in about it; null on a page of its own. Live. */
+export function useProject(): { project: ProjectDetails | null; loading: boolean; error: AppError | null } {
+  const snapshot = useSyncExternalStore(store.project.subscribe, store.project.getSnapshot, store.project.getSnapshot);
+  return { project: snapshot.data ?? null, loading: snapshot.data === undefined && !snapshot.error, error: snapshot.error };
 }
 
 /**

@@ -540,6 +540,16 @@ export async function hubGetSecret(client: HubClient, id: string): Promise<strin
   }
 }
 
+/** Attaches (or replaces) the encrypted key of an item the caller published. `allow` decides who may copy it. */
+export async function hubSetSecret(client: HubClient, id: string, input: { secret: string; allow: "all" | string[] }): Promise<void> {
+  await hubRequest(client, "POST", `/api/hub/${encodeURIComponent(id)}/secret`, input);
+}
+
+/** Removes the key of an item the caller published. One that has none is what was asked for. */
+export async function hubRemoveSecret(client: HubClient, id: string): Promise<void> {
+  await hubRequest(client, "DELETE", `/api/hub/${encodeURIComponent(id)}/secret`);
+}
+
 export async function hubGet(client: HubClient, id: string): Promise<EigenweltHubItemDetail> {
   const json = await hubRequest(client, "GET", `/api/hub/${encodeURIComponent(id)}`);
   if (!json || typeof json !== "object") {

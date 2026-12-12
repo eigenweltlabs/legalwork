@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { APP_KIND, HUB_KINDS, KIND_FEATURE, KindSchema, isAddableKind } from "./kinds.ts";
+import { APP_KIND, HUB_KINDS, KIND_FEATURE, KindSchema, carriesSecret, isAddableKind } from "./kinds.ts";
 import { findSecretInPayload } from "./sanitize.ts";
 
 describe("hub kinds", () => {
@@ -13,6 +13,14 @@ describe("hub kinds", () => {
     // `GET /api/hub?all=1` lists HUB_KINDS: a LegalWork from before apps reads it.
     expect(HUB_KINDS).toEqual(["skill", "workflow", "mcp", "plugin", "review_set"]);
     expect(isAddableKind(APP_KIND)).toBe(false);
+  });
+
+  it("lets an app carry the secrets its publisher shares, as MCP integrations carry their credential", () => {
+    expect(carriesSecret(APP_KIND)).toBe(true);
+    expect(carriesSecret("mcp")).toBe(true);
+    expect(carriesSecret("integration")).toBe(true);
+    expect(carriesSecret("skill")).toBe(false);
+    expect(carriesSecret("workflow")).toBe(false);
   });
 
   it("takes Tabular Review prompt sets, on the same plan as workflows", () => {

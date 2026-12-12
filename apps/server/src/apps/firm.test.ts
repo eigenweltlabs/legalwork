@@ -22,6 +22,8 @@ describe("what the firm's server refuses when an app is shared", () => {
       [answered(413, "firm hub item limit reached (500)"), 413, "app_share_hub_full"],
       [answered(413, "firm hub storage limit reached (1024 MiB)"), 413, "app_share_hub_full"],
       [answered(400, "payload contains a secret-shaped field ($.apiKey); strip secrets before sharing"), 400, "secret_in_payload"],
+      // A firm's server from before apps could carry keys: what the member ticked cannot be shared there yet.
+      [answered(400, "credentials may only be attached to MCP integrations"), 409, "app_secrets_not_supported"],
       [answered(400, "invalid item"), 400, "app_share_refused"],
     ];
     for (const [error, status, code] of cases) {
@@ -29,7 +31,7 @@ describe("what the firm's server refuses when an app is shared", () => {
       expect(mapped instanceof ApiError, error.message).toBe(true);
       expect(mapped).toMatchObject({ status, code });
       // The firm's own words stay in the message.
-      if (mapped instanceof ApiError && code !== "org_policy_hub_admins_only") expect(mapped.message).toContain(error.message.replace(/\.$/, ""));
+      if (mapped instanceof ApiError && code !== "org_policy_hub_admins_only" && code !== "app_secrets_not_supported") expect(mapped.message).toContain(error.message.replace(/\.$/, ""));
     }
   });
 
@@ -45,7 +47,7 @@ describe("what the firm's server refuses when an app is shared", () => {
 
 describe("which item stands for an app ID shared by several members", () => {
   const item = (id: string, createdByUserId: string) =>
-    ({ id, name: "fristen-rechner", description: "", version: 1, installation: "optional" as const, createdByUserId, sharedBy: null });
+    ({ id, name: "fristen-rechner", description: "", version: 1, installation: "optional" as const, createdByUserId, sharedBy: null, secrets: false });
   const local: Pick<AppSummary, "id" | "origin" | "hub"> = { id: "fristen-rechner", origin: "local", hub: null };
   const apps = (...list: Array<Pick<AppSummary, "id" | "origin" | "hub">>) => list;
 
@@ -54,20 +56,24 @@ describe("which item stands for an app ID shared by several members", () => {
     expect(standing(items, [], "user_anna").get("fristen-rechner")?.id).toBe("hub-1");
     expect(standing(items, apps(local), "user_anna").get("fristen-rechner")?.id).toBe("hub-2");
     // A local app shared from here is that item's source, whoever the hub names.
-    expect(standing(items, apps({ ...local, hub: { id: "hub-3", version: 1, digest: null } }), "user_dora").get("fristen-rechner")?.id).toBe("hub-3");
+    expect(standing(items, apps({ ...local, hub: { id: "hub-3", version: 1, digest: null, secrets: [] } }), "user_dora").get("fristen-rechner")?.id).toBe("hub-3");
   });
 });
 
 describe("what a local app knows of what it published", () => {
   const digest = "a".repeat(64);
-  const app: Pick<AppSummary, "id" | "origin" | "hub"> = { id: "fristen-rechner", origin: "local", hub: { id: "hub-1", version: 2, digest } };
+  const app: Pick<AppSummary, "id" | "origin" | "hub"> = { id: "fristen-rechner", origin: "local", hub: { id: "hub-1", version: 2, digest, secrets: [] } };
 
   test("the saved version it published, while the firm has that version; unknown once another is the firm's; nothing once the item is gone", () => {
-    expect(publishedAs(app, { id: "hub-1", version: 2 })).toEqual({ id: "hub-1", version: 2, digest });
+    expect(publishedAs(app, { id: "hub-1", version: 2 })).toEqual({ id: "hub-1", version: 2, digest, secrets: [] });
     // Published again from another computer, or the item replaced: which saved version the firm has is not known here.
-    expect(publishedAs(app, { id: "hub-1", version: 3 })).toEqual({ id: "hub-1", version: 3, digest: null });
-    expect(publishedAs(app, { id: "hub-9", version: 2 })).toEqual({ id: "hub-9", version: 2, digest: null });
-    expect(publishedAs({ ...app, hub: null }, { id: "hub-1", version: 2 })).toEqual({ id: "hub-1", version: 2, digest: null });
+    expect(publishedAs(app, { id: "hub-1", version: 3 })).toEqual({ id: "hub-1", version: 3, digest: null, secrets: [] });
+    expect(publishedAs(app, { id: "hub-9", version: 2 })).toEqual({ id: "hub-9", version: 2, digest: null, secrets: [] });
+    expect(publishedAs({ ...app, hub: null }, { id: "hub-1", version: 2 })).toEqual({ id: "hub-1", version: 2, digest: null, secrets: [] });
     expect(publishedAs(app, undefined)).toBeNull();
+    // Which secrets it shares with the firm stays with the item it shares them with.
+    const keyed = { ...app, hub: { id: "hub-1", version: 2, digest, secrets: ["PEP_API_KEY"] } };
+    expect(publishedAs(keyed, { id: "hub-1", version: 3 })?.secrets).toEqual(["PEP_API_KEY"]);
+    expect(publishedAs(keyed, { id: "hub-9", version: 1 })?.secrets).toEqual([]);
   });
 });

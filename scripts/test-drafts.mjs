@@ -20,6 +20,7 @@ registerHooks({
 for (const path of [
   "../apps/server/src/email-drafts/eml.test.ts",
   "../apps/server/src/email-drafts/store.test.ts",
+  "../apps/server/src/connectors/smime.test.ts",
   "../apps/server/src/calendar-event-drafts/ics.test.ts",
   "../apps/app/tests/email-draft-links.test.ts",
   "../apps/app/tests/calendar-event-draft-links.test.ts",

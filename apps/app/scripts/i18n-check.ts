@@ -38,7 +38,7 @@ const placeholders = (value: string): string[] =>
  */
 const GERMAN_KEEPS_ENGLISH = new Set<string>([
   "apps.category.compliance", "apps.store.fact_data", "apps.store.fact_status", "apps.store.fact_version",
-  "apps.switch.apps", "apps.card.app", // Compliance, Details, Back Office, Status, Version, App and Apps are the German words too.
+  "apps.switch.apps", "apps.card.app", "apps.store.access_internet", // Compliance, Details, Back Office, Status, Version, App, Apps and Internet are the German words too.
   // Shared law-firm titles, statutory abbreviation and team label.
   "back_office.sync_team_value", "back_office.option.partner", "back_office.option.counsel", "back_office.option.associate", "back_office.option.rvg",
   "back_office.kanban", "back_office.icon.kanban", // Shared name for the Kanban view.

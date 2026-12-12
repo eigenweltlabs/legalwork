@@ -15,6 +15,8 @@ const { useSessionHistory } = await import("../src/react-app/domains/session/sur
 const { useSessionScrollController } = await import("../src/react-app/domains/session/surface/scroll-controller");
 const { getSessionScrollState, useSessionScrollStore } = await import("../src/react-app/domains/session/surface/scroll-store");
 const { snapshotToUIMessages } = await import("../src/react-app/domains/session/sync/usechat-adapter");
+const { reconcileTranscriptMessages } = await import("../src/react-app/domains/session/sync/transcript-reconcile");
+const { deriveRenderedSessionMessages } = await import("../src/react-app/domains/session/surface/session-render-state");
 
 // A 492-message chat in pages of 140, as the server pages it.
 const TOTAL = 492, PAGE = 140, ROW = 100, VIEWPORT = 500;
@@ -168,6 +170,33 @@ test("sending while scrolled up keeps the place, the loaded history and the jump
   expect(history.messages.slice(-2).map(message => message.id)).toEqual(["msg_9001", "msg_9002"]);
   expect(container.scrollHeight).toBe(loadedHeight + 2 * ROW);
   expect(container.scrollTop).toBe(1_500);
+});
+
+test("scrolling after a new answer keeps older messages above it", async () => {
+  // Each turn is a question, a system message the app does not show, and an
+  // answer. The server's 140-message page counts the system messages too.
+  const engine = (index: number) => ({ id: id(index), time: { created: index + 1 }, ...[
+    { type: "user", text: `Question ${index}` },
+    { type: "system", text: "Context" },
+    { type: "assistant", content: [{ type: "text", text: `Answer ${index}` }] },
+  ][index % 3] });
+  const page = (end: number): LegalworkSessionSnapshot => ({
+    session, status: { type: "idle" }, todos: [], historyPage: { count: PAGE, olderCursor: `before:${end - PAGE}` },
+    messages: Array.from({ length: PAGE }, (_, offset) => projectMessage(session.id, engine(end - PAGE + offset))).flat(),
+  });
+  // The chat was open before the last turn; the snapshot after it updates the live cache.
+  const before = page(TOTAL - 3), after = page(TOTAL);
+  const cache = [before, after].reduce<UIMessage[]>((current, next) =>
+    reconcileTranscriptMessages({ currentMessages: current, snapshotMessages: snapshotToUIMessages(next) }), []);
+  const live = deriveRenderedSessionMessages({ transcriptState: cache, snapshot: after });
+  const chat = await mount({ snapshot: after, live });
+
+  await chat.scrollTo(bottom(chat.view().container) - 1_000);
+  const { history } = chat.view();
+  expect(history.browsing).toBe(true);
+  const ids = history.messages.map(message => message.id);
+  expect(ids).toEqual(ids.toSorted());
+  expect(ids.at(-1)).toBe(id(TOTAL - 1));
 });
 
 test("sending at the end keeps following the answer", async () => {

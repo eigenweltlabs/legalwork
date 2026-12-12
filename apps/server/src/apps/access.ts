@@ -42,13 +42,13 @@ export async function appGrant(config: ServerConfig, id: string): Promise<AppGra
     },
     require(area, access) {
       if (!may(area, access)) throw appRefused(access === "read"
-        ? `The app "${id}" may not read ${AREA[area]}. Set permissions.${area} to "read" (or "write") in app.json and register the app again.`
+        ? `The app "${id}" may not read ${AREA[area]}. Set permissions.${area} to "read"${area === "project" ? "" : ' (or "write")'} in app.json and register the app again.`
         : `The app "${id}" may not change ${AREA[area]}. Set permissions.${area} to "write" in app.json and register the app again.`);
     },
   };
 }
 
-const AREA: Record<AppArea, string> = { tasks: "tasks", calendar: "the calendar" };
+const AREA: Record<AppArea, string> = { tasks: "tasks", calendar: "the calendar", project: "the project's details" };
 
 /** The grant of the app a request names with `?app=<id>`; null for a request of the app window itself. */
 export async function requestAppGrant(config: ServerConfig, url: URL): Promise<AppGrant | null> {

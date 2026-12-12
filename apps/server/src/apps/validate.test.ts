@@ -187,6 +187,36 @@ describe("checking an app folder", () => {
     expect(found(network, "network_blocked").map((each) => `${each.file}:${each.line}`).sort()).toEqual(["src/App.tsx:5", "src/App.tsx:8", "src/app.css:1"]);
   });
 
+  test("secret_undeclared: a secret the code names that app.json does not declare", async () => {
+    const declares = manifest({ secrets: [{ name: "PEP_API_KEY", description: "API key of the PEP screening", hosts: ["api.pep-check.example"] }] });
+    const code = (header: string) => `import { Page, secret, web } from "@legalwork/app-kit";
+
+export const screen = (name: string) => web.fetch("https://api.pep-check.example/v1/screen", {
+  method: "POST", headers: { Authorization: ${header} }, body: JSON.stringify({ name }),
+});
+export default function App() {
+  return <Page title="PEP" />;
+}
+`;
+    // A request's body is text: JSON.stringify there packs nothing the app keeps.
+    expect(codes(await check({ "app.json": declares, "src/App.tsx": code('`Bearer ${secret("PEP_API_KEY")}`') }))).toEqual([]);
+    const undeclared = await check({ "app.json": declares, "src/App.tsx": code('`Bearer ${secret("REGISTER_TOKEN")}`') });
+    expect(undeclared.ok).toBe(false);
+    expect(found(undeclared, "secret_undeclared").map((each) => `${each.file}:${each.line}`)).toEqual(["src/App.tsx:4"]);
+    // Written as the placeholder itself, it is the same secret.
+    expect(codes(await check({ "src/App.tsx": code('"Bearer {{secrets.PEP_API_KEY}}"') }))).toEqual(["secret_undeclared"]);
+  });
+
+  test("network_blocked: with internet access an app makes requests, and still loads nothing from a URL", async () => {
+    const weather = `${APP}\nexport const today = () => fetch("https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&current=temperature_2m");\n`;
+    const internet = manifest({ permissions: { backOffice: { read: ["matters"], write: [] }, internet: true } });
+    // Without it the request fails, and the hint names the switch.
+    expect(found(await check({ "src/App.tsx": weather }), "network_blocked")[0]?.hint).toContain('"internet": true under permissions');
+    expect(codes(await check({ "app.json": internet, "src/App.tsx": weather }))).toEqual([]);
+    const image = found(await check({ "app.json": internet, "src/App.tsx": APP.replace("<Page title=\"Matters\">", "<Page title=\"Matters\"><img src=\"https://example.com/logo.png\" />") }), "network_blocked");
+    expect(image.map((each) => [each.line, each.hint?.includes("URL.createObjectURL")])).toEqual([[4, true]]);
+  });
+
   test("values_packed warns of JSON kept as text, where each value belongs in a field", async () => {
     const packed = await check({ "src/App.tsx": `${APP}\nexport const pack = (inputs: object) => JSON.stringify(inputs);\nexport const unpack = (text: string) => JSON . parse(text);\n` });
     expect(packed.ok).toBe(true);
@@ -251,6 +281,15 @@ describe("checking an app folder", () => {
       for (const permissions of [{ calendar: "read" }, { calendar: "write" }, { tasks: "read" }, { tasks: "write" }]) expect(codes(await using(imports, body, permissions))).toEqual([]);
     }
 
+    // The project's details: only read, with permissions.project.
+    for (const [imports, body] of [["projects", "export const here = () => projects.current();"],
+      ["useProject", "export function Court() { return useProject().project?.fields.length; }"]] as const) {
+      const [issue] = found(await using(imports, body), "scope_undeclared");
+      expect([issue?.line, issue?.message, issue?.hint]).toEqual([8, "src/App.tsx reads the project's details, but app.json does not ask for it.", 'Set "project": "read" under permissions in app.json.']);
+      expect(codes(await using(imports, body, { project: "read" }))).toEqual([]);
+    }
+    expect(found(await check({ "app.json": manifest({ permissions: { project: "write" } }) }), "manifest_invalid")).toHaveLength(1);
+
     // The calculator needs no permission, and neither does a name of the app's own that only looks like the kit's.
     expect(codes(await using("deadlines", "export const run = (input: Parameters<typeof deadlines.calculate>[0]) => deadlines.calculate(input);"))).toEqual([]);
     expect(codes(await using("cn", "const tasks = { list: () => [1, 2] };\nconst calendar = { add: (title: string) => title };\nexport const own = () => [tasks.list(), calendar.add(\"x\"), cn(\"a\")];"))).toEqual([]);
@@ -297,7 +336,7 @@ describe("checking an app folder", () => {
   });
 
   test("every issue code of the registry's table comes from a fixture here or in the registry and Firm Hub tests", () => {
-    const elsewhere = ["id_taken", "app_exists", "app_changed", "package_invalid"];
+    const elsewhere = ["id_taken", "app_exists", "app_changed", "package_invalid", "secret_in_files"];
     expect(Object.keys(APP_ISSUE_CODES).filter((code) => !covered.has(code) && !elsewhere.includes(code))).toEqual([]);
   });
 });
@@ -341,7 +380,7 @@ describe("the legalwork-apps skill's examples", () => {
     expect(tracker.ok).toBe(true);
     // With a category, and an app icon rather than a line drawing.
     expect([tracker.manifest?.category, tracker.iconStyle]).toEqual(["deadlines", "full"]);
-    expect(tracker.manifest?.permissions).toEqual({ backOffice: { read: ["matters"], write: [] }, tasks: "write", calendar: "write" });
+    expect(tracker.manifest?.permissions).toEqual({ backOffice: { read: ["matters"], write: [] }, tasks: "write", calendar: "write", project: "none", internet: false });
     const register = await validateAppFolder(join(project, "Apps/conflict-checks"), { model: defaultBackOfficeModel() });
     expect(register.issues.map((each) => each.code)).toEqual(["data_setup_needed"]);
     expect(register.ok).toBe(true);

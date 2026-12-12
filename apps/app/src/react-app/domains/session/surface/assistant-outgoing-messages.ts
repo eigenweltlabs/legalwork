@@ -6,7 +6,9 @@ import { integrationReferencesFromDraft } from "./composer/integration-message";
 import { decodeComposerMentionValue } from "./composer/mention-encoding";
 import { parseWorkspaceAttachmentMention, workspaceAttachmentDisplayText } from "./composer/workspace-attachment";
 
-type OutgoingMessage = { scope: string; queueId: string; message: UIMessage; urls: string[] };
+// `steering` marks a message sent into a running task: it shows in the chat,
+// never in the queue it passes through on the way.
+type OutgoingMessage = { scope: string; queueId: string; message: UIMessage; urls: string[]; steering?: boolean };
 export const assistantOutgoingScope = (baseUrl: string, workspaceId: string, sessionId: string) => JSON.stringify([baseUrl, workspaceId, sessionId]);
 
 // Matches native-queue-transport's durable message ID, so confirmation replaces
@@ -14,11 +16,23 @@ export const assistantOutgoingScope = (baseUrl: string, workspaceId: string, ses
 export const outgoingMessageId = (queueId: string) => `msg_${queueId.replaceAll("-", "")}`;
 export const useAssistantOutgoingMessages = create<{ entries: OutgoingMessage[] }>(() => ({ entries: [] }));
 
-export function addAssistantOutgoingMessage(scope: string, queueId: string, draft: ComposerDraft) {
+export function addAssistantOutgoingMessage(scope: string, queueId: string, draft: ComposerDraft, steering = false) {
   removeAssistantOutgoingMessage(queueId);
   const urls = draft.attachments.map(attachment => URL.createObjectURL(attachment.file));
   const message = outgoingMessage(queueId, draft, urls);
-  useAssistantOutgoingMessages.setState(state => ({ entries: [...state.entries, { scope, queueId, message, urls }] }));
+  useAssistantOutgoingMessages.setState(state => ({ entries: [...state.entries, { scope, queueId, message, urls, ...(steering ? { steering } : {}) }] }));
+}
+
+/** The steer has returned: from here the queue decides, so a refused steer shows as queued again. */
+export function endAssistantOutgoingSteer(queueId: string) {
+  useAssistantOutgoingMessages.setState(state => state.entries.some(entry => entry.queueId === queueId && entry.steering)
+    ? { entries: state.entries.map(entry => entry.queueId === queueId ? { scope: entry.scope, queueId, message: entry.message, urls: entry.urls } : entry) }
+    : state);
+}
+
+/** Queue entries that are on their way into a running task. */
+export function assistantSteeringIds(entries: OutgoingMessage[], scope: string) {
+  return new Set(entries.filter(entry => entry.scope === scope && entry.steering).map(entry => entry.queueId));
 }
 
 function outgoingMessage(queueId: string, draft: Pick<QueuedDraftSnapshot, "parts" | "text"> & { attachments: { name: string; mimeType: string }[] }, urls: string[]): UIMessage {
@@ -82,7 +96,7 @@ export function moveAssistantOutgoingMessage(queueId: string, scope: string) {
 export function mergeAssistantOutgoingMessages(messages: UIMessage[], entries: OutgoingMessage[], scope: string, queue?: SessionQueue) {
   const ids = new Set(messages.map(message => message.id));
   const pending = [...entries, ...acceptedSteeringMessages(scope, queue)].filter(entry => {
-    if (entry.scope !== scope || ids.has(entry.message.id) || assistantOutgoingIsQueued(entry.queueId, queue)) return false;
+    if (entry.scope !== scope || ids.has(entry.message.id) || (!entry.steering && assistantOutgoingIsQueued(entry.queueId, queue))) return false;
     ids.add(entry.message.id);
     return true;
   });

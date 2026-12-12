@@ -6,10 +6,15 @@ import { ApiError } from "../errors.js";
 import { workspaceContentPath } from "../project-storage-paths.js";
 import { addRoute, type RequestContext, type Route } from "../routes/registry.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
-import { readFirmApps, setFirmAppAdded, shareApp, unshareApp } from "./firm.js";
+import { readFirmApps, setFirmAppAdded, setSharedSecrets, shareApp, unshareApp } from "./firm.js";
 import { appPreviews } from "./preview-watch.js";
 import { appRegistry } from "./registry.js";
-import { APP_MANIFEST_FILE, APPS_FOLDER, AppCopyInputSchema, AppManifestSchema, AppLogInputSchema, AppMountReportSchema, AppRegisterInputSchema, appCopyPath, type AppCopyResult, type AppDraft, type AppFolderList } from "./schema.js";
+import { declaredSecret, listAppSecrets } from "./secrets.js";
+import { appSecretStore } from "./secret-store.js";
+import {
+  APP_MANIFEST_FILE, APPS_FOLDER, AppCopyInputSchema, AppManifestSchema, AppLogInputSchema, AppMountReportSchema, AppRegisterInputSchema, AppSecretInputSchema, AppShareInputSchema,
+  appCopyPath, type AppCopyResult, type AppDraft, type AppFolderList, type AppSecretList, type AppSummary,
+} from "./schema.js";
 
 const within = (root: string, target: string) => {
   const inside = relative(root, target);
@@ -187,8 +192,60 @@ export function registerAppRoutes(options: {
   // What a preview wrote to its console, into its log. An app may log much: the window sends it in batches.
   route("POST", "/apps/:id/log", "collaborator", async (ctx) =>
     ({ ok: previews.console(ctx.params.id ?? "", AppLogInputSchema.parse(await options.readJsonBodyLimited(ctx.request, 8 * 1024 * 1024))) }));
+  // An app's secrets, by name: which it uses, where each may go, whose value. Values are entered here and never read back.
+  const secrets = appSecretStore(config);
+  const secretList = async (id: string): Promise<AppSecretList> => ({ secrets: await listAppSecrets(config, id) });
+  /** After a value the member shares changed: the firm's copy follows. Saved here either way; the member sees what the firm's server said. */
+  const reshare = async (app: AppSummary | null, names: readonly string[]) => {
+    if (!app?.hub || app.origin !== "local") return;
+    try {
+      await setSharedSecrets(config, app.id, names);
+    } catch (error) {
+      const said = error instanceof Error ? error.message : String(error);
+      throw new ApiError(502, "app_secret_reshare_failed", `Saved on this computer, but your firm's copy could not be changed: ${said}`);
+    }
+  };
+  route("GET", "/apps/:id/secrets", "viewer", async (ctx) => {
+    found(await registry.getApp(ctx.params.id ?? "") ?? await registry.getDraft(ctx.params.id ?? ""));
+    return secretList(ctx.params.id ?? "");
+  });
+  // Adds or changes a value, or only where it may be sent: only to addresses the app's app.json names.
+  route("PUT", "/apps/:id/secrets/:name", "owner", async (ctx) => {
+    const id = ctx.params.id ?? "";
+    const declared = await declaredSecret(config, id, ctx.params.name ?? "");
+    const input = AppSecretInputSchema.parse(await body(ctx));
+    const other = input.hosts.find((host) => !declared.hosts.includes(host));
+    if (other) throw new ApiError(400, "app_secret_host", `The app sends ${declared.name} only to ${declared.hosts.join(", ")}, not to ${other}.`);
+    if (!(await secrets.set(id, declared.name, input))) throw new ApiError(400, "app_secret_value", `Enter the value of ${declared.name}.`);
+    const app = await registry.getApp(id);
+    if (app?.hub?.secrets.includes(declared.name)) await reshare(app, app.hub.secrets);
+    return secretList(id);
+  });
+  // A value the member also shares with the firm is taken back from it too.
+  route("DELETE", "/apps/:id/secrets/:name", "owner", async (ctx) => {
+    const id = ctx.params.id ?? "";
+    const name = ctx.params.name ?? "";
+    const app = await registry.getApp(id);
+    // Taken back from the firm first: when that fails, nothing changed.
+    if (app?.origin === "local" && app.hub?.secrets.includes(name)) await setSharedSecrets(config, id, app.hub.secrets.filter((each) => each !== name));
+    if (!(await secrets.remove(id, name))) throw new ApiError(404, "app_secret_not_found", `${name} has no value on this computer.`);
+    return secretList(id);
+  });
+  // Shares a value of a published app with the firm, or takes it back.
+  route("POST", "/apps/:id/secrets/:name/share", "owner", async (ctx) => {
+    const id = ctx.params.id ?? "";
+    const name = (await declaredSecret(config, id, ctx.params.name ?? "")).name;
+    const shared = z.strictObject({ shared: z.boolean() }).parse(await body(ctx)).shared;
+    const app = found(await registry.getApp(id));
+    const current = app.hub?.secrets ?? [];
+    await setSharedSecrets(config, id, shared ? [...current, name] : current.filter((each) => each !== name));
+    return secretList(id);
+  });
+
   // Publishing to the Firm App Store and taking an app away are the device owner's choices, made in the app.
-  route("POST", "/apps/:id/share", "owner", async (ctx) => ({ app: await shareApp(config, ctx.params.id ?? "") }));
+  // The secrets named go with it, encrypted; the others stay on this computer.
+  route("POST", "/apps/:id/share", "owner", async (ctx) =>
+    ({ app: await shareApp(config, ctx.params.id ?? "", AppShareInputSchema.parse(await body(ctx)).secrets) }));
   route("DELETE", "/apps/:id/share", "owner", async (ctx) => ({ app: await unshareApp(config, ctx.params.id ?? "") }));
   // After the routes of an app, so that an app named "firm" keeps its own.
   route("POST", "/apps/firm/:hubId", "owner", async (ctx) =>
@@ -197,6 +254,7 @@ export function registerAppRoutes(options: {
     const app = found(await registry.getApp(ctx.params.id ?? "") ?? await registry.getDraft(ctx.params.id ?? ""));
     if (app.origin === "firm") throw new ApiError(409, "app_from_firm", "This app comes from your firm. Remove it under the firm's apps in the App library.");
     await registry.removeApp(app.id);
+    await secrets.forget(app.id);
     await previews.unwatch(app.id, { dropLog: true });
     return { ok: true };
   });

@@ -203,6 +203,28 @@ type CalendarEntryValues = {
   input?: DeadlineInput;           // calculate the deadline again from these facts; then leave out start, end, timeZone and reason
 };
 type Project = { id: string; name: string };
+// The project the app is open in, with what the member filled in about it (useProject). Field ids and labels come from the firm's project templates.
+type ProjectDetails = Project & { fields: ProjectField[] };
+type ProjectField = {
+  id: string;                      // e.g. "court", "client"
+  label: string;                   // as the member sees it
+  type: "text" | "number" | "date" | "select" | "record";
+  value: string | number | null;   // a date as YYYY-MM-DD; "record": the names of the records it names
+  records: { objectId: string; id: string; name: string }[];   // "record": the Back Office records it names
+  unavailable: number;             // "record": how many it names that the member cannot open here; show "not available", not "empty"
+};
+
+// A request to another service (web.fetch) and its answer. Write a secret where it goes as secret("NAME").
+type WebMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+type WebRequest = { method?: WebMethod; headers?: Record<string, string>; body?: string | null };   // body: text, e.g. JSON.stringify(…)
+type WebResponse = {
+  status: number;
+  statusText: string;
+  ok: boolean;                     // status 200 to 299
+  headers: Record<string, string>; // names in lowercase
+  body: string;
+  json<T = unknown>(): T;          // body parsed as JSON
+};
 
 type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 type IconName = ${KIT_ICONS.map((name) => `"${name}"`).join(" | ")};`;
@@ -259,13 +281,19 @@ calendar.remove(entry: CalendarEntry): Promise<void>                            
   },
   {
     name: "projects", kind: "data",
-    signature: `projects.list(): Promise<Project[]>`,
-    description: "The member's projects, for letting them choose where an entry or a task belongs. Needs `\"calendar\"` or `\"tasks\"` under permissions in app.json. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.",
+    signature: `projects.list(): Promise<Project[]>
+projects.current(): Promise<ProjectDetails | null>   // the project the app is open in; null on a page of its own`,
+    description: "list(): the member's projects, for letting them choose where an entry or a task belongs. Needs `\"calendar\"` or `\"tasks\"` under permissions in app.json. current(): see useProject. In a project's tab the project is already known (useAppContext().project): offer a choice only where it helps, and never require one, since an entry may belong to no project. Show them with useProjects.",
+  },
+  {
+    name: "web", kind: "data",
+    signature: `web.fetch(url: string, request?: WebRequest): Promise<WebResponse>`,
+    description: "A request to another service over HTTPS, for an app that uses one (a PEP or sanctions screening, a commercial register, a company's own API). LegalWork's server sends it, and only to an address the member approved for one of the app's secrets; the app needs no permissions.internet for it. A service without a key the app requests itself with fetch, which needs permissions.internet. For web.fetch: declare each secret in app.json under `secrets` with the hosts it is sent to, and write `secret(\"NAME\")` wherever the request needs its value, in the URL, a header or the body, e.g. `headers: { Authorization: `Bearer ${secret(\"PEP_API_KEY\")}` }`. LegalWork puts the value in when it sends the request and takes it out of the answer: neither the app nor you ever see it, so never ask the user for a key in the app or in the chat. The member enters it in the App library, on the app's page. When a secret it names has no value yet, LegalWork asks the member for it beside the app and sends the request once they entered it; it rejects with AppError `secret_missing` (details.name) when they did not, or in a hidden check mount: say which key is missing, and that they can enter it on the app's page in the App library. `scope`: the address is not one the member approved, or the secret is not declared. A status of 400 or more is an answer, not an error: check `ok`. In a hidden check mount only GET and HEAD are sent; others reject with `dry_run`.",
   },
   {
     name: "AppError", kind: "data",
-    signature: `class AppError extends Error { code: "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "bad_request" | "unknown"; details?: unknown }`,
-    description: "What the data calls throw. `scope`: app.json does not ask for it (the object under permissions.backOffice, or permissions.tasks or .calendar). `forbidden`: the member may not do this. `invalid`: LegalWork refused the values, or the deadline calculator the facts given; show `message` to the user. `conflict`: changed elsewhere since the app read it. `unavailable`: not now or not here, for example the calendar of the tab's project asked for on a page of its own.",
+    signature: `class AppError extends Error { code: "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "secret_missing" | "bad_request" | "unknown"; details?: unknown }`,
+    description: "What the data calls throw. `scope`: app.json does not ask for it (the object under permissions.backOffice, permissions.tasks or .calendar, or a secret or address web.fetch names). `forbidden`: the member may not do this. `invalid`: LegalWork refused the values, or the deadline calculator the facts given; show `message` to the user. `conflict`: changed elsewhere since the app read it. `unavailable`: not now or not here, for example the calendar of the tab's project asked for on a page of its own. `secret_missing`: web.fetch names a secret the member has not entered yet (details.name).",
   },
   {
     name: "ConflictError", kind: "data",
@@ -305,6 +333,11 @@ calendar.remove(entry: CalendarEntry): Promise<void>                            
     description: "Live list of the member's projects, for a picker: `<Combobox options={projects.map((project) => ({ value: project.id, label: project.name }))} … />`.",
   },
   {
+    name: "useProject", kind: "hook",
+    signature: `useProject(): { project: ProjectDetails | null; loading: boolean; error: AppError | null }`,
+    description: "The project the app is open in and what the member filled in about it (matter number, court, client …), for an app that shows or uses them. null on a page of its own. Needs `\"project\": \"read\"` under permissions in app.json.",
+  },
+  {
     name: "useProjectRecords", kind: "hook",
     signature: `useProjectRecords(objectId: string): { records: AppRecord[]; loading: boolean; error: AppError | null }`,
     description: "The records of an object that the project of the app's tab is assigned to: its matter with `useProjectRecords(\"matters\")`, its client with `useProjectRecords(\"clients\")`. Use it to start from the matter the user is working on instead of asking them to pick it. Empty on a page of its own. The object must be under permissions.backOffice.",
@@ -316,6 +349,7 @@ calendar.remove(entry: CalendarEntry): Promise<void>                            
   },
 
   // --- Helpers ------------------------------------------------------------------------------
+  { name: "secret", kind: "helper", signature: `secret(name: string): string`, description: "Stands for the value of the app's secret `name` in a web.fetch request: in the URL, a header value or the body. It is a placeholder ({{secrets.NAME}}), never the value: LegalWork's server puts the value in when it sends a web.fetch request, so in a fetch of the app's own it stays the placeholder. Declare the secret in app.json under `secrets` first." },
   { name: "money", kind: "helper", signature: `money(amount: number, currency?: string): Money`, description: "A currency value from an amount in major units, e.g. money(1250.5, \"EUR\"). Currency defaults to EUR." },
   { name: "moneyAmount", kind: "helper", signature: `moneyAmount(value: Money | null | undefined): number`, description: "The amount in major units (0 for no value), for sums and comparisons." },
   { name: "formatMoney", kind: "helper", signature: `formatMoney(value: Money | null | undefined): string`, description: "The amount formatted in the app's locale, e.g. \"1.250,50 €\". Empty string for no value." },

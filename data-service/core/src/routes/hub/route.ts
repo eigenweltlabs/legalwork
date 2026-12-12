@@ -12,7 +12,7 @@ import {
 } from "../../hub/limits.ts";
 import { HubRequestBodyError, readLimitedJson } from "../../hub/request.ts";
 import { findSecretInPayload } from "../../hub/sanitize.ts";
-import { APP_KIND, HUB_INSTALLATIONS, HUB_KINDS, KIND_FEATURE, KindSchema, isAddableKind, type AddableKind, type HubInstallation } from "../../hub/kinds.ts";
+import { APP_KIND, HUB_INSTALLATIONS, HUB_KINDS, KIND_FEATURE, KindSchema, carriesSecret, isAddableKind, type AddableKind, type HubInstallation } from "../../hub/kinds.ts";
 import {
   allowPermitsUser,
   encryptSecret,
@@ -203,8 +203,8 @@ async function POSTWithDatabase(req: Request) {
   if (secretValue !== undefined && Buffer.byteLength(secretValue, "utf8") > HUB_MAX_SECRET_BYTES) {
     return new Response("shared credential too large (64 KiB max)", { status: 413 });
   }
-  if (body.data.secret && body.data.kind !== "mcp" && body.data.kind !== "integration") {
-    return new Response("credentials may only be attached to MCP integrations", { status: 400 });
+  if (body.data.secret && !carriesSecret(body.data.kind)) {
+    return new Response("credentials may only be attached to MCP integrations and apps", { status: 400 });
   }
 
   // Backstop: the payload must stay secret-free. Integration keys ride the

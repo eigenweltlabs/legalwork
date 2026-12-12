@@ -1,6 +1,7 @@
 import type { CalendarItem, CalendarOccurrence, DeadlineCalculation } from "@legalwork/types/calendar";
 import { z } from "zod";
 
+import { brokerRequest } from "../agent-sandbox/network.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { projectBackOfficeReferences, projectReferenceDirectory } from "../back-office/project-references.js";
 import { DEADLINE_SKILLS } from "../calendar/deadline-rules.js";
@@ -13,6 +14,7 @@ import { ApiError } from "../errors.js";
 import { isMainAssistant } from "../main-assistant.js";
 import { isTimekeepingProject } from "../native-shared-values.js";
 import { scheduleProjectSync } from "../project-sync.js";
+import { projectFieldLabel } from "../project-schema.js";
 import { readProjectDetails } from "../project-store.js";
 import { addRoute, type RequestContext, type Route } from "../routes/registry.js";
 import { taskStore, type Task, type TaskStatus } from "../task-store.js";
@@ -22,15 +24,16 @@ import { beginTaskObservation } from "../time-capture/activity-workday.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { globalSkillsDir } from "../workspace-files.js";
 import { appGrant, type AppGrant } from "./access.js";
+import { appWebRequest, appWebSecrets, redactedAnswer } from "./secrets.js";
 import {
   AppBridgeParams, AppCalendarValuesSchema, AppTaskStatusSchema,
-  type AppArea, type AppCalendarEntry, type AppDeadlineCalculation, type AppDeadlineInput, type AppDeadlineRule, type AppProject, type AppTask,
+  type AppArea, type AppCalendarEntry, type AppDeadlineCalculation, type AppDeadlineInput, type AppDeadlineRule, type AppProject, type AppProjectDetails, type AppTask,
 } from "./schema.js";
 
 /**
  * What a registered app reaches of LegalWork besides Back Office: the member's
- * tasks, their calendar, the deadline calculator, their projects' names and
- * the records a project is assigned to. Every route is the app's own (`/apps/:id/data/…`)
+ * tasks, their calendar, the deadline calculator, their projects' names, what
+ * the member filled in about a project and the records it is assigned to. Every route is the app's own (`/apps/:id/data/…`)
  * and checks first what its app.json asks for; the app window calls them when
  * the app's frame asks through the bridge, and nothing else does.
  *
@@ -305,6 +308,24 @@ export function registerAppDataRoutes(options: {
     return { removed: true };
   }, false);
 
+  // --- Other services, with the app's secrets ------------------------------------------------
+
+  // The app's request, sent from here with its secrets put in (secrets.ts). What comes back holds none of them.
+  route("POST", "/web", null, async (ctx, app) => {
+    const input = AppBridgeParams["web.fetch"].parse(await options.readJsonBodyLimited(ctx.request, 6 * 1024 * 1024));
+    const { declaredNames, secrets } = await appWebSecrets(config, app.id);
+    const request = appWebRequest(app.id, input, declaredNames, secrets);
+    const values = [...secrets.values()].map((secret) => secret.value);
+    const host = new URL(request.url).hostname;
+    try {
+      return redactedAnswer(await brokerRequest(request, async () => true, AbortSignal.timeout(25_000)), values);
+    } catch (error) {
+      // What the network said, without anything of the request in it.
+      const said = redactedAnswer({ status: 0, headers: {}, bodyBase64: Buffer.from(error instanceof Error ? error.message : String(error)).toString("base64") }, values).body;
+      throw new ApiError(502, "app_web_unreachable", `${host} could not be reached: ${said}`);
+    }
+  }, false);
+
   // --- The project's records ------------------------------------------------------------------
 
   // The Back Office records a project is assigned to (its matter, its client): the ones of objects the app may read.
@@ -313,5 +334,30 @@ export function registerAppDataRoutes(options: {
     const details = await readProjectDetails(workspace.path);
     const references = projectBackOfficeReferences(await projectReferenceDirectory(config), details.fields);
     return { records: references.records.filter((record) => !record.archivedAt && app.reads(record.objectId)).map(({ url: _url, ...record }) => record) };
+  });
+
+  // What the member filled in about the project the app is open in, as its page shows it: a field that names
+  // Back Office records gives their names. The records themselves an app reads only with permissions.backOffice.
+  route("GET", "/project", { area: "project", access: "read" }, async (ctx) => {
+    const workspace = await project(ctx.url.searchParams.get("workspaceId"));
+    const locale = ctx.url.searchParams.get("locale")?.toLowerCase().startsWith("de") ? "de" : "en";
+    const { fields } = await readProjectDetails(workspace.path);
+    // The directory is read only for a project that names records, so a project without any needs no Back Office.
+    const named = fields.some((field) => field.type === "backoffice" && field.value)
+      ? projectBackOfficeReferences(await projectReferenceDirectory(config), fields).fields : [];
+    const details: AppProjectDetails = {
+      id: workspace.id,
+      name: projectName(workspace),
+      fields: fields.map((field) => {
+        const label = projectFieldLabel(field, locale);
+        if (field.type !== "backoffice") return { id: field.id, label, type: field.type, value: field.value === "" ? null : field.value, records: [], unavailable: 0 };
+        const records = (named.find((each) => each.id === field.id)?.records ?? []).filter((record) => !record.archivedAt)
+          .map((record) => ({ objectId: record.objectId, id: record.id, name: String(record.values.name ?? "") }));
+        // Named, but not to be opened here, as the project's page says: never shown as left empty.
+        const unavailable = (field.value?.recordIds.length ?? 0) - records.length;
+        return { id: field.id, label, type: "record", value: records.map((record) => record.name).filter(Boolean).join(", ") || null, records, unavailable };
+      }),
+    };
+    return { project: details };
   });
 }

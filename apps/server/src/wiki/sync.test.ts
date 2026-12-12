@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { writeEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { parseFrontmatter } from "../frontmatter.js";
 import { WikiStore } from "./store.js";
-import { WikiSync } from "./sync.js";
+import { pokeWikiSync, setWikiSyncPoked, WikiSync } from "./sync.js";
 import { WikiTeamClient } from "./team-client.js";
 import { wikiTeamFixture } from "./team-test-helper.js";
 import { resetFirmDatasetCacheForTests } from "../firm-dataset.js";
@@ -148,10 +148,10 @@ describe("Automatic independent wiki sync across local folders", () => {
     // Hold a pre-delete snapshot so the exchange must request a fresh round,
     // even when the share/join background timer already started a sync.
     const captured = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-    const files = b.client.files.bind(b.client);
-    b.client.files = async (...args) => {
-      const snapshot = await files(...args);
-      b.client.files = files;
+    const listing = b.client.listing.bind(b.client);
+    b.client.listing = async (...args) => {
+      const snapshot = await listing(...args);
+      b.client.listing = listing;
       captured.resolve();
       await release.promise;
       return snapshot;
@@ -222,6 +222,21 @@ describe("Automatic independent wiki sync across local folders", () => {
     await a.sync.stopSharing(local.id); expect((await a.store.read(local.id, "Private.md")).content).toBe("# Waiting for sharing\n");
     expect((await a.store.get(local.id)).sync).toBeNull(); const again = await a.sync.share(local.id, { access: "org", memberIds: [] }); expect(again.id).not.toBe(one.id);
   });
+  test("a round that fails is tried again by the next round, not at every look at the files", async () => {
+    const { fixture, b, joined } = await setup();
+    await b.sync.sync(joined.id, true);
+    fixture.control.failure = 503;
+    // Edited outside the app while the firm cannot be reached: every look finds the files changed.
+    await writeFile(join(b.directory, "content", "Outside.md"), "# Outside\n");
+    b.sync.start();
+    for (let i = 0; i < 50 && b.sync.status(joined.id).state !== "error"; i++) await new Promise(done => setTimeout(done, 20));
+    expect(b.sync.status(joined.id).state).toBe("error");
+    await new Promise(done => setTimeout(done, 600));
+    const mark = fixture.requests.length;
+    // Ten looks (every 30 ms here): none of them asks the firm again.
+    await new Promise(done => setTimeout(done, 300));
+    expect(fixture.requests.length).toBe(mark);
+  });
   test("a new database of the firm: the owner puts the wiki back under its ID, and members keep their files", async () => {
     const { fixture, a, b, wiki, joined, remote, save, exchange, readA, readB } = await setup();
     await a.sync.stop(); await b.sync.stop();
@@ -242,7 +257,10 @@ describe("Automatic independent wiki sync across local folders", () => {
     expect(await readB("Pages/Shared.md")).toContain("Shared");
 
     // The owner's computer puts it back under the same ID and sharing, with its files.
+    const mark = fixture.requests.length;
     expect((await a.sync.sync(wiki.id, true)).state).toBe("idle");
+    // The listing it kept is the old database's: it lists the new one whole, not what changed since.
+    expect(fixture.requests.slice(mark).find(item => item.method === "GET" && item.path.endsWith("/files"))?.query).toBe("");
     expect(fixture.wikis.get(remote.id)).toMatchObject({ deleted: false, record: { access: "members", memberIds: ["member"] } });
     // Nothing is taken as deleted: the member's page goes up, and both have everything.
     await exchange();
@@ -275,5 +293,24 @@ describe("Automatic independent wiki sync across local folders", () => {
     const statePath = join(a.directory, "wiki-sync", `${wiki.id}.md`); expect(parseFrontmatter(await readFile(statePath, "utf8")).data).toHaveProperty("binding");
     await writeFile(statePath, "broken state"); await save(a, wiki.id, "External.md", "# Retained\n"); expect((await a.sync.sync(wiki.id)).state).toBe("error");
     expect((await a.store.read(wiki.id, "External.md")).content).toBe("# Retained\n");
+  });
+  test("later rounds ask only what changed; a wiki poke syncs while the timer steps back", async () => {
+    const { fixture, a, b, wiki, joined, save, exchange, readB } = await setup();
+    await save(a, wiki.id, "Page.md", "# One\n"); await exchange();
+    const mark = fixture.requests.length;
+    await save(a, wiki.id, "Two.md", "# Two\n"); await a.store.remove(wiki.id, "Page.md", (await a.store.read(wiki.id, "Page.md")).revision);
+    await exchange();
+    expect(await readB("Two.md")).toBe("# Two\n");
+    await expect(b.store.read(joined.id, "Page.md")).rejects.toMatchObject({ status: 404 });
+    const listings = fixture.requests.slice(mark).filter(item => item.method === "GET" && item.path.endsWith("/files") && item.authorization === `Bearer ${b.token}`);
+    expect(listings.length).toBeGreaterThan(0);
+    expect(listings.every(item => item.query.startsWith("?since="))).toBe(true);
+    b.sync.start(); setWikiSyncPoked(b.config, true); await b.sync.sync(joined.id);
+    await save(a, wiki.id, "Poked.md", "# Poked\n"); expect((await a.sync.sync(wiki.id, true)).state).toBe("idle");
+    await new Promise(done => setTimeout(done, 200));
+    await expect(b.store.read(joined.id, "Poked.md")).rejects.toMatchObject({ status: 404 });
+    pokeWikiSync(b.config);
+    for (let i = 0; i < 50 && !(await b.store.read(joined.id, "Poked.md").catch(() => null)); i++) await new Promise(done => setTimeout(done, 20));
+    expect(await readB("Poked.md")).toBe("# Poked\n");
   });
 });

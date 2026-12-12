@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { AppBuild, AppDraft, AppSummary, FirmApp } from "@legalwork/types/apps";
+import type { AppBuild, AppDraft, AppSecretInput, AppSecretList, AppSecretState, AppSummary, FirmApp } from "@legalwork/types/apps";
 
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 
@@ -13,7 +13,13 @@ export function firmAppsQueryKey(baseUrl: string) {
   return ["apps-firm", baseUrl] as const;
 }
 
+/** An app's secrets by name (GET /apps/:id/secrets). Re-read when the registry or the firm's hub changes. */
+export function appSecretsQueryKey(baseUrl: string, id: string) {
+  return ["apps-secrets", baseUrl, id] as const;
+}
+
 const NO_APPS: AppSummary[] = [];
+const NO_SECRETS: AppSecretState[] = [];
 const NO_DRAFTS: AppDraft[] = [];
 const NO_BUILDS: AppBuild[] = [];
 const NO_FIRM_APPS: FirmApp[] = [];
@@ -97,12 +103,39 @@ export function useAppMutations(client: LegalworkServerClient | null) {
       onSettled,
     }),
     rename: useMutation({ mutationFn: (input: { id: string; name: string }) => requireClient(client).renameApp(input.id, input.name), onSettled }),
-    share: useMutation({ mutationFn: (id: string) => requireClient(client).shareApp(id), onSettled }),
+    /** Publishes the app, with the values of the secrets named. */
+    share: useMutation({ mutationFn: (input: { id: string; secrets: string[] }) => requireClient(client).shareApp(input.id, input.secrets), onSettled }),
     unshare: useMutation({ mutationFn: (id: string) => requireClient(client).unshareApp(id), onSettled }),
     setFirmAppAdded: useMutation({
       mutationFn: (input: { hubId: string; added: boolean }) => requireClient(client).setFirmAppAdded(input.hubId, input.added),
       onSuccess: (list) => { if (client) queryClient.setQueryData(firmAppsQueryKey(client.baseUrl), list); },
       onSettled,
     }),
+  };
+}
+
+/** The secrets an app uses, by name, whose value it has and where each may go. Never a value. */
+export function useAppSecrets(client: LegalworkServerClient | null, id: string | null): { secrets: AppSecretState[]; isLoading: boolean; error: unknown } {
+  const query = useQuery({
+    queryKey: appSecretsQueryKey(client?.baseUrl ?? "", id ?? ""),
+    enabled: client !== null && id !== null,
+    queryFn: async () => {
+      if (!client || id === null) throw new Error("No LegalWork server");
+      return client.appSecrets(id);
+    },
+  });
+  return { secrets: query.data?.secrets ?? NO_SECRETS, isLoading: client !== null && id !== null && query.isPending, error: query.error };
+}
+
+/** Adds, changes and removes an app's secrets, and shares them with the firm or takes them back. Each answers with the list as it is now. */
+export function useAppSecretMutations(client: LegalworkServerClient | null, id: string) {
+  const queryClient = useQueryClient();
+  const onSuccess = (list: AppSecretList) => { if (client) queryClient.setQueryData(appSecretsQueryKey(client.baseUrl, id), list); };
+  // What the firm gets changed with it: the app's publication says so.
+  const onSettled = () => (client ? refreshApps(queryClient, client.baseUrl) : undefined);
+  return {
+    set: useMutation({ mutationFn: (input: { name: string } & AppSecretInput) => requireClient(client).setAppSecret(id, input.name, { value: input.value, hosts: input.hosts }), onSuccess, onSettled }),
+    remove: useMutation({ mutationFn: (name: string) => requireClient(client).removeAppSecret(id, name), onSuccess, onSettled }),
+    share: useMutation({ mutationFn: (input: { name: string; shared: boolean }) => requireClient(client).shareAppSecret(id, input.name, input.shared), onSuccess, onSettled }),
   };
 }

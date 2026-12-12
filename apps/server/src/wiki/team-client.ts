@@ -21,6 +21,9 @@ const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const sizeSchema = z.number().int().min(0).max(WIKI_MAX_ASSET_BYTES);
 const fileSchema = z.object({ path: z.string().refine(isWikiPath), sha256: hashSchema, size: sizeSchema, contentType: z.string(), updatedByUserId: z.string(), updatedAt: z.string().datetime() }).refine(file => !/\.md$/i.test(file.path) || file.size <= WIKI_MAX_PAGE_BYTES);
 export type WikiTeamFile = z.infer<typeof fileSchema>;
+/** The shared files, and the change number they are current at (null: the server keeps no change list). */
+export type WikiTeamListing = { files: WikiTeamFile[]; seq: number | null };
+const changesSchema = z.object({ reset: z.boolean(), files: z.array(fileSchema).max(1000), removed: z.array(z.object({ path: z.string() })).max(1000), seq: z.number().int(), more: z.boolean() });
 type Identity = { platformURL: string; orgId: string; userId: string; orgName: string | null; token: string };
 type Lease = { identity: Identity; record: WikiTeamRecord; at: number };
 const base = (id: string) => `/api/wikis/${encodeURIComponent(z.string().uuid().parse(id))}`;
@@ -140,18 +143,44 @@ export class WikiTeamClient {
     this.leases.delete(binding.wikiId);
   }
   async files(binding: WikiTeamSyncSettings): Promise<WikiTeamFile[]> {
+    return (await this.snapshot(binding)).files;
+  }
+  /**
+   * The shared files. Given the previous listing, asks only what changed since
+   * (`?since=`), as project sync does; lists everything again when the server
+   * resets the listing or keeps no change list (it then ignores `since`).
+   */
+  async listing(binding: WikiTeamSyncSettings, previous?: WikiTeamListing): Promise<WikiTeamListing> {
+    if (!previous || previous.seq === null) return this.snapshot(binding);
+    // Paths are case-insensitive on the server: one entry per lower-cased path.
+    const files = new Map(previous.files.map(file => [file.path.toLowerCase(), file]));
+    for (let from = previous.seq; ;) {
+      const page = changesSchema.safeParse(await this.request("GET", `${base(binding.wikiId)}/files?since=${from}`, undefined, binding.orgId));
+      if (!page.success || page.data.reset) return this.snapshot(binding);
+      // A path in both was removed and written again: the file stands.
+      for (const { path } of page.data.removed) files.delete(path.toLowerCase());
+      for (const file of page.data.files) files.set(file.path.toLowerCase(), file);
+      if (files.size > 50_000) throw new ApiError(502, "wiki_team_bad_response", "The shared wiki file list exceeded its limit.");
+      if (!page.data.more) return { files: [...files.values()], seq: page.data.seq };
+      if (page.data.seq <= from) throw new ApiError(502, "wiki_team_bad_response", "The shared wiki change list did not move on.");
+      from = page.data.seq;
+    }
+  }
+  private async snapshot(binding: WikiTeamSyncSettings): Promise<WikiTeamListing> {
     const files: WikiTeamFile[] = [], cursors = new Set<string>();
-    let cursor: string | null = null;
+    let cursor: string | null = null, seq: number | null = null;
     do {
       const schema = z.object({ files: z.array(fileSchema).max(1000), nextCursor: z.string().nullable(), seq: z.number().int().optional() });
       const page: z.infer<typeof schema> = parsed(schema, await this.request("GET", `${base(binding.wikiId)}/files${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, undefined, binding.orgId));
+      // The first page's number: a change during the listing is asked for again, never missed.
+      if (cursor === null) seq = page.seq ?? null;
       files.push(...page.files);
       if (files.length > 50_000 || (page.nextCursor !== null && cursors.has(page.nextCursor))) throw new ApiError(502, "wiki_team_bad_response", "The shared wiki file list repeated or exceeded its limit.");
       cursor = page.nextCursor;
       if (cursor !== null) cursors.add(cursor);
     } while (cursor !== null);
     if (new Set(files.map(file => file.path.toLowerCase())).size !== files.length) throw new ApiError(502, "wiki_team_bad_response", "The shared wiki contains duplicate file paths.");
-    return files;
+    return { files, seq };
   }
   private async storage(url: string, init: RequestInit): Promise<Response> {
     let target: URL;

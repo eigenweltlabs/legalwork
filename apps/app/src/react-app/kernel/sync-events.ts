@@ -91,7 +91,7 @@ export function useSyncEvents(client: LegalworkServerClient | null): void {
               ...(poke.reload || poke.hub || poke.resync ? ["settings"] : []),
               // The app registry (apps and previews), and what the firm shares as apps.
               ...(poke.apps || poke.resync ? ["apps"] : []),
-              ...(poke.apps || poke.hub || poke.resync ? ["apps-firm"] : []),
+              ...(poke.apps || poke.hub || poke.resync ? ["apps-firm", "apps-secrets"] : []),
             ];
             for (const root of roots) void getReactQueryClient().invalidateQueries({ queryKey: [root] });
             for (const listener of listeners) listener(poke);

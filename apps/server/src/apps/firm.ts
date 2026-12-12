@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { announceSyncChange } from "../app-sync-events.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
-import { hubCreate, hubDelete, hubGet, hubList, installFolderFiles, requireHubClient } from "../eigenwelt-hub.js";
+import { hubCreate, hubDelete, hubGet, hubGetSecret, hubList, hubRemoveSecret, hubSetSecret, installFolderFiles, requireHubClient } from "../eigenwelt-hub.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { ApiError } from "../errors.js";
 import { runtimeStorageDir } from "../runtime-opencode-config-store.js";
@@ -13,9 +13,10 @@ import type { ServerConfig } from "../types.js";
 import { issue } from "./issues.js";
 import { appRegistry } from "./registry.js";
 import {
-  APP_MANIFEST_FILE, APP_MAX_BYTES, AppIssueSchema, AppPackageSchema,
+  APP_MANIFEST_FILE, APP_MAX_BYTES, AppIssueSchema, AppPackageSchema, AppSecretHostSchema, AppSecretNameSchema,
   type AppIssue, type AppSummary, type FirmApp, type FirmAppListSchema,
 } from "./schema.js";
+import { appSecretStore } from "./secret-store.js";
 
 /**
  * The firm's apps on this computer. An app is a Firm Hub item of kind `app`
@@ -39,6 +40,8 @@ const ItemSchema = z.object({
   installation: z.enum(["automatic", "optional"]),
   createdByUserId: z.string(),
   sharedBy: z.string().nullable(),
+  /** Its publisher shared secrets with it, and this member may use them. */
+  secrets: z.boolean().default(false),
 });
 type Item = z.infer<typeof ItemSchema>;
 
@@ -114,7 +117,8 @@ const sourceOf = (item: Item, apps: readonly Registered[], userId: string) =>
 export function publishedAs(app: Registered, item: Pick<Item, "id" | "version"> | undefined): AppSummary["hub"] {
   if (!item) return null;
   const same = app.hub?.id === item.id && app.hub.version === item.version;
-  return { id: item.id, version: item.version, digest: same ? app.hub?.digest ?? null : null };
+  // The secrets go with the item, not with a version of it.
+  return { id: item.id, version: item.version, digest: same ? app.hub?.digest ?? null : null, secrets: app.hub?.id === item.id ? app.hub.secrets : [] };
 }
 
 /** The item that stands for each app ID on this computer. */
@@ -136,12 +140,14 @@ async function listItems(config: ServerConfig): Promise<Item[] | null | "unreach
         id: z.string().min(1), name: z.string().min(1), description: z.string().nullish(), version: z.number().int().nonnegative(),
         installation: z.enum(["automatic", "optional"]).optional(), createdByUserId: z.string(),
         createdByName: z.string().nullish(), createdByEmail: z.string().nullish(),
+        hasSecret: z.boolean().optional(), canAccessSecret: z.boolean().optional(),
       }).safeParse(entry);
       return item.success ? [{
         id: item.data.id, name: item.data.name, description: item.data.description ?? "", version: item.data.version,
         // An older server says nothing: members add what it offers themselves.
         installation: item.data.installation ?? "optional", createdByUserId: item.data.createdByUserId,
         sharedBy: item.data.createdByName || item.data.createdByEmail || null,
+        secrets: Boolean(item.data.hasSecret && item.data.canAccessSecret),
       }] : [];
     });
   } catch (error) {
@@ -176,7 +182,7 @@ async function install(config: ServerConfig, item: Item): Promise<AppIssue[] | "
   const staging = join(hubDir(config), "apps", randomUUID());
   try {
     await installFolderFiles(staging, parsed.data.files);
-    const result = await appRegistry(config).registerApp(staging, { origin: "firm", hub: { id: item.id, version: detail.version, digest: null } });
+    const result = await appRegistry(config).registerApp(staging, { origin: "firm", hub: { id: item.id, version: detail.version, digest: null, secrets: [] } });
     return result.ok ? [] : result.issues;
   } catch (error) {
     return [issue("package_invalid", `The firm's app "${item.name}" could not be unpacked: ${error instanceof Error ? error.message : String(error)}`, { hint: reshare })];
@@ -186,6 +192,8 @@ async function install(config: ServerConfig, item: Item): Promise<AppIssue[] | "
 }
 
 async function follow(config: ServerConfig): Promise<Followed> {
+  // Every round reads shared secrets afresh: one the publisher changed or took back is used no longer.
+  sharedCache.clear();
   const registry = appRegistry(config);
   const before = await readState(config);
   const account = await signedIn(config);
@@ -286,6 +294,8 @@ export function refusal(error: unknown): unknown {
       ? new ApiError(413, "app_share_hub_full", `Your firm's Firm Hub is full (${said}). An admin can remove items the firm no longer needs.`)
       : new ApiError(413, "app_share_too_large", `This app is too large to publish (${said}).`);
   }
+  if (upstream?.status === 400 && /credentials may only be attached/i.test(said))
+    return new ApiError(409, "app_secrets_not_supported", "Your firm's server cannot carry an app's keys yet. Ask your admin to update it, or publish the app without its keys: colleagues then enter their own.");
   if (upstream?.status === 400 && /secret/i.test(said))
     return new ApiError(400, "secret_in_payload", `The Firm Hub did not take the app because something in it looks like a password or key (${said}). Ask the assistant to remove it from the app, save it, then publish it again.`);
   if (upstream?.status === 400) return new ApiError(400, "app_share_refused", `Your firm's server did not accept the app (${said}).`);
@@ -299,10 +309,102 @@ async function shareable(config: ServerConfig, id: string): Promise<AppSummary> 
   return app;
 }
 
-/** Publishes the saved app's source files as the firm's app with this ID, or as its new version. */
-export async function shareApp(config: ServerConfig, id: string): Promise<AppSummary> {
+// --- Secrets that travel with a published app --------------------------------------------------
+//
+// A publisher may share some of an app's secrets with the firm. Their values
+// travel as the hub item's key: one encrypted blob, apart from the app's files
+// (which the hub refuses to carry anything secret-shaped in), sealed by the
+// firm's server and handed only to members of the firm. A member who installs
+// the app never stores it: their server reads it when the app sends a request
+// and keeps it in memory until the next round with the hub, so a value the
+// publisher changes or takes back is used no longer from then on.
+
+const SharedSecretsSchema = z.strictObject({
+  v: z.literal(1),
+  secrets: z.record(AppSecretNameSchema, z.strictObject({ value: z.string().min(1), hosts: z.array(AppSecretHostSchema).min(1) })),
+});
+type SharedSecrets = z.infer<typeof SharedSecretsSchema>["secrets"];
+/** What the hub allows an item's key to be. */
+const SHARED_SECRETS_MAX_BYTES = 64 * 1024;
+
+const sharedCache = new Map<string, Promise<SharedSecrets>>();
+
+/** The secrets the publisher of a firm app shared with it, by name. None where they shared none, or this member may not use them. */
+export async function firmSharedSecrets(config: ServerConfig, app: Pick<AppSummary, "id" | "hub">): Promise<SharedSecrets> {
+  const hubId = app.hub?.id;
+  if (!hubId || !(await readState(config)).items.some((item) => item.id === hubId && item.secrets)) return {};
+  let shared = sharedCache.get(hubId);
+  if (!shared) {
+    shared = hubClient(config).then((client) => hubGetSecret(client, hubId)).then((text) => {
+      if (text === null) return {};
+      return sharedSecretsOf(text);
+    });
+    sharedCache.set(hubId, shared);
+    // A failed read is tried again with the next request, never remembered.
+    shared.catch(() => sharedCache.delete(hubId));
+  }
+  return shared;
+}
+
+/** The secrets in the blob the hub keeps for an app; refused whole when any part of it is not what LegalWork sends. */
+export function sharedSecretsOf(text: string): SharedSecrets {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  const parsed = SharedSecretsSchema.safeParse(json);
+  if (!parsed.success) throw new ApiError(502, "app_shared_secrets_invalid", "The keys your firm shares with this app cannot be read. Whoever published it publishes it again.");
+  return parsed.data.secrets;
+}
+
+/** The blob the hub keeps for the named secrets: the member's own values, each with where it may be sent. */
+async function sharedBlob(config: ServerConfig, app: AppSummary, names: readonly string[]): Promise<string | null> {
+  if (!names.length) return null;
+  const own = await appSecretStore(config).own(app.id);
+  const secrets: SharedSecrets = {};
+  for (const name of names) {
+    if (!app.secrets.some((secret) => secret.name === name)) throw new ApiError(400, "app_secret_unknown", `The app does not use a secret called ${name}.`);
+    const value = own[name];
+    if (!value) throw new ApiError(409, "app_secret_missing", `${name} has no value on this computer, so there is nothing to share. Enter it first.`, { name });
+    secrets[name] = { value: value.value, hosts: value.hosts };
+  }
+  const blob = JSON.stringify({ v: 1, secrets } satisfies z.infer<typeof SharedSecretsSchema>);
+  if (Buffer.byteLength(blob, "utf8") > SHARED_SECRETS_MAX_BYTES)
+    throw new ApiError(413, "app_secrets_too_large", "These keys are too long to share together. Share fewer of them; colleagues enter the others themselves.");
+  return blob;
+}
+
+/**
+ * Which of a published app's secrets the firm gets, with the values entered
+ * here now: after the member shares one more, stops sharing one, or changes or
+ * removes a value they share. An empty list takes the key off the item.
+ */
+export async function setSharedSecrets(config: ServerConfig, id: string, names: readonly string[]): Promise<AppSummary> {
   const registry = appRegistry(config);
   const app = await shareable(config, id);
+  if (!app.hub) throw new ApiError(409, "app_not_shared", "This app is not published in your Firm App Store.");
+  const wanted = [...new Set(names)];
+  const blob = await sharedBlob(config, app, wanted);
+  try {
+    const client = await hubClient(config);
+    if (blob) await hubSetSecret(client, app.hub.id, { secret: blob, allow: "all" });
+    else await hubRemoveSecret(client, app.hub.id);
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "hub_forbidden")
+      throw new ApiError(403, "app_secrets_forbidden", "Only whoever published this app can change the keys it shares.");
+    throw refusal(error);
+  }
+  return (await registry.setAppHub(id, { ...app.hub, secrets: wanted })) ?? app;
+}
+
+/** Publishes the saved app's source files as the firm's app with this ID, or as its new version, with the secrets named. */
+export async function shareApp(config: ServerConfig, id: string, secretNames: readonly string[] = []): Promise<AppSummary> {
+  const registry = appRegistry(config);
+  const app = await shareable(config, id);
+  const names = [...new Set(secretNames)];
+  const blob = await sharedBlob(config, app, names);
   const client = await hubClient(config);
   // Known from listing, never guessed from the share's own answer: an older server refuses a share like a bad name.
   if ((await followFirmApps(config)) === "unavailable")
@@ -314,11 +416,13 @@ export async function shareApp(config: ServerConfig, id: string): Promise<AppSum
     shared = await hubCreate(client, {
       kind: "app", name: app.id, description: app.description || undefined,
       payload: { files: saved.files.map((file) => ({ path: file.path, contentBase64: file.content.toString("base64") })) },
+      // Always said: what the member did not tick is taken off an item published before.
+      secret: blob ? { value: blob, allow: "all" } : null,
     });
   } catch (error) {
     throw refusal(error);
   }
-  const linked = await registry.setAppHub(id, { ...shared, digest: saved.digest });
+  const linked = await registry.setAppHub(id, { ...shared, digest: saved.digest, secrets: names });
   await followFirmApps(config);
   return (await registry.getApp(id)) ?? linked ?? app;
 }

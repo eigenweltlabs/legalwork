@@ -27,6 +27,16 @@ export function nearbyHistoryBatches(batches: HistoryBatch[], next: HistoryBatch
   return direction === "older" ? kept : kept.reverse();
 }
 
+/**
+ * The live messages that continue below the window: those after the newest
+ * one it already holds. An older live message belongs above the window; added
+ * below it, an answer from days ago showed under the newest answer.
+ */
+export function liveBelow(batches: HistoryBatch[], live: UIMessage[]) {
+  const loaded = new Set(batches.flatMap(batch => batch.messages.map(message => message.id)));
+  return live.slice(live.findLastIndex(message => loaded.has(message.id)) + 1);
+}
+
 export function historyBatchMessages(batches: HistoryBatch[], live: UIMessage[]) {
   const updates = new Map(live.map(message => [message.id, message]));
   const seen = new Set<string>();

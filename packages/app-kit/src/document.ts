@@ -1,8 +1,8 @@
 // The frame an app runs in. The host (apps/app) renders
-//   <iframe sandbox={APP_FRAME_SANDBOX} srcDoc={APP_FRAME_DOCUMENT} />
+//   <iframe sandbox={APP_FRAME_SANDBOX} srcDoc={appFrameDocument(app.permissions.internet)} />
 // and answers the frame's `boot` notice with an AppBridgeBoot message. Keep
 // this module free of React and of anything app-specific: the document is a
-// constant, so no app or library text is ever parsed as HTML.
+// constant (one per network policy), so no app or library text is ever parsed as HTML.
 import { APP_BRIDGE, APP_START_GLOBAL } from "@legalwork/types/apps";
 
 /**
@@ -13,24 +13,30 @@ import { APP_BRIDGE, APP_START_GLOBAL } from "@legalwork/types/apps";
 export const APP_FRAME_SANDBOX = "allow-scripts allow-forms";
 
 /**
- * No network at all: connect-src 'none', and nothing loads from a URL. Scripts
- * come from the boot message as blobs of the frame's own; images, fonts and
- * media only as data or blob.
+ * Nothing loads from a URL. Scripts come from the boot message as blobs of the
+ * frame's own; images, fonts and media only as data or blob. The only thing
+ * that differs between apps is connect-src: no network at all, or requests
+ * over HTTPS for an app whose app.json sets permissions.internet.
  */
-export const APP_FRAME_CSP = [
+const frameCsp = (connect: string) => [
   "default-src 'none'",
   "script-src 'unsafe-inline' blob:",
   "style-src 'unsafe-inline'",
   "img-src data: blob:",
   "font-src data:",
   "media-src data: blob:",
-  "connect-src 'none'",
+  `connect-src ${connect}`,
   "frame-src 'none'",
   "worker-src 'none'",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
 ].join("; ");
+
+/** An app without permissions.internet: no network at all. */
+export const APP_FRAME_CSP = frameCsp("'none'");
+/** An app with permissions.internet: fetch, XMLHttpRequest, WebSocket and EventSource over HTTPS (and WSS), nothing else. */
+export const APP_FRAME_INTERNET_CSP = frameCsp("https: wss:");
 
 // Runs before anything else in the frame. It trusts only its parent window.
 const BOOTSTRAP = `(() => {
@@ -74,11 +80,11 @@ const BOOTSTRAP = `(() => {
   send({ notice: "boot" });
 })();`;
 
-export const APP_FRAME_DOCUMENT = `<!doctype html>
+const frameDocument = (csp: string) => `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${APP_FRAME_CSP}">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>html, body, #root { height: 100%; margin: 0; } body { background: transparent; }</style>
 </head>
@@ -87,3 +93,9 @@ export const APP_FRAME_DOCUMENT = `<!doctype html>
 <script>${BOOTSTRAP}</script>
 </body>
 </html>`;
+
+export const APP_FRAME_DOCUMENT = frameDocument(APP_FRAME_CSP);
+export const APP_FRAME_INTERNET_DOCUMENT = frameDocument(APP_FRAME_INTERNET_CSP);
+
+/** The frame's document for an app: with HTTPS requests only when its app.json sets permissions.internet. */
+export const appFrameDocument = (internet: boolean) => (internet ? APP_FRAME_INTERNET_DOCUMENT : APP_FRAME_DOCUMENT);

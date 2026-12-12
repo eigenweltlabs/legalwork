@@ -118,7 +118,7 @@ test('a pinned runtime is safely extracted and verified before replacing any des
   const pack = mode => execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `
 import hashlib, io, json, tarfile, zipfile, sys
 files = {name: name.encode() for name in ['kernel','initrd.gz','qemu-system-aarch64','third-party-notices.txt','third-party-sbom.json']}
-files['manifest.json'] = json.dumps({'architecture':'aarch64','qemuVersion':'11.1.2','files':{name:hashlib.sha256(data).hexdigest() for name,data in files.items()}}).encode()
+files['manifest.json'] = json.dumps({'architecture':'aarch64','qemuVersion':'11.1.4','files':{name:hashlib.sha256(data).hexdigest() for name,data in files.items()}}).encode()
 if sys.argv[2] == 'manifest': files['kernel'] = b'corrupt'
 payload = io.BytesIO()
 with tarfile.open(fileobj=payload, mode='w:gz') as tar:

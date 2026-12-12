@@ -167,8 +167,30 @@ export type CalendarEntryValues = {
   input?: DeadlineInput;
 };
 export type Project = { id: string; name: string };
+/** One of what the member filled in about a project: matter number, court, client and so on. */
+export type ProjectField = {
+  id: string;
+  label: string;
+  type: "text" | "number" | "date" | "select" | "record";
+  value: string | number | null;
+  records: { objectId: string; id: string; name: string }[];
+  unavailable: number;
+};
+/** The project an app is open in, with what the member filled in about it. */
+export type ProjectDetails = Project & { fields: ProjectField[] };
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 export type IconName = KitIconName;
 
-export type AppErrorCode = "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "bad_request" | "unknown";
+export type AppErrorCode = "scope" | "forbidden" | "not_found" | "conflict" | "invalid" | "dry_run" | "unavailable" | "secret_missing" | "bad_request" | "unknown";
+
+export type WebMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+export type WebRequest = { method?: WebMethod; headers?: Record<string, string>; body?: string | null };
+export type WebResponse = {
+  status: number;
+  statusText: string;
+  ok: boolean;
+  headers: Record<string, string>;
+  body: string;
+  json<T = unknown>(): T;
+};

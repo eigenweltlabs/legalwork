@@ -2,8 +2,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowRight, HelpCircle, Pencil, X } from "lucide-react";
 import type { FormInfo, FormField } from "@opencode/client";
+import { appSecretRequest } from "@legalwork/types/apps";
 import { browserPasswordRequest } from "@legalwork/types/browser-password-request";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { AppSecretCard } from "../../apps/app-secret-card";
 import { BrowserPasswordForm } from "./browser-password-form";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -205,6 +207,13 @@ export function NativeFormPanel(props: {
     <BrowserPasswordForm request={passwordRequest} client={props.client} busy={props.busy}
       onComplete={id => props.onReply(props.form.fields.map(field => [field.key === "password_id" ? id : field.key === "cancelled" ? "false" : ""]))}
       onCancel={() => props.onReply(props.form.fields.map(field => [field.key === "cancelled" ? "true" : ""]))} />
+  </div>;
+  // An app's key: the card saves it itself; the answer says only whether one is entered.
+  const secretRequest = appSecretRequest(props.form.metadata);
+  if (secretRequest) return <div className="w-full">
+    <InteractionSource session={props.sourceSession} onOpenSession={props.onOpenSession} />
+    <AppSecretCard request={secretRequest} client={props.client} busy={props.busy}
+      onDone={entered => props.onReply(props.form.fields.map(field => [field.key === "entered" ? String(entered) : ""]))} />
   </div>;
   return (
     <form

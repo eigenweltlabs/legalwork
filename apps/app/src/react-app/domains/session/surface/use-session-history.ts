@@ -4,7 +4,7 @@ import type { LegalworkServerClient, LegalworkSessionSnapshot } from "@/app/lib/
 import { resolvePagedForkBoundaryId } from "../sync/transcript-reconcile";
 import { snapshotToUIMessages } from "../sync/usechat-adapter";
 import { getSessionScrollState, useSessionScrollStore } from "./scroll-store";
-import { captureHistoryAnchor, restoreHistoryAnchor, nearbyHistoryBatches, historyBatchMessages, HISTORY_BATCH_COUNT, HISTORY_BATCH_SIZE, VIRTUAL_HISTORY_BATCH_COUNT, type HistoryAnchor, type HistoryBatch } from "./history-window";
+import { captureHistoryAnchor, restoreHistoryAnchor, nearbyHistoryBatches, historyBatchMessages, liveBelow, HISTORY_BATCH_COUNT, HISTORY_BATCH_SIZE, VIRTUAL_HISTORY_BATCH_COUNT, type HistoryAnchor, type HistoryBatch } from "./history-window";
 
 const ASSISTANT_DAYS_PER_LOAD = 7;
 const LOADING_PILL_DELAY_MS = 200;
@@ -295,7 +295,7 @@ export function useSessionHistory(input: {
     if (!batches) return input.live;
     // Today's new messages keep arriving below loaded past days, and a
     // virtual chat's new messages below its loaded history.
-    const liveTail = (input.assistantDate || input.virtual) && reachesAssistantToday(batches, input.live, input.sessionId) ? [{ count: input.live.length, messages: input.live }] : [];
+    const liveTail = (input.assistantDate || input.virtual) && reachesAssistantToday(batches, input.live, input.sessionId) ? [{ count: input.live.length, messages: liveBelow(batches, input.live) }] : [];
     return historyBatchMessages([...batches, ...liveTail], input.live);
   }, [batches, input.live, input.assistantDate, input.virtual, input.sessionId]);
   const sections = useMemo(() => {

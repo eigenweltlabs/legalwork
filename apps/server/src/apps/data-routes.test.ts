@@ -27,6 +27,7 @@ test("what an app may do is decided by its app.json on the server, call by call:
       "viewer-app": { calendar: "read" },
       "planner-app": { backOffice: { read: ["matters"] }, tasks: "write", calendar: "write" },
       "people-app": { backOffice: { write: ["people"] } },
+      "sheet-app": { project: "read" },
     };
     for (const [id, permissions] of Object.entries(APPS)) {
       const files = { "app.json": JSON.stringify({ id, name: id, version: "1.0.0", runtime: 1, permissions }), "icon.svg": ICON, "src/App.tsx": CODE };
@@ -253,7 +254,10 @@ test("what an app may do is decided by its app.json on the server, call by call:
       const template = (await answer(await call("/workspaces/project-templates"))).json.templates.find((each) => each.fields.some((field) => field.type === "backoffice" && field.objectId === "matters"));
       const project = (await answer(await call("/workspace/project/project"))).json;
       const assigned = await answer(await call("/workspace/project/project", "PATCH", { revision: project.revision,
-        fields: template.fields.map((field) => field.type === "backoffice" && field.objectId === "matters" ? { ...field, value: { directoryId: directory.directoryId, recordIds: [matter.id] } } : field) }));
+        fields: [...template.fields.map((field) => field.type === "backoffice" && field.objectId === "matters" ? { ...field, value: { directoryId: directory.directoryId, recordIds: [matter.id] } } : field),
+          { id: "court_ref", label: "Gerichtliches Aktenzeichen", labelSource: "custom", type: "text", value: "27 O 112/26" },
+          { id: "hearing", label: "Termin", labelSource: "custom", type: "date", value: "2026-03-02" },
+          { id: "notes", label: "Notizen", labelSource: "custom", type: "text", value: "" }] }));
       assert.equal(assigned.status, 200, JSON.stringify(assigned.json));
       const records = await data("planner-app", "/project-records?workspaceId=project");
       assert.equal(records.status, 200, JSON.stringify(records.json));
@@ -262,6 +266,30 @@ test("what an app may do is decided by its app.json on the server, call by call:
       assert.deepEqual((await data("plain-app", "/project-records?workspaceId=project")).json, { records: [] });
       assert.deepEqual((await data("planner-app", "/project-records?workspaceId=other")).json, { records: [] });
       assert.equal((await data("planner-app", "/project-records")).status, 400);
+
+      // --- The project's details ------------------------------------------------------------------
+      // What the member filled in, as the project's page shows it: a field naming records gives their names.
+      refused(await data("planner-app", "/project?workspaceId=project"), 403, "app_scope");
+      const sheet = await data("sheet-app", "/project?workspaceId=project&locale=de-DE");
+      assert.equal(sheet.status, 200, JSON.stringify(sheet.json));
+      assert.deepEqual([sheet.json.project.id, sheet.json.project.name], ["project", "Alpha lease"]);
+      const fields = Object.fromEntries(sheet.json.project.fields.map((field) => [field.id, field]));
+      assert.deepEqual(fields.matter, { id: "matter", label: "Akten", type: "record", value: "Alpha lease dispute", records: [{ objectId: "matters", id: matter.id, name: "Alpha lease dispute" }], unavailable: 0 });
+      assert.deepEqual(fields.client, { id: "client", label: "Mandant", type: "record", value: null, records: [], unavailable: 0 });
+      assert.deepEqual(fields.court_ref, { id: "court_ref", label: "Gerichtliches Aktenzeichen", type: "text", value: "27 O 112/26", records: [], unavailable: 0 });
+      assert.deepEqual([fields.hearing.type, fields.hearing.value, fields.notes.value], ["date", "2026-03-02", null]);
+      // Labels in the app's language; the record's values beyond its name stay with permissions.backOffice.
+      assert.equal(Object.fromEntries((await data("sheet-app", "/project?workspaceId=project&locale=en")).json.project.fields.map((field) => [field.id, field.label])).matter, "Matters");
+      assert.equal(JSON.stringify(sheet.json).includes("2026/041"), false);
+      // A project with nothing filled in reads without Back Office; one that is not on this computer is refused.
+      assert.deepEqual((await data("sheet-app", "/project?workspaceId=other")).json, { project: { id: "other", name: "Other", fields: [] } });
+      // A field naming a record this member cannot open here (removed, or in another directory) says so; it is not empty.
+      await mkdir(join(other, ".legalwork"), { recursive: true });
+      await writeFile(join(other, ".legalwork", "project.json"), JSON.stringify({ version: 1, revision: 1, fields: [{ id: "matter", label: "Matters", labelSource: "suggested", type: "backoffice",
+        objectId: "matters", multiple: true, value: { directoryId: directory.directoryId, recordIds: [matter.id, uuid()] } }] }));
+      assert.deepEqual((await data("sheet-app", "/project?workspaceId=other&locale=en")).json.project.fields,
+        [{ id: "matter", label: "Matters", type: "record", value: "Alpha lease dispute", records: [{ objectId: "matters", id: matter.id, name: "Alpha lease dispute" }], unavailable: 1 }]);
+      assert.equal((await data("sheet-app", "/project")).status, 400);
 
       // --- Back Office through an app ---------------------------------------------------------
       const backOffice = async (path, app, method = "GET", body) => answer(await call("/back-office" + path + (path.includes("?") ? "&" : "?") + "scope=local&app=" + app, method, body, true));

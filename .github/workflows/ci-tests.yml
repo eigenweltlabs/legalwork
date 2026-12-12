@@ -402,8 +402,7 @@ jobs:
         if: startsWith(matrix.area, 'server')
         run: |
           if ! command -v soffice >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-liberation
+            sudo scripts/ci/apt-install.sh --no-install-recommends libreoffice-writer fonts-liberation
           fi
       - name: Reserve sign-in ports for server fixtures
         if: startsWith(matrix.area, 'server')

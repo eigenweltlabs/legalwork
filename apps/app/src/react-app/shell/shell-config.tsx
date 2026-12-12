@@ -53,6 +53,8 @@ export type ShellConfig = {
   /** Retained for saved config compatibility; sessions are always enabled. */
   projectSessions: true;
   collapseProjectSessions: boolean;
+  /** List projects A–Z instead of in the member's dragged order. */
+  sortProjectsByName: boolean;
   /** The rail from top to bottom. An `app:<id>` key is an app pinned at that position. */
   navOrder: RailKey[];
   /** The member chose their rail entries in onboarding. Profiles from before that step count as having chosen. */
@@ -123,6 +125,7 @@ export const DEFAULT_SHELL_CONFIG: ShellConfig = {
   projectFiles: true,
   projectSessions: true,
   collapseProjectSessions: true,
+  sortProjectsByName: false,
   navNewChat: true,
   navAssistant: true,
   navTasks: true,

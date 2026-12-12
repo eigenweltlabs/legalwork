@@ -284,11 +284,11 @@ describe("the app registry", () => {
     expect(await registry.listApps()).toHaveLength(2);
 
     // The firm's app of the same ID is not installed over the member's own, and the other way round.
-    const firm = await registry.registerApp(await folder("firm/demo"), { origin: "firm", hub: { id: "hub-1", version: 1, digest: null } });
+    const firm = await registry.registerApp(await folder("firm/demo"), { origin: "firm", hub: { id: "hub-1", version: 1, digest: null, secrets: [] } });
     expect(firm.ok).toBe(false);
     expect(firm.issues[0]?.code).toBe("id_taken");
-    const firmOnly = await registry.registerApp(await folder("firm/other", "firm-app", "Firm app"), { origin: "firm", hub: { id: "hub-2", version: 3, digest: null } });
-    expect(firmOnly.app).toMatchObject({ id: "firm-app", origin: "firm", hub: { id: "hub-2", version: 3, digest: null } });
+    const firmOnly = await registry.registerApp(await folder("firm/other", "firm-app", "Firm app"), { origin: "firm", hub: { id: "hub-2", version: 3, digest: null, secrets: [] } });
+    expect(firmOnly.app).toMatchObject({ id: "firm-app", origin: "firm", hub: { id: "hub-2", version: 3, digest: null, secrets: [] } });
     const local = await registry.registerApp(await folder("Apps/four", "firm-app"), { origin: "local" });
     expect(local.ok).toBe(false);
     expect(local.issues[0]?.code).toBe("id_taken");
@@ -352,7 +352,7 @@ describe("the app registry", () => {
     const source = await folder("Projects/a/Apps/demo");
     const saved = await registry.registerApp(source, { origin: "local" });
     const v1 = saved.app?.digest ?? "";
-    await registry.setAppHub("demo-app", { id: "hub_1", version: 1, digest: v1 });
+    await registry.setAppHub("demo-app", { id: "hub_1", version: 1, digest: v1, secrets: [] });
     const copy = join(root, "Projects/b/Apps/demo");
     await registry.copyApp("demo-app", copy);
     const told = announced();
@@ -405,7 +405,7 @@ describe("the app registry", () => {
     expect((await registry.renameApp("fresh-app", "Intake"))?.name).toBe("Intake");
     expect([(await registry.getDraft("fresh-app"))?.name, await registry.getApp("fresh-app")]).toEqual(["Intake", null]);
     expect((await registry.saveDraft("fresh-app"))?.name).toBe("Intake");
-    await registry.registerApp(await folder("Hub/firm", "firm-app", "Firm"), { origin: "firm", hub: { id: "hub_2", version: 1, digest: null } });
+    await registry.registerApp(await folder("Hub/firm", "firm-app", "Firm"), { origin: "firm", hub: { id: "hub_2", version: 1, digest: null, secrets: [] } });
     await expect(registry.renameApp("firm-app", "Mine")).rejects.toMatchObject({ status: 409, code: "app_from_firm" });
     expect(await registry.renameApp("missing-app", "Nothing")).toBeNull();
   });
@@ -461,7 +461,7 @@ describe("the app registry", () => {
     const { registry, write, folder } = await setup();
     const source = await folder("Apps/demo");
     const first = await registry.registerApp(source, { origin: "local" });
-    const published = { id: "hub-1", version: 2, digest: first.app?.digest ?? null };
+    const published = { id: "hub-1", version: 2, digest: first.app?.digest ?? null, secrets: [] };
     expect((await registry.setAppHub("demo-app", published))?.hub).toEqual(published);
     expect(publication((await registry.getApp("demo-app"))!)).toBe("current");
     await write("Apps/demo", { "src/App.tsx": app("Version two") });
@@ -472,6 +472,42 @@ describe("the app registry", () => {
     expect(publication({ ...second.app!, hub: { ...published, digest: null } })).toBe("unknown");
     expect((await registry.setAppHub("demo-app", null))?.hub).toBeNull();
     expect(await registry.setAppHub("missing-app", null)).toBeNull();
+  });
+
+  test("a file that holds the value of one of the app's secrets is refused, naming the secret and never the value", async () => {
+    const root = await mkdtemp(join(tmpdir(), "legalwork-app-registry-"));
+    roots.push(root);
+    const value = "pk_live_4f9a1c7e2b8d";
+    const registry = new AppRegistry(join(root, "registry"), {
+      model: async () => defaultBackOfficeModel(), changed: () => {},
+      secretValues: async (id) => (id === "pep-check" ? [{ name: "PEP_API_KEY", value }, { name: "SHORT", value: "abc" }] : []),
+    });
+    const source = join(root, "Apps/pep");
+    await mkdir(join(source, "src"), { recursive: true });
+    await writeFile(join(source, "app.json"), JSON.stringify({
+      id: "pep-check", name: "PEP check", version: "1.0.0", runtime: 1,
+      secrets: [{ name: "PEP_API_KEY", hosts: ["api.pep-check.example"] }],
+    }));
+    await writeFile(join(source, "icon.svg"), WIDE_ICON.replace("0 0 24 20", "0 0 24 24"));
+    const code = (key: string) => `import { Page, web } from "@legalwork/app-kit";
+
+export const screen = () => web.fetch("https://api.pep-check.example/v1", { headers: { Authorization: \`Bearer ${key}\` } });
+export default function App() {
+  return <Page title="abc" />;
+}
+`;
+    await writeFile(join(source, "src/App.tsx"), code(value));
+    const leaked = await registry.registerApp(source, { origin: "local" });
+    expect(leaked.ok).toBe(false);
+    expect(leaked.issues.map((each) => [each.code, each.file])).toEqual([["secret_in_files", "src/App.tsx"]]);
+    expect(JSON.stringify(leaked.issues)).toContain("PEP_API_KEY");
+    expect(JSON.stringify(leaked)).not.toContain(value);
+    expect(await registry.getApp("pep-check")).toBeNull();
+
+    await writeFile(join(source, "src/App.tsx"), code('${secret("PEP_API_KEY")}').replace("{ Page, web }", "{ Page, secret, web }"));
+    const clean = await registry.registerApp(source, { origin: "local" });
+    expect(clean.issues).toEqual([]);
+    expect(clean.app?.secrets).toEqual([{ name: "PEP_API_KEY", description: "", hosts: ["api.pep-check.example"] }]);
   });
 
   test("registrations never interleave, and the index survives a new registry on the same folder", async () => {

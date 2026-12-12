@@ -42,7 +42,7 @@ import type { SystemOneConfiguration, SystemOneOptions, SystemOneProviderInput, 
 import type { DesktopActivitySample, CaptureAction, CaptureState, CaptureProposal, GuidelineRuleSuggestions, WorkdayModel, StopwatchAction, StopwatchState } from "@legalwork/types/time-capture";
 import type { OcrServerInput, OcrSettingsView } from "@legalwork/types/ocr";
 import { serverSentEvents, syncPokeOf, type LiveSubscriptionRequest, type SyncPoke } from "@legalwork/types/sync-events";
-import { AppBundleSchema, AppListSchema, AppRegisterResultSchema, AppSummarySchema, FirmAppListSchema, type AppLogInput, type AppMountReport } from "@legalwork/types/apps";
+import { AppBundleSchema, AppListSchema, AppRegisterResultSchema, AppSecretListSchema, AppSummarySchema, FirmAppListSchema, type AppLogInput, type AppMountReport, type AppSecretInput } from "@legalwork/types/apps";
 import type { FolderLink, FolderSharing, FolderSharingInput, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
 import type { DmsActivityEntry, DmsRevision, DmsTrashItem } from "@legalwork/types/legal-storage";
 import type { ConnectorStatus, ConnectorConnect, ConnectorFlow, ConnectorOAuthClient, ConnectorOAuthClientInput } from "@legalwork/types/connectors";
@@ -1784,7 +1784,15 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     appLog: async (id: string, input: AppLogInput) => { await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/log`, { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.config }); },
     firmApps: async () => FirmAppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps/firm", { token, hostToken, timeoutMs: timeouts.accountRead })),
     setFirmAppAdded: async (hubId: string, added: boolean) => FirmAppListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/firm/${encodeURIComponent(hubId)}`, { token, hostToken, method: "POST", body: { added }, timeoutMs: timeouts.accountRead })),
-    shareApp: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/share`, { token, hostToken, method: "POST", timeoutMs: timeouts.accountRead })).app),
+    shareApp: async (id: string, secrets: string[] = []) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/share`, { token, hostToken, method: "POST", body: { secrets }, timeoutMs: timeouts.accountRead })).app),
+    // An app's secrets by name. Values go to the server and never come back.
+    appSecrets: async (id: string) => AppSecretListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/secrets`, { token, hostToken, timeoutMs: timeouts.config })),
+    setAppSecret: async (id: string, name: string, input: AppSecretInput) =>
+      AppSecretListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/secrets/${encodeURIComponent(name)}`, { token, hostToken, method: "PUT", body: input, timeoutMs: timeouts.accountRead })),
+    removeAppSecret: async (id: string, name: string) =>
+      AppSecretListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/secrets/${encodeURIComponent(name)}`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.accountRead })),
+    shareAppSecret: async (id: string, name: string, shared: boolean) =>
+      AppSecretListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/secrets/${encodeURIComponent(name)}/share`, { token, hostToken, method: "POST", body: { shared }, timeoutMs: timeouts.accountRead })),
     unshareApp: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/share`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.accountRead })).app),
     downloadTimesheetAdjustment: (id: string, scope: string) => requestBinary(baseUrl, `/back-office/timesheet/adjustments/${encodeURIComponent(id)}/document?scope=${encodeURIComponent(scope)}`, { token, hostToken, timeoutMs: timeouts.binary }),
     downloadBackOfficeFile: (recordId: string, fieldId: string, fileId: string, options: { team?: boolean; eventId?: string } = {}) => requestBinary(baseUrl, `/back-office/records/${encodeURIComponent(recordId)}/files/${encodeURIComponent(fieldId)}/${encodeURIComponent(fileId)}?scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}${options.eventId ? `&eventId=${encodeURIComponent(options.eventId)}` : ""}`, { token, hostToken, timeoutMs: timeouts.binary }),

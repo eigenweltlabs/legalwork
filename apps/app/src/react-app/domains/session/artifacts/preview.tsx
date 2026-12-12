@@ -39,7 +39,7 @@ interface PlainTextProps extends React.ComponentProps<"pre"> {
 }
 
 export function PlainText({ content, className, ...props }: PlainTextProps) {
-  return <pre className={cn("h-full overflow-auto p-4 text-xs leading-5 text-foreground whitespace-pre-wrap", className)} {...props}>{content}</pre>;
+  return <pre className={cn("lw-document-scroll h-full overflow-auto p-4 text-xs leading-5 text-foreground whitespace-pre-wrap", className)} {...props}>{content}</pre>;
 }
 
 interface MarkdownPreviewProps extends React.ComponentProps<"div"> {
@@ -48,7 +48,7 @@ interface MarkdownPreviewProps extends React.ComponentProps<"div"> {
 
 export function MarkdownPreview({ content, className, ...props }: MarkdownPreviewProps) {
   return (
-    <div className={cn("h-full overflow-auto p-4", className)} {...props}>
+    <div className={cn("lw-document-scroll h-full overflow-auto p-4", className)} {...props}>
       <MarkdownBlock text={content} />
     </div>
   );
@@ -174,11 +174,11 @@ export function ImagePreview({ src, alt, regions, className, ...props }: ImagePr
     container.current.scrollTo({ top: Math.max(0, first.y * image.current.clientHeight - container.current.clientHeight / 3) });
   }, [regions]);
   React.useEffect(focusHighlight, [src, focusHighlight]);
-  if (regions) return <div ref={container} className={cn("min-h-0 flex-1 overflow-auto bg-muted/30 p-3", className)} {...props}>
+  if (regions) return <div ref={container} className={cn("lw-document-scroll min-h-0 flex-1 overflow-auto bg-muted/30 p-3", className)} {...props}>
     <div className="relative mx-auto w-full"><img ref={image} src={src} alt={alt} onLoad={focusHighlight} className="block h-auto w-full" />{regions.map((region, index) => <div key={index} aria-hidden="true" className="pointer-events-none absolute bg-yellow-9/40 mix-blend-multiply" style={{ left: `${region.x * 100}%`, top: `${region.y * 100}%`, width: `${region.width * 100}%`, height: `${region.height * 100}%` }} />)}</div>
   </div>;
   return (
-    <div className={cn("flex h-full items-center justify-center overflow-auto bg-muted/30 p-3", className)} {...props}>
+    <div className={cn("lw-document-scroll flex h-full items-center justify-center overflow-auto bg-muted/30 p-3", className)} {...props}>
       <img src={src} alt={alt} className="max-h-full max-w-full object-contain" />
     </div>
   );

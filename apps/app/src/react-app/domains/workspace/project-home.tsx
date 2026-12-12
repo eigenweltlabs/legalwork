@@ -38,6 +38,7 @@ import { projectErrorMessage } from "./project-errors";
 import { ProjectShareButton, ProjectSyncNotice } from "./project-sync";
 import { deleteProjectNote } from "./delete-project-note";
 import { noteTitle } from "./project-note-title";
+import { announceAppDataChanged } from "../apps/app-bridge";
 
 async function saveProjectField(client: LegalworkServerClient, workspaceId: string, original: ProjectDetails, id: string,
   value: ProjectField["value"], previousSelection?: string[]) {
@@ -60,8 +61,11 @@ async function saveProjectField(client: LegalworkServerClient, workspaceId: stri
     }
     if (JSON.stringify(next) === JSON.stringify(field.value)) return current;
     try {
-      return await client.updateProjectDetails(workspaceId, { revision: current.revision,
+      const saved = await client.updateProjectDetails(workspaceId, { revision: current.revision,
         fields: projectFieldsSchema.parse(current.fields.map(item => item.id === id ? { ...item, value: next } : item)) });
+      // An app open in the project shows its fields.
+      announceAppDataChanged("project");
+      return saved;
     } catch (error) {
       if (!(error instanceof LegalworkServerError) || error.code !== "project_changed" || attempt >= 3) throw error;
       current = await client.getProjectDetails(workspaceId);
@@ -314,6 +318,7 @@ export function ProjectHome(props: {
           }} onSave={async (fields) => {
             const data = await client.updateProjectDetails(workspaceId, { revision: editMetadata.revision, fields });
             queryClient.setQueryData(["project", workspaceId], data);
+            announceAppDataChanged("project");
             setEditMetadata(null);
           }} /> : null}
         </DialogContent>

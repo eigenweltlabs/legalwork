@@ -15,7 +15,8 @@ import { requireLocalOAuthSendAccess } from "./local-oauth.js";
 import { createConnectorRequest } from "./request.js";
 import { calendarCreateInput, calendarEventInput, googleCalendarUpdateInput, googleCalendarAdapter, outlookCalendarAdapter } from "./calendar.js";
 import { mailDraftInput } from "./mail.js";
-import { parseNative } from "./native.js";
+import { boundedDownload, parseNative } from "./native.js";
+import { saveOutlookDraft } from "./outlook-drafts.js";
 import { connectorWorkspace } from "./workspace.js";
 import { announceSyncChange } from "../app-sync-events.js";
 
@@ -163,8 +164,8 @@ export async function deliverConnectorEmailDraft(config: ServerConfig, workspace
     const request = await createConnectorRequest(config, target.connectorId, target.connectionId);
     let draft = initial;
     if (!draft.delivery) {
-      const limit = target.connectorId === "outlook" ? 3 * 1024 * 1024 : 25 * 1024 * 1024;
-      const mime = await readEmailDraftMime(workspace.path, draft, limit);
+      // Outlook's default message limit is 35 MB; larger drafts upload attachments separately.
+      const mime = await readEmailDraftMime(workspace.path, draft, (target.connectorId === "outlook" ? 35 : 25) * 1024 * 1024);
       const gmailAccount = target.connectorId === "gmail" ? parseNative(z.object({ emailAddress: z.string() }), await request("/gmail/v1/users/me/profile?fields=emailAddress")).emailAddress : null;
       draft = await attempt(draft, "saving", persist, async () => {
         if (target.connectorId === "gmail") {
@@ -172,7 +173,7 @@ export async function deliverConnectorEmailDraft(config: ServerConfig, workspace
           const saved = parseNative(z.object({ id: z.string(), message: z.object({ id: z.string(), threadId: z.string().optional() }) }), await request("/gmail/v1/users/me/drafts", { method: "POST", body: { message: { raw: mime.toString("base64url") } } }));
           return { ...draft, revision: randomUUID(), delivery: { state: "saved", id: saved.id, messageId: saved.message.id, webUrl: `https://mail.google.com/mail/?authuser=${encodeURIComponent(gmailAccount)}#drafts/${encodeURIComponent(saved.message.threadId ?? saved.message.id)}` } };
         }
-        const saved = parseNative(z.object({ id: z.string(), changeKey: z.string(), webLink: z.string().optional() }), await request("/v1.0/me/messages", { method: "POST", rawBody: new Blob([mime.toString("base64")]), headers: { "Content-Type": "text/plain", Prefer: 'IdType="ImmutableId"' } }));
+        const saved = await saveOutlookDraft(request, draft, mime);
         return { ...draft, revision: randomUUID(), delivery: { state: "saved", id: saved.id, version: saved.changeKey, webUrl: providerLink(saved.webLink, ["outlook.office.com", "outlook.office365.com", "outlook.live.com"], "https://outlook.office.com/mail/drafts") } };
       });
     }
@@ -217,7 +218,8 @@ export async function reloadConnectorEmailDraft(config: ServerConfig, workspace:
     const versionSchema = z.object({ isDraft: z.boolean(), changeKey: z.string().min(1) });
     const before = parseNative(versionSchema, await request(`${path}?$select=isDraft,changeKey`, { headers }));
     if (!before.isDraft) throw new ApiError(409, "connector_draft_changed", "This email is no longer an Outlook draft. Check the mail app before continuing.");
-    const mime = parseNative(z.object({ dataBase64: z.string() }), await request(`${path}/$value`, { headers, bytes: true }));
+    // An Outlook draft may be up to 35 MB, more than a connector download.
+    const mime = await boundedDownload(await request.response(`${path}/$value`, { headers, bytes: true }), 35 * 1024 * 1024);
     const after = parseNative(versionSchema, await request(`${path}?$select=isDraft,changeKey`, { headers }));
     if (!after.isDraft || before.changeKey !== after.changeKey) throw new ApiError(409, "connector_draft_changed", "This draft changed while reloading from Outlook. Try reloading again.");
     return prepareEmailDraftReload(workspace.path, { ...initial, delivery: { ...delivery, version: after.changeKey } }, Buffer.from(mime.dataBase64, "base64"));
