@@ -2,7 +2,7 @@
 
 Every version is released from `dev` with the tag `data-service-core-v<version>` (data-service/RELEASING.md). A version with a migration needs the same change as a platform migration where the platform takes it (model-api `docs/data-service.md`, "Taking a new version").
 
-## 0.4.0 (not released)
+## 0.3.2 (not released)
 
 - **Policy key `chat.promptSuggestions`** (Customization, default or enforced): whether LegalWork suggests a follow-up message after a reply. A boolean; apps that do not know it ignore it. No migration.
 
