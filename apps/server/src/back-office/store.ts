@@ -42,6 +42,7 @@ import {
   accessRulesChanged,
   backOfficeNewSharing,
   backOfficeRecordRole,
+  backOfficeMayShare,
   backOfficeRoleAllows,
   backOfficeSharing,
   BackOfficeSharingSchema,
@@ -685,9 +686,9 @@ export class BackOfficeStore {
         const sharing = asked ?? (existing ? undefined : backOfficeNewSharing(object));
         const sharingChanged = Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
         const archiving = Boolean(existing && parsed.archived !== undefined && parsed.archived !== Boolean(existing.archivedAt));
-        if ((sharingChanged || archiving) && !backOfficeRoleAllows(role, "manage"))
-          throw new ApiError(403, "back_office_access", "Only people who manage this record can change its sharing or archive it.");
-        if (existing && Object.keys(parsed.values).length && !backOfficeRoleAllows(role, "edit"))
+        if (sharingChanged && !backOfficeMayShare(role, Boolean(actor.admin)))
+          throw new ApiError(403, "back_office_access", "Only people who manage this record, or firm administrators, can change its sharing.");
+        if (existing && (archiving || Object.keys(parsed.values).length) && !backOfficeRoleAllows(role, "edit"))
           throw new ApiError(403, "back_office_forbidden", "This record is shared with you to view only.");
         if (object.id === "timeEntries" && scope !== "local") {
           const memberFor = (contact: BackOfficeRecord["values"][string] | undefined) =>

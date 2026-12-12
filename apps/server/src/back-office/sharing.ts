@@ -9,6 +9,7 @@ import type { BackOfficeStore } from "./store.js";
 import {
   BACK_OFFICE_FOLLOW_DEPTH,
   BackOfficeAccessRuleApplyResultSchema,
+  backOfficeMayShare,
   backOfficeAccessRule,
   backOfficeSharing,
   type BackOfficeAccessEntry,
@@ -31,7 +32,8 @@ function memberName(store: BackOfficeStore, scope: string, actor: BackOfficeActo
 /**
  * A record's sharing: its owner, its entries, whether it follows (and by which
  * relation, from its type's rule), its people through following (`followers`,
- * each with the records it has them through), and the caller's own role. Only
+ * each with the records it has them through), the caller's own role, and whether
+ * they may change the sharing (`canShare`). Only
  * records this computer holds count, so followers are those the caller can see.
  */
 export function recordSharing(store: BackOfficeStore, scope: string, actor: BackOfficeActor, id: string) {
@@ -66,7 +68,7 @@ export function recordSharing(store: BackOfficeStore, scope: string, actor: Back
   visit(record, new Set([record.id]));
   const sharing = backOfficeSharing(record);
   return {
-    recordId: record.id, objectId: record.objectId, revision: record.revision, role,
+    recordId: record.id, objectId: record.objectId, revision: record.revision, role, canShare: backOfficeMayShare(role, Boolean(actor.admin)),
     owner: { id: record.ownerId, name: memberName(store, scope, actor, model, record.ownerId) },
     entries: sharing.entries.map(named), follows: sharing.follows,
     follow: backOfficeAccessRule(object).follow ?? null, followers: [...followers.values()],

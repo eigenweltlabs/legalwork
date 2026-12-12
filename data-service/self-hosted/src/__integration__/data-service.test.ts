@@ -1383,13 +1383,23 @@ describe("Back Office access at the firm", () => {
     expect((await one(adminToken, edit(shared, { values: { name: "Von Ada" } }))).conflict).toMatch(/view only/);
     shared = await saved(thirdToken, edit(shared, { values: { name: "Von Tim" } }));
     expect((await one(thirdToken, edit(shared, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }, ["sharing"]))).conflict).toMatch(/manage/);
-    expect((await one(thirdToken, edit(shared, { archivedAt: now }, ["archive"]))).conflict).toMatch(/manage/);
+    // Archiving and restoring take `edit`, as today.
+    expect((await one(adminToken, edit(shared, { archivedAt: now }, ["archive"]))).conflict).toMatch(/view only/);
+    shared = await saved(thirdToken, edit(shared, { archivedAt: now }, ["archive"]));
+    shared = await saved(thirdToken, edit(shared, { archivedAt: null }, ["archive"]));
     shared = await saved(memberToken, edit(shared, { sharing: { entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: third, role: "edit" }], follows: false } }, ["sharing"]));
-    shared = await saved(adminToken, edit(shared, { archivedAt: now }, ["archive"]));
-    shared = await saved(memberToken, edit(shared, { archivedAt: null }, ["archive"]));
     // A firm admin gets nothing for being admin, and a group matches nobody yet.
     const own = await saved(memberToken, create("clients", { name: "Eigen" }, { access: "members", sharing: { entries: [{ kind: "group", id: "partners", role: "edit" }], follows: false } }));
     expect(await served(adminToken)).not.toContain(own.id);
+    expect((await one(adminToken, edit(own, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }, ["sharing"]))).conflict).toMatch(/unavailable/);
+    // But an admin may change the sharing of what they can read: here they restrict a matter open to the firm to its team.
+    const open = await saved(thirdToken, create("matters", { name: "Offene Akte" }, { ownerId: third }));
+    expect((await one(memberToken, edit(open, { sharing: { entries: [{ kind: "user", id: member, role: "edit" }], follows: false } }, ["sharing"]))).conflict).toMatch(/manage/);
+    expect(await saved(adminToken, edit(open, { sharing: { entries: [{ kind: "user", id: admin, role: "edit" }, { kind: "user", id: member, role: "edit" }], follows: false } }, ["sharing"])))
+      .toMatchObject({ ownerId: third, access: "members", members: [admin, member] });
+    expect(await served(memberToken)).toContain(open.id);
+    expect(await served(thirdToken)).toContain(open.id);
+    resetIntakeRateLimits();
     resetIntakeRateLimits();
 
     // Rules: only a firm admin changes them; they apply to new records only.

@@ -63,22 +63,39 @@ test("a matter restricted to two people goes, with what follows it and what name
     followers: expect.arrayContaining([expect.objectContaining({ kind: "user", id: ada.userId, role: "edit", through: [matter.id] })]) });
 });
 
-test("view reads, edit changes values, manage and the owner change sharing and archive", async () => {
+test("view reads, edit changes values and archives, manage and the owner change sharing", async () => {
   const shared = record("clients", { name: "Geteilt" }, { entries: [
-    { kind: "user", id: ada.userId, role: "view" }, { kind: "user", id: tim.userId, role: "edit" }, { kind: "user", id: admin.userId, role: "manage" }], follows: false });
+    { kind: "user", id: ada.userId, role: "view" }, { kind: "user", id: tim.userId, role: "edit" }], follows: false });
   const store = await firm([shared]);
   expect(() => store.saveRecord("firm", ada, { id: shared.id, objectId: "clients", revision: 1, values: { name: "Von Ada" } })).toThrow(/view|edit/i);
   const edited = store.saveRecord("firm", tim, { id: shared.id, objectId: "clients", revision: 1, values: { name: "Von Tim" } });
   expect(() => store.saveRecord("firm", tim, { id: shared.id, objectId: "clients", revision: edited.revision, values: {}, sharing: firmWide })).toThrow(/manage/);
-  expect(() => store.saveRecord("firm", tim, { ...edited, archived: true })).toThrow(/manage/);
   expect(() => store.saveRecord("firm", tim, { ...edited, access: "org", members: [] })).toThrow(/manage/);
-  const archived = store.saveRecord("firm", admin, { ...edited, archived: true });
-  const opened = store.saveRecord("firm", owner, { id: shared.id, objectId: "clients", revision: archived.revision, values: {}, archived: false, sharing: firmWide });
+  // Archiving and restoring take `edit`, as today.
+  expect(() => store.saveRecord("firm", ada, { ...edited, archived: true })).toThrow(/view only/);
+  const archived = store.saveRecord("firm", tim, { ...edited, archived: true });
+  const restored = store.saveRecord("firm", tim, { id: shared.id, objectId: "clients", revision: archived.revision, values: {}, archived: false });
+  const opened = store.saveRecord("firm", owner, { id: shared.id, objectId: "clients", revision: restored.revision, values: {}, sharing: firmWide });
   expect(opened).toMatchObject({ access: "org", members: [], sharing: firmWide });
-  expect(store.pending("firm").at(-1)?.change.changedMetadata).toEqual(expect.arrayContaining(["sharing", "archive"]));
+  expect(store.pending("firm").at(-1)?.change.changedMetadata).toEqual(["sharing"]);
   // An edit that sends the record's sharing back unchanged (as older versions do) keeps it.
   const kept = store.saveRecord("firm", tim, { ...opened, values: { ...opened.values, name: "Wieder Tim" } });
   expect(kept.sharing).toEqual(firmWide);
+});
+
+test("a firm admin changes the sharing of any record they can read, and gains no access by it", async () => {
+  const matter = record("matters", { name: "Offen" });
+  const closed = record("matters", { name: "Geschlossen" }, { entries: [{ kind: "user", id: tim.userId, role: "edit" }], follows: false });
+  const store = await firm([matter, closed]);
+  const team: BackOfficeSharing = { entries: [{ kind: "user", id: ada.userId, role: "edit" }], follows: false };
+  expect(recordSharing(store, "firm", admin, matter.id)).toMatchObject({ role: "edit", canShare: true });
+  expect(recordSharing(store, "firm", tim, matter.id)).toMatchObject({ role: "edit", canShare: false });
+  expect(() => store.saveRecord("firm", tim, { id: matter.id, objectId: "matters", revision: 1, values: {}, sharing: team })).toThrow(/manage/);
+  expect(store.saveRecord("firm", admin, { id: matter.id, objectId: "matters", revision: 1, values: {}, sharing: team })).toMatchObject({ access: "members", members: [ada.userId], sharing: team });
+  // Restricted without the admin, it is gone for them too.
+  expect(store.canRead("firm", store.raw("firm", matter.id) ?? matter, admin)).toBe(false);
+  expect(() => store.saveRecord("firm", admin, { id: closed.id, objectId: "matters", revision: 1, values: {}, sharing: firmWide })).toThrow(/unavailable/);
+  expect(() => recordSharing(store, "firm", admin, closed.id)).toThrow(/unavailable/);
 });
 
 test("the linked rule works in both relation directions, and a cycle does not hang", async () => {

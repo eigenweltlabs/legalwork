@@ -18,7 +18,7 @@ test("the screens read and change a record's sharing and a type's rule, and appl
   try {
     const client = BackOfficeRecordSchema.parse((await json(await request("/back-office/records", { objectId: "clients", revision: 0, values: { name: "Acme AG" } }))).record);
     expect(await json(await request(`/back-office/records/${client.id}/sharing`))).toMatchObject({
-      recordId: client.id, role: "manage", owner: { id: "local" }, entries: [{ kind: "firm", role: "edit", name: null }], follows: false, follow: null, followers: [] });
+      recordId: client.id, role: "manage", canShare: true, owner: { id: "local" }, entries: [{ kind: "firm", role: "edit", name: null }], follows: false, follow: null, followers: [] });
     const changed = await json(await request(`/back-office/records/${client.id}/sharing`, { revision: client.revision, sharing: { entries: [{ kind: "user", id: "ada", role: "view" }], follows: false } }, "PUT"));
     expect(changed).toMatchObject({ revision: client.revision + 1, entries: [{ kind: "user", id: "ada", role: "view" }] });
     // Naming someone twice is refused.

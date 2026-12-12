@@ -108,7 +108,7 @@ test("complete disconnection removes copied fields and blocks remaining authored
 });
 
 test("authored source and sharing changes survive a later separate field edit in conflict review", async () => {
-  // Changing sharing and archiving take `manage`, which the owner has.
+  // Changing sharing takes `manage`, which the owner has.
   const { store, remote } = await fixture(editor.userId);
   const updated = store.saveRecord("firm", editor, { ...remote, sourceId: "authored-source", access: "org", members: [], values: {} });
   const operation = store.pending("firm")[0].change.id;
@@ -120,7 +120,7 @@ test("authored source and sharing changes survive a later separate field edit in
 });
 
 test("record edits and archive merge independent revisions and preserve competing values", async () => {
-  const { store, remote } = await fixture(editor.userId);
+  const { store, remote } = await fixture();
   const patch = (values: BackOfficeRecord["values"], expectedValues: BackOfficeRecord["values"], archived?: boolean) =>
     store.saveRecord("firm", editor, { id: remote.id, objectId: remote.objectId, revision: remote.revision, values, expectedValues, archived });
   const renamed = patch({ name: "New name" }, { name: remote.values.name });

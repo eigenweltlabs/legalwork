@@ -22,6 +22,7 @@ import {
   accessRulesChanged,
   backOfficeAccessRule,
   backOfficeNewSharing,
+  backOfficeMayShare,
   backOfficeRoleAllows,
   backOfficeSharing,
   canonicalBackOfficeAudit,
@@ -341,9 +342,9 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
           const sharing = candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
             : candidate.access === "org" && !candidate.members.length ? backOfficeNewSharing(object) : backOfficeSharing(candidate));
           const sharingChanged = Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
-          if (existing && (sharingChanged || Boolean(existing.archivedAt) !== Boolean(candidate.archivedAt)))
-            requirePermission(backOfficeRoleAllows(role, "manage"), "Only people who manage this record may change its sharing or archive it.");
-          if (existing && (change.changedFields ?? Object.keys(candidate.values)).length)
+          if (sharingChanged)
+            requirePermission(backOfficeMayShare(role, caller.orgRole === "org:admin"), "Only people who manage this record, or firm administrators, may change its sharing.");
+          if (existing && (Boolean(existing.archivedAt) !== Boolean(candidate.archivedAt) || (change.changedFields ?? Object.keys(candidate.values)).length))
             requirePermission(backOfficeRoleAllows(role, "edit"), "This record is shared with you to view only.");
           const values = { ...(existing ? existing.values : defaultBackOfficeValues(object)) };
           if (

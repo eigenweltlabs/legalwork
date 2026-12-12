@@ -15,7 +15,7 @@ import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
 import { scheduleBackOfficeSync } from "./sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
-import { backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, canonicalBackOfficeAudit, readableBackOfficeRecord, sameBackOfficeSharing, type BackOfficeAccessEntry, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./schema.js";
+import { backOfficeRecordUrl, backOfficeMayShare, backOfficeSharing, canonicalBackOfficeAudit, readableBackOfficeRecord, sameBackOfficeSharing, type BackOfficeAccessEntry, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./schema.js";
 
 const PROJECTS = "projects";
 /** The `projectType` option of each built-in project template. */
@@ -224,7 +224,7 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details
     }
   }
   const shared = sharing(directory, link, record);
-  const reshare = Boolean(record && owner && scope !== "local" && backOfficeRoleAllows(store.role(scope, record, actor), "manage") &&
+  const reshare = Boolean(record && owner && scope !== "local" && backOfficeMayShare(store.role(scope, record, actor), Boolean(actor.admin)) &&
     !sameBackOfficeSharing(backOfficeSharing(record), shared));
   const restore = Boolean(record?.archivedAt && (owner || scope === "local"));
   if (!record || Object.keys(writes).length || reshare || restore) {

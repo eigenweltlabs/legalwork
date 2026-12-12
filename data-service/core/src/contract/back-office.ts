@@ -746,6 +746,8 @@ const ROLE_RANK: Record<BackOfficeAccessRole, number> = { view: 1, edit: 2, mana
 export function backOfficeRoleAllows(role: BackOfficeAccessRole | null, needed: BackOfficeAccessRole) {
   return role !== null && ROLE_RANK[role] >= ROLE_RANK[needed];
 }
+/** Who may change a record's sharing: who manages it, or a firm admin who can read it. */
+export const backOfficeMayShare = (role: BackOfficeAccessRole | null, admin: boolean) => role !== null && (role === "manage" || admin);
 const higher = (a: BackOfficeAccessRole | null, b: BackOfficeAccessRole | null) => (b && !backOfficeRoleAllows(a, b) ? b : a);
 const relationIds = (value: unknown) => (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string");
 
