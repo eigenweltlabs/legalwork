@@ -1,0 +1,316 @@
+// Every project is a record of the protected `projects` type (docs/back-office.md,
+// "Project records"). The record holds the project's details; `.legalwork/project.json`
+// keeps the field definitions, the details that have no place in the firm-wide type,
+// and a copy of the record's values, which older code paths and project sync read.
+import { z } from "zod";
+import type { ProjectDetails, ProjectField } from "@legalwork/types/workspace";
+import { ensureProjectId, readProjectDetails, updateProjectDetails } from "../project-store.js";
+import { projectSyncStore, type ProjectLink } from "../project-sync-store.js";
+import { noteProjectDetailsSaved, noteProjectRenamed } from "../project-sync.js";
+import { renameRegisteredWorkspace } from "../routes/workspaces.js";
+import { isTimekeepingProject } from "../native-shared-values.js";
+import type { ServerConfig, WorkspaceInfo } from "../types.js";
+import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
+import { backOfficeStore, type BackOfficeStore } from "./store.js";
+import { scheduleBackOfficeSync } from "./sync.js";
+import { announceSyncChange } from "../app-sync-events.js";
+import { canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
+
+const PROJECTS = "projects";
+/** The `projectType` option of each built-in project template. */
+const PROJECT_TYPES: Record<string, string> = { legal_matter: "Legal Matter", internal: "Internal Project", contracts: "Contract & Deal", research: "Research & Analysis" };
+type ProjectValue = ProjectField["value"];
+type Directory = { scope: string; actor: BackOfficeActor; store: BackOfficeStore; directoryId: string; object: BackOfficeObject };
+/**
+ * Per directory and project, on this computer: which project field lives in which
+ * record field, and the value both last agreed on (`@name` for the name). It tells
+ * which side changed since, so neither an edit here nor one from the record is lost.
+ */
+const StateSchema = z.object({ fields: z.record(z.string(), z.string()), base: z.record(z.string(), z.string()) });
+type State = z.infer<typeof StateSchema>;
+const NAME = "@name";
+
+const key = (value: ProjectValue | string[] | undefined) => canonicalBackOfficeAudit(value ?? null);
+const same = (a: ProjectValue | undefined, b: ProjectValue | undefined) => key(a) === key(b);
+const empty = (value: ProjectValue | undefined) => value == null || value === "";
+const nameOf = (workspace: WorkspaceInfo) => workspace.displayName?.trim() || workspace.name;
+const isProject = (workspace: WorkspaceInfo) =>
+  workspace.workspaceType === "local" && workspace.preset !== "wiki" && workspace.preset !== "main-assistant" && !isTimekeepingProject(workspace);
+
+/**
+ * The record field a project field's value lives in: the first Matter and Client
+ * references are the record's Matters and Clients; any other field whose id and
+ * type match a field of the type is that field. Null: it stays in project.json.
+ */
+function recordField(object: BackOfficeObject, field: ProjectField, fields: ProjectField[]): BackOfficeField | undefined {
+  const usable = (target: BackOfficeField | undefined) => target?.visibility === "normal" ? target : undefined;
+  if (field.type === "backoffice" && (field.objectId === "matters" || field.objectId === "clients")
+      && fields.find(other => other.type === "backoffice" && other.objectId === field.objectId) === field)
+    return field.multiple ? usable(object.fields.find(target => target.id === field.objectId && target.type === "relation" && target.target === field.objectId && target.multiple)) : undefined;
+  if (["name", "matters", "clients", "projectType"].includes(field.id)) return undefined;
+  const target = usable(object.fields.find(target => target.id === field.id));
+  if (!target) return undefined;
+  if (field.type === "backoffice") return target.type === "relation" && target.target === field.objectId && target.multiple === field.multiple ? target : undefined;
+  if (field.type === "select") return target.type === "select" && (field.options ?? []).every(option => target.options.includes(option)) ? target : undefined;
+  return target.type === field.type ? target : undefined;
+}
+
+/** A record's value as the project field shows it. */
+function fromRecord(field: ProjectField, value: BackOfficeValue | undefined, directoryId: string): ProjectValue {
+  if (field.type === "backoffice") {
+    const ids = Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+    return ids.length ? { directoryId, recordIds: ids } : null;
+  }
+  return typeof value === "string" || typeof value === "number" ? value : null;
+}
+
+/**
+ * The project field's value for the record, or undefined when it cannot go there:
+ * a reference into another directory, or to a record this directory lacks, has
+ * archived or keeps from this user (dropping it would take it from everyone).
+ */
+function toRecord(field: ProjectField, directory: Directory): BackOfficeValue | undefined {
+  if (field.value === null) return null;
+  if (typeof field.value !== "object") return field.value;
+  if (field.value.directoryId !== directory.directoryId || field.type !== "backoffice") return undefined;
+  const ids = readable(directory, field.objectId, field.value.recordIds);
+  return ids.length === field.value.recordIds.length ? ids : undefined;
+}
+
+/** The ids of records of this object that a relation may link to here. */
+function readable(directory: Directory, objectId: string, ids: string[]) {
+  return ids.filter(id => {
+    const target = directory.store.raw(directory.scope, id);
+    return target && target.objectId === objectId && !target.archivedAt && directory.store.canRead(directory.scope, target, directory.actor);
+  });
+}
+
+function withValue(field: ProjectField, value: ProjectValue): ProjectField {
+  if (field.type === "backoffice") return { ...field, value: value !== null && typeof value === "object" ? value : null };
+  return { ...field, value: value === null || typeof value !== "object" ? value : null };
+}
+
+async function projectDirectory(config: ServerConfig): Promise<Directory | null> {
+  const { scope, actor } = await backOfficeAccess(config);
+  const store = await backOfficeStore(config);
+  const object = store.model(scope).objects.find(object => object.id === PROJECTS && !object.archived);
+  // A firm whose data service predates template 9 has no project records yet.
+  return object ? { scope, actor, store, object, directoryId: await backOfficeDirectoryIdentity(config, scope, store) } : null;
+}
+
+/** A project record saved: Back Office screens show it, and the firm gets it. */
+function changed(config: ServerConfig, directory: Directory) {
+  announceSyncChange(config, "backOffice");
+  if (directory.scope !== "local") scheduleBackOfficeSync(config);
+}
+
+function loadState(directory: Directory, id: string): State | null {
+  const row = directory.store.db.get("SELECT data FROM bo_project_records WHERE scope=? AND id=?", [directory.scope, id]);
+  return typeof row?.data === "string" ? StateSchema.parse(JSON.parse(row.data)) : null;
+}
+function saveState(directory: Directory, id: string, state: State) {
+  directory.store.db.run("INSERT INTO bo_project_records VALUES(?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data", [directory.scope, id, JSON.stringify(state)]);
+}
+
+/**
+ * Who the record is shared with, as the project is (until access rules, step 3):
+ * private to its owner, its members, or the whole firm. Never its matters' people.
+ */
+function sharing(directory: Directory, link: ProjectLink | null): Pick<BackOfficeRecord, "access" | "members"> {
+  if (directory.scope === "local" || !link || link.orgId !== directory.scope) return { access: "members", members: [] };
+  return link.settings.access === "org" ? { access: "org", members: [] } : { access: "members", members: [...link.settings.memberIds] };
+}
+
+/** Matters the legacy `projectLinks` rows link this project to. */
+function linkedMatters(directory: Directory, ids: string[]) {
+  return directory.store.records(directory.scope, directory.actor, "projectLinks").flatMap(link =>
+    typeof link.values.projectId === "string" && ids.includes(link.values.projectId) && typeof link.values.matter === "string" ? [link.values.matter] : []);
+}
+
+const queues = new Map<string, Promise<unknown>>();
+/** One reconciliation at a time per project, each against the details as they stand. */
+function queued<T>(workspace: WorkspaceInfo, run: () => Promise<T>): Promise<T> {
+  const next = (queues.get(workspace.path) ?? Promise.resolve()).catch(() => undefined).then(run);
+  queues.set(workspace.path, next);
+  void next.finally(() => { if (queues.get(workspace.path) === next) queues.delete(workspace.path); }).catch(() => undefined);
+  return next;
+}
+
+/**
+ * Brings a project and its record together, and returns its details as the record
+ * has them. The project gets its id first. Without a record, one is made: in the
+ * firm's directory by the project's owner only (a colleague's computer takes the
+ * owner's when it comes), on this computer's own directory by any computer. The
+ * details move in once; legacy `projectLinks` matters join its Matters.
+ *
+ * Then, per field, against the value both sides last agreed on: whichever side
+ * changed wins; changed on both, the record wins. Edits that reach project.json
+ * from project sync (older LegalWork versions write `projects.fields` at the
+ * firm) so go into the record, and the record's values go back into project.json
+ * and up to `projects.fields`. The owner's computer also keeps the record's
+ * sharing as the project's. Best effort: the details are returned regardless.
+ */
+export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo, created: { templateId?: unknown } = {}): Promise<ProjectDetails> {
+  return queued(workspace, async () => {
+    const details = await readProjectDetails(workspace.path);
+    if (!isProject(workspace)) return details;
+    try {
+      const identified = await ensureProjectId(workspace.path);
+      return await reconcile(config, workspace, identified, created) ?? identified;
+    } catch (error) {
+      console.warn("[back-office] A project's record could not be updated yet.", error instanceof Error ? error.message : error);
+      return readProjectDetails(workspace.path);
+    }
+  });
+}
+
+async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details: ProjectDetails, created: { templateId?: unknown }): Promise<ProjectDetails | null> {
+  const id = details.projectId;
+  const directory = id ? await projectDirectory(config) : null;
+  if (!id || !directory) return null;
+  const { scope, actor, store, object } = directory;
+  const link = (await projectSyncStore(config)).linkByWorkspace(workspace.id);
+  // Its owner's computer, or one where it is not at the firm. A copy on its way here (an id, no link yet) waits.
+  const owner = link ? link.role === "owner" : !details.syncProjectId;
+  let record = store.raw(scope, id);
+  if (record && (record.objectId !== PROJECTS || !store.canRead(scope, record, actor))) return null;
+  // Not at the firm yet, but in this computer's own directory: publishing local records takes it there.
+  if (!record && scope !== "local" && (!owner || store.raw("local", id))) return null;
+  const previous = record ? loadState(directory, id) : null;
+  const state: State = { fields: {}, base: previous?.base ?? {} };
+  // Each field keeps its place; one that can move in now does (all its references are records of this directory).
+  const claimed = new Set<string>();
+  for (const field of details.fields) {
+    const target = recordField(object, field, details.fields);
+    if (!target || claimed.has(target.id)) continue;
+    if (previous?.fields[field.id] !== target.id && toRecord(field, directory) === undefined) continue;
+    state.fields[field.id] = target.id;
+    claimed.add(target.id);
+  }
+  const assigned = details.fields.flatMap(field => state.fields[field.id] ? [{ field, targetId: state.fields[field.id] }] : []);
+  const writes: Record<string, BackOfficeValue> = {};
+  let rename: string | null = null;
+  if (!record) {
+    writes.name = nameOf(workspace);
+    const type = typeof created.templateId === "string" ? PROJECT_TYPES[created.templateId] : undefined;
+    if (type && object.fields.some(field => field.id === "projectType" && field.options.includes(type))) writes.projectType = type;
+    for (const { field, targetId } of assigned) {
+      const value = toRecord(field, directory);
+      if (value !== undefined) writes[targetId] = value;
+    }
+    // Matters linked the legacy way (`projectLinks` rows, which stay as they are) join the record's Matters.
+    const legacy = readable(directory, "matters", linkedMatters(directory, [workspace.id, id]));
+    if (legacy.length && object.fields.some(field => field.id === "matters" && field.type === "relation" && field.target === "matters"))
+      writes.matters = [...new Set([...(Array.isArray(writes.matters) ? writes.matters.filter((id): id is string => typeof id === "string") : []), ...legacy])];
+  } else {
+    for (const { field, targetId } of assigned) {
+      const theirs = fromRecord(field, record.values[targetId], directory.directoryId), base = state.base[field.id];
+      if (same(theirs, field.value)) continue;
+      // Never agreed on yet (the record came from another computer): an empty record field takes this one's value.
+      const mine = base === undefined ? empty(theirs) : key(field.value) !== base;
+      const changed = base === undefined ? !empty(theirs) : key(theirs) !== base;
+      const value = mine && !changed ? toRecord(field, directory) : undefined;
+      if (value !== undefined) writes[targetId] = value;
+    }
+    const theirs = typeof record.values.name === "string" ? record.values.name : "", mine = nameOf(workspace), base = state.base[NAME];
+    if (theirs !== mine) {
+      if (base !== undefined && base !== key(mine) && base === key(theirs)) writes.name = mine;
+      else rename = theirs;
+    }
+  }
+  const shared = sharing(directory, link);
+  const reshare = Boolean(record && owner && scope !== "local" && (record.ownerId === actor.userId || actor.model) &&
+    (record.access !== shared.access || key(record.members) !== key(shared.members)));
+  const restore = Boolean(record?.archivedAt && (owner || scope === "local"));
+  if (!record || Object.keys(writes).length || reshare || restore) {
+    record = store.saveRecord(scope, actor, {
+      id, objectId: PROJECTS, values: writes,
+      ...(record ? { revision: record.revision } : { create: true, revision: 0, ...shared }),
+      ...(reshare ? shared : {}), ...(restore ? { archived: false } : {}),
+    });
+    changed(config, directory);
+  }
+  const saved = record;
+  if (rename?.trim() && rename !== nameOf(workspace)) {
+    await renameRegisteredWorkspace(config, workspace.id, rename);
+    await noteProjectRenamed(config, workspace.id, rename);
+  }
+  // What the record holds now is what the project shows.
+  const values = new Map(assigned.map(({ field, targetId }) => [field.id, fromRecord(field, saved.values[targetId], directory.directoryId)]));
+  if (details.fields.some(field => values.has(field.id) && !same(values.get(field.id), field.value))) {
+    const fields = details.fields.map(field => values.has(field.id) ? withValue(field, values.get(field.id) ?? null) : field);
+    const updated = await updateProjectDetails(workspace.path, { revision: details.revision, fields });
+    await noteProjectDetailsSaved(config, workspace.id, details.fields, updated.fields);
+    details = updated;
+  }
+  state.base = Object.fromEntries([...values].map(([fieldId, value]) => [fieldId, key(value)]));
+  state.base[NAME] = key(typeof saved.values.name === "string" ? saved.values.name : "");
+  saveState(directory, id, state);
+  return details;
+}
+
+/**
+ * A project details edit made here goes into the record before project.json takes
+ * it (projectFieldsValidator), so a change to the record arriving meanwhile does
+ * not win over it. syncProjectRecord settles the rest afterwards.
+ */
+export async function saveProjectRecordEdit(config: ServerConfig, workspace: WorkspaceInfo, before: ProjectField[], after: ProjectField[]): Promise<void> {
+  try {
+    const { projectId: id } = await readProjectDetails(workspace.path);
+    const directory = id && isProject(workspace) ? await projectDirectory(config) : null;
+    const record = directory && id ? directory.store.raw(directory.scope, id) : null;
+    const state = directory && id ? loadState(directory, id) : null;
+    if (!directory || !id || !record || !state || !directory.store.canRead(directory.scope, record, directory.actor)) return;
+    const writes: Record<string, BackOfficeValue> = {};
+    for (const field of after) {
+      const target = state.fields[field.id], value = toRecord(field, directory);
+      if (!target || value === undefined || same(before.find(old => old.id === field.id)?.value, field.value)) continue;
+      writes[target] = value;
+    }
+    if (!Object.keys(writes).length) return;
+    directory.store.saveRecord(directory.scope, directory.actor, { id, objectId: PROJECTS, revision: record.revision, values: writes });
+    changed(config, directory);
+  } catch (error) {
+    console.warn("[back-office] A project's record could not take the edit yet.", error instanceof Error ? error.message : error);
+  }
+}
+
+/** The projects of this computer with these record ids (all: every project), brought together with their records. */
+export async function syncProjectRecords(config: ServerConfig, ids?: ReadonlySet<string>): Promise<void> {
+  for (const workspace of config.workspaces.filter(isProject)) {
+    if (ids && !ids.has((await readProjectDetails(workspace.path).catch(() => null))?.projectId ?? "")) continue;
+    await syncProjectRecord(config, workspace).catch(() => undefined);
+  }
+}
+
+/**
+ * A project taken off this computer's list: its record is archived, unless it is a
+ * firm record of a project the firm keeps (colleagues or the owner's other computers
+ * may still have it). Added again, the project's record is restored.
+ */
+export async function archiveProjectRecord(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
+  try {
+    const details = await readProjectDetails(workspace.path);
+    const directory = details.projectId && isProject(workspace) ? await projectDirectory(config) : null;
+    const record = directory && details.projectId ? directory.store.raw(directory.scope, details.projectId) : null;
+    if (!directory || !record || record.archivedAt || record.objectId !== PROJECTS) return;
+    const atFirm = Boolean(details.syncProjectId || (await projectSyncStore(config)).linkByWorkspace(workspace.id));
+    if (directory.scope !== "local" && (atFirm || record.ownerId !== directory.actor.userId)) return;
+    directory.store.saveRecord(directory.scope, directory.actor, { id: record.id, objectId: PROJECTS, revision: record.revision, values: {}, archived: true });
+    changed(config, directory);
+  } catch {
+    // Its folder may be out of reach: removing a project from the list never depends on it.
+  }
+}
+
+/** A matter's projects, from the record index (the `matters` relation), as this actor may read them. */
+export function matterProjects(store: BackOfficeStore, scope: string, actor: BackOfficeActor, matterId: string): BackOfficeRecord[] {
+  const object = store.model(scope).objects.find(object => object.id === PROJECTS);
+  if (!object) return [];
+  return store.db.all(`SELECT r.record_id FROM bo_record_relations r JOIN bo_record_index i ON i.scope=r.scope AND i.record_id=r.record_id
+    WHERE r.scope=? AND r.target_id=? AND r.field_id='matters' AND i.object_id=? AND i.archived_at IS NULL ORDER BY r.record_id`, [scope, matterId, PROJECTS])
+    .flatMap(row => {
+      const record = store.raw(scope, String(row.record_id));
+      return record && store.canRead(scope, record, actor) ? [readableBackOfficeRecord(record, object, actor)] : [];
+    });
+}

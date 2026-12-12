@@ -54,6 +54,7 @@ import {
 import { verifyBackOfficeHistoryExport } from "./history-export.js";
 import { workspaceContentPath } from "../project-storage-paths.js";
 import { readProjectDetails } from "../project-store.js";
+import { syncProjectRecords } from "./project-records.js";
 import { appRefused, requestAppGrant, type AppGrant } from "../apps/access.js";
 
 /**
@@ -476,6 +477,8 @@ export function registerBackOfficeRoutes(options: {
       values: z.record(z.string(), BackOfficeValueSchema), expectedValues: z.record(z.string(), BackOfficeValueSchema).optional(), archived: z.boolean().optional(),
     }).parse(body));
     const record = save(body);
+    // A project's record changed here: its project takes the change.
+    if (record.objectId === "projects") void syncProjectRecords(options.config, new Set([record.id])).catch(() => undefined);
     return { record };
   });
   route("POST", "/records/batch", async (ctx, store, { scope, actor }) => {

@@ -142,3 +142,18 @@ it("indexes a firm's records from before the index once, and keeps it to the fir
     await expect(client.query("INSERT INTO back_office_index_state (org_id, version) VALUES ($1, 2)", [firm])).rejects.toThrow(/row-level security/);
   });
 });
+
+it("finds a matter's projects: template 9 project records link to their matters", async () => {
+  await asFirm(firm, async (client) => {
+    const model = defaultBackOfficeModel();
+    expect(model.templateVersion).toBe(9);
+    await setModel(client, model);
+    const matter = await write(client, record("matters", { name: "Matter" })), other = await write(client, record("matters", { name: "Other" }));
+    const project = await write(client, { ...record("projects", { name: "Akte", matters: [matter.id, other.id], projectType: "Legal Matter" }), access: "members", members: ["user_b"] });
+    expect(await links(client, project.id)).toEqual([`matters:${matter.id}`, `matters:${other.id}`].sort());
+    expect(await access(client, project.id)).toEqual(["user:user_b:edit"]);
+    const found = await client.query(`SELECT r.record_id FROM back_office_record_relations r JOIN back_office_record_index i ON i.org_id = r.org_id AND i.record_id = r.record_id
+      WHERE r.org_id = $1 AND r.target_id = $2 AND r.field_id = 'matters' AND i.object_id = 'projects'`, [firm, matter.id]);
+    expect(found.rows.map((row) => row.record_id)).toEqual([project.id]);
+  });
+});

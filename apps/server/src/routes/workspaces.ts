@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProject, projectHome, recoverLocalProject, workspaceContentPath } from "../project-storage.js";
 import { prepareManagedCoreLibrary } from "../managed-core-library.js";
 import { validateProjectReferences, projectReferenceOptions } from "../back-office/project-references.js";
+import { archiveProjectRecord, saveProjectRecordEdit, syncProjectRecord } from "../back-office/project-records.js";
 import type { registerProjectFolderRoutes } from "./project-folders.js";
 import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
@@ -321,9 +322,16 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     return jsonResponse(await saveProjectTemplates(config, await readJsonBodyLimited(ctx.request, 2 * 1024 * 1024), (before, after) => validateProjectReferences(config, before, after)));
   });
 
+  // A details edit is checked, then goes into the project's record before project.json takes it.
+  const projectRecordEdit = async (workspace: WorkspaceInfo, before: ProjectField[], after: ProjectField[]) => {
+    await validateProjectReferences(config, before, after);
+    await saveProjectRecordEdit(config, workspace, before, after);
+  };
+
   addRoute(routes, "GET", "/workspace/:id/project", "client", async (ctx) => {
     const workspace = await resolveWorkspace(config, ctx.params.id);
-    return jsonResponse(await readProjectDetails(workspace.path));
+    // The details as the project's record has them (docs/back-office.md, "Project records").
+    return jsonResponse(config.readOnly ? await readProjectDetails(workspace.path) : await syncProjectRecord(config, workspace));
   });
 
   addRoute(routes, "PATCH", "/workspace/:id/project", "client", async (ctx) => {
@@ -331,9 +339,9 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const workspace = await resolveWorkspace(config, ctx.params.id);
     requireClientScope(ctx, "collaborator");
     const before = await readProjectDetails(workspace.path);
-    const updated = await updateProjectDetails(workspace.path, await readJsonBodyLimited(ctx.request, 512 * 1024), (before, after) => validateProjectReferences(config, before, after));
+    const updated = await updateProjectDetails(workspace.path, await readJsonBodyLimited(ctx.request, 512 * 1024), (before, after) => projectRecordEdit(workspace, before, after));
     await onProjectDetailsSaved(workspace.id, before.fields, updated.fields);
-    return jsonResponse(updated);
+    return jsonResponse(await syncProjectRecord(config, workspace));
   });
 
   addRoute(routes, "PATCH", "/workspace/:id/project/metadata", "client", async (ctx) => {
@@ -341,9 +349,9 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     requireClientScope(ctx, "collaborator");
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const before = await readProjectDetails(workspace.path);
-    const updated = await updateProjectFieldValues(workspace.path, await readJsonBodyLimited(ctx.request, 256 * 1024), (before, after) => validateProjectReferences(config, before, after));
+    const updated = await updateProjectFieldValues(workspace.path, await readJsonBodyLimited(ctx.request, 256 * 1024), (before, after) => projectRecordEdit(workspace, before, after));
     await onProjectDetailsSaved(workspace.id, before.fields, updated.fields);
-    return jsonResponse(updated);
+    return jsonResponse(await syncProjectRecord(config, workspace));
   });
 
   addRoute(routes, "GET", "/workspace/:id/project/metadata/:fieldId/options", "client", async ctx => {
@@ -437,6 +445,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       }
     }
     onWorkspacesChanged();
+    // Its record, with the details it was made with (and the template's project type).
+    await syncProjectRecord(config, workspace, { templateId: body.templateId });
 
     await recordAudit(workspace.path, {
       id: shortId(),
@@ -474,6 +484,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const persisted = await renameRegisteredWorkspace(config, workspace.id, nextDisplayName);
     onWorkspacesChanged();
     if (nextDisplayName) await onProjectRenamed(workspace.id, nextDisplayName);
+    const renamed = config.workspaces.find(entry => entry.id === workspace.id);
+    if (renamed?.workspaceType === "local") await syncProjectRecord(config, renamed).catch(() => undefined);
 
     await recordAudit(workspace.path, {
       id: shortId(),
@@ -531,6 +543,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     if (workspace.preset === "main-assistant") throw new ApiError(400, "assistant_required", "The main assistant cannot be removed from the project registry.");
     const { deleted, persisted } = await unregisterWorkspace(config, workspace);
     onWorkspacesChanged();
+    if (deleted) await archiveProjectRecord(config, workspace);
     if (deleted) await onProjectRemoved(workspace.id);
 
     await recordAudit(workspace.path, {

@@ -42,8 +42,9 @@ test("chat queries built-in and custom models, saves a live workspace dashboard 
     const { directoryId, model } = await discover();
     const binding = { source: "backOffice" as const, directoryId, objectId: "matters", fields: ["name"] };
     const query = async (q: BackOfficeDataQuery) => JSON.parse(await crm.tool.legalwork_back_office_query.execute(q));
+    // The test's project is a record already (docs/back-office.md, "Project records"); every other object starts empty.
     for (const obj of model.objects.filter(o => !isInternalBackOfficeObject(o.id))) {
-      expect((await query({ ...binding, objectId: obj.id })).rows).toEqual([]);
+      expect((await query({ ...binding, objectId: obj.id })).rows.length).toBe(obj.id === "projects" ? 1 : 0);
     }
     const custom = { ...model.objects[0], id: "claims", label: "Claim", plural: "Claims", protected: false };
     model.objects.push(custom);

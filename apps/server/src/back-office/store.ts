@@ -47,6 +47,7 @@ import {
   type BackOfficeModel,
   type BackOfficeRecord,
   type BackOfficeSnapshot,
+  type BackOfficeValue,
   type BackOfficeView,
   type BackOfficeFile,
 } from "./schema.js";
@@ -72,6 +73,7 @@ CREATE TABLE IF NOT EXISTS bo_files (scope TEXT NOT NULL, id TEXT NOT NULL, data
 CREATE TABLE IF NOT EXISTS bo_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, record_id TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bo_sync (scope TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 0, last_error TEXT);
 CREATE TABLE IF NOT EXISTS bo_rebase (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS bo_project_records (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 INSERT OR IGNORE INTO bo_migrations VALUES(1,datetime('now'));
 ${RECORD_INDEX_TABLES}`;
 /**
@@ -145,6 +147,11 @@ function selectionField(model: BackOfficeModel, record: BackOfficeRecord, fields
   if (field?.type === "multiselect" || (field?.type === "relation" && field.multiple)) return field.id;
 }
 const ReplicaBindingSchema = z.object({ id: z.literal("replica"), orderedListFields: z.boolean().optional(), principalKey: z.string(), replicaId: z.string().uuid().optional(), position: z.object({ access: z.string(), cursor: z.number().int().nonnegative() }).optional(), permissions: z.object({ model: z.boolean(), edit: z.boolean(), finance: z.boolean() }).optional() });
+
+function recordObjectOf(data: unknown) {
+  const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
+  return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data).objectId : undefined;
+}
 
 export class BackOfficeStore {
   private transactionDepth = 0;
@@ -592,13 +599,14 @@ export class BackOfficeStore {
     verifiedTimeMemberId?: string,
     recordableWorkers?: ReadonlySet<string>,
   ): BackOfficeRecord {
-    if (!actor.edit)
+    const parsed = inputRecord.parse(input);
+    // Whoever has a project edits its record: project sharing decides who that is, not directory roles.
+    if (!actor.edit && parsed.objectId !== "projects")
       throw new ApiError(
         403,
         "back_office_forbidden",
         "You do not have permission to edit these records.",
       );
-    const parsed = inputRecord.parse(input);
     return this.transaction(
       () => {
         this.requireAccount(scope, actor);
@@ -1218,11 +1226,13 @@ export class BackOfficeStore {
         if (entry?.record) settledIds.add(String(entry.record));
       }
       this.acknowledgeUploads(scope, actor, snapshot.accepted);
+      const dropped = new Set<string>();
       for (const conflict of snapshot.conflicts) {
         const params = [scope, conflict.id, backOfficeAuthorKey(actor)];
         const where = " WHERE scope=? AND id=? AND json_extract(data,'$.authorKey')=?";
         const row = this.db.get("SELECT data,json_extract(data,'$.editBase') AS base FROM bo_outbox" + where, params);
-        if (row && typeof row.base === "string" && actor.edit) {
+        // Project records are edited by whoever has the project, without the edit role too.
+        if (row && typeof row.base === "string" && (actor.edit || recordObjectOf(row.data) === "projects")) {
           const change = BackOfficeChangeSchema.parse(JSON.parse(String(row.data)));
           const draft = BackOfficeRecordSchema.parse(change.data);
           const found = inbox ? inbox.get(draft.id) : snapshot.records.find(record => record.id === draft.id);
@@ -1244,6 +1254,11 @@ export class BackOfficeStore {
             }), ...params]);
             continue;
           }
+        }
+        if (row && this.settledByFirm(row.data, inbox, snapshot)) {
+          this.db.run("DELETE FROM bo_outbox" + where, params);
+          dropped.add(conflict.id);
+          continue;
         }
         this.db.run("UPDATE bo_outbox SET error=?" + where, [conflict.message, ...params]);
       }
@@ -1361,7 +1376,7 @@ export class BackOfficeStore {
       const open = Boolean(rebase && (rebase.model || Object.keys(rebase.held).length));
       this.db.run(
         "INSERT INTO bo_sync(scope,cursor,enabled,last_error) VALUES(?,?,1,?) ON CONFLICT(scope) DO UPDATE SET cursor=excluded.cursor,last_error=excluded.last_error WHERE bo_sync.cursor<>excluded.cursor OR bo_sync.enabled<>1 OR bo_sync.last_error IS NOT excluded.last_error",
-        [scope, snapshot.cursor, snapshot.conflicts[0]?.message ?? (open ? BACK_OFFICE_REBASE_NOTICE : null)],
+        [scope, snapshot.cursor, snapshot.conflicts.find(conflict => !dropped.has(conflict.id))?.message ?? (open ? BACK_OFFICE_REBASE_NOTICE : null)],
       );
       this.restrictTeamAccess(scope, actor, localized && !revoked ? changedIds : undefined);
       if (revoked) this.retireCache(scope, actor);
@@ -1378,6 +1393,25 @@ export class BackOfficeStore {
       this.lastRestricted = after.version === before.version ? after : null;
     }
     return replicaId;
+  }
+
+  /**
+   * A refused change the firm needs no more: it holds what the change wanted already,
+   * or the change is to a project's record. Project records have no conflicts to show:
+   * the firm's record wins (one another computer made first, or edited since), and
+   * project-records.ts brings the project to it.
+   */
+  private settledByFirm(data: unknown, inbox: SyncInbox | undefined, snapshot: BackOfficeSnapshot) {
+    const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
+    if (change.kind !== "record") return false;
+    const draft = BackOfficeRecordSchema.parse(change.data);
+    const remote = inbox ? inbox.get(draft.id) : snapshot.records.find(record => record.id === draft.id);
+    if (remote?.objectId !== draft.objectId) return false;
+    if (draft.objectId === "projects") return true;
+    const same = (a: BackOfficeValue | undefined, b: BackOfficeValue | undefined) => canonicalBackOfficeAudit(a ?? null) === canonicalBackOfficeAudit(b ?? null);
+    return (change.changedFields ?? []).every(id => same(remote.values[id], draft.values[id])) &&
+      (change.changedMetadata ?? []).every(key => key === "archive" ? Boolean(remote.archivedAt) === Boolean(draft.archivedAt)
+        : key === "sharing" ? remote.access === draft.access && same(remote.members, draft.members) : remote.sourceId === draft.sourceId);
   }
 
   /** Current permissions also apply to cached values and copied proposal data. */

@@ -5,6 +5,7 @@ import { scheduleOrgPolicySync } from "../org-policy.js";
 import { pullDirectory } from "./paged-sync.js";
 import { createHash, randomUUID } from "node:crypto";
 import { firstSyncBatch, assignLocalRecords, firstSyncStatus, unknownRecords, connectFirstSyncProjects, stageFirstSync } from "./first-sync.js";
+import { syncProjectRecords } from "./project-records.js";
 import { syncRecordFiles } from "./file-sync.js";
 import { backOfficeAccess, refreshBackOfficeActor } from "./access.js";
 import { backOfficeStore, existingBackOfficeStore } from "./store.js";
@@ -177,6 +178,8 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
       if (staged || ((accepted || conflicted) && firstSyncBatch(store, scope, actor).length > 0))
         scheduleBackOfficeSync(config);
       await connectFirstSyncProjects(config, store, scope, actor, backOfficeDirectoryKey(connection.platformURL!, scope));
+      // Project records that came or changed: the projects here take them (and a project's own record is made).
+      if (staged || before.cursor !== store.syncState(scope, actor).cursor) void syncProjectRecords(config).catch(() => undefined);
       retryDelay.delete(config.configPath ?? "default");
       if (supportsNativeLinks) scheduleNativeLinkSync(config,store,scope,actor);
       const after = store.syncState(scope, actor);

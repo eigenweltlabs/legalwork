@@ -5,6 +5,7 @@ import { workspaceContentPath, projectHome } from "./project-storage.js";
 import { syncProjectCalendar } from "./calendar/sync.js";
 import { calendarStore } from "./calendar/store.js";
 import { updateProjectRemote } from "./project-store.js";
+import { syncProjectRecord } from "./back-office/project-records.js";
 import { randomUUID } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readdir, realpath, rm, stat } from "node:fs/promises";
@@ -56,6 +57,7 @@ import { projectSyncV2, projectSyncV2Limits } from "./project-sync-v2.js";
 import { pendingReviewChanges, reviewDocumentKeys, syncProjectReviews } from "./project-review-sync.js";
 import {
   defaultProjectRoot,
+  ensureProjectId,
   readProjectDetails,
   setProjectSyncId,
   updateProjectDetails,
@@ -604,6 +606,16 @@ async function applyRemoteDetails(config: ServerConfig, store: ProjectSyncStore,
 }
 
 /**
+ * The firm's details, then the project's record brought to them: what an older
+ * LegalWork version wrote to the firm's `projects.fields` goes into the record,
+ * and what the record has goes back (docs/project-sync.md, "Project records").
+ */
+async function applyRemoteProjectDetails(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink, workspace: WorkspaceInfo, remote: RemoteProject): Promise<void> {
+  await applyRemoteDetails(config, store, link, workspace, remote);
+  await syncProjectRecord(config, workspace).catch(() => undefined);
+}
+
+/**
  * A project of the firm this machine does not have yet. It is recognised in a
  * folder that already carries its id before a new folder is made for it, so
  * an interrupted arrival or a reinstall never leaves two copies of one Akte.
@@ -681,10 +693,12 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
     report: null,
   };
   store.saveLink(link);
+  // The member's own folder used as their copy: from now on it is this project, with its id.
+  if (registered) await ensureProjectId(workspace.path, remote.id);
   if (remote.layout === 2) await updateProjectFolders(workspace.path, (folders) => folders);
   // A layout 2 copy is its own folder only: that is what sync made, and may take away again.
   if (origin === "remote") store.ownCopy(workspace.id, remote.id, await canonicalFilePath(remote.layout === 2 ? workspace.path : workspaceContentPath(workspace)));
-  if (remote.scope.metadata) await applyRemoteDetails(config, store, link, workspace, remote);
+  if (remote.scope.metadata) await applyRemoteProjectDetails(config, store, link, workspace, remote);
   if (remote.remote && remote.layout !== 2) await applyRemoteFolders(workspace, remote.remote);
   const tasks = await taskStore(config);
   tasks.linkRemoteProjectTasks(remote.id, workspace.id);
@@ -742,7 +756,7 @@ async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: 
     await applyRemoteFolders(workspace, remote.remote);
   }
   if (settings.scope.metadata && (await folderAvailable(workspace.path))) {
-    await applyRemoteDetails(config, store, { ...link, settings }, workspace, remote);
+    await applyRemoteProjectDetails(config, store, { ...link, settings }, workspace, remote);
   }
 }
 
@@ -804,7 +818,9 @@ async function keepAsLocal(config: ServerConfig, store: ProjectSyncStore, link: 
   (await calendarStore(config)).withdraw(link.workspaceId, true);
   // A member's own folder may be the owner's too (a shared drive): its id is not the member's to clear.
   const ownFolder = link.origin === "local" && link.role !== "owner";
-  if (workspace && !ownFolder && (await folderAvailable(workspace.path))) await setProjectSyncId(workspace.path, null);
+  if (workspace && !ownFolder && (await folderAvailable(workspace.path))) await setProjectSyncId(workspace.path, null, link.role !== "owner");
+  // A colleague's copy kept here is a project of its own now, with an id (and record) of its own.
+  else if (workspace && ownFolder && (await folderAvailable(workspace.path))) await ensureProjectId(workspace.path, randomUUID());
   store.discardOutbox(link.projectId);
   store.removeLink(link.workspaceId);
   workspacesChanged(config);
@@ -1689,7 +1705,8 @@ export async function saveProjectSyncSettings(
   }
   if (!link) {
     // Shared again after its owner stopped: the same project at the firm, not a second one.
-    const projectId = store.takeStopped(workspace.id, orgId) ?? randomUUID();
+    // The project's own id (its record's), so the firm's project and its record are one.
+    const projectId = store.takeStopped(workspace.id, orgId) ?? (await ensureProjectId(workspace.path)).projectId ?? randomUUID();
     await setProjectSyncId(workspace.path, projectId);
     store.saveLink({
       workspaceId: workspace.id,
@@ -1721,6 +1738,8 @@ export async function saveProjectSyncSettings(
     if (!link.settings.scope.tasks && settings.scope.tasks) tasks.publishProjectTasks(workspace.id);
   }
   scheduleProjectSync(config, 500);
+  // Its record is shared as the project is now.
+  await syncProjectRecord(config, workspace).catch(() => undefined);
   return projectSyncStatus(config, workspace);
 }
 
@@ -1743,6 +1762,8 @@ export async function stopProjectSync(config: ServerConfig, workspace: Workspace
   const inFlight = rounds.get(keyOf(config));
   if (inFlight && !inFlight.uploadOnly) inFlight.controller.abort();
   scheduleProjectSync(config, 500);
+  // Its record is private to its owner again.
+  await syncProjectRecord(config, workspace).catch(() => undefined);
   return projectSyncStatus(config, workspace);
 }
 
