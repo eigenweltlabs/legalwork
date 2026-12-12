@@ -49,14 +49,19 @@ const LONGEST_LINK_MS = DOWNLOAD_LINK_SECONDS * 1000;
 const CLOCK_SKEW_MS = 5 * 60_000;
 /** How long one remove() may take, sign-in included. */
 const DELETE_TIMEOUT_MS = 10_000;
+/** How long getting a user delegation key may take, retries included. */
+const DELEGATION_KEY_TIMEOUT_MS = 10_000;
 
 export function azureStore(settings: AzureSettings, delegationKey?: DelegationKeySource): ObjectStore {
+  // Retries after 0, 1 and 3 seconds instead of the SDK's 0, 4 and 12: a failing call fails within seconds.
+  const options = { retryOptions: { retryDelayInMs: 1_000 } };
   const service = settings.connectionString
-    ? BlobServiceClient.fromConnectionString(settings.connectionString)
-    : new BlobServiceClient(settings.accountUrl, new DefaultAzureCredential());
+    ? BlobServiceClient.fromConnectionString(settings.connectionString, options)
+    : new BlobServiceClient(settings.accountUrl, new DefaultAzureCredential(), options);
   const container = service.getContainerClient(settings.container);
   const blob = (key: string) => container.getBlockBlobClient(key);
-  const sign = linkSigner(service, delegationKey ?? ((startsOn, expiresOn) => service.getUserDelegationKey(startsOn, expiresOn)));
+  const sign = linkSigner(service, delegationKey ?? ((startsOn, expiresOn) =>
+    service.getUserDelegationKey(startsOn, expiresOn, { abortSignal: AbortSignal.timeout(DELEGATION_KEY_TIMEOUT_MS) })));
   const protocol = new URL(service.url).protocol === "https:" ? SASProtocol.Https : SASProtocol.HttpsAndHttp;
   const link = async (key: string, values: Omit<BlobSASSignatureValues, "containerName" | "blobName" | "protocol">, query = "") =>
     `${blob(key).url}?${query}${await sign({ containerName: settings.container, blobName: key, protocol, ...values })}`;
@@ -175,23 +180,24 @@ function linkSigner(service: BlobServiceClient, source: DelegationKeySource): (v
   if (credential instanceof StorageSharedKeyCredential) {
     return async (values) => generateBlobSASQueryParameters(values, credential).toString();
   }
-  type HeldKey = { expiresOn: number; key: Promise<UserDelegationKey> };
-  let current: HeldKey | null = null;
-  const delegationKey = () => {
+  let current: { expiresOn: number; key: UserDelegationKey } | null = null;
+  let renewal: Promise<UserDelegationKey> | null = null;
+  const renew = () => {
     const now = Date.now();
+    renewal ??= source(new Date(now - CLOCK_SKEW_MS), new Date(now + DELEGATION_KEY_MS))
+      .then((key) => { current = { expiresOn: now + DELEGATION_KEY_MS, key }; return key; })
+      .finally(() => { renewal = null; });
+    return renewal;
+  };
+  const delegationKey = async () => {
     const held = current;
-    if (held !== null && held.expiresOn - now >= DELEGATION_KEY_RENEW_MS) return held.key;
-    const entry: HeldKey = {
-      expiresOn: now + DELEGATION_KEY_MS,
-      // Should the renewal fail, the old key still signs while it outlasts any link; the next link tries again.
-      key: source(new Date(now - CLOCK_SKEW_MS), new Date(now + DELEGATION_KEY_MS)).catch((error: unknown) => {
-        if (current === entry) current = held;
-        if (held === null || held.expiresOn - Date.now() < LONGEST_LINK_MS) throw error;
-        return held.key;
-      }),
-    };
-    current = entry;
-    return entry.key;
+    const left = held === null ? 0 : held.expiresOn - Date.now();
+    if (held !== null && left >= DELEGATION_KEY_RENEW_MS) return held.key;
+    const next = renew();
+    if (held === null || left < LONGEST_LINK_MS) return next;
+    // The old key signs while it outlasts any link, and the new one comes meanwhile; should that fail, the next link tries again.
+    next.catch(() => {});
+    return held.key;
   };
   return async (values) => generateBlobSASQueryParameters(values, await delegationKey(), service.accountName).toString();
 }

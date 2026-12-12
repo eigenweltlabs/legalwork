@@ -28,13 +28,13 @@ import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http
 import { removeMemberFromFirmData } from "@teameigenweltlabs/data-service-core/api";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
-const storage = vi.hoisted(() => ({ on: false, objects: new Map<string, Buffer>() }));
+const storage = vi.hoisted(() => ({ on: false, hangs: false, objects: new Map<string, Buffer>() }));
 vi.mock("@teameigenweltlabs/data-service-core/storage/object-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@teameigenweltlabs/data-service-core/storage/object-store")>();
   const memory = {
     put: async (key: string, bytes: Buffer) => { storage.objects.set(key, Buffer.from(bytes)); },
     get: async (key: string) => storage.objects.get(key) ?? null,
-    size: async (key: string) => storage.objects.get(key)?.byteLength ?? null,
+    size: (key: string) => storage.hangs ? new Promise<never>(() => {}) : Promise.resolve(storage.objects.get(key)?.byteLength ?? null),
   };
   return { ...actual, objectStore: () => (storage.on ? memory : actual.objectStore()) };
 });
@@ -243,7 +243,7 @@ beforeEach(async () => {
   Object.assign(plane, { olderTables: undefined, moveRequired: false, status: "active", knownKey: null, connectionId: null, enrolled: null, approve: true, enrollCalls: 0, holds: [], revocations: [], handover: [], acknowledged: [], workflows: null, exports: {}, moveKeys: [], sealTo: undefined, directory: undefined, issuer: undefined, calendarFeeds: [], update: undefined, reports: [] });
   resetUpdatesForTest();
   plane.objects.clear();
-  Object.assign(storage, { on: false, objects: new Map() });
+  Object.assign(storage, { on: false, hangs: false, objects: new Map() });
 });
 
 describe("a firm's own data service", () => {
@@ -424,6 +424,22 @@ describe("a firm's own data service", () => {
     await pollOnce();
     expect(storage.objects.get(".health")).toBe(written);
     expect(plane.reports.at(-1)).toMatchObject({ storage: true });
+  });
+
+  it("polls all the same when its storage does not answer, and reports it down", async () => {
+    storage.on = true;
+    await ensureConnected();
+    storage.hangs = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let polled: Promise<unknown>;
+    try {
+      polled = pollOnce();
+      await vi.advanceTimersByTimeAsync(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await polled;
+    expect(plane.reports.at(-1)).toMatchObject({ database: true, storage: false });
   });
 
   it("trusts data tokens only from the platform it was configured with", async () => {

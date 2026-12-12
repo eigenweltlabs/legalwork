@@ -114,6 +114,25 @@ describe("Azure links, keyless", () => {
     expect(await signedBy()).toBe("new");
     expect(asked).toHaveBeenCalledTimes(4);
   });
+
+  it("signs with the old key while the new one is on its way, without waiting for it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const asked = vi.fn(delegationKey("old"));
+    const store = azureStore(keyless, asked);
+    const signedBy = async () => new URL(await store.downloadLink("projects/p/abc/0/u")).searchParams.get("skoid");
+    expect(await signedBy()).toBe("old");
+    vi.setSystemTime(Date.now() + 100 * 60_000);
+    let arrive: (key: UserDelegationKey) => void = () => {};
+    asked.mockImplementationOnce(() => new Promise((resolve) => { arrive = resolve; }));
+    // One request for the new key, however many links are signed meanwhile.
+    expect(await signedBy()).toBe("old");
+    expect(await signedBy()).toBe("old");
+    expect(asked).toHaveBeenCalledTimes(2);
+    arrive(await delegationKey("new")(new Date(), new Date()));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await signedBy()).toBe("new");
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
 });
 
 /** Every call the data service makes, against one container. `pinned`: links refuse another size (keyless only). */

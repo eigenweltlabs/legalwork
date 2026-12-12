@@ -30,14 +30,30 @@ export function resetPollingForTest(): void {
   reportedCalendarFeeds = null;
 }
 
+/** How long the storage check may take: a poll does not wait for storage that does not answer. */
+const STORAGE_CHECK_MS = 5_000;
+
+/** One read of an object that is there: `.health`, written the first time it is missing. */
+async function storageAnswers(): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(reject, STORAGE_CHECK_MS, new Error("storage did not answer")); });
+  const check = async () => { if ((await objectStore().size(".health")) === null) await objectStore().put(".health", Buffer.from("ok")); };
+  try {
+    await Promise.race([check(), late]);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function health(orgId: string) {
+  const storage = storageAnswers();
   let database = true;
-  let storage = true;
   let revision = 0;
   try { revision = await withServiceDatabase("data-service/health", () => policyRevision(orgId)); } catch { database = false; }
-  // One read of an object that is there: written the first time it is missing.
-  try { if ((await objectStore().size(".health")) === null) await objectStore().put(".health", Buffer.from("ok")); } catch { storage = false; }
-  return { policyRevision: revision, database, storage };
+  return { policyRevision: revision, database, storage: await storage };
 }
 
 /** One poll: report, then apply what Eigenwelt answered. */

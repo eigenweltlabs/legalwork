@@ -137,7 +137,7 @@ It can run as several replicas. All of them serve requests. The one holding a lo
 
 ## Object storage
 
-Project files and task attachments live in the bucket; Postgres keeps the records and each file's object name. LegalWork uploads and downloads files directly with links the data service signs; the data service carries only task attachments and its own backups. To check the storage it reads `.health` at the top of the bucket at every poll, and writes it when it is missing.
+Project files and task attachments live in the bucket; Postgres keeps the records and each file's object name. LegalWork uploads and downloads files directly with links the data service signs; the data service carries only task attachments and its own backups. To check the storage it reads `.health` at the top of the bucket at every poll, and writes it when it is missing. A check that takes longer than 5 seconds counts as storage down.
 
 - **Any S3-compatible store** that supports presigned PUT and GET links for single objects, and CopyObject. The data service uses only single-object put, get, head, copy and delete, and uploads its backup in parts.
 - **Google Cloud Storage without a key:** with `STORAGE_S3_ENDPOINT=https://storage.googleapis.com` and no access key, the data service uses its Google identity instead (on Cloud Run the service's account). Google signs the links for it.
