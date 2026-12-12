@@ -553,6 +553,7 @@ app.whenReady().then(async () => {
     await window.webContents.executeJavaScript("document.getElementById('start').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}))");
     await delay(50);
     assert.deepEqual(actions, ["microphone-menu"], "the idle tile's context menu reaches the native bridge");
+    assert.equal(await window.webContents.executeJavaScript("document.getElementById('microphone-menu')"), null, "microphone selection has no button of its own; it stays on the context menu");
     const microphoneState = {
       selection: "auto", selectedName: null, activeName: null, resolvedDeviceId: "mac",
       devices: [{ id: "mac", name: "Mac microphone", available: true, builtIn: true, bluetooth: false },
