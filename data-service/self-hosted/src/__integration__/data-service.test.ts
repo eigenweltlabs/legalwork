@@ -1222,6 +1222,24 @@ describe("Legal storage and projects at the firm", () => {
       await ok(await call("DELETE", `/api/projects/${shared}`, owner));
     });
 
+    it("a change of it enters the signed history, as a change of backOffice.* does", async () => {
+      await ok(await call("GET", "/api/back-office", await token(member)));
+      const signed = async () => ownerTransaction(async (client) => Number((await client.query(
+        "SELECT count(*) AS n FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityType' = 'policy'", [orgId])).rows[0].n));
+      const before = await signed();
+      expect(before).toBeGreaterThan(0);
+      await ok(await setPolicy({ "records.sync": enforced({ enabled: true }) }));
+      expect(await signed()).toBe(before + 1);
+      await ok(await setPolicy({ "records.sync": enforced({ enabled: true }), "recorder.allow": enforced(false) }));
+      expect(await signed()).toBe(before + 1);
+      await ok(await setPolicy({ "records.sync": enforced({ enabled: false }), "recorder.allow": enforced(false) }));
+      expect(await signed()).toBe(before + 2);
+      // On again, the history still matches what the firm holds.
+      await ok(await setPolicy({ "records.sync": enforced({ enabled: true }) }));
+      expect(await signed()).toBe(before + 3);
+      await ok(await call("GET", "/api/back-office", await token(member)));
+    });
+
     it("can be turned on only with a subscription", async () => {
       const browser = await token(admin, { via: "browser", ...unsubscribed });
       expect(await read(await setPolicy({ "records.sync": enforced({ enabled: true }) }, browser))).toMatchObject({ code: "records_sync_needs_subscription" });

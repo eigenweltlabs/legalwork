@@ -159,7 +159,7 @@ async function current(tx: Tx, orgId: string, only?: Map<string, string[]>) {
     UNION ALL SELECT 'record',id::text,to_jsonb(r)-'org_id' FROM back_office_records r WHERE org_id=${orgId} ${ids("record")}
     UNION ALL SELECT 'file',id::text,to_jsonb(f)-'org_id' FROM back_office_files f WHERE org_id=${orgId} ${ids("file")}
     UNION ALL SELECT 'proposal',id::text,to_jsonb(o)-'org_id' FROM back_office_operations o WHERE org_id=${orgId} ${ids("proposal")}
-    UNION ALL SELECT 'policy','permissions',COALESCE((SELECT jsonb_object_agg(entry.key,entry.value) FROM org_policies p CROSS JOIN LATERAL jsonb_each(p.entries) entry WHERE p.org_id=${orgId} AND entry.key LIKE 'backOffice.%'),'{}'::jsonb) WHERE ${include("policy")}`);
+    UNION ALL SELECT 'policy','permissions',COALESCE((SELECT jsonb_object_agg(entry.key,entry.value) FROM org_policies p CROSS JOIN LATERAL jsonb_each(p.entries) entry WHERE p.org_id=${orgId} AND (entry.key LIKE 'backOffice.%' OR entry.key = 'records.sync')),'{}'::jsonb) WHERE ${include("policy")}`);
   return result.rows.map((row) =>
     z
       .object({
