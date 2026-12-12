@@ -60,7 +60,7 @@ export async function authorizeFile(
     (!record && !allowNew) ||
     (record &&
       (record.objectId !== objectId ||
-        !canReadDirectoryRecord(record, records, actor) ||
+        !canReadDirectoryRecord(record, records, actor, model) ||
         (record.objectId === "timeEntries" && typeof record.values.projectId === "string" &&
           !backOfficeProjectAllowed(record, await directoryProjectIds(db, caller))))) ||
     (["feeAgreements", "billingItems", "invoices"].includes(objectId) &&

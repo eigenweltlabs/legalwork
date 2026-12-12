@@ -1,5 +1,6 @@
 import {
   canReadDirectoryRecord,
+  directoryRole,
   directorySnapshotRecords,
   parseDirectoryRecord,
 } from "./permissions.ts";
@@ -18,6 +19,15 @@ import {
   directoryBucketHashes,
   BackOfficeViewSchema,
   assertModelChange,
+  accessRulesChanged,
+  backOfficeAccessRule,
+  backOfficeNewSharing,
+  backOfficeRoleAllows,
+  backOfficeSharing,
+  canonicalBackOfficeAudit,
+  sameBackOfficeSharing,
+  withBackOfficeSharing,
+  withKnownAccessRules,
   defaultBackOfficeModel,
   defaultBackOfficeValues,
   readableBackOfficeView,
@@ -27,8 +37,10 @@ import {
   upgradeBackOfficeRecord,
   upgradeBackOfficeView,
   type BackOfficeActor,
+  type BackOfficeModel,
+  type BackOfficeRecord,
 } from "../contract/index.ts";
-import { parentRecords, readSyncPage, recordsById } from "./sync-page.ts";
+import { accessRecords, readSyncPage, recordsById } from "./sync-page.ts";
 import { syncProjection, supportsLegacyField, viewUsesOrderedLists } from "./sync-compatibility.ts";
 import { attributeToAgent, withBackOfficeRevisions } from "./revision-history.ts";
 import {
@@ -60,6 +72,15 @@ export async function directoryActor(
       "The platform administrator must enable Back Office sharing.",
     );
   return { userId: caller.userId, model: true, edit: true, finance: true };
+}
+/** Whether a write changes who may read another record: a link some record is followed by, or follows. */
+function changesFollowing(model: BackOfficeModel, before: BackOfficeRecord | undefined, after: BackOfficeRecord) {
+  return model.objects.some(object => {
+    const follow = backOfficeAccessRule(object).follow;
+    if (!follow || (follow.objectId ?? object.id) !== after.objectId) return false;
+    if (!follow.objectId && !(before && (backOfficeSharing(before).follows || backOfficeSharing(after).follows))) return false;
+    return canonicalBackOfficeAudit(before?.values[follow.fieldId] ?? null) !== canonicalBackOfficeAudit(after.values[follow.fieldId] ?? null);
+  });
 }
 function requirePermission(
   condition: boolean,
@@ -132,7 +153,7 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
         const known = new Set(records.map(row => row.id));
         records.push(...links.map(row => BackOfficeRecordSchema.parse(row.data)).filter(row => !known.has(row.id)));
       }
-      records.push(...await parentRecords(tx, caller.orgId, records));
+      records.push(...await accessRecords(tx, caller.orgId, model, records));
     }
     for (const [index, previous] of records.entries()) {
       const record = upgradeBackOfficeRecord(previousModel, model, previous);
@@ -202,7 +223,10 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
               "conflict",
               "The shared model changed. Refresh and review the change.",
             );
-          const candidate = BackOfficeModelSchema.parse(change.data);
+          // Older versions do not know access rules: a type they send without one keeps its own.
+          const candidate = withKnownAccessRules(model, BackOfficeModelSchema.parse(change.data));
+          requirePermission(!accessRulesChanged(model, candidate) || caller.orgRole === "org:admin",
+            "Only firm administrators may change who sees new records.");
           if (
             !input.orderedListFields &&
             (hasOrderedListFields(model) || hasOrderedListFields(candidate))
@@ -285,16 +309,18 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
               sourceId: metadata.includes("sourceId") ? candidate.sourceId : existing.sourceId,
               access: metadata.includes("sharing") ? candidate.access : existing.access,
               members: metadata.includes("sharing") ? candidate.members : existing.members,
+              sharing: metadata.includes("sharing") ? candidate.sharing : existing.sharing,
               archivedAt: metadata.includes("archive") ? candidate.archivedAt : existing.archivedAt,
             };
           }
           const object = model.objects.find(
             (object) => object.id === candidate.objectId && !object.archived,
           );
+          const role = existing ? directoryRole(existing, records, actor, model) : null;
           if (
             !object ||
             (existing &&
-              (!canReadDirectoryRecord(existing, records, actor) ||
+              (!role ||
                 existing.objectId !== object.id))
           )
             throw new IntakeError(
@@ -308,16 +334,17 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
               "conflict",
               "The record changed on another device. Review both changes.",
             );
-          if (
-            existing &&
-            (existing.access !== candidate.access ||
-              JSON.stringify(existing.members) !==
-                JSON.stringify(candidate.members))
-          )
-            requirePermission(
-              actor.model || existing.ownerId === actor.userId,
-              "Only the owner or model administrator may change access.",
-            );
+          // The entries when sent. Older versions send `access` and `members` only: a change
+          // of those replaces the entries; a new record of theirs at the default gets its type's rule.
+          const legacyChange = existing && (existing.access !== candidate.access ||
+            JSON.stringify(existing.members) !== JSON.stringify(candidate.members));
+          const sharing = candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
+            : candidate.access === "org" && !candidate.members.length ? backOfficeNewSharing(object) : backOfficeSharing(candidate));
+          const sharingChanged = Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
+          if (existing && (sharingChanged || Boolean(existing.archivedAt) !== Boolean(candidate.archivedAt)))
+            requirePermission(backOfficeRoleAllows(role, "manage"), "Only people who manage this record may change its sharing or archive it.");
+          if (existing && (change.changedFields ?? Object.keys(candidate.values)).length)
+            requirePermission(backOfficeRoleAllows(role, "edit"), "This record is shared with you to view only.");
           const values = { ...(existing ? existing.values : defaultBackOfficeValues(object)) };
           if (
             !input.orderedListFields &&
@@ -387,7 +414,7 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
                 );
                 if (
                   !related ||
-                  !canReadDirectoryRecord(related, records, actor)
+                  !canReadDirectoryRecord(related, records, actor, model)
                 )
                   throw new IntakeError(
                     400,
@@ -432,7 +459,7 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
               );
           }
           const now = new Date().toISOString();
-          const record = BackOfficeRecordSchema.parse({
+          const parsed = BackOfficeRecordSchema.parse({
             ...candidate,
             values,
             sourceId:
@@ -445,9 +472,11 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
             revision: change.baseRevision + 1,
             schemaRevision: model.revision,
           });
+          const record = sharing ? withBackOfficeSharing(parsed, sharing) : parsed;
           reauthorize = Boolean(existing && (existing.access !== record.access || existing.ownerId !== record.ownerId ||
-            JSON.stringify(existing.members) !== JSON.stringify(record.members) ||
-            existing.values.matter !== record.values.matter || existing.values.projectId !== record.values.projectId));
+            JSON.stringify(existing.members) !== JSON.stringify(record.members) || sharingChanged ||
+            existing.values.matter !== record.values.matter || existing.values.projectId !== record.values.projectId)) ||
+            changesFollowing(model, existing, record);
           await tx
             .insert(backOfficeRecords)
             .values({

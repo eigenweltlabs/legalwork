@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
 import {
+  BACK_OFFICE_FOLLOW_DEPTH,
   BackOfficeModelSchema,
+  backOfficeAccessRule,
+  backOfficeSharing,
   BackOfficeViewSchema,
   readableBackOfficeView,
   upgradeBackOfficeModel,
   z,
   type BackOfficeActor,
+  type BackOfficeModel,
   type BackOfficePageRequestSchema,
   type BackOfficeRecord,
   type BackOfficeSyncRecord,
@@ -36,20 +40,49 @@ export async function recordsById(tx: Tx, org: string, ids: Iterable<string>) {
     );
   return rows.map((row) => parseDirectoryRecord(row.data));
 }
-export async function parentRecords(
+/**
+ * The records access to these is decided with (docs/back-office.md, "Access"):
+ * their matters, and the records they follow, as many links deep as access follows.
+ */
+export async function accessRecords(
   tx: Tx,
   org: string,
+  model: Pick<BackOfficeModel, "objects">,
   records: BackOfficeRecord[],
 ) {
-  const seen = new Set(records.map((row) => row.id));
-  return recordsById(
-    tx,
-    org,
-    records
-      .map((row) => row.values.matter)
-      .filter(isId)
-      .filter((id) => !seen.has(id)),
-  );
+  const known = new Map(records.map((row) => [row.id, row]));
+  const found: BackOfficeRecord[] = [];
+  let round = records;
+  for (let depth = 0; depth <= BACK_OFFICE_FOLLOW_DEPTH && round.length; depth++) {
+    const ids: unknown[] = [];
+    const linking = new Map<string, { objectId: string; fieldId: string; ids: string[] }>();
+    for (const row of round) {
+      ids.push(row.values.matter);
+      const object = backOfficeSharing(row).follows ? model.objects.find((item) => item.id === row.objectId) : undefined;
+      const follow = object && backOfficeAccessRule(object).follow;
+      if (!follow) continue;
+      if (!follow.objectId) {
+        ids.push(...[row.values[follow.fieldId]].flat());
+        continue;
+      }
+      const key = `${follow.objectId}:${follow.fieldId}`;
+      const entry = linking.get(key) ?? { objectId: follow.objectId, fieldId: follow.fieldId, ids: [] };
+      linking.set(key, entry);
+      entry.ids.push(row.id);
+    }
+    const next = await recordsById(tx, org, ids.filter(isId).filter((id) => !known.has(id)));
+    for (const { objectId, fieldId, ids: targets } of linking.values()) {
+      const rows = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords).where(and(
+        eq(backOfficeRecords.orgId, org), eq(backOfficeRecords.objectId, objectId),
+        sql`EXISTS (SELECT 1 FROM back_office_record_relations l WHERE l.org_id = ${org} AND l.record_id = ${backOfficeRecords.id}
+          AND l.field_id = ${fieldId} AND l.target_id = ANY(${sql.param(targets)}::text[]))`,
+      ));
+      next.push(...rows.map((row) => parseDirectoryRecord(row.data)));
+    }
+    round = next.filter((row) => !known.has(row.id) && known.set(row.id, row));
+    found.push(...round);
+  }
+  return found;
 }
 export async function readSyncPage(
   caller: DataCaller,
@@ -105,7 +138,7 @@ export async function readSyncPage(
           rows,
           actor,
           projectIds,
-          await parentRecords(tx, caller.orgId, rows),
+          await accessRecords(tx, caller.orgId, model, rows),
           previewFields,
         );
       const visible: BackOfficeSyncRecord[] = [];

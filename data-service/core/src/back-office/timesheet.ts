@@ -124,7 +124,7 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
     const rows = storedRows.map(row => stored(row.data));
     const records = new Map(rows.map(record => [record.id, record]));
     const directory = rows.filter(record => !record.archivedAt && activeObjects.has(record.objectId) &&
-      canReadDirectoryRecord(record, records, actor));
+      canReadDirectoryRecord(record, records, actor, model));
     const clients = directory.filter(record => record.objectId === "clients").map(record =>
       ({ ...entity(record), billingAddress: emptyText(record.values.billingAddress) }));
     const hasClient = (id: string) => clients.some(client => client.id === id);
@@ -188,7 +188,7 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
     const read = (record: StoredRecord) => {
       if (!timeObject || record.objectId !== "timeEntries" || record.archivedAt) return;
       if (record.timesheet) return record.timesheet;
-      if (!canReadDirectoryRecord(record, records, actor)) return;
+      if (!canReadDirectoryRecord(record, records, actor, model)) return;
       const contact = records.get(emptyText(record.values.timekeeper));
       if (record.values.timekeeper && (contact?.archivedAt || verifiedTimekeeper(caller.orgId, contact) !== caller.userId)) return;
       return importedTime(record, caller.userId);
@@ -298,7 +298,7 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       return result;
     }
 
-    const canViewInvoice = (record: StoredRecord) => actor.finance && !record.archivedAt && canReadDirectoryRecord(record, records, actor) &&
+    const canViewInvoice = (record: StoredRecord) => actor.finance && !record.archivedAt && canReadDirectoryRecord(record, records, actor, model) &&
       Boolean(record.issuedInvoice && hasClient(record.issuedInvoice.clientId) && record.issuedInvoice.entries.every(linked));
     function invoiceBase(): TimesheetState {
       return {
@@ -500,14 +500,14 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
           const reviewerActor = { ...actor, userId: assigned };
           if ([previous.matterId, previous.clientId].filter(Boolean).some(id => {
             const related = records.get(id);
-            return !related || !canReadDirectoryRecord(related, records, reviewerActor);
+            return !related || !canReadDirectoryRecord(related, records, reviewerActor, model);
           })) fail("The assigned reviewer needs access to this matter and billing client.", 409);
           if (previous.projectId) {
             const [project] = await tx.select({ id: projects.id }).from(projects).where(and(
               eq(projects.id, previous.projectId), projectVisible({ orgId: caller.orgId, userId: assigned }),
             ));
             const link = directory.find(row => row.objectId === "projectLinks" && row.values.projectId === previous.projectId &&
-              row.values.matter === previous.matterId && canReadDirectoryRecord(row, records, reviewerActor));
+              row.values.matter === previous.matterId && canReadDirectoryRecord(row, records, reviewerActor, model));
             if (!project || !link) fail("The assigned reviewer needs access to the linked project.", 409);
           }
         } else if (command.type === "return") {

@@ -39,6 +39,37 @@ export const BackOfficeFieldSchema = z.object({
   options: z.array(z.string().min(1).max(120)).max(100).default([]),
   visibility: z.enum(["normal", "finance", "private"]).default("normal"),
 });
+/**
+ * Access (docs/back-office.md, "Access"). A record's sharing: entries, each a person,
+ * a group or everyone in the firm with a role, and whether the record also follows
+ * its linked records. A type's rule says what a new record of it gets.
+ */
+export const BackOfficeAccessKindSchema = z.enum(["user", "group", "firm"]);
+export const BackOfficeAccessRoleSchema = z.enum(["view", "edit", "manage"]);
+export const BackOfficeAccessEntrySchema = z.union([
+  z.object({ kind: z.literal("firm"), role: BackOfficeAccessRoleSchema }),
+  z.object({ kind: z.enum(["user", "group"]), id: z.string().min(1).max(200), role: BackOfficeAccessRoleSchema }),
+]);
+export const BackOfficeSharingSchema = z.object({
+  entries: z.array(BackOfficeAccessEntrySchema).max(500),
+  follows: z.boolean(),
+}).refine(sharing => new Set(sharing.entries.map(entry => entry.kind === "firm" ? "firm" : `${entry.kind}:${entry.id}`)).size === sharing.entries.length,
+  "Name each person, group or the firm once.");
+/** `everyone`: a new record is the firm's to edit; `creator`: only its owner's; `linked`: it follows `follow`. */
+export const BackOfficeAccessRuleSchema = z.object({
+  newRecords: z.enum(["everyone", "creator", "linked"]),
+  /** The relation a record follows: its own field, or the field of `objectId` that names it. */
+  follow: z.object({ fieldId: identifier, objectId: identifier.optional() }).optional(),
+});
+/**
+ * "Apply to existing": every record of the type gets what its rule gives a new one,
+ * keeping its owner. `apply: false` only counts. `rule` is the rule the caller saw.
+ */
+export const BackOfficeAccessRuleApplySchema = z.object({ objectId: identifier, rule: BackOfficeAccessRuleSchema, apply: z.boolean() });
+/** `privateToOthers`: of those changing, how many are not the whole firm's and belong to someone else. */
+export const BackOfficeAccessRuleApplyResultSchema = z.object({
+  changed: z.number().int().nonnegative(), privateToOthers: z.number().int().nonnegative(), applied: z.boolean(),
+});
 export const BackOfficeObjectSchema = z.object({
   id: identifier,
   label: z.string().trim().min(1).max(120),
@@ -48,6 +79,7 @@ export const BackOfficeObjectSchema = z.object({
   protected: z.boolean().default(false),
   archived: z.boolean().default(false),
   fields: z.array(BackOfficeFieldSchema).min(1).max(100),
+  accessRule: BackOfficeAccessRuleSchema.optional(),
 });
 export const BackOfficeModelSchema = z.object({
   templateVersion: z.number().int().positive(),
@@ -138,6 +170,8 @@ export const BackOfficeStoredRecordSchema = z.object({
   schemaRevision: z.number().int().nonnegative(),
   access: z.enum(["org", "members"]).default("org"),
   members: z.array(z.string().min(1).max(200)).max(500).default([]),
+  /** The source of `access` and `members`, which older versions read (absent: they are the sharing). */
+  sharing: BackOfficeSharingSchema.optional(),
   ownerId: z.string().min(1).max(200),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -245,6 +279,8 @@ export type BackOfficeActor = {
   model: boolean;
   edit: boolean;
   finance: boolean;
+  /** A firm admin (in `local`, the user): may change a type's access rule. Gives no access to records. */
+  admin?: boolean;
 };
 /**
  * The agent of LegalWork a member's change was made through: the assistant's
@@ -577,6 +613,11 @@ export function assertModelChange(
       )
     )
       throw new Error("Every object needs a text Name field.");
+    const follow = object.accessRule?.follow;
+    if (object.accessRule?.newRecords === "linked" && !follow) throw new Error(`${object.plural} follow linked records: name the relation.`);
+    if (follow && !(follow.objectId ? candidate.objects.find(other => other.id === follow.objectId) : object)?.fields.some(field =>
+      field.id === follow.fieldId && field.type === "relation" && (!follow.objectId || field.target === object.id)))
+      throw new Error(`${object.plural} follow a relation that does not link them.`);
     for (const field of object.fields) {
       if (isOrderedListField(field.type) && (field.multiple || field.target || field.options.length))
         throw new Error("Ordered list fields do not take predefined options or relationship settings.");
@@ -694,26 +735,116 @@ export function validateBackOfficeValues(
   }
 }
 
-export function visibleBackOfficeRecord(
-  record: Pick<BackOfficeRecord, "objectId" | "ownerId" | "access" | "members">,
+export type BackOfficeAccessRole = z.infer<typeof BackOfficeAccessRoleSchema>;
+export type BackOfficeAccessEntry = z.infer<typeof BackOfficeAccessEntrySchema>;
+export type BackOfficeSharing = z.infer<typeof BackOfficeSharingSchema>;
+export type BackOfficeAccessRule = z.infer<typeof BackOfficeAccessRuleSchema>;
+type SharedRecord = Pick<BackOfficeRecord, "objectId" | "ownerId" | "access" | "members" | "sharing">;
+/** Where access follows linked records, how many links deep (a project's matters' clients…). */
+export const BACK_OFFICE_FOLLOW_DEPTH = 3;
+const ROLE_RANK: Record<BackOfficeAccessRole, number> = { view: 1, edit: 2, manage: 3 };
+export function backOfficeRoleAllows(role: BackOfficeAccessRole | null, needed: BackOfficeAccessRole) {
+  return role !== null && ROLE_RANK[role] >= ROLE_RANK[needed];
+}
+const higher = (a: BackOfficeAccessRole | null, b: BackOfficeAccessRole | null) => (b && !backOfficeRoleAllows(a, b) ? b : a);
+const relationIds = (value: unknown) => (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string");
+
+/** A type's rule. Without one, today's: projects are their creator's (following their matters when asked), the rest everyone's. */
+export function backOfficeAccessRule(object: Pick<BackOfficeObject, "id" | "accessRule">): BackOfficeAccessRule {
+  return object.accessRule ?? (object.id === "projects" ? { newRecords: "creator", follow: { fieldId: "matters" } } : { newRecords: "everyone" });
+}
+/** What a new record of this type is shared with. */
+export function backOfficeNewSharing(object: Pick<BackOfficeObject, "id" | "accessRule">): BackOfficeSharing {
+  const { newRecords } = backOfficeAccessRule(object);
+  return { entries: newRecords === "everyone" ? [{ kind: "firm", role: "edit" }] : [], follows: newRecords === "linked" };
+}
+/** A record's sharing: its own, or what `access` and `members` say (each may edit, as they always could). */
+export function backOfficeSharing(record: Pick<BackOfficeRecord, "access" | "members" | "sharing">): BackOfficeSharing {
+  if (record.sharing) return record.sharing;
+  const firm: BackOfficeAccessEntry[] = record.access === "org" ? [{ kind: "firm", role: "edit" }] : [];
+  return { entries: [...firm, ...[...new Set(record.members)].map((id): BackOfficeAccessEntry => ({ kind: "user", id, role: "edit" }))], follows: false };
+}
+/** The record with this sharing, and `access` and `members` as older versions read it from it. */
+export function withBackOfficeSharing<T extends Pick<BackOfficeRecord, "access" | "members" | "sharing">>(record: T, sharing: BackOfficeSharing): T {
+  return { ...record, sharing, access: sharing.entries.some(entry => entry.kind === "firm") ? "org" : "members",
+    members: sharing.entries.flatMap(entry => (entry.kind === "user" ? [entry.id] : [])) };
+}
+export function sameBackOfficeSharing(a: BackOfficeSharing, b: BackOfficeSharing) {
+  return canonicalBackOfficeAudit(a) === canonicalBackOfficeAudit(b);
+}
+/** Billing records are for billing members; a time entry, without billing, for its owner. */
+function billingReadable(record: Pick<BackOfficeRecord, "objectId" | "ownerId">, actor: BackOfficeActor) {
+  if (["feeAgreements", "billingItems", "invoices"].includes(record.objectId) && !actor.finance) return false;
+  return record.objectId !== "timeEntries" || actor.finance || record.ownerId === actor.userId;
+}
+/** The role a record's owner and entries give (groups match nobody yet). Firm admins get none for being admins. */
+function directRole(record: SharedRecord, actor: BackOfficeActor): BackOfficeAccessRole | null {
+  let role: BackOfficeAccessRole | null = record.ownerId === actor.userId ? "manage" : null;
+  for (const entry of backOfficeSharing(record).entries)
+    if (entry.kind === "firm" || (entry.kind === "user" && entry.id === actor.userId)) role = higher(role, entry.role);
+  return role;
+}
+export function visibleBackOfficeRecord(record: SharedRecord, actor: BackOfficeActor): boolean {
+  return billingReadable(record, actor) && directRole(record, actor) !== null;
+}
+/** The records access is decided with: by id, and those of a type whose relation names a record. */
+export type BackOfficeAccessLookup = {
+  record(id: string): BackOfficeRecord | undefined;
+  linking(objectId: string, fieldId: string, id: string): readonly BackOfficeRecord[];
+};
+/** For a lookup over records at hand. */
+export function backOfficeRecordLinks(record: Pick<BackOfficeRecord, "objectId" | "values">, objectId: string, fieldId: string, id: string) {
+  return record.objectId === objectId && relationIds(record.values[fieldId]).includes(id);
+}
+/**
+ * An actor's role on a record (null: they cannot read it). The owner manages; each
+ * entry gives its role. A record that follows (its type's rule names the relation)
+ * is also open to whoever can read one of the records it follows, with their role
+ * there, at most `edit`. A record whose `matter` names a matter the actor cannot
+ * read is not readable, whatever it says itself.
+ */
+export function backOfficeRecordRole(
+  record: BackOfficeRecord,
   actor: BackOfficeActor,
-): boolean {
-  if (
-    ["feeAgreements", "billingItems", "invoices"].includes(record.objectId) &&
-    !actor.finance
-  )
-    return false;
-  if (
-    record.objectId === "timeEntries" &&
-    !actor.finance &&
-    record.ownerId !== actor.userId
-  )
-    return false;
-  return (
-    record.access === "org" ||
-    record.ownerId === actor.userId ||
-    record.members.includes(actor.userId)
-  );
+  model: Pick<BackOfficeModel, "objects">,
+  lookup: BackOfficeAccessLookup,
+  path: ReadonlySet<string> = new Set(),
+): BackOfficeAccessRole | null {
+  if (!billingReadable(record, actor)) return null;
+  const deep = path.size >= BACK_OFFICE_FOLLOW_DEPTH, inner = new Set(path).add(record.id);
+  const matter = record.values.matter;
+  if (typeof matter === "string" && matter !== record.id) {
+    const parent = lookup.record(matter);
+    if (!parent || !(deep || inner.has(parent.id) ? visibleBackOfficeRecord(parent, actor) : backOfficeRecordRole(parent, actor, model, lookup, inner)))
+      return null;
+  }
+  let role = directRole(record, actor);
+  const object = !deep && backOfficeSharing(record).follows ? model.objects.find(item => item.id === record.objectId) : undefined;
+  const relation = object && backOfficeAccessRule(object).follow;
+  if (relation && !backOfficeRoleAllows(role, "edit")) {
+    const followed = relation.objectId ? lookup.linking(relation.objectId, relation.fieldId, record.id)
+      : relationIds(record.values[relation.fieldId]).flatMap(id => lookup.record(id) ?? []);
+    for (const other of followed) {
+      if (inner.has(other.id)) continue;
+      const theirs = backOfficeRecordRole(other, actor, model, lookup, inner);
+      role = higher(role, theirs === "manage" ? "edit" : theirs);
+    }
+  }
+  return role;
+}
+/** Older versions drop the rules when they save the model: a type they leave without one keeps its own. */
+export function withKnownAccessRules(previous: BackOfficeModel, candidate: BackOfficeModel): BackOfficeModel {
+  return { ...candidate, objects: candidate.objects.map(object => {
+    const accessRule = object.accessRule ?? previous.objects.find(item => item.id === object.id)?.accessRule;
+    return accessRule ? { ...object, accessRule } : object;
+  }) };
+}
+/** Whether a model change changes a type's rule (firm admins only). */
+export function accessRulesChanged(previous: BackOfficeModel, candidate: BackOfficeModel) {
+  return candidate.objects.some(object => {
+    const before = previous.objects.find(item => item.id === object.id);
+    return canonicalBackOfficeAudit(backOfficeAccessRule(before ?? object)) !== canonicalBackOfficeAudit(backOfficeAccessRule(object));
+  });
 }
 export function readableBackOfficeRecord(
   record: BackOfficeRecord,

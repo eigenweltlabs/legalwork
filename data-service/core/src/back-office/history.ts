@@ -15,6 +15,7 @@ import {
   orgPolicies,
 } from "../db/schema.ts";
 import { directoryActor } from "./service.ts";
+import { accessRecords } from "./sync-page.ts";
 import { canReadDirectoryRecord, directoryProjectIds, parseDirectoryRecord } from "./permissions.ts";
 import { supportsLegacyField } from "./sync-compatibility.ts";
 import {
@@ -75,14 +76,13 @@ export async function platformBackOfficeHistory(
     const projectIds = await directoryProjectIds(tx, caller);
     if (target.type === "record") {
       if (partial) {
-        const [own] = await readRecords([target.id]);
-        const matter = own?.values.matter;
-        records = typeof matter === "string" && matter !== own.id ? [own, ...(await readRecords([matter]))] : own ? [own] : [];
+        const own = await readRecords([target.id]);
+        records = [...own, ...(await accessRecords(tx, caller.orgId, model, own))];
       }
       const record = records.find((record) => record.id === target.id);
       if (
         !record ||
-        !canReadDirectoryRecord(record, records, actor) ||
+        !canReadDirectoryRecord(record, records, actor, model) ||
         !backOfficeProjectAllowed(record, projectIds)
       )
         throw new IntakeError(

@@ -129,7 +129,7 @@ it("indexes a firm's records from before the index once, and keeps it to the fir
       await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [firm]);
     await client.query("SELECT back_office_index_ensure($1)", [firm]);
     expect(await rows(client)).toEqual(expected);
-    expect((await client.query("SELECT version FROM back_office_index_state WHERE org_id = $1", [firm])).rows).toEqual([{ version: 1 }]);
+    expect((await client.query("SELECT version FROM back_office_index_state WHERE org_id = $1", [firm])).rows).toEqual([{ version: 2 }]);
     // Once: a second call leaves what is there.
     await client.query("DELETE FROM back_office_record_access WHERE org_id = $1", [firm]);
     await client.query("SELECT back_office_index_ensure($1)", [firm]);

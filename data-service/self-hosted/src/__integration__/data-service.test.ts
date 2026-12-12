@@ -7,7 +7,7 @@ import { createServer, type Server } from "node:http";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { BackOfficeSnapshotSchema, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
@@ -639,7 +639,7 @@ describe("a firm's own data service", () => {
     }));
     const expected = await index();
     expect(expected.relations).toEqual([{ field_id: "clients", target_id: client.id }]);
-    expect(expected.state).toEqual([{ version: 1 }]);
+    expect(expected.state).toEqual([{ version: 2 }]);
 
     // A firm as before the index: its next Back Office transaction indexes it again.
     await withServiceDatabase("test", async () => {
@@ -1295,5 +1295,150 @@ describe("Legal storage and projects at the firm", () => {
     // A folder to put it in is no longer something a project has.
     const placed = await ok<{ project: Record<string, unknown> }>(await call("POST", "/api/projects", owner, { id: randomUUID(), name: "Elsewhere", scope, access: "members", parentId: storageFolder }), 201);
     expect(placed.project).not.toHaveProperty("parentId");
+  });
+});
+
+describe("Back Office access at the firm", () => {
+  const third = "user_third";
+  type Record = BackOfficeRecord;
+  type Sharing = NonNullable<BackOfficeRecord["sharing"]>;
+  let model: BackOfficeModel;
+  /** A sync as LegalWork sends it, all in one request; what the caller gets back. */
+  const sync = async (bearer: string, changes: unknown[] = []) => {
+    const response = await call("POST", "/api/back-office", bearer, { protocol: 1, orderedListFields: true, cursor: 0, changes });
+    expect(response.status, await response.clone().text()).toBe(200);
+    const snapshot = BackOfficeSnapshotSchema.parse(await response.json());
+    model = snapshot.model;
+    return snapshot;
+  };
+  /** What a member's computer is served: the first page of the paged sync. */
+  const served = async (bearer: string) => {
+    const response = await call("POST", "/api/back-office", bearer, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } });
+    expect(response.status, await response.clone().text()).toBe(200);
+    return BackOfficeSnapshotSchema.parse(await response.json()).records.map((row) => row.id).sort();
+  };
+  const now = new Date().toISOString();
+  const create = (objectId: string, values: Record["values"], extra: Partial<Record> = {}) => ({ id: randomUUID(), kind: "record", baseRevision: 0, schemaRevision: model.revision,
+    data: { id: randomUUID(), objectId, values, revision: 0, schemaRevision: model.revision, access: "org", members: [], ownerId: member, createdAt: now, updatedAt: now, archivedAt: null, ...extra } });
+  /** An edit as LegalWork sends it: the changed values, and which metadata it changes. */
+  const edit = (record: Record, change: { values?: Record["values"]; sharing?: Sharing; archivedAt?: string | null }, metadata: string[] = []) => ({
+    id: randomUUID(), kind: "record", baseRevision: record.revision, schemaRevision: model.revision, changedFields: Object.keys(change.values ?? {}), changedMetadata: metadata,
+    data: { ...record, values: change.values ?? {}, access: "org", members: [], sourceId: undefined, ...(change.sharing ? { sharing: change.sharing } : { sharing: undefined }),
+      ...("archivedAt" in change ? { archivedAt: change.archivedAt } : {}) },
+  });
+  const one = async (bearer: string, change: { data: { id: string } }) => {
+    const snapshot = await sync(bearer, [change]);
+    return { conflict: snapshot.conflicts[0]?.message ?? null, record: snapshot.records.find((row) => row.id === change.data.id) };
+  };
+  const saved = async (bearer: string, change: { data: { id: string } }) => {
+    const { conflict, record } = await one(bearer, change);
+    expect(conflict).toBeNull();
+    if (!record) throw new Error("The record is not served to its writer.");
+    return record;
+  };
+  const withRule = (objectId: string, accessRule: NonNullable<BackOfficeModel["objects"][number]["accessRule"]>) =>
+    ({ ...model, objects: model.objects.map((object) => object.id === objectId ? { ...object, accessRule } : object) });
+  const modelChange = (data: unknown) => ({ id: randomUUID(), kind: "model", baseRevision: model.revision, schemaRevision: model.revision, data });
+
+  it("serves a member only what they may read, refuses writes beyond their role, follows linked records, and keeps what older LegalWork versions do not know", async () => {
+    plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }],
+      members: [...directory().members, { userId: third, role: "org:member" }] };
+    await ensureConnected();
+    await pollOnce();
+    const [adminToken, memberToken, thirdToken] = await Promise.all([token(admin), token(member), token(third)]);
+    await sync(memberToken);
+    // A type of the firm's own whose records name a matter in `matter`.
+    const notes = { id: "notes", label: "Note", plural: "Notes", description: "", icon: "database", protected: false, archived: false,
+      fields: [{ id: "name", label: "Name", type: "text", protected: false, required: true, multiple: false, options: [], visibility: "normal" },
+        { id: "matter", label: "Matter", type: "relation", target: "matters", protected: false, required: false, multiple: false, options: [], visibility: "normal" }] };
+    expect((await sync(memberToken, [modelChange({ ...model, objects: [...model.objects, notes] })])).conflicts).toEqual([]);
+
+    // No rule set: a new record is the firm's to edit, as always; a project only its creator's.
+    const client = await saved(memberToken, create("clients", { name: "Mandantin" }));
+    expect(client.sharing).toEqual({ entries: [{ kind: "firm", role: "edit" }], follows: false });
+    const matter = await saved(memberToken, create("matters", { name: "Akte", clients: [client.id] }));
+    const project = await saved(memberToken, create("projects", { name: "Projekt", matters: [matter.id] }, { access: "members", sharing: { entries: [], follows: true } }));
+    const privateProject = await saved(memberToken, create("projects", { name: "Privat" }, { access: "members" }));
+    const note = await saved(memberToken, create("notes", { name: "Notiz", matter: matter.id }));
+    expect(privateProject.sharing).toEqual({ entries: [], follows: false });
+    expect(await served(thirdToken)).toEqual([client.id, matter.id, note.id, project.id].sort());
+    // A private project is its owner's alone, on each of their computers (one account, one answer).
+    expect(await served(memberToken)).toContain(privateProject.id);
+    expect(await served(adminToken)).not.toContain(privateProject.id);
+
+    // Restricted to two people, the matter goes from a third member, with what follows it and what names it in `matter`.
+    let restricted = await saved(memberToken, edit(matter, { sharing: { entries: [{ kind: "user", id: admin, role: "edit" }], follows: false } }, ["sharing"]));
+    expect(restricted).toMatchObject({ access: "members", members: [admin] });
+    expect(await served(thirdToken)).toEqual([client.id]);
+    expect(await served(adminToken)).toEqual(expect.arrayContaining([matter.id, project.id, note.id]));
+    expect((await one(thirdToken, edit(note, { values: { name: "Überschrieben" } }))).conflict).toMatch(/unavailable/);
+    expect((await one(thirdToken, edit(restricted, { values: { name: "Überschrieben" } }))).conflict).toMatch(/unavailable/);
+    // Opened again, they come back.
+    restricted = await saved(memberToken, edit(restricted, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }, ["sharing"]));
+    expect(await served(thirdToken)).toEqual([client.id, matter.id, note.id, project.id].sort());
+    resetIntakeRateLimits();
+
+    // Roles: view reads, edit changes values, manage (and the owner) changes sharing and archives.
+    let shared = await saved(memberToken, create("clients", { name: "Geteilt" }, { sharing: { entries: [{ kind: "user", id: admin, role: "view" }, { kind: "user", id: third, role: "edit" }], follows: false } }));
+    expect((await one(adminToken, edit(shared, { values: { name: "Von Ada" } }))).conflict).toMatch(/view only/);
+    shared = await saved(thirdToken, edit(shared, { values: { name: "Von Tim" } }));
+    expect((await one(thirdToken, edit(shared, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }, ["sharing"]))).conflict).toMatch(/manage/);
+    expect((await one(thirdToken, edit(shared, { archivedAt: now }, ["archive"]))).conflict).toMatch(/manage/);
+    shared = await saved(memberToken, edit(shared, { sharing: { entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: third, role: "edit" }], follows: false } }, ["sharing"]));
+    shared = await saved(adminToken, edit(shared, { archivedAt: now }, ["archive"]));
+    shared = await saved(memberToken, edit(shared, { archivedAt: null }, ["archive"]));
+    // A firm admin gets nothing for being admin, and a group matches nobody yet.
+    const own = await saved(memberToken, create("clients", { name: "Eigen" }, { access: "members", sharing: { entries: [{ kind: "group", id: "partners", role: "edit" }], follows: false } }));
+    expect(await served(adminToken)).not.toContain(own.id);
+    resetIntakeRateLimits();
+
+    // Rules: only a firm admin changes them; they apply to new records only.
+    const linked = withRule("clients", { newRecords: "linked", follow: { objectId: "matters", fieldId: "clients" } });
+    expect((await sync(memberToken, [modelChange(linked)])).conflicts[0]?.message).toMatch(/administrators/);
+    expect((await sync(adminToken, [modelChange(linked)])).conflicts).toEqual([]);
+    expect((await sync(adminToken, [modelChange(withRule("matters", { newRecords: "linked", follow: { fieldId: "clients" } }))])).conflicts).toEqual([]);
+    expect((await sync(memberToken)).records.find((row) => row.id === client.id)?.sharing).toEqual(client.sharing);
+    // A client and a matter that follow each other (a cycle), the matter shared with the third member to view.
+    const followingClient = await saved(memberToken, create("clients", { name: "Folgt" }));
+    expect(followingClient.sharing).toEqual({ entries: [], follows: true });
+    let followingMatter = await saved(memberToken, create("matters", { name: "Folgt auch", clients: [followingClient.id] }));
+    expect(await served(thirdToken)).not.toContain(followingClient.id);
+    followingMatter = await saved(memberToken, edit(followingMatter, { sharing: { entries: [{ kind: "user", id: third, role: "view" }], follows: true } }, ["sharing"]));
+    // Through the matter naming it (the other direction), the client opens to the third member as the matter is: to view.
+    expect(await served(thirdToken)).toEqual(expect.arrayContaining([followingMatter.id, followingClient.id]));
+    expect((await one(thirdToken, edit(followingClient, { values: { name: "Nein" } }))).conflict).toMatch(/view only/);
+    resetIntakeRateLimits();
+
+    // "Apply to existing": counted first, admins only, then every client as a new one is, owners kept.
+    const apply = (bearer: string, body: unknown) => call("POST", "/api/back-office/access-rule", bearer, body);
+    const rule = { newRecords: "linked", follow: { objectId: "matters", fieldId: "clients" } };
+    expect((await apply(memberToken, { objectId: "clients", rule, apply: false })).status).toBe(403);
+    expect((await apply(adminToken, { objectId: "clients", rule: { newRecords: "everyone" }, apply: false })).status).toBe(409);
+    const preview = await apply(adminToken, { objectId: "clients", rule, apply: false });
+    expect(await preview.json()).toEqual({ changed: 3, privateToOthers: 2, applied: false });
+    expect((await sync(memberToken)).records.find((row) => row.id === client.id)?.sharing).toEqual(client.sharing);
+    expect(await (await apply(adminToken, { objectId: "clients", rule, apply: true })).json()).toEqual({ changed: 3, privateToOthers: 2, applied: true });
+    const after = (await sync(memberToken)).records;
+    for (const id of [client.id, shared.id, own.id]) expect(after.find((row) => row.id === id)).toMatchObject({ ownerId: member, access: "members", members: [], sharing: { entries: [], follows: true } });
+    // The client stays the third member's through the matter naming it; the others are its owner's now.
+    expect(await served(thirdToken)).toContain(client.id);
+    expect(await served(thirdToken)).not.toContain(shared.id);
+    const history = await call("GET", `/api/back-office/history?type=record&id=${shared.id}`, memberToken);
+    expect((await history.json()).items[0]).toMatchObject({ action: "access.apply-rule", actor: expect.objectContaining({ id: admin }) });
+    resetIntakeRateLimits();
+
+    // An older LegalWork: its edits send `access: "org"` and no entries, its model no rules, its new records no sharing.
+    const stored = (await sync(memberToken)).records.find((row) => row.id === project.id);
+    if (!stored) throw new Error("The project is its owner's.");
+    const older = edit(stored, { values: { name: "Projekt neu" } });
+    const { sharing: _dropped, ...legacy } = older.data;
+    expect((await saved(memberToken, { ...older, data: legacy })).sharing).toEqual({ entries: [], follows: true });
+    const olderModel = { ...model, objects: model.objects.map(({ accessRule: _known, ...object }) => object) };
+    expect((await sync(memberToken, [modelChange(olderModel)])).conflicts).toEqual([]);
+    expect(model.objects.find((object) => object.id === "clients")?.accessRule).toEqual(rule);
+    expect(model.objects.find((object) => object.id === "matters")?.accessRule).toEqual({ newRecords: "linked", follow: { fieldId: "clients" } });
+    const { sharing: _none, ...olderClient } = create("clients", { name: "Von älterer Version" }).data;
+    const created = await saved(memberToken, { ...create("clients", {}), data: olderClient });
+    expect(created.sharing).toEqual({ entries: [], follows: true });
   });
 });

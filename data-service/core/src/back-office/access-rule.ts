@@ -1,0 +1,59 @@
+import { randomUUID } from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
+import {
+  BackOfficeAccessRuleApplySchema,
+  BackOfficeModelSchema,
+  backOfficeAccessRule,
+  backOfficeNewSharing,
+  backOfficeSharing,
+  canonicalBackOfficeAudit,
+  sameBackOfficeSharing,
+  withBackOfficeSharing,
+} from "../contract/index.ts";
+import { backOfficeModels, backOfficeOperations, backOfficeRecords } from "../db/schema.ts";
+import { IntakeError } from "../http/errors.ts";
+import { type DataCaller } from "../host/contract.ts";
+import { parseDirectoryRecord } from "./permissions.ts";
+import { withBackOfficeRevisions } from "./revision-history.ts";
+import { directoryActor } from "./service.ts";
+
+/**
+ * "Apply to existing" (docs/back-office.md, "Access"): a firm admin gives every
+ * record of a type what its rule gives a new one, owners kept, or counts first.
+ * Records the admin cannot read change too, so it runs here, not on a computer.
+ * Each change is a signed revision with the admin as its actor; every computer
+ * reads the directory again (the access epoch), so access follows.
+ */
+export async function applyAccessRule(caller: DataCaller, raw: unknown) {
+  await directoryActor(caller);
+  const input = BackOfficeAccessRuleApplySchema.parse(raw);
+  if (caller.orgRole !== "org:admin")
+    throw new IntakeError(403, "forbidden", "Only firm administrators may apply a rule to existing records.");
+  return withBackOfficeRevisions(caller, "access.apply-rule", async (tx) => {
+    const [root] = await tx.select().from(backOfficeModels).where(eq(backOfficeModels.orgId, caller.orgId)).for("update");
+    const object = root && BackOfficeModelSchema.parse(root.model).objects.find(item => item.id === input.objectId && !item.archived);
+    if (!root || !object) throw new IntakeError(409, "conflict", "This record type is unavailable. Refresh the data model.");
+    if (canonicalBackOfficeAudit(backOfficeAccessRule(object)) !== canonicalBackOfficeAudit(input.rule))
+      throw new IntakeError(409, "conflict", "The rule changed. Review it and try again.");
+    const sharing = backOfficeNewSharing(object);
+    const rows = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords)
+      .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.objectId, object.id)));
+    const changed = rows.map(row => parseDirectoryRecord(row.data)).filter(record => !sameBackOfficeSharing(backOfficeSharing(record), sharing));
+    const privateToOthers = changed.filter(record => record.ownerId !== caller.userId &&
+      !backOfficeSharing(record).entries.some(entry => entry.kind === "firm")).length;
+    if (!input.apply || !changed.length) return { changed: changed.length, privateToOthers, applied: input.apply };
+    let cursor = root.cursor;
+    const updatedAt = new Date().toISOString();
+    for (const record of changed) {
+      cursor++;
+      const { access, members } = withBackOfficeSharing(record, sharing), revision = record.revision + 1;
+      // Only the sharing changes: the firm's own keys in the record (timesheet state) stay.
+      await tx.update(backOfficeRecords).set({
+        data: sql`${backOfficeRecords.data} || ${JSON.stringify({ sharing, access, members, revision, updatedAt })}::jsonb`, revision, seq: cursor,
+      }).where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, record.id)));
+    }
+    await tx.insert(backOfficeOperations).values({ orgId: caller.orgId, id: randomUUID(), userId: caller.userId, hash: "access.apply-rule", result: { cursor, reauthorize: true } });
+    await tx.update(backOfficeModels).set({ cursor }).where(eq(backOfficeModels.orgId, caller.orgId));
+    return { changed: changed.length, privateToOthers, applied: true };
+  });
+}

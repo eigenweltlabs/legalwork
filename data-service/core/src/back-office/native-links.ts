@@ -15,6 +15,7 @@ import {
 import { projectVisible } from "../projects/access.ts";
 import { directoryActor } from "./service.ts";
 import { canReadDirectoryRecord, directoryProjectIds, parseDirectoryRecord } from "./permissions.ts";
+import { accessRecords } from "./sync-page.ts";
 import { taskQuery, visibilityPredicate } from "../tasks/wire.ts";
 import { type DataCaller } from "../host/contract.ts";
 
@@ -75,13 +76,8 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
       .select()
       .from(backOfficeModels)
       .where(eq(backOfficeModels.orgId, caller.orgId));
-    const objects = new Set(
-      definition
-        ? BackOfficeModelSchema.parse(definition.model)
-            .objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id))
-            .map((o) => o.id)
-        : [],
-    );
+    const model = definition ? BackOfficeModelSchema.parse(definition.model) : { objects: [] };
+    const objects = new Set(model.objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id)).map((o) => o.id));
     const getRecords = async (ids: string[]) =>
       ids.length
         ? (
@@ -92,21 +88,13 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
           ).map((r) => parseDirectoryRecord(r.data))
         : [];
     const records = await getRecords([...new Set(candidates.map((e) => e.recordId))]);
-    const parents = await getRecords([
-      ...new Set(
-        records.flatMap((r) =>
-          typeof r.values.matter === "string" && z.uuid().safeParse(r.values.matter).success
-            ? [r.values.matter]
-            : [],
-        ),
-      ),
-    ]);
+    const parents = await accessRecords(tx, caller.orgId, model, records);
     const byId = new Map([...records, ...parents].map((r) => [r.id, r]));
     const projectIds = records.some(record => typeof record.values.projectId === "string")
       ? await directoryProjectIds(tx, caller) : new Set<string>();
     const targets = new Set(
       records
-        .filter((r) => !r.archivedAt && objects.has(r.objectId) && canReadDirectoryRecord(r, byId, actor) &&
+        .filter((r) => !r.archivedAt && objects.has(r.objectId) && canReadDirectoryRecord(r, byId, actor, model) &&
           backOfficeProjectAllowed(r, projectIds))
         .map((r) => r.id),
     );

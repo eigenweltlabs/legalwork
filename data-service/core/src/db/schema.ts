@@ -672,7 +672,7 @@ export const backOfficeRecordIndex = pgTable("back_office_record_index", {
   orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), objectId: text("object_id").notNull(),
   ownerId: text("owner_id"), container: text("container").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }), updatedAt: timestamp("updated_at", { withTimezone: true }),
-  archivedAt: timestamp("archived_at", { withTimezone: true }),
+  archivedAt: timestamp("archived_at", { withTimezone: true }), follows: boolean("follows").notNull().default(false),
 }, t => [primaryKey({ columns: [t.orgId, t.recordId] }), indexedRecord(t), index("back_office_record_index_object").on(t.orgId, t.objectId),
   index("back_office_record_index_owner").on(t.orgId, t.ownerId), index("back_office_record_index_container").on(t.orgId, t.container),
   ...rowSecurityPolicies("back_office_record_index")]).enableRLS();
