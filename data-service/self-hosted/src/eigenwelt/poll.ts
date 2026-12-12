@@ -35,7 +35,8 @@ async function health(orgId: string) {
   let storage = true;
   let revision = 0;
   try { revision = await withServiceDatabase("data-service/health", () => policyRevision(orgId)); } catch { database = false; }
-  try { await objectStore().size(".health"); } catch { storage = false; }
+  // One read of an object that is there: written the first time it is missing.
+  try { if ((await objectStore().size(".health")) === null) await objectStore().put(".health", Buffer.from("ok")); } catch { storage = false; }
   return { policyRevision: revision, database, storage };
 }
 

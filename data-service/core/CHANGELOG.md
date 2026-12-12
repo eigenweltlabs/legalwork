@@ -5,6 +5,7 @@ Every version is released from `dev` with the tag `data-service-core-v<version>`
 ## 0.4.0 (not released)
 
 - **Azure Blob Storage as object storage, keyless.** With `STORAGE_AZURE_ACCOUNT_URL` and `STORAGE_AZURE_CONTAINER` instead of `STORAGE_S3_*`, files live in an Azure container. The data service signs in with its managed identity and signs links with a user delegation key. An upload link is a Put Block of one fixed block, so LegalWork's plain PUT works without `x-ms-blob-type`, on both sync versions. The link requires that operation and the chunk's Content-Length (signed `srh`/`srq`, service version 2026-04-06+), so storage refuses another size as with S3. The block is committed when the data service first reads, sizes or copies the object. Download links force a download (`rscd=attachment`). `STORAGE_AZURE_CONNECTION_STRING` is for tests against Azurite. Nothing changes for S3 and Google Cloud Storage. New dependencies `@azure/storage-blob` and `@azure/identity`, loaded only when Azure is configured. No migration.
+- **The firm's data service checks its storage with one read.** At every poll it read a `.health` object that was never there; on Azure that took two requests, both answered 404. It now writes `.health` when it is missing, and then reads it once per poll on every storage. Only the image (`data-service/self-hosted`); nothing changes for the platform. No migration.
 
 ## 0.3.1
 

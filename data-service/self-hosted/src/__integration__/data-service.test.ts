@@ -414,6 +414,18 @@ describe("a firm's own data service", () => {
     stopAsking();
   });
 
+  it("checks its storage by reading .health, which it writes only when it is missing", async () => {
+    storage.on = true;
+    await ensureConnected();
+    await pollOnce();
+    const written = storage.objects.get(".health");
+    expect(written).toBeDefined();
+    expect(plane.reports.at(-1)).toMatchObject({ storage: true });
+    await pollOnce();
+    expect(storage.objects.get(".health")).toBe(written);
+    expect(plane.reports.at(-1)).toMatchObject({ storage: true });
+  });
+
   it("trusts data tokens only from the platform it was configured with", async () => {
     // An answer on the way that names another issuer (a proxy, a wrong platform): it does not connect.
     plane.issuer = "https://elsewhere.test";
