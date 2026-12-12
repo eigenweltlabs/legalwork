@@ -5,7 +5,7 @@ import { z } from "zod";
 import { db } from "../../db/client.ts";
 import { projectMembers, projects } from "../../db/schema.ts";
 import { projectVisible } from "../../projects/access.ts";
-import { changeProjectSharing } from "../../projects/record-sharing.ts";
+import { changeProjectSharing, recordFirst, withRecordSharing } from "../../projects/record-sharing.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../projects/sharing.ts";
 import {
   assertProjectSharing,
@@ -119,6 +119,8 @@ const CreateSchema = z.object({
  * The owner turns on sync for a project that so far lived on their machine.
  * The same id again is the same project: answered as it stands (a retried
  * push), or — when its owner stopped syncing it before — started afresh.
+ * A project whose record came first (a matter's automatic project) may also be
+ * made by whoever may edit the record, for its owner (recordFirst).
  */
 async function POSTWithDatabase(req: Request) {
   try {
@@ -169,15 +171,19 @@ async function POSTWithDatabase(req: Request) {
         await tx.update(projects).set(values).where(eq(projects.id, existing.id));
         await tx.delete(projectMembers).where(eq(projectMembers.projectId, existing.id));
       } else {
-        const inserted = await tx.insert(projects).values({
+        // Its record first (a matter's automatic project): opened by a colleague, it is the record's owner's.
+        const first = await recordFirst(tx, caller, body.id);
+        const [inserted] = await tx.insert(projects).values({
           id: body.id,
           orgId: caller.orgId,
-          ownerUserId: caller.userId,
+          ownerUserId: first?.forOwner ? first.record.ownerId : caller.userId,
           createdAt: now,
           ...values,
-        }).onConflictDoNothing({ target: projects.id }).returning({ id: projects.id });
-        // A colliding ID can be hidden by RLS; do not read it with service privileges.
-        if (inserted.length === 0) throw new IntakeError(409, "duplicate", "that project id is taken");
+        }).onConflictDoNothing({ target: projects.id }).returning();
+        // Opened twice at once: the one made first. A colliding ID can be hidden by RLS; do not read it with service privileges.
+        if (!inserted && first) return;
+        if (!inserted) throw new IntakeError(409, "duplicate", "that project id is taken");
+        if (first?.forOwner) return withRecordSharing(tx, caller.orgId, inserted, first.record);
       }
       if (members.length > 0) await tx.insert(projectMembers).values(members.map((member) => ({ projectId: body.id, ...member })));
     }));

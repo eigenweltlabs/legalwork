@@ -80,6 +80,8 @@ export const BackOfficeObjectSchema = z.object({
   fields: z.array(BackOfficeFieldSchema).min(1).max(100),
   quickCreateFields: z.array(identifier).max(100).optional(),
   accessRule: BackOfficeAccessRuleSchema.optional(),
+  /** Matters only: a new matter gets its project record (backOfficeMatterProject). Absent: off. */
+  createProjects: z.boolean().optional(),
 });
 export const BackOfficeModelSchema = z.object({
   templateVersion: z.number().int().positive(),
@@ -596,6 +598,7 @@ export function assertModelChange(
       )
     )
       throw new Error("Every object needs a text Name field.");
+    if (object.createProjects && object.id !== "matters") throw new Error("Only matters create a project with every new record.");
     const follow = object.accessRule?.follow;
     if (object.accessRule?.newRecords === "linked" && !follow) throw new Error(`${object.plural} follow linked records: name the relation.`);
     if (follow && !(follow.objectId ? candidate.objects.find(other => other.id === follow.objectId) : object)?.fields.some(field =>
@@ -827,12 +830,38 @@ export function backOfficeRecordRole(
   }
   return role;
 }
-/** Older versions drop the rules when they save the model: a type they leave without one keeps its own. */
+/** Older versions drop the rules (and `createProjects`) when they save the model: a type they leave without one keeps its own. */
 export function withKnownAccessRules(previous: BackOfficeModel, candidate: BackOfficeModel): BackOfficeModel {
   return { ...candidate, objects: candidate.objects.map(object => {
-    const accessRule = object.accessRule ?? previous.objects.find(item => item.id === object.id)?.accessRule;
-    return accessRule ? { ...object, accessRule } : object;
+    const before = previous.objects.find(item => item.id === object.id);
+    const accessRule = object.accessRule ?? before?.accessRule, createProjects = object.createProjects ?? before?.createProjects;
+    return { ...object, ...(accessRule ? { accessRule } : {}), ...(createProjects === undefined ? {} : { createProjects }) };
   }) };
+}
+/** Whether a model change turns "Create a project with every new matter" on or off (firm admins only). */
+export function createProjectsChanged(previous: BackOfficeModel, candidate: BackOfficeModel) {
+  const on = (model: BackOfficeModel) => Boolean(model.objects.find(object => object.id === "matters")?.createProjects);
+  return on(previous) !== on(candidate);
+}
+/**
+ * The project record a new matter gets while its type's `createProjects` is on, under
+ * `id` (derived from the matter's id): named as the matter, linked to it, a Legal
+ * Matter, no entries and following its matter, so its people see it. Null: off, no
+ * `projects` type, or the type needs values this cannot give.
+ */
+export function backOfficeMatterProject(model: Pick<BackOfficeModel, "objects">, matter: Pick<BackOfficeRecord, "id" | "objectId" | "values">, id: string) {
+  const projects = model.objects.find(object => object.id === "projects" && !object.archived);
+  if (matter.objectId !== "matters" || !model.objects.find(object => object.id === "matters")?.createProjects || !projects) return null;
+  const type = projects.fields.find(field => field.id === "projectType");
+  const values: Record<string, BackOfficeValue> = { ...defaultBackOfficeValues(projects), name: typeof matter.values.name === "string" ? matter.values.name : "",
+    matters: [matter.id], ...(type?.options.includes("Legal Matter") ? { projectType: "Legal Matter" } : {}) };
+  try {
+    validateBackOfficeValues(projects, values);
+  } catch {
+    return null;
+  }
+  const sharing: BackOfficeSharing = { entries: [], follows: true };
+  return { id, objectId: "projects", values, sharing };
 }
 /** Whether a model change changes a type's rule (firm admins only). */
 export function accessRulesChanged(previous: BackOfficeModel, candidate: BackOfficeModel) {

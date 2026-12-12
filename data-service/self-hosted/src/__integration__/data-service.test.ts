@@ -12,6 +12,7 @@ import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } fr
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
+import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-office/matter-projects";
 import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
 import { pollOnce, resetPollingForTest, startPolling } from "../eigenwelt/poll";
@@ -1597,5 +1598,86 @@ describe("Back Office access at the firm", () => {
     const open = await saved(memberToken, create("matters", { name: "Offen" }, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }));
     await saved(memberToken, create("projects", { name: "Wiki?", matters: [open.id] }, { id: wiki, access: "members", sharing: { entries: [], follows: true } }));
     expect((await json<{ wikis: { id: string }[] }>(await call("GET", "/api/wikis", thirdToken))).wikis.map((row) => row.id)).not.toContain(wiki);
+  });
+
+  it("makes one project record with every new matter while the switch is on, and makes its project for the record's owner when a matter colleague opens it", async () => {
+    plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }],
+      members: [...directory().members, { userId: third, role: "org:member" }] };
+    await ensureConnected();
+    await pollOnce();
+    const [adminToken, memberToken, thirdToken] = await Promise.all([token(admin), token(member), token(third)]);
+    await sync(memberToken);
+    resetIntakeRateLimits();
+    // The matters' team: the member and the third; the admin cannot read them.
+    const team: Sharing = { entries: [{ kind: "user", id: third, role: "edit" }], follows: false };
+    const matter = (name: string) => create("matters", { name }, { access: "members", sharing: team });
+    const projectsOf = async (id: string) => (await sync(memberToken)).records.filter((row) => row.objectId === "projects" && JSON.stringify(row.values.matters) === JSON.stringify([id]));
+
+    // Off (absent): a new matter gets nothing.
+    const before = await saved(memberToken, matter("Ohne Projekt"));
+    expect(await projectsOf(before.id)).toEqual([]);
+    // Only a firm admin turns it on; a model saved by an older version keeps it.
+    const on = { ...model, objects: model.objects.map((object) => object.id === "matters" ? { ...object, createProjects: true } : object) };
+    expect((await sync(memberToken, [modelChange(on)])).conflicts[0]?.message).toMatch(/administrators/);
+    expect((await sync(adminToken, [modelChange(on)])).conflicts).toEqual([]);
+    const older = { ...model, objects: model.objects.map(({ createProjects: _known, ...object }) => object) };
+    expect((await sync(memberToken, [modelChange(older)])).conflicts).toEqual([]);
+    expect(model.objects.find((object) => object.id === "matters")?.createProjects).toBe(true);
+    // It changes nothing for matters already there.
+    expect(await projectsOf(before.id)).toEqual([]);
+
+    // A new matter gets one project record: the derived id, its name, the link, its creator, no entries, following.
+    let first = await saved(memberToken, matter("Meyer ./. Schulz"));
+    const [project] = await projectsOf(first.id);
+    expect(project).toMatchObject({ id: matterProjectId(first.id), ownerId: member, access: "members", members: [],
+      values: { name: "Meyer ./. Schulz", matters: [first.id], projectType: "Legal Matter" }, sharing: { entries: [], follows: true } });
+    // A second save, an older version's new matter (no sharing) and an import of many in one request: one each.
+    first = await saved(memberToken, edit(first, { values: { name: "Meyer ./. Schulz u. a." } }));
+    expect((await projectsOf(first.id)).map((row) => row.id)).toEqual([project.id]);
+    const { sharing: _none, ...legacy } = matter("Von älterer Version").data;
+    const olderMatter = await saved(memberToken, { ...matter(""), data: legacy });
+    expect((await projectsOf(olderMatter.id)).map((row) => row.id)).toEqual([matterProjectId(olderMatter.id)]);
+    const imported = Array.from({ length: 5 }, (_, index) => matter(`Import ${index + 1}`));
+    expect((await sync(memberToken, imported)).conflicts).toEqual([]);
+    for (const change of imported) expect((await projectsOf(change.data.id)).map((row) => row.id)).toEqual([matterProjectId(change.data.id)]);
+    // A matter that brings its project record along (local records published) keeps that one, without a conflict.
+    const published = matter("Veröffentlicht");
+    const own = create("projects", { name: "Eigenes Projekt", matters: [published.data.id] }, { id: matterProjectId(published.data.id), access: "members", sharing: { entries: [], follows: true } });
+    expect((await sync(memberToken, [published, own])).conflicts).toEqual([]);
+    expect((await projectsOf(published.data.id)).map((row) => row.values.name)).toEqual(["Eigenes Projekt"]);
+    resetIntakeRateLimits();
+
+    // Who reads the matter reads the project and may edit it; who cannot never sees it.
+    expect(await served(thirdToken)).toContain(project.id);
+    expect(await served(adminToken)).not.toContain(project.id);
+    await saved(thirdToken, edit(project, { values: { name: "Von Tim" } }));
+    // Its owner turning following off makes it theirs alone, and on again the matter's.
+    let current = (await projectsOf(first.id))[0];
+    current = await saved(memberToken, edit(current, { sharing: { entries: [], follows: false } }, ["sharing"]));
+    expect(await served(thirdToken)).not.toContain(project.id);
+    current = await saved(memberToken, edit(current, { sharing: { entries: [], follows: true } }, ["sharing"]));
+    expect(await served(thirdToken)).toContain(project.id);
+    resetIntakeRateLimits();
+
+    // Opening: whoever cannot edit the record finds the id taken; a matter colleague makes it for the record's owner,
+    // with the record's sharing, and edits its content through following.
+    const scope = { documents: false, notes: true, tasks: true, recordings: false, metadata: true, reviews: true, calendar: true };
+    const open = (bearer: string, id: string, name = "Akte") => call("POST", "/api/projects", bearer, { id, name, scope, access: "members", memberIds: [], layout: 2 });
+    expect((await open(adminToken, project.id)).status).toBe(409);
+    const opened = await open(thirdToken, project.id);
+    expect(opened.status, await opened.clone().text()).toBe(201);
+    expect((await opened.json()).project).toMatchObject({ id: project.id, ownerUserId: member, role: "member", permission: "editor", access: "members", members: [] });
+    const mine = (await (await call("GET", "/api/projects", memberToken)).json()).projects.find((row: { id: string }) => row.id === project.id);
+    expect(mine).toMatchObject({ ownerUserId: member, role: "owner" });
+    expect((await call("GET", `/api/projects/${project.id}/files`, thirdToken)).status).toBe(200);
+    expect((await call("GET", `/api/projects/${project.id}`, adminToken)).status).toBe(404);
+    expect((await projectsOf(first.id))[0]?.sharing).toEqual({ entries: [], follows: true });
+    resetIntakeRateLimits();
+    // Opened by two at the same moment: one project. The owner opening it is its owner, as always.
+    const twice = matterProjectId(imported[0].data.id);
+    const both = await Promise.all([open(memberToken, twice), open(thirdToken, twice)]);
+    for (const response of both) expect(response.status, await response.clone().text()).toBeLessThan(300);
+    expect((await Promise.all(both.map((response) => response.json()))).map((body) => body.project.id)).toEqual([twice, twice]);
+    expect((await (await call("GET", `/api/projects/${twice}`, memberToken)).json()).project).toMatchObject({ ownerUserId: member, role: "owner" });
   });
 });

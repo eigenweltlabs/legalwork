@@ -20,6 +20,8 @@ import {
   BackOfficeViewSchema,
   assertModelChange,
   accessRulesChanged,
+  createProjectsChanged,
+  backOfficeMatterProject,
   backOfficeAccessRule,
   backOfficeNewSharing,
   backOfficeMayLink,
@@ -56,6 +58,7 @@ import { getOrgPolicy } from "../org-policy/service.ts";
 import { projectVisible } from "../projects/access.ts";
 import { touchFollowingProjects, withProjectSharing } from "../projects/record-sharing.ts";
 import { recordSync } from "./policy.ts";
+import { matterProjectId } from "./matter-projects.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 
@@ -231,6 +234,8 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
           const candidate = withKnownAccessRules(model, BackOfficeModelSchema.parse(change.data));
           requirePermission(!accessRulesChanged(model, candidate) || caller.orgRole === "org:admin",
             "Only firm administrators may change who sees new records.");
+          requirePermission(!createProjectsChanged(model, candidate) || caller.orgRole === "org:admin",
+            "Only firm administrators may change whether new matters get a project.");
           if (
             !input.orderedListFields &&
             (hasOrderedListFields(model) || hasOrderedListFields(candidate))
@@ -503,6 +508,17 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
           const index = records.findIndex((item) => item.id === record.id);
           if (index < 0) records.push(record);
           else records[index] = record;
+          // A new matter gets its project with it (matter-projects.ts), unless that record is here or on its way.
+          const project = existing ? null : backOfficeMatterProject(model, record, matterProjectId(record.id));
+          if (project && !records.some((item) => item.id === project.id) &&
+              !input.changes.some((other) => other.kind === "record" && z.object({ id: z.string() }).safeParse(other.data).data?.id === project.id) &&
+              !(await recordsById(tx, caller.orgId, [project.id])).length) {
+            const automatic = withBackOfficeSharing(BackOfficeRecordSchema.parse({ ...project, revision: 1, schemaRevision: model.revision,
+              access: "members", members: [], ownerId: record.ownerId, createdAt: now, updatedAt: now, archivedAt: null }), project.sharing);
+            await tx.insert(backOfficeRecords).values({ orgId: caller.orgId, id: automatic.id, objectId: automatic.objectId, data: automatic,
+              revision: automatic.revision, seq: cursor + 1 }).onConflictDoNothing();
+            records.push(automatic);
+          }
         } else {
           requirePermission(
             actor.edit,

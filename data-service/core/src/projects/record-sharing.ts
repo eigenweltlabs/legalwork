@@ -9,6 +9,8 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import {
+  BackOfficeModelSchema,
+  backOfficeRoleAllows,
   backOfficeSharing,
   canonicalBackOfficeAudit,
   sameBackOfficeSharing,
@@ -31,7 +33,8 @@ import {
   type ProjectRole,
 } from "../db/schema.ts";
 import { IntakeError } from "../http/errors.ts";
-import { parseDirectoryRecord } from "../back-office/permissions.ts";
+import { directoryRole, parseDirectoryRecord } from "../back-office/permissions.ts";
+import { accessRecords } from "../back-office/sync-page.ts";
 import { lockBackOfficeRevisions, withBackOfficeRevisions } from "../back-office/revision-history.ts";
 import { replaceMembers } from "./sharing.ts";
 import { assertProjectSharing, checkedMemberIds } from "./wire.ts";
@@ -100,6 +103,30 @@ export async function withProjectSharing(tx: Tx, orgId: string, existing: BackOf
   }
   const tables = await tableSharing(tx, project, sharing);
   return sameEntries(tables, sharing) ? record : withBackOfficeSharing(record, tables);
+}
+
+/**
+ * A project whose record came first (a matter's automatic project), as `POST /api/projects`
+ * makes it: null without a record. Someone other than the record's owner may make it only
+ * with edit on the record (its matters' people, through following), and makes it for the
+ * owner (`forOwner`), with the record's sharing; anyone else finds the id taken.
+ */
+export async function recordFirst(tx: Tx, caller: Principal, id: string): Promise<{ record: BackOfficeRecord; forOwner: boolean } | null> {
+  const [row] = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords)
+    .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, id), eq(backOfficeRecords.objectId, "projects")));
+  if (!row) return null;
+  const record = parseDirectoryRecord(row.data);
+  if (record.ownerId === caller.userId) return { record, forOwner: false };
+  const [root] = await tx.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, caller.orgId));
+  const model = BackOfficeModelSchema.parse(root?.model);
+  const role = directoryRole(record, [record, ...await accessRecords(tx, caller.orgId, model, [record])], { userId: caller.userId, model: true, edit: true, finance: true }, model);
+  if (!backOfficeRoleAllows(role, "edit")) throw new IntakeError(409, "duplicate", "that project id is taken");
+  return { record, forOwner: true };
+}
+
+/** A project just made for its record's owner (recordFirst) takes the record's sharing. */
+export async function withRecordSharing(tx: Tx, orgId: string, project: Project, record: BackOfficeRecord): Promise<void> {
+  await writeTables(tx, orgId, project, backOfficeSharing(record));
 }
 
 /** "Apply to existing" on `projects`: each record's new sharing into its project's tables. */
