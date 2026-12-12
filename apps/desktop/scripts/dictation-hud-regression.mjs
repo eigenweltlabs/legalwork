@@ -75,6 +75,10 @@ app.whenReady().then(async () => {
     assert.equal(hud.dock, "bottom", "previously saved top positions move to bottom");
     const window = hud.window;
     assert.ok(window);
+    if (process.platform === "darwin") {
+      assert.equal(window.isHiddenInMissionControl(), true, "the mini bar stays out of Mission Control");
+      assert.equal(window.isVisibleOnAllWorkspaces(), true, "the mini bar still follows the user across Spaces");
+    }
     const idleMeeting = { detectionEnabled: true, detectionSupported: true, detected: null, state: "idle", recordingId: null, startedAt: null, error: null };
     await hud.setStatus({ ...status, miniBarEnabled: false });
     for (const phase of ["idle", "starting", "listening", "transcribing", "success", "error"]) {
