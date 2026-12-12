@@ -48,11 +48,14 @@ Who may read and change a record is decided by one function in both contract cop
 
 Desktop routes (`/back-office`, current directory):
 
-- `GET /records/:id/sharing`: `{ recordId, objectId, revision, role, canShare, owner: { id, name }, entries: [{ …entry, name }], follows, follow, followers: [{ …entry, name, through }] }`. `name` is the person's People record where this computer holds it, else `null`. `canShare` says whether the caller may change the sharing. `followers` are who has the record through following, from the followed records this computer holds, each with the records it is through. `404` when the caller cannot read it.
+- `GET /records/:id/sharing`: `{ recordId, objectId, revision, role, canShare, owner: { id, name }, entries: [{ …entry, name }], follows, follow, followers: [{ …entry, name, through }], followed: [{ id, objectId, name }] }`. `followed` names the records the followers are `through` (`name` `null` for one this computer does not hold). `name` is the person's People record where this computer holds it, else `null`. `canShare` says whether the caller may change the sharing. `followers` are who has the record through following, from the followed records this computer holds, each with the records it is through. `404` when the caller cannot read it.
 - `PUT /records/:id/sharing` `{ revision, sharing }`: needs `manage` or a firm admin who can read the record (`403 back_office_access`); answers as GET. A person, group or the firm named twice is `400`.
 - `GET /objects/:object/access-rule`: `{ objectId, revision (the model's), rule, explicit, canChange }`.
 - `PUT /objects/:object/access-rule` `{ revision, rule }`: admins (`403 back_office_access_rule`), at a firm through a model change. `linked` without its relation is `400`.
 - `POST /objects/:object/access-rule/apply` `{ apply }`: `{ changed, privateToOthers, applied }`; at a firm through the route above, then a sync. A data service from before this answers `501 back_office_access_rule_unavailable`.
+- `GET /members`: the firm's members for the Share dialog (`{ members: [{ userId, name, email, role }] }`), refreshed from the firm when online, else the last list; `[]` in `local`.
+- The agent: a write by the agent (`actor.agent`) that changes a record's `sharing`, `access` or `members`, a type's rule (PUT access-rule, a model save with other rules) or applies a rule is `403 back_office_access_agent`. Only a person changes who sees something; the agent's guidance says where (Share in the record's panel, the type's Settings). A view-only record refuses the agent's writes as anyone's (`This record is shared with you to view only.`).
+- Screens: the record panel's foot shows `sharingHint` (firm, only you, or a count of people, "and linked records" when it follows) beside **Share** (`record-sharing.tsx`); the type's Settings tab shows the rule (`access-rule-settings.tsx`), saved on change, with the apply preview before applying. The project Share dialog uses the same people part (project-sync.md, "Sharing").
 
 ## Project records
 

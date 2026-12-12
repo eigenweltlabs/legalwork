@@ -172,7 +172,7 @@ In projects made before folders, use **Linked folders** on Home to add or remove
 ## Share with colleagues
 
 1. Select **Share** beside the project name on Home, or choose **Share project** in the project's **…** menu in the sidebar.
-2. Choose **Add people** and add named colleagues or **Everyone in your firm**. The latter also covers people who join the firm later.
+2. Choose **Add people** and add named colleagues or **Everyone in your firm**. The latter also covers people who join the firm later. Each has a role: **Can view**, **Can edit** or **Can manage**; open it to change it or choose **Remove**. With **Also the people of its matters**, everyone who sees one of the project's matters gets the project too; they are listed below with the matter they come from. This is the same as **Share** on any Back Office record (see [Who sees what](back-office.md#who-sees-what)).
 3. Under **What is shared**, **Folder connections** always shows each folder of the project in LegalStorage, in connected storage, in a sync folder or on a network drive, with its switch: all are on unless you turn one off. Colleagues get a connection to the folder, not a copy: who can open it stays as set where the folder is. Click **ⓘ** beside **Folder connections** to read what colleagues get. Under **Project content**, check the summary, such as **All project content**, or expand it to choose whether Tabular Reviews, notes, recordings, the calendar, tasks and project details go with the project.
 4. Select **Share** (or **Save**) and check the displayed sharing/sync status. Colleagues with access receive the project on their computers through the firm's service.
 
@@ -190,7 +190,7 @@ Sharing a project does not change who can open its LegalStorage folders: LegalSt
 
 For projects made before folders, **What is shared** has no folder connections: review the switches for documents and folders, reviews, notes, tasks, calendars, recordings and project details.
 
-Only the owner changes the audience and sharing scope. Members can edit shared project content and can **Leave project**. Sharing Tabular Reviews includes their referenced documents even if general document sharing is off; calendar attachments have a similar exception. Chats are shared separately and do not sync merely because their project is shared.
+The owner, colleagues with **Can manage** and a firm administrator change who has the project. Only the owner changes **What is shared**. For everyone else the people part is read only and says who can change it. Members with **Can edit** or **Can manage** edit shared project content; with **Can view**, their changes don't reach the firm. Members can **Leave project**. Sharing Tabular Reviews includes their referenced documents even if general document sharing is off; calendar attachments have a similar exception. Chats are shared separately and do not sync merely because their project is shared.
 
 To stop sharing, the owner removes every person and the whole-firm audience, then saves. Read the confirmation: the owner's local project remains, while members lose the shared copy subject to the app's handling of unsent edits and pre-existing folders. Leaving a project is different from deleting source documents in connected storage.
 

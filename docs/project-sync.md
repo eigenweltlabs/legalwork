@@ -6,14 +6,14 @@
 
 A project stays on its owner's computer until they choose **Share** next to the project name on Home. Sharing works like sharing a document in Google Drive or Notion: it is simply who has access.
 
-- **Add people** at the top of the dialog: colleagues one by one, or **Everyone in your firm** (including anyone who joins later). Each shows in the list with its own ✕, the firm too. Admins get no automatic access.
+- **Add people** at the top of the dialog: colleagues one by one, or **Everyone in your firm** (including anyone who joins later). Each shows in the list with a role (**Can view**, **Can edit**, **Can manage**) that opens to the other roles and **Remove**, the firm too. With the project's record at the firm, **Also the people of its matters** and who has it that way are there too. It is the people part of every Back Office record's Share dialog (`SharingPeople`, `back-office/record-sharing.tsx`). Admins get no automatic access.
 - **What is shared**: a one-line summary (documents and folders, Tabular Reviews with their documents, notes, tasks, calendars, recordings, project details) that opens to switches. Anything left out stays on each computer. With Tabular Reviews on and documents off, exactly the documents the reviews review are shared.
 
 There is no separate "stop sharing": when the owner removes the last person (and the firm) and saves, the dialog says the project will no longer be shared, and it goes back to being only on this computer.
 
 Chats never sync with a project; a chat is shared on its own, through its own sharing.
 
-Colleagues with access get the project on their computers without doing anything: a folder in their projects folder, the documents, notes, details and tasks. They can edit everything; only the owner changes access and scope. A colleague can leave a project; it is removed from their computer and the firm keeps it.
+Colleagues with access get the project on their computers without doing anything: a folder in their projects folder, the documents, notes, details and tasks. They can edit everything (viewers' changes are refused by the firm); the owner, a manager or a firm admin who can see it changes who has it, and only the owner the scope. A colleague can leave a project; it is removed from their computer and the firm keeps it.
 
 Once shared, the button reads **Shared** with the faces of the others who have it (or the firm icon), and the sidebar row a quiet people mark. Syncing itself stays out of sight: only offline, sync problem, folder missing, paused or access ended replace it with a warning. Home shows a banner for anything that needs a decision. A colleague sees the same dialog read-only and can **Leave project**, which removes it from their computer.
 
@@ -85,6 +85,8 @@ A project has one sharing, kept by the firm (`data-service/core/src/projects/rec
 - Who changes it: a manager (the owner is one), or a firm admin who can see the project, as for every record. Before, a firm admin needed the manager role like anyone else. Admins still get no access for being admins. The scope stays the owner's.
 - Older LegalWork versions share through the routes and read `project_members`; their plain `memberIds` keep each listed member's role (new ones edit), so pushing their settings no longer resets roles. A project open to them only through following is visible to them too, since it is decided at the firm.
 - The owner's computer does not copy the project's sharing into the record any more (step 2 did); a new record gets its type's rule, its owner's alone, and the firm then gives it the project's sharing.
+- The Share dialog saves who has it through the project's record when this computer can read the record at the firm (`GET /back-office/records/<projectId>/sharing` in the team directory): `PUT` the record's sharing, and the firm writes the project tables in the same transaction. One channel writes the sharing, so the record's revision and the project's settings can't race each other, and `follows` (record only) is saved with the people. The scope then goes alone: `saveProjectSync` with the project's settings as they were and the new scope; the settings op then carries `sharing: false` and the push sends only the scope. Until the project and its record are at the firm (not shared yet, or the owner's computer older), the dialog saves through the project's settings, which now carry roles (`orgRole`, `roles`; sent as `members` with roles), and only the owner may edit there.
+- `saveProjectSyncSettings` on this computer: the owner as before; a colleague (a manager, or an admin, checked at the firm) may change who has it but not the scope (`requireOwner`: "Only the project's owner can change what it syncs."), and the push never sends the scope for a colleague. Stopping sync stays the owner's. Who has a project shown on this computer comes from the firm's answer (`remoteSettings`), roles included, so a change made through the record shows after the next pull.
 
 ### The firm's sync switch
 

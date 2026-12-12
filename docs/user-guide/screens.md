@@ -21,6 +21,8 @@ Use this map when you know what you want to do but not where to start. The assis
 | Workspace tab bar > + > Back Office | Open the directory and its saved views in a workspace tab | [Back Office](back-office.md) |
 | Back Office > Create | Create a record with the same short form used in project and relation pickers | [Back Office](back-office.md) |
 | Back Office > Data model > object > Settings | Choose which fields appear immediately in short creation forms | [Short forms](back-office.md#choose-the-fields-in-short-forms) |
+| Back Office > record > Share | See and change who sees a record, with roles and following | [Who sees what](back-office.md#who-sees-what) |
+| Back Office > Data model > object > Settings > Who sees new … | Set who sees new records of a type; Apply to existing | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > record > History | Inspect changes, compare previous values, check attribution and download signed history | [Back Office history](back-office.md#history-and-verification) |
 | Project Home | Link matters, clients, people or organisations directly; fill in the fields your firm added to projects; see each linked matter's file number and clients, notes and upcoming deadlines | [Projects](projects-sharing.md) |
 | Back Office > More > Projects | See and edit every project's fields as a table; open a project from its record | [Back Office](back-office.md#projects-in-back-office) |
