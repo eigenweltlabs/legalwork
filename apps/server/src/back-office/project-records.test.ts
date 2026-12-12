@@ -245,6 +245,51 @@ test("two computers that both made a project's record: the firm keeps the first,
   expect(store.raw("firm", id)?.values.subject).toBe("Moved on");
 });
 
+test("project records stay on this computer while the firm's record sync is off or unpaid; on again, the local record waits to be published", async () => {
+  const { config, store } = await computer("record-sync");
+  const platformURL = "http://127.0.0.1:55497";
+  let state: "off" | "unsubscribed" | "on" = "off", revision = 1;
+  const network = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const on = state === "on";
+    // As the firm answers: records.sync, the old keys to match it, and the state per area.
+    if (url.endsWith("/api/desktop/policy")) return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Firm", revision, role: "admin", updatedAt: null,
+      entries: { "records.sync": { mode: "enforced", value: { enabled: state !== "off" } },
+        "backOffice.sync": { mode: "enforced", value: { enabled: on, modelEditors: on ? ["anna"] : [], directoryEditors: on ? ["anna"] : [], billingMembers: on ? ["anna"] : [] } },
+        ...(on ? {} : { "sharing.projects": { mode: "enforced", value: { allow: false } } }) },
+      recordSync: { backOffice: state, projects: state } });
+    if (url.endsWith("/api/desktop/policy/secrets")) return Response.json({ schemaVersion: 1, revision, secrets: {} });
+    return new Response(null, { status: 404 });
+  }, { preconnect: globalThis.fetch.preconnect }));
+  cleanups.push(async () => { network.mockRestore(); });
+  const oldURL = process.env.EIGENWELT_PLATFORM_URL;
+  process.env.EIGENWELT_PLATFORM_URL = platformURL;
+  cleanups.push(async () => { if (oldURL === undefined) delete process.env.EIGENWELT_PLATFORM_URL; else process.env.EIGENWELT_PLATFORM_URL = oldURL; });
+  await writeEigenweltConnection(config, { platformURL, platformToken: "token-anna", accessTokenExpiresAt: Date.now() + 3_600_000,
+    account: { userId: "anna", orgId: "firm", orgName: "Firm", orgRole: "org:admin", userName: "anna", userEmail: null } });
+
+  const akte = await project(config, "Akte", [subject("Kündigung")]);
+  let id = "";
+  for (const next of ["off", "unsubscribed"] as const) {
+    state = next;
+    revision += 1;
+    await scheduleOrgPolicySync(config, { force: true });
+    expect((await backOfficeAccess(config)).scope).toBe("local");
+    id = (await syncProjectRecord(config, akte)).projectId ?? "";
+    expect(store.raw("local", id)?.values).toMatchObject({ name: "Akte", subject: "Kündigung" });
+    expect((await readProjectDetails(akte.path)).fields).toContainEqual(expect.objectContaining({ id: "subject", value: "Kündigung" }));
+  }
+
+  state = "on";
+  revision += 1;
+  await scheduleOrgPolicySync(config, { force: true });
+  expect((await backOfficeAccess(config)).scope).toBe("firm");
+  await syncProjectRecord(config, akte);
+  // Not a second record: the local one goes to the firm through "publish local records".
+  expect(store.raw("firm", id)).toBeNull();
+  expect(store.raw("local", id)).not.toBeNull();
+});
+
 test("a project.json written by an older version without the id field is still read", async () => {
   const { config } = await computer("legacy-json");
   const akte = await project(config, "Akte", [subject("x")]);

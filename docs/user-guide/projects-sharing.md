@@ -190,6 +190,10 @@ Only the owner changes the audience and sharing scope. Members can edit shared p
 
 To stop sharing, the owner removes every person and the whole-firm audience, then saves. Read the confirmation: the owner's local project remains, while members lose the shared copy subject to the app's handling of unsent edits and pre-existing folders. Leaving a project is different from deleting source documents in connected storage.
 
+### When your firm has turned off sync
+
+Sharing, and keeping your projects at your firm, needs your firm's sync switch on. Your firm's administrator sets the switch under **Policies > Sharing** on the platform. While it is off, the Share dialog says **Your firm has turned off sync**, and **Add people** is unavailable. Every project stays on this computer and works as before: nothing is deleted, and projects you shared earlier show **Only on this computer**, on your computer and on your colleagues'. Their copies stay too, but changes no longer travel between computers, and new projects don't reach your other computers. When sync is on again, everything waiting goes to the firm and sharing works as before.
+
 Removing a downloaded shared copy removes its LegalWork-created document folder and local project data. A folder you connected yourself remains yours. If the downloaded document folder is unavailable, reconnect it and retry removal; LegalWork keeps the project while cleanup is pending.
 
 ## Offline work and conflicting changes

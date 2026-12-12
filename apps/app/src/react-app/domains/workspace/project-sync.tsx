@@ -543,8 +543,9 @@ function ProjectShareDialog(props: {
   const added = settings ? colleagues.filter((member) => settings.memberIds.includes(member.userId)) : [];
   const addable = settings ? colleagues.filter((member) => !settings.memberIds.includes(member.userId)) : [];
   const alone = settings?.access === "members" && settings.memberIds.length === 0;
-  // The firm's policy may allow no sharing.
-  const sharingOff = useOrgPolicy("sharing.projects")?.value.allow === false;
+  // The firm's policy may allow no sharing, or keep no projects at all (sync off, or no subscription).
+  const projectSync = useOrgPolicyStore((state) => state.view?.recordSync?.projects ?? "on");
+  const sharingOff = useOrgPolicy("sharing.projects")?.value.allow === false || projectSync !== "on";
   const firmName = useOrgPolicyStore((state) => state.view?.orgName) || t("org_policy.your_firm");
   const nameOf = (member: LegalworkTaskMember | undefined, fallback: string) => {
     const name = member ? memberName(member) : fallback;
@@ -653,7 +654,9 @@ function ProjectShareDialog(props: {
         ) : (
           <>
             {!data.connected ? <p className="rounded-xl bg-muted px-4 py-3 text-sm">{t("project_sync.sign_in")}</p> : null}
-            {isOwner && sharingOff ? <p className="rounded-xl bg-muted px-4 py-3 text-sm">{t("org_policy.sharing_off", { org: firmName })}</p> : null}
+            {isOwner && sharingOff ? <p className="rounded-xl bg-muted px-4 py-3 text-sm">
+              {projectSync === "off" ? t("project_sync.sync_off") : projectSync === "unsubscribed" ? t("project_sync.needs_subscription") : t("org_policy.sharing_off", { org: firmName })}
+            </p> : null}
 
             {isOwner ? (
               <DropdownMenu>

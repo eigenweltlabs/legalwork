@@ -80,6 +80,7 @@ import { scheduleTaskSync } from "./task-sync.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 import { acknowledgeFirmDataset, newFirmDataset } from "./firm-dataset.js";
+import { recordSyncState } from "./org-policy.js";
 
 /**
  * Eigenwelt Sync for projects (Akten). A project is local until its owner
@@ -1291,6 +1292,7 @@ async function runRound(
   const store = await projectSyncStore(config);
   const followUp = { stale: false, waiting: false, links: new Set<string>() };
   const local = uploadOnly || push;
+  const held = await syncHeld(config);
   try {
     const client: IntakeClient = { ...requireIntakeClient(connection), signal };
     addresses.set(key, client.platformURL);
@@ -1301,10 +1303,10 @@ async function runRound(
       return target.platformURL === client.platformURL ? target.platformToken : null;
     };
     signal.throwIfAborted();
-    if (!local) await refillNewDataset(config, store, orgId);
+    if (!local && !held) await refillNewDataset(config, store, orgId);
     if (!local) for (const workspace of config.workspaces) await recordProject(config, workspace);
-    result.pushed = await pushOutbox(config, platform, client, store);
-    if (!local) {
+    if (!held) result.pushed = await pushOutbox(config, platform, client, store);
+    if (!local && !held) {
       const pull = await pullChanges(config, platform, client, store, orgId);
       result.pulled = pull.pulled;
       result.arrived = pull.arrived;
@@ -1318,7 +1320,7 @@ async function runRound(
     const scope = only && changed && !local
       ? new Set([...only, ...store.links(orgId).filter(moved).map((link) => link.workspaceId)])
       : only;
-    for (const link of store.links(orgId)) {
+    for (const link of held ? [] : store.links(orgId)) {
       signal.throwIfAborted();
       if (link.state !== "active" || !link.confirmed) continue;
       if (scope && !scope.has(link.workspaceId)) continue;
@@ -1532,6 +1534,15 @@ export function startProjectSyncTimer(
 
 // --- What the app sees and does ----------------------------------------------------
 
+/**
+ * The firm keeps no projects of this member now (`records.sync` off, or no
+ * subscription): every project stays here as it is, nothing goes up or comes
+ * down, and nothing counts as a sync problem. Turned on again, sync resumes.
+ */
+async function syncHeld(config: ServerConfig): Promise<boolean> {
+  return (await recordSyncState(config, "projects")) !== "on";
+}
+
 async function connectedOrg(config: ServerConfig): Promise<{ orgId: string | null; userId: string | null }> {
   const connection = await readEigenweltConnection(config);
   return { orgId: connectedTaskOrgId(connection), userId: connection.account?.userId ?? null };
@@ -1543,8 +1554,10 @@ function stateOf(
   connected: boolean,
   round: RoundState | undefined,
   pendingChanges: number,
+  held: boolean,
 ): ProjectSyncState {
   if (link.state === "revoked") return "revoked";
+  if (held) return "local";
   if (!available) return "unavailable";
   if (!connected || round?.offline) return "offline";
   if ((link.report?.heldDeletions ?? 0) > 0) return "paused";
@@ -1586,6 +1599,7 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
     };
   }
   const round = roundStates.get(keyOf(config));
+  const held = await syncHeld(config);
   const conflicts = store.conflicts(link.projectId);
   const available = await folderAvailable(workspaceContentPath(workspace));
   // A copy held back no longer syncs, so no round reports on it: count what it is held for.
@@ -1602,9 +1616,9 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
     ownerUserId: link.ownerUserId,
     settings: folderSettings(link.settings, fileSharingDisabledReason),
     fileSharingDisabledReason,
-    state: stateOf(link, available, orgId !== null, round, pendingChanges),
+    state: stateOf(link, available, orgId !== null, round, pendingChanges, held),
     lastSyncAt: link.lastSyncAt === null ? null : new Date(link.lastSyncAt).toISOString(),
-    error: link.lastError ?? round?.error ?? null,
+    error: held ? null : link.lastError ?? round?.error ?? null,
     pendingChanges,
     conflicts,
     skipped: link.report?.skipped ?? [],
@@ -1618,6 +1632,7 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
   const store = await projectSyncStore(config);
   const { orgId } = await connectedOrg(config);
   const round = roundStates.get(keyOf(config));
+  const held = await syncHeld(config);
   const states: Record<string, ProjectSyncState> = {};
   const roles: Record<string, "owner" | "member"> = {};
   const shared: Record<string, boolean> = {};
@@ -1633,6 +1648,7 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
       orgId !== null,
       round,
       pendingChanges,
+      held,
     );
   }
   if (orgId !== null) {
@@ -1659,7 +1675,7 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
  */
 export async function recordProject(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
   const { orgId } = await connectedOrg(config);
-  if (orgId === null || workspace.preset === "wiki" || workspace.preset === "main-assistant") return;
+  if (orgId === null || workspace.preset === "wiki" || workspace.preset === "main-assistant" || await syncHeld(config)) return;
   const store = await projectSyncStore(config);
   if (store.linkByWorkspace(workspace.id) || store.isStopped(workspace.id, orgId) || store.pendingOffers(orgId).some((offer) => offer.workspaceId === workspace.id) || !await layoutTwo(workspace)) return;
   await saveProjectSyncSettings(config, workspace, { access: "members", memberIds: [], scope: LAYOUT_TWO_SCOPE })
@@ -1686,6 +1702,10 @@ export async function saveProjectSyncSettings(
   const { orgId, userId } = await connectedOrg(config);
   if (orgId === null) {
     throw new ApiError(409, "project_sync_not_connected", "Sign in with Eigenwelt to sync this project with your firm.");
+  }
+  const sync = await recordSyncState(config, "projects");
+  if (sync !== "on") {
+    throw new ApiError(403, "org_policy_sharing_disabled", sync === "off" ? "Your firm has turned off sync." : "Sharing needs a subscription.");
   }
   // Ask the OS again: a remembered "no" must never be what turns document sharing on.
   const block = await fileSharingBlock(workspace, { fresh: true });

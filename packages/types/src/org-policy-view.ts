@@ -1,4 +1,4 @@
-import type { OrgPolicyEntry, OrgPolicyKey } from "./org-policy.js";
+import type { OrgPolicyEntry, OrgPolicyKey, RecordSyncState } from "./org-policy.js";
 
 /**
  * The firm's policy as it applies on this computer, as a LegalWork server
@@ -23,4 +23,6 @@ export type OrgPolicyView = {
   entries: { [K in OrgPolicyKey]?: OrgPolicyViewEntry<K> };
   /** The last time signing in put enforced settings back, for the app to say so once. */
   restored: { at: number; count: number } | null;
+  /** Whether this member's records sync, per area, while signed in to a firm that says so. */
+  recordSync: { backOffice: RecordSyncState; projects: RecordSyncState } | null;
 };

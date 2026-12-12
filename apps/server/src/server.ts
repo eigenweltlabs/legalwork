@@ -943,7 +943,11 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   });
   const stopOrgPolicy = onOrgPolicyChange(config, (scopes) => {
     if (scopes.has("engine")) applyOrgPolicyToEngines(config);
-    if (scopes.has("server")) scheduleBackOfficeSync(config);
+    if (scopes.has("server")) {
+      scheduleBackOfficeSync(config);
+      // Record sync may have turned on or off.
+      scheduleProjectSync(config);
+    }
   });
   // The firm's Knowledge Hub likewise: what it installs for everyone, and what
   // the member added, follows the platform; connectors and skills reload the engines.

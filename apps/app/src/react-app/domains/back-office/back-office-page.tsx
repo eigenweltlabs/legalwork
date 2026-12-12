@@ -58,6 +58,7 @@ import {
   BackOfficeTheme,
 } from "./twenty-controls";
 import { t } from "@/i18n";
+import { useOrgPolicyStore } from "../connections/org-policy";
 import { useLocale } from "@/i18n/use-locale";
 import { displayBackOfficeObject, backOfficeObjectLabel } from "./labels";
 import "./back-office.css";
@@ -164,6 +165,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const directoryError = query.error ?? (outcome && "loadError" in outcome ? outcome.loadError : undefined);
   useEffect(() => () => { conflictDecision.current?.(false); }, [selected, data?.directoryId, data?.permissions.principalKey, data?.permissions.replicaId, data?.permissions.finance, data?.permissions.model]);
   const team = Boolean(data && data.scope !== "local");
+  // Signed in to a firm that keeps no records of this member: why they stay here.
+  const backOfficeSync = useOrgPolicyStore((state) => state.view?.recordSync?.backOffice ?? "on");
   const pendingChanges = useQuery({
     queryKey: [...key, "pending", data?.directoryId, data?.permissions.principalKey, data?.permissions.replicaId, data?.sync.pending, data?.sync.cursor],
     enabled: syncDetailsOpen && team && !!data?.sync.pending,
@@ -590,6 +593,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   </DirectoryMenu>
                 </div>
               </header>}
+              {!team && backOfficeSync !== "on" && <p className="bo-muted">{t(backOfficeSync === "off" ? "back_office.sync_off" : "back_office.needs_subscription")}</p>}
               <RecordGrid
                 key={JSON.stringify([object.id, client.baseUrl, data.directoryId, data.permissions.userId, data.permissions.principalKey, team])}
                 columnScope={JSON.stringify([client.baseUrl, data.scope, data.directoryId, data.permissions.userId, data.permissions.principalKey])}

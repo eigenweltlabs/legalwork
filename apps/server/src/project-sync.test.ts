@@ -31,6 +31,7 @@ import { addConnection, chooseConnectionFolder, copyToLegalStorage, createProjec
 import { syncExcluded } from "./project-file-sync.js";
 import { readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
 import * as eigenweltProjects from "./eigenwelt-projects.js";
+import * as orgPolicy from "./org-policy.js";
 import { projectItemsStorage } from "./project-items-storage.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
@@ -1409,6 +1410,51 @@ describe("project sync between computers", () => {
     expect(tasks.getTask(task.id)?.sync.orgId).toBeNull();
     tasks.patchTask(task.id, { title: "Frist prüfen (lokal)" }, actor);
     expect(tasks.listOutbox().filter((entry) => entry.taskId === task.id)).toEqual([]);
+  });
+});
+
+describe("with the firm's record sync off, or without a subscription", () => {
+  test.each(["off", "unsubscribed"] as const)("%s: projects stay here, usable and quiet; a project shared before keeps its copies; on again, sync resumes", async (held) => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const project = await localProject(owner.config, "Shared before");
+    await write(project, "contract.txt", "Shared");
+    await saveProjectSyncSettings(owner.config, project, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    expect(await read(copy, "contract.txt")).toBe("Shared");
+
+    let state: "on" | typeof held = held;
+    const sync = spyOn(orgPolicy, "recordSyncState").mockImplementation(async () => state);
+    cleanups.push(async () => { sync.mockRestore(); });
+    const listed = spyOn(platform, "listProjects");
+    cleanups.push(async () => { listed.mockRestore(); });
+    await write(project, "contract.txt", "Edited here");
+    await changePrompt(owner.config, project, "Kept here");
+    const draft = await layoutTwoProject(owner.config, "Private");
+    for (const each of [owner, member]) expect(await runProjectSync(each.config, { platform })).toMatchObject({ error: null, pushed: 0, pulled: 0 });
+    // Nothing went to the firm or was asked of it, and nothing left either computer.
+    expect(listed).not.toHaveBeenCalled();
+    expect([...projects.values()].map((each) => each.files.get("contract.txt")?.bytes.toString())).toEqual(["Shared"]);
+    expect(await read(project, "contract.txt")).toBe("Edited here");
+    expect(await read(registered(member.config, copy.id), "contract.txt")).toBe("Shared");
+    expect((await projectSyncStore(owner.config)).linkByWorkspace(draft.id)).toBeNull();
+    // Quiet: "only on this computer", no error.
+    expect(await projectSyncStatus(owner.config, project)).toMatchObject({ state: "local", error: null });
+    expect(await projectSyncStatus(member.config, registered(member.config, copy.id))).toMatchObject({ state: "local", error: null });
+    expect((await projectSyncOverview(owner.config)).states).toMatchObject({ [project.id]: "local" });
+    await expect(saveProjectSyncSettings(owner.config, draft, settings())).rejects.toMatchObject({
+      status: 403, code: "org_policy_sharing_disabled", message: held === "off" ? "Your firm has turned off sync." : "Sharing needs a subscription.",
+    });
+
+    state = "on";
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    expect(await read(registered(member.config, copy.id), "contract.txt")).toBe("Edited here");
+    expect((await projectSyncStore(owner.config)).linkByWorkspace(draft.id)).toMatchObject({ role: "owner" });
+    expect(await projectSyncStatus(owner.config, project)).toMatchObject({ state: "synced", error: null });
   });
 });
 
