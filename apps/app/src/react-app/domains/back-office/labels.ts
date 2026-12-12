@@ -27,6 +27,10 @@ const objectLabels = (language?: Language): Record<string, { label: string; plur
     label: t("back_office.parties.singular", language),
     plural: t("back_office.parties.plural", language),
   },
+  projects: {
+    label: t("back_office.projects.singular", language),
+    plural: t("back_office.projects.plural", language),
+  },
   projectLinks: {
     label: t("back_office.projectLinks.singular", language),
     plural: t("back_office.projectLinks.plural", language),
@@ -147,7 +151,30 @@ const fieldTranslationKeys: Record<string, string> = {
   "Net total": "back_office.field.net_total",
   "Gross total": "back_office.field.gross_total",
   "Outstanding": "back_office.field.outstanding",
-  "Original invoice": "back_office.field.original_invoice"
+  "Original invoice": "back_office.field.original_invoice",
+  // Projects (template 9): the project templates' own labels.
+  "Matters": "projects.schema.matter",
+  "Project type": "back_office.field.project_type",
+  "Matter reference": "projects.schema.matter_number",
+  "Opposing party": "projects.schema.opposing_party",
+  "Matter subject": "projects.schema.subject",
+  "Responsible": "projects.schema.responsible",
+  "Opened on": "projects.schema.opened_on",
+  "Court / authority": "projects.schema.court",
+  "External reference": "projects.schema.external_reference",
+  "Objective": "projects.schema.objective",
+  "Project owner": "projects.schema.project_owner",
+  "Target date": "projects.schema.target_date",
+  "Counterparty": "projects.schema.counterparty",
+  "Contract type": "projects.schema.contract_type",
+  "Reference": "projects.schema.reference",
+  "Effective date": "projects.schema.effective_date",
+  "Renewal date": "projects.schema.renewal_date",
+  "Contract value": "projects.schema.contract_value",
+  "Currency": "projects.schema.currency",
+  "Research question": "projects.schema.research_question",
+  "Jurisdiction": "projects.schema.jurisdiction",
+  "Deliverable": "projects.schema.deliverable"
 };
 const optionTranslationKeys: Record<string, string> = {
   "Intake": "back_office.option.intake",
@@ -194,7 +221,11 @@ const optionTranslationKeys: Record<string, string> = {
   "Part paid": "back_office.option.part_paid",
   "Paid": "back_office.option.paid",
   "Cancelled": "back_office.option.cancelled",
-  "Credited": "back_office.option.credited"
+  "Credited": "back_office.option.credited",
+  "Legal Matter": "projects.templates.legal_matter",
+  "Internal Project": "projects.templates.internal",
+  "Contract & Deal": "projects.templates.contracts",
+  "Research & Analysis": "projects.templates.research"
 };
 const shippedFieldLabel = (field: BackOfficeField, baseline: BackOfficeField) => {
   const key = fieldTranslationKeys[baseline.label];

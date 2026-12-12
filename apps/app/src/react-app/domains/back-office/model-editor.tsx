@@ -284,7 +284,8 @@ export function ModelEditor({
                 disabled={!editable}
               />
             </label>
-            <fieldset className="space-y-2">
+            {/* Projects are made with New project, never here. */}
+            {object.id !== "projects" && <fieldset className="space-y-2">
               <legend>{t("back_office.create.quick_fields")}</legend>
               <p className="bo-muted">{t("back_office.create.quick_fields_hint")}</p>
               {object.fields.map(field => <label key={field.id} className="flex items-center gap-2">
@@ -292,10 +293,12 @@ export function ModelEditor({
                   onCheckedChange={checked => setQuickFields(current => checked ? [...current.filter(id => id !== field.id), field.id] : current.filter(id => id !== field.id))} />
                 <FieldIcon field={field} />{displayBackOfficeField(field, object.id).label}{field.required ? " *" : ""}
               </label>)}
-            </fieldset>
+            </fieldset>}
             <p className="bo-model-notice">
               <LockKeyhole size={13} />
-              {object.protected
+              {object.id === "projects"
+                ? t("back_office.projects_object_hint")
+                : object.protected
                 ? t("back_office.protected_object")
                 : t("back_office.archive_object_hint")}
             </p>

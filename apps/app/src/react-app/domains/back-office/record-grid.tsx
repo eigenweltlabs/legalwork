@@ -173,7 +173,8 @@ export function RecordGrid({
   ) => Promise<void>;
   onOpen: (record: BackOfficeRecord) => void;
   openOnRowClick?: boolean;
-  onCreate: (values?: Record<string, BackOfficeValue>) => void;
+  /** Without it, records of this object are neither created nor archived here: a project's record comes and goes with its project. */
+  onCreate?: (values?: Record<string, BackOfficeValue>) => void;
   onSaveView: SaveBackOfficeView;
   archived: boolean;
   onArchivedChange?: (archived: boolean) => void;
@@ -778,7 +779,7 @@ export function RecordGrid({
         <div className="bo-selection-bar">
           <span>{t("back_office.selected_count", { count: selectedCount })}</span>
           {selectionActions?.(selectable.filter(record => selectedIds.has(record.id)), () => setSelected([]))}
-          {editable && (
+          {editable && onCreate && (
             <Button
               size="sm"
               variant="ghost"
@@ -931,7 +932,7 @@ export function RecordGrid({
                   ? t("back_office.adjust_search")
                   : t("back_office.first_record", { name: object.plural })}
               </span>
-              {editable && !query && (
+              {editable && onCreate && !query && (
                 <Button
                   size="sm"
                   variant="solid"
@@ -944,7 +945,7 @@ export function RecordGrid({
               )}
             </div>
           )}
-          {editable && !archived && !sheet && (
+          {editable && onCreate && !archived && !sheet && (
             <button className="bo-add-row" onClick={() => onCreate()}>
               <Plus size={15} />
               {t("back_office.add_new")}

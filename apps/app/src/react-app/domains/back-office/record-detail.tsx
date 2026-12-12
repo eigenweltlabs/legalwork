@@ -337,7 +337,8 @@ export function RecordDetail({
             <span className="bo-muted">
               {record.archivedAt ? t("project_browser.archived") : object.label}
             </span>
-            <DirectoryMenu
+            {/* A project's record is archived with its project, never here. */}
+            {record.objectId !== "projects" && <DirectoryMenu
               trigger={
                 <Button
                   size="sm"
@@ -360,7 +361,7 @@ export function RecordDetail({
               >
                 {record.archivedAt ? t("back_office.restore_record") : t("back_office.archive_record")}
               </Dropdown.ActionItem>
-            </DirectoryMenu>
+            </DirectoryMenu>}
           </div>
         </>
       )}

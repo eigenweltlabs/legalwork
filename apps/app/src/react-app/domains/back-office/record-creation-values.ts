@@ -23,7 +23,8 @@ export function quickCreateFieldIds(object: BackOfficeObject): string[] {
 }
 
 export function creatableRecordObject(state: BackOfficeState | undefined, objectId?: string) {
-  if (!state?.directoryId || !state.permissions.edit || !objectId || isInternalBackOfficeObject(objectId)) return undefined;
+  // A project's record is made with its project (New project), never on its own.
+  if (!state?.directoryId || !state.permissions.edit || !objectId || isInternalBackOfficeObject(objectId) || objectId === "projects") return undefined;
   if (!state.permissions.finance && ["feeAgreements", "billingItems", "invoices"].includes(objectId)) return undefined;
   return state.model.objects.find(object => object.id === objectId && !object.archived && !object.fields.some(field => field.required && field.visibility === "finance" && !state.permissions.finance));
 }

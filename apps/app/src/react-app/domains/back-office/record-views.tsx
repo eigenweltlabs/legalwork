@@ -49,7 +49,7 @@ type Props = {
     record: BackOfficeRecord,
     values: Record<string, BackOfficeValue>,
   ) => Promise<void>;
-  onCreate: (values?: Record<string, BackOfficeValue>) => void;
+  onCreate?: (values?: Record<string, BackOfficeValue>) => void;
 };
 
 function Property({
@@ -236,8 +236,8 @@ export function RecordList(props: Props) {
           <Title record={record} onOpen={props.onOpen} localOnly={props.localIds?.has(record.id)} />
         </ListItem>
       ))}
-      {props.editable && (
-        <button className="bo-add-row" onClick={() => props.onCreate()}>
+      {props.editable && props.onCreate && (
+        <button className="bo-add-row" onClick={() => props.onCreate?.()}>
           <Plus size={14} />
           {t("back_office.add_new")}
         </button>
@@ -315,10 +315,10 @@ export function RecordKanban(props: Props & { field: BackOfficeField }) {
                 drag={drag}
               />
             ))}
-            {props.editable && (
+            {props.editable && props.onCreate && (
               <button
                 className="bo-add-row"
-                onClick={() => props.onCreate({ [field.id]: group.value })}
+                onClick={() => props.onCreate?.({ [field.id]: group.value })}
               >
                 <Plus size={14} />
                 {t("back_office.new")}
@@ -502,12 +502,12 @@ export function RecordCalendar({
               aria-label={day.toLocaleDateString(locale)}
             >
               <header>
-                {dateEditable && (
+                {dateEditable && props.onCreate && (
                   <button
                     aria-label={t("back_office.create_on_date", { date: key })}
                     onClick={() =>
                       field &&
-                      props.onCreate({
+                      props.onCreate?.({
                         [dateField]: moveCalendarDate(null, field, key),
                       })
                     }

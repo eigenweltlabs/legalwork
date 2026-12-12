@@ -5,6 +5,7 @@ import { TimesheetWorkspace, type InvoiceRegister } from "./timesheet-workspace"
 import { NativeTable } from "./native-table";
 import { nativeKind, nativeModel } from "./native-model";
 import { NativeBacklinks } from "./native-backlinks";
+import { RecordProjects } from "./record-projects";
 import { toast } from "@/components/ui/sonner";
 import { RecordCreationProvider } from "./record-creation-context";
 import { RecordFilesProvider } from "./record-files";
@@ -542,7 +543,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   {object.plural}
                 </h1>
                 <div className="bo-object-actions">
-                  <Button
+                  {object.id !== "projects" && <Button
                     size="sm"
                     variant="solid"
                     color="accent"
@@ -551,7 +552,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                     disabled={!data.permissions.edit}
                   >
                     {embeddedObject === "invoices" ? t("timesheets.invoice_record_add") : t("welcome.project_create")}
-                  </Button>
+                  </Button>}
                   <DirectoryMenu
                     open={more}
                     onOpenChange={setMore}
@@ -608,7 +609,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 userId={data.permissions.userId}
                 onSave={save}
                 onOpen={openRecord}
-                onCreate={(values) => void beginCreate(values)}
+                // A project's record comes and goes with its project: New project and the project list.
+                onCreate={object.id === "projects" ? undefined : (values) => void beginCreate(values)}
                 onSaveView={saveView}
                 archived={archived}
                 onArchivedChange={setArchived}
@@ -687,6 +689,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                     directory: data.directoryId,
                   })}>{t("timeWorkspace.guidelines")}</Link>}</div>
                 )}
+                {["matters", "clients", "projects"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} />}
                 <NativeBacklinks client={client} state={data} id={detail.id}/>
               </>}
             </RecordDetail>
