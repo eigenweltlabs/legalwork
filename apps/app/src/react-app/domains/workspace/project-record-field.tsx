@@ -17,6 +17,7 @@ import { BackOfficeTheme, DirectoryEditorPopup } from "../back-office/twenty-con
 import { projectFieldLabel } from "./project-defaults-store";
 import { CellEditor } from "../back-office/cell-editor";
 import { displayBackOfficeObject } from "../back-office/labels";
+import { addsFollowedMatter, useMatterAddition } from "../back-office/matter-addition";
 
 export function useProjectBackOffice(client?: LegalworkServerClient | null) {
   const cache = useQueryClient();
@@ -34,8 +35,10 @@ export function projectReferenceObjects(data: ReturnType<typeof useProjectBackOf
 type RecordField = Extract<ProjectField, { type: "backoffice" }>;
 type SaveReference = (value: ProjectRecordReference | null, previousSelection?: string[]) => Promise<void>;
 
-export function ProjectRecordField({ field, client, onSave }: {
+export function ProjectRecordField({ field, client, onSave, projectId }: {
   field: RecordField; client?: LegalworkServerClient | null; onSave: SaveReference;
+  /** The project's id, on Project Home: adding a matter to a project that follows its matters asks first. */
+  projectId?: string | null;
 }) {
   const directory = useProjectBackOffice(client), navigate = useNavigate();
   const data = directory.data, object = projectReferenceObjects(data).find(object => object.id === field.objectId);
@@ -51,7 +54,10 @@ export function ProjectRecordField({ field, client, onSave }: {
     setEdit(current => ({ field, directoryId, onSave, version: (current?.version ?? 0) + 1 }));
     setError("");
   };
+  const matterAddition = useMatterAddition();
   const persist = async (save: SaveReference, value: ProjectRecordReference | null, previous?: string[]) => {
+    const project = projectId ? data?.records.find(record => record.id === projectId) : undefined;
+    if (field.objectId === "matters" && addsFollowedMatter(project, value?.recordIds ?? []) && !await matterAddition.confirm()) { setEdit(null); return; }
     saving.current = true; setBusy(true); setError("");
     try { await save(value, previous); }
     finally { saving.current = false; setBusy(false); }
@@ -98,5 +104,6 @@ export function ProjectRecordField({ field, client, onSave }: {
         /></div>
       </DirectoryEditorPopup></Popover.Positioner></Popover.Portal>}
     </Popover.Root>
+    {matterAddition.dialog}
   </BackOfficeTheme></RecordCreationProvider>;
 }

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Radio, RadioGroup } from "twenty-ui/primitives/input";
+import { Switch } from "@/components/ui/switch";
 import {
   z,
   BackOfficeAccessRuleSchema,
@@ -15,7 +16,7 @@ import { DirectoryDialog, DirectorySelect } from "./twenty-controls";
 import { displayBackOfficeObject } from "./labels";
 import { followKey, followOptions, inSentence, ruleText } from "./record-sharing";
 
-const RuleStateSchema = z.object({ objectId: z.string(), revision: z.number(), rule: BackOfficeAccessRuleSchema, explicit: z.boolean(), canChange: z.boolean() });
+const RuleStateSchema = z.object({ objectId: z.string(), revision: z.number(), rule: BackOfficeAccessRuleSchema, explicit: z.boolean(), canChange: z.boolean(), createProjects: z.boolean().optional() });
 type ApplyResult = z.infer<typeof BackOfficeAccessRuleApplyResultSchema>;
 const CHOICES: BackOfficeAccessRule["newRecords"][] = ["everyone", "creator", "linked"];
 
@@ -52,15 +53,15 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
   if (!data) return state.isError ? <p className="bo-muted">{failure(state.error)}</p> : null;
   const rule = data.rule;
 
-  const change = async (next: BackOfficeAccessRule) => {
+  const change = async (next: { rule: BackOfficeAccessRule } | { createProjects: boolean }) => {
     setSaving(true);
     setError("");
     setApplied(null);
     try {
       cache.setQueryData(key, RuleStateSchema.parse(await client.backOffice(`/objects/${encodeURIComponent(object.id)}/access-rule`, {
-        method: "PUT", team, body: { revision: data.revision, rule: next },
+        method: "PUT", team, body: { revision: data.revision, ...next },
       })));
-      setChoosingLink(false);
+      if ("rule" in next) setChoosingLink(false);
       await onChanged();
     } catch (cause) {
       setError(failure(cause));
@@ -75,7 +76,7 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
     setApplied(null);
     if (newRecords === "linked") { if (rule.newRecords !== "linked") setChoosingLink(true); return; }
     setChoosingLink(false);
-    if (newRecords !== rule.newRecords) void change({ newRecords, ...(rule.follow ? { follow: rule.follow } : {}) });
+    if (newRecords !== rule.newRecords) void change({ rule: { newRecords, ...(rule.follow ? { follow: rule.follow } : {}) } });
   };
   const apply = async (confirmed: boolean) => {
     setApplying(current => ({ preview: current?.preview ?? null, error: "", busy: true }));
@@ -112,7 +113,7 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
               options={options.map(option => ({ value: followKey(option.follow), label: option.label }))}
               onChange={value => {
                 const follow = options.find(option => followKey(option.follow) === value)?.follow;
-                if (follow) void change({ newRecords: "linked", follow });
+                if (follow) void change({ rule: { newRecords: "linked", follow } });
               }} />
           ) : null}
           <p className="bo-muted">{t("back_office.access.new_only", { plural })}</p>
@@ -131,6 +132,17 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
           <p className="bo-muted">{t("back_office.access.admin_decides")}</p>
         </>
       )}
+      {data.createProjects !== undefined ? (
+        // Matters only: a project record with every new matter (docs/back-office.md, "Automatic projects").
+        <div className="space-y-1 pt-2">
+          <label className="flex items-center justify-between gap-3">
+            <span>{t("back_office.access.create_projects")}</span>
+            <Switch aria-label={t("back_office.access.create_projects")} checked={data.createProjects} disabled={saving || !data.canChange}
+              onCheckedChange={createProjects => void change({ createProjects })} />
+          </label>
+          <p className="bo-muted">{t(data.canChange ? "back_office.access.create_projects_hint" : "back_office.access.create_projects_admin")}</p>
+        </div>
+      ) : null}
       {error ? <p className="bo-error" role="alert">{error}</p> : null}
       {applying ? (
         <DirectoryDialog title={t("back_office.access.apply_title", { plural })} onClose={() => setApplying(null)}>

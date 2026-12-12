@@ -65,7 +65,7 @@ const client = {
       applied.push(Reflect.get(body, "apply"));
       return { changed: 3, privateToOthers: 1, applied: Reflect.get(body, "apply") };
     }
-    if (rule && options?.method === "PUT") store.saveModel("firm", actor, modelWithAccessRule(store.model("firm"), rule[1], Reflect.get(body, "rule")), Reflect.get(body, "revision"));
+    if (rule && options?.method === "PUT") store.saveModel("firm", actor, modelWithAccessRule(store.model("firm"), rule[1], { rule: Reflect.get(body, "rule"), createProjects: Reflect.get(body, "createProjects") }), Reflect.get(body, "revision"));
     if (rule) return accessRuleState(store, "firm", actor, rule[1]);
     throw new Error(`Unexpected request ${path}`);
   },
@@ -211,6 +211,19 @@ try {
   await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={ruled} onChanged={async () => {}} />);
   assert.ok(text().includes("A firm administrator decides this.") && text().includes("The people of a linked record: the matters that name this client"), text());
   assert.equal(document.querySelector('[role="radio"]'), null);
+  // Matters' Settings: the switch for a project with every new matter, off until a firm admin turns it on.
+  const mattersObject = () => { const found = store.model("firm").objects.find(object => object.id === "matters"); assert.ok(found); return found; };
+  await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={mattersObject()} onChanged={async () => {}} />);
+  const projectSwitch = () => { const found = document.querySelector<HTMLElement>('[aria-label="Create a project with every new matter"]'); assert.ok(found, text().slice(-600)); return found; };
+  assert.equal(projectSwitch().getAttribute("aria-checked"), "false");
+  assert.ok(projectSwitch().hasAttribute("disabled") || projectSwitch().getAttribute("aria-disabled") === "true" || projectSwitch().hasAttribute("data-disabled"), "A member does not change it");
+  assert.ok(text().includes("A firm administrator decides whether new matters get a project."));
+  actor = admin;
+  await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={mattersObject()} onChanged={async () => {}} />);
+  await click(projectSwitch());
+  assert.equal(mattersObject().createProjects, true);
+  assert.equal(projectSwitch().getAttribute("aria-checked"), "true");
+  assert.equal(document.querySelector('[aria-label="Create a project with every new matter"]') && store.model("firm").objects.filter(object => object.createProjects).length, 1);
   // In Data model the type stays open on its Settings while its rule changes.
   actor = admin; scope = "local";
   await render(<BackOfficePage client={client} />, "/back-office/data-model");

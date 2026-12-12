@@ -23,6 +23,7 @@ const { createLegalworkServerClient } = await import("../../src/app/lib/legalwor
 const { BackOfficePage } = await import("../../src/react-app/domains/back-office/back-office-page");
 const { ProjectRecordValues } = await import("../../src/react-app/domains/workspace/project-record-values");
 const { ProjectMatterClients } = await import("../../src/react-app/domains/workspace/project-matter-clients");
+const { ProjectProperties } = await import("../../src/react-app/domains/workspace/project-properties");
 const { setLocale } = await import("../../src/i18n");
 setLocale("en");
 
@@ -34,17 +35,24 @@ const matter = store.saveRecord("local", actor, { objectId: "matters", revision:
 const here = store.saveRecord("local", actor, { id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Kündigung", matters: [matter.id] } });
 const elsewhere = store.saveRecord("local", actor, { id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Vergleich", matters: [matter.id] } });
 const workspaces = new Map([[here.id, "ws_here"]]);
+let saves = 0;
+const opened: string[] = [];
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
+  openRecordProject: async ({ projectId }: { projectId: string }) => { opened.push(projectId); workspaces.set(projectId, "ws_opened"); return { items: [], activeId: "ws_opened" }; },
   backOffice: async (path: string, options?: { body?: unknown }) => {
     if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"), records: store.records("local", actor), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
     if (path.startsWith("/linked-projects/")) {
       const id = path.slice("/linked-projects/".length), record = store.raw("local", id);
       const projects = record?.objectId === "projects" ? [record] : store.records("local", actor, "projects").filter(project => Array.isArray(project.values.matters) && project.values.matters.includes(id));
-      return { projects: projects.map(project => ({ id: project.id, name: String(project.values.name), workspaceId: workspaces.get(project.id) ?? null })) };
+      return { projects: projects.map(project => ({ id: project.id, name: String(project.values.name), workspaceId: workspaces.get(project.id) ?? null, canOpen: !workspaces.has(project.id) && project.id !== elsewhere.id })),
+        ...(record?.objectId === "matters" ? { work: [
+          { kind: "deadline", id: "d1", title: "Berufungsfrist", date: "2099-01-01", workspaceId: "ws_here", project: "Kündigung" },
+          { kind: "task", id: "t1", title: "Klage prüfen", date: null, workspaceId: "ws_here", project: "Kündigung" },
+        ] } : {}) };
     }
     if (path.startsWith("/native-linked/")) return { links: [] };
-    if (path === "/records" && options?.body) return { record: store.saveRecord("local", actor, options.body) };
+    if (path === "/records" && options?.body) { saves++; return { record: store.saveRecord("local", actor, options.body) }; }
     throw new Error(`Unexpected request ${path}`);
   },
 };
@@ -70,6 +78,15 @@ try {
   assert.ok(panel().includes("Projects"), panel());
   assert.ok(panel().includes("Kündigung") && panel().includes("Vergleich"), panel());
   assert.ok(panel().includes("Not on this computer"));
+  // Under Tasks and deadlines: the work of its project here, each naming it; the one not here in one line.
+  assert.ok(panel().includes("Berufungsfrist") && panel().includes("Kündigung · 2099-01-01"), panel());
+  assert.ok(panel().includes("Not on this computer: Vergleich"), panel());
+  await click("Klage prüfen");
+  assert.equal(location(), "/workspace/ws_here/tasks");
+  await render(`/back-office/matters?record=${matter.id}`);
+  await click("Berufungsfrist");
+  assert.equal(location(), "/workspace/ws_here/calendar");
+  await render(`/back-office/matters?record=${matter.id}`);
   await click("Kündigung");
   assert.equal(location(), "/workspace/ws_here/project");
   await render(`/back-office/matters?record=${matter.id}`);
@@ -85,6 +102,50 @@ try {
   await render(`/back-office/projects?record=${here.id}`);
   await click("Open project");
   assert.equal(location(), "/workspace/ws_here/project");
+
+  // A project not here that I may edit: Open project sets it up here and shows it.
+  const automatic = store.saveRecord("local", actor, { id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Automatisch", matters: [matter.id] }, sharing: { entries: [], follows: true } });
+  await act(async () => cache.invalidateQueries({ queryKey: ["back-office"] }));
+  await render(`/back-office/projects?record=${automatic.id}`);
+  await click("Open project");
+  assert.deepEqual(opened, [automatic.id]);
+  assert.equal(location(), "/workspace/ws_opened/project");
+
+  // Another matter for a project that follows its matters asks first; Cancel keeps it as it was.
+  const other = store.saveRecord("local", actor, { objectId: "matters", revision: 0, values: { name: "Zweite Akte" } });
+  await act(async () => cache.invalidateQueries({ queryKey: ["back-office"] }));
+  await render(`/back-office/projects?record=${automatic.id}`);
+  const matterField = (projectId: string) => ({ id: "matter", label: "Matters", type: "backoffice" as const, objectId: "matters", multiple: true, value: { directoryId: "local:fixture", recordIds: [matter.id] } });
+  const added: unknown[] = [];
+  const addMatter = async (projectId: string) => {
+    await render("/workspace/ws_opened/project", <ProjectProperties client={client} projectId={projectId} fields={[matterField(projectId)]} onSave={async (_id, value) => { added.push(value); }} />);
+    await click("Edit Matters: Acme ./. Beta");
+    const search = [...document.querySelectorAll<HTMLInputElement>("input")].find(item => item.getAttribute("aria-label")?.startsWith("Search"));
+    assert.ok(search, text().slice(-800));
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set; assert.ok(setter);
+      search.focus(); setter.call(search, "Zweite"); search.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await act(async () => search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    for (let wait = 0; wait < 3; wait++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  };
+  // Project Home: a project that follows its matters asks once; Cancel saves nothing, Add matter saves it.
+  await addMatter(automatic.id);
+  assert.ok(text().includes("Add another matter?"), text().slice(-800));
+  await click("Cancel");
+  assert.deepEqual(added, []);
+  await addMatter(automatic.id);
+  await click("Add matter");
+  assert.deepEqual(added, [{ directoryId: "local:fixture", recordIds: [matter.id, other.id] }]);
+  // One that does not follow: no question.
+  await addMatter(here.id);
+  assert.ok(!text().includes("Add another matter?"));
+  assert.equal(added.length, 2);
+  // Removing a matter: no question.
+  await render("/workspace/ws_opened/project", <ProjectProperties client={client} projectId={automatic.id} fields={[{ ...matterField(automatic.id), value: { directoryId: "local:fixture", recordIds: [matter.id, other.id] } }]} onSave={async (_id, value) => { added.push(value); }} />);
+  await click("Remove Zweite Akte from Matters");
+  assert.ok(!text().includes("Add another matter?"));
+  assert.deepEqual(added.at(-1), { directoryId: "local:fixture", recordIds: [matter.id] });
 
   // A field the firm adds to the projects type shows on Project Home and is saved in the record.
   const model = store.model("local");

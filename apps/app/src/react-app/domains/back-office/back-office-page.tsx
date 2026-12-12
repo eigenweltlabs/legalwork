@@ -5,7 +5,8 @@ import { TimesheetWorkspace, type InvoiceRegister } from "./timesheet-workspace"
 import { NativeTable } from "./native-table";
 import { nativeKind, nativeModel } from "./native-model";
 import { NativeBacklinks } from "./native-backlinks";
-import { RecordProjects } from "./record-projects";
+import { MatterProjectWork, RecordProjects } from "./record-projects";
+import { addsFollowedMatter, useMatterAddition } from "./matter-addition";
 import { RecordShareButton } from "./record-sharing";
 import { toast } from "@/components/ui/sonner";
 import { RecordCreationProvider } from "./record-creation-context";
@@ -114,6 +115,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const [draft, setDraft] = useState<BackOfficeRecord | null>(null);
   const [focusNameId, setFocusNameId] = useState<string | null>(null);
   const creations = useRef(new Map<string, Promise<BackOfficeRecord>>());
+  const matterAddition = useMatterAddition();
   const [collision, setCollision] = useState<{
     current: BackOfficeRecord; fields: string[]; proposed: Record<string, BackOfficeValue>;
     decide: (useMine: boolean) => void;
@@ -277,6 +279,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
         return;
       }
     }
+    if (addsFollowedMatter(base, values.matters) && !await matterAddition.confirm()) { void refresh(); return; }
     for (;;) {
       const expectedValues = Object.fromEntries(Object.keys(values).map(id => [id, base.values[id] ?? null]));
       try {
@@ -629,6 +632,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               <Button size="sm" variant="solid" onClick={() => viewConflict.decide(true)}>{t("back_office.conflict.apply")}</Button>
             </div>
           </DirectoryDialog>}
+          {matterAddition.dialog}
           {collision && data && (
             <DirectoryDialog title={t("back_office.conflict.title")} onClose={() => collision.decide(false)}>
               <div className="bo-form">
@@ -697,6 +701,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 )}
                 {["matters", "clients", "projects"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} />}
                 <NativeBacklinks client={client} state={data} id={detail.id}/>
+                {detail.objectId === "matters" && <MatterProjectWork client={client} state={data} record={detail} />}
               </>}
             </RecordDetail>
           )}
