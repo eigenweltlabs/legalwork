@@ -2,6 +2,7 @@
 // "Project records"). The record holds the project's details; `.legalwork/project.json`
 // keeps the field definitions, the details that have no place in the firm-wide type,
 // and a copy of the record's values, which older code paths and project sync read.
+import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField } from "@legalwork/types/workspace";
 import { ensureProjectId, readProjectDetails, updateProjectDetails } from "../project-store.js";
@@ -153,7 +154,8 @@ function queued<T>(workspace: WorkspaceInfo, run: () => Promise<T>): Promise<T> 
 export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo, created: { templateId?: unknown } = {}): Promise<ProjectDetails> {
   return queued(workspace, async () => {
     const details = await readProjectDetails(workspace.path);
-    if (!isProject(workspace)) return details;
+    // A folder out of reach (a disconnected drive) is left alone: it gets its id when it is back.
+    if (!isProject(workspace) || !(await stat(workspace.path).then(entry => entry.isDirectory(), () => false))) return details;
     try {
       const identified = await ensureProjectId(workspace.path);
       return await reconcile(config, workspace, identified, created) ?? identified;
