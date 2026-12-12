@@ -46,3 +46,12 @@ test("a folder on a drive reads from that drive, a colleague's where this comput
   expect(folderDrive([nextcloud], { ...folder, kind: "cloud", remote })).toBe(nextcloud);
   expect(folderDrive([nextcloud], { ...folder, kind: "cloud", remote: { ...remote, connectionId: "sharepoint", connectionName: "SharePoint" } })).toBeUndefined();
 });
+
+test("a folder in a tresor synced to a folder of its choice reads from Tresorit, by its path there", () => {
+  const tresorit = { id: "disk:tr", name: "Tresorit", kind: "disk" as const, writable: true, localPath: "/Users/ben/Library/CloudStorage/Tresorit-Ben", service: "Tresorit" };
+  const synced = { id: crypto.randomUUID(), name: "Acme", shared: true, state: "ready" as const, kind: "local" as const, path: "/Users/ben/Akten/Mandate/Acme", location: ["Mandate", "Acme"], service: "Tresorit" };
+  expect(folderDrive([tresorit], synced)).toBe(tresorit);
+  expect(folderPlace(synced, tresorit)).toBe("Tresorit › Mandate");
+  expect(folderPlace(synced)).toBe("Tresorit › Mandate");
+  expect(onlyHere([tresorit], synced)).toBe(false);
+});

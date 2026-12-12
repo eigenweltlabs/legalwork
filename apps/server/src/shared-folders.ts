@@ -200,8 +200,10 @@ export function sharedFolderCandidates(folder: ProjectSharedFolder, places: Plac
   const wanted = segments(folder.path);
   if (folder.kind === "cloud") {
     // The path inside the service is the same everywhere; a sync app may start at its first folder (one SharePoint library).
-    return places.clouds.filter(({ service }) => sameService(service, folder.service)).flatMap(({ root }) => [paths.join(root, ...wanted),
-      ...(wanted.length > 1 && paths.basename(root).toLowerCase() === wanted[0].toLowerCase() ? [paths.join(root, ...wanted.slice(1))] : [])]);
+    return places.clouds.filter(({ service }) => sameService(service, folder.service)).flatMap(({ root, path }) => path
+      // A folder synced on its own holds only what is inside it.
+      ? wanted[0]?.toLowerCase() === path.toLowerCase() ? [paths.join(root, ...wanted.slice(1))] : []
+      : [paths.join(root, ...wanted), ...(wanted.length > 1 && paths.basename(root).toLowerCase() === wanted[0].toLowerCase() ? [paths.join(root, ...wanted.slice(1))] : [])]);
   }
   const candidates = places.mounts.flatMap(({ share, root }) => {
     const base = segments(share.path);

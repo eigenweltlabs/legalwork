@@ -90,8 +90,9 @@ export function isDriveFolder(folder: Pick<ProjectFolder, "kind" | "remote">): b
 }
 
 /** The drive a project's folder is on: its own path's, or for a colleague's, where this computer has it or else its service's here. */
-export function folderDrive(drives: StorageRoot[], folder: Pick<ProjectFolderStatus, "kind" | "path" | "localPath" | "remote">): StorageRoot | undefined {
-  if (folder.kind === "local") return driveOf(drives, folder.path);
+export function folderDrive(drives: StorageRoot[], folder: Pick<ProjectFolderStatus, "kind" | "path" | "localPath" | "remote" | "service">): StorageRoot | undefined {
+  // One a sync app syncs on its own folder here (a tresor): that app's drive.
+  if (folder.kind === "local") return driveOf(drives, folder.path) ?? (folder.service ? drives.find((drive) => drive.service === folder.service) : undefined);
   if (!isDriveFolder(folder)) return undefined;
   return driveOf(drives, folder.localPath) ?? drives.find((drive) => drive.service === folder.remote?.connectionName);
 }
@@ -273,9 +274,12 @@ function PlaceBrowser(props: {
   const use = () => {
     if (!usable) return;
     if (place.kind === "drive" && chosen && place.root.localPath) {
-      // A folder on this computer, where the drive or sync app keeps it.
+      // A folder on this computer, where the drive or sync app keeps it. One a link in the drive leads elsewhere
+      // is where it really is: a synced tresor's own folder, not Tresorit Drive's online copy.
       const separator = place.root.localPath.includes("\\") ? "\\" : "/";
-      const folder = { ...computerFolder([place.root.localPath.replace(/[\\/]+$/, ""), ...chosen.path.split("/")].join(separator)), location: parents };
+      const root = place.root.localPath.replace(/[\\/]+$/, "");
+      const elsewhere = info?.localPath && info.localPath !== root && !info.localPath.startsWith(root + separator) ? info.localPath : undefined;
+      const folder = { ...computerFolder(elsewhere ?? [root, ...chosen.path.split("/")].join(separator)), name: chosen.name, location: parents };
       // A drive found here, not added yet: offered for every project first.
       if (place.root.kind === "disk") setOffer(folder);
       else props.onPick(folder);

@@ -504,7 +504,7 @@ export function registerStorageRoutes({
     if (firm) {
       const { storage, adapter } = await legalStorageHere();
       await storage.patchFolder(await legalStorageFolder(adapter, path), { record: record ? { kind: record.objectId === "matters" ? "matter" : "client", id: record.recordId } : null });
-    } else if (connection?.config.kind === "drive") await writeFolderLink(await folderInside(await driveFolderHere(connection.config.place), storagePath(path)), record);
+    } else if (connection?.config.kind === "drive") await writeFolderLink(await folderInside(await driveFolderHere(connection.config.place), storagePath(path), driveService(connection.config.place)), record);
     else await writeFolderLink(await driveFolder(ctx.params.storageId, storagePath(path)), record);
     return jsonResponse({ ok: true });
   });
