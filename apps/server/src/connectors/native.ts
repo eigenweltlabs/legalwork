@@ -21,9 +21,9 @@ export function nativePagePath(value: string, origin: string, path: string) {
   return `${url.pathname}${url.search}`;
 }
 
-export async function boundedDownload(response: Response) {
-  const tooLarge = () => new ApiError(413, "connector_file_too_large", "This file exceeds the 20 MB connector download limit.");
-  if (Number(response.headers.get("Content-Length")) > MAX_CONNECTOR_DOWNLOAD) {
+export async function boundedDownload(response: Response, limit = MAX_CONNECTOR_DOWNLOAD) {
+  const tooLarge = () => new ApiError(413, "connector_file_too_large", `This file exceeds the ${limit / 1024 / 1024} MB connector download limit.`);
+  if (Number(response.headers.get("Content-Length")) > limit) {
     await response.body?.cancel(); throw tooLarge();
   }
   if (!response.body) return { dataBase64: "", size: 0, mimeType: response.headers.get("Content-Type") };
@@ -35,7 +35,7 @@ export async function boundedDownload(response: Response) {
       const chunk = await reader.read();
       if (chunk.done) break;
       size += chunk.value.byteLength;
-      if (size > MAX_CONNECTOR_DOWNLOAD) { await reader.cancel(); throw tooLarge(); }
+      if (size > limit) { await reader.cancel(); throw tooLarge(); }
       chunks.push(chunk.value);
     }
   } finally { reader.releaseLock(); }

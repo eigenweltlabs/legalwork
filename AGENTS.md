@@ -49,6 +49,12 @@ If you cannot run tests or capture the video, say so explicitly and explain why,
 
 - Never use `any`, typecasts, or `as`, unless 100% necessary or specifically instructed.
 
+### Windows
+
+- Call Windows APIs directly through the Koffi layer in `apps/server/src/windows-native` (registry, certificates, crypto, files, windows, COM). Do not start PowerShell, `cmd` or a compiled helper to read or change Windows state.
+- Run calls that can block (a PIN or password prompt, COM calls into other processes) off the main thread: Koffi's `.async` or a worker thread.
+- PowerShell is fine for running the user's own commands and for test setup.
+
 ### Package Managers
 
 - Use pnpm.

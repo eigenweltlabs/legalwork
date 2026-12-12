@@ -99,7 +99,7 @@ export function windowsPathContains(root: string, path: string, env: NodeJS.Proc
   return target === base || target.startsWith(`${base}\\`);
 }
 
-function hresultError(operation: string, code: number): Error {
+export function hresultError(operation: string, code: number): Error {
   return Object.assign(new Error(`${operation} failed with HRESULT 0x${(code >>> 0).toString(16).padStart(8, "0")}`), { code });
 }
 
