@@ -10,6 +10,7 @@ import { requireRole } from "../../../projects/access.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, replaceMembers, requestedMembers } from "../../../projects/sharing.ts";
 import {
   assertProjectSharing,
+  assertProjectSync,
   dropUnreviewedDocuments,
   fileCategory,
   loadVisibleProject,
@@ -76,6 +77,7 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await assertProjectSync(caller);
     const id = parseOrThrow(UuidSchema, (await params).id, "project id");
     const rawBody = await readIntakeJson(req);
     const body = parseOrThrow(PatchSchema, rawBody, "project patch");
@@ -238,6 +240,7 @@ async function GETWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    await assertProjectSync(caller);
     const project = await loadVisibleProject(caller, parseOrThrow(UuidSchema, (await params).id, "project id"));
     if (project === null) throw new IntakeError(404, "not_found", "no such project");
     return intakeJson({ project: (await serializeProjects([project], caller))[0] });

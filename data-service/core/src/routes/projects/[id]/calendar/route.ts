@@ -7,7 +7,7 @@ import { intakeTasks, projectCalendarHistory, projectCalendars, projects } from 
 import { parseCalendar } from "../../../../calendar/ical.ts";
 import { CalendarItemSchema } from "../../../../calendar/schema.ts";
 import { projectVisible } from "../../../../projects/access.ts";
-import { loadVisibleProject, toScope } from "../../../../projects/wire.ts";
+import { assertProjectSync, loadVisibleProject, toScope } from "../../../../projects/wire.ts";
 import { withTenantRequest, resolveIntakeCaller } from "../../../../host/index.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../../http/errors.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../../http/request.ts";
@@ -17,6 +17,7 @@ type Context = { params: Promise<{ id: string }> };
 async function GETWithDatabase(req: Request, { params }: Context) {
   try {
     const caller = await resolveIntakeCaller(req); if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    await assertProjectSync(caller);
     const id = parseOrThrow(UuidSchema, (await params).id, "project id");
     const project = await loadVisibleProject(caller, id);
     if (!project || !toScope(project.scope).calendar) throw new IntakeError(404, "not_found", "no shared calendar");
@@ -29,6 +30,7 @@ const Body = z.strictObject({ items: z.array(z.strictObject({ data: CalendarItem
 async function POSTWithDatabase(req: Request, { params }: Context) {
   try {
     const caller = await resolveIntakeCaller(req); if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await assertProjectSync(caller);
     const id = parseOrThrow(UuidSchema, (await params).id, "project id"), body = parseOrThrow(Body, await readIntakeJson(req, 8 * 1024 * 1024), "calendar revisions");
     const result = await db.transaction(async tx => {
       const [project] = await tx.select().from(projects).where(and(eq(projects.id, id), projectVisible(caller))).for("update");

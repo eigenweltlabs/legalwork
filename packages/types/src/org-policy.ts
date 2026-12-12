@@ -217,6 +217,13 @@ export const orgPolicyDefinitions = {
     directoryEditors: z.array(z.string().min(1)).default([]), billingMembers: z.array(z.string().min(1)).default([]),
   }) },
   "sharing.projects": { section: "sharing", scope: "server", modes: enforced, schema: z.strictObject({ allow: z.boolean() }) },
+  /**
+   * Whether the firm's records (Back Office records and projects) are stored
+   * at the firm at all; on needs a subscription. Once set, it alone decides
+   * that for both, and `backOffice.sync.enabled` and `sharing.projects` are
+   * ignored. Unset, each follows its own key as before.
+   */
+  "records.sync": { section: "sharing", scope: "server", modes: enforced, schema: z.strictObject({ enabled: z.boolean() }) },
   "hub.whoCanShare": { section: "sharing", scope: "server", modes: enforced, schema: z.enum(["members", "admins"]) },
 
   /** Only false: admins may switch sharing off, never force it on. */
@@ -336,6 +343,13 @@ export function orgPolicySecretRefs(entries: OrgPolicyEntries): string[] {
 }
 
 /**
+ * Whether records sync with the firm: `on`; `off`, by the firm's policy; or
+ * `unsubscribed`, allowed but the firm has no active subscription.
+ */
+export const RecordSyncStateSchema = z.enum(["on", "off", "unsubscribed"]);
+export type RecordSyncState = z.infer<typeof RecordSyncStateSchema>;
+
+/**
  * GET /api/desktop/policy (desktop token): the policy as it applies to the
  * signed-in member. `revision` 0 means the firm has none. With
  * `If-None-Match: "<revision>"` an unchanged policy answers 304.
@@ -349,6 +363,8 @@ export const OrgPolicySnapshotSchema = z.object({
   updatedAt: z.string().nullable(),
   /** Parse with `parseOrgPolicyEntries`. */
   entries: z.unknown(),
+  /** Whether this member's records sync, per area, as the firm decided it. Older firms send none. */
+  recordSync: z.object({ backOffice: RecordSyncStateSchema, projects: RecordSyncStateSchema }).optional(),
 });
 export type OrgPolicySnapshot = Omit<z.infer<typeof OrgPolicySnapshotSchema>, "entries"> & { entries: OrgPolicyEntries };
 

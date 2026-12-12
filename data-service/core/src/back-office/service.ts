@@ -38,9 +38,9 @@ import {
   backOfficeRecords,
   projects,
 } from "../db/schema.ts";
-import { enforcedOrgPolicy } from "../org-policy/service.ts";
+import { getOrgPolicy } from "../org-policy/service.ts";
 import { projectVisible } from "../projects/access.ts";
-import { backOfficeSyncEnabled } from "./policy.ts";
+import { recordSync } from "./policy.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 
@@ -53,7 +53,7 @@ export async function directoryActor(
       "not_entitled",
       "Back Office sharing requires an active subscription.",
     );
-  if (!backOfficeSyncEnabled(await enforcedOrgPolicy(caller.orgId, "backOffice.sync"), true))
+  if (recordSync((await getOrgPolicy(caller.orgId)).entries, true).backOffice !== "on")
     throw new IntakeError(
       403,
       "forbidden",

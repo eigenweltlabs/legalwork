@@ -6,6 +6,7 @@ import { db } from "../../db/client.ts";
 import { projectFiles } from "../../db/schema.ts";
 import { chunkDownloadLinks } from "../storage.ts";
 import {
+  assertProjectSync,
   loadVisibleProject,
   pathKey,
   reviewedFor,
@@ -28,6 +29,7 @@ async function handleGET(req: Request, { params }: RouteParams, kind: SyncResour
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "transfer");
+    if (kind === "project") await assertProjectSync(caller);
     const id = parseOrThrow(UuidSchema, (await params).id, `${kind} id`);
     const project = await loadVisibleProject(caller, id, kind);
     if (project === null) throw new IntakeError(404, "not_found", `no such ${kind}`);

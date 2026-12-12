@@ -8,6 +8,7 @@ import { projectVisible } from "../../projects/access.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../projects/sharing.ts";
 import {
   assertProjectSharing,
+  assertProjectSync,
   checkedMemberIds,
   loadVisibleProject,
   MemberIdsSchema,
@@ -46,6 +47,7 @@ async function GETWithDatabase(req: Request) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    await assertProjectSync(caller);
     const params = new URL(req.url).searchParams;
     const query = parseOrThrow(
       QuerySchema,
@@ -121,6 +123,7 @@ async function POSTWithDatabase(req: Request) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await assertProjectSync(caller);
     const body = parseOrThrow(CreateSchema, await readIntakeJson(req), "project");
     const members = await requestedMembers(caller.orgId, caller.userId, body) ?? [];
 

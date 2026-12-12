@@ -1162,6 +1162,78 @@ describe("Legal storage and projects at the firm", () => {
     expect(await ok(await call("GET", `${items}?since=99`, colleague))).toMatchObject({ reset: true, seq: 4 });
   });
 
+  describe("one firm switch for record sync", () => {
+    const enforced = (value: unknown) => ({ mode: "enforced", value });
+    const backOfficeOff = enforced({ enabled: false, modelEditors: [], directoryEditors: [], billingMembers: [] });
+    const setPolicy = async (entries: Record<string, unknown>, bearer?: string) => {
+      const browser = bearer ?? await token(admin, { via: "browser" });
+      const { revision } = await ok<{ revision: number }>(await call("GET", "/api/org-policy", browser));
+      return call("PUT", "/api/org-policy", browser, { revision, entries });
+    };
+    type Snapshot = { entries: Record<string, { value: Record<string, unknown> } | undefined>; recordSync: unknown };
+    const desktop = async (bearer: string) => ok<Snapshot>(await call("GET", "/api/desktop/policy", bearer));
+    const unsubscribed = { plan: { entitled: false, features: ["admin_hub", "org_policies", "settings_presets"], adminDashboard: true } };
+    const create = (bearer: string, name: string) => call("POST", "/api/projects", bearer, { id: randomUUID(), name, scope, access: "members" });
+
+    it("unset: each area follows its old policy, as older desktops read it", async () => {
+      const owner = await token(admin), colleague = await token(member), shared = randomUUID();
+      await ok(await call("POST", "/api/projects", owner, { id: shared, name: "Shared before", scope, access: "members", members: [{ userId: member, role: "viewer" }] }), 201);
+      expect(await desktop(colleague)).toMatchObject({ recordSync: { backOffice: "on", projects: "on" }, entries: { "backOffice.sync": { value: { enabled: true } } } });
+      expect((await desktop(colleague)).entries["sharing.projects"]).toBeUndefined();
+
+      await ok(await setPolicy({ "sharing.projects": enforced({ allow: false }), "backOffice.sync": backOfficeOff }));
+      expect(await desktop(colleague)).toMatchObject({ recordSync: { backOffice: "off", projects: "on" },
+        entries: { "sharing.projects": { value: { allow: false } }, "backOffice.sync": { value: { enabled: false } } } });
+      expect((await call("GET", "/api/back-office", colleague)).status).toBe(403);
+      // sharing.projects stops new projects at the firm; what is shared stays shared.
+      expect(await read(await create(owner, "New"))).toMatchObject({ code: "org_policy_sharing_disabled" });
+      await ok(await call("GET", `/api/projects/${shared}`, colleague));
+
+      await ok(await setPolicy({ "sharing.projects": enforced({ allow: true }) }));
+      expect((await desktop(colleague)).recordSync).toEqual({ backOffice: "on", projects: "on" });
+      await ok(await create(owner, "New"), 201);
+    });
+
+    it("on: it alone decides, and the old keys say what applies", async () => {
+      const owner = await token(admin), colleague = await token(member);
+      await ok(await setPolicy({ "records.sync": enforced({ enabled: true }), "sharing.projects": enforced({ allow: false }), "backOffice.sync": backOfficeOff }));
+      const snapshot = await desktop(colleague);
+      expect(snapshot.recordSync).toEqual({ backOffice: "on", projects: "on" });
+      expect(snapshot.entries["records.sync"]).toMatchObject({ value: { enabled: true } });
+      expect(snapshot.entries["sharing.projects"]).toBeUndefined();
+      expect(snapshot.entries["backOffice.sync"]).toMatchObject({ value: { enabled: true, directoryEditors: [member] } });
+      await ok(await call("GET", "/api/back-office", colleague));
+      const shared = randomUUID();
+      await ok(await call("POST", "/api/projects", owner, { id: shared, name: "Shared", scope, access: "org" }), 201);
+      await ok(await call("GET", `/api/projects/${shared}`, colleague));
+    });
+
+    it("off: no record at the firm, not even a private project; its owner may still stop one", async () => {
+      const owner = await token(admin), colleague = await token(member), shared = randomUUID();
+      await ok(await call("POST", "/api/projects", owner, { id: shared, name: "Shared before", scope, access: "members", members: [{ userId: member, role: "viewer" }] }), 201);
+      await ok(await setPolicy({ "records.sync": enforced({ enabled: false }), "sharing.projects": enforced({ allow: true }) }));
+      expect(await desktop(colleague)).toMatchObject({ recordSync: { backOffice: "off", projects: "off" },
+        entries: { "sharing.projects": { value: { allow: false } }, "backOffice.sync": { value: { enabled: false, directoryEditors: [] } } } });
+      expect((await call("GET", "/api/back-office", colleague)).status).toBe(403);
+      for (const path of ["/api/projects", `/api/projects/${shared}`, `/api/projects/${shared}/files`, `/api/projects/${shared}/items`, `/api/projects/${shared}/folders`, `/api/projects/${shared}/calendar`])
+        expect(await read(await call("GET", path, colleague)), path).toMatchObject({ code: "org_policy_sharing_disabled" });
+      expect(await read(await create(owner, "Private"))).toMatchObject({ code: "org_policy_sharing_disabled" });
+      expect(await read(await call("PATCH", `/api/projects/${shared}`, owner, { name: "Renamed" }))).toMatchObject({ code: "org_policy_sharing_disabled" });
+      await ok(await call("DELETE", `/api/projects/${shared}`, owner));
+    });
+
+    it("can be turned on only with a subscription", async () => {
+      const browser = await token(admin, { via: "browser", ...unsubscribed });
+      expect(await read(await setPolicy({ "records.sync": enforced({ enabled: true }) }, browser))).toMatchObject({ code: "records_sync_needs_subscription" });
+      await ok(await setPolicy({ "records.sync": enforced({ enabled: false }) }, browser));
+      await ok(await setPolicy({ "records.sync": enforced({ enabled: true }) }));
+      // Already on, a firm whose subscription lapsed still saves its other settings.
+      await ok(await setPolicy({ "records.sync": enforced({ enabled: true }), "recorder.allow": enforced(false) }, browser));
+      expect(await desktop(await token(member, unsubscribed))).toMatchObject({ recordSync: { backOffice: "unsubscribed" }, entries: { "backOffice.sync": { value: { enabled: false } } } });
+      expect(await read(await call("GET", "/api/back-office", await token(member, unsubscribed)))).toMatchObject({ code: "not_entitled" });
+    });
+  });
+
   it("keeps the folders a project shares, in order; projects sit in no folder", async () => {
     const owner = await token(admin), colleague = await token(member);
     const project = randomUUID();
