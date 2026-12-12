@@ -57,6 +57,11 @@
       "id": "back-office-record-sharing",
       "guide": "back-office.md",
       "source": "apps/app/src/react-app/domains/back-office/record-sharing.tsx"
+    },
+    {
+      "id": "back-office-matter-addition",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/matter-addition.tsx"
     }
   ],
   "panels": [
@@ -154,6 +159,11 @@
       "id": "back-office-access-rule",
       "guide": "back-office.md",
       "source": "apps/app/src/react-app/domains/back-office/access-rule-settings.tsx"
+    },
+    {
+      "id": "back-office-record-projects",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/record-projects.tsx"
     },
     {
       "id": "project-record-links",

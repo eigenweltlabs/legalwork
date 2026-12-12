@@ -194,6 +194,12 @@ The owner, colleagues with **Can manage** and a firm administrator change who ha
 
 To stop sharing, the owner removes every person and the whole-firm audience, then saves. Read the confirmation: the owner's local project remains, while members lose the shared copy subject to the app's handling of unsent edits and pre-existing folders. Leaving a project is different from deleting source documents in connected storage.
 
+### A matter's project that isn't on this computer yet
+
+When your firm has a project made with every new matter (see [A project with every new matter](back-office.md#a-project-with-every-new-matter)), a matter you can see may have a project that is not on your computer. Open the matter in Back Office: its **Projects** list marks it **Not on this computer**. Choose **Open project**: LegalWork sets it up in your projects folder, with the matter's name and link, and opens it. Whoever opens it first creates it at the firm, owned by whoever created the matter; colleagues who open it later get the same project with the same content. Older LegalWork versions can't open it until someone has; then they are offered it like any shared project. Ask the assistant to create a project for such a matter and it points you to **Open project** instead of making a second one.
+
+When a project follows its matters (**Also the people of its matters** in **Share**) and you link another matter on Project Home, LegalWork asks **Add another matter?** first, because that matter's people get the project too.
+
 ### When your firm has turned off sync
 
 Sharing, and keeping your projects at your firm, needs your firm's sync switch on and an active subscription. Your firm's administrator sets the switch under **Policies > Sharing** on the platform. While it is off, or the subscription has ended, the Share dialog says **Your firm has turned off sync** or **Sharing needs a subscription**, and **Add people** is unavailable. Every project stays on this computer and works as before: nothing is deleted, and projects you shared earlier show **Only on this computer**, on your computer and on your colleagues'. Their copies stay too, but changes no longer travel between computers, and new projects don't reach your other computers. When sync is on again, everything waiting goes to the firm and sharing works as before.

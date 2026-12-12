@@ -32,9 +32,17 @@ Clients link directly to a person or an organisation. There is no separate Clien
 
 Every project is a record of the **Projects** type. Open **More > Projects** to see them in a table, sort, filter and edit their fields like other records. Changing a field there changes the project. Projects are created only on the **Projects** page with **Create project**, and leave the table only with their project. So the Projects table has no **Create** button, no **Add new** row and no **Archive**.
 
-Open a project's record to see its fields. **Open project** takes you to its Project Home. If the project is not on this computer, the panel says **This project is not on this computer.**
+Open a project's record to see its fields. **Open project** takes you to its Project Home. If the project is not on this computer and you may edit it, **Open project** sets it up on this computer first, in your projects folder, and opens it. Otherwise the panel says **This project is not on this computer.**
 
-A project links one or more matters and clients, and a matter can belong to several projects. Open a matter or a client: its panel lists its **Projects**. Click one to open it. A project marked **Not on this computer** opens its Back Office record instead.
+A project links one or more matters and clients, and a matter can belong to several projects. Open a matter or a client: its panel lists its **Projects**. Click one to open it. A project marked **Not on this computer** opens its Back Office record instead, or choose **Open project** beside it. Under **Tasks and deadlines**, a matter also shows the open tasks and coming deadlines of its projects on this computer, each with its project's name; click one to open it in that project. The projects that are not on this computer are named in one line.
+
+#### A project with every new matter
+
+Your firm can have a project made with every new matter. Open **Data model**, choose **Matters**, open **Settings** and turn on **Create a project with every new matter**. At a firm only a firm administrator can change it; without a firm account you decide. It applies to new matters only.
+
+A new matter then gets a project of the same name, linked to the matter. At first it is only an entry in **Projects**, with no folder and no files. Everyone who can see the matter sees the project and can choose **Open project** to set it up on their computer. Whoever opens it first creates it for the firm; colleagues who open it later get the same project. Without a firm account, or with sync turned off, it is set up on your computer only. The project belongs to whoever created the matter. They can make it theirs alone in **Share** by turning off that the project follows its matters.
+
+When a project that follows its matters gets another matter, LegalWork asks **Add another matter?** first: that matter's people get the project too. Choose **Add matter** or **Cancel**.
 
 To give every project another field, such as a court case number, open **Data model**, choose **Projects** and add the field. It appears in **Project details** of every project. The fields LegalWork needs (Name, Matters, Clients and Project type) are locked, like those of Matters and Clients.
 
