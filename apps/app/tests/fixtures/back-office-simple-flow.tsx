@@ -38,7 +38,7 @@ const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   backOffice: async (path: string, options?: { body?: unknown }) => {
     if (path.startsWith("?")) return { scope: teamSyncIssue ? "firm" : "local", directoryId: teamSyncIssue ? "team:fixture" : "local:fixture", ...(teamSyncIssue ? { localRows: path.includes("pendingLocalObject=matters") ? [localMatter] : [], firstSync: { unassigned: 25, waiting: 3, selection: "fixture", firm: "Review firm" } } : {}), model: store.model("local"), records: store.records("local", actor), views: [], permissions: { ...actor, replicaId: replica }, sync: { enabled: teamSyncIssue, cursor: 0, pending: 0, error: teamSyncIssue ? "Back Office sync failed (HTTP 500)." : null } };
-    if (path === "/projects") return { projects: [] };
+    if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
     if (path === "/records" && options?.body) {
       if (retireDuringWrite) { retireDuringWrite = false; throw new LegalworkServerError(409, "back_office_replica_changed", "Replica replaced"); }
       assert.equal(Reflect.get(Object(options.body), "expectedUserId"), actor.userId);
@@ -150,9 +150,11 @@ try {
   await key("Search Matters…", "Enter", true);
   assert.equal(projectWrites, 1);
   assert.equal(savedFields[0].value, "Keep me");
-  assert.ok(document.body.textContent?.includes("Clients from linked matters"));
-  assert.ok(document.body.textContent?.includes("via Acquisition"));
-  assert.equal(savedFields.filter(field => field.type === "backoffice" && field.objectId === "clients" && field.value !== null).length, 0, "Inherited clients are displayed, not copied into project data");
+  // The matter's own details show read-only under the project's: its file number and clients.
+  assert.ok(document.body.textContent?.includes("From the linked matters"));
+  assert.ok(document.body.textContent?.includes("File number: 2026/042"));
+  assert.ok(button("ABC GmbH"));
+  assert.equal(savedFields.filter(field => field.type === "backoffice" && field.objectId === "clients" && field.value !== null).length, 0, "The matter's clients are displayed, not copied into project data");
   await click("Edit Lead");
   await type("Search Lead…", "Alice");
   await key("Search Lead…", "Enter");
@@ -170,7 +172,7 @@ try {
   await click("Edit Client: New client");
   await type("Search Client…", "ABC"); await key("Search Client…", "Enter");
   await key("Search Client…", "Enter", true);
-  assert.ok(!document.body.textContent?.includes("Clients from linked matters"), "Directly linked clients do not get a duplicate inherited section");
+  assert.ok(document.body.textContent?.includes("File number: 2026/042"), "A directly linked client leaves the matter's details in place");
 
   await click(t("projects.edit_value", { name: "Witnesses" }));
   await type("Search Witnesses…", "Alice"); await key("Search Witnesses…", "Enter");
@@ -190,7 +192,7 @@ try {
   assert.equal(savedFields.find(field => field.id === "people")?.value, null, "The field definition remains");
   assert.ok(store.records("local", actor, "people").some(record => record.id === bob.id), "Unlinking does not delete the Back Office record");
   await click(t("projects.remove_reference", { name: "ABC GmbH", field: "Client" }));
-  assert.ok(document.body.textContent?.includes("Clients from linked matters"), "Removing the direct link reveals the remaining matter relationship");
+  assert.ok(document.body.textContent?.includes("From the linked matters"), "Removing the direct link keeps the matter relationship");
 
   const model = store.model("local"), object = model.objects.find(object => object.id === "matters"); assert.ok(object);
   store.saveModel("local", actor, { ...model, objects: model.objects.map(item => item.id === "matters" ? { ...item, quickCreateFields: ["subject"] } : item) }, model.revision);

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-test("Back Office and Project Home share simple creation and preserve named roles and inherited clients", () => {
+test("Back Office and Project Home share simple creation and preserve named roles and the matters' own details", () => {
   const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL("./fixtures/back-office-simple-flow.tsx", import.meta.url))], {
     cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe",
   });

@@ -20,6 +20,7 @@ import { SectionHeading, Surface } from "@/react-app/design-system/surface";
 import { cn } from "@/lib/utils";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMatterClients } from "./project-matter-clients";
+import { ProjectRecordValues } from "./project-record-values";
 import { ProjectName } from "./project-name";
 import { ProjectMetadata } from "./project-metadata";
 import { ProjectNoteDialog, useProjectNotesFolder } from "./project-note-dialog";
@@ -233,7 +234,8 @@ export function ProjectHome(props: {
                   }
                 }} />
               ) : null}
-              {details.data && <ProjectMatterClients client={client} fields={details.data.fields} />}
+              {details.data && <ProjectRecordValues client={client} projectId={details.data.projectId} fields={details.data.fields} className="grid gap-x-10 space-y-0 @min-[640px]/project-page:grid-cols-2" />}
+              {details.data && <ProjectMatterClients client={client} fields={details.data.fields} projectId={details.data.projectId} />}
             </div>
           </CollapsibleContent>
         </Collapsible>

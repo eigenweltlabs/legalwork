@@ -1,6 +1,6 @@
 import { t } from "@/i18n";
 import { projectFieldLabel } from "./project-defaults-store";
-import type { BackOfficeRecord } from "@legalwork/types/back-office";
+import { defaultBackOfficeModel, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord } from "@legalwork/types/back-office";
 import type { ProjectField } from "@legalwork/types/workspace";
 
 type ReferenceField = Extract<ProjectField, { type: "backoffice" }>;
@@ -15,25 +15,31 @@ export function projectQuickActionLabel(field: ReferenceField) {
   return t(field.objectId === "matters" || field.objectId === "clients" ? "projects.connections.link_record" : "projects.connections.add_record", { name });
 }
 
-export function clientsFromProjectMatters(fields: ProjectField[], directoryId: string | undefined, records: BackOfficeRecord[]) {
-  const byId = new Map(records.filter(record => !record.archivedAt).map(record => [record.id, record]));
-  const result = new Map<string, { client: BackOfficeRecord; matters: BackOfficeRecord[] }>();
-  if (!directoryId) return [];
-  const directClients = new Set(fields.flatMap(field => field.type === "backoffice" && field.objectId === "clients" && field.value?.directoryId === directoryId ? field.value.recordIds : []));
-  for (const field of fields) {
-    if (field.type !== "backoffice" || field.objectId !== "matters" || field.value?.directoryId !== directoryId) continue;
-    for (const id of field.value.recordIds) {
-      const matter = byId.get(id);
-      if (matter?.objectId !== "matters") continue;
-      const clients = matter.values.clients;
-      for (const clientId of Array.isArray(clients) ? clients : typeof clients === "string" ? [clients] : []) {
-        const client = typeof clientId === "string" ? byId.get(clientId) : undefined;
-        if (client?.objectId !== "clients" || directClients.has(client.id)) continue;
-        const entry = result.get(client.id) ?? { client, matters: [] };
-        if (!entry.matters.some(source => source.id === matter.id)) entry.matters.push(matter);
-        result.set(client.id, entry);
-      }
-    }
-  }
-  return [...result.values()];
+const recordIds = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : typeof value === "string" ? [value] : [];
+const shippedProjectFields = new Set(defaultBackOfficeModel().objects.find(object => object.id === "projects")?.fields.map(field => field.id));
+
+/**
+ * The fields of the project's Back Office record that Project Home shows besides
+ * its details: what the firm added to the projects type, and the record's Matters
+ * or Clients when no detail shows them (they were linked in Back Office). The
+ * details hold the rest, the record's copy of them included.
+ */
+export function projectRecordFields(object: BackOfficeObject | undefined, record: BackOfficeRecord | undefined, fields: ProjectField[], finance: boolean): BackOfficeField[] {
+  if (!object || !record) return [];
+  const linked = (id: string) => id === "matters" || id === "clients";
+  const shown = (id: string) => id === "name" || fields.some(field => field.id === id || (linked(id) && field.type === "backoffice" && field.objectId === id));
+  return object.fields.filter(field => !shown(field.id) && (field.visibility !== "finance" || finance) &&
+    (!shippedProjectFields.has(field.id) || (linked(field.id) && recordIds(record.values[field.id]).length > 0)));
+}
+
+/** The matters of a project: those of its Matter details, or else its record's Matters. */
+export function projectMatterIds(fields: ProjectField[], record: BackOfficeRecord | undefined, directoryId: string | undefined): string[] {
+  const details = fields.flatMap(field => field.type === "backoffice" && field.objectId === "matters" ? [field] : []);
+  if (!details.length) return recordIds(record?.values.matters);
+  return [...new Set(details.flatMap(field => field.value?.directoryId === directoryId ? field.value?.recordIds ?? [] : []))];
+}
+
+/** A record's records of a relation, as this directory has them. */
+export function relatedRecords(value: unknown, records: BackOfficeRecord[], objectId: string) {
+  return recordIds(value).flatMap(id => records.filter(record => record.id === id && record.objectId === objectId && !record.archivedAt));
 }
