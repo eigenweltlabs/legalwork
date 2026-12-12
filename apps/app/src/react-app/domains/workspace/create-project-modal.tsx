@@ -170,7 +170,8 @@ export function CreateProjectModal(props: {
             if (!catalog.ready || props.submitting || creatingRecord || !projectName) return;
             void props.onConfirm({
               name: projectName,
-              ...(editedFields !== null ? { projectFields: editedFields } : { templateId }),
+              templateId,
+              ...(editedFields !== null ? { projectFields: editedFields } : {}),
               templateLanguage: currentLocale(),
               initializeFromFolders: setup,
               ...(folders ? { folders } : { folderMode: "default" }),

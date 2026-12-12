@@ -146,7 +146,7 @@ test("humans and agents create projects from the same edited catalog, with custo
     expect((await details(later.activeId)).fields).toEqual([]);
     const folders = await readdir(config.projectsDirectory!);
     for (const invalid of [
-      { templateId: "deleted" }, { templateId: false }, { templateId: "company", projectFields: [] },
+      { templateId: "deleted" }, { templateId: false }, { templateId: "deleted", projectFields: [] },
       { templateLanguage: "xx" }, { projectFields: [{ id: "bad", label: "Bad", type: "number", value: "wrong" }] },
     ]) expect((await request("/workspaces/local", { name: "Invalid", folderMode: "default", ...invalid })).status).toBe(400);
     expect(await readdir(config.projectsDirectory!)).toEqual(folders);

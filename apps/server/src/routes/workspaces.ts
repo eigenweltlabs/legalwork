@@ -381,10 +381,9 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const preparedFolders = await options.projectFolders?.prepare(body.remoteFolders, ctx);
     const localFolders = z.array(z.string().min(1).max(4096)).max(30).optional().parse(body.localFolders) ?? [];
     if (body.fromRemoteFolder && !preparedFolders?.length) throw new ApiError(400, "project_folder_required", "Select a remote folder first.");
-    if (body.projectFields !== undefined && body.templateId !== undefined)
-      throw new ApiError(400, "invalid_project_template", "Choose either a template or explicit fields.");
-    let projectFields = body.projectFields === undefined
-      ? await projectFieldsFromTemplate(config, body) : parseProjectFields(body.projectFields);
+    // Fields filled in at creation come as projectFields; templateId still names the template (the record's project type).
+    const templateFields = await projectFieldsFromTemplate(config, body);
+    let projectFields = body.projectFields === undefined ? templateFields : parseProjectFields(body.projectFields);
     if (body.matters !== undefined) {
       const matters = projectRecordReferenceSchema.safeParse(body.matters);
       if (!matters.success) throw new ApiError(400, "invalid_project_metadata", "Choose available matters for the project.");

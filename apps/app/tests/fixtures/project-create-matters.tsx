@@ -236,7 +236,7 @@ try {
   assert.deepEqual(submissions[0].projectFields?.find(field => field.id === "matter")?.value, { directoryId: "local:fixture", recordIds: [created.id, beta.id] });
   assert.equal(submissions[0].projectFields?.find(field => field.label === "Intake note")?.value, "Waiting for signatures");
   assert.equal(submissions[0].projectFields?.find(field => field.id === "internal_note")?.value, "Preserve this template value");
-  assert.equal(submissions[0].templateId, undefined, "Explicit fields are not combined with templateId");
+  assert.equal(submissions[0].templateId, "legal_matter", "Explicit fields keep their template, the project record's type");
   await render(true, "Project could not be saved");
   assert.equal(input(t("projects.name")).value, "My project draft");
   assert.ok(document.querySelector('button[aria-label="Remove: New case"]'));

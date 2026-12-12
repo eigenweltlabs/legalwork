@@ -65,6 +65,12 @@ test("a matter lists its projects, a project's record is only edited in Back Off
     expect(context.project?.id).toBe(details.projectId);
     expect(context.matters.map(row => row.id)).toEqual([matter.id]);
     expect(context.clients.map(row => row.id)).toEqual([client.id]);
+
+    // Fields filled in when creating (projectFields) keep the chosen template's project type.
+    const filled = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Mahnung", templateId: "legal_matter", projectFields: [] })));
+    const filledId = z.object({ projectId: z.string() }).parse(await json(await request(`/workspace/${filled.activeId}/project`))).projectId;
+    const projects = z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/records/projects"))).records;
+    expect(projects.find(row => row.id === filledId)?.values.projectType).toBe("Legal Matter");
   } finally {
     await plugin?.close(); await server.stop();
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
