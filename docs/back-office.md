@@ -24,6 +24,16 @@ Updating a saved view through the native `/views` route requires `expected`, the
 
 Project creation accepts an optional `matters: {directoryId, recordIds}` on the native workspace/project creation routes. The server resolves the selected template, fills its existing matter field (preserving cardinality and selection rules), or adds a collision-free matter field when absent. Directory identity, visibility, archive status and selection rules are checked before a project folder is created. An already initialized document folder rejects this creation-time assignment so existing project details are not silently ignored or overwritten; use its metadata editor instead. The creation dialog reuses the normal Back Office record-creation provider for inline matters and nested clients. Record creation and project creation remain separate writes.
 
+## Record index
+
+Both stores keep what each record's JSON says about its links, access, owner and dates as rows beside it, for later access rules, matter–project links, queries and sync by container. Nothing reads them yet. The JSON stays the source; the index is derived and can always be rebuilt from it.
+
+- Relations: one row per link (record, field, target record), indexed both ways. A field counts while the model calls it a relation, so a model change re-indexes the directory.
+- Access: one row per entry (record, kind `user`, `group` or `firm`, principal, role `view`, `edit` or `manage`). Today's `access: "org"` is a `firm` entry, each of `members` a `user` entry, all with `edit`.
+- Per record: object, owner, created, updated and archived dates, and the container (`core`, `project:<uuid>` or `user:<id>`; every record is `core` for now). "Scope" stays the name of the directory (`local` or the firm).
+
+On the device the tables are `bo_record_index`, `bo_record_relations` and `bo_record_access` (`apps/server/src/back-office/record-index.ts`). Before an audited transaction commits, the records and models the journal captured in it are indexed again, so every write path is covered. The tables are outside the journal and its guards on purpose: they are not history, changing them changes no record, and a store indexes itself again whenever `bo_record_index_state` lacks the current version (on open). At the firm the same tables are `back_office_record_*` (migration `0006_back_office_record_index.sql`), kept by triggers on `back_office_records` and `back_office_models` under the firm's row security. A firm's existing records are indexed by its next Back Office transaction (`back_office_index_ensure`).
+
 ## Team sync
 
 `backOffice.sync` is an enforced opt-in organization policy. Model administration, directory editing and billing access are independent. Project permissions remain independent of matter access. The UI and agent automatically select the firm directory when the enforced setting is active, otherwise local storage. The UI has no storage selector or everyday publishing action. The existing publishing API is retained for a one-time migration of existing local records, with a reviewed preview preserving IDs and warning about same-name records. Projects must already be shared before their local IDs can be translated into shared project IDs.
