@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { serverSentEvents, type SyncPoke } from "@legalwork/types/sync-events";
 
 import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
-import { followFirmData, startSyncEvents, wakeSyncEvents } from "./eigenwelt-sync-events.js";
+import { followFirmData, resyncGate, startSyncEvents, wakeSyncEvents } from "./eigenwelt-sync-events.js";
 import type { ServerConfig } from "./types.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -33,6 +33,7 @@ describe("pokes from the firm", () => {
     });
     const requests: Array<{ url: string; authorization: string | null }> = [];
     const pokes: SyncPoke[] = [];
+    const gaps: Array<number | undefined> = [];
     const stream = (text: string) =>
       new ReadableStream<Uint8Array>({
         start(controller) {
@@ -48,10 +49,13 @@ describe("pokes from the firm", () => {
       },
       { preconnect: fetch.preconnect },
     );
-    const stop = startSyncEvents(config, { fetch: fakeFetch, onPoke: (poke) => pokes.push(poke) });
+    const stop = startSyncEvents(config, { fetch: fakeFetch, onPoke: (poke, gapMs) => { pokes.push(poke); gaps.push(gapMs); } });
     cleanups.push(stop);
     for (let waited = 0; pokes.length < 3 && waited < 5_000; waited += 50) await Bun.sleep(50);
     expect(pokes).toEqual([{ resync: true }, { projects: true, tasks: true }, { resync: true }]);
+    // The platform ended the first stream itself: the next resync says how soon after it came.
+    expect(gaps.slice(0, 2)).toEqual([Infinity, undefined]);
+    expect(gaps[2]).toBeLessThan(5_000);
     expect(requests[0]).toMatchObject({ authorization: "Bearer tok_anna" });
     expect(requests[0]?.url.endsWith("/api/sync/events")).toBe(true);
   });
@@ -111,6 +115,7 @@ describe("pokes from the firm", () => {
     });
     const opened: number[] = [];
     const dropped: number[] = [];
+    const gaps: Array<number | undefined> = [];
     const fakeFetch = Object.assign(
       async (_input: RequestInfo | URL, init?: RequestInit) => {
         const index = opened.push(Date.now()) - 1;
@@ -126,12 +131,34 @@ describe("pokes from the firm", () => {
       },
       { preconnect: fetch.preconnect },
     );
-    cleanups.push(startSyncEvents(config, { fetch: fakeFetch, onPoke: () => {}, silenceMs: 150 }));
+    cleanups.push(startSyncEvents(config, { fetch: fakeFetch, onPoke: (_poke, gapMs) => gaps.push(gapMs), silenceMs: 150 }));
     for (let waited = 0; opened.length < 2 && waited < 5_000; waited += 20) await Bun.sleep(20);
     expect(dropped).toEqual([0]);
     await Bun.sleep(600);
     expect(opened).toHaveLength(2);
     expect(dropped).toEqual([0]);
+    // A silent stream may have missed pokes: its successor's resync is no seamless one.
+    expect(gaps).toEqual([Infinity, Infinity]);
+  });
+
+  test("a resync right after the platform ended the stream leaves the projects out; a dropping connection gets two catch-ups in ten minutes", () => {
+    let now = 1_000_000;
+    const gate = resyncGate(() => now);
+    // The first connection.
+    expect(gate(Infinity)).toEqual({ walk: true });
+    // A quarter of an hour later the platform ends the stream; the next one is open two seconds after.
+    now += 14 * 60_000;
+    expect(gate(2_000)).toEqual({ walk: false });
+    // The connection starts dropping: one more catches up, the next ones wait for the window's end.
+    now += 60_000;
+    expect(gate(Infinity)).toEqual({ walk: true });
+    now += 60_000;
+    expect(gate(Infinity)).toEqual({ wait: 8 * 60_000 });
+    expect(gate(2_000)).toEqual({ wait: 8 * 60_000 });
+    // The firm's data moved (no stream's resync): everything, now.
+    expect(gate()).toEqual({ walk: true });
+    now += 10 * 60_000;
+    expect(gate(Infinity)).toEqual({ walk: true });
   });
 
   test("back online: a stream waiting out its backoff connects at once; an open one is left alone", async () => {
@@ -176,4 +203,33 @@ describe("pokes from the firm", () => {
     expect(sent).toHaveLength(2);
     expect(pokes).toEqual([{ resync: true }]);
   });
+
+  test("a stream the firm refuses as too many requests (429) waits the time it names before it connects again", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "legalwork-pokes-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const config = { configPath: join(dir, "server.json"), workspaces: [] } as unknown as ServerConfig;
+    await writeEigenweltConnection(config, {
+      platformToken: "tok_anna",
+      account: { userId: "user_anna", userName: "Anna", userEmail: "anna@kanzlei.test", orgId: "org_kanzlei", orgName: "Kanzlei" },
+    });
+    const sent: number[] = [];
+    const fakeFetch = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        sent.push(Date.now());
+        // Without the time named, the second attempt would follow after two seconds.
+        if (sent.length === 1) return new Response(null, { status: 429, headers: { "Retry-After": "4" } });
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true });
+          },
+        });
+        return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+      },
+      { preconnect: fetch.preconnect },
+    );
+    cleanups.push(startSyncEvents(config, { fetch: fakeFetch, onPoke: () => {} }));
+    for (let waited = 0; sent.length < 2 && waited < 8_000; waited += 50) await Bun.sleep(50);
+    expect(sent).toHaveLength(2);
+    expect((sent[1] ?? 0) - (sent[0] ?? 0)).toBeGreaterThanOrEqual(3_900);
+  }, 15_000);
 });

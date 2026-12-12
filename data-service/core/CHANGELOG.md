@@ -2,6 +2,10 @@
 
 Every version is released from `dev` with the tag `data-service-core-v<version>` (data-service/RELEASING.md). A version with a migration needs the same change as a platform migration where the platform takes it (model-api `docs/data-service.md`, "Taking a new version").
 
+## 0.3.1
+
+- **Event streams end spread over two minutes.** `/api/sync/events` ended every stream 14 minutes after it opened. Machines that connected together (after a deploy or a restart) therefore came back together each time, every one with a resync. A stream now ends between 12 and 14 minutes after it opened. No migration.
+
 ## 0.3.0
 
 - **Apps carry the secrets their publisher shares.** A hub item of kind `app` may now hold an encrypted key, as MCP integrations do: `POST /api/hub` with `secret: { value, allow }`, `POST /api/hub/:id/secret` and `DELETE /api/hub/:id/secret` take it (before, `400` "credentials may only be attached to MCP integrations"). LegalWork sends one JSON value of named secrets, each with the hosts it may be sent to; the data service seals it in `hub_secrets` like any other key and never reads into it. The payload stays secret-free. No migration. Platform: takes it with this version, since its hub routes are this package's.

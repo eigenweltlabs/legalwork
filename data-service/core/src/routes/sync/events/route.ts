@@ -16,6 +16,12 @@ const PING_MS = 25_000;
  */
 const STREAM_MS = 14 * 60_000;
 /**
+ * Each stream ends up to this much earlier, at random: machines that connected
+ * together (after a restart here) would otherwise all come back in the same
+ * second, every quarter of an hour.
+ */
+const STREAM_SPREAD_MS = 2 * 60_000;
+/**
  * How often a stream checks that the firm's data is still served here. Once
  * the firm moves, or its data service is disconnected, the stream ends: the
  * machine connects again wherever the data is then, and the first poke there
@@ -62,7 +68,7 @@ async function GETWithDatabase(req: Request) {
         const placement = setInterval(() => {
           void firmDataServedHere(caller.orgId).then((here) => { if (!here) stop(); }, () => undefined);
         }, PLACEMENT_CHECK_MS);
-        const end = setTimeout(() => stop(), STREAM_MS);
+        const end = setTimeout(() => stop(), STREAM_MS - Math.random() * STREAM_SPREAD_MS);
         stop = (closed = false) => {
           if (!open) return;
           open = false;
