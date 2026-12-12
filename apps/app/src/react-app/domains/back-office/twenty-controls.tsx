@@ -73,6 +73,7 @@ export function DirectorySelect({
   disabled,
   required,
   searchable = false,
+  placeholder,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -81,11 +82,13 @@ export function DirectorySelect({
   disabled?: boolean;
   required?: boolean;
   searchable?: boolean;
+  /** Shown while nothing is chosen (`value` empty). */
+  placeholder?: string;
 }) {
   if (searchable) return <DirectorySearchSelect value={value} onChange={onChange} options={options} label={label} disabled={disabled} />;
   return (
     <Select.Root
-      value={value}
+      value={placeholder && !value ? null : value}
       onValueChange={(value) => {
         if (value !== null) onChange(value);
       }}
@@ -94,7 +97,7 @@ export function DirectorySelect({
       required={required}
     >
       <Select.Trigger size="sm" aria-label={label}>
-        <Select.Value />
+        <Select.Value placeholder={placeholder} />
         <Select.Icon />
       </Select.Trigger>
       <Select.Portal>

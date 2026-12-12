@@ -9859,6 +9859,9 @@ const de = {
   "back_office.access.apply_private_other": "{count} davon sind heute privat für jemand anderen. Das Anwenden ändert auch, wer sie sieht, private Projekte eingeschlossen.",
   "back_office.access.apply_confirm": "Anwenden",
   "back_office.access.update_needed": "Dafür braucht der Datendienst Ihrer Kanzlei ein Update.",
+  "back_office.access.relation_choose": "Verknüpften Datensatz wählen",
+  "back_office.access.applied_one": "{count} {name} geändert.",
+  "back_office.access.applied_other": "{count} {name} geändert.",
 } as const;
 
 export default de;

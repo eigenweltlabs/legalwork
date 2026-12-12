@@ -179,16 +179,17 @@ try {
   assert.ok(text().includes("This applies to new clients only."));
   const linked = [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.parentElement?.textContent === "The people of a linked record");
   assert.ok(linked);
+  // Picking it saves nothing yet: the linked record is chosen first, and until then nothing is applied.
   await click(linked);
-  assert.deepEqual(clients()?.accessRule, { newRecords: "linked", follow: { fieldId: "company" } }, "Its own relation comes first");
-  const first = clients();
-  assert.ok(first);
-  await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={first} onChanged={async () => {}} />);
+  assert.equal(clients()?.accessRule, undefined, "Nothing saved before a linked record is chosen");
+  assert.ok(text().includes("Choose a linked record"), text());
+  assert.ok(button("Apply to existing…").disabled);
   const relation = document.querySelector<HTMLElement>('[role="combobox"]');
   assert.ok(relation);
   await click(relation);
   await choose("the matters that name this client");
   assert.deepEqual(clients()?.accessRule, { newRecords: "linked", follow: { objectId: "matters", fieldId: "clients" } });
+  assert.equal(button("Apply to existing…").disabled, false);
   const ruled = clients();
   assert.ok(ruled);
   await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={ruled} onChanged={async () => {}} />);
@@ -199,6 +200,7 @@ try {
   assert.ok(dialog().includes("1 of them is someone else's private record today."), dialog());
   await click(button("Apply"));
   assert.deepEqual(applied, [false, true]);
+  assert.ok(text().includes("3 clients changed."), text());
   // A firm data service from before this says it needs an update.
   applyAnswer = "old";
   await click(button("Apply to existing…"));
@@ -209,6 +211,23 @@ try {
   await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={ruled} onChanged={async () => {}} />);
   assert.ok(text().includes("A firm administrator decides this.") && text().includes("The people of a linked record: the matters that name this client"), text());
   assert.equal(document.querySelector('[role="radio"]'), null);
+  // In Data model the type stays open on its Settings while its rule changes.
+  actor = admin; scope = "local";
+  await render(<BackOfficePage client={client} />, "/back-office/data-model");
+  const typeButton = [...document.querySelectorAll<HTMLButtonElement>(".bo-field-list button")].find(item => item.textContent?.startsWith("Clients"));
+  assert.ok(typeButton, text().slice(-600));
+  await click(typeButton);
+  const settingsTab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find(item => item.textContent === "Settings");
+  assert.ok(settingsTab);
+  await click(settingsTab);
+  const creator = [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.parentElement?.textContent === "Only the person who creates it");
+  assert.ok(creator, text().slice(-800));
+  await click(creator);
+  for (let step = 0; step < 4; step++) await wait();
+  assert.equal(clients()?.accessRule?.newRecords, "creator");
+  assert.ok(text().includes("Who sees new clients"), "Still on the type's Settings");
+  assert.equal(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent, "Settings");
+  assert.equal(document.querySelector('[role="radio"][aria-checked="true"]')?.parentElement?.textContent, "Only the person who creates it");
   console.log("Back Office sharing flow passed");
 } finally { await act(async () => root.unmount()); cache.clear(); store.close(); await window.happyDOM.close(); }
 // Base UI leaves a timer behind once a dialog has opened its panels; the flow is done.

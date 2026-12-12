@@ -9512,4 +9512,7 @@ export default {
   "back_office.access.apply_private_other": "{count} of them are someone else's private records today. Applying changes who sees them too, private projects included.",
   "back_office.access.apply_confirm": "Apply",
   "back_office.access.update_needed": "Your firm's data service needs an update for this.",
+  "back_office.access.relation_choose": "Choose a linked record",
+  "back_office.access.applied_one": "{count} {name} changed.",
+  "back_office.access.applied_other": "{count} {name} changed.",
 } as const;

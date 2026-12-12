@@ -42,7 +42,11 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [applying, setApplying] = useState<{ preview: ApplyResult | null; error: string; busy: boolean } | null>(null);
-  const plural = inSentence(displayBackOfficeObject(object).plural);
+  // "The people of a linked record" picked, its record not chosen yet: nothing is saved until it is.
+  const [choosingLink, setChoosingLink] = useState(false);
+  const [applied, setApplied] = useState<number | null>(null);
+  const shown = displayBackOfficeObject(object);
+  const plural = inSentence(shown.plural);
   const options = followOptions(model, object.id);
   const data = state.data;
   if (!data) return state.isError ? <p className="bo-muted">{failure(state.error)}</p> : null;
@@ -51,10 +55,12 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
   const change = async (next: BackOfficeAccessRule) => {
     setSaving(true);
     setError("");
+    setApplied(null);
     try {
       cache.setQueryData(key, RuleStateSchema.parse(await client.backOffice(`/objects/${encodeURIComponent(object.id)}/access-rule`, {
         method: "PUT", team, body: { revision: data.revision, rule: next },
       })));
+      setChoosingLink(false);
       await onChanged();
     } catch (cause) {
       setError(failure(cause));
@@ -62,11 +68,14 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
       setSaving(false);
     }
   };
+  const shownChoice = choosingLink ? "linked" : rule.newRecords;
   const choose = (choice: string) => {
     const newRecords = CHOICES.find(item => item === choice);
-    if (!newRecords || newRecords === rule.newRecords) return;
-    const follow = rule.follow ?? options[0]?.follow;
-    void change(newRecords === "linked" ? { newRecords, ...(follow ? { follow } : {}) } : { newRecords, ...(rule.follow ? { follow: rule.follow } : {}) });
+    if (!newRecords) return;
+    setApplied(null);
+    if (newRecords === "linked") { if (rule.newRecords !== "linked") setChoosingLink(true); return; }
+    setChoosingLink(false);
+    if (newRecords !== rule.newRecords) void change({ newRecords, ...(rule.follow ? { follow: rule.follow } : {}) });
   };
   const apply = async (confirmed: boolean) => {
     setApplying(current => ({ preview: current?.preview ?? null, error: "", busy: true }));
@@ -76,6 +85,7 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
       }));
       if (confirmed) {
         setApplying(null);
+        setApplied(result.changed);
         await onChanged();
       } else setApplying({ preview: result, error: "", busy: false });
     } catch (cause) {
@@ -88,7 +98,7 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
       <legend>{t("back_office.access.title", { plural })}</legend>
       {data.canChange ? (
         <>
-          <RadioGroup value={rule.newRecords} onValueChange={choose} disabled={saving} aria-label={t("back_office.access.title", { plural })}>
+          <RadioGroup value={shownChoice} onValueChange={choose} disabled={saving} aria-label={t("back_office.access.title", { plural })}>
             {CHOICES.map(choice => (
               <label key={choice} className="flex items-center gap-2">
                 <Radio value={choice} disabled={choice === "linked" && !options.length} />
@@ -96,8 +106,9 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
               </label>
             ))}
           </RadioGroup>
-          {rule.newRecords === "linked" && options.length ? (
-            <DirectorySelect label={t("back_office.access.relation")} disabled={saving} value={rule.follow ? followKey(rule.follow) : ""}
+          {shownChoice === "linked" && options.length ? (
+            <DirectorySelect label={t("back_office.access.relation")} disabled={saving} placeholder={t("back_office.access.relation_choose")}
+              value={!choosingLink && rule.follow ? followKey(rule.follow) : ""}
               options={options.map(option => ({ value: followKey(option.follow), label: option.label }))}
               onChange={value => {
                 const follow = options.find(option => followKey(option.follow) === value)?.follow;
@@ -106,10 +117,13 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
           ) : null}
           <p className="bo-muted">{t("back_office.access.new_only", { plural })}</p>
           <div>
-            <Button size="sm" type="button" disabled={saving} onClick={() => { setApplying({ preview: null, error: "", busy: true }); void apply(false); }}>
+            <Button size="sm" type="button" disabled={saving || choosingLink} onClick={() => { setApplied(null); setApplying({ preview: null, error: "", busy: true }); void apply(false); }}>
               {t("back_office.access.apply")}
             </Button>
           </div>
+          {applied !== null ? <p className="bo-muted" role="status">
+            {t("back_office.access.applied", { count: applied, name: inSentence(applied === 1 ? shown.label : shown.plural) })}
+          </p> : null}
         </>
       ) : (
         <>
