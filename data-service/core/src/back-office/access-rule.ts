@@ -16,6 +16,7 @@ import { type DataCaller } from "../host/contract.ts";
 import { parseDirectoryRecord } from "./permissions.ts";
 import { withBackOfficeRevisions } from "./revision-history.ts";
 import { directoryActor } from "./service.ts";
+import { applyProjectSharing, touchFollowingProjects } from "../projects/record-sharing.ts";
 
 /**
  * "Apply to existing" (docs/back-office.md, "Access"): a firm admin gives every
@@ -51,7 +52,10 @@ export async function applyAccessRule(caller: DataCaller, raw: unknown) {
       await tx.update(backOfficeRecords).set({
         data: sql`${backOfficeRecords.data} || ${JSON.stringify({ sharing, access, members, revision, updatedAt })}::jsonb`, revision, seq: cursor,
       }).where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, record.id)));
+      // A project the firm stores goes with its record.
+      if (object.id === "projects") await applyProjectSharing(tx, caller.orgId, record.id, sharing);
     }
+    await touchFollowingProjects(tx, caller.orgId, changed.map(record => record.id));
     await tx.insert(backOfficeOperations).values({ orgId: caller.orgId, id: randomUUID(), userId: caller.userId, hash: "access.apply-rule", result: { cursor, reauthorize: true } });
     await tx.update(backOfficeModels).set({ cursor }).where(eq(backOfficeModels.orgId, caller.orgId));
     return { changed: changed.length, privateToOthers, applied: true };

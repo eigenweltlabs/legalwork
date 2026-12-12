@@ -11,9 +11,13 @@ export const ProjectRoleSchema = z.enum(["viewer", "editor", "manager"]);
 export const ProjectMembersSchema = z.array(z.object({ userId: z.string().min(1).max(255), role: ProjectRoleSchema }).strict()).max(500);
 export type ProjectMember = { userId: string; role: ProjectRole };
 
-/** The people a request names, with their roles; older LegalWork names plain ids, who edit. */
-export async function requestedMembers(orgId: string, ownerUserId: string, body: { members?: ProjectMember[]; memberIds?: string[] }): Promise<ProjectMember[] | undefined> {
-  const named = body.members ?? body.memberIds?.map((userId) => ({ userId, role: "editor" as const }));
+/**
+ * The people a request names, with their roles. Older LegalWork names plain ids:
+ * who is a member keeps their role, who is new edits.
+ */
+export async function requestedMembers(orgId: string, ownerUserId: string, body: { members?: ProjectMember[]; memberIds?: string[] },
+  current: ReadonlyMap<string, ProjectRole> = new Map()): Promise<ProjectMember[] | undefined> {
+  const named = body.members ?? body.memberIds?.map((userId): ProjectMember => ({ userId, role: current.get(userId) ?? "editor" }));
   if (named === undefined) return undefined;
   const ids = await checkedMemberIds(orgId, ownerUserId, named.map((member) => member.userId));
   const roles = new Map(named.map((member) => [member.userId, member.role]));

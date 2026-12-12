@@ -1451,4 +1451,135 @@ describe("Back Office access at the firm", () => {
     const created = await saved(memberToken, { ...create("clients", {}), data: olderClient });
     expect(created.sharing).toEqual({ entries: [], follows: true });
   });
+
+  it("keeps one sharing per project: the project routes and its record say the same, and a record that follows its matters opens the project's content", async () => {
+    plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }],
+      members: [...directory().members, { userId: third, role: "org:member" }] };
+    await ensureConnected();
+    await pollOnce();
+    const [adminToken, memberToken, thirdToken] = await Promise.all([token(admin), token(member), token(third)]);
+    await sync(memberToken);
+    resetIntakeRateLimits();
+    const scope = { documents: true, notes: true, tasks: true, recordings: false, metadata: true };
+    const json = async <T = { [key: string]: unknown }>(response: Response, status = 200): Promise<T> => {
+      expect(response.status, await response.clone().text()).toBe(status);
+      return response.json();
+    };
+    type Listed = { id: string; permission: string; access: string; orgRole: string; members: { userId: string; role: string }[] };
+    const listed = async (bearer: string, since?: string) =>
+      json<{ projects: Listed[]; hidden?: string[] }>(await call("GET", `/api/projects${since ? `?updatedSince=${encodeURIComponent(since)}` : ""}`, bearer));
+    const permission = async (bearer: string, id: string) => (await listed(bearer)).projects.find((row) => row.id === id)?.permission ?? null;
+    const record = async (id: string) => (await sync(memberToken)).records.find((row) => row.id === id);
+    const stored = async (id: string) => {
+      const found = await record(id);
+      if (!found) throw new Error("The project's record is its owner's.");
+      return found;
+    };
+    const share = async (id: string, sharing: Sharing) => saved(memberToken, edit(await stored(id), { sharing }, ["sharing"]));
+    const tasks = async (bearer: string) => (await json<{ tasks: { id: string }[] }>(await call("GET", "/api/intake/tasks", bearer))).tasks.map((task) => task.id);
+    const files = async (bearer: string, id: string) => (await call("GET", `/api/projects/${id}/files`, bearer)).status;
+
+    // A project at the firm, then its record (made by its owner's computer): the record takes the project's sharing.
+    const id = randomUUID();
+    await json(await call("POST", "/api/projects", memberToken, { id, name: "Akte Meyer", scope, access: "members", members: [{ userId: admin, role: "manager" }] }), 201);
+    const made = await saved(memberToken, create("projects", { name: "Akte Meyer" }, { id, access: "members", sharing: { entries: [], follows: false } }));
+    expect(made.sharing).toEqual({ entries: [{ kind: "user", id: admin, role: "manage" }], follows: false });
+    const task = (await json<{ task: { id: string } }>(await call("POST", "/api/intake/tasks", memberToken, { title: "Frist prüfen", projectId: id }), 201)).task.id;
+    resetIntakeRateLimits();
+
+    // Shared through the project route (as every LegalWork version shares): the record follows, with the role.
+    await json(await call("PATCH", `/api/projects/${id}`, memberToken, { members: [{ userId: admin, role: "manager" }, { userId: third, role: "viewer" }] }));
+    expect((await record(id))?.sharing).toEqual({ entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: third, role: "view" }], follows: false });
+    expect(await served(thirdToken)).toContain(id);
+    expect((await one(thirdToken, edit(await stored(id), { values: { name: "Von Tim" } }))).conflict).toMatch(/view only/);
+    // An older LegalWork names plain ids: who is a member keeps their role.
+    await json(await call("PATCH", `/api/projects/${id}`, memberToken, { memberIds: [admin, third] }));
+    expect((await listed(memberToken)).projects.find((row) => row.id === id)?.members).toEqual([{ userId: admin, role: "manager" }, { userId: third, role: "viewer" }]);
+    await json(await call("PATCH", `/api/projects/${id}`, memberToken, { members: [{ userId: admin, role: "manager" }] }));
+    expect(await served(thirdToken)).not.toContain(id);
+    resetIntakeRateLimits();
+
+    // Shared through its record (Back Office): the project's content goes with it, the list, its files and its tasks.
+    expect(await permission(thirdToken, id)).toBeNull();
+    expect(await files(thirdToken, id)).toBe(404);
+    await share(id, { entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: third, role: "edit" }], follows: false });
+    expect(await permission(thirdToken, id)).toBe("editor");
+    expect(await files(thirdToken, id)).toBe(200);
+    expect(await tasks(thirdToken)).toContain(task);
+    await share(id, { entries: [{ kind: "firm", role: "view" }], follows: false });
+    expect((await listed(memberToken)).projects.find((row) => row.id === id)).toMatchObject({ access: "org", orgRole: "viewer", members: [] });
+    expect(await permission(thirdToken, id)).toBe("viewer");
+    expect(await permission(adminToken, id)).toBe("viewer");
+    resetIntakeRateLimits();
+    const before = new Date().toISOString();
+    await share(id, { entries: [], follows: false });
+    expect(await permission(thirdToken, id)).toBeNull();
+    expect((await listed(thirdToken, before)).hidden).toContain(id);
+    expect(await files(thirdToken, id)).toBe(404);
+    expect(await tasks(thirdToken)).not.toContain(task);
+    resetIntakeRateLimits();
+
+    // A firm admin without access neither reads it nor changes who has it; with access (here: to view) they may.
+    expect((await call("GET", `/api/projects/${id}`, adminToken)).status).toBe(404);
+    expect((await call("PATCH", `/api/projects/${id}`, adminToken, { access: "org" })).status).toBe(404);
+    await share(id, { entries: [{ kind: "user", id: admin, role: "view" }], follows: false });
+    expect((await call("PATCH", `/api/projects/${id}`, adminToken, { name: "Umbenannt" })).status).toBe(403);
+    await json(await call("PATCH", `/api/projects/${id}`, adminToken, { members: [{ userId: admin, role: "viewer" }, { userId: third, role: "editor" }] }));
+    expect((await record(id))?.sharing?.entries).toEqual([{ kind: "user", id: admin, role: "view" }, { kind: "user", id: third, role: "edit" }]);
+    const history = await call("GET", `/api/back-office/history?type=record&id=${id}`, memberToken);
+    expect((await history.json()).items[0]).toMatchObject({ action: "project.sharing", actor: expect.objectContaining({ id: admin }) });
+    // A colleague (not a manager) does not.
+    expect((await call("PATCH", `/api/projects/${id}`, thirdToken, { members: [] })).status).toBe(403);
+    resetIntakeRateLimits();
+
+    // "Apply to existing" on projects: the projects' content goes with their records.
+    const rule = { newRecords: "creator", follow: { fieldId: "matters" } };
+    expect(await json(await call("POST", "/api/back-office/access-rule", adminToken, { objectId: "projects", rule, apply: true }))).toMatchObject({ applied: true });
+    expect(await permission(thirdToken, id)).toBeNull();
+    expect(await permission(adminToken, id)).toBeNull();
+    expect((await listed(memberToken)).projects.find((row) => row.id === id)).toMatchObject({ access: "members", members: [] });
+    resetIntakeRateLimits();
+
+    // Following its matter: whoever reads the matter has the project, as editor at most.
+    const matter = await saved(memberToken, create("matters", { name: "Meyer ./. Schulz" }, { sharing: { entries: [{ kind: "firm", role: "manage" }], follows: false } }));
+    await saved(memberToken, edit(await stored(id), { values: { matters: [matter.id] }, sharing: { entries: [], follows: true } }, ["sharing"]));
+    expect(await permission(thirdToken, id)).toBe("editor");
+    expect(await files(thirdToken, id)).toBe(200);
+    expect(await tasks(thirdToken)).toContain(task);
+    expect((await listed(memberToken)).projects.find((row) => row.id === id)).toMatchObject({ access: "members", members: [] });
+    // The matter restricted away from them takes the project with it; who cannot read the matter never sees it.
+    const restricted = new Date().toISOString();
+    await saved(memberToken, edit(matter, { sharing: { entries: [{ kind: "user", id: third, role: "view" }], follows: false } }, ["sharing"]));
+    expect(await permission(thirdToken, id)).toBe("viewer");
+    expect(await permission(adminToken, id)).toBeNull();
+    expect((await listed(adminToken, restricted)).hidden).toContain(id);
+    expect(await files(adminToken, id)).toBe(404);
+    resetIntakeRateLimits();
+    // The project's sharing through the route keeps it following.
+    await json(await call("PATCH", `/api/projects/${id}`, memberToken, { access: "org", orgRole: "viewer" }));
+    expect((await record(id))?.sharing).toEqual({ entries: [{ kind: "firm", role: "view" }], follows: true });
+    // Its owner stops syncing it: the record is the owner's alone again (still following).
+    await json(await call("DELETE", `/api/projects/${id}`, memberToken));
+    expect((await record(id))?.sharing).toEqual({ entries: [], follows: true });
+    resetIntakeRateLimits();
+
+    // One side alone: a project without a record is shared as before; a record without a project, as its entries say.
+    const alone = randomUUID();
+    await json(await call("POST", "/api/projects", memberToken, { id: alone, name: "Ohne Datensatz", scope, access: "members", members: [{ userId: third, role: "editor" }] }), 201);
+    expect(await permission(thirdToken, alone)).toBe("editor");
+    expect(await record(alone)).toBeUndefined();
+    const lone = await saved(memberToken, create("projects", { name: "Nur Datensatz" }, { access: "members", sharing: { entries: [{ kind: "user", id: third, role: "edit" }], follows: false } }));
+    expect(await served(thirdToken)).toContain(lone.id);
+    expect((await call("GET", `/api/projects/${lone.id}`, thirdToken)).status).toBe(404);
+    // Someone else's project id is not a record of theirs to make.
+    expect((await one(thirdToken, create("projects", { name: "Fremd" }, { id: alone, access: "members" }))).conflict).toMatch(/someone else/);
+    resetIntakeRateLimits();
+
+    // Wikis: a project record with a wiki's id, following a matter everyone reads, opens nothing.
+    const wiki = randomUUID();
+    await json(await call("POST", "/api/wikis", memberToken, { id: wiki, name: "Wissen", access: "members" }), 201);
+    const open = await saved(memberToken, create("matters", { name: "Offen" }, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }));
+    await saved(memberToken, create("projects", { name: "Wiki?", matters: [open.id] }, { id: wiki, access: "members", sharing: { entries: [], follows: true } }));
+    expect((await json<{ wikis: { id: string }[] }>(await call("GET", "/api/wikis", thirdToken))).wikis.map((row) => row.id)).not.toContain(wiki);
+  });
 });

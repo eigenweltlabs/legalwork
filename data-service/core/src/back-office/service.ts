@@ -53,6 +53,7 @@ import {
 } from "../db/schema.ts";
 import { getOrgPolicy } from "../org-policy/service.ts";
 import { projectVisible } from "../projects/access.ts";
+import { touchFollowingProjects, withProjectSharing } from "../projects/record-sharing.ts";
 import { recordSync } from "./policy.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
@@ -182,7 +183,8 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
       .where(projectVisible(caller));
     const projectIds = new Set(accessibleProjects.map((project) => project.id));
     const accepted: string[] = [],
-      conflicts: { id: string; message: string }[] = [];
+      conflicts: { id: string; message: string }[] = [],
+      reauthorized: string[] = [];
     for (const change of input.changes) {
       await attributeToAgent(tx, change.agentId ?? null);
       const hash = createHash("sha256")
@@ -473,11 +475,14 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
             revision: change.baseRevision + 1,
             schemaRevision: model.revision,
           });
-          const record = sharing ? withBackOfficeSharing(parsed, sharing) : parsed;
+          // A project's record and the project say the same (projects/record-sharing.ts).
+          const record = await withProjectSharing(tx, caller.orgId, existing, sharing ? withBackOfficeSharing(parsed, sharing) : parsed);
           reauthorize = Boolean(existing && (existing.access !== record.access || existing.ownerId !== record.ownerId ||
-            JSON.stringify(existing.members) !== JSON.stringify(record.members) || sharingChanged ||
+            JSON.stringify(existing.members) !== JSON.stringify(record.members) ||
+            !sameBackOfficeSharing(backOfficeSharing(existing), backOfficeSharing(record)) ||
             existing.values.matter !== record.values.matter || existing.values.projectId !== record.values.projectId)) ||
             changesFollowing(model, existing, record);
+          if (reauthorize || (!existing && record.objectId === "projects")) reauthorized.push(record.id);
           await tx
             .insert(backOfficeRecords)
             .values({
@@ -543,6 +548,8 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
     }
     // The model and views are written once for the whole batch, as the member's.
     if (input.changes.length) await attributeToAgent(tx, null);
+    // Projects that follow what changed: whoever gained or lost one gets it in their next pull.
+    await touchFollowingProjects(tx, caller.orgId, reauthorized);
     if (accepted.length || model.revision !== root.revision)
       await tx
         .update(backOfficeModels)

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { db } from "../../db/client.ts";
 import { projectMembers, projects } from "../../db/schema.ts";
 import { projectVisible } from "../../projects/access.ts";
+import { changeProjectSharing } from "../../projects/record-sharing.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../projects/sharing.ts";
 import {
   assertProjectSharing,
@@ -162,7 +163,8 @@ async function POSTWithDatabase(req: Request) {
       deletedAt: null,
       updatedAt: now,
     };
-    await db.transaction(async (tx) => {
+    // A record of the project made first takes the sharing given here (projects/record-sharing.ts).
+    await db.transaction((tx) => changeProjectSharing(tx, caller, body.id, async () => {
       if (existing) {
         await tx.update(projects).set(values).where(eq(projects.id, existing.id));
         await tx.delete(projectMembers).where(eq(projectMembers.projectId, existing.id));
@@ -178,7 +180,7 @@ async function POSTWithDatabase(req: Request) {
         if (inserted.length === 0) throw new IntakeError(409, "duplicate", "that project id is taken");
       }
       if (members.length > 0) await tx.insert(projectMembers).values(members.map((member) => ({ projectId: body.id, ...member })));
-    });
+    }));
 
     const created = await loadVisibleProject(caller, body.id);
     if (created === null) throw new IntakeError(404, "not_found", "no such project");
