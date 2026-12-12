@@ -48,10 +48,16 @@ jobs:
         run: node data-service/scripts/sync-contract.mjs --check | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Unit tests
         run: pnpm test
+      # Azure Blob Storage's emulator, for the Azure backend's tests (core/src/testing/azure.ts).
+      - name: Azurite
+        run: docker run -d -p 127.0.0.1:10000:10000 mcr.microsoft.com/azure-storage/azurite:3.38.0@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck --loose
+      - name: Azure backend against Azurite
+        run: pnpm --filter @teameigenweltlabs/data-service-core test:azurite
       - name: Integration tests against Postgres 16
         run: pnpm --filter @legalwork/data-service test:integration
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/data_service_test
+          AZURITE_BLOB_URL: http://127.0.0.1:10000/devstoreaccount1
       - name: Build the data-service-core package as it is published
         run: pnpm --filter @teameigenweltlabs/data-service-core build
       - name: Build the data service (fails if Eigenwelt's control-plane packages would be bundled)

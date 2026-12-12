@@ -2,6 +2,11 @@
 
 Every version is released from `dev` with the tag `data-service-core-v<version>` (data-service/RELEASING.md). A version with a migration needs the same change as a platform migration where the platform takes it (model-api `docs/data-service.md`, "Taking a new version").
 
+## 0.3.3 (not released)
+
+- **Azure Blob Storage as object storage, keyless.** With `STORAGE_AZURE_ACCOUNT_URL` and `STORAGE_AZURE_CONTAINER` instead of `STORAGE_S3_*`, files live in an Azure container. The data service signs in with its managed identity and signs links with a user delegation key. An upload link is a Put Block of one fixed block, so LegalWork's plain PUT works without `x-ms-blob-type`, on both sync versions. The link requires that operation and the chunk's Content-Length (signed `srh`/`srq`, service version 2026-04-06+), so storage refuses another size as with S3. The block is committed when the data service first reads, sizes or copies the object. Download links force a download (`rscd=attachment`). Failed requests are retried after 1 and 3 seconds, not the SDK's 4 and 12. Links are signed with the held user delegation key while a new one is fetched, which may take 10 seconds at most. `STORAGE_AZURE_CONNECTION_STRING` is for tests against Azurite. Nothing changes for S3 and Google Cloud Storage. New dependencies `@azure/storage-blob` and `@azure/identity`, loaded only when Azure is configured. No migration.
+- **The firm's data service checks its storage with one read.** At every poll it read a `.health` object that was never there; on Azure that took two requests, both answered 404. It now writes `.health` when it is missing, and then reads it once per poll on every storage. The check gives up after 5 seconds and reports the storage as down, so a poll does not wait for storage that does not answer. Only the image (`data-service/self-hosted`); nothing changes for the platform. No migration.
+
 ## 0.3.2 (not released)
 
 - **Policy key `chat.promptSuggestions`** (Customization, default or enforced): whether LegalWork suggests a follow-up message after a reply. A boolean; apps that do not know it ignore it. No migration.
