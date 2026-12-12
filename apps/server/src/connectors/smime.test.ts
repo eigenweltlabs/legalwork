@@ -221,7 +221,8 @@ if (process.platform === "darwin" || process.platform === "win32") {
 if (process.platform === "win32") {
   // Outlook keeps S/MIME keys in the user's certificate store, through either an
   // older CryptoAPI provider or a CNG key storage provider. Test both, and an email
-  // whose certificate is gone, then remove the certificates.
+  // whose certificate is gone, then remove the certificates. Read case keys by index:
+  // $case.Remove of a hashtable without that key is its Remove method, which counts as true.
   const powershell = (script: string) => new Promise<string>((resolve, reject) => {
     const executable = win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     execFile(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
@@ -239,8 +240,8 @@ foreach ($case in @(@{ Provider = 'Microsoft Enhanced RSA and AES Cryptographic 
   $cert = New-SelfSignedCertificate @options
   $cms = New-Object System.Security.Cryptography.Pkcs.EnvelopedCms((New-Object System.Security.Cryptography.Pkcs.ContentInfo(,$mime)), (New-Object System.Security.Cryptography.Pkcs.AlgorithmIdentifier([System.Security.Cryptography.Oid]'2.16.840.1.101.3.4.1.42')))
   $cms.Encrypt((New-Object System.Security.Cryptography.Pkcs.CmsRecipient([System.Security.Cryptography.Pkcs.SubjectIdentifierType]$case.Identifier, $cert)))
-  if ($case.Remove) { Remove-Item -Path "Cert:\\CurrentUser\\My\\$($cert.Thumbprint)" -DeleteKey }
-  $results += @{ thumbprint = $cert.Thumbprint; provider = $case.Provider; removed = [bool]$case.Remove; cms = [Convert]::ToBase64String($cms.Encode()) }
+  if ($case['Remove']) { Remove-Item -Path "Cert:\\CurrentUser\\My\\$($cert.Thumbprint)" -DeleteKey }
+  $results += @{ thumbprint = $cert.Thumbprint; provider = $case.Provider; removed = [bool]$case['Remove']; cms = [Convert]::ToBase64String($cms.Encode()) }
 }
 ConvertTo-Json -Compress -InputObject $results
 `);
