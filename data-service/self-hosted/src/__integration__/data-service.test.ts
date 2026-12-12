@@ -619,6 +619,37 @@ describe("a firm's own data service", () => {
     expect(refused.status).toBe(400);
   });
 
+  it("indexes Back Office records in the signed transaction, and a firm's records from before the index at its next one", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const memberToken = await token(member);
+    const { model, cursor } = await (await call("GET", "/api/back-office", memberToken)).json();
+    const now = new Date().toISOString();
+    const record = (objectId: string, values: Record<string, unknown>) => ({ id: randomUUID(), objectId, values, revision: 0, schemaRevision: model.revision,
+      access: "org", members: [], ownerId: member, createdAt: now, updatedAt: now, archivedAt: null });
+    const client = record("clients", { name: "Mandantin Index" }), matter = record("matters", { name: "Akte Index", clients: [client.id] });
+    const synced = await call("POST", "/api/back-office", memberToken, { protocol: 1, cursor,
+      changes: [client, matter].map((data) => ({ id: randomUUID(), kind: "record", baseRevision: 0, schemaRevision: model.revision, data })) });
+    expect(synced.status, await synced.clone().text()).toBe(200);
+    expect((await synced.json()).conflicts).toEqual([]);
+    const index = async () => await withServiceDatabase("test", async () => ({
+      relations: (await db.execute(sql`SELECT field_id, target_id FROM back_office_record_relations WHERE org_id = ${orgId} AND record_id = ${matter.id}`)).rows,
+      records: (await db.execute(sql`SELECT count(*)::int AS n FROM back_office_record_index WHERE org_id = ${orgId}`)).rows[0],
+      state: (await db.execute(sql`SELECT version FROM back_office_index_state WHERE org_id = ${orgId}`)).rows,
+    }));
+    const expected = await index();
+    expect(expected.relations).toEqual([{ field_id: "clients", target_id: client.id }]);
+    expect(expected.state).toEqual([{ version: 1 }]);
+
+    // A firm as before the index: its next Back Office transaction indexes it again.
+    await withServiceDatabase("test", async () => {
+      for (const table of ["back_office_record_relations", "back_office_record_access", "back_office_record_index", "back_office_index_state"])
+        await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE org_id = ${orgId}`);
+    });
+    expect((await call("GET", "/api/back-office", memberToken)).status).toBe(200);
+    expect(await index()).toEqual(expected);
+  });
+
   it("keeps the apps LegalWork shares, lists them only to who asks for apps, and refuses what is none", async () => {
     await ensureConnected();
     await pollOnce();
