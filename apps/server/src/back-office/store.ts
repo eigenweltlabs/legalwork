@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { prepareTimeRecordClient, validateGenericTime } from "./timesheet-data.js";
 import { isTimeMemberSource, memberSource, timeMemberContactId, timeMemberUserId } from "./time-member-identity.js";
 import { authenticateBackOfficeJournalInSlices, BackOfficeJournal } from "./journal.js";
+import { ensureRecordIndex, RECORD_INDEX_TABLES, refreshRecordIndex } from "./record-index.js";
 import { backOfficeAuthorKey, backOfficePrincipalKey } from "./principal.js";
 import {
   openBackOfficeAuditStorage,
@@ -71,7 +72,8 @@ CREATE TABLE IF NOT EXISTS bo_files (scope TEXT NOT NULL, id TEXT NOT NULL, data
 CREATE TABLE IF NOT EXISTS bo_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, record_id TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bo_sync (scope TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 0, last_error TEXT);
 CREATE TABLE IF NOT EXISTS bo_rebase (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
-INSERT OR IGNORE INTO bo_migrations VALUES(1,datetime('now'));`;
+INSERT OR IGNORE INTO bo_migrations VALUES(1,datetime('now'));
+${RECORD_INDEX_TABLES}`;
 /**
  * Another copy of the firm's data answers (a new database, or one restored to before what this
  * computer holds). Until it has it all again, nothing it lacks is deleted here: the firm model
@@ -176,6 +178,7 @@ export class BackOfficeStore {
           db.exec("ALTER TABLE native_directory_links ADD COLUMN generation TEXT");
         this.journal = new BackOfficeJournal(db, storage);
         this.journal.initialize();
+        ensureRecordIndex(db);
         this.applyCachedPolicy();
         this.cleanFileKeys();
       } finally {
@@ -261,7 +264,7 @@ export class BackOfficeStore {
         );
       if (level && previousContext)
         this.journal.restoreContext(previousContext);
-      if (!level) this.journal.flush();
+      if (!level) { refreshRecordIndex(this.db); this.journal.flush(); }
       this.db.exec(level ? `RELEASE ${savepoint}` : "COMMIT");
       committed = true;
       if (!level) { this.journal.checkpoint(); this.cleanFileKeys(); }
