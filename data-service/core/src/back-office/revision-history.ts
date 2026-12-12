@@ -471,6 +471,8 @@ export async function withBackOfficeRevisions<T>(
     await tx.execute(
       sql`SELECT set_config('app.back_office_org',${caller.orgId},true), set_config('app.back_office_actor',${JSON.stringify(actor)},true), set_config('app.back_office_action',${action},true), set_config('app.back_office_finalize','1',true)`,
     );
+    // The firm's record index from before its version (migrations/0006) is rebuilt under this lock.
+    await tx.execute(sql`SELECT back_office_index_ensure(${caller.orgId})`);
     const result = await tx.execute(
       sql`SELECT *,${instance} AS database_instance FROM back_office_revision_streams WHERE org_id=${caller.orgId}`,
     );

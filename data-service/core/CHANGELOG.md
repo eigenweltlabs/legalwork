@@ -2,6 +2,11 @@
 
 Every version is released from `dev` with the tag `data-service-core-v<version>` (data-service/RELEASING.md). A version with a migration needs the same change as a platform migration where the platform takes it (model-api `docs/data-service.md`, "Taking a new version").
 
+## Unreleased
+
+- **Back Office record index.** Each Back Office record's links, access list, owner, dates and container (`core` for now) are kept as rows beside its JSON, for access rules, matter–project links, queries and sync by container later on. Nothing reads them yet; no route, payload or behaviour changes. Triggers on `back_office_records` and `back_office_models` keep them in the same transaction as every write; the signed history, its capture and its commit guard are unchanged. A firm's existing records are indexed by its next Back Office transaction (`back_office_index_ensure`, under the firm's row security and revision lock).
+- **Migration** `0006_back_office_record_index.sql`: tables `back_office_record_index`, `back_office_record_relations`, `back_office_record_access` and `back_office_index_state` with their row security and grants, functions `back_office_index_time`, `back_office_index_records`, `back_office_index_ensure`, `back_office_record_indexed` and `back_office_model_indexed`, and triggers `back_office_record_index`, `back_office_model_index` and `back_office_model_index_update`. No data is rewritten. Platform: the same as its own migration, with its role names and its firm table for `back_office_index_state.org_id`; the tables are not part of a firm's move (each side rebuilds them).
+
 ## 0.3.1
 
 - **Event streams end spread over two minutes.** `/api/sync/events` ended every stream 14 minutes after it opened. Machines that connected together (after a deploy or a restart) therefore came back together each time, every one with a resync. A stream now ends between 12 and 14 minutes after it opened. No migration.

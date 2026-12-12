@@ -9,8 +9,12 @@
 export const DATA_TABLES = [
   "back_office_audit",
   "back_office_files",
+  "back_office_index_state",
   "back_office_models",
   "back_office_operations",
+  "back_office_record_access",
+  "back_office_record_index",
+  "back_office_record_relations",
   "back_office_records",
   "back_office_revision_entries",
   "back_office_revision_keys",

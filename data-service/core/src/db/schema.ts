@@ -25,6 +25,7 @@ import {
   unique,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 // No parent FK: deletion work must survive task/project/organization cascades.
@@ -663,6 +664,33 @@ export const backOfficeRecords = pgTable("back_office_records", {
   id: uuid("id").notNull(), objectId: text("object_id").notNull(), data: jsonb("data").notNull(),
   revision: integer("revision").notNull(), seq: bigint("seq", { mode: "number" }).notNull(),
 }, table => [primaryKey({ columns: [table.orgId, table.id] }), index("back_office_records_object").on(table.orgId, table.objectId), index("back_office_records_sync_seq").on(table.orgId, table.seq, table.id), ...rowSecurityPolicies("back_office_records")]).enableRLS();
+
+// The record index, derived from each record's JSON by triggers (migrations/0006_back_office_record_index.sql).
+const indexedRecord = (t: { orgId: AnyPgColumn; recordId: AnyPgColumn }) =>
+  foreignKey({ columns: [t.orgId, t.recordId], foreignColumns: [backOfficeRecords.orgId, backOfficeRecords.id] }).onUpdate("cascade").onDelete("cascade");
+export const backOfficeRecordIndex = pgTable("back_office_record_index", {
+  orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), objectId: text("object_id").notNull(),
+  ownerId: text("owner_id"), container: text("container").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }), updatedAt: timestamp("updated_at", { withTimezone: true }),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
+}, t => [primaryKey({ columns: [t.orgId, t.recordId] }), indexedRecord(t), index("back_office_record_index_object").on(t.orgId, t.objectId),
+  index("back_office_record_index_owner").on(t.orgId, t.ownerId), index("back_office_record_index_container").on(t.orgId, t.container),
+  ...rowSecurityPolicies("back_office_record_index")]).enableRLS();
+export const backOfficeRecordRelations = pgTable("back_office_record_relations", {
+  orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), fieldId: text("field_id").notNull(), targetId: text("target_id").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.recordId, t.fieldId, t.targetId] }), indexedRecord(t),
+  index("back_office_record_relations_target").on(t.orgId, t.targetId, t.fieldId), ...rowSecurityPolicies("back_office_record_relations")]).enableRLS();
+export const backOfficeRecordAccess = pgTable("back_office_record_access", {
+  orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(),
+  kind: text("kind").notNull(), principalId: text("principal_id").notNull(), role: text("role").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.recordId, t.kind, t.principalId] }), indexedRecord(t),
+  index("back_office_record_access_principal").on(t.orgId, t.kind, t.principalId),
+  check("back_office_record_access_kind_check", sql`${t.kind} in ('user', 'group', 'firm')`),
+  check("back_office_record_access_role_check", sql`${t.role} in ('view', 'edit', 'manage')`),
+  ...rowSecurityPolicies("back_office_record_access")]).enableRLS();
+export const backOfficeIndexState = pgTable("back_office_index_state", {
+  orgId: text("org_id").primaryKey(), version: integer("version").notNull(),
+}, () => rowSecurityPolicies("back_office_index_state")).enableRLS();
 
 export const nativeRecordLinks = pgTable("native_record_links", {
   present: boolean("present").notNull().default(true), generation: uuid("generation"),
