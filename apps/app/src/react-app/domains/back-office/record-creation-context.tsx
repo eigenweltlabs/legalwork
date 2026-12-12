@@ -20,7 +20,8 @@ export const useRecordCreation = () => useContext(Context);
 
 export function RecordCreationProvider({ client, state, children }: { client?: LegalworkServerClient | null; state?: BackOfficeState; children: ReactNode }) {
   const cache = useQueryClient();
-  const identity = JSON.stringify([client?.baseUrl, state?.directoryId, state?.permissions.userId, state?.permissions.principalKey, state?.model.revision, state?.permissions.model, state?.permissions.edit, state?.permissions.finance]);
+  // Who works in which directory; not the model's revision: the key remounts all of Back Office, which would close the type open in Data model at every model change. Forms read the current model from `state`.
+  const identity = JSON.stringify([client?.baseUrl, state?.directoryId, state?.permissions.userId, state?.permissions.principalKey, state?.permissions.model, state?.permissions.edit, state?.permissions.finance]);
   return <Context.Provider key={identity} value={client && state ? { client, state, create: async (record, filters, localSource) => {
     const object = creatableRecordObject(state, record.objectId);
     if (!object) throw new Error(t("back_office.create.unavailable"));
