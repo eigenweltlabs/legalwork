@@ -1156,6 +1156,14 @@
   border-top: 1px solid var(--bo-border);
 }
 
+.bo-record-share {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 12px;
+}
+
 .bo-detail-resize {
   position: absolute;
   z-index: 30;

@@ -6,6 +6,7 @@ import { NativeTable } from "./native-table";
 import { nativeKind, nativeModel } from "./native-model";
 import { NativeBacklinks } from "./native-backlinks";
 import { RecordProjects } from "./record-projects";
+import { RecordShareButton } from "./record-sharing";
 import { toast } from "@/components/ui/sonner";
 import { RecordCreationProvider } from "./record-creation-context";
 import { RecordFilesProvider } from "./record-files";
@@ -513,6 +514,9 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
           {data && native && <NativeTable key={selected} client={client} state={data} kind={native}/>}
           {data && selected === "data-model" && (
             <ModelEditor
+              client={client}
+              team={team}
+              onRuleChanged={refresh}
               model={data.model}
               orderedListFields={data.orderedListFields === true}
               editable={data.permissions.model}
@@ -664,6 +668,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               onClose={() => { setDetailId(null); setDraft(null); setFocusNameId(null); changeLinkedRecord(null); }}
               onSave={save}
               onOpen={openRecord}
+              share={!pendingDetail && detail.revision > 0 ? <RecordShareButton client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
+                model={data.model} userId={data.permissions.userId} /> : undefined}
             >
               {invoicedEntries.length > 0 && (
                 <div className="bo-property">

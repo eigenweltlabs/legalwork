@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import { Window } from "happy-dom";
+import { BackOfficeStore } from "../../../server/src/back-office/store";
+import { accessRuleState, modelWithAccessRule, recordSharing } from "../../../server/src/back-office/sharing";
+import { memoryBackOfficeAuditStorage } from "../../../server/src/back-office/audit-storage";
+import { openSqlite } from "../../../server/src/runtime-db";
+import { defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing } from "@legalwork/types/back-office";
+
+const window = new Window({ url: "http://localhost" });
+window.document.write("<!doctype html><html><head></head><body></body></html>");
+for (const [key, value] of Object.entries({
+  window, document: window.document, navigator: window.navigator, localStorage: window.localStorage,
+  HTMLElement: window.HTMLElement, HTMLInputElement: window.HTMLInputElement,
+  Element: window.Element, Node: window.Node, Event: window.Event, PointerEvent: window.PointerEvent, MouseEvent: window.MouseEvent, KeyboardEvent: window.KeyboardEvent,
+  MutationObserver: window.MutationObserver, ResizeObserver: window.ResizeObserver,
+  getComputedStyle: window.getComputedStyle.bind(window),
+  requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
+  IS_REACT_ACT_ENVIRONMENT: true,
+})) Object.defineProperty(globalThis, key, { value, configurable: true });
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router-dom");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { createLegalworkServerClient, LegalworkServerError } = await import("../../src/app/lib/legalwork-server");
+const { BackOfficePage } = await import("../../src/react-app/domains/back-office/back-office-page");
+const { AccessRuleSettings } = await import("../../src/react-app/domains/back-office/access-rule-settings");
+const { setLocale } = await import("../../src/i18n");
+setLocale("en");
+
+// Anna's firm: a matter for the whole firm, a project following it, and Ben's client shared with Anna to view.
+const member = (userId: string, admin = false): BackOfficeActor => ({ userId, model: true, edit: true, finance: true, admin });
+const anna = member("anna"), ben = member("ben"), admin = member("admin", true);
+const at = new Date(0).toISOString();
+const firmWide: BackOfficeSharing = { entries: [{ kind: "firm", role: "edit" }], follows: false };
+const record = (objectId: string, values: BackOfficeRecord["values"], sharing: BackOfficeSharing, ownerId = anna.userId): BackOfficeRecord => ({
+  id: crypto.randomUUID(), objectId, values, sourceId: null, revision: 1, schemaRevision: 1, ownerId, createdAt: at, updatedAt: at, archivedAt: null,
+  sharing, access: sharing.entries.some(entry => entry.kind === "firm") ? "org" : "members", members: sharing.entries.flatMap(entry => entry.kind === "user" ? [entry.id] : []) });
+const matter = record("matters", { name: "Acme ./. Beta" }, firmWide);
+const project = record("projects", { name: "Kündigung", matters: [matter.id] }, { entries: [], follows: true });
+const viewOnly = record("clients", { name: "Bens Mandantin" }, { entries: [{ kind: "user", id: anna.userId, role: "view" }, { kind: "group", id: "partners", role: "edit" }], follows: false }, ben.userId);
+const managed = record("companies", { name: "Beta GmbH" }, { entries: [{ kind: "user", id: ben.userId, role: "manage" }], follows: false });
+const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+store.receive("firm", { protocol: 1, model: defaultBackOfficeModel(), records: [matter, project, viewOnly, managed], views: [], cursor: 1, accepted: [], conflicts: [] }, anna);
+
+let actor = anna, scope = "firm", applyAnswer: "count" | "old" = "count";
+const applied: boolean[] = [];
+const client = {
+  ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
+  backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
+    const body = options?.body === undefined ? {} : Object(options.body);
+    if (path.startsWith("?")) return { scope, directoryId: `${scope}:fixture`, model: store.model("firm"), records: store.records("firm", actor), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
+    if (path === "/members") return { members: [{ userId: "anna", name: "Anna", email: "anna@kanzlei.test", role: "org:admin" }, { userId: "ben", name: "Ben", email: null, role: "org:member" }, { userId: "cleo", name: "Cleo", email: null, role: "org:member" }] };
+    if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
+    if (path.startsWith("/native-linked/")) return { links: [] };
+    const sharing = /^\/records\/([^/]+)\/sharing$/.exec(path);
+    if (sharing && options?.method === "PUT") {
+      const current = store.raw("firm", sharing[1]);
+      assert.ok(current);
+      store.saveRecord("firm", actor, { id: current.id, objectId: current.objectId, revision: Reflect.get(body, "revision"), values: {}, sharing: Reflect.get(body, "sharing") });
+    }
+    if (sharing) return recordSharing(store, "firm", actor, sharing[1]);
+    const rule = /^\/objects\/([^/]+)\/access-rule(\/apply)?$/.exec(path);
+    if (rule?.[2]) {
+      if (applyAnswer === "old") throw new LegalworkServerError(501, "back_office_access_rule_unavailable", "Too old");
+      applied.push(Reflect.get(body, "apply"));
+      return { changed: 3, privateToOthers: 1, applied: Reflect.get(body, "apply") };
+    }
+    if (rule && options?.method === "PUT") store.saveModel("firm", actor, modelWithAccessRule(store.model("firm"), rule[1], Reflect.get(body, "rule")), Reflect.get(body, "revision"));
+    if (rule) return accessRuleState(store, "firm", actor, rule[1]);
+    throw new Error(`Unexpected request ${path}`);
+  },
+};
+
+const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const host = document.createElement("div"); document.body.append(host);
+const root = createRoot(host);
+const wait = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+let renders = 0;
+async function render(page: React.ReactNode, path = "/back-office/matters") {
+  cache.clear();
+  await act(async () => { root.render(<QueryClientProvider client={cache}><MemoryRouter key={++renders} initialEntries={[path]}>{page}</MemoryRouter></QueryClientProvider>); });
+  for (let step = 0; step < 4; step++) await wait();
+}
+const text = () => document.body.textContent ?? "";
+const dialog = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
+const panel = () => document.querySelector("aside.bo-detail")?.textContent ?? "";
+function button(label: string, within: ParentNode = document) {
+  const found = [...within.querySelectorAll<HTMLButtonElement>("button")].find(item => item.getAttribute("aria-label") === label || item.textContent?.trim() === label);
+  assert.ok(found, `Missing button ${label}: ${text().slice(-1500)}`);
+  return found;
+}
+async function click(element: HTMLElement) {
+  await act(async () => {
+    element.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    element.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    element.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, button: 0, pointerType: "mouse" }));
+    element.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    element.click();
+  });
+  await wait();
+}
+async function choose(label: string) {
+  const item = [...document.querySelectorAll<HTMLElement>('[role^="menuitem"], [role="option"]')].find(entry => entry.textContent?.trim() === label || entry.textContent?.includes(label));
+  assert.ok(item, `Missing menu item ${label}: ${text().slice(-800)}`);
+  await click(item);
+}
+const share = () => button("Share", document.querySelector("aside.bo-detail") ?? document);
+
+try {
+  // The matter is the whole firm's: the hint says so beside Share.
+  await render(<BackOfficePage client={client} />, `/back-office/matters?record=${matter.id}`);
+  assert.ok(panel().includes("Everyone in the firm"), panel());
+  await click(share());
+  assert.ok(dialog().includes("Anna (you)") && dialog().includes("Owner"), dialog());
+  assert.ok(dialog().includes("Everyone in your firm") && dialog().includes("Can edit"));
+  // Ben gets to view, the firm goes: only the two of them.
+  await click(button("Add people"));
+  await choose("Ben");
+  await click(button("Role of Ben"));
+  await choose("Can view");
+  await click(button("Role of Everyone in your firm"));
+  await choose("Remove");
+  await click(button("Save"));
+  assert.deepEqual(store.raw("firm", matter.id)?.sharing, { entries: [{ kind: "user", id: "ben", role: "view" }], follows: false });
+  for (let step = 0; step < 3; step++) await wait();
+  assert.ok(panel().includes("2 people"), panel());
+
+  // The project follows its matter: who has the matter has it, and through which record.
+  await render(<BackOfficePage client={client} />, `/back-office/projects?record=${project.id}`);
+  assert.ok(panel().includes("1 person and linked records"), panel());
+  await click(share());
+  assert.ok(dialog().includes("Also the people of its matters"), dialog());
+  assert.ok(dialog().includes("Ben") && dialog().includes("Through Acme ./. Beta"), dialog());
+  const follows = document.querySelector<HTMLElement>('[role="dialog"] [role="checkbox"]');
+  assert.equal(follows?.getAttribute("aria-checked"), "true");
+
+  // Ben's client, shared with Anna to view: the same dialog, read-only, and its group survives.
+  await render(<BackOfficePage client={client} />, `/back-office/clients?record=${viewOnly.id}`);
+  assert.ok(panel().includes("2 people"), "Ben and Anna; groups match nobody yet, so they are not counted");
+  await click(share());
+  assert.ok(dialog().includes("Only Ben, someone who can manage it, or a firm administrator can change who has access."), dialog());
+  assert.ok(dialog().includes("Can view"));
+  assert.ok(![...document.querySelectorAll("button")].some(item => item.textContent?.trim() === "Add people"));
+
+  // Ben manages his client and takes Anna off: kept, the group too. Taking himself off a record he does not own asks once.
+  actor = ben;
+  await render(<BackOfficePage client={client} />, `/back-office/clients?record=${viewOnly.id}`);
+  await click(share());
+  await click(button("Role of Anna"));
+  await choose("Remove");
+  await click(button("Save"));
+  assert.deepEqual(store.raw("firm", viewOnly.id)?.sharing, { entries: [{ kind: "group", id: "partners", role: "edit" }], follows: false });
+  await render(<BackOfficePage client={client} />, `/back-office/companies?record=${managed.id}`);
+  await click(share());
+  await click(button("Role of Ben (you)"));
+  await choose("Remove");
+  await click(button("Save"));
+  assert.ok(dialog().includes("You removed yourself. Once you save, you may no longer have access."), dialog());
+  assert.ok(store.raw("firm", managed.id)?.sharing?.entries.length, "Not saved before the second click");
+  await click(button("Save and remove me"));
+  assert.deepEqual(store.raw("firm", managed.id)?.sharing, { entries: [], follows: false });
+
+  // Without an account nothing can be shared: one line, nothing that would fail.
+  actor = anna; scope = "local";
+  await render(<BackOfficePage client={client} />, `/back-office/matters?record=${matter.id}`);
+  await click(share());
+  assert.ok(dialog().includes("Sign in with Eigenwelt to share records with your firm."), dialog());
+  assert.ok(!dialog().includes("Add people"));
+  scope = "firm";
+
+  // The rule per type, in Settings: who sees new clients. A firm admin changes it; it names relations for people.
+  actor = admin;
+  const clients = () => store.model("firm").objects.find(object => object.id === "clients");
+  const clientsObject = clients();
+  assert.ok(clientsObject);
+  await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={clientsObject} onChanged={async () => {}} />);
+  assert.ok(text().includes("Who sees new clients"), text());
+  assert.equal(document.querySelector('[role="radio"][aria-checked="true"]')?.parentElement?.textContent, "Everyone in the firm");
+  assert.ok(text().includes("This applies to new clients only."));
+  const linked = [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.parentElement?.textContent === "The people of a linked record");
+  assert.ok(linked);
+  await click(linked);
+  assert.deepEqual(clients()?.accessRule, { newRecords: "linked", follow: { fieldId: "company" } }, "Its own relation comes first");
+  const first = clients();
+  assert.ok(first);
+  await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={first} onChanged={async () => {}} />);
+  const relation = document.querySelector<HTMLElement>('[role="combobox"]');
+  assert.ok(relation);
+  await click(relation);
+  await choose("the matters that name this client");
+  assert.deepEqual(clients()?.accessRule, { newRecords: "linked", follow: { objectId: "matters", fieldId: "clients" } });
+  const ruled = clients();
+  assert.ok(ruled);
+  await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={ruled} onChanged={async () => {}} />);
+
+  // Apply to existing… counts first, says how many are someone else's private records, and applies on confirm.
+  await click(button("Apply to existing…"));
+  assert.ok(dialog().includes("3 records change to: The people of a linked record: the matters that name this client."), dialog());
+  assert.ok(dialog().includes("1 of them is someone else's private record today."), dialog());
+  await click(button("Apply"));
+  assert.deepEqual(applied, [false, true]);
+  // A firm data service from before this says it needs an update.
+  applyAnswer = "old";
+  await click(button("Apply to existing…"));
+  assert.ok(dialog().includes("Your firm's data service needs an update for this."), dialog());
+
+  // A member sees the rule, not the controls.
+  actor = ben;
+  await render(<AccessRuleSettings client={client} team model={store.model("firm")} object={ruled} onChanged={async () => {}} />);
+  assert.ok(text().includes("A firm administrator decides this.") && text().includes("The people of a linked record: the matters that name this client"), text());
+  assert.equal(document.querySelector('[role="radio"]'), null);
+  console.log("Back Office sharing flow passed");
+} finally { await act(async () => root.unmount()); cache.clear(); store.close(); await window.happyDOM.close(); }
+// Base UI leaves a timer behind once a dialog has opened its panels; the flow is done.
+process.exit(0);

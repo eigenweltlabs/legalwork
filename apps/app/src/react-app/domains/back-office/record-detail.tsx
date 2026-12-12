@@ -33,7 +33,7 @@ import { useLocale } from "@/i18n/use-locale";
 export function RecordDetail({
   client,
   team,
-  historyAccessKey, children, nativeHistory, readOnlyFields,
+  historyAccessKey, children, nativeHistory, readOnlyFields, share,
   record,
   object,
   records,
@@ -51,6 +51,8 @@ export function RecordDetail({
   team: boolean;
   historyAccessKey: string;
   children?: React.ReactNode;
+  /** Share, with who sees the record, at the panel's foot. */
+  share?: React.ReactNode;
   readOnlyFields?: readonly string[];
   nativeHistory?: React.ReactNode;
   record: BackOfficeRecord;
@@ -337,6 +339,7 @@ export function RecordDetail({
             <span className="bo-muted">
               {record.archivedAt ? t("project_browser.archived") : object.label}
             </span>
+            {share}
             {/* A project's record is archived with its project, never here. */}
             {record.objectId !== "projects" && <DirectoryMenu
               trigger={

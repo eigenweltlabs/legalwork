@@ -30,6 +30,8 @@ import { FieldIcon } from "./record-values";
 import { ObjectIcon } from "./object-icon";
 import { DirectoryDialog, DirectorySelect } from "./twenty-controls";
 import { quickCreateFieldIds } from "./record-creation-values";
+import { AccessRuleSettings } from "./access-rule-settings";
+import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 
 const basicFieldTypes: BackOfficeField["type"][] = [
@@ -48,13 +50,19 @@ const basicFieldTypes: BackOfficeField["type"][] = [
 ];
 
 export function ModelEditor({
+  client,
+  team,
   model,
   editable: canEditModel,
   orderedListFields,
   onSave,
   onPreview,
   onRecords,
+  onRuleChanged,
 }: {
+  client: LegalworkServerClient;
+  team: boolean;
+  onRuleChanged: () => Promise<void>;
   model: BackOfficeModel;
   editable: boolean;
   orderedListFields: boolean;
@@ -253,7 +261,7 @@ export function ModelEditor({
         </Tabs.Root>
       )}
       <div className="bo-model-content">
-        {object && tab === "settings" ? (
+        {object && tab === "settings" ? (<>
           <form
             className="bo-form"
             onSubmit={(event) => {
@@ -327,7 +335,10 @@ export function ModelEditor({
               </Button>
             </div>
           </form>
-        ) : object ? (
+          {!nativeKind(object.id) && <div className="bo-form">
+            <AccessRuleSettings client={client} team={team} model={model} object={object} onChanged={onRuleChanged} />
+          </div>}
+        </>) : object ? (
           <>
             <h3>{t("back_office.relations")}</h3>
             <p className="bo-muted">
