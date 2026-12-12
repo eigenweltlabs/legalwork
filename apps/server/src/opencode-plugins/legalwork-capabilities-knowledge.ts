@@ -1,3 +1,5 @@
+import { compactAgentContext } from "./compact-agent-context.js";
+import { registerModelContext } from "./native-review-worker.js";
 import { registerBoundedProviderRetries } from "./bounded-provider-retries.js";
 /**
  * LegalWork Capabilities Knowledge Plugin
@@ -18,6 +20,7 @@ export default Plugin.define({
       read: (_sessionID, directory) => projectPersonalizationPrompt(directory),
       cleared: "The project personalisation was removed. Earlier project personalisation reminders no longer apply; use the global writing preferences again.",
     });
+    await registerModelContext(ctx, compactAgentContext);
     await registerBoundedProviderRetries(ctx);
     return cleanup;
   },

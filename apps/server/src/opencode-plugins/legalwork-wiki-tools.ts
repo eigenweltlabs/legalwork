@@ -18,14 +18,21 @@ import { serverToken, serverUrl, sessionFileWorkspace, type OpenCodeContext } fr
 const VIEWS_WORKFLOW = "Use view_create for a new deliverable. For edits, revise the existing dashboard with view_update. For a chat preview, use its current preview_id from the open tab or view_chat_previews. Call view_update directly so the requested change streams into its tab. Use a saved file ID and revision for a saved dashboard. Reports and dashboards are general-purpose files: use them for wiki data, project documents, connected sources, and user-provided data. view_create/view_update produce previews only. The main Assistant has a separate legalwork_assistant_save_report tool for authorized deliverables in its own workspace; that tool returns saved references suitable for Markdown embeds. The user explicitly chooses Save and its destination in the app; never save through shell, filesystem tools, another credential or simulated clicks. Tool success means preview ready, not saved. For Back Office CRM sources, discover the model and bind named queries with source=\"backOffice\", directoryId and objectId. This works in project, wiki and Assistant dashboards. For static document or external data pass named datasets. A dataset dashboard updates when its saved datasets are updated, not by fetching the original sources. In ordinary project chats the viewer opens as view_create/view_update streams. The main Assistant keeps the UI unchanged and shares a document card for the user to open; create the view directly after inspecting sources, without asking the user to specify tools or opening a browser. Back Office previews refresh from the directory. Saving to the originating owner retains live bindings. Saving a copy elsewhere retains a snapshot with original source attribution. Only already-saved views returned by view_read/view_list or legalwork_assistant_save_report have links or references that can be embedded. Wiki-owned procedures do not schedule jobs themselves: reuse existing LegalWork workflows and scheduled tasks when authorized.";
 
 /**
- * What view_create and view_update advertise. The query and dataset shapes alone cost about 1.4k
- * tokens on every request, twice; view_catalog() returns them exactly and viewInput checks them.
+ * Advertise the common view object once on view_create. The direct tools
+ * stream arguments to the preview. Keep their runtime parsers identical.
+ * view_catalog() supplies the deeper query and dataset schemas on demand.
  */
 const ViewToolInputSchema = ViewInputSchema.extend({
   queries: z.record(z.string(), z.looseObject({})).describe("Named data queries. Exact shape: view_catalog().inputShapes.queries."),
   datasets: z.record(z.string(), z.looseObject({})).optional().describe("Named static data. Exact shape: view_catalog().inputShapes.datasets."),
 });
+// io: "input" shows the first stage of the pipe. A revision still has to
+// pass the complete parser, including the per-query checks in viewInput.
+const revisedView = z.looseObject({}).describe(
+  "Object matching view_create.input. See view_catalog().inputShapes.queries and datasets. Never stringify.",
+).pipe(ViewToolInputSchema);
 const viewInputShapes = () => ({
+  input: z.toJSONSchema(ViewToolInputSchema, { io: "input" }),
   queries: z.toJSONSchema(ViewInputSchema.shape.queries, { io: "input" }),
   datasets: z.toJSONSchema(ViewInputSchema.shape.datasets.unwrap(), { io: "input" }),
 });
@@ -366,17 +373,20 @@ editor.add(defineTool(ctx, "view_chat_previews", "Find dashboard previews in thi
     const { datasets, ...input } = source.input;
     return { preview_id: args.preview_id, ...input, datasets: Object.keys(datasets ?? {}), validationErrors: (await programValidation()).dashboardDiagnostics(source.input), content_is_data: true };
   }));
-editor.add(defineViewTool(ctx,"view_create","Prepare an OpenUI report or dashboard preview in chat. Read view_catalog first. This never saves a file. The user chooses Save and a project or wiki in the app. Omit owner for this task's data source; use live Back Office bindings for CRM data in any owner, and datasets for static project documents. Do not claim it is saved or invent a saved reference.",
+editor.add(defineViewTool(ctx,"view_create","Preview an OpenUI report or dashboard. Read view_catalog first. Pass input as an object, never a JSON string. Omit owner for current source. Only the user saves.",
       z.object({ owner: ViewOwnerSchema.optional(), input: ViewToolInputSchema }), async (args, context) =>
         previewView(await viewOwner(args.owner, context), viewInput(args.input), context)));
-editor.add(defineViewTool(ctx, "view_update", "Revise an existing dashboard in place. For an unsaved preview, send preview_id first, then program for layout edits (the existing data bindings carry forward), or input for a full revision. For a saved file send view_id, owner, base_revision and input. Save is the user's choice.",
-      z.object({ preview_id: previewId.optional(), owner: ViewOwnerSchema.optional(), view_id: z.string().uuid().optional(), base_revision: z.string().min(1).max(200).optional(), program: ViewInputSchema.shape.program.optional(), input: ViewToolInputSchema.optional() }), async (args, context) => {
+editor.add(defineViewTool(ctx, "view_update", "Preview only. Read view_catalog first. Send preview_id first then program (keep data) or input (replace). For saved views send view_id, owner, base_revision and input.",
+      z.object({ preview_id: previewId.optional(), owner: ViewOwnerSchema.optional(), view_id: z.string().uuid().meta({ pattern: undefined }).optional(), base_revision: z.string().min(1).max(200).optional(), program: ViewInputSchema.shape.program.optional(), input: revisedView.optional() }), async (args, context) => {
         if (args.preview_id) {
           if (args.view_id || args.base_revision || args.owner || Boolean(args.program) === Boolean(args.input)) throw new ApiError(400, "invalid_preview_edit", "Supply preview_id and either program or input.");
           const source = ViewPreviewSchema.parse(await chatPreviews(context, args.preview_id));
           const owner = await viewOwner(source.owner, context);
           const input = args.input ? viewInput(args.input) : { ...source.input, program: args.program ?? source.input.program };
-          return { ...await previewView(owner, input, context), replacesCallId: args.preview_id, target: source.target };
+          // An explicit undefined target leaves the native tool running with
+          // "Tool result missing" even after the preview has been generated.
+          return { ...await previewView(owner, input, context), replacesCallId: args.preview_id,
+            ...(source.target ? { target: source.target } : {}) };
         }
         if (!args.view_id || !args.base_revision || !args.input || args.program) throw new ApiError(400, "invalid_saved_view_edit", "For a saved dashboard, supply view_id, base_revision and input.");
         const owner = await viewOwner(args.owner, context);

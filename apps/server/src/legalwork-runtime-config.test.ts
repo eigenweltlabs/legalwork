@@ -1,3 +1,4 @@
+import { agentSkillRoutes } from "./agent-skill-routes.js";
 import { permissionAction } from "./agent-sandbox/permissions.js";
 import { CORE_OPENCODE_FILES } from "./core-skills.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
@@ -374,11 +375,13 @@ describe("legalwork runtime config files", () => {
     expect(system).toContain("start-tabular-review");
     expect(system).not.toContain("at most one short sentence");
     expect(coreSkill("start-tabular-review")).toContain("at most one short sentence");
-    const routed = [...new Set(system.match(/\b(?:legalwork-[a-z-]+[a-z]|start-tabular-review|author-review-prompts|legal-research|pdf-tools)\b/g) ?? [])];
-    expect(routed.length).toBeGreaterThan(12);
+    expect(Object.keys(agentSkillRoutes).length).toBeGreaterThan(12);
+    for (const name of Object.keys(agentSkillRoutes)) {
+      expect(system).toContain(name);
+      expect(coreSkill(name), name).toBeDefined();
+    }
     // Budget: detailed procedures belong in skills, tool descriptions or reminders, not in every request.
-    expect(LEGALWORK_AGENT_PROMPT.length).toBeLessThan(8_000);
-    for (const name of routed) expect({ name, bundled: coreSkill(name) !== undefined }).toEqual({ name, bundled: true });
+    expect(LEGALWORK_AGENT_PROMPT.length).toBeLessThan(5_500);
     expect(parsed.permissions).toEqual(expect.arrayContaining([
       { action: "skill", resource: "opencode", effect: "deny" }, { action: "skill", resource: "report", effect: "deny" },
     ]));

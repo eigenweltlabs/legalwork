@@ -141,6 +141,8 @@ test("an agent captures an authorized source into real Markdown through the serv
   expect(JSON.parse(await tool.view_catalog.execute({})).components.Board).toContain("Board");
   const input = { version: 1, title: "Closing review", mode: "report", catalog: "legalwork-1", program: 'root = Text("Closing review")', queries: {} };
   const catalog = JSON.parse(await tool.view_catalog.execute({}));
+  expect(catalog.inputShapes.input.required).toEqual(["version", "title", "mode", "catalog", "program", "queries"]);
+  expect(catalog.inputShapes.input.properties.program.type).toBe("string");
   expect(JSON.stringify(catalog.inputShapes.queries)).toContain("directoryId");
   expect(JSON.stringify(catalog.inputShapes.datasets)).toContain("rows");
   expect(JSON.parse(await tool.view_catalog.execute({ component: "Board" }))).not.toHaveProperty("inputShapes");
@@ -181,6 +183,12 @@ test("an agent captures an authorized source into real Markdown through the serv
   const report = await wikiSave.json();
   const reread = JSON.parse(await tool.view_read.execute({ owner: wikiOwner, view_id: report.id }));
   expect(reread.revision).toBe(report.revision);
+  const revision = { owner: wikiOwner, view_id: report.id, base_revision: report.revision };
+  for (const bad of [{ input: JSON.stringify(input) }, { input: { ...input, program: "" } }, { input, view_id: "bad-id" }]) {
+    await expect(inside.view_update.executeResult({ ...revision, ...bad })).rejects.toThrow();
+  }
+  const badQuery = JSON.parse(await inside.view_update.execute({ ...revision, input: { ...input, queries: { open: { fields: ["title"], sort: [{ field: "due", dir: "asc" }] } } } }));
+  expect(badQuery.error).toContain("queries.open.sort[0]");
   const updated = previewResult.parse(await inside.view_update.executeResult({ owner: wikiOwner, view_id: report.id,
     base_revision: report.revision, input: { ...reportPreview.input, title: "Reviewed closing" } }));
   expect(updated.status).toBe("preview");

@@ -28,7 +28,7 @@ const shellResult = z.object({ output: z.string(), exitCode: z.number(), truncat
 const hostTools = new Set(nativeHostExecutionActions);
 const webKinds: Array<"fetch" | "search"> = ["fetch", "search"];
 const wikiCommandGuidance = "Wiki chats require protected execution for shell commands. When sandboxing is off, use wiki tools, read and glob instead; ask the user to enable Sandbox only if a command is necessary.";
-const guidance = "Execute shell commands through legalwork_shell. Read web pages through legalwork_webfetch and search through legalwork_websearch. These web tools follow the same chat network setting as commands. The latest sandbox-settings reminder describes this chat's execution mode, shell and paths. In project chats, sandboxing off runs commands on the host; on runs in a protected Linux environment with only shared folders. Use host paths for ordinary file tools. Stricter tool and agent permissions still apply. A protected execution error must be resolved through the user's settings; never try another execution route to bypass it. " + wikiCommandGuidance;
+const guidance = "Use legalwork_shell, legalwork_webfetch and legalwork_websearch under the latest sandbox-settings. File tools use host paths. Never bypass execution or network restrictions. Resolve protected execution errors through user settings. " + wikiCommandGuidance;
 
 export const LegalWorkSandbox = Plugin.define({
   id: "legalwork.sandbox",
@@ -45,8 +45,15 @@ export const LegalWorkSandbox = Plugin.define({
           });
           if (!response.ok) return null;
           const state = z.object({ enabled: z.boolean(), networkMode: z.string(), shell: z.string(), platform: z.string(), cwd: z.string(), contentPath: z.string().optional(), enginePath: z.string().optional() }).parse(await response.json());
-          return `Sandboxing is ${state.enabled ? "on" : "off"}. Shell: ${state.shell}. Platform: ${state.platform}. Local engine/support directory on the host: ${state.enginePath || directory}. Command default directory: ${state.cwd}. Document directory on the host: ${state.contentPath || directory}. Use the document directory as workdir for document commands. Keep .legalwork scratch files and attachments under the local engine directory. Native file tools use standard OpenCode path resolution: relative paths start at the local engine/project directory. Use explicit absolute host paths for connected documents and document searches. Read the document directory’s AGENTS.md if present before changing project files. ` +
-            (state.enabled ? `Network mode: ${state.networkMode}. Browser tools are ${state.networkMode === "allow" ? "available" : "disabled; use the managed web tools for policy-controlled requests"}. Only shared folders are accessible. Python 3 and Node.js are installed. Authorized folders: /authorized/N. Skills: /skills/N.` : "In project chats, commands run directly on this computer with its installed tools and OS permissions. Sandbox network controls do not apply. Wiki chats cannot run commands while sandboxing is off; use wiki tools, read and glob instead.");
+          const engine = state.enginePath || directory, documents = state.contentPath || directory;
+          return [
+            `Sandboxing is ${state.enabled ? "on" : "off"}. Shell: ${state.shell} (${state.platform}). Engine directory on host: ${engine}.`,
+            `Command default: ${state.cwd === engine ? "engine directory" : state.cwd}. Document workdir on host: ${documents === engine ? "engine directory" : documents}.`,
+            "Use the document workdir for document commands. Read its AGENTS.md before edits if present. Relative file paths, .legalwork scratch and attachments use the engine directory. Use absolute host paths for connected files.",
+            state.enabled
+              ? `Protected Linux, shared folders only. Python 3, Node.js, /authorized/N, /skills/N. Network: ${state.networkMode}. Browser ${state.networkMode === "allow" ? "available" : "disabled, use managed web tools"}.`
+              : "Project commands run on the host without sandbox network controls. Wiki chats cannot run commands while sandboxing is off.",
+          ].join(" ");
         } catch { return null; }
       },
     });

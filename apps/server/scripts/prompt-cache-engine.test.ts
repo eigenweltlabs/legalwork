@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, test, mock } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { connectorDefinitions } from "@legalwork/types/connectors";
+import { connectorRuntimeCapability } from "../src/connectors/capability";
 import { OpenCode, type OpenCodeClient } from "@opencode/client";
 import { buildSessionPromptRequest, nativePrompt } from "../../app/src/app/lib/system-reminder";
 import { writeLegalworkRuntimeConfigFile, legalworkMandatoryRuntimeConfigContent, legalworkRuntimeConfigFilePath, managedEngineSettingsFilePath } from "../src/legalwork-runtime-config";
@@ -14,6 +16,26 @@ import { closeRuntimeOpencodeConfig, writeRuntimeOpencodeConfig, GLOBAL_TOOL_PER
 import { startServer } from "../src/server";
 import { listEngineMessages } from "../src/engine-client";
 import type { ServerConfig } from "../src/types";
+
+// Optional desktop case runs in a separate process. Only the identity source
+// is synthetic. The real connector grant, endpoint and reminder run as shipped.
+const desktop = process.env.LEGALWORK_CACHE_DESKTOP === "1";
+if (desktop && process.env.LEGALWORK_TEST_OPENCODE_BIN) {
+  const connected = new Set(["outlook", "outlook-calendar", "onedrive", "sharepoint-files"]);
+  mock.module("../src/connectors/account-identity.ts", () => ({
+    connectedAccounts: async () => ({ accounts: connectorDefinitions.map(({ name, id, kind }) => ({
+      name, id, kind, state: connected.has(id) ? "connected" : "not_connected", writeAccess: connected.has(id),
+      email: connected.has(id) ? "alex@example.test" : null, displayName: connected.has(id) ? "Alex Example" : null,
+      identityError: null, storageConnectionId: connected.has(id) && kind === "files" ? `connector:${id}:acc-22222222-2222-2222-2222-222222222222` : null,
+    })) }),
+  }));
+}
+
+const discoveryTools = [
+  "legalwork_skill_load", "legalwork_browser_request_password", "legalwork_task_get", "legalwork_back_office_query",
+  "legalwork_jev_corpus_question", "legalwork_schedule_create", "legalwork_deadline_calculate", "legalwork_email_draft",
+  "legalwork_calendar_event_draft", "legalwork_review_files", "inapp_docx_read_document", "storage_list_connections", "wiki_search", "view_catalog",
+];
 
 // Run in a separate process: actual released engine, production config writer,
 // plugins, queue, Code Mode, child sessions, skills and MCP. Only external model,
@@ -31,7 +53,7 @@ async function runFixture(injectTimestamp: boolean) {
   if (!binary) throw new Error("Set LEGALWORK_TEST_OPENCODE_BIN to the released engine; build legalwork-server plugins first.");
   const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-native-cache-")));
   const workspace = { id: "matter", name: "Synthetic matter", path: join(root, "matter"), preset: "starter", workspaceType: "local" } satisfies ServerConfig["workspaces"][number];
-  const config: ServerConfig = { host: "127.0.0.1", port: 0, token: "fixture", hostToken: "fixture-host", configPath: join(root, "private", "server.json"), engineProjectTrustRequired: true,
+  const config: ServerConfig = { host: "127.0.0.1", port: 0, token: "fixture", hostToken: "fixture-host", configPath: join(root, "private", "server.json"), agentSandboxEnabled: desktop, engineProjectTrustRequired: true,
     approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: [], workspaces: [workspace], authorizedRoots: [workspace.path], readOnly: false, startedAt: Date.now(), tokenSource: "cli", hostTokenSource: "cli", logFormat: "pretty", logRequests: false };
   const captures: { trajectory: string; sessionID: string; kind: string; epoch: string; request: CacheRequest }[] = [];
   const auxiliary: { sessionID: string; kind: string; request: CacheRequest }[] = [];
@@ -94,6 +116,21 @@ async function runFixture(injectTimestamp: boolean) {
       // the guidance. Recovery must save it on the owning outer result.
       if (!child && step === 8) call = { name: "execute", arguments: JSON.stringify({ code: 'try { return await tools.cache_recovery_nested({query:""}); } catch { return {caught:true}; }' }) };
       if (!child && step === 9) call = { name: "execute", arguments: JSON.stringify({ code: 'return await tools.cache_recovery_nested({query:"corrected"});' }) };
+      if (desktop && !child && step === 10) call = { name: "execute", arguments: JSON.stringify({
+        code: `return ${JSON.stringify(discoveryTools)}.map(query => search({query, limit:5}).items.find(item => item.path === "tools." + query)?.path);`,
+      }) };
+      if (desktop && !child && step === 11) call = { name: "execute", arguments: JSON.stringify({
+        code: 'const result = await tools.legalwork_skill_load({name:"legalwork-documents"}); return result.ok ? result.payload.chain.map(entry => entry.name) : result;',
+      }) };
+      if (desktop && !child && step === 12) call = { name: "execute", arguments: JSON.stringify({
+        code: "return (await tools.view_catalog({})).inputShapes.input.required;",
+      }) };
+      if (desktop && !child && (step === 13 || step === 14)) {
+        const input = { version: 1, title: step === 13 ? "Initial" : "Revised", mode: "report", catalog: "legalwork-1",
+          program: 'root = Text("Review")', queries: {} };
+        call = step === 13 ? { name: "view_create", arguments: JSON.stringify({ input }) }
+          : { name: "view_update", arguments: JSON.stringify({ preview_id: "call_parent_13", input }) };
+      }
       if (call && !toolNames.includes(call.name)) throw new Error(`Production native tool not discovered: ${call.name}; available ${toolNames.join(",")}`);
     } else auxiliary.push({ sessionID, kind, request: input });
     const chunk = (delta: unknown, finish_reason: string | null) => `data: ${JSON.stringify({ id: `fixture_${trajectory}_${step}`, object: "chat.completion.chunk", created: 1, model: input.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
@@ -128,7 +165,7 @@ async function runFixture(injectTimestamp: boolean) {
     engine = await createManagedOpencodeServer({ bin: binary, cwd: workspace.path, timeoutMs: deadlines.startup, service: { configDirectory: orgPolicyEngineDir(config), stateDirectory: join(root, "state") }, env: {
       HOME: join(root, "home"), USERPROFILE: join(root, "home"), OPENCODE_CONFIG: runtimePath, OPENCODE_CONFIG_CONTENT: await legalworkMandatoryRuntimeConfigContent(config), OPENCODE_CONFIG_DIR: orgPolicyEngineDir(config), OPENCODE_CONFIG_PROJECT_DISABLE: "", OPENCODE_DISABLE_CLAUDE_CODE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1",
       XDG_CONFIG_HOME: join(root, "config"), XDG_DATA_HOME: join(root, "data"), XDG_CACHE_HOME: join(root, "cache"), XDG_STATE_HOME: join(root, "state"), OPENCODE_DB: join(root, "engine.db"), LEGALWORK_UI_CONTROL_DISCOVERY: discovery,
-      LEGALWORK_SERVER_URL: server ? `http://127.0.0.1:${server.port}` : "", LEGALWORK_SERVER_TOKEN: "fixture", TZ: "Europe/Berlin",
+      LEGALWORK_SERVER_URL: server ? `http://127.0.0.1:${server.port}` : "", LEGALWORK_SERVER_TOKEN: "fixture", ...(desktop ? { LEGALWORK_CONNECTOR_TOKEN: connectorRuntimeCapability(config) } : {}), TZ: "Europe/Berlin",
     } });
     config.opencodeBaseUrl = engine.url; config.opencodeUsername = engine.username; config.opencodePassword = engine.password;
     client = OpenCode.make({ baseUrl: engine.url, headers: { authorization: `Basic ${Buffer.from(`${engine.username}:${engine.password}`).toString("base64")}` } });
@@ -211,6 +248,29 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
     expect(JSON.stringify(recovered[9].request.messages)).toContain("caught");
     expect(JSON.stringify(recovered[10].request.messages)).toContain('\\"ok\\": true');
     expect(JSON.stringify(recovered[0].request.messages)).toContain("Today's date: Mon Nov 02 2026");
+    const initial = recovered[0].request;
+    const initialSystem = initial.messages.find(message => message.role === "system")?.content;
+    expect(initialSystem).toContain("legalwork_skill_load");
+    expect(initialSystem).toContain("Synthetic cache regression skill");
+    expect(initialSystem).toContain("inapp_docx_*");
+    expect(initialSystem).not.toContain("legalwork_task_get (1 tool, none shown)");
+    expect(initialSystem).not.toContain("<available_skills>");
+    // Fast regression guards even where the optional o200k counter is absent.
+    expect(JSON.stringify(initial.tools).length).toBeLessThan(11_500);
+    expect(JSON.stringify(initial.messages).length).toBeLessThan(desktop ? 14_500 : 11_500);
+    if (desktop) {
+      expect(JSON.stringify(initial.messages)).toContain("alex@example.test");
+      expect(initialSystem).not.toContain("alex@example.test");
+      const result = (step: number) => {
+        const part = recovered[step + 1].request.messages.find(item => item.role === "tool" && item.tool_call_id === `call_parent_${step}`);
+        return JSON.parse(z.string().parse(part?.content));
+      };
+      expect(result(10)).toEqual(discoveryTools.map(name => "tools." + name));
+      expect(result(11)).toContain("legalwork-documents");
+      expect(result(12)).toContain("program");
+      expect(result(13)).toMatchObject({ status: "preview", title: "Initial" });
+      expect(result(14)).toMatchObject({ status: "preview", title: "Revised" });
+    }
     surface = "follow-up-document.docx"; await personalize("PROJECT UPDATED SYNTHETIC PREFERENCE");
     await request("/workspace/matter/office-tools/poll?wait=0&host=word&document=synthetic-word.docx");
     await writeFile(clock, String(Date.parse("2026-11-02T23:02:00Z")));
