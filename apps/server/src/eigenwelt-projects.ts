@@ -111,6 +111,9 @@ export type RemoteProjectCreate = {
   scope: z.infer<typeof scopeSchema>;
   access: "org" | "members";
   memberIds: string[];
+  /** With roles (firms from before ignore them, and each member edits). */
+  members?: { userId: string; role: "viewer" | "editor" | "manager" }[];
+  orgRole?: "viewer" | "editor" | "manager";
   layout?: 2;
 };
 

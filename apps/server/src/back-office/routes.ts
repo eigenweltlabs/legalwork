@@ -16,8 +16,8 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { attachFile, attachedFile, historicalFile, fileFromHistory, fileField } from "./files.js";
 import { loadAttachedFile } from "./file-sync.js";
-import { BACK_OFFICE_FILE_LIMIT, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, isInternalBackOfficeObject } from "./schema.js";
-import { accessRuleState, firmAccessRule, modelWithAccessRule, recordSharing } from "./sharing.js";
+import { BACK_OFFICE_FILE_LIMIT, accessRulesChanged, withKnownAccessRules, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, isInternalBackOfficeObject } from "./schema.js";
+import { accessRuleState, firmAccessRule, firmMembers, modelWithAccessRule, recordSharing } from "./sharing.js";
 import {
   readableBackOfficeRecord,
   type BackOfficeRecord,
@@ -38,7 +38,7 @@ import {
   type RequestContext,
 } from "../routes/registry.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
-import { backOfficeStore, type BackOfficeStore } from "./store.js";
+import { backOfficeStore, refuseAgentAccessChange, type BackOfficeStore } from "./store.js";
 import { backOfficeAccess, refreshBackOfficeActor, backOfficeDirectoryIdentity as directoryIdentity } from "./access.js";
 import { previewImport, applyImport } from "./import.js";
 import { announceSyncChange } from "../app-sync-events.js";
@@ -534,6 +534,7 @@ export function registerBackOfficeRoutes(options: {
       );
     store.requireAccount(scope, actor);
     const model = BackOfficeModelSchema.parse(body.model);
+    if (accessRulesChanged(store.model(scope), withKnownAccessRules(store.model(scope), model))) refuseAgentAccessChange(actor);
     store.requireModelSupport(scope, model);
     const snapshot = await backOfficePlatform(options.config, [
       {
@@ -556,6 +557,7 @@ export function registerBackOfficeRoutes(options: {
   });
   // Access (docs/back-office.md, "Access"): a record's sharing, and a type's rule for new records.
   route("GET", "/records/:id/sharing", async (ctx, store, { scope, actor }) => recordSharing(store, scope, actor, ctx.params.id));
+  route("GET", "/members", async (_ctx, _store, { scope, actor }) => ({ members: await firmMembers(options.config, scope, actor) }));
   route("PUT", "/records/:id/sharing", async (ctx, store, { scope, actor }) => {
     const body = z.object({ revision: z.number().int().positive(), sharing: BackOfficeSharingSchema }).parse(await input(ctx));
     const record = store.raw(scope, ctx.params.id);
@@ -566,6 +568,7 @@ export function registerBackOfficeRoutes(options: {
   route("GET", "/objects/:object/access-rule", async (ctx, store, { scope, actor }) => accessRuleState(store, scope, actor, ctx.params.object));
   route("PUT", "/objects/:object/access-rule", async (ctx, store, { scope, actor }) => {
     const body = z.object({ revision: z.number().int().nonnegative(), rule: BackOfficeAccessRuleSchema }).parse(await input(ctx));
+    refuseAgentAccessChange(actor);
     const model = modelWithAccessRule(store.model(scope), ctx.params.object, body.rule);
     if (scope === "local") store.saveModel(scope, actor, model, body.revision);
     else {
@@ -581,6 +584,7 @@ export function registerBackOfficeRoutes(options: {
   // "Apply to existing": `apply: false` counts first (`changed`, and of those `privateToOthers`).
   route("POST", "/objects/:object/access-rule/apply", async (ctx, store, { scope, actor }) => {
     const { apply } = z.object({ apply: z.boolean() }).parse(await input(ctx));
+    if (apply) refuseAgentAccessChange(actor);
     if (scope === "local") return store.applyAccessRule(scope, actor, ctx.params.object, apply);
     const result = await firmAccessRule(options.config, actor, { objectId: ctx.params.object, rule: accessRuleState(store, scope, actor, ctx.params.object).rule, apply });
     if (result.applied) {

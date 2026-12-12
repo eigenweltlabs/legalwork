@@ -173,6 +173,11 @@ function recordObjectOf(data: unknown) {
   return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data).objectId : undefined;
 }
 
+/** Who sees a record, and a type's rule, are a person's to change (in the record's Share, the type's Settings), never the agent's or an app's. */
+export function refuseAgentAccessChange(actor: BackOfficeActor) {
+  if (actor.agentId) throw new ApiError(403, "back_office_access_agent", "Only a person can change who sees a record or a record type: Share in the record's panel, or the type's Settings in Back Office > Data model.");
+}
+
 export class BackOfficeStore {
   private transactionDepth = 0;
   private lastRestricted: { signature: string; version: number } | null = null;
@@ -686,6 +691,7 @@ export class BackOfficeStore {
         const sharing = asked ?? (existing ? undefined : backOfficeNewSharing(object));
         const sharingChanged = Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
         const archiving = Boolean(existing && parsed.archived !== undefined && parsed.archived !== Boolean(existing.archivedAt));
+        if (sharingChanged) refuseAgentAccessChange(actor);
         if (sharingChanged && !backOfficeMayShare(role, Boolean(actor.admin)))
           throw new ApiError(403, "back_office_access", "Only people who manage this record, or firm administrators, can change its sharing.");
         if (existing && (archiving || Object.keys(parsed.values).length) && !backOfficeRoleAllows(role, "edit"))
@@ -988,6 +994,7 @@ export class BackOfficeStore {
           );
         // A type sent without its rule keeps it; changing one is for firm admins (in `local`, the user).
         const candidate = withKnownAccessRules(current, parsed);
+        if (accessRulesChanged(current, candidate)) refuseAgentAccessChange(actor);
         if (scope !== "local" && !actor.admin && accessRulesChanged(current, candidate))
           throw new ApiError(403, "back_office_access_rule", "Only firm administrators can change who sees new records.");
         this.requireModelSupport(scope, candidate);

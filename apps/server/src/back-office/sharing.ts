@@ -2,7 +2,8 @@
 import type { ServerConfig } from "../types.js";
 import { ApiError } from "../errors.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
-import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
+import { intakeListMembers, intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
+import { taskStore } from "../task-store.js";
 import { requireBackOfficePrincipal } from "./accounts.js";
 import { timeMemberContactId, timeMemberUserId } from "./time-member-identity.js";
 import type { BackOfficeStore } from "./store.js";
@@ -32,7 +33,7 @@ function memberName(store: BackOfficeStore, scope: string, actor: BackOfficeActo
 /**
  * A record's sharing: its owner, its entries, whether it follows (and by which
  * relation, from its type's rule), its people through following (`followers`,
- * each with the records it has them through), the caller's own role, and whether
+ * each with the records it has them through, named in `followed`), the caller's own role, and whether
  * they may change the sharing (`canShare`). Only
  * records this computer holds count, so followers are those the caller can see.
  */
@@ -44,6 +45,7 @@ export function recordSharing(store: BackOfficeStore, scope: string, actor: Back
   const named = (entry: BackOfficeAccessEntry): Named => ({ ...entry, name: entry.kind === "user" ? memberName(store, scope, actor, model, entry.id) : null });
   const lookup = store.accessLookup(scope);
   const followers = new Map<string, Named & { through: string[] }>();
+  const linked = new Map<string, { id: string; objectId: string; name: string }>();
   const visit = (current: BackOfficeRecord, path: ReadonlySet<string>) => {
     const definition = model.objects.find(item => item.id === current.objectId);
     const follow = definition && backOfficeSharing(current).follows ? backOfficeAccessRule(definition).follow : undefined;
@@ -52,6 +54,7 @@ export function recordSharing(store: BackOfficeStore, scope: string, actor: Back
       : [current.values[follow.fieldId]].flat().flatMap(target => typeof target === "string" ? lookup.record(target) ?? [] : []);
     for (const other of followed) {
       if (path.has(other.id) || !store.canRead(scope, other, actor, model)) continue;
+      linked.set(other.id, { id: other.id, objectId: other.objectId, name: String(other.values.name ?? "") });
       const owner: BackOfficeAccessEntry = { kind: "user", id: other.ownerId, role: "manage" };
       for (const entry of [owner, ...backOfficeSharing(other).entries]) {
         const key = entry.kind === "firm" ? "firm" : `${entry.kind}:${entry.id}`, role: BackOfficeAccessRole = entry.role === "manage" ? "edit" : entry.role;
@@ -71,8 +74,22 @@ export function recordSharing(store: BackOfficeStore, scope: string, actor: Back
     recordId: record.id, objectId: record.objectId, revision: record.revision, role, canShare: backOfficeMayShare(role, Boolean(actor.admin)),
     owner: { id: record.ownerId, name: memberName(store, scope, actor, model, record.ownerId) },
     entries: sharing.entries.map(named), follows: sharing.follows,
-    follow: backOfficeAccessRule(object).follow ?? null, followers: [...followers.values()],
+    follow: backOfficeAccessRule(object).follow ?? null, followers: [...followers.values()], followed: [...linked.values()],
   };
+}
+
+/** The firm's members, to share with: fetched when the firm can be reached, else as this computer last had them. */
+export async function firmMembers(config: ServerConfig, scope: string, actor: BackOfficeActor) {
+  if (scope === "local" || !actor.principalKey) return [];
+  const store = await taskStore(config);
+  try {
+    await ensureFreshPlatformToken(config);
+    const connection = await requireBackOfficePrincipal(config, actor.principalKey);
+    if (connection.account?.orgId === scope) store.replaceMembers(scope, await intakeListMembers(requireIntakeClient(connection)));
+  } catch {
+    // Offline or refused: the list kept here still names the colleagues.
+  }
+  return store.listMembers(scope);
 }
 
 /** A type's rule as it applies (`explicit`: set in the model, else today's default) and whether the caller may change it. */

@@ -177,7 +177,9 @@ function fakeFirm() {
         fields,
         personalizationPrompt,
         access: patch.access ?? stored.record.access,
-        memberIds: patch.memberIds ?? stored.record.memberIds,
+        memberIds: patch.members?.map((member) => member.userId) ?? patch.memberIds ?? stored.record.memberIds,
+        members: patch.members ?? stored.record.members,
+        orgRole: patch.orgRole ?? stored.record.orgRole,
         scope,
         updatedAt: now,
       };
@@ -731,6 +733,32 @@ describe("project sync between computers", () => {
     await runProjectSync(owner.config, { platform });
     expect(await read(akte, "Schriftsätze/Klage.pdf")).toBe("klage v2 (Ben)");
     expect((await projectSyncStatus(owner.config, akte)).state).toBe("synced");
+  });
+
+  test("roles go to the firm and come back; a scope change sends nobody, and a colleague sends who has it but never the scope", async () => {
+    const { platform } = fakeFirm();
+    const patches: Parameters<ProjectSyncPlatform["patchProject"]>[2][] = [];
+    const watched: ProjectSyncPlatform = { ...platform, patchProject: async (client, id, patch) => { patches.push(patch); return platform.patchProject(client, id, patch); } };
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const akte = await localProject(owner.config, "Rollen");
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId], roles: { [member.userId]: "manager" } }));
+    await runProjectSync(owner.config, { platform: watched });
+    await runProjectSync(member.config, { platform: watched });
+    const [copy] = projectsOf(member.config);
+    expect((await projectSyncStatus(member.config, copy)).settings).toMatchObject({ memberIds: [member.userId], roles: { [member.userId]: "manager" } });
+
+    // The owner changes only what is shared: no one's role goes with it.
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId], roles: { [member.userId]: "manager" }, scope: { ...ALL, notes: false } }));
+    await runProjectSync(owner.config, { platform: watched });
+    expect(patches.at(-1)).toEqual({ scope: { ...ALL, notes: false, calendar: true } });
+
+    // Ben, a manager, adds Cleo to view; what it syncs stays the owner's.
+    const status = await projectSyncStatus(member.config, copy);
+    await expect(saveProjectSyncSettings(member.config, copy, { ...status.settings, scope: { ...status.settings.scope, tasks: false } })).rejects.toMatchObject({ code: "project_sync_not_owner" });
+    await saveProjectSyncSettings(member.config, copy, { ...status.settings, memberIds: [member.userId, "user_cleo"], roles: { [member.userId]: "manager", user_cleo: "viewer" } });
+    await runProjectSync(member.config, { platform: watched });
+    expect(patches.at(-1)).toEqual({ access: "members", memberIds: [member.userId, "user_cleo"], members: [{ userId: member.userId, role: "manager" }, { userId: "user_cleo", role: "viewer" }] });
   });
 
   test("a round on a server that does not list a synced project leaves it synced", async () => {

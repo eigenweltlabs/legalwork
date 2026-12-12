@@ -410,8 +410,7 @@ async function pushOne(
         ...(link.settings.scope.metadata ? { personalizationPrompt: details.personalizationPrompt ?? "" } : {}),
         ...(folders ? { remote: folders } : {}),
         scope: { ...link.settings.scope, calendar: link.settings.scope.calendar !== false },
-        access: link.settings.access,
-        memberIds: link.settings.memberIds,
+        ...sharingOf(link.settings),
       });
       if (folders && remote.remote === null) {
         const repaired = await platform.patchProject(client, link.projectId, { remote: folders });
@@ -462,10 +461,10 @@ async function pushOne(
       });
       return;
     case "settings":
+      // What it syncs is the owner's alone; who has it goes only when it changed.
       await platform.patchProject(client, projectId, {
-        access: op.settings.access,
-        memberIds: op.settings.memberIds,
-        scope: op.settings.scope,
+        ...(op.sharing === false ? {} : sharingOf(op.settings)),
+        ...(link.role === "owner" ? { scope: op.settings.scope } : {}),
       });
       return;
   }
@@ -683,7 +682,7 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
     origin,
     role: remote.role,
     ownerUserId: remote.ownerUserId,
-    settings: { access: remote.access, memberIds: remote.memberIds, scope: remote.scope },
+    settings: remoteSettings(remote),
     confirmed: true,
     remoteUpdatedAt: remote.updatedAt,
     filesReconciledAt: null,
@@ -726,7 +725,7 @@ async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: 
   const pending = store.pendingOps(link.projectId);
   const settings = pending.some((op) => op.kind === "settings")
     ? link.settings
-    : { access: remote.access, memberIds: remote.memberIds, scope: remote.scope };
+    : remoteSettings(remote);
   const tasks = await taskStore(config);
   if (settings.scope.tasks && !link.settings.scope.tasks) tasks.publishProjectTasks(link.workspaceId);
   if (link.state === "revoked") {
@@ -1682,11 +1681,34 @@ export async function recordProject(config: ServerConfig, workspace: WorkspaceIn
     .catch((error: unknown) => console.warn("[project-sync] A project could not be recorded at the firm yet.", messageOf(error)));
 }
 
-/** A synced project's settings are its owner's to change; a local one's are whoever has it. */
+/** What a synced project syncs, and stopping it, are its owner's; a local one's are whoever has it. */
 function requireOwner(link: ProjectLink | null): void {
   if (link && link.role !== "owner") {
-    throw new ApiError(403, "project_sync_not_owner", "Only the project's owner can change who sees it and what it syncs.");
+    throw new ApiError(403, "project_sync_not_owner", "Only the project's owner can change what it syncs.");
   }
+}
+
+/** Who has the project with which role, as the firm takes it; roles only once known (firms from before send none). */
+function sharingOf(settings: ProjectSyncSettings) {
+  return {
+    access: settings.access,
+    memberIds: settings.memberIds,
+    ...(settings.orgRole ? { orgRole: settings.orgRole } : {}),
+    ...(settings.roles ? { members: settings.memberIds.map((userId) => ({ userId, role: settings.roles?.[userId] ?? "editor" as const })) } : {}),
+  };
+}
+
+function sameSharing(a: ProjectSyncSettings, b: ProjectSyncSettings): boolean {
+  return JSON.stringify(sharingOf({ ...a, memberIds: [...a.memberIds].sort() })) === JSON.stringify(sharingOf({ ...b, memberIds: [...b.memberIds].sort() }));
+}
+
+/** A project's settings as the firm has them, roles included where it sends them. */
+function remoteSettings(remote: RemoteProject): ProjectSyncSettings {
+  return {
+    access: remote.access, memberIds: remote.memberIds, scope: remote.scope,
+    ...(remote.orgRole ? { orgRole: remote.orgRole } : {}),
+    ...(remote.members ? { roles: Object.fromEntries(remote.members.map((member) => [member.userId, member.role])) } : {}),
+  };
 }
 
 /**
@@ -1707,6 +1729,19 @@ export async function saveProjectSyncSettings(
   if (sync !== "on") {
     throw new ApiError(403, "org_policy_sharing_disabled", sync === "off" ? "Your firm has turned off sync." : "Sharing needs a subscription.");
   }
+  const store = await projectSyncStore(config);
+  const link = store.linkByWorkspace(workspace.id);
+  // Someone else's project: who has it goes to the firm, which decides whether they may (its managers, a firm admin).
+  if (link && link.role !== "owner") {
+    if (JSON.stringify(settings.scope) !== JSON.stringify(link.settings.scope)) requireOwner(link);
+    const next = { ...settings, scope: link.settings.scope };
+    if (!sameSharing(link.settings, next)) {
+      store.updateLink(workspace.id, { settings: next, lastError: null });
+      store.enqueue(link.projectId, { kind: "settings", settings: { ...next, scope: { ...next.scope, calendar: next.scope.calendar !== false } } });
+      scheduleProjectSync(config, 500);
+    }
+    return projectSyncStatus(config, workspace);
+  }
   // Ask the OS again: a remembered "no" must never be what turns document sharing on.
   const block = await fileSharingBlock(workspace, { fresh: true });
   if (settings.scope.documents && block === "cloud_folder") {
@@ -1716,10 +1751,7 @@ export async function saveProjectSyncSettings(
     throw new ApiError(409, "project_sync_network_folder", "Files on a network drive are not uploaded: colleagues open them from the same drive.");
   }
   settings = await layoutTwo(workspace) ? { ...settings, scope: layoutTwoScope(settings.scope) } : folderSettings(settings, block);
-  const store = await projectSyncStore(config);
   const tasks = await taskStore(config);
-  const link = store.linkByWorkspace(workspace.id);
-  requireOwner(link);
   if (!link && store.pendingOffers(orgId).some((offer) => offer.workspaceId === workspace.id)) {
     throw new ApiError(409, "project_sync_offer_pending", "This folder is already a project shared with you: decide first whether to use it as your copy.");
   }
@@ -1749,7 +1781,8 @@ export async function saveProjectSyncSettings(
     if (settings.scope.tasks) tasks.publishProjectTasks(workspace.id);
   } else {
     store.updateLink(workspace.id, { settings, lastError: null });
-    store.enqueue(link.projectId, { kind: "settings", settings: { ...settings, scope: { ...settings.scope, calendar: settings.scope.calendar !== false } } });
+    store.enqueue(link.projectId, { kind: "settings", settings: { ...settings, scope: { ...settings.scope, calendar: settings.scope.calendar !== false } },
+      ...(sameSharing(link.settings, settings) ? { sharing: false } : {}) });
     if (!link.settings.scope.metadata && settings.scope.metadata && await folderAvailable(workspace.path)) {
       const details = await readProjectDetails(workspace.path);
       store.enqueue(link.projectId, { kind: "personalization", prompt: details.personalizationPrompt ?? "", changedAt: new Date().toISOString() });

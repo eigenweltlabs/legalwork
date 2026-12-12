@@ -188,10 +188,13 @@ const scopeSchema = z.object({
   calendar: z.boolean().default(true),
 });
 
+const roleSchema = z.enum(["viewer", "editor", "manager"]);
 export const projectSyncSettingsSchema = z.object({
   access: z.enum(["org", "members"]),
   memberIds: z.array(z.string().min(1).max(255)).max(500),
   scope: scopeSchema,
+  orgRole: roleSchema.optional(),
+  roles: z.record(z.string(), roleSchema).optional(),
 });
 
 const fieldSchema = projectFieldSchema;
@@ -210,7 +213,8 @@ const opSchema = z.discriminatedUnion("kind", [
     order: z.array(z.string()).nullable(),
     changedAt: z.string(),
   }),
-  z.object({ kind: z.literal("settings"), settings: projectSyncSettingsSchema }),
+  // `sharing: false`: who has the project did not change, so only what it syncs goes.
+  z.object({ kind: z.literal("settings"), settings: projectSyncSettingsSchema, sharing: z.boolean().optional() }),
   z.object({ kind: z.literal("stop") }),
   // A layout 2 project's shared folder connection, as it is when it goes out, or taken off the project.
   z.object({ kind: z.literal("connection"), id: z.string().uuid() }),

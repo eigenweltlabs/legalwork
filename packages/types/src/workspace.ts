@@ -224,13 +224,19 @@ export type ProjectSyncScope = {
 };
 
 export type ProjectSyncAccess = "org" | "members";
+/** A role on a project at the firm: viewers read, editors write, managers also share. */
+export type ProjectSyncRole = "viewer" | "editor" | "manager";
 
-/** What the owner chooses when turning sync on, or changing it later. */
+/** What the owner chooses when turning sync on, or changing it later (who has it: also its managers). */
 export type ProjectSyncSettings = {
   access: ProjectSyncAccess;
   /** Colleagues who see a `members` project besides its owner. */
   memberIds: string[];
   scope: ProjectSyncScope;
+  /** The firm's role on an `org` project; editor when absent (and from firms that send no roles). */
+  orgRole?: ProjectSyncRole;
+  /** Each member's role; editor for one not named. */
+  roles?: Record<string, ProjectSyncRole>;
 };
 
 /**

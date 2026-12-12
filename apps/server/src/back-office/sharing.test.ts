@@ -60,7 +60,8 @@ test("a matter restricted to two people goes, with what follows it and what name
   expect(readable(reopened, tim)).toEqual([matter.id, project.id, contact.id].sort());
   // Through following, Ada has the project as she has the matter, at most to edit, and the screens name her.
   expect(recordSharing(store, "firm", ada, project.id)).toMatchObject({ role: "edit", follows: true, follow: { fieldId: "matters" },
-    followers: expect.arrayContaining([expect.objectContaining({ kind: "user", id: ada.userId, role: "edit", through: [matter.id] })]) });
+    followers: expect.arrayContaining([expect.objectContaining({ kind: "user", id: ada.userId, role: "edit", through: [matter.id] })]),
+    followed: [{ id: matter.id, objectId: "matters", name: "Akte" }] });
 });
 
 test("view reads, edit changes values and archives, manage and the owner change sharing", async () => {
@@ -143,4 +144,16 @@ test("a record without sharing (from before) reads as today, and a private proje
   expect(store.saveRecord("firm", ada, { id: legacy.id, objectId: "clients", revision: 1, values: { name: "Neu" } }).sharing).toBeUndefined();
   for (const actor of [owner, { ...owner, replicaId: "second-computer" }]) expect(store.canRead("firm", project, actor)).toBe(true);
   for (const actor of [ada, admin]) expect(store.canRead("firm", project, actor)).toBe(false);
+});
+
+test("the agent never changes who sees a record or a type's rule; it still edits what it may", async () => {
+  const store = await firm([]);
+  const agent = { ...owner, agentId: "back-office" };
+  const client = store.saveRecord("firm", owner, { objectId: "clients", revision: 0, values: { name: "Mandantin" } });
+  expect(() => store.saveRecord("firm", agent, { id: client.id, objectId: "clients", revision: client.revision, values: {}, sharing: { entries: [], follows: false } })).toThrow(/Only a person/);
+  expect(() => store.saveRecord("firm", agent, { ...client, access: "members", members: [] })).toThrow(/Only a person/);
+  expect(store.saveRecord("firm", agent, { id: client.id, objectId: "clients", revision: client.revision, values: { name: "Neu" } }).values.name).toBe("Neu");
+  const local = await firm([]);
+  const model = local.model("local");
+  expect(() => local.saveModel("local", agent, withRule(model, "clients", { newRecords: "creator" }), model.revision)).toThrow(/Only a person/);
 });
