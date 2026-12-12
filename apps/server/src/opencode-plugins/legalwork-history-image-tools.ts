@@ -1,6 +1,5 @@
 import { Plugin } from "@opencode/plugin";
 import { nativeTool } from "./native-tool.js";
-import { registerPrimaryContext } from "./native-review-worker.js";
 import { resolveWorkspaceId, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 import { historyImageListInput, historyImageMetadata, historyImagePage, historyImagePayload, historyImageReference } from "../session-history-image-schema.js";
 
@@ -27,11 +26,10 @@ async function request(context: OpenCodeContext, targetSessionID: string, action
 }
 
 export default Plugin.define({ id: "legalwork.history-images", async setup(ctx) {
-  const hook = await registerPrimaryContext(ctx, event => { event.system.push({ type: "text", text: guidance }); });
   const tools = await ctx.tool.transform(editor => {
     editor.add(nativeTool(ctx, {
       name: "legalwork_history_image_list", permission: "domain", schema: historyImageListInput, outputSchema: historyImagePage,
-      description: "Find stored images in this chat or a verified same-project ancestor, including before compaction. Returns metadata and exact references only, no image bytes. Omit sessionID for this chat. Follow cursor.next even when this page has no images; one page is not the entire history. A verified parent is returned for further discovery. Stored versions may differ from untouched uploads.",
+      description: guidance + " " + "Find stored images in this chat or a verified same-project ancestor, including before compaction. Returns metadata and exact references only, no image bytes. Omit sessionID for this chat. Follow cursor.next even when this page has no images; one page is not the entire history. A verified parent is returned for further discovery. Stored versions may differ from untouched uploads.",
       async execute(input, context) {
         const target = input.sessionID ?? context.sessionID;
         if (!target) throw new Error("The actual calling chat is required.");
@@ -52,5 +50,5 @@ export default Plugin.define({ id: "legalwork.history-images", async setup(ctx) 
       },
     }));
   });
-  return async () => { await tools.dispose(); await hook.dispose(); };
+  return async () => { await tools.dispose(); };
 } });

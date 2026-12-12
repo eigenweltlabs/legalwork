@@ -60,16 +60,12 @@ test("actual plugin returns precise structured receipts for complete multi-megab
   } finally { await env.close(); }
 });
 
-test("general computation guidance stays fixed across changing chat state", async () => {
+test("general computation guidance travels with the digest tool, not the system prompt", async () => {
   const env = await nativePluginTools(LegalWorkDigestTools);
   try {
     const first = { sessionID: "ses_first", agent: "legalwork", system: [] };
-    const second = { sessionID: "ses_second", agent: "legalwork", system: [] };
     await env.runtime.hook("session", "context", first);
-    env.runtime.move("/different-matter");
-    await env.runtime.hook("session", "context", second);
-    expect(first.system).toEqual(second.system);
-    expect(JSON.stringify(first.system)).toContain("legalwork_content_digest");
-    expect(JSON.stringify(first.system)).not.toContain("different-matter");
+    expect(first.system).toEqual([]);
+    expect(env.tool.legalwork_content_digest.description).toContain("do not implement bulk cryptographic loops");
   } finally { await env.close(); }
 });

@@ -1,13 +1,6 @@
 ---
 name: legalwork-apps
-description: >-
-  Build or change a LegalWork app: a small tool the user opens inside LegalWork and enters data into, kept in
-  Back Office. Use when the user asks to "build me an app", "make a tool / tracker / form / checklist / small
-  dashboard with inputs", "bau mir eine App", "ein Tool / einen Tracker / ein Formular / eine Eingabemaske",
-  or wants something they can click through. Use it just as much for every wish about an app that exists:
-  "change the deadline app", "can you make a button for …", "add a field", "make it blue", "ändere die App",
-  "mach einen Button für …", "andere Farbe", also when they only mean the app open beside the chat. This is
-  the only way to make or change something the user opens in LegalWork and pins to the sidebar.
+description: Build or change a LegalWork app, a small tool the user opens in LegalWork and enters data into (tracker, form, checklist, dashboard with inputs). Use for "build me an app", "bau mir eine App", "make a button", "ändere die App" and every change to an existing app, including the one open beside the chat.
 ---
 
 # LegalWork apps

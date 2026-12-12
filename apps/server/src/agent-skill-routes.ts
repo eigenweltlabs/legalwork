@@ -1,0 +1,22 @@
+/** The primary prompt already gives these skills a trigger. The native index only needs to add other skills. */
+export const agentSkillRoutes: Record<string, string> = {
+  "legalwork-documents": "Word, Excel, PowerPoint, Markdown, templates, redlines and locations",
+  "docx-edit": "Word file fallback only after legalwork-documents",
+  "libra-research": "Libra by Wolters Kluwer",
+  "legalwork-app-icon": "App icons",
+  "benchmark-task": "Benchmarks and evaluations",
+  "pdf-tools": "Annotate, fill or sign PDFs. Use read for reading",
+  "start-tabular-review": "Tabular review, results and reports",
+  "author-review-prompts": "Reusable review prompts and sets",
+  "legal-research": "Legal research. Check integrations before paywalls",
+  "legalwork-back-office": "CRM changes, project creation and metadata",
+  "legalwork-project-setup": "Initialize projects from folders",
+  "legalwork-file-storage": "Drive, OneDrive, SharePoint and network storage",
+  "legalwork-tasks": "Firm tasks including [task <id> via legalwork_task_get]",
+  "legalwork-scheduling": "Recurring or timed work. Local morning defaults to 06:00",
+  "legalwork-wiki": "Write or propose wiki pages",
+  "legalwork-browser": "Websites and downloads. Login setup via legalwork_browser_request_password",
+  "legalwork-skill-authoring": "Skills, workflows, expert corrections",
+  "legalwork-apps": "Apps and buttons. Discuss functionality only",
+  "legalwork-help": "Features, troubleshooting, settings, support tickets",
+};

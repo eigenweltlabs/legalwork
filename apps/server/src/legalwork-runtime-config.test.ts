@@ -1,4 +1,6 @@
+import { agentSkillRoutes } from "./agent-skill-routes.js";
 import { permissionAction } from "./agent-sandbox/permissions.js";
+import { CORE_OPENCODE_FILES } from "./core-skills.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as systemOne from "./systemone.js";
 import { Config } from "@opencode/schema/config";
@@ -13,6 +15,7 @@ import { writeCachedEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
 import { engineProjectStatus, nativeEngineProjectRegistryPath } from "./engine-project.js";
 import { legalworkPluginPath } from "./legalwork-extensions-plugin-path.js";
 import {
+  LEGALWORK_AGENT_PROMPT,
   buildLegalworkRuntimeSettings,
   keepLegalworkRuntimeConfigFileFresh,
   legalworkRuntimeConfigFilePath,
@@ -366,8 +369,27 @@ describe("legalwork runtime config files", () => {
       { action: "legalwork_ui_list_actions", resource: "*", effect: "deny" },
       { action: "legalwork_ui_snapshot", resource: "*", effect: "deny" },
     ]) });
-    expect(parsed.agents?.legalwork?.system).toContain("start-tabular-review");
-    expect(parsed.agents?.legalwork?.system).toContain("at most one short sentence");
+    // The base prompt routes to skills; their procedures load on demand and must ship with the app.
+    const system = parsed.agents?.legalwork?.system ?? "";
+    const coreSkill = (name: string) => CORE_OPENCODE_FILES.find(file => file.path === `.opencode/skills/${name}/SKILL.md`)?.content;
+    expect(system).toContain("start-tabular-review");
+    expect(system).not.toContain("at most one short sentence");
+    expect(coreSkill("start-tabular-review")).toContain("at most one short sentence");
+    expect(system).toContain("Redline only the necessary words");
+    for (const name of ["legalwork-documents", "docx-edit"]) {
+      expect(coreSkill(name)).toContain('view="proposed"');
+      expect(coreSkill(name)).toContain('search=""');
+    }
+    expect(Object.keys(agentSkillRoutes).length).toBeGreaterThan(12);
+    for (const name of Object.keys(agentSkillRoutes)) {
+      expect(system).toContain(name);
+      expect(coreSkill(name), name).toBeDefined();
+    }
+    // Budget: detailed procedures belong in skills, tool descriptions or reminders, not in every request.
+    expect(LEGALWORK_AGENT_PROMPT.length).toBeLessThan(5_500);
+    expect(parsed.permissions).toEqual(expect.arrayContaining([
+      { action: "skill", resource: "opencode", effect: "deny" }, { action: "skill", resource: "report", effect: "deny" },
+    ]));
     expect(parsed.agents?.reviewer?.model).toMatchObject({ providerID: "opencode", model: "big-pickle" });
 
     const common = await readConfigurationFile(legalworkRuntimeConfigFilePath(config));

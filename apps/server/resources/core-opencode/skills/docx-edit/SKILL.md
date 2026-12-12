@@ -1,14 +1,6 @@
 ---
 name: docx-edit
-description: >-
-  Firm-owned Word (.docx) reading + editing. Use whenever the user wants to work with
-  a Word document: read/answer questions about a contract ("what's the salary / term /
-  governing law"), check a value against a threshold, redline or comment on a clause,
-  or accept/adopt or reject tracked changes. Reads the FULL document — including clauses
-  laid out in tables — and writes tracked-change redlines + comments as reviewable
-  suggestions anywhere in the document. Three backends: the LegalWork in-app editor,
-  the Microsoft Word add-in, and a self-contained file pipeline when no live document
-  is open.
+description: Read and redline Word (.docx) files with tracked changes and comments, including clauses in tables, through the in-app editor, the Word add-in, or a file pipeline when no live document is open.
 ---
 
 # Word (.docx) reading + editing
@@ -56,7 +48,7 @@ For a named reference document that is not already open, inspect its saved file 
 
 1. For reading source records, research, extraction or wiki imports, read connected documents directly with `storage_read_file` (default format). It returns Word text, source version and coverage without an in-app viewer, Word or shell. Follow `next_offset` for remaining text. Do not probe live surfaces for this task.
 2. For the document the user is actively editing, use the matching live backend: `inapp_docx_read_document` in LegalWork, or `word_read_document` in Word. Preserve unsaved edits and use tracked changes.
-3. For other workspace documents, use the FILE backend. An in-app viewer is not a prerequisite for file-based reading.
+3. For other workspace documents, read references in the background. For supported edits use inapp_documents_open, adding copy_to for a review copy, then use the live tools. Reserve file-based editing for an unavailable or unsupported editor or explicit user request.
 
 ## IN-APP LIVE mode — edit the document open in LegalWork
 
@@ -103,6 +95,8 @@ For a named reference document that is not already open, inspect its saved file 
   `area` defaults to `main`; explicitly choose a table, text box or control only
   when the requested edit belongs there. Add comments only when requested.
   Replace the smallest exact phrase that needs changing; retain surrounding language and formatting.
+  For an append use `search=""` with only the new text. Separate unrelated edits. Keep unverified facts out of the draft. Prefer short qualifications over restating clauses.
+  Use `view="text"` for anchors. Verify complete clauses with `inapp_docx_read_document(view="proposed")`, including after retries. It previews all pending text changes without accepting anything. Compare both languages for matching intent, especially negations and figures.
   Negotiated text edits are tracked changes and save back to the workspace automatically.
 - For clean template population in a new output copy, use `inapp_docx_fill_template` with the exact placeholder and value. This accepts only the new replacement and preserves existing revisions.
 - Native text controls can be filled by `controlId` or a unique `tag` through
@@ -181,6 +175,8 @@ reviewable tracked changes the lawyer accepts in the viewer.
 
 ## The tool
 
+Resolve the helper relative to this loaded skill's directory or its sandbox mount. The paths below illustrate a project installation. Check the returned JSON before linking a file. If `written` is false no output was saved. For partial success inspect errors and verify the saved changes before retrying only failed edits.
+
 ```bash
 # Read the document (JSON). `paragraphs` is EVERY paragraph in order — body text AND
 # table cells — each with a 0-based `index` and a `location` ("body" or "table, row R,
@@ -216,9 +212,7 @@ the `index` from `inspect`** (the same index works for body paragraphs and table
 - **`comments`** are margin notes (the *why*); they don't change text. `search` optional.
 - **`proposals`** are tracked-change edits. `replaceWith:""` **deletes**; `search:""` **inserts**
   at the end of the paragraph; both non-empty is a **replacement**.
-- **`search` must be VERBATIM** (an exact substring of that paragraph) or the op is dropped and
-  listed in `errors`. This is also the safety net: a wrong `index` can't quietly edit the wrong
-  clause — the search won't match, so it errors instead.
+- Use the shortest verbatim unique search within the intended paragraph. If a replacement has no exact match, repeats or crosses existing markup, inspect again. Include only enough adjacent words to disambiguate and preserve them in the replacement. Use the live editor for unsupported markup. Check `errors` and re-read the output.
 
 ## Workflow
 

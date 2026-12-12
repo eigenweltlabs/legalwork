@@ -1,12 +1,13 @@
 import { bootstrapRuntimeOpencodeConfig } from "../runtime-opencode-config-store.js";
 import { prepareConnectorStorage } from "./store.js";
 import { recordConnectorActivation, saveConnectorWriteSetting } from "./settings.js";
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { connectorDefinitions, connectorIsConnected } from "@legalwork/types/connectors";
+import { connectedAccountsSchema, connectorDefinitions, connectorIsConnected } from "@legalwork/types/connectors";
+import { connectedAccounts, connectorIdentityPath } from "./account-identity.js";
 import type { ServerConfig } from "../types.js";
 import { writeEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { callExperimentalExtensionAction, listExperimentalExtensionActions } from "../extensions/index.js";
@@ -52,6 +53,7 @@ const localOwner = JSON.stringify(["https://broker.test", "firm", "alice"]);
 let connections = [connection];
 const stops: (() => void | Promise<void>)[] = [];
 
+const identityFile = z.object({ version: z.literal(1), owner: z.string().nullable(), accounts: z.record(z.string(), z.object({ email: z.string().nullable(), name: z.string().nullable() })) });
 const downloadedAttachment = z.object({ path: z.string(), relativePath: z.string(), filename: z.string(), mimeType: z.string().nullable(), size: z.number() });
 
 function attachmentFixture(provider: "gmail" | "outlook", bytes: Buffer, filename = "Contract.pdf") {
@@ -1135,4 +1137,112 @@ test("disconnect erases the Nango secret from the vault and rejects stale writes
   expect(await readConnectorConnections(config, localOwner, "gmail")).toEqual([]);
   const vault = new OAuthVault(oauthVaultPath(config));
   expect(await vault.getEntry(JSON.stringify(["nango", localOwner, "gmail"]), z.unknown())).toBeUndefined();
+});
+
+describe("connected accounts for the agent", () => {
+  const providerHosts = new Set(["gmail.googleapis.com", "www.googleapis.com", "graph.microsoft.com", "api.onedrive.com"]);
+  const providerRequests = () => requests.filter(({ url }) => providerHosts.has(url.hostname));
+  const gmailKey = JSON.stringify(["gmail", "nango", connection.id]);
+  const aliceOwner = JSON.stringify(["firm", "alice"]);
+
+  test("each address is read once per connection; Outlook Email and Calendar share one lookup", async () => {
+    const previous = response;
+    response = (url, init) => url.hostname === "graph.microsoft.com" && url.pathname === "/v1.0/me"
+      ? Response.json({ displayName: "Alice Example", mail: null, userPrincipalName: "alice@firm.example" }) : previous(url, init);
+    const first = await connectedAccounts(config);
+    expect(first.accounts.find(({ id }) => id === "gmail")).toMatchObject({ state: "connected", email: "alice@example.com", displayName: null, identityError: null, writeAccess: false, storageConnectionId: null });
+    expect(first.accounts.find(({ id }) => id === "outlook")?.state).toBe("inactive");
+    expect(first.accounts.find(({ id }) => id === "google-drive")?.state).toBe("not_connected");
+    expect(providerRequests().map(({ url }) => url.pathname)).toEqual(["/gmail/v1/users/me/profile"]);
+
+    await setConnectorActivation(config, "outlook", connection.id, true);
+    await setConnectorActivation(config, "outlook-calendar", connection.id, true);
+    await saveConnectorWriteSetting(config, "outlook", { writeAccess: true });
+    requests.length = 0;
+    const second = await connectedAccounts(config);
+    expect(second.accounts.find(({ id }) => id === "outlook")).toMatchObject({ state: "connected", email: "alice@firm.example", displayName: "Alice Example", writeAccess: true });
+    expect(second.accounts.find(({ id }) => id === "outlook-calendar")).toMatchObject({ state: "connected", email: "alice@firm.example", writeAccess: false });
+    expect(providerRequests().map(({ url }) => url.pathname)).toEqual(["/v1.0/me"]);
+
+    requests.length = 0;
+    await connectedAccounts(config);
+    expect(requests).toHaveLength(0);
+    expect(identityFile.parse(JSON.parse(await readFile(connectorIdentityPath(config), "utf8")))).toEqual({ version: 1, owner: aliceOwner, accounts: {
+      [gmailKey]: { email: "alice@example.com", name: null },
+      [JSON.stringify(["outlook", "nango", connection.id])]: { email: "alice@firm.example", name: "Alice Example" },
+    } });
+
+    // A disconnected account leaves no details behind.
+    await disconnectConnector(config, "gmail", connection.id);
+    expect((await connectedAccounts(config)).accounts.find(({ id }) => id === "gmail")?.state).toBe("not_connected");
+    expect(Object.keys(identityFile.parse(JSON.parse(await readFile(connectorIdentityPath(config), "utf8"))).accounts)).not.toContain(gmailKey);
+  });
+
+  test("saved details survive a restart without a provider request, but never reach another Eigenwelt account", async () => {
+    await writeFile(connectorIdentityPath(config), JSON.stringify({ version: 1, owner: aliceOwner, accounts: { [gmailKey]: { email: "saved@example.com", name: "Saved" } } }));
+    expect((await connectedAccounts(config)).accounts.find(({ id }) => id === "gmail")).toMatchObject({ email: "saved@example.com", displayName: "Saved" });
+    expect(providerRequests()).toHaveLength(0);
+
+    // Another firm account signs in on this computer with its own Gmail under the same connection id.
+    await writeEigenweltConnection(config, { platformToken: "platform-access", platformURL: "https://broker.test",
+      account: { userId: "bob", userName: "Bob", userEmail: "bob@example.com", orgId: "other", orgName: "Other" } });
+    await writeConnectorConnections(config, JSON.stringify(["https://broker.test", "other", "bob"]), "gmail", [connection]);
+    const previous = response;
+    response = (url, init) => url.hostname === "gmail.googleapis.com" ? Response.json({ emailAddress: "bob@example.com" }) : previous(url, init);
+    expect((await connectedAccounts(config)).accounts.find(({ id }) => id === "gmail")).toMatchObject({ email: "bob@example.com", displayName: null });
+    expect(providerRequests()).toHaveLength(1);
+    expect(await readFile(connectorIdentityPath(config), "utf8")).not.toContain("saved@example.com");
+  });
+
+  test("a failed lookup is reported and retried only after a pause, not on every message", async () => {
+    const previous = response;
+    response = (url, init) => url.hostname === "gmail.googleapis.com" ? Response.json({ error: "unavailable" }, { status: 503 }) : previous(url, init);
+    const failed = (await connectedAccounts(config)).accounts.find(({ id }) => id === "gmail");
+    expect(failed).toMatchObject({ state: "connected", email: null });
+    expect(failed?.identityError).toBeTruthy();
+    const attempts = providerRequests().length;
+    expect(attempts).toBeGreaterThan(0);
+    expect((await connectedAccounts(config)).accounts.find(({ id }) => id === "gmail")?.identityError).toBe(failed?.identityError ?? "");
+    expect(providerRequests()).toHaveLength(attempts);
+  });
+
+  test("every connector reads its account from its own provider profile", async () => {
+    for (const id of ["google-calendar", "google-drive", "onedrive", "onedrive-personal", "sharepoint-files"]) await writeConnectorConnections(config, localOwner, id, [connection]);
+    await setConnectorActivation(config, "outlook", connection.id, true);
+    await setConnectorActivation(config, "outlook-calendar", connection.id, true);
+    await saveConnectorWriteSetting(config, "google-drive", { writeAccess: true });
+    const previous = response;
+    response = (url, init) => {
+      if (url.hostname === "www.googleapis.com" && url.pathname === "/calendar/v3/users/me/calendarList/primary") return Response.json({ id: "alice@example.com" });
+      if (url.hostname === "www.googleapis.com" && url.pathname === "/drive/v3/about") return Response.json({ user: { displayName: "Alice", emailAddress: "alice@example.com" } });
+      if (url.hostname === "graph.microsoft.com" && url.pathname === "/v1.0/me") return Response.json({ displayName: "Alice Example", mail: "alice@firm.example", userPrincipalName: "alice.example@firm.example" });
+      if (url.hostname === "graph.microsoft.com" && url.pathname === "/v1.0/me/drive") return Response.json({ owner: { user: { displayName: "Alice Example", email: "alice@firm.example" } } });
+      if (url.hostname === "api.onedrive.com" && url.pathname === "/v1.0/drive") return Response.json({ owner: { user: { displayName: "Alice" } } });
+      return previous(url, init);
+    };
+    const accounts = new Map((await connectedAccounts(config)).accounts.map(account => [account.id, account]));
+    expect([...accounts.keys()].sort()).toEqual(connectorDefinitions.map(({ id }) => id).sort());
+    expect([...accounts.values()].every(account => account.state === "connected" && account.identityError === null)).toBe(true);
+    expect(accounts.get("google-calendar")?.email).toBe("alice@example.com");
+    expect(accounts.get("google-drive")).toMatchObject({ email: "alice@example.com", displayName: "Alice", writeAccess: true, storageConnectionId: `connector:google-drive:${connection.id}` });
+    expect(accounts.get("outlook")?.email).toBe("alice@firm.example");
+    expect(accounts.get("onedrive")).toMatchObject({ email: "alice@firm.example", storageConnectionId: `connector:onedrive:${connection.id}` });
+    expect(accounts.get("sharepoint-files")?.email).toBe("alice@firm.example");
+    expect(accounts.get("onedrive-personal")).toMatchObject({ email: null, displayName: "Alice", identityError: null });
+  });
+
+  test("only the owner or the engine's connector grant can read the accounts over HTTP", async () => {
+    const server = await startServer(config);
+    stops.push(() => server.stop());
+    await scheduleFirmHubSync(config);
+    const url = `http://127.0.0.1:${server.port}/experimental/extensions/connected-accounts`;
+    expect((await nativeFetch(url)).status).toBe(401);
+    requests.length = 0;
+    expect((await nativeFetch(url, { headers: { Authorization: `Bearer ${config.token}` } })).status).toBe(403);
+    expect((await nativeFetch(url, { headers: { Authorization: `Bearer ${config.token}`, "x-legalwork-connector-token": "invalid-grant" } })).status).toBe(403);
+    expect(providerRequests()).toHaveLength(0);
+    const granted = await nativeFetch(url, { headers: { Authorization: `Bearer ${config.token}`, "x-legalwork-connector-token": connectorRuntimeCapability(config) } });
+    expect(granted.status).toBe(200);
+    expect(connectedAccountsSchema.parse(await granted.json()).accounts.find(({ id }) => id === "gmail")?.email).toBe("alice@example.com");
+  });
 });

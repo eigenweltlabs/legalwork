@@ -106,6 +106,8 @@ Document requests for the same file run in order. **Stop** cancels requests that
 
 For a document open in LegalWork, the assistant uses the live document tools and makes tracked suggestions in that document. Review comments and changes in the editor. Ask it to accept or reject particular changes when you intend to finalize them. Existing changes from other reviewers should be distinguished from the assistant's changes.
 
+For a focused redline, ask the assistant to change only the necessary words and keep other negotiation ideas in its summary. You can ask it to read back how a clause would read with pending text changes applied, including suggestions from other reviewers. This preview leaves every revision pending. For a bilingual document, ask it to compare the meaning of both versions before you accept changes.
+
 Bilingual Word tables retain their text columns, including rows with unused space at the end. You can review both language columns together in the in-app editor.
 
 For a letterhead or unfamiliar template, ask the assistant to inspect the writing areas first. It can distinguish the main text from table cells, positioned text boxes, headers, footers and footnotes, and read the page geometry and reserved wrapping areas without generating images. It can request a page image when a visual question needs one. These inspection images stay out of the chat and do not change your view. Ask it to add a letter to the main text or to fill a specific template field. New letters use separate Word paragraphs for the date, salutation, body and closing. Text placed inside an existing table or text box requires that area to be selected explicitly by the assistant.

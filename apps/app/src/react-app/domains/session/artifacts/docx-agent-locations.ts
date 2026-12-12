@@ -69,6 +69,22 @@ export function wordLocationLabel(location: WordParagraphLocation) {
   return [location.story, location.area, ...containers].join("; ");
 }
 
-export function wordParagraphText(items: ReturnType<typeof wordWritingLocations>) {
-  return items.map(item => `[${item.paraId}] (${wordLocationLabel(item.location)}) ${item.text}`).join("\n");
+// Preview only. The original, anchorable text and live ProseMirror tree must
+// stay intact, including insertions and deletions by previous reviewers.
+function proposedText(paragraph: Node) {
+  let text = "";
+  paragraph.descendants(node => {
+    if (node.marks.some(mark => mark.type.name === "deletion")) return false;
+    if (node.isText) text += node.text;
+    else if (node.type.name === "field") {
+      text += String(node.attrs.displayText ?? "");
+      return false;
+    } else if (node.type.name === "hardBreak") text += "\n";
+    else if (node.type.name === "tab") text += "\t";
+  });
+  return text;
+}
+
+export function wordParagraphText(items: ReturnType<typeof wordWritingLocations>, proposed = false) {
+  return items.map(item => `[${item.paraId}] (${wordLocationLabel(item.location)}) ${proposed ? proposedText(item.node) : item.text}`).join("\n");
 }

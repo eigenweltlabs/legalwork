@@ -1,4 +1,3 @@
-import { registerPrimaryContext } from "./native-review-worker.js";
 import { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 
@@ -100,12 +99,9 @@ export default Plugin.define({
       read: async (_sessionID, directory, step) => {
         const pane = await officePaneIfKnown("excel", directory, step);
         if (pane === undefined) return null;
-        return pane ? excelModeInstruction(pane.documentUrl) : "";
+        return pane ? `${EXCEL_TOOLS_INSTRUCTION}\n\n${excelModeInstruction(pane.documentUrl)}` : "";
       },
       cleared: "The LegalWork pane in Microsoft Excel is no longer connected. Earlier Excel reminders no longer apply; excel_* tools are unavailable until the user opens the pane again.",
-    });
-    await registerPrimaryContext(ctx, (event) => {
-      event.system.push({ type: "text", text: EXCEL_TOOLS_INSTRUCTION });
     });
     await ctx.tool.transform((editor) => {
       editor.add(nativeTool(ctx, {

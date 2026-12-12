@@ -1,10 +1,6 @@
 ---
 name: benchmark-task
-description: >-
-  Create a task for the LegalWork model benchmark from a description. Use when the user
-  wants to "create/add a benchmark task", "make a new eval or test case", "turn this into a
-  benchmark task", or "add this to the benchmark" — i.e. define a legal task with
-  instructions and pass/fail criteria to compare how connected models perform.
+description: Create a LegalWork model-benchmark task (instructions and pass/fail criteria) when the user asks to add a benchmark task or eval case.
 ---
 
 # Create a benchmark task

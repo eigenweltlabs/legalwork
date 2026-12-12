@@ -9,10 +9,8 @@
  * Subcommands:
  *
  *   inspect <file.docx>
- *       Print the document as JSON. `paragraphs` are the TOP-LEVEL body paragraphs
- *       (each with a 0-based `index` you can edit by). `tables` is the text of every
- *       table (rows × cells) so you can READ clauses laid out in tables. `changes`
- *       and `comments` summarize existing tracked changes / comments.
+ *       Return body and table paragraphs with the same indexes used by apply.
+ *       Include existing comments and tracked changes.
  *
  *   apply <file.docx> --plan <plan.json | -> [--out <file>] [--in-place] [--author "Name"]
  *       Apply an edit plan and write the result (default "<base>.redlined.docx").
@@ -23,11 +21,6 @@
  *   accept-all / reject-all <file.docx> [--out <file>] [--in-place]
  *       Accept (adopt) or reject ALL tracked changes, then write the clean result.
  *
- * IMPORTANT capability note: comment/redline edits (`apply`) address only TOP-LEVEL
- * paragraphs by index. Many legal contracts lay every clause inside a table; the
- * headless engine can READ that table text (see `tables`) and accept/reject changes
- * document-wide, but it cannot redline a clause that lives inside a table — open the
- * document in the in-app viewer to edit those clauses directly. `inspect` flags this.
  */
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -95,24 +88,61 @@ async function writeOut(reviewer, outPath) {
 
 // ---------- commands ----------
 
-// The library's canonical edit index space: getContentAsText enumerates EVERY
-// paragraph in document order — body paragraphs AND table cells — and
-// addComment/replace/applyReview's `paragraphIndex` use that same 0-based ordinal
-// (confirmed in the engine docs). So we enumerate the same way: one entry per
-// paragraph, `index` = its ordinal. Table cells carry a `location` like
-// "table, row 43, col 4". Editing a clause inside a table works — anchor by `index`
-// and a verbatim `search`. (A wrong index can't silently edit the wrong clause: the
-// verbatim `search` won't match, so applyReview reports it in `errors` instead.)
-function enumerateParagraphs(reviewer) {
-  const paragraphs = [];
-  // Marker = "[<paraId-or-number>]" optionally followed by "(table, row R, col C)".
-  const markerRe = /^\[[0-9A-Za-z]+\]\s?(?:\((table, row \d+, col \d+)\)\s?)?(.*)$/;
-  for (const line of reviewer.getContentAsText().split("\n")) {
-    const m = markerRe.exec(line);
-    if (m) paragraphs.push({ index: paragraphs.length, location: m[1] ?? "body", text: m[2] ?? "" });
-    else if (paragraphs.length) paragraphs[paragraphs.length - 1].text += "\n" + line; // multi-line cell
+// Match the reviewer's paragraphIndex traversal. Its formatted table text
+// joins cell paragraphs with newlines, indistinguishable from soft breaks.
+// Flatten actual nodes first, retaining the engine's text and revision format.
+function paragraphNodes(reviewer) {
+  const content = [];
+  const locations = [];
+  for (const block of reviewer.toDocument().package.document.content) {
+    if (block.type !== "table") {
+      // Other top-level blocks occupy an ordinal even when not editable.
+      content.push(block);
+      locations.push("body");
+      continue;
+    }
+    for (const [row, entry] of block.rows.entries()) {
+      for (const [column, cell] of entry.cells.entries()) {
+        for (const paragraph of cell.content) {
+          if (paragraph.type !== "paragraph") continue;
+          content.push(paragraph);
+          locations.push(`table, row ${row + 1}, col ${column + 1}`);
+        }
+      }
+    }
   }
-  return paragraphs;
+  return { content, locations };
+}
+
+function enumerateParagraphs(reviewer) {
+  const { content, locations } = paragraphNodes(reviewer);
+  const flat = new DocxReviewer({ package: { document: { content } } });
+  return flat.getContent().map(({ index, text }) => ({ index, location: locations[index], text }));
+}
+
+// The file engine otherwise picks the first duplicate or silently drops
+// trailing words. Require an exact, unique match in its original-text view.
+// Render each child separately to keep the offsets of pending markup. The
+// engine's matcher skips inline controls, although inspect shows their text.
+function checkReplacement(paragraph, search) {
+  if (paragraph?.type !== "paragraph") throw new Error("Read the paragraph index again.");
+  const content = paragraph.content.map(node => ({
+    type: "paragraph", content: node.type === "inlineSdt" ? [] : [node],
+  }));
+  const parts = new DocxReviewer({ package: { document: { content } } })
+    .getContent({ includeTrackedChanges: false, includeCommentAnchors: false });
+  const text = parts.map(part => part.text).join("");
+  const start = text.indexOf(search);
+  if (start < 0) throw new Error("No exact match. Inspect the paragraph and copy the original text.");
+  if (start !== text.lastIndexOf(search)) throw new Error("Search is ambiguous. Include enough adjacent words to identify one occurrence.");
+  let offset = 0;
+  for (const part of parts) {
+    const end = offset + part.text.length;
+    if (end > start && offset < start + search.length && paragraph.content[part.index].type !== "run") {
+      throw new Error("Search overlaps existing markup. Choose a separate span or review in the live editor.");
+    }
+    offset = end;
+  }
 }
 
 async function cmdInspect(positional) {
@@ -150,18 +180,39 @@ async function cmdApply(positional, flags) {
 
   const result = reviewer.applyReview({
     comments: Array.isArray(plan.comments) ? plan.comments : undefined,
-    proposals: Array.isArray(plan.proposals) ? plan.proposals : undefined,
     accept: Array.isArray(plan.accept) ? plan.accept : undefined,
     reject: Array.isArray(plan.reject) ? plan.reject : undefined,
   });
 
+  // An explicit empty search requests an append. The replacement API
+  // requires a nonempty match. Never infer or rewrite a supplied search.
+  const paragraphs = paragraphNodes(reviewer).content;
+  for (const proposal of Array.isArray(plan.proposals) ? plan.proposals : []) {
+    try {
+      if (typeof proposal.search !== "string" || typeof proposal.replaceWith !== "string" || proposal.search === proposal.replaceWith) {
+        throw new Error("Provide distinct search and replaceWith strings.");
+      }
+      if (proposal.search === "") {
+        reviewer.proposeInsertion({ paragraphIndex: proposal.paragraphIndex, insertText: proposal.replaceWith, author: proposal.author ?? author });
+      } else {
+        checkReplacement(paragraphs[proposal.paragraphIndex], proposal.search);
+        reviewer.replace(proposal);
+      }
+      result.proposalsAdded++;
+    } catch (error) {
+      result.errors.push({ operation: "proposal", paragraphIndex: proposal?.paragraphIndex, search: proposal?.search, error: error.message });
+    }
+  }
+
+  const written = result.commentsAdded + result.proposalsAdded + result.accepted + result.rejected > 0;
   const outPath = defaultOut(source, flags);
-  await writeOut(reviewer, outPath);
+  if (written) await writeOut(reviewer, outPath);
+  else process.exitCode = 1;
 
   process.stdout.write(JSON.stringify({
-    ok: (result.errors?.length ?? 0) === 0,
-    out: outPath,
-    name: basename(outPath),
+    ok: written && result.errors.length === 0,
+    written,
+    ...(written ? { out: outPath, name: basename(outPath) } : {}),
     commentsAdded: result.commentsAdded ?? 0,
     proposalsAdded: result.proposalsAdded ?? 0,
     accepted: result.accepted ?? 0,

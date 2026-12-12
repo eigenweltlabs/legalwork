@@ -75,6 +75,34 @@ bun test --preload ./apps/server/test-preload.ts apps/server/scripts/prompt-cach
 bun test --preload ./apps/server/test-preload.ts apps/server/src/prompt-cache.test.ts
 ```
 
+## First project request budget
+
+Run the standard capture above, then repeat with the managed desktop plugin
+set. The second fixture uses a synthetic account identity source for Outlook
+Mail, Outlook Calendar, OneDrive and SharePoint. It exercises the real grant
+and reminder, searches for 14 tools, loads the bundled document skill, reads
+the dashboard schema, and creates and revises an unsaved preview. Both tests
+run in separate processes to keep fixture state out of other suites.
+
+```sh
+LEGALWORK_TEST_OPENCODE_BIN=/absolute/path/to/shipped/opencode \
+LEGALWORK_CACHE_DESKTOP=1 LEGALWORK_CACHE_CAPTURE=/tmp/prompt-cache-desktop.json \
+bun test --preload ./apps/server/test-preload.ts apps/server/scripts/prompt-cache-engine.test.ts
+uv run apps/server/scripts/check-prompt-budget.py \
+  /tmp/prompt-cache-capture.json /tmp/prompt-cache-desktop.json
+```
+
+The counter fails at 6,000 tokens in either fixture. It uses o200k_base on
+the raw system text, the tools array serialized with Python's default
+JSON spacing, and all other initial message content including reminders.
+This keeps the fixed-cost figure comparable across revisions. It excludes
+transport metadata and provider-specific formatting. Real messages, firm
+instructions, custom tools, account details and open files can change the
+total. The engine test also checks catalog contents and character budgets
+without a tokenizer dependency.
+
+## Model API verification
+
 In Model API, after building the LegalWork server and installing its dependencies:
 
 ```sh

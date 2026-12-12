@@ -6,7 +6,7 @@ import { open, realpath, type FileHandle } from "node:fs/promises";
 import { resolve } from "node:path";
 import { ApiError } from "../errors.js";
 import { nativeToolContext } from "./native-tool.js";
-import { pdfReadOptions, pdfFileResult, PDF_MAX_BYTES, PDF_IN_MEMORY_MAX_BYTES, PDF_ATTACHMENT_MAX_BYTES, PDF_READING_RECOVERY } from "../pdf-read-schema.js";
+import { pdfReadOptions, pdfFileResult, PDF_MAX_BYTES, PDF_IN_MEMORY_MAX_BYTES, PDF_ATTACHMENT_MAX_BYTES } from "../pdf-read-schema.js";
 import { resolveWorkspaceId, sessionFileWorkspace, serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 
 type Attachment = { type: "file"; mime: string; url: string; filename?: string };
@@ -22,8 +22,8 @@ export function nativePdfResult(result: PdfResult): Result {
 
 const readArgs = pdfReadOptions.extend({
   path: z.string(),
-  offset: z.number().int().min(0).optional().describe("PDF: 0-based character offset in returned embedded/OCR text (default 0). Follow next_offset with the same pages and modes. Does not select PDF pages, reduce extraction/OCR work or affect attachments. Other files use native line offsets."),
-  limit: z.number().int().min(0).optional().describe("PDF: maximum returned text characters, including OCR text (default 16000, maximum 80000). Does not limit extraction/OCR work or attachment size; select pages for that. Other files use native line limits."),
+  offset: z.number().int().min(0).optional().describe("Line offset. PDF: zero-based text character. Does not select PDF pages."),
+  limit: z.number().int().min(0).optional().describe("Lines or PDF text characters (default 16000, max 80000)."),
 });
 const nativeMediaLimit = z.object({
   _tag: z.literal("Tool.Error"),
@@ -62,7 +62,7 @@ async function attachPdf(file: Attachment, pages: number[] | undefined, signal: 
 
 export function pdfReading() {
   const models = new Map<string, boolean>();
-  const description = " Read PDFs with this tool; no PDF skill or shell is needed. Three combinable modes are available: text=true extracts embedded text only; ocr=true explicitly recognizes selected pages and returns recognized text; attach=true sends selected PDF pages directly to a PDF-capable model for visual inspection (maximum 2 MB including base64 overhead). When no mode is specified, text defaults to true and ocr/attach to false. pages selects 1-based source pages for all requested modes; omitted means all pages. Source PDFs can be at most 1 GiB and 1000 pages; files of 64 MiB or more are read from disk without buffering the full source; OCR can process at most 100 pages per call; text extraction is limited to 2 million characters. pages_without_embedded_text and page_sources report text-layer and extraction coverage. Pages without embedded text may contain scans, images or be blank. complete describes extraction coverage of selected pages, not whether all text was returned or visual content inspected. offset and limit only paginate returned embedded/OCR text, never PDF pages, processing work or attachment bytes. offset is a 0-based character position; limit defaults to 16000 characters (maximum 80000). When truncated=true, next_offset is the continuation position with the same path, pages and modes. Other files retain native line offsets and limits. Errors include recovery information. Missing extracted text is not evidence of absent content.";
+  const description = "Read files (line numbers for reference), directories or images. PDF modes combine. Max 1 GiB, 1000 pages, 2M characters. Follow next_offset with same modes/pages. complete covers extraction only. Missing text may be scans. Check page_sources. For uncertainty or errors try another relevant mode before shell. Stop once clear.";
 
   const read = async (file: Attachment | FileSource, options: z.infer<typeof pdfReadOptions> & { offset?: number; limit?: number }, context: OpenCodeContext): Promise<PdfResult> => {
     try {
@@ -175,8 +175,7 @@ export function pdfReading() {
         if (!original) return;
         editor.update(original.id, tool => {
           const execute = tool.execute;
-          tool.description = tool.description.replace("Images and PDFs are presented directly to the model.", "Images are presented directly to the model.")
-            + description + " " + PDF_READING_RECOVERY;
+          tool.description = description;
           tool.input = z.toJSONSchema(readArgs);
           // Native text/directory results and PDF extraction envelopes are both retained truthfully.
           tool.output = z.toJSONSchema(z.json());

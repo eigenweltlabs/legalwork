@@ -133,7 +133,9 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     await expect(assistant.runtime.hook("tool", "execute.before", { sessionID: "ses_test", tool: "legalwork_project_set_metadata", input: { projectId: second.activeId } })).rejects.toThrow("403");
     const instruction = { sessionID: "ses_test", system: [] };
     await crm.runtime.hook("session", "context", instruction);
-    const text = z.array(z.object({ text: z.string() })).parse(instruction.system).map(part => part.text).join("\n");
+    // The Back Office rules come with its discovery tool and the legalwork-back-office skill.
+    expect(instruction.system).toEqual([]);
+    const text = crm.tool.legalwork_back_office_discover.description;
     expect(text).toContain("structured CRM and metadata data store");
     expect(text).toContain("reuse matching accessible records");
     expect(text).toContain("Never create projectLinks");
