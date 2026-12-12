@@ -7,7 +7,7 @@ export * from "./back-office-filters.ts";
 export { z } from "zod";
 
 export const BACK_OFFICE_PROTOCOL = 1;
-export const BACK_OFFICE_TEMPLATE = 7;
+export const BACK_OFFICE_TEMPLATE = 9;
 export const DEFAULT_INTERNAL_PERSON_TYPES = ["Partner", "Counsel", "Associate", "Assistant", "Operations", "Freelancer", "Other team member"];
 const identifier = z
   .string()
@@ -325,6 +325,31 @@ function object(
     fields: [field("name", "Name", "text", { required: true }), ...fields],
   });
 }
+/** The project templates' standard details (packages/types/src/project-templates.ts), by their ids there. */
+const PROJECT_DETAIL_FIELDS: [string, string, BackOfficeField["type"], string?][] = [
+  ["matter_number", "Matter reference", "text"],
+  ["opposing_party", "Opposing party", "relation", "companies"],
+  ["subject", "Matter subject", "text"],
+  ["practice_area", "Practice area", "text"],
+  ["responsible", "Responsible", "relation", "people"],
+  ["opened_on", "Opened on", "date"],
+  ["court", "Court / authority", "relation", "companies"],
+  ["external_reference", "External reference", "text"],
+  ["objective", "Objective", "text"],
+  ["project_owner", "Project owner", "relation", "people"],
+  ["department", "Department", "text"],
+  ["target_date", "Target date", "date"],
+  ["counterparty", "Counterparty", "relation", "companies"],
+  ["contract_type", "Contract type", "text"],
+  ["reference", "Reference", "text"],
+  ["effective_date", "Effective date", "date"],
+  ["renewal_date", "Renewal date", "date"],
+  ["contract_value", "Contract value", "number"],
+  ["currency", "Currency", "text"],
+  ["research_question", "Research question", "text"],
+  ["jurisdiction", "Jurisdiction", "text"],
+  ["deliverable", "Deliverable", "text"],
+];
 export function defaultBackOfficeModel(): BackOfficeModel {
   const billing = () => [
     relation("matter", "Matter", "matters"),
@@ -414,6 +439,14 @@ export function defaultBackOfficeModel(): BackOfficeModel {
         field("reference", "Party reference"),
         field("subrole", "Subrole"),
       ]),
+      // Template 9: every project is a record (docs/back-office.md, "Project records"). The
+      // unprotected fields give the built-in project templates' details a home; firms may change them.
+      object("projects", "Project", "Projects", "folder", [
+        relation("matters", "Matters", "matters", true),
+        relation("clients", "Clients", "clients", true),
+        selection("projectType", "Project type", ["Legal Matter", "Internal Project", "Contract & Deal", "Research & Analysis"]),
+        ...PROJECT_DETAIL_FIELDS.map(([id, label, type, target]) => field(id, label, type, { protected: false, ...(target ? { target, multiple: true } : {}) })),
+      ]),
       object("projectLinks", "Project link", "Project links", "folder", [
         field("projectId", "Project ID", "text", { required: true }),
         relation("matter", "Matter", "matters"),
@@ -436,6 +469,7 @@ export function defaultBackOfficeModel(): BackOfficeModel {
       object("timeEntries", "Time entry", "Time entries", "clock", [
         ...billing(),
         relation("timekeeper", "Timekeeper", "people"),
+        field("serviceDate", "Service date", "date"),
         field("startedAt", "Started at", "datetime"),
         field("endedAt", "Ended at", "datetime"),
         field("recordedMinutes", "Recorded minutes", "number"),
