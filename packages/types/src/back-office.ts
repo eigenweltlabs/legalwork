@@ -734,7 +734,9 @@ export function backOfficeRoleAllows(role: BackOfficeAccessRole | null, needed: 
 /** Who may change a record's sharing: who manages it, or a firm admin who can read it. */
 export const backOfficeMayShare = (role: BackOfficeAccessRole | null, admin: boolean) => role !== null && (role === "manage" || admin);
 const higher = (a: BackOfficeAccessRole | null, b: BackOfficeAccessRole | null) => (b && !backOfficeRoleAllows(a, b) ? b : a);
-const relationIds = (value: unknown) => (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string");
+/** The record ids a relation value names. */
+export const backOfficeRelationIds = (value: unknown) => (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string");
+const relationIds = backOfficeRelationIds;
 
 /** A type's rule. Without one, today's: projects are their creator's (following their matters when asked), the rest everyone's. */
 /**

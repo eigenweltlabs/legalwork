@@ -72,7 +72,7 @@ export function ProjectRecordField({ field, client, onSave, projectId }: {
       <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-1">
         {field.value?.recordIds.map(id => {
           const record = !foreign ? records.find(record => record.id === id && record.objectId === field.objectId) : undefined;
-          const name = record ? String(record.values.name) : t("projects.reference.unavailable");
+          const name = record ? String(record.values.name) : !foreign && data?.restricted?.includes(id) ? t("back_office.restricted") : t("projects.reference.unavailable");
           return <span key={id} className="inline-flex max-w-full min-w-0 items-center">
             <Popover.Trigger render={<Button type="button" size="sm" variant="ghost" disabled={!canEdit} title={name} aria-label={`${t("projects.edit_value", { name: label })}: ${name}`} endIcon={<ChevronDown size={12} />}><span className="truncate">{name}</span></Button>} />
             {record && <Button type="button" size="sm" variant="ghost" aria-label={t("projects.reference.open_record", { name })} onClick={() => navigate(`/back-office/${encodeURIComponent(record.objectId)}?record=${record.id}`)} startIcon={<ArrowUpRight size={12} />} />}

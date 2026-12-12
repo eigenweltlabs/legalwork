@@ -25,6 +25,7 @@ import {
   backOfficeAccessRule,
   backOfficeNewSharing,
   backOfficeMayLink,
+  backOfficeRelationIds,
   backOfficeMayShare,
   backOfficeRoleAllows,
   backOfficeSharing,
@@ -415,6 +416,8 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
             }
             if (field.type === "relation" && value)
               for (const id of Array.isArray(value) ? value : [value]) {
+                // A link the record already has stays as it is, even to a record this caller cannot read.
+                if (typeof id === "string" && backOfficeRelationIds(existing?.values[key]).includes(id)) continue;
                 const related = records.find(
                   (record) =>
                     record.id === id &&

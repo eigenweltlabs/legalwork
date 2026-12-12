@@ -138,6 +138,8 @@ If you may not change who sees a record, the same dialog is read only and says w
 
 To bring existing records in line, choose **Apply to existing…**. The confirmation says how many records change and how many of them are private to someone else today. Applying changes who sees those too, private projects included, so read the numbers before you choose **Apply**. Afterwards a line says how many changed, for example **3 clients changed.** Your firm's data service needs an update for this on older installations; LegalWork says so.
 
+**Links to records you can't see.** A link to a record that isn't shared with you shows as **Restricted**, without its name, and can't be opened. Saving the record keeps the link; you can still remove it.
+
 **What a firm administrator can do.** A firm administrator changes the rules of record types and the sharing of records they can see. Being administrator doesn't show them any record: they see a record only when it is shared with them. Others see the rule with **A firm administrator decides this.**
 
 **The assistant** works only with what you may see and change. A record shared with you to view only stays unchanged, and the assistant tells you. It can't change who sees a record or a type's rule: do that with **Share** or in the type's **Settings**.

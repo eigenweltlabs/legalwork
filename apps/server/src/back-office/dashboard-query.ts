@@ -6,7 +6,10 @@ import { ApiError } from "../errors.js";
 import { queryIndexedRows } from "../wiki/data-query.js";
 
 /** Records have already passed the directory's record and field access checks. */
-export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeActor, readRecords: (objectId: string) => BackOfficeRecord[], query: BackOfficeDataQuery, recordLinks = false) {
+/** A linked record the reader cannot see reads as this, never by its name. */
+export const RESTRICTED_LINK = "Restricted";
+
+export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeActor, readRecords: (objectId: string) => BackOfficeRecord[], query: BackOfficeDataQuery, recordLinks = false, restricted: (id: string) => boolean = () => false) {
   const object = model.objects.find(o => o.id === query.objectId && !o.archived);
   if (!object || isInternalBackOfficeObject(object.id) || (!actor.finance && ["invoices", "billingItems", "feeAgreements"].includes(object.id)))
     throw new ApiError(403, "directory_object_unavailable", "This Back Office model is unavailable.");
@@ -40,7 +43,9 @@ export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeA
           const linked = f.target && typeof id === "string" ? related.get(f.target)?.get(id) : undefined;
           return linked && typeof linked.values.name === "string" ? [{ id: linked.id, name: linked.values.name }] : [];
         });
-        const names = links.map(link => link.name);
+        // Links to records the reader cannot see still count, as Restricted.
+        const hidden = (Array.isArray(v) ? v : [v]).filter(id => typeof id === "string" && !links.some(link => link.id === id) && restricted(id));
+        const names = [...links.map(link => link.name), ...hidden.map(() => RESTRICTED_LINK)];
         values[key] = f.multiple ? names : names[0] ?? null;
         if (filterFields.has(key)) relationIds.set(key, links.map(link => link.id));
       } else if (typeof v === "object" && !Array.isArray(v)) {

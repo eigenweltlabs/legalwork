@@ -17,7 +17,7 @@ import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { attachFile, attachedFile, historicalFile, fileFromHistory, fileField } from "./files.js";
 import { loadAttachedFile } from "./file-sync.js";
 import { BACK_OFFICE_FILE_LIMIT, accessRulesChanged, withKnownAccessRules, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, backOfficeRoleAllows, isInternalBackOfficeObject } from "./schema.js";
-import { accessRuleState, firmAccessRule, firmMembers, modelWithAccessRule, recordSharing } from "./sharing.js";
+import { restrictedLinks, accessRuleState, firmAccessRule, firmMembers, modelWithAccessRule, recordSharing } from "./sharing.js";
 import {
   readableBackOfficeRecord,
   type BackOfficeRecord,
@@ -230,11 +230,12 @@ export function registerBackOfficeRoutes(options: {
     const localObject = ctx.url.searchParams.get("pendingLocalObject");
     const local = localObject && (!archivedObject || archivedObject === localObject) && metadata.firstSync && (metadata.firstSync.unassigned || metadata.firstSync.waiting)
       ? localDirectoryRows(store, scope, actor, localObject, Boolean(archivedObject)) : {};
-    if (ctx.url.searchParams.get("manifest") !== "1") return { ...metadata, ...local, records };
+    const restricted = restrictedLinks(store, scope, actor, records);
+    if (ctx.url.searchParams.get("manifest") !== "1") return { ...metadata, ...local, restricted, records };
     const index = records.map(record => [record.id, recordDigest(record)]);
     const identity = JSON.stringify([archivedObject, metadata.directoryId, actor.userId, actor.principalKey, actor.replicaId, actor.finance, actor.model]);
     const version = createHash("sha256").update(identity).update(JSON.stringify(index)).digest("hex");
-    return { ...metadata, version, ...local, index: ctx.url.searchParams.get("known") === version ? null : index };
+    return { ...metadata, version, ...local, restricted, index: ctx.url.searchParams.get("known") === version ? null : index };
   });
   route("POST", "/dashboard-query", async (ctx, store, { scope, actor }) => {
     const query = BackOfficeQueryPageSchema.parse(await input(ctx));
@@ -248,7 +249,10 @@ export function registerBackOfficeRoutes(options: {
     const result = queryDirectoryRecords(model, actor, (objectId) => {
       const active = store.records(scope, actor, objectId);
       return query.includeArchived ? active.concat(store.records(scope, actor, objectId, true)) : active;
-    }, query, ctx.url.searchParams.get("links") === "1");
+    }, query, ctx.url.searchParams.get("links") === "1", id => {
+      const target = store.raw(scope, id);
+      return !target || !store.canRead(scope, target, actor, model);
+    });
     return result;
   }, true);
   route("GET", "/record-page", async (ctx, store, {scope, actor, app}) => {
@@ -270,14 +274,8 @@ export function registerBackOfficeRoutes(options: {
   });
   route("GET", "/records/:object", async (ctx, store, { scope, actor, app }) => {
     app?.requireRead(ctx.params.object ?? "");
-    return {
-      records: store.records(
-        scope,
-        actor,
-        ctx.params.object,
-        ctx.url.searchParams.get("archived") === "true",
-      ),
-    };
+    const records = store.records(scope, actor, ctx.params.object, ctx.url.searchParams.get("archived") === "true");
+    return { records, restricted: restrictedLinks(store, scope, actor, records) };
   });
   route(
     "POST",

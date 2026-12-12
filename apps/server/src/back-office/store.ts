@@ -46,6 +46,7 @@ import {
   backOfficeNewSharing,
   backOfficeRecordRole,
   backOfficeMayLink,
+  backOfficeRelationIds,
   backOfficeMayShare,
   backOfficeRoleAllows,
   backOfficeSharing,
@@ -781,7 +782,10 @@ export class BackOfficeStore {
             }
           }
           if (field.type === "relation" && value) {
+            // A link the record already has is kept as it is, even to a record this user cannot read (or one archived since).
+            const kept = new Set(backOfficeRelationIds(existing?.values[id]));
             for (const target of Array.isArray(value) ? value : [value]) {
+              if (typeof target === "string" && kept.has(target)) continue;
               const related =
                 typeof target === "string" ? this.raw(scope, target) : null;
               if (

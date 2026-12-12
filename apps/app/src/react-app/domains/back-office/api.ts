@@ -24,6 +24,8 @@ export const BackOfficeStateSchema = z.object({
     edit: z.boolean(),
     finance: z.boolean(),
   }),
+  /** Records linked from these that this user cannot read: shown as Restricted. */
+  restricted: z.array(z.string()).optional(),
   localChoices: z.array(BackOfficeRecordSchema).optional(),
   localRows: z.array(BackOfficeRecordSchema).optional(),
   firstSync: z.object({ unassigned: z.number(), selection: z.string().nullable(), waiting: z.number(), firm: z.string() }).optional(),

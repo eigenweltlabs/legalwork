@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
-import { accessRuleState, modelWithAccessRule, recordSharing } from "../../../server/src/back-office/sharing";
+import { accessRuleState, modelWithAccessRule, recordSharing, restrictedLinks } from "../../../server/src/back-office/sharing";
 import { memoryBackOfficeAuditStorage } from "../../../server/src/back-office/audit-storage";
 import { openSqlite } from "../../../server/src/runtime-db";
 import { defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing } from "@legalwork/types/back-office";
@@ -24,6 +24,9 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { createLegalworkServerClient, LegalworkServerError } = await import("../../src/app/lib/legalwork-server");
 const { BackOfficePage } = await import("../../src/react-app/domains/back-office/back-office-page");
 const { AccessRuleSettings } = await import("../../src/react-app/domains/back-office/access-rule-settings");
+const { CellEditor } = await import("../../src/react-app/domains/back-office/cell-editor");
+const { RecordCreationProvider } = await import("../../src/react-app/domains/back-office/record-creation-context");
+const { BackOfficeStateSchema } = await import("../../src/react-app/domains/back-office/api");
 const { setLocale } = await import("../../src/i18n");
 setLocale("en");
 
@@ -39,8 +42,10 @@ const matter = record("matters", { name: "Acme ./. Beta" }, firmWide);
 const project = record("projects", { name: "Kündigung", matters: [matter.id] }, { entries: [], follows: true });
 const viewOnly = record("clients", { name: "Bens Mandantin" }, { entries: [{ kind: "user", id: anna.userId, role: "view" }, { kind: "group", id: "partners", role: "edit" }], follows: false }, ben.userId);
 const managed = record("companies", { name: "Beta GmbH" }, { entries: [{ kind: "user", id: ben.userId, role: "manage" }], follows: false });
+const closed = record("clients", { name: "Geheime Mandantin" }, { entries: [], follows: false }, ben.userId);
+const named = record("matters", { name: "Akte mit Geheimnis", clients: [closed.id] }, firmWide);
 const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
-store.receive("firm", { protocol: 1, model: defaultBackOfficeModel(), records: [matter, project, viewOnly, managed], views: [], cursor: 1, accepted: [], conflicts: [] }, anna);
+store.receive("firm", { protocol: 1, model: defaultBackOfficeModel(), records: [matter, project, viewOnly, managed, closed, named], views: [], cursor: 1, accepted: [], conflicts: [] }, anna);
 
 let actor = anna, scope = "firm", applyAnswer: "count" | "old" = "count";
 const applied: boolean[] = [];
@@ -48,7 +53,7 @@ const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
     const body = options?.body === undefined ? {} : Object(options.body);
-    if (path.startsWith("?")) return { scope, directoryId: `${scope}:fixture`, model: store.model("firm"), records: store.records("firm", actor), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
+    if (path.startsWith("?")) return { scope, directoryId: `${scope}:fixture`, model: store.model("firm"), records: store.records("firm", actor), restricted: restrictedLinks(store, "firm", actor, store.records("firm", actor)), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
     if (path === "/members") return { members: [{ userId: "anna", name: "Anna", email: "anna@kanzlei.test", role: "org:admin" }, { userId: "ben", name: "Ben", email: null, role: "org:member" }, { userId: "cleo", name: "Cleo", email: null, role: "org:member" }] };
     if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
     if (path.startsWith("/native-linked/")) return { links: [] };
@@ -159,6 +164,27 @@ try {
   assert.ok(store.raw("firm", managed.id)?.sharing?.entries.length, "Not saved before the second click");
   await click(button("Save and remove me"));
   assert.deepEqual(store.raw("firm", managed.id)?.sharing, { entries: [], follows: false });
+
+  // A matter naming a client Anna cannot see: one Restricted chip, no name, nothing to open, in the panel and the table.
+  await render(<BackOfficePage client={client} />, `/back-office/matters?record=${named.id}`);
+  assert.ok(panel().includes("Restricted") && !text().includes("Geheime Mandantin"), panel());
+  const chip = [...document.querySelectorAll<HTMLElement>("aside.bo-detail .bo-record-chip")].find(item => item.textContent === "Restricted");
+  assert.ok(chip && chip.tagName !== "BUTTON" && chip.getAttribute("role") !== "button", "It can't be opened");
+  assert.ok([...document.querySelectorAll(".bo-record-chip")].filter(item => item.textContent === "Restricted").length >= 2, "The table shows it too");
+  // Its picker keeps it chosen and lets Anna remove it, and offers no record she can't read.
+  const state = BackOfficeStateSchema.parse(await client.backOffice("?"));
+  const clientsField = state.model.objects.find(object => object.id === "matters")?.fields.find(field => field.id === "clients");
+  assert.ok(clientsField);
+  const removed: unknown[] = [];
+  await render(<RecordCreationProvider client={client} state={state}><CellEditor field={clientsField} record={named} value={[closed.id]} records={state.records}
+    onSave={async next => { removed.push(next); }} onCancel={() => {}} /></RecordCreationProvider>);
+  const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+  assert.equal(options.filter(option => option.textContent?.includes("Restricted")).length, 1);
+  assert.ok(!options.some(option => option.textContent?.includes("Geheime Mandantin")));
+  const restrictedOption = options.find(option => option.textContent?.includes("Restricted"));
+  assert.ok(restrictedOption);
+  await click(restrictedOption);
+  assert.deepEqual(removed, [[]]);
 
   // Without an account nothing can be shared: one line, nothing that would fail.
   actor = anna; scope = "local";

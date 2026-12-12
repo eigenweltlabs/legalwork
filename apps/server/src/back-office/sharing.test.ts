@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { openSqlite } from "../runtime-db.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
-import { accessRuleState, recordSharing } from "./sharing.js";
+import { accessRuleState, recordSharing, restrictedLinks } from "./sharing.js";
+import { queryDirectoryRecords } from "./dashboard-query.js";
 import { BackOfficeStore } from "./store.js";
 import { matterProjectId } from "./matter-projects.js";
 import { backOfficeMayLink, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing } from "./schema.js";
@@ -204,4 +205,26 @@ test("a new matter's project: made here in the local directory only, never twice
   // Archiving the matter leaves its project alone.
   store.saveRecord("local", owner, { id: matter.id, objectId: "matters", revision: matter.revision + 1, values: {}, archived: true });
   expect(store.records("local", owner, "projects").map(row => row.archivedAt)).toEqual([null]);
+});
+
+test("a link to a record the reader cannot see stays: named Restricted, kept on save, removable, never linkable anew", async () => {
+  const closed = record("clients", { name: "Geheim" }, { entries: [], follows: false });
+  const open = record("clients", { name: "Offen" });
+  const other = record("clients", { name: "Andere" }, { entries: [], follows: false });
+  const matter = record("matters", { name: "Akte", clients: [closed.id] });
+  const store = await firm([closed, open, other, matter]);
+  const tims = store.records("firm", tim);
+  expect(restrictedLinks(store, "firm", tim, tims)).toEqual([closed.id]);
+  expect(restrictedLinks(store, "firm", owner, store.records("firm", owner))).toEqual([]);
+  // The agent's query counts it, without its name.
+  const query = queryDirectoryRecords(store.model("firm"), tim, objectId => store.records("firm", tim, objectId),
+    { source: "backOffice", directoryId: "firm", objectId: "matters", fields: ["name", "clients"], limit: 10 }, false, id => !store.canRead("firm", store.raw("firm", id)!, tim));
+  expect(JSON.stringify(query)).toContain("Restricted");
+  expect(JSON.stringify(query)).not.toContain("Geheim");
+  // Tim adds a client he can see: the closed one stays.
+  const saved = store.saveRecord("firm", tim, { id: matter.id, objectId: "matters", revision: 1, values: { clients: [closed.id, open.id] } });
+  expect(saved.values.clients).toEqual([closed.id, open.id]);
+  // He can't link another closed one, and he can remove the one he can't see.
+  expect(() => store.saveRecord("firm", tim, { id: matter.id, objectId: "matters", revision: saved.revision, values: { clients: [closed.id, open.id, other.id] } })).toThrow(/accessible/);
+  expect(store.saveRecord("firm", tim, { id: matter.id, objectId: "matters", revision: saved.revision, values: { clients: [open.id] } }).values.clients).toEqual([open.id]);
 });

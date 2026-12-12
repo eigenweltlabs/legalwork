@@ -28,6 +28,7 @@ import {
 } from "@legalwork/types/back-office";
 import { selectColor } from "./select-colors";
 import { ObjectIcon } from "./object-icon";
+import { useRecordCreation } from "./record-creation-context";
 
 export const FieldIcon = memo(function FieldIcon({ field }: { field: { type: BackOfficeField["type"]; visibility?: BackOfficeField["visibility"]; target?: string } }) {
   if (field.type === "relation" && field.target) return <ObjectIcon id={field.target} size={13} />;
@@ -86,6 +87,17 @@ export const RecordChip = memo(function RecordChip({
     </Chip>
   );
 });
+/** A link to a record this user cannot read: no name, no id, nothing to open. */
+export function RestrictedChip() {
+  return <Chip className="bo-record-chip" size="sm" variant="soft" maxWidth={240} startElement={<LockKeyhole size={12} aria-hidden="true" />}>{t("back_office.restricted")}</Chip>;
+}
+
+/** Of a relation value's ids, those this user cannot read, as the directory says. */
+export function useRestrictedLinks() {
+  const restricted = useRecordCreation()?.state.restricted;
+  return (value: unknown) => (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string" && Boolean(restricted?.includes(id)));
+}
+
 export function ValueDisplay({
   objectId,
   field,
@@ -102,6 +114,7 @@ export function ValueDisplay({
   onOpen: (record: BackOfficeRecord) => void;
 }) {
   const format = useTimeDurationFormat();
+  const restricted = useRestrictedLinks();
   if (isTimeDurationField(objectId, field.id) && typeof value === "number") return <span>{formatTimeDuration(value, format)}</span>;
   if (value === null || value === undefined || value === "") return null;
   if (field.type === "relation")
@@ -111,7 +124,7 @@ export function ValueDisplay({
           const record = recordById && typeof id === "string" ? recordById.get(id) : records.find(record => record.id === id);
           return record ? (
             <RecordChip key={record.id} record={record} onOpen={onOpen} />
-          ) : null;
+          ) : typeof id === "string" && restricted(id).length ? <RestrictedChip key={id} /> : null;
         })}
       </div>
     );

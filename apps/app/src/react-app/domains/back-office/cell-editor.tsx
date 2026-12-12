@@ -21,6 +21,7 @@ import type {
 import { DirectorySelect } from "./twenty-controls";
 import { LocalCreationScope, useRecordCreation } from "./record-creation-context";
 import { creatableRecordObject, relationPickerOptions } from "./record-creation-values";
+import { useRestrictedLinks } from "./record-values";
 import { RecordCreateForm } from "./record-create-form";
 import { displayBackOfficeObject, backOfficeOptionLabel } from "./labels";
 import type { ProjectReferenceFilters } from "@legalwork/types/workspace";
@@ -63,6 +64,7 @@ export function CellEditor({
   const selectedFormat = useTimeDurationFormat();
   const [format] = useState(selectedFormat);
   const creation = useRecordCreation();
+  const restrictedLinks = useRestrictedLinks();
   const [targetType,setTargetType] = useState("");
   const polymorphic = field.target === allRecordsTarget;
   const targetId = polymorphic ? targetType : field.target;
@@ -117,6 +119,8 @@ export function CellEditor({
         const left = selected.indexOf(a.id), right = selected.indexOf(b.id);
         return (left < 0 ? selected.length : left) - (right < 0 ? selected.length : right);
       });
+    // Links to records this user cannot read stay chosen and can be removed, never offered otherwise.
+    options = [...restrictedLinks(selected).filter(id => !options.some(option => option.id === id)).map(id => ({ id, label: t("back_office.restricted") })), ...options];
   } else {
     options = field.options.map(option => ({ id: option, label: backOfficeOptionLabel(field, option) })).filter(option => matchesName(option.label));
   }

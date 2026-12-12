@@ -9484,7 +9484,7 @@ export default {
   "sharing.follow": "Also the people of {relation}",
   "sharing.through": "Through {records}",
   "sharing.group": "A group",
-  "sharing.restricted": "a record you can't see",
+  "sharing.restricted": "a restricted record",
   "sharing.hint_firm": "Everyone in the firm",
   "sharing.hint_only_you": "Only you",
   "sharing.hint_people_one": "{count} person",
@@ -9523,4 +9523,5 @@ export default {
   "back_office.access.relation_choose": "Choose a linked record",
   "back_office.access.applied_one": "{count} {name} changed.",
   "back_office.access.applied_other": "{count} {name} changed.",
+  "back_office.restricted": "Restricted",
 } as const;

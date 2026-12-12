@@ -9831,7 +9831,7 @@ const de = {
   "sharing.follow": "Auch die Personen aus: {relation}",
   "sharing.through": "Über {records}",
   "sharing.group": "Eine Gruppe",
-  "sharing.restricted": "einen Datensatz, den Sie nicht sehen",
+  "sharing.restricted": "einen eingeschränkten Datensatz",
   "sharing.hint_firm": "Alle in der Kanzlei",
   "sharing.hint_only_you": "Nur Sie",
   "sharing.hint_people_one": "{count} Person",
@@ -9870,6 +9870,7 @@ const de = {
   "back_office.access.relation_choose": "Verknüpften Datensatz wählen",
   "back_office.access.applied_one": "{count} {name} geändert.",
   "back_office.access.applied_other": "{count} {name} geändert.",
+  "back_office.restricted": "Eingeschränkt",
 } as const;
 
 export default de;

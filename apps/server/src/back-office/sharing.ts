@@ -13,6 +13,7 @@ import {
   backOfficeMayShare,
   backOfficeAccessRule,
   backOfficeSharing,
+  backOfficeRelationIds,
   type BackOfficeAccessEntry,
   type BackOfficeAccessRole,
   type BackOfficeAccessRule,
@@ -22,6 +23,29 @@ import {
 } from "./schema.js";
 
 type Named = BackOfficeAccessEntry & { name: string | null };
+
+/**
+ * The records these records link to that this user cannot read: shown as
+ * Restricted, never by name. In a team directory this computer holds only what
+ * the firm lets the user read, and records are archived, never deleted, so a
+ * linked record missing here is one they may not see (or one that has not
+ * arrived yet, until the next sync).
+ */
+export function restrictedLinks(store: BackOfficeStore, scope: string, actor: BackOfficeActor, records: readonly BackOfficeRecord[]) {
+  const model = store.model(scope), here = new Set(records.map(record => record.id)), restricted = new Set<string>();
+  for (const record of records) {
+    const object = model.objects.find(item => item.id === record.objectId);
+    for (const field of object?.fields ?? []) {
+      if (field.type !== "relation" || !field.target || field.target.startsWith("@")) continue;
+      for (const id of backOfficeRelationIds(record.values[field.id])) {
+        if (here.has(id) || restricted.has(id)) continue;
+        const target = store.raw(scope, id);
+        if (!target || !store.canRead(scope, target, actor, model)) restricted.add(id);
+      }
+    }
+  }
+  return [...restricted];
+}
 
 /** A member's name, from their contact in People where this computer holds it. */
 function memberName(store: BackOfficeStore, scope: string, actor: BackOfficeActor, model: BackOfficeModel, userId: string) {

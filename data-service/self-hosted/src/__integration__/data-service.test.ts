@@ -1467,6 +1467,18 @@ describe("Back Office access at the firm", () => {
     // A client that does not follow is named by whoever can read it, as today.
     const plain = await saved(memberToken, create("clients", { name: "Folgt nicht" }, { access: "members", sharing: { entries: [{ kind: "user", id: admin, role: "view" }], follows: false } }));
     expect((await saved(adminToken, create("matters", { name: "Mit Mandant", clients: [plain.id] }, { ownerId: admin, access: "members", sharing: { entries: [], follows: false } }))).values.clients).toEqual([plain.id]);
+    resetIntakeRateLimits();
+
+    // A link to a record the writer cannot read stays when they save, and they may remove it, but never link one anew.
+    const closed = { access: "members", sharing: { entries: [], follows: false } };
+    const secret = await saved(memberToken, create("clients", { name: "Geheim" }, closed));
+    const secret2 = await saved(memberToken, create("clients", { name: "Geheim zwei" }, closed));
+    let openMatter = await saved(memberToken, create("matters", { name: "Offen mit Geheimnis", clients: [secret.id] }, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }));
+    expect(await served(adminToken)).not.toContain(secret.id);
+    openMatter = await saved(adminToken, edit(openMatter, { values: { clients: [secret.id, plain.id] } }));
+    expect(openMatter.values.clients).toEqual([secret.id, plain.id]);
+    expect((await one(adminToken, edit(openMatter, { values: { clients: [secret.id, plain.id, secret2.id] } }))).conflict).toMatch(/accessible/);
+    expect((await saved(adminToken, edit(openMatter, { values: { clients: [plain.id] } }))).values.clients).toEqual([plain.id]);
   });
 
   it("keeps one sharing per project: the project routes and its record say the same, and a record that follows its matters opens the project's content", async () => {
