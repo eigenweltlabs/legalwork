@@ -91,7 +91,7 @@ async function writeOut(reviewer, outPath) {
 // Match the reviewer's paragraphIndex traversal. Its formatted table text
 // joins cell paragraphs with newlines, indistinguishable from soft breaks.
 // Flatten actual nodes first, retaining the engine's text and revision format.
-function enumerateParagraphs(reviewer) {
+function paragraphNodes(reviewer) {
   const content = [];
   const locations = [];
   for (const block of reviewer.toDocument().package.document.content) {
@@ -111,8 +111,38 @@ function enumerateParagraphs(reviewer) {
       }
     }
   }
+  return { content, locations };
+}
+
+function enumerateParagraphs(reviewer) {
+  const { content, locations } = paragraphNodes(reviewer);
   const flat = new DocxReviewer({ package: { document: { content } } });
   return flat.getContent().map(({ index, text }) => ({ index, location: locations[index], text }));
+}
+
+// The file engine otherwise picks the first duplicate or silently drops
+// trailing words. Require an exact, unique match in its original-text view.
+// Render each child separately to keep the offsets of pending markup. The
+// engine's matcher skips inline controls, although inspect shows their text.
+function checkReplacement(paragraph, search) {
+  if (paragraph?.type !== "paragraph") throw new Error("Read the paragraph index again.");
+  const content = paragraph.content.map(node => ({
+    type: "paragraph", content: node.type === "inlineSdt" ? [] : [node],
+  }));
+  const parts = new DocxReviewer({ package: { document: { content } } })
+    .getContent({ includeTrackedChanges: false, includeCommentAnchors: false });
+  const text = parts.map(part => part.text).join("");
+  const start = text.indexOf(search);
+  if (start < 0) throw new Error("No exact match. Inspect the paragraph and copy the original text.");
+  if (start !== text.lastIndexOf(search)) throw new Error("Search is ambiguous. Include enough adjacent words to identify one occurrence.");
+  let offset = 0;
+  for (const part of parts) {
+    const end = offset + part.text.length;
+    if (end > start && offset < start + search.length && paragraph.content[part.index].type !== "run") {
+      throw new Error("Search overlaps existing markup. Choose a separate span or review in the live editor.");
+    }
+    offset = end;
+  }
 }
 
 async function cmdInspect(positional) {
@@ -156,6 +186,7 @@ async function cmdApply(positional, flags) {
 
   // An explicit empty search requests an append. The replacement API
   // requires a nonempty match. Never infer or rewrite a supplied search.
+  const paragraphs = paragraphNodes(reviewer).content;
   for (const proposal of Array.isArray(plan.proposals) ? plan.proposals : []) {
     try {
       if (typeof proposal.search !== "string" || typeof proposal.replaceWith !== "string" || proposal.search === proposal.replaceWith) {
@@ -164,6 +195,7 @@ async function cmdApply(positional, flags) {
       if (proposal.search === "") {
         reviewer.proposeInsertion({ paragraphIndex: proposal.paragraphIndex, insertText: proposal.replaceWith, author: proposal.author ?? author });
       } else {
+        checkReplacement(paragraphs[proposal.paragraphIndex], proposal.search);
         reviewer.replace(proposal);
       }
       result.proposalsAdded++;

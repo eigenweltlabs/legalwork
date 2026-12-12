@@ -212,7 +212,7 @@ the `index` from `inspect`** (the same index works for body paragraphs and table
 - **`comments`** are margin notes (the *why*); they don't change text. `search` optional.
 - **`proposals`** are tracked-change edits. `replaceWith:""` **deletes**; `search:""` **inserts**
   at the end of the paragraph; both non-empty is a **replacement**.
-- Use the shortest verbatim unique search within the intended paragraph. Verify the index and context first, especially for repeated or bilingual clauses. Check `errors` and re-read the output.
+- Use the shortest verbatim unique search within the intended paragraph. If a replacement has no exact match, repeats or crosses existing markup, inspect again. Include only enough adjacent words to disambiguate and preserve them in the replacement. Use the live editor for unsupported markup. Check `errors` and re-read the output.
 
 ## Workflow
 
