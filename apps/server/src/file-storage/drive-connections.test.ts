@@ -101,6 +101,8 @@ test.skipIf(process.platform === "win32")("a tresor that Tresorit Drive on a Mac
   await writeFile(join(drive, "Mandat", "Vertrag.txt"), "online");
   await mkdir(join(synced, "Mandat"), { recursive: true });
   await writeFile(join(synced, "Mandat", "Vertrag.txt"), "Entwurf");
+  // Tresorit gives the sync folder its icon: macOS keeps it in a hidden "Icon\r", not a document.
+  await writeFile(join(synced, "Mandat", "Icon\r"), "");
   await symlink(join(synced, "Mandat"), join(drive, "Mandat "));
   // A link elsewhere stands for nothing: the online folder stays.
   await mkdir(join(drive, "Privat"));
