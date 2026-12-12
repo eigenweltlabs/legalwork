@@ -273,9 +273,12 @@ function PlaceBrowser(props: {
   const use = () => {
     if (!usable) return;
     if (place.kind === "drive" && chosen && place.root.localPath) {
-      // A folder on this computer, where the drive or sync app keeps it.
+      // A folder on this computer, where the drive or sync app keeps it. One a link in the drive leads elsewhere
+      // is where it really is: a synced tresor's own folder, not Tresorit Drive's online copy.
       const separator = place.root.localPath.includes("\\") ? "\\" : "/";
-      const folder = { ...computerFolder([place.root.localPath.replace(/[\\/]+$/, ""), ...chosen.path.split("/")].join(separator)), location: parents };
+      const root = place.root.localPath.replace(/[\\/]+$/, "");
+      const elsewhere = info?.localPath && info.localPath !== root && !info.localPath.startsWith(root + separator) ? info.localPath : undefined;
+      const folder = { ...computerFolder(elsewhere ?? [root, ...chosen.path.split("/")].join(separator)), name: chosen.name, location: parents };
       // A drive found here, not added yet: offered for every project first.
       if (place.root.kind === "disk") setOffer(folder);
       else props.onPick(folder);
