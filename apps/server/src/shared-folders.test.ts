@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { remoteFolderSchema, type ProjectSharedFolder } from "@legalwork/types/workspace";
-import { cloudPlace, cloudService } from "./cloud-folder.js";
+import { cloudPlace, cloudService, type CloudRoot } from "./cloud-folder.js";
 import { certainPlace, FOLDER_MARKER, folderMarker, joinProjectRemote, locateSharedFolder, markSharedFolder, networkAddress, sameSharedFolder, sharedAddress, sharedFolderCandidates, sharedReference, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
 
 function reference(location: Parameters<typeof sharedReference>[0], main: boolean): ProjectSharedFolder {
@@ -82,6 +82,11 @@ test("another computer finds the folder under its own drive letter, mount point 
   const tresor = reference({ kind: "cloud", ...cloudPlace("/Users/anna/Tresorit/Mandate/Acme", [{ service: "Tresorit", root: "/Users/anna/Tresorit" }], "darwin") }, true);
   expect(sharedFolderCandidates(tresor, { ...none, clouds: drives }, "win32")).toContain("T:\\Mandate\\Acme");
   expect(cloudPlace("\\\\tresoritdrive_ab12.drive.tresorit.com\\tresorit drive(ab-12)\\Mandate\\Acme", drives, "win32")).toEqual({ service: "Tresorit", path: "Mandate/Acme" });
+  // A tresor synced to a folder of its own choice is still that tresor, and holds only its own folders.
+  const elsewhere: CloudRoot[] = [...drives, { service: "Tresorit", root: "D:\\Akten\\Mandate", partial: true, path: "Mandate" }];
+  expect(cloudPlace("D:\\Akten\\Mandate\\Acme", elsewhere, "win32")).toEqual({ service: "Tresorit", path: "Mandate/Acme" });
+  expect(sharedFolderCandidates(tresor, { ...none, clouds: elsewhere }, "win32")).toEqual(["T:\\Mandate\\Acme", "\\\\tresoritdrive_ab12.drive.tresorit.com\\Tresorit Drive(AB-12)\\Mandate\\Acme", "D:\\Akten\\Mandate\\Acme"]);
+  expect(sharedFolderCandidates(reference({ kind: "cloud", service: "Tresorit", path: "Archiv/Acme" }, true), { ...none, clouds: elsewhere.slice(2) }, "win32")).toEqual([]);
   const place = { server: "fs01", share: "treasury", path: "Clients/Acme" };
   expect(networkAddress(place, "win32")).toBe("\\\\fs01\\treasury\\Clients\\Acme");
   expect(networkAddress(place, "darwin")).toBe("smb://fs01/treasury/Clients/Acme");
