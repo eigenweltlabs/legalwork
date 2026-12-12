@@ -67,11 +67,14 @@ CREATE TABLE public.back_office_index_state (
     version integer NOT NULL
 );
 
--- A record's date, or none when its JSON holds no ISO date there.
+-- A record's date, or none when its JSON holds no ISO date there. Records
+-- come with dates LegalWork checked (day of month included); this only keeps
+-- other shapes from failing a write.
 CREATE FUNCTION public.back_office_index_time(value text) RETURNS timestamp with time zone
     LANGUAGE sql STABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$ SELECT CASE WHEN value ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$' THEN value::timestamp with time zone END $$;
+    AS $$ SELECT CASE WHEN value ~ '^[1-9]\d{3}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$'
+      THEN value::timestamp with time zone END $$;
 
 -- Rewrites the index of a firm's records (all when `ids` is null) from their JSON.
 CREATE FUNCTION public.back_office_index_records(firm text, ids uuid[]) RETURNS void

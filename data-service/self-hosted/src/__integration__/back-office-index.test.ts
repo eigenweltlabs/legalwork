@@ -111,7 +111,7 @@ it("re-reads which fields are links when the model changes, and indexes records 
 
     // Billing state shares the table with its own shape: no dates, owner or values.
     const id = randomUUID();
-    await client.query("INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq) VALUES ($1, $2, 'timesheetPolicy', '{\"createdAt\":\"soon\"}', 1, 1)", [firm, id]);
+    await client.query("INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq) VALUES ($1, $2, 'timesheetPolicy', '{\"createdAt\":\"soon\",\"updatedAt\":\"2026-13-01T00:00:00Z\"}', 1, 1)", [firm, id]);
     expect((await fresh(client)).index.find((row) => row.record_id === id)).toEqual({
       record_id: id, object_id: "timesheetPolicy", owner_id: null, container: "core", created_at: null, updated_at: null, archived_at: null });
     expect(await access(client, id)).toEqual([`firm:${firm}:edit`]);
