@@ -45,6 +45,32 @@ test("text, structure and focused reads address the same nested paragraphs", asy
   expect(page.text).toContain("[CELL1]"); expect(page.text).toContain("[CELL2]"); expect(page.text).not.toContain("[BODY]");
 });
 
+test("proposed text previews pending revisions in context without changing anchors or accepting edits", async () => {
+  const { document } = await fixture();
+  const inserted = schema.mark("insertion", { id: 2, author: "Reviewer" });
+  const deleted = schema.mark("deletion", { id: 1, author: "Reviewer" });
+  const paragraph = schema.node("paragraph", { paraId: "CLAUSE" }, [
+    schema.text("They "), schema.text("hereby ", [deleted]), schema.text("do not ", [inserted]),
+    schema.text("waive rights."), schema.node("hardBreak"), schema.text("Notice: "),
+    schema.text("15", [schema.mark("deletion", { id: 3, author: "Counsel" })]),
+    schema.text("30", [schema.mark("insertion", { id: 4, author: "Counsel" })]), schema.text(" days."),
+  ]);
+  const cell = schema.node("tableCell", null, [paragraph, p("NEXT", "Another clause")]);
+  const doc = schema.node("doc", null, [p("INTRO", "Introduction"), schema.node("table", null, [schema.node("tableRow", null, [cell])])]);
+  const before = JSON.stringify(doc.toJSON());
+  const read = (view: string) => readWordDocument(doc, document, null, emptyWordMetadata(), { view, paraId: "CLAUSE" });
+  const proposed = read("proposed");
+  expect(proposed.text).toContain("[CLAUSE] (body; table;");
+  expect(proposed.text).toEndWith("They do not waive rights.\nNotice: 30 days.");
+  expect(proposed.text).not.toContain("Another clause");
+  expect(proposed.structure).toBeUndefined();
+  expect(proposed.coverage).toMatchObject({ fromIndex: 1, toIndex: 1, totalParagraphs: 3 });
+  expect(read("text").text).toEndWith("They hereby waive rights.\nNotice: 15 days.");
+  expect(read("all").text).toEqual(read("text").text);
+  expect(wordParagraphTarget(doc, "CLAUSE", "table").text).toContain("hereby waive");
+  expect(JSON.stringify(doc.toJSON())).toEqual(before);
+});
+
 test("location map distinguishes main flow, table cells, positioned boxes, controls and separate stories", async () => {
   const { document } = await fixture(); const doc = mixed();
   const read = readWordDocument(doc, document, null, emptyWordMetadata(), { view: "layout" });

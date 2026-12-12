@@ -38,7 +38,7 @@ export function readWordDocument(doc: Node, document: Document, layout: Layout |
   return {
     view, structure,
     formattingWarnings: readWordFormatting(doc, document, { fromIndex: from, limit }).paragraphs.flatMap(item => item.warnings.map(message => ({ paraId: item.paraId, message }))),
-    text: view === "all" || view === "text" ? wordParagraphText(writing.slice(from, from + limit)) : undefined,
+    text: view === "all" || view === "text" || view === "proposed" ? wordParagraphText(writing.slice(from, from + limit), view === "proposed") : undefined,
     layout: view === "layout" ? wordPageLayout(doc, document, layout, args.page ?? 1, liveStories) : undefined,
     formatting: view === "all" || view === "formatting" ? readWordFormatting(doc, document, { ...args, fromIndex: from, limit }) : undefined,
     coverage: { fromIndex: from, toIndex: paragraphs.at(-1)?.index ?? null, totalParagraphs: full.paragraphs.length, nextIndex: !focused && from + paragraphs.length < full.paragraphs.length ? from + paragraphs.length : null },

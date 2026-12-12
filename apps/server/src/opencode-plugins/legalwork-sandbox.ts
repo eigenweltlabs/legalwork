@@ -27,8 +27,8 @@ const webResult = z.object({ title: z.string(), output: z.string(), metadata: z.
 const shellResult = z.object({ output: z.string(), exitCode: z.number(), truncated: z.boolean(), sandbox: z.enum(["host", "virtual-machine"]) }).passthrough();
 const hostTools = new Set(nativeHostExecutionActions);
 const webKinds: Array<"fetch" | "search"> = ["fetch", "search"];
-const wikiCommandGuidance = "Wiki chats require protected execution for shell commands. When sandboxing is off, use wiki tools, read and glob instead; ask the user to enable Sandbox only if a command is necessary.";
-const guidance = "Use legalwork_shell, legalwork_webfetch and legalwork_websearch under the latest sandbox-settings. File tools use host paths. Never bypass execution or network restrictions. Resolve protected execution errors through user settings. " + wikiCommandGuidance;
+const wikiCommandGuidance = "Wiki chats require protected execution. With sandbox off use wiki tools, read and glob. Request Sandbox only if needed.";
+const guidance = "Use legalwork_shell, legalwork_webfetch and legalwork_websearch per sandbox-settings. Never bypass execution or network restrictions. Resolve failures through user settings. " + wikiCommandGuidance;
 
 export const LegalWorkSandbox = Plugin.define({
   id: "legalwork.sandbox",
@@ -49,7 +49,7 @@ export const LegalWorkSandbox = Plugin.define({
           return [
             `Sandboxing is ${state.enabled ? "on" : "off"}. Shell: ${state.shell} (${state.platform}). Engine directory on host: ${engine}.`,
             `Command default: ${state.cwd === engine ? "engine directory" : state.cwd}. Document workdir on host: ${documents === engine ? "engine directory" : documents}.`,
-            "Use the document workdir for document commands. Read its AGENTS.md before edits if present. Relative file paths, .legalwork scratch and attachments use the engine directory. Use absolute host paths for connected files.",
+            "Use document workdir for commands. Check its AGENTS.md before edits. Relative paths, scratch and attachments use engine directory. Connected files require absolute host paths.",
             state.enabled
               ? `Protected Linux, shared folders only. Python 3, Node.js, /authorized/N, /skills/N. Network: ${state.networkMode}. Browser ${state.networkMode === "allow" ? "available" : "disabled, use managed web tools"}.`
               : "Project commands run on the host without sandbox network controls. Wiki chats cannot run commands while sandboxing is off.",

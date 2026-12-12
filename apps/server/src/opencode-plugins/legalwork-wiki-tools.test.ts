@@ -141,6 +141,8 @@ describe("wiki agent access", () => {
     const first={sessionID:"project-chat",messageID:"one",prompt:{text:""}};
     await plugin.runtime.hook("session","prompt",first);
     expect(JSON.stringify(first.prompt.text)).toContain('wiki-knowledge');
+    expect(first.prompt.text).toContain("wiki_list");
+    expect(first.prompt.text).not.toContain("current_wiki_id");
     expect(JSON.stringify(first.prompt.text)).toContain('wiki-1');
     expect(JSON.stringify(first.prompt.text)).not.toContain('wiki-2');
     const unchanged={sessionID:"project-chat",messageID:"two",prompt:{text:""}};

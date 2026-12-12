@@ -1,7 +1,7 @@
 import { nativePluginTools } from "./native-plugin-test-support.js";
 const LegalWorkProjectTools = (context = {}) => nativePluginTools(LegalWorkProjectToolsDefinition, context);
 import { expect, test } from "bun:test";
-import LegalWorkProjectToolsDefinition, { projectConfigurationGuidance } from "./legalwork-project-tools.js";
+import LegalWorkProjectToolsDefinition, { projectConfigurationGuidance, projectSummary } from "./legalwork-project-tools.js";
 
 test("history provenance binds the actual caller, asks for the exact chat resource and retains complete records", async () => {
   const oldUrl = process.env.LEGALWORK_SERVER_URL, oldToken = process.env.LEGALWORK_SERVER_TOKEN;
@@ -119,6 +119,21 @@ test("sessions receive folder configuration and can finish setup without storing
     if (oldUrl === undefined) delete process.env.LEGALWORK_SERVER_URL; else process.env.LEGALWORK_SERVER_URL = oldUrl;
     if (oldToken === undefined) delete process.env.LEGALWORK_SERVER_TOKEN; else process.env.LEGALWORK_SERVER_TOKEN = oldToken;
   }
+});
+
+test("project reminders preserve populated values, including false and zero, and retain folder rules", () => {
+  const fields = [
+    { label: "Blank", id: "unused", value: null }, { label: "Fee", value: 0 },
+    { label: "Consent", value: false }, { label: "Team", value: ["A", "B"] },
+    { label: "Team", value: "Another" },
+  ];
+  const folders = [{ readOnly: true, path: "/source" }];
+  const summary = projectSummary(JSON.stringify({ fields, folders, revision: 3 }));
+  expect(summary).toContain("legalwork_project_get_details");
+  expect(JSON.parse(summary.split("\n")[0])).toEqual({ folders, revision: 3,
+    populatedFields: [["Fee", 0], ["Consent", false], ["Team", ["A", "B"]], ["Team", "Another"]] });
+  const unknown = JSON.stringify({ fields: [{ id: "other", label: "No value" }] });
+  expect(projectSummary(unknown)).toBe(unknown);
 });
 
 test("the project reminder carries only the folder rules its configuration needs", () => {

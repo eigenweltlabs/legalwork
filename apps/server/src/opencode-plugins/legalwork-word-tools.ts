@@ -28,7 +28,7 @@ const WORD_TOOL_RULES = `Rules for word_* tools:
 - Call word_read_document before editing so anchors are exact.
 - Anchors are short snippets (under 200 characters) copied VERBATIM from the document — including punctuation and casing. Prefer distinctive phrases; if an anchor matches several places, the tool reports the count and you must pass "occurrence".
 - Every edit is normally applied as a tracked change (redline). Never claim you changed text silently; the user reviews and accepts each change in Word. If an edit result carries trackedChange: false with a warning, follow that warning.
-- Make the smallest exact-span edit that fulfills the request. Preserve surrounding wording, numbering, formatting and unrelated revisions. Explain your reasoning in chat; add document comments only when the user explicitly asks for comments.
+- Make the smallest exact-span edit that fulfills the request. Separate independent changes. Verify revised wording, including both languages and negations. Preserve surrounding wording, numbering, formatting and unrelated revisions. Explain your reasoning in chat; add document comments only when the user explicitly asks for comments.
 - word_run_code executes raw Office.js for anything the typed tools cannot do (formatting, styles, tables, headers/footers, sections). Prefer the typed tools when they fit; keep snippets small and return a compact summary.
 - If a tool answers "No Office pane is connected", tell the user to open the LegalWork pane in Word and retry.`;
 

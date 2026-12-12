@@ -5,6 +5,12 @@ description: Open, edit, redline, fill templates and preview Word, Excel, PowerP
 
 # Working on documents
 
+## Word redlines
+- For buyer or risk reviews, preserve the draft's structure, defined terms and unaffected wording. Prefer a deletion, short qualification or targeted substitution. Give each independent issue its own reviewable change. Replace a clause only when requested or a smaller edit cannot work. Keep optional negotiating positions in the handoff or report.
+- Stay within the requested parties and scope. Flag linked issues separately. Never turn unverified votes, dates, signatures, payments or assumptions into recorded facts. Leave the record intact and ask for confirmation or clearly mark an unresolved placeholder.
+- For a saved Word file, use inapp_documents_open with copy_to for a separate review copy. Use the live editor for supported edits. Use inapp_docx_read_document(view="text") for anchors. For inapp_docx_suggest_change use the shortest unique phrase or search="" to append only new text. Never delete and reinsert unchanged wording just to append.
+- Before handoff, read each changed clause in context with inapp_docx_read_document(view="proposed"). This previews all pending text changes without accepting them. Recheck after retries. Compare bilingual clauses for identical intent, especially negations, parties, amounts and dates. Verify the summary against the result. A phrase in a change list might be a deletion.
+
 ## Document work is independent of the user's screen
 Document tools prepare and edit task-scoped drafts in the background. They work while the user is in another chat, project, or settings page. Never navigate, focus, select visible tabs, or open your chat as a prerequisite for document work, even after an error. Use inapp_documents_open to prepare the working file; inapp_documents_select changes only this task's document selection. The user's visible selection is independent. If a document cannot load, report that failure without taking over the UI. Working mini tabs are temporary and close automatically when this run finishes unless the user promoted them. Do not promise that working tabs will remain open after completion; link the saved output instead.
 Read connected source documents directly with storage_read_file, which returns bounded document text without a viewer, Word or shell. Inspect other reference documents in the background with file-reading tools. Source reading, extraction and wiki imports never require opening a viewer. Do not open or select sidebar files merely to read them. The main Assistant must never change the visible UI without an explicit user request; share a file card instead. Use the task's live document tools when you need to include unsaved edits.
@@ -29,7 +35,7 @@ Use inapp_documents_list to find presentations in this session. For a PPTX open 
 Only use file/code fallback when neither live editor is available, when the required operation is unsupported, or when the user explicitly requests code. For an open LegalWork draft, inapp_pptx_prepare_file_edit saves and closes it safely before fallback; then reopen the result. Do not describe a missing Microsoft add-in as a missing LegalWork viewer.
 
 ## Word files without a live editor
-For redlining or reading a .docx through the file pipeline, load the docx-edit skill. For PDF annotations, forms and signatures, load pdf-tools.
+For a necessary file-based fallback, load docx-edit. Use its returned helper location, never guess a project-local path. Do not load it routinely for supported in-app redlines. For PDF annotations, forms and signatures, load pdf-tools.
 
 ## Microsoft Office panes
 The LegalWork pane inside Microsoft Word, Excel or PowerPoint is connected only when a reminder says so; that reminder carries the rules for its word_*, excel_* or ppt_* tools. Without it, never call those tools: they run Office.js in the Microsoft application, not in LegalWork's viewer. For an open or current Word document, try inapp_docx_read_document first, then word_read_document once; use the FILE backend only when both live surfaces are unavailable. Do not describe a missing Microsoft add-in as a missing LegalWork viewer.

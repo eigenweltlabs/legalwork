@@ -375,6 +375,11 @@ describe("legalwork runtime config files", () => {
     expect(system).toContain("start-tabular-review");
     expect(system).not.toContain("at most one short sentence");
     expect(coreSkill("start-tabular-review")).toContain("at most one short sentence");
+    expect(system).toContain("Redline only the necessary words");
+    for (const name of ["legalwork-documents", "docx-edit"]) {
+      expect(coreSkill(name)).toContain('view="proposed"');
+      expect(coreSkill(name)).toContain('search=""');
+    }
     expect(Object.keys(agentSkillRoutes).length).toBeGreaterThan(12);
     for (const name of Object.keys(agentSkillRoutes)) {
       expect(system).toContain(name);

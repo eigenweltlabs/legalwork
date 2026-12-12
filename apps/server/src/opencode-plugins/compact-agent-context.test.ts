@@ -33,6 +33,10 @@ test("only compact the default agent's native index and preserve custom, pinned 
     expect(text).not.toContain("Trigger for legalwork-help");
     for (const fragment of ["search({", "Firm records", "tools.cms.find()", "tools.legalwork_assistant_react(",
       "Trigger for firm-workflow", "<id>alternate</id>", "Trigger for alternate", "Mon Nov 02 2026", "/project"]) expect(text).toContain(fragment);
+    const several = context("legalwork");
+    several.system[1].text = catalog.replace("legalwork_task_update", "legalwork_calendar_event_draft");
+    await runtime.hook("session", "context", several);
+    expect(several.system[1].text).toContain("legalwork_{task,calendar}_*");
     const generation = context("legalwork");
     await runtime.hook("session", "generate", generation);
     expect(generation).toEqual(output);

@@ -86,7 +86,7 @@ const inAppDocxReadArgsSchema = z.object({
   // Vertex rejects empty enum choices. Accept unset strings here; after
   // normalization the shared editor schema still validates non-empty values.
   path: z.string().nullish().describe("Exact document path from inapp_documents_list. Omit, null or empty uses this task's selected document."),
-  view: z.string().nullish().describe("all, text, structure, formatting or layout. layout shows writing areas and page geometry. Omit, null or empty defaults to all."),
+  view: z.string().nullish().describe("all, text, proposed, structure, formatting or layout. text anchors edits. proposed previews all pending text changes without accepting them. layout shows writing areas and page geometry. Omit, null or empty defaults to all."),
   page: docxReadSchema.shape.page.nullable(),
   paraId: z.string().nullish().describe("Exact paragraph handle from a previous live read for one paragraph. Omit, null or empty reads the document; never invent a handle or use * as a wildcard."),
   fromIndex: docxReadSchema.shape.fromIndex.nullable().describe("Optional zero-based first paragraph index: a whole number >= 0. Omit or null starts at 0."),
@@ -221,6 +221,7 @@ The selected document for this task is ${JSON.stringify(surface.name)} at ${JSON
 - Use inapp_docx_edit for a typed batch of direct formatting/structure edits, fill_template for placeholders/native controls, compare_documents for redline copies, inspect_document for privacy findings/outgoing copies. They enforce locks/protection. Negotiated text edits use suggest_change. After a partial failure, re-read and never replay applied operations; action=save retries saving only.
 - Check location.area and writingAreas before writing. For new letters/sections use inapp_docx_edit / insert_paragraphs: start/end writes into the MAIN text flow; replace_empty fills a returned empty main paragraph. Supply one object per real paragraph. Text boxes can sit at the bottom of a page and must not be mistaken for main flow. view=layout maps areas, wrapping exclusions and formatting warnings without an image. The editor automatically wraps around header/footer objects. Do not estimate a large indent from an image. Use optional inapp_docx_preview only for a visual question or unresolved layout uncertainty; it consumes image tokens and stays out of chat. Correct known fixable defects and verify before finishing.
 - Make minimal exact-span text edits with inapp_docx_suggest_change, supplying fresh documentId/draftRevision and the paragraph's area. main is the default; explicitly choose a nested area only for an edit intended there. Add comments only when requested, using inapp_docx_add_comment; reply to existing comments with inapp_docx_reply_comment. Suggestions appear immediately as tracked changes and save automatically.
+- For redlines, keep unchanged words outside each change. One issue per suggestion. Append with empty search instead of replacing the last words. Verify each revised clause with inapp_docx_read_document(view="proposed") after edits and retries. Compare both languages, negations, figures and dates. Use view="text" for anchors, never the proposed wording.
 - To adopt or revert tracked edits, call inapp_docx_read_changes, select the relevant change IDs, then call inapp_docx_accept_changes or inapp_docx_reject_changes. Do not tell the user to resolve changes manually when these tools are available.
 - Do not call word_* tools, inspect the DOCX with bash, create a redlined copy, or run the FILE backend against this open document.
 - For unsupported structure/layout operations, first call inapp_docx_prepare_file_edit with this document's path. It saves and releases the live editor safely. Only after ok=true and saved=true, edit the saved file and reopen it with inapp_documents_open to verify the result.
@@ -486,7 +487,7 @@ export function extensionToolDefinitions() {
     },
     inapp_docx_read_document: {
       description:
-        "Read this task's live Word draft. Text and structure share exact paragraph handles and location metadata: main text, tables, floating text boxes and controls. writingAreas separately describes headers, footers and linked notes. Use view=layout for an area map and page geometry; inapp_docx_preview returns an annotated page image. Reads the whole document by default; optional limit/fromIndex/toIndex returns nextIndex. paraId focuses one exact paragraph. Returns documentId/draftRevision for edits. Read before writing; never infer the destination from text alone or use header/note IDs as body handles.",
+        "Read this task's live Word draft. Prefer view=text for edit anchors. Verify wording with view=proposed (all pending insertions included, deletions excluded, no changes accepted). Text and structure share exact paragraph handles and location metadata: main text, tables, floating text boxes and controls. writingAreas separately describes headers, footers and linked notes. Use view=layout for an area map and page geometry; inapp_docx_preview returns an annotated page image. Reads the whole document by default; optional limit/fromIndex/toIndex returns nextIndex. paraId focuses one exact paragraph. Returns documentId/draftRevision for edits. Read before writing; never infer the destination from text alone or use header/note IDs as body handles.",
       args: inAppDocxReadArgsSchema.shape,
       async execute(rawArgs: unknown, context: OpenCodeContext) {
         const args = inAppDocxReadArgsSchema.parse(rawArgs ?? {});
@@ -534,7 +535,7 @@ export function extensionToolDefinitions() {
     },
     inapp_docx_suggest_change: {
       description:
-        "Apply and save a tracked text change to one live paragraph. Requires documentId/draftRevision and paraId from a fresh read/find. area defaults to main; explicitly pass the returned table/textBox/contentControl area only for a requested edit inside that container. Empty search appends within this paragraph. To compose new letter content, use inapp_docx_edit / insert_paragraphs instead. The user can accept/reject the revision.",
+        "Apply and save a tracked text change to one live paragraph. Requires documentId/draftRevision and paraId from a fresh read/find. area defaults to main; explicitly pass the returned table/textBox/contentControl area only for a requested edit inside that container. Use the shortest unique phrase. Empty search appends only the new text. Preserve unaffected words and separate independent edits. To compose new letter content, use inapp_docx_edit / insert_paragraphs instead. The user can accept/reject the revision.",
       args: inAppDocxSuggestArgsSchema.shape,
       async execute(rawArgs: unknown, context: OpenCodeContext) {
         return callInAppDocxTool(context, "suggest_change", inAppDocxSuggestArgsSchema.parse(rawArgs));
@@ -563,7 +564,7 @@ export function extensionToolDefinitions() {
       },
     },
     inapp_docx_read_changes: {
-      description: "List tracked changes currently visible in the Word document open in LegalWork's in-app editor.",
+      description: "List tracked changes as a text string with IDs. Use inapp_docx_read_document(view=proposed) to verify complete revised clauses.",
       args: { path: officeFileSchema.shape.path.optional() },
       async execute(rawArgs: unknown, context: OpenCodeContext) {
         return callInAppDocxTool(context, "read_changes", officeFileSchema.partial().parse(rawArgs ?? {}));

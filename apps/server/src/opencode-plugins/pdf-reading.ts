@@ -62,7 +62,7 @@ async function attachPdf(file: Attachment, pages: number[] | undefined, signal: 
 
 export function pdfReading() {
   const models = new Map<string, boolean>();
-  const description = "Read files (line numbers are reference only), directories, images or PDFs. For PDFs combine modes as needed. Limit 1 GiB, 1000 pages, 2M extracted characters. Missing text does not imply blank pages. Check page_sources and pages_without_embedded_text. complete covers extraction only. If truncated, follow next_offset with unchanged pages and modes. For gaps, errors or uncertainty try another applicable built-in mode. Use shell only if built-in modes fail, are unavailable or cannot resolve it. Stop once clear.";
+  const description = "Read files (line numbers for reference), directories or images. PDF modes combine. Max 1 GiB, 1000 pages, 2M characters. Follow next_offset with same modes/pages. complete covers extraction only. Missing text may be scans. Check page_sources. For uncertainty or errors try another relevant mode before shell. Stop once clear.";
 
   const read = async (file: Attachment | FileSource, options: z.infer<typeof pdfReadOptions> & { offset?: number; limit?: number }, context: OpenCodeContext): Promise<PdfResult> => {
     try {
