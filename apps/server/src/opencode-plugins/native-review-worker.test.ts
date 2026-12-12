@@ -3,6 +3,8 @@ import { nativePluginTestRuntime } from "./native-plugin-test-support.js";
 import { isNativeReviewWorker, registerPrimaryContext } from "./native-review-worker.js";
 import { registerAppStateReminders } from "./native-app-state-reminders.js";
 import { registerBoundedProviderRetries } from "./bounded-provider-retries.js";
+import { registerReviewWorker } from "./review-worker.js";
+import { REVIEW_SUBMIT_TOOL } from "../reviews/worker-identity.js";
 
 test("only saved internal document extractors skip unrelated app guidance and reminders", async () => {
   const runtime = nativePluginTestRuntime();
@@ -43,6 +45,27 @@ test("generation from a chat gets the chat's guidance; internal one-off generati
     await runtime.hook("session", "context", after);
     expect(after.system).toHaveLength(0);
   } finally { await runtime.close(); }
+});
+test("a chat's compaction request gets its turns' guidance and tools, so it reads the chat's prompt cache", async () => {
+  const runtime = nativePluginTestRuntime();
+  runtime.sessions.set("chat", { agent: "legalwork" });
+  const stop = await registerReviewWorker(runtime.ctx);
+  const registration = await registerPrimaryContext(runtime.ctx, event => { event.system.push({ type: "text", text: "Normal capabilities" }); });
+  const request = () => ({ sessionID: "chat", agent: "legalwork", system: [{ type: "text", text: "Base" }],
+    tools: { read: { description: "Read", input: {} }, [REVIEW_SUBMIT_TOOL]: { description: "Submit", input: {} } } });
+  try {
+    const context = request();
+    const compaction = request();
+    await runtime.hook("session", "context", context);
+    await runtime.hook("session", "compaction", compaction);
+    expect(context.system).toHaveLength(2);
+    expect(Object.keys(context.tools)).toEqual(["read"]);
+    expect(compaction).toEqual(context);
+    await registration.dispose();
+    const after = request();
+    await runtime.hook("session", "compaction", after);
+    expect(after.system).toHaveLength(1);
+  } finally { stop(); await runtime.close(); }
 });
 test("bounded retries never turn a worker's existing no-retry decision back on", async () => {
   const runtime = nativePluginTestRuntime(); await registerBoundedProviderRetries(runtime.ctx);

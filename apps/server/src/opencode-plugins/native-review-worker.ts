@@ -16,11 +16,13 @@ export function isReviewWorkerSession(session: { agent?: string; metadata?: Reco
 
 const chatGenerations = new WeakMap<SessionContext, Promise<boolean>>();
 
-/** Shapes a chat's turns and generation from that chat (follow-up suggestions) alike, so
- * generation starts with the chat's own system prompt and tools and reads its prompt cache.
- * Internal one-off sessions, such as timesheet wording, keep the engine's base context. */
+/** Shapes a chat's turns, its compaction summary and generation from that chat (follow-up
+ * suggestions) alike, so those requests start with the chat's own system prompt and tools and read
+ * its prompt cache. Internal one-off sessions, such as timesheet wording, keep the engine's base
+ * context for generation. */
 export async function registerModelContext(ctx: Plugin.Context, handler: (event: SessionContext) => void | Promise<void>) {
   const context = await ctx.session.hook("context", handler);
+  const compaction = await ctx.session.hook("compaction", handler);
   const generate = await ctx.session.hook("generate", async event => {
     let chat = chatGenerations.get(event);
     if (!chat) {
@@ -29,7 +31,7 @@ export async function registerModelContext(ctx: Plugin.Context, handler: (event:
     }
     if (await chat) await handler(event);
   });
-  return { dispose: async () => { await Promise.all([context.dispose(), generate.dispose()]); } };
+  return { dispose: async () => { await Promise.all([context.dispose(), compaction.dispose(), generate.dispose()]); } };
 }
 
 export function registerPrimaryContext(ctx: Plugin.Context, handler: (event: SessionContext) => void | Promise<void>) {
