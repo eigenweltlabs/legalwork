@@ -6,7 +6,7 @@ import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField } from "@legalwork/types/workspace";
 import { ensureProjectId, readProjectDetails, updateProjectDetails } from "../project-store.js";
-import { projectSyncStore, type ProjectLink } from "../project-sync-store.js";
+import { projectSyncStore } from "../project-sync-store.js";
 import { noteProjectDetailsSaved, noteProjectRenamed } from "../project-sync.js";
 import { renameRegisteredWorkspace } from "../routes/workspaces.js";
 import { isTimekeepingProject } from "../native-shared-values.js";
@@ -15,7 +15,7 @@ import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
 import { scheduleBackOfficeSync } from "./sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
-import { backOfficeRecordUrl, backOfficeMayShare, backOfficeSharing, canonicalBackOfficeAudit, readableBackOfficeRecord, sameBackOfficeSharing, type BackOfficeAccessEntry, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./schema.js";
+import { backOfficeRecordUrl, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 
 const PROJECTS = "projects";
 /** The `projectType` option of each built-in project template. */
@@ -113,18 +113,6 @@ function saveState(directory: Directory, id: string, state: State) {
   directory.store.db.run("INSERT INTO bo_project_records VALUES(?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data", [directory.scope, id, JSON.stringify(state)]);
 }
 
-/**
- * Who the record is shared with, as the project is (until the firm's project tables
- * use the same list): private to its owner, its members, or the whole firm, each
- * with `edit`. Whether it also follows its matters stays the record's own.
- */
-function sharing(directory: Directory, link: ProjectLink | null, record: BackOfficeRecord | null): BackOfficeSharing {
-  const follows = record ? backOfficeSharing(record).follows : false;
-  if (directory.scope === "local" || !link || link.orgId !== directory.scope) return { entries: [], follows };
-  return { entries: link.settings.access === "org" ? [{ kind: "firm", role: "edit" }]
-    : [...new Set(link.settings.memberIds)].map((id): BackOfficeAccessEntry => ({ kind: "user", id, role: "edit" })), follows };
-}
-
 /** Matters the legacy `projectLinks` rows link this project to. */
 function linkedMatters(directory: Directory, ids: string[]) {
   return directory.store.records(directory.scope, directory.actor, "projectLinks").flatMap(link =>
@@ -151,8 +139,9 @@ function queued<T>(workspace: WorkspaceInfo, run: () => Promise<T>): Promise<T> 
  * changed wins; changed on both, the record wins. Edits that reach project.json
  * from project sync (older LegalWork versions write `projects.fields` at the
  * firm) so go into the record, and the record's values go back into project.json
- * and up to `projects.fields`. The owner's computer also keeps the record's
- * sharing as the project's. Best effort: the details are returned regardless.
+ * and up to `projects.fields`. Its sharing is the firm's to keep with the
+ * project's (a new record gets its type's rule: here, its owner's alone). Best
+ * effort: the details are returned regardless.
  */
 export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo, created: { templateId?: unknown } = {}): Promise<ProjectDetails> {
   return queued(workspace, async () => {
@@ -223,15 +212,11 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details
       else rename = theirs;
     }
   }
-  const shared = sharing(directory, link, record);
-  const reshare = Boolean(record && owner && scope !== "local" && backOfficeMayShare(store.role(scope, record, actor), Boolean(actor.admin)) &&
-    !sameBackOfficeSharing(backOfficeSharing(record), shared));
   const restore = Boolean(record?.archivedAt && (owner || scope === "local"));
-  if (!record || Object.keys(writes).length || reshare || restore) {
+  if (!record || Object.keys(writes).length || restore) {
     record = store.saveRecord(scope, actor, {
       id, objectId: PROJECTS, values: writes,
-      ...(record ? { revision: record.revision } : { create: true, revision: 0, sharing: shared }),
-      ...(reshare ? { sharing: shared } : {}), ...(restore ? { archived: false } : {}),
+      ...(record ? { revision: record.revision } : { create: true, revision: 0 }), ...(restore ? { archived: false } : {}),
     });
     changed(config, directory);
   }

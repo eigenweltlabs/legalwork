@@ -1758,7 +1758,7 @@ export async function saveProjectSyncSettings(
     if (!link.settings.scope.tasks && settings.scope.tasks) tasks.publishProjectTasks(workspace.id);
   }
   scheduleProjectSync(config, 500);
-  // Its record is shared as the project is now.
+  // The project gets its record, if it has none yet; the firm shares it as the project.
   await syncProjectRecord(config, workspace).catch(() => undefined);
   return projectSyncStatus(config, workspace);
 }
@@ -1782,7 +1782,7 @@ export async function stopProjectSync(config: ServerConfig, workspace: Workspace
   const inFlight = rounds.get(keyOf(config));
   if (inFlight && !inFlight.uploadOnly) inFlight.controller.abort();
   scheduleProjectSync(config, 500);
-  // Its record is private to its owner again.
+  // Its record stays (the firm makes it its owner's alone when the stop arrives).
   await syncProjectRecord(config, workspace).catch(() => undefined);
   return projectSyncStatus(config, workspace);
 }

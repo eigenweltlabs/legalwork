@@ -14,7 +14,7 @@ import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { archiveProjectRecord, linkedProjects, saveProjectRecordEdit, syncProjectRecord } from "./project-records.js";
-import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSnapshot } from "./schema.js";
+import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeSnapshot } from "./schema.js";
 import { BackOfficeStore, backOfficeStore, closeBackOfficeStoreForTests } from "./store.js";
 import { cancelScheduledBackOfficeSync } from "./sync.js";
 
@@ -180,29 +180,32 @@ function link(workspace: WorkspaceInfo, projectId: string, role: ProjectLink["ro
     confirmed: true, remoteUpdatedAt: null, filesReconciledAt: null, state: "active", allowDeletions: false, lastSyncAt: null, lastError: null, report: null };
 }
 
-test("with team records the record is the firm's, shared as the project is: private, its members, or everyone", async () => {
+test("with team records the record is the firm's; its sharing is the firm's to keep with the project's, so a change on it and its follows survive", async () => {
   const { config, store, actor } = await firmComputer("sharing", "anna");
   const akte = await project(config, "Akte");
   const id = (await syncProjectRecord(config, akte)).projectId ?? "";
   const record = () => store.raw("firm", id);
-  expect(record()).toMatchObject({ objectId: "projects", ownerId: "anna", access: "members", members: [] });
+  expect(record()).toMatchObject({ objectId: "projects", ownerId: "anna", access: "members", members: [], sharing: { entries: [], follows: false } });
   expect(store.raw("local", id)).toBeNull();
   expect(store.pending("firm", 100, actor).map(entry => entry.change.kind)).toEqual(["record"]);
 
+  // Shared on the record (Back Office), while the project's settings here still say otherwise: the owner's computer leaves it.
+  const shared: BackOfficeSharing = { entries: [{ kind: "user", id: "ben", role: "view" }], follows: true };
+  store.saveRecord("firm", actor, { id, objectId: "projects", revision: record()?.revision ?? 0, values: {}, sharing: shared });
   const links = await projectSyncStore(config);
   await setProjectSyncId(akte.path, id);
-  links.saveLink(link(akte, id, "owner", "members", ["ben"]));
+  links.saveLink(link(akte, id, "owner", "org"));
   await syncProjectRecord(config, akte);
-  expect(record()).toMatchObject({ access: "members", members: ["ben"] });
-  links.updateLink(akte.id, { settings: { ...link(akte, id, "owner", "org").settings } });
+  expect(record()?.sharing).toEqual(shared);
+  links.updateLink(akte.id, { settings: { ...link(akte, id, "owner", "members", ["carla"]).settings } });
   await syncProjectRecord(config, akte);
-  expect(record()).toMatchObject({ access: "org", members: [] });
+  expect(record()?.sharing).toEqual(shared);
 
-  // Sharing stopped: private to its owner again. The record stays the firm's.
+  // Sharing stopped: the record stays the firm's, and the firm makes it its owner's alone.
   links.removeLink(akte.id);
   await setProjectSyncId(akte.path, null);
   await syncProjectRecord(config, akte);
-  expect(record()).toMatchObject({ access: "members", members: [], archivedAt: null });
+  expect(record()).toMatchObject({ sharing: shared, archivedAt: null });
   expect((await readProjectDetails(akte.path)).projectId).toBe(id);
 });
 
