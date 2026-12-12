@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { ServerConfig } from "../types.js";
 import { startServer } from "../server.js";
 import { ensureWikiAgentToken, grantWikiAgentSession } from "../wiki/agent-access.js";
-import { diskLocations, folderInside } from "./disk-drive.js";
+import { diskDriveAdapter, diskLocations, folderInside } from "./disk-drive.js";
 import { bindDriveConnection, driveAddress, driveFolderHere, drivePlace, wholeService } from "./drive-connections.js";
 import { findSharedFolder } from "../shared-folders.js";
 import { withStorage } from "./service.js";
@@ -91,6 +91,36 @@ test.skipIf(process.platform === "win32")("a link in a sync app's drive into its
   // Its folders name a client or matter like any other.
   expect(await folderInside(drive, "Mandat", "Dropbox")).toBe(join(synced, "Mandat"));
   await expect(folderInside(drive, "Privat", "Dropbox")).rejects.toMatchObject({ code: "storage_not_found" });
+});
+
+test.skipIf(process.platform === "win32")("a tresor that Tresorit Drive on a Mac shows twice, as its online folder and as a link to its sync folder, shows once and opens from its sync folder", async () => {
+  // Tresorit names the link like the tresor with a space added. Dropbox's two folders stand in for Tresorit Drive and the sync folder.
+  const home = join(root, "LEGALWORK_PLUGIN_DISCOVERY_HOME");
+  const drive = join(home, "Dropbox"), synced = join(home, "Dropbox (Kanzlei)");
+  await mkdir(join(drive, "Mandat"), { recursive: true });
+  await writeFile(join(drive, "Mandat", "Vertrag.txt"), "online");
+  await mkdir(join(synced, "Mandat"), { recursive: true });
+  await writeFile(join(synced, "Mandat", "Vertrag.txt"), "Entwurf");
+  await symlink(join(synced, "Mandat"), join(drive, "Mandat "));
+  // A link elsewhere stands for nothing: the online folder stays.
+  await mkdir(join(drive, "Privat"));
+  await mkdir(join(root, "Privat"));
+  await symlink(join(root, "Privat"), join(drive, "Privat "));
+  await mkdir(join(home, ".dropbox"));
+  await writeFile(join(home, ".dropbox", "info.json"), JSON.stringify({ personal: { path: drive }, business: { path: synced } }));
+
+  const adapter = diskDriveAdapter(config, drive, "Dropbox");
+  expect((await adapter.list("")).entries.map(({ name, path, localPath }) => ({ name, path, localPath })).sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+    { name: "Mandat", path: "Mandat", localPath: join(synced, "Mandat") },
+    { name: "Privat", path: "Privat", localPath: join(drive, "Privat") },
+  ]);
+  expect((await adapter.list("Mandat")).entries.map(({ name, localPath }) => ({ name, localPath }))).toEqual([{ name: "Vertrag.txt", localPath: join(synced, "Mandat", "Vertrag.txt") }]);
+  expect((await adapter.read("Mandat/Vertrag.txt")).data.toString()).toBe("Entwurf");
+  await adapter.write("Mandat/Neu.txt", Buffer.from("neu"), "text/plain", { createOnly: true });
+  expect(await readFile(join(synced, "Mandat", "Neu.txt"), "utf8")).toBe("neu");
+  expect(await readFile(join(drive, "Mandat", "Neu.txt"), "utf8").catch(() => null)).toBeNull();
+  expect(await folderInside(drive, "Mandat", "Dropbox")).toBe(join(synced, "Mandat"));
+  expect(await folderInside(drive, "Privat", "Dropbox")).toBe(join(drive, "Privat"));
 });
 
 test("agents see the drives added as connections, people every drive here, and a folder only here is never shared with the team", async () => {

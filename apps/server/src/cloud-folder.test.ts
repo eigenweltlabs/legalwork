@@ -313,7 +313,15 @@ test.skipIf(process.platform === "win32")("Tresorit Drive's links are the tresor
     await mkdir(elsewhere, { recursive: true });
     await symlink(elsewhere, join(drive, "Mandate"));
     await symlink(join(root, "Fehlt"), join(drive, "Weg"));
-    expect(await syncedTresors([drive, "\\\\tresoritdrive_ab12.drive.tresorit.com\\Tresorit Drive(AB-12)"])).toEqual([{ name: "Tresorit", root: elsewhere, partial: true, path: "Mandate" }]);
+    // On a Mac the link is named like the tresor with a space added, beside its online folder.
+    const mac = join(root, "Tresorit-Kanzlei"), synced = join(root, "Akten", "Gutachten");
+    await mkdir(join(mac, "Gutachten"), { recursive: true });
+    await mkdir(synced, { recursive: true });
+    await symlink(synced, join(mac, "Gutachten "));
+    expect(await syncedTresors([drive, "\\\\tresoritdrive_ab12.drive.tresorit.com\\Tresorit Drive(AB-12)", mac])).toEqual([
+      { name: "Tresorit", root: elsewhere, partial: true, path: "Mandate" },
+      { name: "Tresorit", root: synced, partial: true, path: "Gutachten" },
+    ]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

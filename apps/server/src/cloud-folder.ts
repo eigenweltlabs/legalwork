@@ -3,7 +3,7 @@ import { readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, posix, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
-import { isWindowsCloudFolder, windowsCloudRoots } from "./cloud-folder-windows.js";
+import { isWindowsCloudFolder, syncedTresors, windowsCloudRoots } from "./cloud-folder-windows.js";
 
 const exec = promisify(execFile);
 const knownConfigRoots = new Map<string, string[]>();
@@ -182,6 +182,7 @@ export async function isCloudFolder(path: string, options: { fresh?: boolean } =
   // A configured sync root can itself be a link into a different volume.
   const resolved = await Promise.all(roots.map(root => realpath(root).catch(() => root)));
   if (isWithinCloudRoot(target, resolved)) return true;
+  if (process.platform === "darwin" && (await macSyncedTresors(userHome)).some((tresor) => isWithinCloudRoot(target, [tresor.root], "darwin"))) return true;
   // Only remember answers for folders that exist: a missing folder may be a
   // drive or client that is not connected yet.
   if (!canonical || (process.platform !== "win32" && process.platform !== "darwin")) return await osCloudProbe(target);
@@ -209,11 +210,21 @@ export function cloudService(name: string): string {
   return services.find(([pattern]) => pattern.test(name))?.[1] ?? (name.split(/[-!|]/)[0].trim() || "Cloud");
 }
 
+/** On a Mac, the tresors synced to this computer, from Tresorit Drive's links to them. */
+async function macSyncedTresors(userHome: string): Promise<CloudRoot[]> {
+  const storage = posix.join(userHome, "Library", "CloudStorage");
+  const drives = (await readdir(storage, { withFileTypes: true }).catch(() => []))
+    .filter((entry) => entry.isDirectory() && cloudService(entry.name) === "Tresorit").map((entry) => posix.join(storage, entry.name));
+  return (await syncedTresors(drives)).map(({ name, ...root }) => ({ service: cloudService(name), ...root }));
+}
+
 /** Every sync app's folder on this computer. Names of the folders only, never their documents. */
 export async function cloudRoots(): Promise<CloudRoot[]> {
   const userHome = osUserHome();
   const roots: CloudRoot[] = [];
   if (process.platform === "darwin") {
+    // A synced tresor's own folder before Tresorit Drive's online one: its files are here already.
+    roots.push(...await macSyncedTresors(userHome));
     const storage = posix.join(userHome, "Library", "CloudStorage");
     for (const entry of await readdir(storage, { withFileTypes: true }).catch(() => [])) {
       if (entry.isDirectory()) roots.push({ service: cloudService(entry.name), root: posix.join(storage, entry.name) });

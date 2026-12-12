@@ -1,5 +1,5 @@
 import { createReadStream, type Stats } from "node:fs";
-import { copyFile, cp, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -51,6 +51,21 @@ async function reachable(root: string, path: string, service: string | undefined
   if (!service) return false;
   const folders = await Promise.all((await cloudRoots().catch(() => [])).filter((cloud) => cloud.service === service).map((cloud) => real(cloud.root)));
   return folders.some((folder) => within(folder, path));
+}
+
+/**
+ * A path in a drive. Tresorit Drive on a Mac shows a tresor synced to this
+ * computer twice: its online folder, and beside it a link to its sync folder,
+ * named like it with a space added. The link stands for the tresor: its files
+ * are here already.
+ */
+async function inDrive(root: string, path: string, service: string | undefined): Promise<string> {
+  const [top, ...rest] = path.split("/").filter(Boolean);
+  if (!top) return root;
+  const link = join(root, `${top} `);
+  const synced = await lstat(link).then((info) => info.isSymbolicLink(), () => false)
+    && await realpath(link).then((target) => reachable(root, target, service), () => false);
+  return join(root, synced ? `${top} ` : top, ...rest);
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -162,7 +177,7 @@ export async function driveFolder(storageId: string, path: string): Promise<stri
 /** A folder in a drive's folder here (a found drive's or a drive connection's), never outside it or its sync app's folders. */
 export async function folderInside(root: string | null | undefined, path: string, service?: string): Promise<string> {
   if (!root) throw new ApiError(404, "storage_not_found", "This drive is not available on this computer.");
-  const folder = await real(join(root, ...path.split("/").filter(Boolean)));
+  const folder = await real(await inDrive(root, path, service));
   if (!(await reachable(root, folder, service)) || !(await isFolder(folder))) throw missing();
   return folder;
 }
@@ -192,7 +207,7 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
   /** The file or folder on disk, never outside its drive (links included) or its sync app's folders. */
   async function onDisk(path: string): Promise<string> {
     const root = await driveRoot();
-    const local = join(root, ...(path ? path.split("/") : []));
+    const local = await inDrive(root, path, service);
     const existing = await realpath(local).catch(() => realpath(dirname(local)).catch(() => root));
     if (!(await reachable(root, existing, service))) throw new ApiError(403, "storage_outside_drive", "This file is outside the drive.");
     return local;
@@ -203,20 +218,26 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
     const directoryPath = await onDisk(path);
     const root = await driveRoot();
     const names = await readdir(directoryPath, { withFileTypes: true }).catch(() => { throw missing(); });
+    const here = await real(directoryPath);
+    const listed = new Set(names.map((item) => item.name));
     const entries = (await Promise.all(names
       // What sync apps, Windows and Office leave beside documents, and LegalWork's own notes, are not documents.
       .filter((item) => !item.name.startsWith(".") && !item.name.startsWith("~$") && item.name.toLowerCase() !== "desktop.ini" && (item.isFile() || item.isDirectory() || item.isSymbolicLink()))
       .map(async (item): Promise<StorageEntry | null> => {
         const local = join(directoryPath, item.name);
         // A link shows as what it leads to, when that is where the drive may go (a synced tresor in Tresorit Drive).
-        if (item.isSymbolicLink() && !(await realpath(local).then((target) => reachable(root, target, service), () => false))) return null;
+        const target = item.isSymbolicLink() ? await realpath(local).catch(() => null) : null;
+        if (item.isSymbolicLink() && !(target && await reachable(root, target, service))) return null;
+        // A tresor synced here shows once: as its link, by the tresor's name, and where its files are (Finder opens its sync folder).
+        if (!path && !item.isSymbolicLink() && listed.has(`${item.name} `) && await inDrive(root, item.name, service) !== local) return null;
+        const name = !path && target && item.name.endsWith(" ") ? item.name.slice(0, -1) : item.name;
         const info = await stat(local);
-        const entryPath = path ? `${path}/${item.name}` : item.name;
-        if (info.isFile()) return { path: entryPath, name: item.name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath: local };
+        const entryPath = path ? `${path}/${name}` : name;
+        const localPath = target ?? join(here, item.name);
+        if (info.isFile()) return { path: entryPath, name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath };
         if (!info.isDirectory()) return null;
-        return { path: entryPath, name: item.name, kind: "folder", size: null, modifiedAt: info.mtime.toISOString(), localPath: local, ...linkedRecord(records, await readFolderLink(local)) };
+        return { path: entryPath, name, kind: "folder", size: null, modifiedAt: info.mtime.toISOString(), localPath, ...linkedRecord(records, await readFolderLink(local)) };
       }))).filter((entry): entry is StorageEntry => entry !== null);
-    const here = await real(directoryPath);
     const inherited = await folderRecords(here);
     const { link } = linkedRecord(records, await readFolderLink(here));
     const info: StorageFolder = {

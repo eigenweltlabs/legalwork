@@ -78,15 +78,16 @@ function tresoritDriveRoots(native: WindowsNative): string[] {
 type WindowsCloudRoot = { name: string; root: string; partial?: true; path?: string };
 
 /**
- * The tresors synced to this computer: Tresorit Drive shows each as a link
- * to its sync folder, which may be anywhere. `path`: the tresor.
+ * The tresors synced to this computer: Tresorit Drive (on Windows and on a
+ * Mac) shows each as a link to its sync folder, which may be anywhere, named
+ * like the tresor (with a space added on a Mac). `path`: the tresor.
  */
 export async function syncedTresors(drives: string[]): Promise<WindowsCloudRoot[]> {
   const tresors: WindowsCloudRoot[] = [];
   for (const drive of drives.filter((drive) => !drive.startsWith("\\\\"))) {
     for (const entry of await readdir(drive, { withFileTypes: true }).catch(() => [])) {
       const root = entry.isSymbolicLink() ? await realpath(join(drive, entry.name)).catch(() => null) : null;
-      if (root) tresors.push({ name: "Tresorit", root, partial: true, path: entry.name });
+      if (root) tresors.push({ name: "Tresorit", root, partial: true, path: entry.name.trimEnd() });
     }
   }
   return tresors;
