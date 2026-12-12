@@ -126,6 +126,18 @@ export const BackOfficeStoredRecordSchema = z.object({
   updatedAt: z.string().datetime(),
   archivedAt: z.string().datetime().nullable(),
 });
+/**
+ * The record index's access list, one entry each (docs/back-office.md, "Record index"):
+ * a person, a group or everyone in the firm, with a role. Nothing decides by it yet.
+ */
+export const BackOfficeAccessKindSchema = z.enum(["user", "group", "firm"]);
+export const BackOfficeAccessRoleSchema = z.enum(["view", "edit", "manage"]);
+/** Which copies hold a record: the firm core, one project or one user. Every record is `core` for now. */
+export const BackOfficeContainerSchema = z.union([
+  z.literal("core"),
+  z.string().regex(/^project:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+  z.string().regex(/^user:.{1,200}$/),
+]);
 /** A script assigns each source row a stable UUID before submitting it. */
 export const BackOfficeCreateBatchSchema = z.strictObject({
   directoryId: z.string().min(1),
