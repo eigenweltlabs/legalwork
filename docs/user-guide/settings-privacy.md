@@ -141,7 +141,7 @@ To support gradual updates, the updater creates a random installation ID at the 
 
 ## Privacy and data flow
 
-Workspace files and local processing remain on the selected worker, but provider requests and connector actions can transmit task data to the chosen service. Local transcription runs on-device; cloud transcription and Voice Mode transmit audio to their selected services. Shared projects, wiki sharing and published calendar feeds also copy the chosen data to the firm's service. Ordinary connected storage is not automatically ingested into a knowledge index.
+Workspace files and local processing remain on the selected worker, but provider requests and connector actions can transmit task data to the chosen service. Google Document OCR, the default OCR model while your firm offers it, sends rendered document pages to Google in your firm's EU or US region, where they are processed in memory; see [Models and OCR](models-fusion.md#google-document-ocr-cloud). Local transcription runs on-device; cloud transcription and Voice Mode transmit audio to their selected services. Shared projects, wiki sharing and published calendar feeds also copy the chosen data to the firm's service. Ordinary connected storage is not automatically ingested into a knowledge index.
 
 Official builds can send content-free usage telemetry when enabled. **Settings > Privacy** controls the analytics preference; development builds do not send it. Where offered, online model-catalog updates control refreshing provider/model metadata, not downloading a local transcription model. These settings are separate from network access needed for a provider or connector. App-hiding controls live under Recorder > Meetings. They affect visibility, not provider data handling.
 
