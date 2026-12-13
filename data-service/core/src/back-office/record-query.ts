@@ -42,7 +42,7 @@ import { backOfficeModels } from "../db/schema.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 import { directoryProjectIds, directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
-import { accessRecords } from "./sync-page.ts";
+import { accessRecords, markErased } from "./sync-page.ts";
 import { verifyDirectoryRead } from "./revision-history.ts";
 import { applyDirectory, directoryActor } from "./service.ts";
 import { isInternalBillingObject } from "./timesheet-storage.ts";
@@ -251,7 +251,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   const byId = new Map(records.map(record => [record.id, record]));
   const ordered = page.ids.flatMap(id => byId.get(id) ?? []);
   return {
-    records: ordered,
+    records: await markErased(tx, caller.orgId, ordered),
     ...(await pageLinks(tx, caller, actor, model, projectIds, object, ordered)),
     total: pager.total,
     nextCursor: page.last && backOfficeQueryCursor(fingerprint, page.last),

@@ -34,6 +34,18 @@ export async function erasedRecord(tx: Tx, org: string, record: { id: string; ar
     .where(and(eq(backOfficeErasures.orgId, org), eq(backOfficeErasures.recordId, record.id))).limit(1)).length > 0;
 }
 
+/**
+ * The records as the firm answers them: one its owner erased (back_office_erasures) says so with
+ * `erased: true`. Derived here, never stored, signed or taken from a client.
+ */
+export async function markErased<T extends { id: string; archivedAt: string | null; erased?: true }>(tx: Tx, org: string, records: T[]): Promise<T[]> {
+  const archived = records.flatMap(record => record.archivedAt ? [record.id] : []);
+  if (!archived.length) return records;
+  const erased = new Set((await tx.select({ id: backOfficeErasures.recordId }).from(backOfficeErasures)
+    .where(and(eq(backOfficeErasures.orgId, org), sql`${backOfficeErasures.recordId} = ANY(${sql.param(archived)}::uuid[])`))).map(row => row.id.toLowerCase()));
+  return erased.size ? records.map(record => erased.has(record.id.toLowerCase()) ? { ...record, erased: true } : record) : records;
+}
+
 export async function recordsById(tx: Tx, org: string, ids: Iterable<string>) {
   const unique = [...new Set(ids)].filter(isId);
   if (!unique.length) return [];
@@ -141,7 +153,7 @@ export async function readSyncPage(
         : Math.min(position.through ?? root.cursor, root.cursor);
       const sinceCursor = reset ? 0 : since;
       let after = reset ? undefined : position.after;
-      const project = async (rows: BackOfficeRecord[]) =>
+      const project = async (rows: BackOfficeRecord[]) => markErased(tx, caller.orgId,
         directorySnapshotRecords(
           projectedModel,
           rows,
@@ -149,7 +161,7 @@ export async function readSyncPage(
           projectIds,
           await accessRecords(tx, caller.orgId, model, rows),
           previewFields,
-        );
+        ));
       const visible: BackOfficeSyncRecord[] = [];
       // Seek through inaccessible rows internally. Only visible IDs may appear
       // as continuation tokens. Initial reads also include imported seq=0 rows.

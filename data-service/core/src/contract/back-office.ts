@@ -310,6 +310,8 @@ export const BackOfficeStoredRecordSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   archivedAt: z.string().datetime().nullable(),
+  /** Set only by the firm's server on a record its owner erased; never accepted from a client. */
+  erased: z.literal(true).optional(),
 });
 const storedTimeProject = z.object({
   timesheet: z.object({ entry: z.object({ projectId: z.string() }) }),

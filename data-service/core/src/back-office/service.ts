@@ -53,7 +53,7 @@ import {
   type BackOfficeRecord,
   type BackOfficeSharing,
 } from "../contract/index.ts";
-import { accessRecords, erasedRecord, readSyncPage, recordsById } from "./sync-page.ts";
+import { accessRecords, erasedRecord, markErased, readSyncPage, recordsById } from "./sync-page.ts";
 import { syncProjection, supportsLegacyField, viewUsesOrderedLists } from "./sync-compatibility.ts";
 import { attributeToAgent, withBackOfficeRevisions } from "./revision-history.ts";
 import {
@@ -337,7 +337,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             actor.edit,
             "Directory editor permission is required.",
           );
-          let candidate = BackOfficeRecordSchema.parse(change.data);
+          // `erased` is the firm's to say (markErased), never a client's: what is sent is dropped.
+          let { erased: _sent, ...candidate } = BackOfficeRecordSchema.parse(change.data);
           requirePermission(
             !["feeAgreements", "billingItems", "invoices"].includes(
               candidate.objectId,
@@ -715,7 +716,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
     await access.finish(model, cursor);
     if (input.page) return { accepted, conflicts };
     const { model: projectedModel, previewFields } = syncProjection(model, input);
-    const readableRecords = directorySnapshotRecords(projectedModel, records, actor, projectIds, [], previewFields);
+    const readableRecords = await markErased(tx, caller.orgId, directorySnapshotRecords(projectedModel, records, actor, projectIds, [], previewFields));
     const readableIds = new Set(readableRecords.map(record => record.id));
     const metadata = {
       protocol: 1,

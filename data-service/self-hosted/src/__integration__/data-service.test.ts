@@ -2916,7 +2916,8 @@ describe("Back Office access at the firm", () => {
             const erased = await json<BackOfficeRecord>(await erase(memberToken, id));
             expect(erased).toMatchObject({ values: { name: "Erased", project: placed }, archivedAt: expect.any(String) });
             expect(erased.values.itemKey).toBeUndefined();
-            expect((await records("notes")).get(id)).toEqual(erased);
+            // The marker is the firm's answer, not stored.
+            expect((await records("notes")).get(id)).toEqual({ ...erased, erased: undefined });
             expect(await owner("SELECT id FROM back_office_files WHERE org_id = $1 AND record_id = $2", [orgId, id])).toEqual([]);
             expect(await owner("SELECT object_key FROM object_deletions WHERE object_key = $1", [keyOf])).toHaveLength(1);
             expect(await owner("SELECT version FROM back_office_record_versions WHERE org_id = $1 AND record_id = $2", [orgId, id])).toHaveLength(1);
@@ -3068,7 +3069,7 @@ describe("Back Office access at the firm", () => {
             const answer = await sync(memberToken, [revive, again, task, beside]);
             expect(answer.conflicts).toEqual([revive, again, task].map((change) => ({ id: change.id, message: "This item was erased." })));
             expect(answer.records.some((record) => record.id === beside.data.id)).toBe(true);
-            expect((await records("notes")).get(made.id)).toEqual(tombstone);
+            expect((await records("notes")).get(made.id)).toEqual({ ...tombstone, erased: undefined });
             expect(await owner("SELECT version FROM back_office_record_versions WHERE org_id = $1 AND record_id = $2", [orgId, made.id])).toHaveLength(1);
             // No file, no note of a task.
             const bytes = Buffer.from("Vertraulich");
@@ -3083,6 +3084,61 @@ describe("Back Office access at the firm", () => {
             expect(await json(await call("PUT", `/api/projects/${placed}/folders/${closed}`, memberToken, { kind: "cloud", position: 1, name: "Acme", remote: JSON.parse(remote) }), 403))
               .toMatchObject({ message: "This item was erased." });
             expect((await records("folderConnections")).get(hidden.id)?.values).toEqual({ name: "Erased", project: placed, position: 1, connectionId: closed, kind: "Cloud storage" });
+          } finally {
+            storage.on = false;
+          }
+        });
+
+        it("marks what its owner erased with erased: true in every answer and nothing else: the sync, its pages, a computer's containers, the record query and the erase; a sent marker is dropped and kept nowhere", async () => {
+          storage.on = true;
+          try {
+            const [, memberToken] = await connect("everyone");
+            const placed = await project(memberToken);
+            resetIntakeRateLimits();
+            await json(await call("PATCH", `/api/projects/${placed}`, memberToken, { scope: { ...scope, notes: false, reviews: false, tasks: false } }));
+            // A task and a review with an earlier run, erased; a task its owner archived under the name "Erased", and nothing else.
+            const todo = await saved(memberToken, create("tasks", { name: "Frist", project: placed, status: "Open", priority: "No priority", origin: "Desktop" }));
+            const review = randomUUID(), reviewKey = `${review}.json`, reviewId = projectItemRecordId(placed, "review", reviewKey);
+            const reviewFile = await upload(memberToken, "reviews", reviewId, "reviewFile", "review.json.gz", "application/octet-stream", gzipSync(Buffer.from("{}")));
+            await saved(memberToken, create("reviews", { name: "Prüfung", status: "Draft", documentCount: 1, columnCount: 1, project: placed, itemKey: reviewKey, reviewFile: [reviewFile] }, { id: reviewId }));
+            const runKey = `history/${review}-${randomUUID()}.json`, runId = projectItemRecordId(placed, "run", runKey);
+            const runFile = await upload(memberToken, "reviewRuns", runId, "runFile", "review.json.gz", "application/octet-stream", gzipSync(Buffer.from("{}")));
+            await saved(memberToken, create("reviewRuns", { name: "Prüfung", project: placed, itemKey: runKey, review: reviewId, runFile: [runFile] }, { id: runId }));
+            const lookalike = await saved(memberToken, create("tasks", { name: "Erased", project: placed }, { archivedAt: now }));
+            const erase = (target: string) => call("POST", `/api/back-office/records/${target}/erase`, memberToken);
+            expect(await json(await erase(todo.id))).toMatchObject({ id: todo.id, erased: true });
+            expect(await json(await erase(reviewId))).toMatchObject({ id: reviewId, erased: true });
+            resetIntakeRateLimits();
+            // Erased already: the same answer.
+            expect(await json(await erase(todo.id))).toMatchObject({ id: todo.id, erased: true });
+
+            // A member sends the marker on an ordinary record, at its create and at an edit: dropped.
+            const matter = await saved(memberToken, create("matters", { name: "Akte" }, { erased: true }));
+            expect(matter.erased).toBeUndefined();
+            const renamed = edit(matter, { values: { name: "Akte 2" } }), sent = { ...renamed, data: { ...renamed.data, erased: true } };
+            expect((await saved(memberToken, sent)).erased).toBeUndefined();
+
+            const marked = [todo.id, reviewId, runId].sort();
+            const flagged = (rows: readonly { id: string; erased?: true }[]) => rows.filter((row) => row.erased).map((row) => row.id).sort();
+            expect(flagged((await sync(memberToken)).records)).toEqual(marked);
+            const paged = await call("POST", "/api/back-office", memberToken, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } });
+            expect(flagged(BackOfficeSnapshotSchema.parse(await json(paged)).records)).toEqual(marked);
+            const desk = computer(memberToken);
+            await desk.pull();
+            expect([...desk.records].filter(([, kept]) => typeof kept.record === "object" && kept.record !== null && "erased" in kept.record).map(([id]) => id).sort()).toEqual(marked);
+            const query = async (body: unknown) => flagged((await json<{ records: BackOfficeRecord[] }>(await call("POST", "/api/back-office/query", memberToken, body))).records);
+            expect(await query({ objectId: "tasks", archived: true })).toEqual([todo.id]);
+            expect(await query({ objectId: "tasks", archived: true, ids: [todo.id, lookalike.id] })).toEqual([todo.id]);
+            expect(await query({ objectId: "reviews", archived: true })).toEqual([reviewId]);
+
+            // The lookalike is an ordinary archived task: back and renamed.
+            const back = await saved(memberToken, edit(lookalike, { values: { name: "Erledigt" }, archivedAt: null }, ["archive"]));
+            expect(back).toMatchObject({ values: { name: "Erledigt" }, archivedAt: null });
+            expect(back.erased).toBeUndefined();
+            // Kept nowhere: not in a record, its plain versions or the signed history.
+            expect(await owner(`SELECT 1 FROM back_office_records r WHERE org_id = $1 AND r.data ? 'erased'`, [orgId])).toEqual([]);
+            expect(await owner(`SELECT 1 FROM back_office_record_versions v WHERE org_id = $1 AND v::text LIKE '%"erased"%'`, [orgId])).toEqual([]);
+            expect(await owner(`SELECT 1 FROM back_office_revision_entries e WHERE org_id = $1 AND e::text LIKE '%"erased"%'`, [orgId])).toEqual([]);
           } finally {
             storage.on = false;
           }
@@ -4200,8 +4256,8 @@ describe("Back Office access at the firm", () => {
         const conflicts = async (change: { data: { id: string } }) => [(await one(memberToken, change)).conflict, (await desk.pull([{ ...change, id: randomUUID() }])).conflicts[0]?.message ?? null];
         expect(await conflicts(edit(record, { values: { fileNumber: "X" } }))).toEqual(Array(2).fill("File number comes from Kanzleisystem. Change it there."));
         expect(await conflicts(edit(record, { archivedAt: new Date().toISOString() }, ["archive"]))).toEqual(Array(2).fill("Matters from Kanzleisystem are removed in Kanzleisystem."));
-        const cleared = edit(record, {}, ["sourceId"]);
-        expect(await conflicts({ ...cleared, data: { ...cleared.data, sourceId: null } })).toEqual(Array(2).fill("Matters from Kanzleisystem are removed in Kanzleisystem."));
+        const cleared = edit(record, {}, ["sourceId"]), unmarked = { ...cleared, data: { ...cleared.data, sourceId: null } };
+        expect(await conflicts(unmarked)).toEqual(Array(2).fill("Matters from Kanzleisystem are removed in Kanzleisystem."));
         resetIntakeRateLimits();
         // An older desktop sends the whole record, without what changed: only what differs counts.
         const whole = (values: BackOfficeRecord["values"]) => ({ id: randomUUID(), kind: "record", baseRevision: record.revision, schemaRevision: model.revision,

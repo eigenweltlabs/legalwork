@@ -44,7 +44,7 @@ import { directoryProjectIds, directorySnapshotRecords, parseDirectoryRecord } f
 import { verifyDirectoryRead } from "./revision-history.ts";
 import { applyDirectory, directoryActor } from "./service.ts";
 import { syncProjection } from "./sync-compatibility.ts";
-import { accessRecords, recordsById } from "./sync-page.ts";
+import { accessRecords, markErased, recordsById } from "./sync-page.ts";
 import { backfillPending } from "./task-records.ts";
 
 const PAGE = 512;
@@ -101,8 +101,8 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     const { model: projected, accessKey, previewFields } = syncProjection(model, input);
     const digest = digests(projected, accessKey);
     const projectIds = await directoryProjectIds(tx, caller);
-    const serve = async (records: BackOfficeRecord[]) => new Map(directorySnapshotRecords(projected, records, actor, projectIds,
-      await accessRecords(tx, org, model, records), previewFields).map(record => [record.id, record]));
+    const serve = async (records: BackOfficeRecord[]) => new Map((await markErased(tx, org, directorySnapshotRecords(projected, records, actor, projectIds,
+      await accessRecords(tx, org, model, records), previewFields))).map(record => [record.id, record]));
 
     // What the computer holds, and where: a position from another epoch, model or format is read again.
     const seqOf = (text: string | undefined) => (text && /^\d{1,15}$/.test(text) && Number(text) <= latest ? Number(text) : null);

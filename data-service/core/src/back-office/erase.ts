@@ -96,7 +96,7 @@ export const eraseRecord = (req: Request, { params }: Params) => (async () => {
     if (!model || !record || !canReadDirectoryRecord(record, [record, ...(await accessRecords(tx, caller.orgId, model, [record]))], actor, model))
       throw new IntakeError(404, "not_found", "The record is unavailable.");
     // Erased already: the tombstone again, nothing written.
-    if (record.ownerId === caller.userId && await erasedRecord(tx, caller.orgId, record)) return record;
+    if (record.ownerId === caller.userId && await erasedRecord(tx, caller.orgId, record)) return { ...record, erased: true };
     if (record.objectId === "projects")
       throw new IntakeError(409, "conflict", "A project is not erased as a record. Remove the project with Remove project, or choose Leave project.");
     if (record.ownerId !== caller.userId) throw new IntakeError(403, "forbidden", "Only its owner can erase a record.");
@@ -133,6 +133,6 @@ export const eraseRecord = (req: Request, { params }: Params) => (async () => {
         VALUES (${caller.orgId}, txid_current(), 'directory', ${`erase:${target.id}`}, NULL, ${JSON.stringify({ erasedAt: at, by: caller.userId })}::jsonb,
           current_setting('app.back_office_actor')::jsonb, ${BACK_OFFICE_HISTORY_ACTIONS.erase}, ${model.revision})`);
     await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, caller.orgId));
-    return erased[0];
+    return { ...erased[0], erased: true };
   }));
 })().catch(intakeErrorResponse);
