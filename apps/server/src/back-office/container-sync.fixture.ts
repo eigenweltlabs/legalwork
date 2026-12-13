@@ -1,0 +1,337 @@
+// Run by data-service's integration test ("LegalWork's desktops by container", data-service.test.ts):
+// three desktops (this server's store, sync and pokes, unchanged) against the firm's own data service on a
+// disposable Postgres, over HTTP. After every step each desktop holds what the firm serves its user in a
+// fresh read. `older` makes the firm one from before protocol 2 for a user: their protocol 2 requests go
+// as protocol 3, which the firm refuses as an older one refuses 2 (`400 invalid_request`).
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import {
+  BackOfficeContainerPageSchema,
+  BackOfficeModelSchema,
+  BackOfficeRecordSchema,
+  BackOfficeSnapshotSchema,
+  type BackOfficeModel,
+  type BackOfficeRecord,
+} from "./schema.js";
+import { backOfficeStore, type BackOfficeStore } from "./store.js";
+import { cancelScheduledBackOfficeSync, pokeBackOffice, syncBackOffice } from "./sync.js";
+import { backOfficeAccess } from "./access.js";
+import { backOfficeTestConfig } from "./config.test-support.js";
+import { matterProjectId } from "./matter-projects.js";
+import { closeEigenweltConnectionForTests, writeEigenweltConnection } from "../eigenwelt-connection-store.js";
+import { resetOrgPolicyRuntimeForTests, scheduleOrgPolicySync } from "../org-policy.js";
+import type { ServerConfig } from "../types.js";
+
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const settings = z.object({ url: z.string().url(), orgId: z.string(), admin: z.string(), member: z.string(), third: z.string(), tokens: z.record(z.string(), z.string()) })
+  .parse(JSON.parse(input));
+process.env.EIGENWELT_PLATFORM_URL = settings.url;
+delete process.env.LEGALWORK_RUNTIME_DB;
+const scope = settings.orgId;
+const root = await mkdtemp(join(tmpdir(), "legalwork-bo-containers-"));
+
+// What the desktops send to /api/back-office, and what they get.
+type Sent = { user: string; protocol: number; held: number; changes: number; status: number; full: boolean; records: number; removed: string[]; resets: string[] };
+const sent: Sent[] = [];
+const older = new Set<string>();
+const userOf = (authorization: string | null) => Object.entries(settings.tokens).find(([, token]) => authorization === `Bearer ${token}`)?.[0] ?? "";
+const network = globalThis.fetch;
+const RequestBody = z.object({ protocol: z.number(), held: z.array(z.object({ containers: z.array(z.string()) })).optional(), changes: z.array(z.unknown()), page: z.object({ access: z.string().nullable() }).optional() });
+globalThis.fetch = Object.assign(async (target: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+  const url = typeof target === "string" ? target : target instanceof URL ? target.href : target.url;
+  if (!url.endsWith("/api/back-office") || init?.method !== "POST" || typeof init.body !== "string") return network(target, init);
+  const user = userOf(new Headers(init.headers).get("authorization"));
+  const body = RequestBody.parse(JSON.parse(init.body));
+  const response = await network(target, body.protocol === 2 && older.has(user) ? { ...init, body: init.body.replace(/^\{"protocol":2,/, '{"protocol":3,') } : init);
+  const answer: unknown = response.ok ? await response.clone().json() : null;
+  const page = BackOfficeContainerPageSchema.safeParse(answer), listing = BackOfficeSnapshotSchema.safeParse(answer);
+  sent.push({
+    user, protocol: body.protocol, held: body.held?.flatMap(group => group.containers).length ?? 0, changes: body.changes.length, status: response.status,
+    // A read of the whole directory: protocol 1 from nothing, or protocol 2 reading the core from the start.
+    full: body.protocol === 1 ? body.page?.access === null || !body.page : page.success && page.data.updates.some(update => update.container === "core" && update.reset),
+    records: page.success ? page.data.updates.reduce((sum, update) => sum + update.records.length, 0) : listing.success ? listing.data.records.length : 0,
+    removed: page.success ? page.data.updates.flatMap(update => update.removed) : [],
+    resets: page.success ? page.data.updates.filter(update => update.reset).map(update => update.container) : [],
+  });
+  return response;
+}, { preconnect: network.preconnect });
+
+/** The firm's routes as a user calls them; the firm's request limits are reset first (a test of many steps). */
+async function firm(user: string, method: string, path: string, body?: unknown): Promise<unknown> {
+  await network(`${settings.url}/__fixture/limits`, { method: "POST" });
+  const response = await network(`${settings.url}${path}`, { method, headers: { authorization: `Bearer ${settings.tokens[user]}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const text = await response.text();
+  assert.ok(response.ok, `${method} ${path}: ${response.status} ${text}`);
+  return text ? JSON.parse(text) : null;
+}
+/** A fresh read: everything the firm serves the user now, as protocol 1 lists it whole. */
+async function served(user: string) {
+  return BackOfficeSnapshotSchema.parse(await firm(user, "POST", "/api/back-office", { protocol: 1, orderedListFields: true, readOnlyFieldPreviews: true, cursor: 0, changes: [] }));
+}
+const now = () => new Date().toISOString();
+/** Changes sent straight to the firm, as a desktop sends them. */
+const create = (owner: string, model: BackOfficeModel, objectId: string, values: BackOfficeRecord["values"], extra: Partial<BackOfficeRecord> = {}) => {
+  const id = randomUUID();
+  return { id: randomUUID(), kind: "record", baseRevision: 0, schemaRevision: model.revision,
+    data: { id, objectId, values, revision: 0, schemaRevision: model.revision, access: "org", members: [], ownerId: owner, createdAt: now(), updatedAt: now(), archivedAt: null, ...extra } };
+};
+const edit = (model: BackOfficeModel, record: BackOfficeRecord, change: { values?: BackOfficeRecord["values"]; sharing?: BackOfficeRecord["sharing"] }, metadata: string[] = []) => ({
+  id: randomUUID(), kind: "record", baseRevision: record.revision, schemaRevision: model.revision, changedFields: Object.keys(change.values ?? {}), changedMetadata: metadata,
+  data: { ...record, values: change.values ?? {}, access: "org", members: [], sourceId: undefined, sharing: change.sharing ?? record.sharing } });
+async function send(user: string, changes: unknown[]) {
+  const answer = BackOfficeSnapshotSchema.parse(await firm(user, "POST", "/api/back-office", { protocol: 1, orderedListFields: true, readOnlyFieldPreviews: true, cursor: 0, changes }));
+  assert.deepEqual(answer.conflicts, []);
+  return answer;
+}
+
+type Device = { user: string; config: ServerConfig; store: BackOfficeStore };
+const configs: ServerConfig[] = [], stores: BackOfficeStore[] = [];
+async function device(user: string): Promise<Device> {
+  const directory = join(root, user);
+  await mkdir(directory);
+  const config = backOfficeTestConfig(directory, { token: "integration-only", hostToken: "integration-only-host" });
+  configs.push(config);
+  await writeEigenweltConnection(config, {
+    account: { userId: user, orgId: scope, orgName: "Integration firm", userName: null, userEmail: null, orgRole: user === settings.admin ? "org:admin" : "org:member" },
+    platformURL: settings.url, platformToken: settings.tokens[user], accessTokenExpiresAt: Date.now() + 30 * 86_400_000,
+  });
+  await scheduleOrgPolicySync(config, { force: true });
+  await backOfficeAccess(config, true);
+  const store = await backOfficeStore(config);
+  stores.push(store);
+  return { user, config, store };
+}
+const actorOf = async (device: Device) => (await backOfficeAccess(device.config, true)).actor;
+const holds = (device: Device) => device.store.db.all("SELECT data FROM bo_records WHERE scope=? ORDER BY id", [scope])
+  .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
+/** One sync of a desktop, and what it sent. */
+async function sync(device: Device) {
+  cancelScheduledBackOfficeSync(device.config);
+  const from = sent.length;
+  await syncBackOffice(device.config);
+  return sent.slice(from).filter(request => request.user === device.user);
+}
+let model: BackOfficeModel;
+const steps: string[] = [];
+/**
+ * Every desktop syncs (sending what waits), then once more, and then holds what a fresh read gives
+ * its user, field for field; no change waits. The requests of both rounds, per user.
+ */
+async function check(step: string, devices: Device[]) {
+  steps.push(step);
+  const requests = new Map<string, Sent[]>();
+  for (const each of devices) requests.set(each.user, await sync(each));
+  for (const each of devices) {
+    requests.get(each.user)?.push(...await sync(each));
+    const fresh = await served(each.user);
+    model = BackOfficeModelSchema.parse(fresh.model);
+    const sort = (records: BackOfficeRecord[]) => [...records].sort((a, b) => a.id.localeCompare(b.id));
+    assert.deepEqual(sort(holds(each)), sort(fresh.records.map(record => BackOfficeRecordSchema.parse(record))),
+      `${step}: ${each.user}'s computer (${JSON.stringify({ state: each.store.syncState(scope), sent: requests.get(each.user) })})`);
+    assert.equal(each.store.pending(scope, 0).length, 0, `${step}: ${each.user} has nothing waiting`);
+    assert.equal(each.store.syncState(scope).error, null, `${step}: ${each.user} synced without an error`);
+  }
+  return requests;
+}
+const empty = (request: Sent) => !request.records && !request.removed.length && !request.resets.length;
+const only = (requests: Sent[] | undefined) => {
+  assert.ok(requests?.length, "a request was sent");
+  return requests;
+};
+
+async function run() {
+  const { admin, member, third } = settings;
+  const [ada, max, tim] = [await device(admin), await device(member), await device(third)];
+  const all = [ada, max, tim];
+  older.add(third);
+  model = BackOfficeModelSchema.parse((await served(member)).model);
+
+  // A firm type naming a matter, and a project with every new matter.
+  const memos = { id: "memos", label: "Memo", plural: "Memos", description: "", icon: "database", protected: false, archived: false,
+    fields: [{ id: "name", label: "Name", type: "text", protected: false, required: true, multiple: false, options: [], visibility: "normal" },
+      { id: "matter", label: "Matter", type: "relation", target: "matters", protected: false, required: false, multiple: false, options: [], visibility: "normal" }] };
+  await send(admin, [{ id: randomUUID(), kind: "model", baseRevision: model.revision, schemaRevision: model.revision,
+    data: { ...model, objects: [...model.objects.map(object => object.id === "matters" ? { ...object, createProjects: true } : object), memos] } }]);
+  // Clients the whole firm reads: more than one page.
+  for (let index = 0; index < 600; index += 100)
+    await send(member, Array.from({ length: 100 }, (_, offset) => create(member, model, "clients", { name: `Mandant ${index + offset}` })));
+  let requests = await check("first sync", all);
+  // On protocol 1: the third's firm refused protocol 2, and it got the same by protocol 1.
+  assert.deepEqual(only(requests.get(third)).map(request => [request.protocol, request.status]).slice(0, 2), [[2, 400], [1, 200]]);
+  for (const user of [admin, member]) assert.ok(only(requests.get(user)).every(request => request.protocol === 2 && request.status === 200));
+  // It remembers: no protocol 2 request now.
+  assert.ok((await sync(tim)).every(request => request.protocol === 1));
+
+  // A client everyone reads; a matter of the member and the third (with its project, made by the firm) and a memo on it.
+  type Sharing = NonNullable<BackOfficeRecord["sharing"]>;
+  const share = (...entries: Sharing["entries"]): Sharing => ({ entries, follows: false });
+  const team = (role: "view" | "edit") => share({ kind: "user", id: third, role });
+  const [client] = (await send(member, [create(member, model, "clients", { name: "Mandantin" })])).records.filter(record => record.values.name === "Mandantin");
+  const matterChange = create(member, model, "matters", { name: "Akte", clients: [client.id] }, { access: "members", sharing: team("edit") });
+  const memoChange = create(member, model, "memos", { name: "Vermerk", matter: matterChange.data.id });
+  await send(member, [matterChange, memoChange]);
+  const matterId = matterChange.data.id, memoId = memoChange.data.id, project = matterProjectId(matterId);
+  await check("a matter with its project and a memo", all);
+  for (const id of [matterId, memoId, project]) assert.ok(tim.store.raw(scope, id), `the third holds ${id}`);
+  assert.equal(ada.store.raw(scope, matterId), null);
+
+  // The third (protocol 1) edits the memo: it reaches the firm once.
+  const memo = tim.store.raw(scope, memoId);
+  assert.ok(memo);
+  tim.store.saveRecord(scope, await actorOf(tim), { id: memoId, objectId: "memos", revision: memo.revision, values: { name: "Vermerk (Tim)" } });
+  await check("an edit by protocol 1", all);
+  assert.equal(max.store.raw(scope, memoId)?.revision, memo.revision + 1);
+
+  // Restricted to its owner and opened again, on protocol 1.
+  const current = (id: string) => {
+    const found = max.store.raw(scope, id);
+    assert.ok(found, `the member holds ${id}`);
+    return found;
+  };
+  await send(member, [edit(model, current(matterId), { sharing: { entries: [], follows: false } }, ["sharing"])]);
+  await check("restricted (protocol 1)", all);
+  assert.equal(tim.store.raw(scope, memoId), null);
+  await send(member, [edit(model, current(matterId), { sharing: team("view") }, ["sharing"])]);
+  await check("opened again (protocol 1)", all);
+
+  // The firm offers protocol 2 again; a day later the third asks for it, with an edit waiting: from 1 to 2.
+  older.delete(third);
+  const clock = Date.now;
+  Date.now = () => clock() + 25 * 60 * 60_000;
+  const held = tim.store.raw(scope, client.id);
+  assert.ok(held);
+  tim.store.saveRecord(scope, await actorOf(tim), { id: client.id, objectId: "clients", revision: held.revision, values: { name: "Mandantin (Tim)" } });
+  const before = holds(tim).length;
+  requests = await check("from protocol 1 to 2", all);
+  const moved = only(requests.get(third));
+  assert.deepEqual([moved[0].protocol, moved[0].held, moved[0].changes, moved[0].status], [2, 0, 1, 200]);
+  assert.ok(moved.every(request => request.protocol === 2));
+  assert.equal(holds(tim).length, before);
+  assert.equal(max.store.raw(scope, client.id)?.revision, held.revision + 1);
+
+  // One matter's sharing changes between the member and the third: the admin asks and gets nothing;
+  // nobody reads the directory again.
+  await send(member, [edit(model, current(matterId), { sharing: team("edit") }, ["sharing"])]);
+  requests = await check("a role on one matter", all);
+  for (const [user, list] of requests) assert.ok(only(list).every(request => request.protocol === 2 && request.held > 0 && !request.full), `${user} read nothing whole`);
+  assert.ok(only(requests.get(admin)).every(empty));
+  assert.ok(only(requests.get(third)).reduce((sum, request) => sum + request.records, 0) <= 2);
+  // Taken off it: the third loses the matter, its memo and its project's container, and gets nothing else.
+  await send(member, [edit(model, current(matterId), { sharing: { entries: [], follows: false } }, ["sharing"])]);
+  requests = await check("taken off one matter", all);
+  for (const [user, list] of requests) assert.ok(only(list).every(request => request.protocol === 2 && request.held > 0 && !request.full), `${user} read nothing whole`);
+  assert.ok(only(requests.get(admin)).every(empty));
+  assert.deepEqual(only(requests.get(third)).flatMap(request => request.removed).sort(), [matterId, memoId].sort());
+  assert.equal(only(requests.get(third)).reduce((sum, request) => sum + request.records, 0), 0);
+  assert.equal(tim.store.raw(scope, project), null);
+  // Given back to view: its project's container is read from the start.
+  await send(member, [edit(model, current(matterId), { sharing: team("view") }, ["sharing"])]);
+  requests = await check("given back", all);
+  assert.deepEqual(only(requests.get(third)).flatMap(request => request.resets), [`project:${project}`]);
+  // People with roles: the admin may view it too.
+  await send(member, [edit(model, current(matterId), { sharing: share({ kind: "user", id: third, role: "edit" }, { kind: "user", id: admin, role: "view" }) }, ["sharing"])]);
+  await check("the admin may view", all);
+  assert.ok(ada.store.raw(scope, project));
+
+  // A project record of the member's own, following nothing; following its matter, and linked to another.
+  const ownChange = create(member, model, "projects", { name: "Eigen", matters: [matterId] }, { access: "members", sharing: { entries: [], follows: false } });
+  await send(member, [ownChange]);
+  const own = ownChange.data.id;
+  await check("a private project", all);
+  assert.equal(tim.store.raw(scope, own), null);
+  await send(member, [edit(model, current(own), { sharing: { entries: [], follows: true } }, ["sharing"])]);
+  await check("it follows its matter", all);
+  assert.ok(tim.store.raw(scope, own));
+  const openChange = create(member, model, "matters", { name: "Offen" });
+  await send(member, [openChange]);
+  await send(member, [edit(model, current(own), { values: { matters: [openChange.data.id] } })]);
+  await check("linked to another matter instead", all);
+  await send(member, [edit(model, current(own), { values: { matters: [] } })]);
+  await check("linked to none", all);
+  assert.equal(ada.store.raw(scope, own), null);
+  await send(member, [edit(model, current(own), { sharing: { entries: [], follows: false } }, ["sharing"])]);
+  await check("following off", all);
+
+  // The project at the firm, opened by the third; its members changed through the project routes.
+  await firm(third, "POST", "/api/projects", { id: project, name: "Akte", scope: { documents: false, notes: true, tasks: true, recordings: false, metadata: true }, access: "members", memberIds: [], layout: 2 });
+  await check("the project opened", all);
+  await send(member, [edit(model, current(matterId), { sharing: team("edit") }, ["sharing"])]);
+  await check("the admin may not view the matter", all);
+  assert.equal(ada.store.raw(scope, project), null);
+  await firm(member, "PATCH", `/api/projects/${project}`, { members: [{ userId: admin, role: "viewer" }] });
+  await check("the admin a project member", all);
+  assert.ok(ada.store.raw(scope, project));
+  await firm(member, "PATCH", `/api/projects/${project}`, { members: [] });
+  await check("no longer", all);
+  assert.equal(ada.store.raw(scope, project), null);
+
+  // Clients follow the matters naming them, applied to the existing ones: the admin loses all but none.
+  const rule = { newRecords: "linked", follow: { objectId: "matters", fieldId: "clients" } };
+  await send(admin, [{ id: randomUUID(), kind: "model", baseRevision: model.revision, schemaRevision: model.revision,
+    data: { ...model, objects: model.objects.map(object => object.id === "clients" ? { ...object, accessRule: rule } : object) } }]);
+  await check("a rule for clients", all);
+  await firm(admin, "POST", "/api/back-office/access-rule", { objectId: "clients", rule, apply: true });
+  requests = await check("applied to existing", all);
+  assert.ok(only(requests.get(admin)).flatMap(request => request.removed).length >= 600);
+  assert.ok(only(requests.get(admin)).every(request => !request.full));
+  assert.ok(tim.store.raw(scope, client.id));
+
+  // Archived on the member's computer; a new field reads the core again; a new matter brings its project.
+  const kept = current(memoId);
+  max.store.saveRecord(scope, await actorOf(max), { id: memoId, objectId: "memos", revision: kept.revision, values: {}, archived: true });
+  await check("archived", all);
+  assert.ok(max.store.raw(scope, memoId)?.archivedAt);
+  const court = { id: "court", label: "Court", type: "text", protected: false, required: false, multiple: false, options: [], visibility: "normal" };
+  await send(admin, [{ id: randomUUID(), kind: "model", baseRevision: model.revision, schemaRevision: model.revision,
+    data: { ...model, objects: model.objects.map(object => object.id === "matters" ? { ...object, fields: [...object.fields, court] } : object) } }]);
+  requests = await check("a model change", all);
+  for (const [user, list] of requests) assert.ok(only(list).some(request => request.resets.includes("core")), `${user} reads the core again`);
+  const nextChange = create(member, model, "matters", { name: "Neu", court: "LG Berlin" }, { access: "members", sharing: team("edit") });
+  await send(member, [nextChange]);
+  await check("an automatic project", all);
+  assert.ok(tim.store.raw(scope, matterProjectId(nextChange.data.id)));
+
+  // A desktop on protocol 1 beside those on 2: the third again on an older firm, a member writes.
+  older.add(third);
+  Date.now = () => clock() + 50 * 60 * 60_000;
+  const named = tim.store.raw(scope, nextChange.data.id);
+  assert.ok(named);
+  max.store.saveRecord(scope, await actorOf(max), { id: named.id, objectId: "matters", revision: named.revision, values: { name: "Neu (Max)" } });
+  requests = await check("protocol 1 beside 2", all);
+  assert.ok(only(requests.get(third)).some(request => request.protocol === 1 && request.status === 200));
+  assert.equal(tim.store.raw(scope, named.id)?.values.name, "Neu (Max)");
+  older.delete(third);
+  Date.now = () => clock() + 75 * 60 * 60_000;
+  await check("and back to 2", all);
+
+  // Pokes: containers this computer does not hold ask nothing; the core it holds does.
+  const quiet = async (device: Device, containers: string[]) => {
+    const from = sent.length;
+    await pokeBackOffice(device.config, containers);
+    await new Promise(resolve => setTimeout(resolve, 1600));
+    for (let tries = 0; tries < 50 && sent.length === from && containers.includes("core"); tries++) await new Promise(resolve => setTimeout(resolve, 100));
+    return sent.slice(from).filter(request => request.user === device.user).length;
+  };
+  const digest = (container: string) => createHash("sha256").update(container).digest("hex").slice(0, 16);
+  assert.equal(await quiet(ada, [digest(`project:${randomUUID()}`), digest(`project:${project}`)]), 0);
+  assert.ok(await quiet(tim, [digest(`project:${project}`)]) > 0, "a container the third holds asks");
+  assert.ok(await quiet(ada, ["core"]) > 0, "the core asks");
+  console.log("BACK_OFFICE_CONTAINERS_OK", JSON.stringify({ steps: steps.length, requests: sent.length }));
+}
+
+try {
+  await run();
+} finally {
+  for (const config of configs) {
+    cancelScheduledBackOfficeSync(config);
+    await resetOrgPolicyRuntimeForTests(config);
+    await closeEigenweltConnectionForTests(config);
+  }
+  for (const store of stores) store.close();
+  await rm(root, { recursive: true, force: true });
+}

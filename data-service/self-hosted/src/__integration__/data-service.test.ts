@@ -4,6 +4,8 @@
  * and the move of a hosted firm's data. */
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
@@ -1940,5 +1942,43 @@ describe("Back Office access at the firm", () => {
       // An older firm server: protocol 2 is a bad request there (checked here by what protocol 1 refuses).
       expect((await call("POST", "/api/back-office", thirdToken, { protocol: 3, held: [], changes: [] })).status).toBe(400);
     });
+
+    it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
+      const tokens = await withThird();
+      const browser = await token(admin, { via: "browser" });
+      const { revision } = await json<{ revision: number }>(await call("GET", "/api/org-policy", browser));
+      const everyone = [admin, member, third];
+      await json(await call("PUT", "/api/org-policy", browser, { revision, entries: { "records.sync": { mode: "enforced", value: { enabled: true } },
+        "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [admin], directoryEditors: everyone, billingMembers: everyone } } } }));
+      // The data service over HTTP, as LegalWork reaches it; the fixture resets its request limits between steps.
+      const served = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => void (async () => {
+          if (req.url === "/__fixture/limits") {
+            resetIntakeRateLimits();
+            res.end();
+            return;
+          }
+          const headers = new Headers();
+          for (const [name, value] of Object.entries(req.headers))
+            if (typeof value === "string" && !["host", "connection", "content-length"].includes(name)) headers.set(name, value);
+          const response = await handle(new Request(`https://data.firm.test${req.url}`, { method: req.method, headers, ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) }));
+          res.writeHead(response.status, Object.fromEntries(response.headers));
+          res.end(Buffer.from(await response.arrayBuffer()));
+        })());
+      });
+      await new Promise<void>((resolve) => served.listen(0, "127.0.0.1", resolve));
+      const address = served.address();
+      try {
+        if (!address || typeof address === "string") throw new Error("not listening");
+        const fixture = fileURLToPath(new URL("../../../../apps/server/src/back-office/container-sync.fixture.ts", import.meta.url));
+        const child = spawn(process.env.BUN ?? "bun", [fixture], { cwd: fileURLToPath(new URL("../../../../apps/server", import.meta.url)), stdio: ["pipe", "inherit", "inherit"] });
+        child.stdin.end(JSON.stringify({ url: `http://127.0.0.1:${address.port}`, orgId, admin, member, third, tokens: Object.fromEntries(everyone.map((user, index) => [user, tokens[index]])) }));
+        expect(await new Promise((resolve) => child.on("exit", resolve))).toBe(0);
+      } finally {
+        await new Promise((resolve) => served.close(resolve));
+      }
+    }, 600_000);
   });
 });
