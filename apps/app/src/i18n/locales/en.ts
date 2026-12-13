@@ -9396,6 +9396,7 @@ export default {
   "back_office.record_projects.none": "No projects yet.",
   "back_office.record_projects.elsewhere": "Not on this computer",
   "back_office.record_projects.not_here": "This project is not on this computer.",
+  "back_office.open_task": "Open task",
   "back_office.record_projects.work": "Tasks and deadlines of its projects",
   "back_office.record_projects.work_elsewhere": "Not on this computer: {names}",
   "back_office.matter_addition.title": "Add another matter?",

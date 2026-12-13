@@ -78,6 +78,8 @@ const viewTypes: BackOfficeView["type"][] = [
   "list",
 ];
 const defaults: Record<string, string[]> = {
+  // As the former Tasks table, its Linked column now the four link fields.
+  tasks: ["name", "status", "priority", "dueDate", "assignee", "matters", "clients", "people", "companies", "tags"],
   matters: [
     "name",
     "fileNumber",

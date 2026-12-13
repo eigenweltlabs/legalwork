@@ -95,7 +95,7 @@ export function ModelEditor({
     preview: ModelPreview;
   } | null>(null);
   const supported = (type: BackOfficeField["type"]) => orderedListFields || !isOrderedListField(type);
-  const shownObjects = [...model.objects,nativeModel("task"),nativeModel("deadline")];
+  const shownObjects = [...model.objects,nativeModel()];
   const object = shownObjects.find(o => o.id === objectId);
   const displayedObject = object && displayBackOfficeObject(object);
   const editable = canEditModel && !nativeKind(objectId ?? "");

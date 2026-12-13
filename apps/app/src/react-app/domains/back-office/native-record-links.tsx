@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
-import { z } from "@legalwork/types/back-office";
+import { backOfficeTaskLinkFields, z } from "@legalwork/types/back-office";
 import type { BackOfficeLinkChanges, LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -61,11 +61,15 @@ export function NativeRecordLinks({ client, kind, sourceId, workspace = "", disa
   const linked = useLinkedRecords(client, state, selected).data;
   const names = useMemo(() => new Map(linked?.map(record => [record.id, String(record.values.name ?? "")])), [linked]);
   if (!state || !directory.source || !directoryId || !userId) return null;
-  const field = nativeModel(kind).fields.find(f => f.id === "linked")!;
-  const canEdit = !disabled && state.permissions.edit && (!sourceId || links.isSuccess);
+  // A task links to the types of its link fields (Matters, Clients, People, Organisations, those the firm added).
+  const linksField = nativeModel().fields.find(f => f.id === "linked")!;
+  const field = kind === "task" ? { ...linksField, options: [...new Set(backOfficeTaskLinkFields(state.model.objects.find(o => o.id === "tasks")).map(f => f.target ?? ""))] } : linksField;
+  // Any member writes a task's links; a deadline's take the directory's edit role.
+  const mayEdit = kind === "task" || state.permissions.edit;
+  const canEdit = !disabled && mayEdit && (!sourceId || links.isSuccess);
   return <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-    {!state.permissions.edit && <span className="text-muted-foreground">{t("native.linked")}</span>}
-    {state.permissions.edit && <Popover open={open && canEdit} onOpenChange={setOpen}>
+    {!mayEdit && <span className="text-muted-foreground">{t("native.linked")}</span>}
+    {mayEdit && <Popover open={open && canEdit} onOpenChange={setOpen}>
       <PopoverTrigger render={<Button type="button" variant="outline" size="sm" className="h-8 gap-2 px-2.5 text-xs" disabled={!canEdit} />}>
         <Link2 className="size-3.5 text-muted-foreground" />{t("native.link_records")}
       </PopoverTrigger>

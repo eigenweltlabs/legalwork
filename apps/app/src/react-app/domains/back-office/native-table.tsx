@@ -24,7 +24,6 @@ import {
   nativeModel,
   nativeResponse,
   stringIds,
-  type NativeKind,
   type NativeRow,
 } from "./native-model";
 import { RecordGrid } from "./record-grid";
@@ -43,7 +42,7 @@ const linkedKey = (client: Client, state: BackOfficeDirectory) => [
 export function useNativeRows(
   client: Client,
   state: BackOfficeDirectory,
-  kind: NativeKind,
+  kind: "deadline",
   project: string,
   archived = false,
   enabled = true,
@@ -87,7 +86,7 @@ export function NativeWorkspace({
   children,
 }: {
   client: Client;
-  kind: NativeKind;
+  kind: "deadline";
   project?: string;
   children?: ReactNode;
 }) {
@@ -122,22 +121,19 @@ export function NativeWorkspace({
 }
 function NativeHistory({
   client,
-  kind,
   row,
   workspace,
 }: {
   client: Client;
-  kind: NativeKind;
   row: NativeRow;
   workspace: string;
 }) {
   const q = useQuery({
-    queryKey: ["native-history", client.baseUrl, workspace, kind, row.sourceId, row.record.revision],
+    queryKey: ["native-history", client.baseUrl, workspace, "deadline", row.sourceId, row.record.revision],
     meta: { liveBackOffice: true },
     gcTime: 0,
     queryFn: async () =>
-      kind === "deadline"
-        ? z
+      z
             .object({
               history: z.array(
                 z.object({
@@ -154,12 +150,7 @@ function NativeHistory({
               key: String(r.revision),
               date: r.updatedAt,
               text: [r.title, r.start, r.provenance.reason].filter(Boolean).join(" · "),
-            }))
-        : (await client.getTask(workspace, row.sourceId)).notes.map((n) => ({
-            key: n.id,
-            date: n.createdAt,
-            text: n.body,
-          })),
+            })),
   });
   return (
     <div className="bo-detail-fields">
@@ -187,7 +178,7 @@ export function NativeTable({
 }: {
   client: Client;
   state: BackOfficeDirectory;
-  kind: NativeKind;
+  kind: "deadline";
   project?: string;
   children?: ReactNode;
 }) {
@@ -195,8 +186,8 @@ export function NativeTable({
     navigate = useBackOfficeNavigate(),
     [params] = useBackOfficeSearchParams(),
     locale = useLocale();
-  const object = useMemo(() => nativeModel(kind), [kind, locale]),
-    options = useMemo(() => choices(kind), [kind, locale]);
+  const object = useMemo(() => nativeModel(), [locale]),
+    options = useMemo(() => choices(), [locale]);
   const [archived, setArchived] = useState(false),
     [detail, setDetail] = useState<string | null>(params.get("record")),
     [width, setWidth] = useState(400);
@@ -242,13 +233,12 @@ export function NativeTable({
   };
   const rows = q.isError ? [] : (q.data?.records ?? []);
   const toDisplay = (id: string, value: BackOfficeValue | undefined): BackOfficeValue => {
-    if (id === "status" || id === "priority")
-      return options[id].find((p) => p[0] === value)?.[1] ?? value ?? null;
+    if (id === "status") return options.status.find((p) => p[0] === value)?.[1] ?? value ?? null;
     if (id === "assignee") return value ? "member:" + value : null;
     return value ?? null;
   };
   const toWire = (id: string, value: BackOfficeValue): BackOfficeValue => {
-    if (id === "status" || id === "priority") return options[id].find((p) => p[1] === value)?.[0] ?? value;
+    if (id === "status") return options.status.find((p) => p[1] === value)?.[0] ?? value;
     if (id === "assignee") return typeof value === "string" ? value.slice(7) : null;
     return value;
   };
@@ -292,7 +282,7 @@ export function NativeTable({
       }),
     );
     setArchived(false);
-    const key = kind + JSON.stringify([kind === "task" ? "" : workspaceId, id]);
+    const key = kind + JSON.stringify([workspaceId, id]);
     setCreatedId(key);
     setDetail(key);
     await refresh();
@@ -301,13 +291,9 @@ export function NativeTable({
   const begin = (values?: Record<string, BackOfficeValue>) => {
     const fields = Object.fromEntries(
       Object.entries(values ?? {})
-        .filter(([k]) => ["status", "priority", "assignee", "due"].includes(k))
+        .filter(([k]) => ["status", "assignee", "due"].includes(k))
         .map(([k, v]) => [k, toWire(k, v)]),
     );
-    if (kind === "task") {
-      void create(project, t("back_office.untitled"), fields).catch((e) => toast.error(e.message));
-      return;
-    }
     setInitialFields(fields);
     setProject(project || q.data?.projects[0]?.id || "");
     setDue(typeof values?.due === "string" ? values.due.slice(0, 10) : "");
@@ -405,7 +391,7 @@ export function NativeTable({
             variant="solid"
             color="accent"
             startIcon={<Plus size={14} />}
-            disabled={!q.data || (kind === "deadline" && !q.data.projects.length)}
+            disabled={!q.data || !q.data.projects.length}
             onClick={() => begin()}
           >
             {t("back_office.create.save")}
@@ -461,7 +447,6 @@ export function NativeTable({
           nativeHistory={
             <NativeHistory
               client={client}
-              kind={kind}
               row={selectedRow}
               workspace={selectedRow.workspaceId || q.data?.workspaceId || ""}
             />

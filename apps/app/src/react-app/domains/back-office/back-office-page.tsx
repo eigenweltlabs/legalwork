@@ -3,7 +3,8 @@ import { timePage } from "./time-routes";
 import { timeTrackingProfile } from "./time-tracking-profile";
 import { TimesheetWorkspace, type InvoiceRegister } from "./timesheet-workspace";
 import { NativeTable } from "./native-table";
-import { nativeKind, nativeModel } from "./native-model";
+import { formerTaskViews, nativeKind, nativeModel } from "./native-model";
+import { useShowTasksPane } from "../../shell/show-tasks-pane";
 import { NativeBacklinks } from "./native-backlinks";
 import { MatterProjectWork, RecordProjects } from "./record-projects";
 import { addsFollowedMatter, useMatterAddition } from "./matter-addition";
@@ -19,6 +20,7 @@ import { z } from "@legalwork/types/back-office";
 import {
   Archive,
   ArrowDownToLine,
+  ArrowUpRight,
   ChevronDown,
   Cloud,
   Database,
@@ -42,6 +44,7 @@ import {
   defaultBackOfficeValues,
   validateBackOfficeValues,
   isInternalBackOfficeObject,
+  BACK_OFFICE_TASK_SCREEN_FIELDS,
 } from "@legalwork/types/back-office";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { onSyncPoke } from "@/react-app/kernel/sync-events";
@@ -119,6 +122,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     cache = useQueryClient();
   const timesheet = billingSettings ? "billing-settings" : embeddedObject ? undefined : timePage(location.pathname);
   const DirectoryTheme = timesheet ? Fragment : BackOfficeTheme;
+  const showTask = useShowTasksPane();
   const selected = embeddedObject ?? timesheet ?? location.pathname.split("/")[2] ?? "matters";
   const native = nativeKind(selected);
   const moreSelected = !timesheet && !primaryObjectIcons.has(selected) && selected !== "data-model";
@@ -161,6 +165,12 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     setDetailType(record.objectId);
     changeLinkedRecord(record.id);
   };
+  // A link to the former virtual Tasks table (`@tasks`, a row `task["",<id>]`) opens the Tasks table.
+  useEffect(() => {
+    if (selected !== "@tasks") return;
+    const record = recordParam?.match(/^task\["","([0-9a-f-]{36})"\]$/)?.[1] ?? recordParam;
+    navigate("/back-office/tasks" + (record ? "?record=" + encodeURIComponent(record) : ""));
+  }, [selected, recordParam]);
   const directoryView = timesheet ? "timesheets" : selected;
   const protectedDirectory = Boolean(timesheet || embeddedObject);
   const credential = protectedDirectory ? calendarClientScope(client)[1] : undefined;
@@ -237,7 +247,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       !isInternalBackOfficeObject(object.id),
   );
   const object = useMemo(() => rawObject && displayBackOfficeObject(rawObject), [rawObject, locale]);
-  const tabTitle = selected === "data-model" ? t("back_office.data_model") : native ? nativeModel(native).plural : object?.plural;
+  const tabTitle = selected === "data-model" ? t("back_office.data_model") : native ? nativeModel().plural : object?.plural;
   useEffect(() => {
     if (tabTitle) onTitleChange?.(tabTitle);
   }, [tabTitle, onTitleChange]);
@@ -390,6 +400,15 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       }
     }
   };
+  // The views saved on the former virtual Tasks table, in this browser, become views of Tasks once.
+  useEffect(() => {
+    if (object?.id !== "tasks" || !data?.permissions.edit) return;
+    const key = JSON.stringify(["native-views", client.baseUrl, data.directoryId, data.permissions.userId, "task"]);
+    const stored = localStorage.getItem(key);
+    if (!stored) return;
+    const views = formerTaskViews(stored).filter(view => !data.views.some(item => item.id === view.id));
+    void Promise.all(views.map(view => saveView(view, null))).then(() => localStorage.removeItem(key), () => undefined);
+  }, [object?.id, data?.directoryId, data?.permissions.userId]);
   const [exporting, setExporting] = useState(false);
   // Every record of the type, page after page (and the archived ones when the archive is shown), as before.
   const exportCsv = async () => {
@@ -502,7 +521,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   endIcon={<ChevronDown size={13} />}
                 >
                   {moreSelected
-                    ? (native ? nativeModel(native).plural : object?.plural ?? t("back_office.more"))
+                    ? (native ? nativeModel().plural : object?.plural ?? t("back_office.more"))
                     : t("back_office.more")}
                 </Button>
               }
@@ -523,7 +542,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                     {displayBackOfficeObject(object).plural}
                   </Dropdown.ActionItem>
                 ))}
-              {(["task","deadline"] as const).map(kind => { const model = nativeModel(kind); return <Dropdown.ActionItem key={model.id} onClick={()=>show(model.id)} startIcon={<ObjectIcon id={model.id}/>}>{model.plural}</Dropdown.ActionItem>; })}
+              <Dropdown.ActionItem onClick={()=>show("@deadlines")} startIcon={<ObjectIcon id="@deadlines"/>}>{nativeModel().plural}</Dropdown.ActionItem>
             </DirectoryMenu>
             <Button
               size="sm"
@@ -597,7 +616,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                     color="accent"
                     startIcon={<Plus size={14} />}
                     onClick={() => void beginCreate()}
-                    disabled={!data.permissions.edit}
+                    disabled={!data.permissions.edit && object.id !== "tasks"}
                   >
                     {embeddedObject === "invoices" ? t("timesheets.invoice_record_add") : t("welcome.project_create")}
                   </Button>}
@@ -653,7 +672,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 draft={draft} localChoices={localDirectory?.localChoices}
                 localRows={team ? localDirectory?.localRows : undefined}
                 views={data.views}
-                editable={data.permissions.edit}
+                editable={data.permissions.edit || object.id === "tasks"}
+                readOnlyFields={object.id === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : undefined}
                 canEditRecord={record => canEditDirectoryRecord(record, team, data.permissions.userId)}
                 finance={data.permissions.finance}
                 userId={data.permissions.userId}
@@ -708,14 +728,16 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               onWidthChange={setDetailWidth}
               object={displayBackOfficeObject(detailObject)}
               records={pendingDetail ? localDirectory?.localChoices ?? [] : records}
-              editable={data.permissions.edit && canEditDirectoryRecord(detail, team, data.permissions.userId)}
+              editable={(data.permissions.edit || detail.objectId === "tasks") && canEditDirectoryRecord(detail, team, data.permissions.userId)}
+              readOnlyFields={detail.objectId === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : undefined}
               onReviewLocal={pendingDetail ? () => { setError(""); setSyncDetailsOpen(true); } : undefined}
               finance={data.permissions.finance}
               userId={data.permissions.userId}
               onClose={() => { setDetailId(null); setDraft(null); setFocusNameId(null); changeLinkedRecord(null); }}
               onSave={save}
               onOpen={openRecord}
-              share={!pendingDetail && detail.revision > 0 ? <RecordShareButton client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
+              // A task's sharing follows its project or its assignee: nothing to share by hand.
+              share={!pendingDetail && detail.revision > 0 && detail.objectId !== "tasks" ? <RecordShareButton client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
                 model={data.model} userId={data.permissions.userId} /> : undefined}
             >
               {detail.objectId === "invoices" && !pendingDetail && source && <InvoicedEntries source={source} invoice={detail} onOpen={openRecord} />}
@@ -733,7 +755,9 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   })}>{t("timeWorkspace.guidelines")}</Link>}</div>
                 )}
                 {["matters", "clients", "projects"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} />}
-                <NativeBacklinks client={client} state={data} id={detail.id}/>
+                {detail.objectId === "tasks" ? <div className="bo-native-links">
+                  <Button size="sm" variant="ghost" startIcon={<ArrowUpRight size={14} />} onClick={() => showTask(detail.id)}>{t("back_office.open_task")}</Button>
+                </div> : <NativeBacklinks client={client} state={data} id={detail.id} objectId={detail.objectId}/>}
                 {detail.objectId === "matters" && <MatterProjectWork client={client} state={data} record={detail} />}
               </>}
             </RecordDetail>

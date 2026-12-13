@@ -4,6 +4,7 @@ import { z } from "@legalwork/types/back-office";
 
 export const defaultBackOfficePath = "/back-office/matters";
 
+/** `@tasks` is the former virtual Tasks table: its links open the Tasks table. */
 export function isBackOfficePath(path: string) {
   return /^\/back-office(?:\/(?:[A-Za-z][A-Za-z0-9_-]{0,99}|@tasks|@deadlines))?(?:\?[^#]*)?$/.test(path);
 }

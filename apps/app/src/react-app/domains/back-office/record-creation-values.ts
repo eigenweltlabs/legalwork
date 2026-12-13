@@ -24,7 +24,8 @@ export function quickCreateFieldIds(object: BackOfficeObject): string[] {
 
 export function creatableRecordObject(state: BackOfficeDirectory | undefined, objectId?: string) {
   // A project's record is made with its project (New project), never on its own.
-  if (!state?.directoryId || !state.permissions.edit || !objectId || isInternalBackOfficeObject(objectId) || objectId === "projects") return undefined;
+  // Any member writes tasks (as in Tasks); other records take the directory's edit role.
+  if (!state?.directoryId || (!state.permissions.edit && objectId !== "tasks") || !objectId || isInternalBackOfficeObject(objectId) || objectId === "projects") return undefined;
   if (!state.permissions.finance && ["feeAgreements", "billingItems", "invoices"].includes(objectId)) return undefined;
   return state.model.objects.find(object => object.id === objectId && !object.archived && !object.fields.some(field => field.required && field.visibility === "finance" && !state.permissions.finance));
 }
