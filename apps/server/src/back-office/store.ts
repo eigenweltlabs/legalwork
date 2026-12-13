@@ -1840,6 +1840,8 @@ export class BackOfficeStore {
   ) {
     this.requireAccount(scope, actor);
     const model = this.model(scope);
+    // A type the firm takes from another system gets nothing from here: its source writes it.
+    source = source.filter(record => !model.objects.find(object => object.id === record.objectId)?.external);
     const waiting = source.filter(
       (record) => record.objectId !== "projectLinks",
     );

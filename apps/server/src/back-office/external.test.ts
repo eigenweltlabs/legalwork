@@ -137,11 +137,42 @@ test("the model: an older version's save keeps the marker, and nobody sets, chan
 });
 
 test("records from another system in this computer's own directory are not published at the first sync", async () => {
-  const store = await firm([]);
+  const store = await firm([], defaultBackOfficeModel());
   const own = store.saveRecord("local", owner, { objectId: "matters", revision: 0, values: { name: "Eigene Akte" } });
   const indexed = store.saveRecord("local", owner, { id: externalRecordId(key, "matters", "A-1"), create: true, objectId: "matters", revision: 0,
     values: { name: "Aus dem Kanzleisystem" }, sourceId: externalSource(key, "A-1") }, undefined, undefined, { external: true });
   const ids = unknownRecords(store).map(row => String(row.id));
   expect(ids).toContain(own.id);
   expect(ids).not.toContain(indexed.id);
+});
+
+test("the first sync gives a type the firm takes from another system nothing: no new records, no changed links; this computer's own stay here", async () => {
+  const matter = record("matters", { name: "Muster", clients: [] }, externalSource(key, "A-1"));
+  const client = record("clients", { name: "Musterfirma" }, externalSource(key, "K-1"));
+  const store = await firm([matter, client], marked(true));
+  const own = store.saveRecord("local", owner, { objectId: "matters", revision: 0, values: { name: "Eigene Akte" } });
+  const note = store.saveRecord("local", owner, { objectId: "people", revision: 0, values: { name: "Erika Beispiel" } });
+  // Not offered for publishing; other types are.
+  const offered = unknownRecords(store).map(row => String(row.id));
+  expect(offered).not.toContain(own.id);
+  expect(offered).toContain(note.id);
+  // Even when handed over, nothing of the type is written or queued.
+  const fresh = record("matters", { name: "Neu lokal" });
+  store.transaction(() => store.stagePublish("firm", owner, [fresh, { ...matter, values: { ...matter.values, clients: [client.id] } }]), { actor: owner, action: "directory.publish" });
+  expect(store.raw("firm", fresh.id)).toBeNull();
+  expect(store.raw("firm", matter.id)?.values.clients).toEqual([]);
+  expect(store.pending("firm", 10, owner)).toEqual([]);
+  expect(store.raw("local", own.id)?.values.name).toBe("Eigene Akte");
+});
+
+test("a change the firm refuses for a record from another system shows the firm's words, as other conflicts do", async () => {
+  const matter = record("matters", { name: "Muster", fileNumber: "1/26" }, externalSource(key, "A-1"));
+  const store = await firm([matter]);
+  // As a change queued before the connection (or a rebase) would be.
+  store.transaction(() => store.enqueue("firm", owner, "record", 1, { ...matter, values: { ...matter.values, fileNumber: "2/26" }, revision: 2 }, ["fileNumber"]),
+    { actor: owner, action: "record.write" });
+  const [queued] = store.pending("firm", 10, owner);
+  const message = "File number comes from Kanzleisystem. Change it there.";
+  store.receive("firm", { protocol: 1, model: marked(), records: [matter], views: [], cursor: 2, accepted: [], conflicts: [{ id: queued.change.id, message }] }, owner);
+  expect(store.pending("firm", 10, owner).map(entry => entry.error)).toEqual([message]);
 });
