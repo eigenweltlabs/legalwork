@@ -51,6 +51,11 @@ const objectLabels = (language?: Language): Record<string, { label: string; plur
     label: t("back_office.invoices.singular", language),
     plural: t("back_office.invoices.plural", language),
   },
+  // Kept under the name of the former Deadlines table (Back Office > More > Deadlines).
+  calendarEntries: {
+    label: t("calendar.deadline", language),
+    plural: t("native.deadlines", language),
+  },
 });
 export const backOfficeObjectLabel = (id: string) =>
   objectLabels()[id]?.plural ?? id;

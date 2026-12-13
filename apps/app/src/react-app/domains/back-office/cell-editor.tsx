@@ -1,6 +1,6 @@
 import { OrderedListEditor } from "./ordered-list-editor";
 import { isInternalBackOfficeObject, isOrderedListField } from "@legalwork/types/back-office";
-import { allRecordsTarget, linkTargetAllowed, nativeKind } from "./native-model";
+import { allRecordsTarget, linkTargetAllowed } from "./native-model";
 import { NativeDateEditor } from "./native-date-editor";
 import { useTimeDurationFormat } from "./time-duration-controls";
 import { formatTimeDuration, parseTimeDuration, isTimeDurationField } from "./time-duration";
@@ -209,7 +209,8 @@ function EditorBody({
     await queue.current;
     await save(multiple ? next : record.id, true, multiple ? selected : undefined);
   }} /></LocalCreationScope.Provider>;
-  if (record && nativeKind(record.objectId) && field.id === "due") return <NativeDateEditor value={typeof value === "string"?value:""} required={field.required} onSave={onSave} onCancel={onCancel}/>;
+  // A calendar entry's start and end: a day, or a time (floating, or with its offset).
+  if (record?.objectId === "calendarEntries" && (field.id === "start" || field.id === "end")) return <NativeDateEditor value={typeof value === "string"?value:""} required={field.id === "start"} onSave={onSave} onCancel={onCancel}/>;
   if (isOrderedListField(field.type)) return <OrderedListEditor field={field} value={value} onSave={onSave} onCancel={onCancel} />;
   if (field.type === "file")
     return (

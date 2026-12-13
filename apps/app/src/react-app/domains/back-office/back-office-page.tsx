@@ -2,8 +2,7 @@ import { isLoopbackLegalworkServerUrl } from "@/app/lib/legalwork-server";
 import { timePage } from "./time-routes";
 import { timeTrackingProfile } from "./time-tracking-profile";
 import { TimesheetWorkspace, type InvoiceRegister } from "./timesheet-workspace";
-import { NativeTable } from "./native-table";
-import { formerTaskViews, nativeKind, nativeModel } from "./native-model";
+import { formerDeadlineViews, formerTaskViews } from "./native-model";
 import { useShowTasksPane } from "../../shell/show-tasks-pane";
 import { NativeBacklinks } from "./native-backlinks";
 import { MatterProjectWork, RecordProjects } from "./record-projects";
@@ -12,6 +11,7 @@ import { RecordShareButton } from "./record-sharing";
 import { toast } from "@/components/ui/sonner";
 import { RecordCreationProvider } from "./record-creation-context";
 import { RecordFilesProvider } from "./record-files";
+import { workspaceCalendarRoute } from "../../shell/workspace-routes";
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useBackOfficeLocation, useBackOfficeNavigate, useBackOfficeSearchParams } from "./back-office-navigation";
@@ -45,6 +45,7 @@ import {
   defaultBackOfficeValues,
   validateBackOfficeValues,
   isInternalBackOfficeObject,
+  BACK_OFFICE_CALENDAR_SCREEN_FIELDS,
   BACK_OFFICE_TASK_SCREEN_FIELDS,
 } from "@legalwork/types/back-office";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -94,6 +95,11 @@ function withoutEmptyScreenFields(object: BackOfficeObject, record: BackOfficeRe
   const empty = (value: BackOfficeValue | undefined) => value == null || value === "" || (Array.isArray(value) && !value.length);
   return { ...object, fields: object.fields.filter(field => !BACK_OFFICE_TASK_SCREEN_FIELDS.includes(field.id) || !empty(record.values[field.id])) };
 }
+/** Tasks and calendar entries: any member writes them, through their own screens' stores, never shared by hand. */
+const memberWritten = (objectId: string) => objectId === "tasks" || objectId === "calendarEntries";
+/** What the Tasks screen or the Calendar writes: shown, not changed in Back Office. */
+const screenFields = (objectId: string) =>
+  objectId === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : objectId === "calendarEntries" ? [...BACK_OFFICE_CALENDAR_SCREEN_FIELDS] : undefined;
 
 /** The time entries of an invoice, a page at a time (Show more). */
 function InvoicedEntries({ source, invoice, onOpen }: { source: RecordSource; invoice: BackOfficeRecord; onOpen: (record: BackOfficeRecord) => void }) {
@@ -131,7 +137,6 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const DirectoryTheme = timesheet ? Fragment : BackOfficeTheme;
   const showTask = useShowTasksPane();
   const selected = embeddedObject ?? timesheet ?? location.pathname.split("/")[2] ?? "matters";
-  const native = nativeKind(selected);
   const moreSelected = !timesheet && !primaryObjectIcons.has(selected) && selected !== "data-model";
   const [params, setParams] = useBackOfficeSearchParams();
   const recordParam = params.get("record");
@@ -177,6 +182,12 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     if (selected !== "@tasks") return;
     const record = recordParam?.match(/^task\["","([0-9a-f-]{36})"\]$/)?.[1] ?? recordParam;
     navigate("/back-office/tasks" + (record ? "?record=" + encodeURIComponent(record) : ""));
+  }, [selected, recordParam]);
+  // A link to the former virtual Deadlines table (`@deadlines`, a row `deadline[<project>,<id>]`) opens Deadlines, the calendar entries.
+  useEffect(() => {
+    if (selected !== "@deadlines") return;
+    const record = recordParam?.match(/^deadline\["[^"]*","([^"]+)"\]$/)?.[1] ?? recordParam;
+    navigate("/back-office/calendarEntries" + (record ? "?record=" + encodeURIComponent(record) : ""));
   }, [selected, recordParam]);
   const directoryView = timesheet ? "timesheets" : selected;
   const protectedDirectory = Boolean(timesheet || embeddedObject);
@@ -254,7 +265,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       !isInternalBackOfficeObject(object.id),
   );
   const object = useMemo(() => rawObject && displayBackOfficeObject(rawObject), [rawObject, locale]);
-  const tabTitle = selected === "data-model" ? t("back_office.data_model") : native ? nativeModel().plural : object?.plural;
+  const tabTitle = selected === "data-model" ? t("back_office.data_model") : object?.plural;
   useEffect(() => {
     if (tabTitle) onTitleChange?.(tabTitle);
   }, [tabTitle, onTitleChange]);
@@ -282,6 +293,15 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const timeTracking = useQuery(timeTrackingProfile(billingTarget || billingSettings ? client : null));
   const request = (path: string, body: unknown, method = "POST") =>
     client.backOffice(path, { method, body, team });
+  // A calendar entry opens in its project's Calendar.
+  const openInCalendar = async (id: string) => {
+    try {
+      const { workspaceId } = z.object({ workspaceId: z.string() }).parse(await client.backOffice(`/calendar-entries/${encodeURIComponent(id)}/project`, { team }));
+      navigate(workspaceCalendarRoute(workspaceId));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
   const refresh = async () => {
     await cache.invalidateQueries({
       queryKey: ["back-office", client.baseUrl],
@@ -407,13 +427,13 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       }
     }
   };
-  // The views saved on the former virtual Tasks table, in this browser, become views of Tasks once.
+  // The views saved on the former virtual Tasks and Deadlines tables, in this browser, become views of their types once.
   useEffect(() => {
-    if (object?.id !== "tasks" || !data?.permissions.edit) return;
-    const key = JSON.stringify(["native-views", client.baseUrl, data.directoryId, data.permissions.userId, "task"]);
+    if ((object?.id !== "tasks" && object?.id !== "calendarEntries") || !data?.permissions.edit) return;
+    const key = JSON.stringify(["native-views", client.baseUrl, data.directoryId, data.permissions.userId, object.id === "tasks" ? "task" : "deadline"]);
     const stored = localStorage.getItem(key);
     if (!stored) return;
-    const views = formerTaskViews(stored).filter(view => !data.views.some(item => item.id === view.id));
+    const views = (object.id === "tasks" ? formerTaskViews : formerDeadlineViews)(stored).filter(view => !data.views.some(item => item.id === view.id));
     void Promise.all(views.map(view => saveView(view, null))).then(() => localStorage.removeItem(key), () => undefined);
   }, [object?.id, data?.directoryId, data?.permissions.userId]);
   const [exporting, setExporting] = useState(false);
@@ -528,7 +548,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   endIcon={<ChevronDown size={13} />}
                 >
                   {moreSelected
-                    ? (native ? nativeModel().plural : object?.plural ?? t("back_office.more"))
+                    ? (object?.plural ?? t("back_office.more"))
                     : t("back_office.more")}
                 </Button>
               }
@@ -549,7 +569,6 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                     {displayBackOfficeObject(object).plural}
                   </Dropdown.ActionItem>
                 ))}
-              <Dropdown.ActionItem onClick={()=>show("@deadlines")} startIcon={<ObjectIcon id="@deadlines"/>}>{nativeModel().plural}</Dropdown.ActionItem>
             </DirectoryMenu>
             <Button
               size="sm"
@@ -581,7 +600,6 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
             onSaveView={saveView} client={client} directory={data} page={timesheet}
             directoryRefresh={directoryError ? { error: directoryError, fetching: query.isFetching, retry: () => void query.refetch() } : undefined}
             renderRecords={(objectId, invoiceRegister) => <BackOfficePage key={objectId} client={client} embeddedObject={objectId} invoiceRegister={invoiceRegister} />}/>}
-          {data && native && <NativeTable key={selected} client={client} state={data} kind={native}/>}
           {data && selected === "data-model" && (
             <ModelEditor
               client={client}
@@ -617,7 +635,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   {object.plural}
                 </h1>
                 <div className="bo-object-actions">
-                  {object.id !== "projects" && <Button
+                  {/* A project's record comes with its project, a calendar entry is made in the project's Calendar. */}
+                  {object.id !== "projects" && object.id !== "calendarEntries" && <Button
                     size="sm"
                     variant="solid"
                     color="accent"
@@ -679,15 +698,15 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 draft={draft} localChoices={localDirectory?.localChoices}
                 localRows={team ? localDirectory?.localRows : undefined}
                 views={data.views}
-                editable={data.permissions.edit || object.id === "tasks"}
-                readOnlyFields={object.id === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : undefined}
+                editable={data.permissions.edit || memberWritten(object.id)}
+                readOnlyFields={screenFields(object.id)}
                 canEditRecord={record => canEditDirectoryRecord(record, team, data.permissions.userId)}
                 finance={data.permissions.finance}
                 userId={data.permissions.userId}
                 onSave={save}
                 onOpen={openRecord}
                 // A project's record comes and goes with its project: New project and the project list.
-                onCreate={object.id === "projects" ? undefined : (values) => void beginCreate(values)}
+                onCreate={object.id === "projects" || object.id === "calendarEntries" ? undefined : (values) => void beginCreate(values)}
                 onSaveView={saveView}
                 archived={archived}
                 onArchivedChange={setArchived}
@@ -735,16 +754,16 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               onWidthChange={setDetailWidth}
               object={detail.objectId === "tasks" ? withoutEmptyScreenFields(displayBackOfficeObject(detailObject), detail) : displayBackOfficeObject(detailObject)}
               records={pendingDetail ? localDirectory?.localChoices ?? [] : records}
-              editable={(data.permissions.edit || detail.objectId === "tasks") && canEditDirectoryRecord(detail, team, data.permissions.userId)}
-              readOnlyFields={detail.objectId === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : undefined}
+              editable={(data.permissions.edit || memberWritten(detail.objectId)) && canEditDirectoryRecord(detail, team, data.permissions.userId)}
+              readOnlyFields={screenFields(detail.objectId)}
               onReviewLocal={pendingDetail ? () => { setError(""); setSyncDetailsOpen(true); } : undefined}
               finance={data.permissions.finance}
               userId={data.permissions.userId}
               onClose={() => { setDetailId(null); setDraft(null); setFocusNameId(null); changeLinkedRecord(null); }}
               onSave={save}
               onOpen={openRecord}
-              // A task's sharing follows its project or its assignee: nothing to share by hand.
-              share={!pendingDetail && detail.revision > 0 && detail.objectId !== "tasks" ? <RecordShareButton client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
+              // A task's sharing follows its project or its assignee, a calendar entry's its project's calendar: nothing to share by hand.
+              share={!pendingDetail && detail.revision > 0 && !memberWritten(detail.objectId) ? <RecordShareButton client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
                 model={data.model} userId={data.permissions.userId} /> : undefined}
             >
               {detail.objectId === "invoices" && !pendingDetail && source && <InvoicedEntries source={source} invoice={detail} onOpen={openRecord} />}
@@ -764,6 +783,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 {["matters", "clients", "projects"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} />}
                 {detail.objectId === "tasks" ? <div className="bo-native-links">
                   <Button size="sm" variant="ghost" startIcon={<ArrowUpRight size={14} />} onClick={() => showTask(detail.id)}>{t("back_office.open_task")}</Button>
+                </div> : detail.objectId === "calendarEntries" ? <div className="bo-native-links">
+                  <Button size="sm" variant="ghost" startIcon={<ArrowUpRight size={14} />} onClick={() => void openInCalendar(detail.id)}>{t("back_office.open_in_calendar")}</Button>
                 </div> : <NativeBacklinks client={client} state={data} id={detail.id} objectId={detail.objectId}/>}
                 {detail.objectId === "matters" && <MatterProjectWork client={client} state={data} record={detail} />}
               </>}

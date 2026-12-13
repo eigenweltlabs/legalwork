@@ -1,92 +1,19 @@
 import {
   z,
-  BackOfficeStoredRecordSchema,
   BackOfficeViewSchema,
   type BackOfficeField,
-  type BackOfficeObject,
   type BackOfficeValue,
   type BackOfficeView,
 } from "@legalwork/types/back-office";
-import { t } from "@/i18n";
+import { LANGUAGES, t } from "@/i18n";
 import { TASK_PRIORITIES, TASK_STATUSES, taskPriorityLabel, taskStatusLabel } from "../tasks/task-format";
 
-/** What links to records by the link routes: a task (its link fields) or a deadline (the link table). */
+/** What links to records by the link routes: a task or a deadline (a calendar entry), by its link fields. */
 export type NativeKind = "task" | "deadline";
-/** The virtual Deadlines table (tasks are the `tasks` records). */
-export const nativeKind = (id: string): "deadline" | undefined => id === "@deadlines" ? "deadline" : undefined;
 export const allRecordsTarget = "@directory";
-/** The types a links field of any type offers: those it names (a task's link fields' targets), else any but tasks (a deadline's). */
+/** The types a links field of any type offers: those it names (the link fields' targets), else any but tasks. */
 export const linkTargetAllowed = (field: Pick<BackOfficeField, "options">, objectId: string) =>
   field.options.length ? field.options.includes(objectId) : objectId !== "tasks";
-export const nativeResponse = z.object({
-  records: z.array(
-    z.object({
-      sourceId: z.string(),
-      workspaceId: z.string(),
-      calculated: z.boolean(),
-      record: BackOfficeStoredRecordSchema.extend({
-        id: z.string(),
-        objectId: z.string(),
-        ownerId: z.string(),
-        values: z.record(z.string(), z.union([z.string(), z.array(z.string()), z.null()])),
-      }),
-    }),
-  ),
-  members: z.array(z.object({ id: z.string(), label: z.string() })),
-  projects: z.array(z.object({ id: z.string(), name: z.string() })),
-  workspaceId: z.string().nullable(),
-});
-export type NativeRow = z.infer<typeof nativeResponse>["records"][number];
-export function choices() {
-  return {
-    status: [
-      ["active", t("calendar.active")],
-      ["completed", t("calendar.completed")],
-      ["cancelled", t("calendar.cancelled")],
-    ],
-  };
-}
-export function nativeModel(): BackOfficeObject {
-  const options = choices();
-  const field = (
-    id: string,
-    label: string,
-    type: BackOfficeField["type"],
-    props: Partial<BackOfficeField> = {},
-  ): BackOfficeField => ({
-    id,
-    label,
-    type,
-    protected: true,
-    visibility: "normal",
-    required: false,
-    multiple: false,
-    options: [],
-    ...props,
-  });
-  return {
-    id: "@deadlines",
-    label: t("calendar.deadline"),
-    plural: t("native.deadlines"),
-    icon: "deadline",
-    protected: true,
-    archived: false,
-    description: "",
-    fields: [
-      field("name", t("native.title"), "text", { required: true }),
-      field("status", t("calendar.status"), "select", {
-        options: options.status.map((pair) => pair[1]),
-        required: true,
-      }),
-      field("due", t("native.due"), "datetime", { required: true }),
-      field("assignee", t("tasks.column_assignee"), "relation", { target: "@member" }),
-      field("linked", t("native.linked"), "relation", { target: allRecordsTarget, multiple: true }),
-      field("zone", t("calendar.timezone"), "text", { required: true }),
-      field("reminders", t("native.reminders"), "multiselect"),
-      field("description", t("native.description"), "text"),
-    ],
-  };
-}
 export function stringIds(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
 }
@@ -102,22 +29,35 @@ const TASK_OPTIONS: Record<string, Record<string, string>> = {
  * options; filters on the assignee and the links, which named other things, go.
  */
 export function formerTaskViews(stored: string | null): BackOfficeView[] {
+  return formerViews(stored, "tasks", { due: "dueDate" }, {
+    status: new Map(TASK_STATUSES.map(id => [taskStatusLabel(id), TASK_OPTIONS.status[id]])),
+    priority: new Map(TASK_PRIORITIES.map(id => [taskPriorityLabel(id), TASK_OPTIONS.priority[id]])),
+  });
+}
+/**
+ * The views saved on the former virtual Deadlines table (`@deadlines`) as views of the
+ * `calendarEntries` type: Due is its Date (`day`), the zone `timeZone`, the status filter
+ * takes the record's options; filters on the assignee and the links go.
+ */
+export function formerDeadlineViews(stored: string | null): BackOfficeView[] {
+  return formerViews(stored, "calendarEntries", { due: "day", zone: "timeZone" }, {
+    status: new Map(([["active", "calendar.active"], ["completed", "calendar.completed"], ["cancelled", "calendar.cancelled"]] as const)
+      .flatMap(([id, key]) => LANGUAGES.map(language => [t(key, language), id] as const))),
+  });
+}
+function formerViews(stored: string | null, objectId: string, renamed: Record<string, string>, labels: Record<string, Map<string, string>>): BackOfficeView[] {
   let json: unknown;
   try { json = JSON.parse(stored ?? "[]"); } catch { return []; }
   const parsed = z.array(BackOfficeViewSchema).safeParse(json);
   if (!parsed.success) return [];
-  const labels: Record<string, Map<string, string>> = {
-    status: new Map(TASK_STATUSES.map(id => [taskStatusLabel(id), TASK_OPTIONS.status[id]])),
-    priority: new Map(TASK_PRIORITIES.map(id => [taskPriorityLabel(id), TASK_OPTIONS.priority[id]])),
-  };
-  const field = (id: string) => id === "due" ? "dueDate" : id;
+  const field = (id: string) => Object.hasOwn(renamed, id) ? renamed[id] : id;
   const filtered = (id: string) => id !== "linked" && id !== "assignee";
   const option = (id: string, value: string) => labels[id]?.get(value) ?? value;
   const value = (id: string, raw: BackOfficeValue): BackOfficeValue =>
     typeof raw === "string" ? option(id, raw) : Array.isArray(raw) ? raw.map(item => typeof item === "string" ? option(id, item) : item).filter(item => typeof item === "string") : raw;
   return parsed.data.map(view => ({
     ...view,
-    objectId: "tasks",
+    objectId,
     columns: view.columns.filter(id => id !== "linked").map(field),
     widths: Object.fromEntries(Object.entries(view.widths).filter(([id]) => id !== "linked").map(([id, width]) => [field(id), width])),
     filters: Object.fromEntries(Object.entries(view.filters).filter(([id]) => filtered(id)).map(([id, raw]) => [field(id), value(id, raw)])),

@@ -1,4 +1,3 @@
-import { nativeKind,nativeModel } from "./native-model";
 import { displayBackOfficeObject, displayBackOfficeField, backOfficeFieldTypeLabel } from "./labels";
 import { useState } from "react";
 import {
@@ -95,10 +94,9 @@ export function ModelEditor({
     preview: ModelPreview;
   } | null>(null);
   const supported = (type: BackOfficeField["type"]) => orderedListFields || !isOrderedListField(type);
-  const shownObjects = [...model.objects,nativeModel()];
-  const object = shownObjects.find(o => o.id === objectId);
+  const object = model.objects.find(o => o.id === objectId);
   const displayedObject = object && displayBackOfficeObject(object);
-  const editable = canEditModel && !nativeKind(objectId ?? "");
+  const editable = canEditModel;
   const commit = async (next: BackOfficeModel) => {
     setSaving(true);
     setError("");
@@ -335,9 +333,9 @@ export function ModelEditor({
               </Button>
             </div>
           </form>
-          {!nativeKind(object.id) && <div className="bo-form">
+          <div className="bo-form">
             <AccessRuleSettings client={client} team={team} model={model} object={object} onChanged={onRuleChanged} />
-          </div>}
+          </div>
         </>) : object ? (
           <>
             <h3>{t("back_office.relations")}</h3>
@@ -456,7 +454,7 @@ export function ModelEditor({
               <span />
             </div>
             <div className="bo-field-list">
-              {shownObjects
+              {model.objects
                 .filter(
                   (object) =>
                     !isInternalBackOfficeObject(object.id) &&

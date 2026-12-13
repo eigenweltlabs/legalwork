@@ -8,6 +8,6 @@ export const primaryObjectIcons = new Map([
 ]);
 
 export function ObjectIcon({ id, size = 15, className }: { id: string; size?: number; className?: string }) {
-  const Icon = primaryObjectIcons.get(id) ?? (id === "tasks" ? ListTodo : id === "@deadlines" ? CalendarDays : id === "@member" ? UserRound : id === "@directory" ? Link2 : id === "projects" ? FolderOpen : Database);
+  const Icon = primaryObjectIcons.get(id) ?? (id === "tasks" ? ListTodo : id === "calendarEntries" ? CalendarDays : id === "@member" ? UserRound : id === "@directory" ? Link2 : id === "projects" ? FolderOpen : Database);
   return <Icon size={size} className={className} aria-hidden="true" />;
 }

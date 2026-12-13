@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
-import { backOfficeTaskLinkFields, z } from "@legalwork/types/back-office";
+import { backOfficeTaskLinkFields, z, type BackOfficeField } from "@legalwork/types/back-office";
 import type { BackOfficeLinkChanges, LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -10,7 +10,7 @@ import { onSyncPoke } from "../../kernel/sync-events";
 import { ProjectRecordScope, useProjectBackOffice } from "../workspace/project-record-field";
 import { linkRecords } from "./api";
 import { CellEditor } from "./cell-editor";
-import { nativeModel, stringIds, type NativeKind } from "./native-model";
+import { allRecordsTarget, stringIds, type NativeKind } from "./native-model";
 import { BackOfficeTheme } from "./twenty-controls";
 import { useLinkedRecords } from "./record-pages";
 
@@ -32,12 +32,15 @@ export function NativeRecordLinks({ client, kind, sourceId, workspace = "", disa
   const directory = useProjectBackOffice(client);
   const state = directory.data;
   const directoryId = state?.directoryId, userId = state?.permissions.userId;
+  // A task or deadline links to the types of its link fields (Matters, Clients, People, Organisations, those the firm added).
+  // Deadlines link in a directory whose model has calendar entries: not yet at a firm whose server lacks them.
+  const linking = state?.model.objects.find(o => o.id === (kind === "task" ? "tasks" : "calendarEntries") && !o.archived);
   const cache = useQueryClient();
   const [open, setOpen] = useState(false);
   const projectKey = kind === "task" ? "" : workspace;
   const key = ["native-directory", client.baseUrl, directoryId, userId, state?.permissions.replicaId, "source", kind, projectKey, sourceId];
   const links = useQuery({
-    queryKey: key, enabled: Boolean(sourceId && directoryId && userId),
+    queryKey: key, enabled: Boolean(sourceId && directoryId && userId && linking),
     meta: { liveBackOffice: true },
     queryFn: async () => {
       if (!sourceId || !directoryId || !userId) throw new Error(t("back_office.create.unavailable"));
@@ -60,16 +63,13 @@ export function NativeRecordLinks({ client, kind, sourceId, workspace = "", disa
   // The linked records' names, by id.
   const linked = useLinkedRecords(client, state, selected).data;
   const names = useMemo(() => new Map(linked?.map(record => [record.id, String(record.values.name ?? "")])), [linked]);
-  if (!state || !directory.source || !directoryId || !userId) return null;
-  // A task links to the types of its link fields (Matters, Clients, People, Organisations, those the firm added).
-  const linksField = nativeModel().fields.find(f => f.id === "linked")!;
-  const field = kind === "task" ? { ...linksField, options: [...new Set(backOfficeTaskLinkFields(state.model.objects.find(o => o.id === "tasks")).map(f => f.target ?? ""))] } : linksField;
-  // Any member writes a task's links; a deadline's take the directory's edit role.
-  const mayEdit = kind === "task" || state.permissions.edit;
-  const canEdit = !disabled && mayEdit && (!sourceId || links.isSuccess);
+  if (!state || !directory.source || !directoryId || !userId || !linking) return null;
+  const field: BackOfficeField = { id: "linked", label: t("native.linked"), type: "relation", target: allRecordsTarget, multiple: true, protected: true,
+    visibility: "normal", required: false, options: [...new Set(backOfficeTaskLinkFields(linking).map(f => f.target ?? ""))] };
+  // Any member writes the links of a task or deadline.
+  const canEdit = !disabled && (!sourceId || links.isSuccess);
   return <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-    {!mayEdit && <span className="text-muted-foreground">{t("native.linked")}</span>}
-    {mayEdit && <Popover open={open && canEdit} onOpenChange={setOpen}>
+    <Popover open={open && canEdit} onOpenChange={setOpen}>
       <PopoverTrigger render={<Button type="button" variant="outline" size="sm" className="h-8 gap-2 px-2.5 text-xs" disabled={!canEdit} />}>
         <Link2 className="size-3.5 text-muted-foreground" />{t("native.link_records")}
       </PopoverTrigger>
@@ -94,7 +94,7 @@ export function NativeRecordLinks({ client, kind, sourceId, workspace = "", disa
           }} />
         </ProjectRecordScope></BackOfficeTheme>
       </PopoverContent>
-    </Popover>}
+    </Popover>
     {selected.filter(id => names.has(id)).map(id => <span key={id} className="max-w-full truncate rounded-md bg-muted px-2 py-1" title={names.get(id)}>{names.get(id)}</span>)}
     {links.isError && <Button type="button" size="sm" variant="ghost" onClick={() => void links.refetch()}>{t("back_office.history.retry")}</Button>}
   </div>;

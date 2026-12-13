@@ -9,7 +9,6 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 import { toast } from "@/components/ui/sonner";
 import { linkRecords, type BackOfficeDirectory } from "./api";
-import { useNativeRows } from "./native-table";
 import { DirectoryMenu, DirectorySelect } from "./twenty-controls";
 import type { NativeKind } from "./native-model";
 import { queryRecords, recordsPrefix, useDebounced, useRecordSource } from "./record-pages";
@@ -20,7 +19,7 @@ const edge = z.object({
   projectKey: z.string(),
   title: z.string(),
 });
-/** The tasks (by their link fields) and deadlines (by the link table) that link to a record, and a way to link more. */
+/** The tasks and deadlines (calendar entries) that link to a record by their link fields, and a way to link more. */
 export function NativeBacklinks({
   client,
   state,
@@ -32,8 +31,9 @@ export function NativeBacklinks({
   id: string;
   objectId: string;
 }) {
-  // A task links to a record of this type only through a link field for it.
-  const taskLinkable = backOfficeTaskLinkFields(state.model.objects.find((o) => o.id === "tasks")).some((f) => f.target === objectId);
+  // A task or deadline links to a record of this type only through a link field for it.
+  const linkable = (type: string) => backOfficeTaskLinkFields(state.model.objects.find((o) => o.id === type && !o.archived)).some((f) => f.target === objectId);
+  const taskLinkable = linkable("tasks"), deadlineLinkable = linkable("calendarEntries");
   const [open, setOpen] = useState(false),
     [kind, setKind] = useState<NativeKind>(taskLinkable ? "task" : "deadline"),
     [search, setSearch] = useState(""),
@@ -55,16 +55,14 @@ export function NativeBacklinks({
       z.object({ links: z.array(edge) }).parse(await client.backOffice("/native-linked/" + id)).links,
     refetchInterval: 30000,
   });
-  const deadlines = useNativeRows(client, state, "deadline", "", false, open && kind === "deadline");
   const source = useRecordSource(), searched = useDebounced(search.trim());
-  const tasks = useQuery({
-    queryKey: [...(source ? recordsPrefix(source) : []), "linkable-tasks", searched],
-    enabled: Boolean(source) && open && kind === "task",
-    queryFn: ({ signal }) => source ? queryRecords(source, { objectId: "tasks", query: searched, limit: 100 }, signal) : null,
+  const type = kind === "task" ? "tasks" : "calendarEntries";
+  const linkables = useQuery({
+    queryKey: [...(source ? recordsPrefix(source) : []), "linkable", type, searched],
+    enabled: Boolean(source) && open,
+    queryFn: ({ signal }) => source ? queryRecords(source, { objectId: type, query: searched, limit: 100 }, signal) : null,
   });
-  const choices = kind === "task"
-    ? (tasks.data?.records ?? []).map((record) => ({ key: record.id, sourceId: record.id, workspaceId: "", name: String(record.values.name ?? "") }))
-    : (deadlines.isError ? undefined : deadlines.data)?.records.map((r) => ({ key: r.record.id, sourceId: r.sourceId, workspaceId: r.workspaceId, name: String(r.record.values.name) })) ?? [];
+  const choices = (linkables.data?.records ?? []).map((record) => ({ key: record.id, sourceId: record.id, workspaceId: "", name: String(record.values.name ?? "") }));
   const links = query.isError ? [] : query.data ?? [];
   const toggle = async (k: NativeKind, sourceId: string, projectKey: string, add: boolean) => {
     if (busy) return;
@@ -83,7 +81,7 @@ export function NativeBacklinks({
     <div className="bo-native-links">
       <div className="bo-schema-heading">
         <strong>{t("native.linked_work")}</strong>
-        {(state.permissions.edit || taskLinkable) && (
+        {(taskLinkable || deadlineLinkable) && (
           <DirectoryMenu
             type="picker"
             open={open}
@@ -105,9 +103,9 @@ export function NativeBacklinks({
               value={kind}
               onChange={(v) => setKind(v === "deadline" ? "deadline" : "task")}
               options={[
+                // Any member links tasks and deadlines.
                 ...(taskLinkable ? [{ value: "task", label: t("tasks.title") }] : []),
-                // Any member links tasks; deadlines take the directory's edit role.
-                ...(state.permissions.edit ? [{ value: "deadline", label: t("native.deadlines") }] : []),
+                ...(deadlineLinkable ? [{ value: "deadline", label: t("native.deadlines") }] : []),
               ]}
             />
             <Input
@@ -122,12 +120,7 @@ export function NativeBacklinks({
                 .filter((r) => r.name.toLowerCase().includes(search.trim().toLowerCase()))
                 .slice(0, 100)
                 .map((r) => {
-                  const selected = links.some(
-                    (l) =>
-                      l.kind === kind &&
-                      l.sourceId === r.sourceId &&
-                      (kind === "task" || l.projectKey === r.workspaceId),
-                  );
+                  const selected = links.some((l) => l.kind === kind && l.sourceId === r.sourceId);
                   return (
                     <ListItem
                       key={r.key}
@@ -149,24 +142,18 @@ export function NativeBacklinks({
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => {
-              const object = l.kind === "task" ? "tasks" : "@deadlines",
-                record = l.kind === "task" ? l.sourceId : l.kind + JSON.stringify([l.projectKey, l.sourceId]);
-              navigate("/back-office/" + object + "?record=" + encodeURIComponent(record));
-            }}
+            onClick={() => navigate("/back-office/" + (l.kind === "task" ? "tasks" : "calendarEntries") + "?record=" + encodeURIComponent(l.sourceId))}
           >
             {l.title}
           </Button>
-          {(l.kind === "task" || state.permissions.edit) && (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              aria-label={t("common.remove") + ": " + l.title}
-              startIcon={<X size={12} />}
-              onClick={() => void toggle(l.kind, l.sourceId, l.projectKey, false)}
-            />
-          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            aria-label={t("common.remove") + ": " + l.title}
+            startIcon={<X size={12} />}
+            onClick={() => void toggle(l.kind, l.sourceId, l.projectKey, false)}
+          />
         </div>
       ))}
     </div>
