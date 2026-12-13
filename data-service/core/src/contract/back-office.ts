@@ -163,6 +163,15 @@ export const BackOfficeValueSchema = z.union([
   }),
   z.null(),
 ]);
+/** An amount as LegalWork reads it (packages/types back-office-money.ts), for the record query's totals; the firm stores hundredths. */
+export const BackOfficeMoneySchema = z.object({
+  amountMinor: z.number().int().safe(),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  exactAmount: z.object({ amountMinor: z.number().int().safe(), minorUnitScale: z.literal([1, 10, 100, 1000, 10000]) }).optional(),
+}).refine(value => !value.exactAmount || value.amountMinor === (value.exactAmount.minorUnitScale < 100
+  ? value.exactAmount.amountMinor * (100 / value.exactAmount.minorUnitScale) : Math.round(value.exactAmount.amountMinor / (value.exactAmount.minorUnitScale / 100))), {
+  message: "The legacy amount must match the rounded exact amount.",
+});
 /** An amount as LegalWork's table shows and sorts it (packages/types back-office-money.ts; the firm keeps hundredths). */
 type Money = { amountMinor: number; exactAmount?: { amountMinor: number; minorUnitScale: number } };
 export function backOfficeMajorAmount(value: Money): number {

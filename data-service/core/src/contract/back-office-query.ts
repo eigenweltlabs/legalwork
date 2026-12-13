@@ -6,15 +6,20 @@
 import { z } from "zod";
 import {
   BackOfficeFilesSchema,
+  BackOfficeFilterConditionSchema,
   BackOfficeFilterCriteriaSchema,
+  BackOfficeMoneySchema,
   BackOfficeRecordSchema,
   BackOfficeValueSchema,
   backOfficeFilterError,
   backOfficeMajorAmount,
   backOfficeViewFilters,
   compareBackOfficeMoney,
+  compileBackOfficeFilters,
   type BackOfficeField,
+  type BackOfficeFilterCondition,
   type BackOfficeObject,
+  type BackOfficeRecord,
   type BackOfficeValue,
 } from "./back-office.ts";
 
@@ -26,6 +31,9 @@ export const BACK_OFFICE_QUERY_MAX = 200;
  * A query names one type. `query`, `filters` and `filterCriteria` mean what they mean on a
  * saved view; `sortField`/`sortDirection` sort as the table does (ties by id); `ids` keeps
  * only those records; `groupField` (a select or single relation) also counts per value.
+ * `and`: conditions that hold besides the filters, whatever their mode (a board's column, a
+ * calendar's range); `createdAt`/`updatedAt` there are the record's own dates (gt/gte/lt/lte).
+ * `sumFields`: currency fields to total over every matching record (a table's footer).
  */
 export const BackOfficeRecordQuerySchema = z.object({
   objectId: identifier,
@@ -37,6 +45,8 @@ export const BackOfficeRecordQuerySchema = z.object({
   sortDirection: z.enum(["asc", "desc"]).default("asc"),
   ids: z.array(z.string().uuid()).min(1).max(1000).optional(),
   groupField: identifier.nullable().default(null),
+  and: z.array(BackOfficeFilterConditionSchema).max(4).default([]),
+  sumFields: z.array(identifier).max(20).default([]),
   limit: z.number().int().min(1).max(BACK_OFFICE_QUERY_MAX).default(BACK_OFFICE_QUERY_LIMIT),
   cursor: z.string().min(1).max(100_000).nullable().default(null),
 }).strict();
@@ -60,6 +70,8 @@ export const BackOfficeRecordPageSchema = z.object({
   nextCursor: z.string().nullable(),
   /** With `groupField`: matching records per value (`null`: none). */
   groups: z.array(z.object({ value: z.string().nullable(), count: z.number().int().nonnegative() })).optional(),
+  /** With `sumFields`: per field and currency, the total (major units) over every matching record. */
+  sums: z.array(z.object({ fieldId: identifier, currency: z.string(), amount: z.number() })).optional(),
 });
 export type BackOfficeRecordPage = z.infer<typeof BackOfficeRecordPageSchema>;
 
@@ -78,11 +90,39 @@ export function backOfficeQueryError(object: BackOfficeObject, query: BackOffice
   if (error) return error;
   if (criteria.conditions.some(condition => !allowed(field(condition.fieldId), finance))) return "A filter uses an unavailable field.";
   if (!allowed(field(query.sortField), finance)) return "Sort by an available field.";
+  const dates = query.and.filter(condition => backOfficeRecordDate(object, condition.fieldId));
+  if (dates.some(condition => !["gt", "gte", "lt", "lte"].includes(condition.operator) || typeof condition.values[0] !== "string" || !Number.isFinite(Date.parse(condition.values[0]))))
+    return "Compare a record's dates with a date and time.";
+  const and = { mode: "all" as const, conditions: query.and.filter(condition => !dates.includes(condition)) };
+  const andError = backOfficeFilterError(object, and);
+  if (andError) return andError;
+  if (and.conditions.some(condition => !allowed(field(condition.fieldId), finance))) return "A filter uses an unavailable field.";
+  if (query.sumFields.some(id => { const sum = field(id); return !allowed(sum, finance) || sum.type !== "currency"; })) return "Total an available currency field.";
   if (query.groupField !== null) {
     const group = field(query.groupField);
     if (!allowed(group, finance) || !(group.type === "select" || group.type === "relation" && !group.multiple)) return "Group by an available select or single relation field.";
   }
   return null;
+}
+
+/** `createdAt`/`updatedAt` in `and`: the record's own dates, unless the type has a field of that id. */
+export const backOfficeRecordDate = (object: BackOfficeObject, fieldId: string) =>
+  (fieldId === "createdAt" || fieldId === "updatedAt") && !object.fields.some(field => field.id === fieldId);
+const dateComparisons = { gt: (a: number, b: number) => a > b, gte: (a: number, b: number) => a >= b, lt: (a: number, b: number) => a < b, lte: (a: number, b: number) => a <= b };
+/** Whether a record's own dates hold the query's date conditions (`and` on createdAt/updatedAt). */
+export function backOfficeRecordDatesMatch(conditions: readonly BackOfficeFilterCondition[], dates: { createdAt: string; updatedAt: string }) {
+  return conditions.every(condition => {
+    const compare = condition.operator in dateComparisons ? dateComparisons[condition.operator as keyof typeof dateComparisons] : undefined;
+    const actual = Date.parse(condition.fieldId === "createdAt" ? dates.createdAt : dates.updatedAt);
+    return compare !== undefined && compare(actual, Date.parse(String(condition.values[0])));
+  });
+}
+/** The query's `and` as one test of a record (the table's own filter for fields, the record's dates). */
+export function backOfficeQueryAnd(object: BackOfficeObject, query: Pick<BackOfficeRecordQuery, "and">) {
+  const dates = query.and.filter(condition => backOfficeRecordDate(object, condition.fieldId));
+  const fields = query.and.filter(condition => !dates.includes(condition));
+  const matches = fields.length ? compileBackOfficeFilters(object, { mode: "all", conditions: fields }) : null;
+  return (record: BackOfficeRecord) => (!matches || matches(record)) && backOfficeRecordDatesMatch(dates, record);
 }
 
 /**
@@ -140,7 +180,8 @@ export function backOfficeQueryOrder(collator: Intl.Collator, direction: "asc" |
  */
 export function backOfficeQueryFingerprint(query: BackOfficeRecordQuery, reader: unknown, modelRevision: number) {
   const { limit: _limit, cursor: _cursor, ids, ...rest } = query;
-  return JSON.stringify([1, rest.objectId, rest.archived, rest.query, backOfficeQueryFilters(rest), rest.sortField, rest.sortDirection, ids ? [...ids].sort() : null, rest.groupField, reader, modelRevision]);
+  return JSON.stringify([1, rest.objectId, rest.archived, rest.query, backOfficeQueryFilters(rest), rest.sortField, rest.sortDirection, ids ? [...ids].sort() : null, rest.groupField, reader, modelRevision,
+    ...rest.and.length ? [rest.and] : []]);
 }
 const CursorSchema = z.object({ v: z.literal(1), f: z.string(), k: BackOfficeSortKeySchema, id: z.string().uuid() });
 const toBase64Url = (text: string) => {
@@ -172,12 +213,25 @@ export class BackOfficeQueryPager {
   total = 0;
   private readonly rows: Ranked[] = [];
   private readonly groups = new Map<string | null, number>();
+  /** Per field and currency: the total at the largest minor-unit scale seen. */
+  private readonly sums = new Map<string, { fieldId: string; currency: string; total: bigint; scale: number }>();
   private readonly order: (a: Ranked, b: Ranked) => number;
   constructor(private readonly query: BackOfficeRecordQuery, collator: Intl.Collator, private readonly after: Ranked | null) {
     this.order = backOfficeQueryOrder(collator, query.sortDirection);
   }
-  add(id: string, key: BackOfficeSortKey, group?: unknown) {
+  /** `values`: the record's readable values, for `sumFields`. */
+  add(id: string, key: BackOfficeSortKey, group?: unknown, values?: Record<string, BackOfficeValue>) {
     this.total++;
+    for (const fieldId of this.query.sumFields) {
+      const money = BackOfficeMoneySchema.safeParse(values?.[fieldId]);
+      if (!money.success) continue;
+      const scale = money.data.exactAmount?.minorUnitScale ?? 100, amount = BigInt(money.data.exactAmount?.amountMinor ?? money.data.amountMinor);
+      const name = JSON.stringify([fieldId, money.data.currency]);
+      const sum = this.sums.get(name) ?? { fieldId, currency: money.data.currency, total: 0n, scale };
+      if (scale > sum.scale) { sum.total *= BigInt(scale / sum.scale); sum.scale = scale; }
+      sum.total += amount * BigInt(sum.scale / scale);
+      this.sums.set(name, sum);
+    }
     if (this.query.groupField !== null) {
       const value = typeof group === "string" && group ? group : group ? undefined : null;
       if (value !== undefined) this.groups.set(value, (this.groups.get(value) ?? 0) + 1);
@@ -204,6 +258,8 @@ export class BackOfficeQueryPager {
       last: more ? rows[rows.length - 1] : null,
       groups: this.query.groupField === null ? undefined
         : [...this.groups].map(([value, count]) => ({ value, count })).sort((a, b) => a.value === null ? 1 : b.value === null ? -1 : a.value < b.value ? -1 : 1),
+      sums: this.query.sumFields.length ? [...this.sums.values()].sort((a, b) => a.fieldId < b.fieldId ? -1 : a.fieldId > b.fieldId ? 1 : a.currency < b.currency ? -1 : 1)
+        .map(sum => ({ fieldId: sum.fieldId, currency: sum.currency, amount: Number(sum.total) / sum.scale })) : undefined,
     };
   }
 }

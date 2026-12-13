@@ -2168,7 +2168,8 @@ describe("Back Office access at the firm", () => {
       const address = served.address();
       try {
         if (!address || typeof address === "string") throw new Error("not listening");
-        const fixture = fileURLToPath(new URL(`../../../../apps/server/src/back-office/${file}`, import.meta.url));
+        // A fixture of LegalWork's (apps/server/src/back-office) by name, or this service's own by relative path.
+        const fixture = fileURLToPath(new URL(file.startsWith("./") ? file : `../../../../apps/server/src/back-office/${file}`, import.meta.url));
         const child = spawn(process.env.BUN ?? "bun", [fixture], { cwd: fileURLToPath(new URL("../../../../apps/server", import.meta.url)), stdio: ["pipe", "inherit", "inherit"] });
         child.stdin.end(JSON.stringify({ url: `http://127.0.0.1:${address.port}`, orgId, admin, member, third, tokens: Object.fromEntries(everyone.map((user, index) => [user, tokens[index]])), ...settings }));
         expect(await new Promise((resolve) => child.on("exit", resolve))).toBe(0);
@@ -2183,6 +2184,10 @@ describe("Back Office access at the firm", () => {
 
     it("answers the record query, page by page, as LegalWork's table shows what the firm serves each member (apps/server record-query.fixture.ts)", async () => {
       await runFixture("record-query.fixture.ts", { seeds: 4 });
+    }, 600_000);
+
+    it("answers `and` and totals, page by page, as LegalWork's table does (record-query-and.fixture.ts)", async () => {
+      await runFixture("./record-query-and.fixture.ts", { seeds: 2 });
     }, 600_000);
 
     // About 100,000 records (RECORD_QUERY_SCALE scales them); only when asked for.

@@ -18,6 +18,8 @@ import {
   backOfficeQueryError,
   backOfficeQueryFilters,
   backOfficeQueryFingerprint,
+  backOfficeRecordDate,
+  backOfficeRecordDatesMatch,
   backOfficeRelationIds,
   backOfficeSearchMatches,
   backOfficeSearchTerm,
@@ -73,12 +75,15 @@ function readable(caller: DataCaller, scope: SQL, { columns = sql``, record = fa
     WHERE a.org_id = ${sql.raw(alias)}.org_id AND a.record_id = ${sql.raw(alias)}.record_id AND (a.kind = 'firm' OR a.kind = 'user' AND a.principal_id = ${caller.userId}) LIMIT 1) IS NOT NULL)`;
   const parent = sql`(SELECT 1 FROM back_office_record_index p WHERE p.org_id = i.org_id AND p.record_id = i.parent_id AND ${direct("p")} AND p.matter IS NULL LIMIT 1) IS NOT NULL`;
   return sql`SELECT i.record_id AS id, (i.object_id <> 'timeEntries' AND i.direct AND (i.matter IS NULL OR ${parent})) AS decided${columns}
-    FROM (SELECT i.org_id, i.record_id, i.object_id, i.owner_id, i.archived_at, i.follows, i.matter, i.name_value, ${direct("i")} AS direct,
+    FROM (SELECT i.org_id, i.record_id, i.object_id, i.owner_id, i.created_at, i.updated_at, i.archived_at, i.follows, i.matter, i.name_value, ${direct("i")} AS direct,
         CASE WHEN i.matter ~ ${UUID} THEN i.matter::uuid END AS parent_id
       FROM back_office_record_index i WHERE ${scope} OFFSET 0) i
     ${record ? sql`JOIN back_office_records r ON r.org_id = i.org_id AND r.id = i.record_id` : sql``}
     WHERE ${sql.join([sql`i.object_id NOT IN (${INTERNAL}) AND (i.direct OR i.follows)`, ...filters], sql` AND `)}`;
 }
+
+/** An index date (timestamptz) as the record's ISO string compares; none as no date. */
+const indexDate = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
 
 const comparisons: Partial<Record<BackOfficeFilterCondition["operator"], string>> = { gt: ">", gte: ">=", lt: "<", lte: "<=" };
 /** A condition SQL says exactly (compileBackOfficeFilters), or null: it runs on the record. */
@@ -160,12 +165,19 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   const conditions = criteria.conditions.map(condition => ({ condition, sql: sqlCondition(fields.get(condition.fieldId)!, condition) }));
   const inSql = criteria.mode === "all" ? conditions.filter(item => item.sql) : conditions.every(item => item.sql) ? conditions : [];
   const inRecord = conditions.filter(item => !inSql.includes(item)).map(item => item.condition);
-  const filter = inRecord.length ? compileBackOfficeFilters(object, { mode: criteria.mode, conditions: inRecord }) : null;
+  // `and`: besides the filters, always all of them; the record's own dates come from the index.
+  const dates = query.and.filter(condition => backOfficeRecordDate(object, condition.fieldId));
+  const required = query.and.filter(condition => !dates.includes(condition)).map(condition => ({ condition, sql: sqlCondition(fields.get(condition.fieldId)!, condition) }));
+  const requiredInRecord = required.filter(item => !item.sql).map(item => item.condition);
+  const matches = inRecord.length ? compileBackOfficeFilters(object, { mode: criteria.mode, conditions: inRecord }) : null;
+  const also = requiredInRecord.length ? compileBackOfficeFilters(object, { mode: "all", conditions: requiredInRecord }) : null;
+  const filter = matches || also ? (record: BackOfficeRecord) => (!matches || matches(record)) && (!also || also(record)) : null;
   const term = backOfficeSearchTerm(query.query);
   const sortField = fields.get(query.sortField)!;
   const scope = sql.join([sql`i.org_id = ${caller.orgId} AND i.object_id = ${object.id} AND (i.archived_at IS NOT NULL) = ${query.archived}::boolean`,
     ...(query.ids ? [sql`i.record_id = ANY(${sql.param(query.ids)}::uuid[])`] : [])], sql` AND `);
-  const filters = inSql.length ? [sql`(${sql.join(inSql.flatMap(item => item.sql ?? []), sql.raw(criteria.mode === "all" ? " AND " : " OR "))})`] : [];
+  const filters = [...inSql.length ? [sql`(${sql.join(inSql.flatMap(item => item.sql ?? []), sql.raw(criteria.mode === "all" ? " AND " : " OR "))})`] : [],
+    ...required.flatMap(item => item.sql ? [item.sql] : [])];
   const names = new Map<string, BackOfficeValue | undefined>();
   const shown = (objectId: string, archived: boolean) => model.objects.some(item => item.id === objectId && !item.archived) && (!archived || query.archived && objectId === object.id);
   const resolve = async (records: readonly { values: Record<string, BackOfficeValue> }[], relations: BackOfficeField[]) => {
@@ -194,21 +206,22 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   const display = (values: Record<string, BackOfficeValue>, fieldId: string) => backOfficeDisplay(fields.get(fieldId), values[fieldId], id => names.get(id));
   const relations = object.fields.filter(field => field.type === "relation");
   const pager = new BackOfficeQueryPager(query, backOfficeCollator(), after);
-  const everything = Boolean(term || filter);
+  const everything = Boolean(term || filter || query.sumFields.length);
   const add = async (candidates: { id: string; values: Record<string, BackOfficeValue> }[]) => {
     await resolve(candidates, term ? relations : sortField.type === "relation" ? [sortField] : []);
     for (const row of candidates) {
       if (term && !backOfficeSearchMatches(object, term, id => display(row.values, id))) continue;
-      pager.add(row.id, backOfficeSortKey(display(row.values, sortField.id), row.values[sortField.id]), query.groupField && row.values[query.groupField]);
+      pager.add(row.id, backOfficeSortKey(display(row.values, sortField.id), row.values[sortField.id]), query.groupField && row.values[query.groupField], row.values);
     }
   };
   // The type's candidates in one statement, decided on the index; a decided row keeps only its sort and group values
   // (the name from the index). The JSON is read, by id in batches, only for the search, a filter SQL does not say, and
   // the rows the firm decides as it serves them.
   const value = (fieldId: string) => sql`r.data->'values'->${fieldId}::text`;
-  const record = inSql.length > 0 || !everything && (sortField.id !== "name" || query.groupField !== null);
+  const record = filters.length > 0 || !everything && (sortField.id !== "name" || query.groupField !== null);
   const rows = (await tx.execute(readable(caller, scope, { record, filters,
-    columns: everything ? sql`` : sql`, ${sortField.id === "name" ? sql`i.name_value` : value(sortField.id)} AS sortv, ${query.groupField ? value(query.groupField) : sql`NULL`} AS groupv` }))).rows;
+    columns: sql`, i.created_at AS createdv, i.updated_at AS updatedv${everything ? sql`` : sql`, ${sortField.id === "name" ? sql`i.name_value` : value(sortField.id)} AS sortv, ${query.groupField ? value(query.groupField) : sql`NULL`} AS groupv`}` }))).rows
+    .filter(row => !dates.length || backOfficeRecordDatesMatch(dates, { createdAt: indexDate(row.createdv), updatedAt: indexDate(row.updatedv) }));
   const decided: { id: string; values: Record<string, BackOfficeValue> }[] = [], read: string[] = [];
   for (const row of rows) {
     const id = String(row.id);
@@ -243,6 +256,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
     total: pager.total,
     nextCursor: page.last && backOfficeQueryCursor(fingerprint, page.last),
     ...(page.groups ? { groups: page.groups } : {}),
+    ...(page.sums ? { sums: page.sums } : {}),
   };
 }
 
