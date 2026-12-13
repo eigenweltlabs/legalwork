@@ -10,6 +10,7 @@ import { firstSyncStatus, assignLocalRecords, localDirectoryRows, editLocalCopy,
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
+import { queryBackOfficeRecords } from "./record-query.js";
 import { projectFilePath } from "../project-file-schema.js";
 import { projectBackOfficeReferences, projectReferenceDirectory } from "./project-references.js";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -254,6 +255,11 @@ export function registerBackOfficeRoutes(options: {
       return !target || !store.canRead(scope, target, actor, model);
     });
     return result;
+  }, true);
+  // One page of one type, filtered, searched and sorted (docs/back-office.md, "Record query").
+  route("POST", "/query", async (ctx, store, { scope, actor }) => {
+    if (scope !== "local") scheduleBackOfficeSync(options.config);
+    return queryBackOfficeRecords(store, scope, actor, await input(ctx));
   }, true);
   route("GET", "/record-page", async (ctx, store, {scope, actor, app}) => {
     const ids = z.array(z.string().uuid()).min(1).max(100).parse(ctx.url.searchParams.get("ids")?.split(","));

@@ -2,7 +2,8 @@ import { useTimeEntryRemoval } from "./time-entry-removal";
 import { TimeDurationOptions, useTimeDurationFormat } from "./time-duration-controls";
 import { formatTimeDuration } from "./time-duration";
 import { RecordSearchFilters, RecordFilterChips } from "./record-search-filters";
-import { BackOfficeFilesSchema, backOfficeMajorAmount, backOfficeViewFilters, compareBackOfficeMoney, compileBackOfficeFilters, sumBackOfficeMoney } from "@legalwork/types/back-office";
+import { backOfficeViewFilters, compileBackOfficeFilters, sumBackOfficeMoney } from "@legalwork/types/back-office";
+import { backOfficeCollator, backOfficeDisplay, backOfficeSearchMatches, backOfficeSearchTerm, compareBackOfficeDisplay } from "@legalwork/types/back-office-query";
 import { backOfficeViewLabel, backOfficeIconLabel } from "./labels";
 import { toast } from "@/components/ui/sonner";
 import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
@@ -287,46 +288,26 @@ export function RecordGrid({
   }, [records, object.id, archived, localRows, localIds, draft]);
   const recordById = useMemo(() => new Map(records.map(record => [record.id, record])), [records]);
   const fieldById = useMemo(() => new Map(object.fields.map(field => [field.id, field])), [object]);
-  const display = useCallback((record: BackOfficeRecord, id: string) => {
-    const value = sheet?.fieldValue ? sheet.fieldValue(record, id) : record.values[id],
-      field = fieldById.get(id);
-    if (field?.type === "linkList" && Array.isArray(value))
-      return value.map(item => typeof item === "object" && "url" in item ? item.label + " " + item.url : "").join(" ");
-    if (field?.type === "file") {
-      const files = BackOfficeFilesSchema.safeParse(value);
-      return files.success ? files.data.map((file) => file.name).join(" ") : "";
-    }
-    if (field?.type === "relation")
-      return (Array.isArray(value) ? value : [value])
-        .map(
-          (id) => typeof id === "string" ? recordById.get(id)?.values.name ?? "" : "",
-        )
-        .join(" ");
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-      ? backOfficeMajorAmount(value)
-      : String(value ?? "");
-  }, [fieldById, recordById, sheet]);
+  const display = useCallback((record: BackOfficeRecord, id: string) =>
+    backOfficeDisplay(fieldById.get(id), sheet?.fieldValue ? sheet.fieldValue(record, id) : record.values[id], id => recordById.get(id)?.values.name),
+  [fieldById, recordById, sheet]);
   const searchRows = useMemo(() => {
-    const term = query.trim().toLocaleLowerCase();
+    const term = backOfficeSearchTerm(query);
     if (!term) return own;
-    return own.filter(record => record.id === sheet?.blankId || object.fields.some(field =>
-      String(display(record, field.id)).toLocaleLowerCase().includes(term)));
+    return own.filter(record => record.id === sheet?.blankId || backOfficeSearchMatches(object, term, id => display(record, id)));
   }, [own, query, object, display, sheet?.blankId]);
   const fieldValue = sheet?.fieldValue;
   const filterRecord = useMemo(() => fieldValue ? (record: BackOfficeRecord) => ({
     ...record, values: Object.fromEntries(object.fields.map(({ id }) => [id, fieldValue(record, id) ?? null])),
   }) : undefined, [fieldValue, object]);
-  const collator = useMemo(() => new Intl.Collator(undefined, { numeric: true }), []);
+  const collator = useMemo(backOfficeCollator, []);
   const rows = useMemo(() => {
     const matches = compileBackOfficeFilters(object, filters);
     return searchRows.filter(record => record.id === sheet?.blankId || !filters.conditions.length
       || matches(filterRecord ? filterRecord(record) : record)).sort((a, b) => {
       if (a.id === sheet?.blankId) return 1;
       if (b.id === sheet?.blankId) return -1;
-      const left = display(a, sort.field), right = display(b, sort.field);
-      const leftValue = a.values[sort.field], rightValue = b.values[sort.field];
-      const order = leftValue && typeof leftValue === "object" && !Array.isArray(leftValue) && rightValue && typeof rightValue === "object" && !Array.isArray(rightValue)
-        ? compareBackOfficeMoney(leftValue, rightValue) : collator.compare(String(left), String(right));
+      const order = compareBackOfficeDisplay(collator, display(a, sort.field), display(b, sort.field), a.values[sort.field], b.values[sort.field]);
       return sort.direction === "asc" ? order : -order;
     });
   }, [searchRows, object, filters, sort, collator, display, sheet, filterRecord]);

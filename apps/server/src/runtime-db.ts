@@ -17,6 +17,8 @@ export type SqliteHandle = {
   run: (sql: string, params?: SqlValue[]) => void;
   all: (sql: string, params?: SqlValue[]) => Row[];
   get: (sql: string, params?: SqlValue[]) => Row | undefined;
+  /** Rows one at a time, for reads that must not hold a whole result. */
+  iterate: (sql: string, params?: SqlValue[]) => Iterable<Row>;
   exec: (sql: string) => void;
 };
 
@@ -31,6 +33,7 @@ export async function openSqlite(path: string): Promise<SqliteHandle> {
       },
       all: (sql, params = []) => db.query(sql).all(...params) as Row[],
       get: (sql, params = []) => (db.query(sql).get(...params) as Row | null) ?? undefined,
+      iterate: (sql, params = []) => db.query(sql).iterate(...params) as Iterable<Row>,
       exec: (sql) => {
         db.exec(sql);
       },
@@ -45,6 +48,7 @@ export async function openSqlite(path: string): Promise<SqliteHandle> {
     },
     all: (sql, params = []) => db.prepare(sql).all(...params) as Row[],
     get: (sql, params = []) => db.prepare(sql).get(...params) as Row | undefined,
+    iterate: (sql, params = []) => db.prepare(sql).iterate(...params) as Iterable<Row>,
     exec: (sql) => {
       db.exec(sql);
     },

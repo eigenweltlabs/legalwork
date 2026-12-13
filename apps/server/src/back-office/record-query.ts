@@ -1,0 +1,228 @@
+// The record query on this computer (docs/back-office.md, "Record query"): a page of one
+// type for one reader, from the record index, as the table filters, searches and sorts.
+// SQL decides the type, the archive, the ids, who may read (where the entries alone tell)
+// and the filters it can say exactly; the rest runs on each candidate as one stream, with
+// only the page kept (BackOfficeQueryPager).
+import { createHash } from "node:crypto";
+import { ApiError } from "../errors.js";
+import type { SqlValue } from "../runtime-db.js";
+import type { BackOfficeStore } from "./store.js";
+import {
+  BackOfficeQueryPager,
+  BackOfficeRecordQuerySchema,
+  backOfficeCollator,
+  backOfficeDisplay,
+  backOfficeQueryCursor,
+  backOfficeQueryError,
+  backOfficeQueryFilters,
+  backOfficeQueryFingerprint,
+  backOfficeRelationIds,
+  backOfficeSearchMatches,
+  backOfficeSearchTerm,
+  backOfficeSortKey,
+  compileBackOfficeFilters,
+  isInternalBackOfficeObject,
+  readBackOfficeQueryCursor,
+  readableBackOfficeRecord,
+  type BackOfficeActor,
+  type BackOfficeField,
+  type BackOfficeFilterCondition,
+  type BackOfficeModel,
+  type BackOfficeObject,
+  type BackOfficeRecord,
+  type BackOfficeRecordPage,
+  type BackOfficeRecordQuery,
+  type BackOfficeValue,
+} from "./schema.js";
+
+type Fragment = { sql: string; params: SqlValue[] };
+const sql = (text: string, ...params: SqlValue[]): Fragment => ({ sql: text, params });
+const join = (parts: Fragment[], separator: string): Fragment => ({ sql: parts.map(part => part.sql).join(separator), params: parts.flatMap(part => part.params) });
+const path = (fieldId: string) => `$.values."${fieldId}"`;
+const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
+
+/** Rows are the store's own JSON, written through its schema: read without parsing them again. */
+function isStoredRecord(value: unknown): value is BackOfficeRecord {
+  return typeof value === "object" && value !== null && "id" in value && typeof value.id === "string" && "objectId" in value && "ownerId" in value
+    && "values" in value && typeof value.values === "object" && value.values !== null;
+}
+
+/**
+ * Who may read, as far as a record's own index rows tell (backOfficeRecordRole): `candidate`
+ * leaves out only records nobody but a follower could read and the actor cannot follow into
+ * (no entry, not the owner, not following, or billing); `decided` are readable for sure: a
+ * direct entry and no matter, or a matter the actor reads the same way. Every other candidate
+ * is decided by the store (canRead).
+ */
+function access(actor: BackOfficeActor, index = "i", record = "r") {
+  const billing = (alias: string) => actor.finance ? sql("1")
+    : sql(`(${alias}.object_id NOT IN (${BILLING_OBJECTS.map(id => `'${id}'`).join(",")}) AND (${alias}.object_id<>'timeEntries' OR ${alias}.owner_id=?))`, actor.userId);
+  const direct = (alias: string) => sql(`(${alias}.owner_id=? OR EXISTS (SELECT 1 FROM bo_record_access a WHERE a.scope=${alias}.scope AND a.record_id=${alias}.record_id
+    AND (a.kind='firm' OR a.kind='user' AND a.principal_id=?)))`, actor.userId, actor.userId);
+  const matter = (alias: string) => `CASE WHEN json_type(${alias}.data,'$.values.matter')='text' AND json_extract(${alias}.data,'$.values.matter')<>${alias}.id THEN json_extract(${alias}.data,'$.values.matter') END`;
+  const candidate = join([billing(index), sql("AND ("), direct(index), sql(`OR ${index}.follows=1)`)], " ");
+  const decided = join([direct(index), sql(`AND (${matter(record)} IS NULL OR EXISTS (SELECT 1 FROM bo_record_index p JOIN bo_records pr ON pr.scope=p.scope AND pr.id=p.record_id
+    WHERE p.scope=${index}.scope AND p.record_id=${matter(record)} AND`), billing("p"), sql("AND"), direct("p"), sql(`AND ${matter("pr")} IS NULL))`)], " ");
+  return { candidate, decided };
+}
+
+const comparisons: Partial<Record<BackOfficeFilterCondition["operator"], string>> = { gt: ">", gte: ">=", lt: "<", lte: "<=" };
+/** A condition SQL says exactly (compileBackOfficeFilters), or null: it runs on the record. */
+function sqlCondition(field: BackOfficeField, condition: BackOfficeFilterCondition): Fragment | null {
+  const at = path(field.id), type = `json_type(r.data,?)`, value = `json_extract(r.data,?)`;
+  const empty = sql(`(${type} IS NULL OR ${type}='null' OR (${type}='text' AND ${value}='') OR (${type}='array' AND json_array_length(r.data,?)=0))`, at, at, at, at, at, at);
+  if (condition.operator === "empty") return empty;
+  if (condition.operator === "not_empty") return join([sql("NOT"), empty], " ");
+  const equality = ["number", "date", "boolean", "select", "multiselect"].includes(field.type);
+  if ((condition.operator === "is" || condition.operator === "is_not") && (field.type === "relation" || equality)) {
+    const found = field.type === "relation"
+      ? sql(`EXISTS (SELECT 1 FROM bo_record_relations l WHERE l.scope=r.scope AND l.record_id=r.id AND l.field_id=? AND l.target_id IN (SELECT value FROM json_each(?)))`,
+        field.id, JSON.stringify(condition.values))
+      : join([sql(`(${type}<>'object' AND EXISTS (SELECT 1 FROM json_each(r.data,?) e WHERE`, at, at), join(condition.values.map(expected =>
+        typeof expected === "boolean" ? sql(`e.type=?`, expected ? "true" : "false")
+          : typeof expected === "number" ? sql(`(e.type IN ('integer','real') AND e.value=?)`, expected)
+            : typeof expected === "string" ? sql(`(e.type='text' AND e.value=?)`, expected) : sql("0")), " OR "), sql("))")], " ");
+    return condition.operator === "is" ? found : join([sql("NOT"), empty, sql("AND NOT"), found], " ");
+  }
+  const compare = comparisons[condition.operator];
+  const expected = condition.values[0];
+  if (compare && (field.type === "number" && typeof expected === "number" || field.type === "date" && typeof expected === "string"))
+    return sql(`(${type} IN (${typeof expected === "number" ? "'integer','real'" : "'text'"}) AND ${value}${compare}?)`, at, at, expected);
+  return null;
+}
+
+/** The records of these ids this actor may read, as this computer holds them (not trimmed). */
+export function readableRecords(store: BackOfficeStore, scope: string, actor: BackOfficeActor, model: BackOfficeModel, ids: Iterable<string>) {
+  const found = new Map<string, BackOfficeRecord>(), all = [...new Set(ids)];
+  const { candidate, decided } = access(actor);
+  for (let start = 0; start < all.length; start += 500) {
+    const query = join([sql("SELECT"), decided, sql(`AS decided, r.data FROM bo_record_index i JOIN bo_records r ON r.scope=i.scope AND r.id=i.record_id
+      WHERE i.scope=? AND i.record_id IN (SELECT value FROM json_each(?)) AND`, scope, JSON.stringify(all.slice(start, start + 500))), candidate], " ");
+    for (const row of store.db.all(query.sql, query.params)) {
+      const record: unknown = JSON.parse(String(row.data));
+      if (isStoredRecord(record) && (Number(row.decided) || store.canRead(scope, record, actor, model))) found.set(record.id, record);
+    }
+  }
+  return found;
+}
+
+/** The type a query may read, or why not. */
+export function queryObject(model: BackOfficeModel, actor: BackOfficeActor, objectId: string) {
+  const object = model.objects.find(item => item.id === objectId && !item.archived);
+  if (!object || isInternalBackOfficeObject(object.id) || (!actor.finance && BILLING_OBJECTS.includes(object.id)))
+    throw new ApiError(403, "back_office_object_unavailable", "This record type is unavailable.");
+  return object;
+}
+
+/** What a page's rows link to: the readable records (id, type, title) and the ids the reader may not read. */
+export function pageLinks(store: BackOfficeStore, scope: string, actor: BackOfficeActor, model: BackOfficeModel, object: BackOfficeObject, records: readonly BackOfficeRecord[]) {
+  const fields = object.fields.filter(field => field.type === "relation" && field.target && !field.target.startsWith("@"));
+  const ids = new Set(records.flatMap(record => fields.flatMap(field => backOfficeRelationIds(record.values[field.id]))));
+  const readable = readableRecords(store, scope, actor, model, ids);
+  const links: BackOfficeRecordPage["links"] = [], restricted: string[] = [];
+  for (const id of ids) {
+    const record = readable.get(id), type = record && model.objects.find(item => item.id === record.objectId && !item.archived);
+    if (!record) restricted.push(id);
+    else if (type) {
+      const name = readableBackOfficeRecord(record, type, actor).values.name;
+      links.push({ id, objectId: record.objectId, title: typeof name === "string" ? name : "", ...(record.archivedAt ? { archived: true as const } : {}) });
+    }
+  }
+  return { links, restricted };
+}
+
+/**
+ * A page of `input` (BackOfficeRecordQuerySchema) for this actor. The pages of a query put
+ * together are exactly: every record of the type the actor may read (store.records), filtered,
+ * searched and sorted as the record table does, ties by id.
+ */
+export function queryBackOfficeRecords(store: BackOfficeStore, scope: string, actor: BackOfficeActor, input: unknown): BackOfficeRecordPage {
+  const query = BackOfficeRecordQuerySchema.parse(input);
+  const model = store.model(scope), object = queryObject(model, actor, query.objectId);
+  const error = backOfficeQueryError(object, query, actor.finance);
+  if (error) throw new ApiError(400, "back_office_query", error);
+  const fingerprint = createHash("sha256").update(backOfficeQueryFingerprint(query, [scope, actor.userId, actor.principalKey ?? null, actor.finance], model.revision)).digest("base64url");
+  const after = query.cursor === null ? null : readBackOfficeQueryCursor(query.cursor, fingerprint);
+  if (query.cursor !== null && !after)
+    throw new ApiError(400, "back_office_query_cursor", "This page belongs to another query, reader or model version. Start again without a cursor.");
+  const fields = new Map(object.fields.map(field => [field.id, field]));
+  const criteria = backOfficeQueryFilters(query);
+  const conditions = criteria.conditions.map(condition => ({ condition, sql: sqlCondition(fields.get(condition.fieldId)!, condition) }));
+  const inSql = criteria.mode === "all" ? conditions.filter(item => item.sql) : conditions.every(item => item.sql) ? conditions : [];
+  const inRecord = conditions.filter(item => !inSql.includes(item)).map(item => item.condition);
+  const filter = inRecord.length ? compileBackOfficeFilters(object, { mode: criteria.mode, conditions: inRecord }) : null;
+  const term = backOfficeSearchTerm(query.query);
+  const sortField = fields.get(query.sortField)!;
+  const { candidate, decided } = access(actor);
+  const filters = inSql.length ? [join([sql("("), join(inSql.map(item => item.sql!), criteria.mode === "all" ? " AND " : " OR "), sql(")")], "")] : [];
+  const statement = join([
+    sql("SELECT id, decided, sortv, groupv, CASE WHEN ? OR NOT decided THEN data END AS data FROM (SELECT i.record_id AS id, r.data AS data, r.data -> ? AS sortv, r.data -> ? AS groupv,",
+      Number(Boolean(term || filter)), path(sortField.id), query.groupField && path(query.groupField)),
+    decided,
+    sql(`AS decided FROM bo_record_index i JOIN bo_records r ON r.scope=i.scope AND r.id=i.record_id
+      WHERE i.scope=? AND i.object_id=? AND (i.archived_at IS NOT NULL)=? AND`, scope, object.id, Number(query.archived)),
+    join([candidate, ...(query.ids ? [sql("i.record_id IN (SELECT value FROM json_each(?))", JSON.stringify(query.ids))] : []), ...filters], " AND "),
+    sql(")"),
+  ], " ");
+  // Linked names for the display, as the table resolves them: readable records, the active
+  // ones (and in the archive, that type's archived ones too).
+  const names = new Map<string, BackOfficeValue | undefined>();
+  const resolve = (records: readonly { values: Record<string, BackOfficeValue> }[], relations: BackOfficeField[]) => {
+    const wanted = new Set(records.flatMap(record => relations.flatMap(field => backOfficeRelationIds(record.values[field.id]))).filter(id => !names.has(id)));
+    if (!wanted.size) return;
+    const found = readableRecords(store, scope, actor, model, wanted);
+    for (const id of wanted) {
+      const record = found.get(id), type = record && model.objects.find(item => item.id === record.objectId && !item.archived);
+      names.set(id, record && type && (!record.archivedAt || query.archived && record.objectId === object.id) ? readableBackOfficeRecord(record, type, actor).values.name : undefined);
+    }
+  };
+  const display = (values: Record<string, BackOfficeValue>, fieldId: string) => backOfficeDisplay(fields.get(fieldId), values[fieldId], id => names.get(id));
+  const relations = object.fields.filter(field => field.type === "relation");
+  const pager = new BackOfficeQueryPager(query, backOfficeCollator(), after);
+  const fragment = (value: unknown): BackOfficeValue | undefined => typeof value === "string" ? JSON.parse(value) : undefined;
+  type Candidate = { id: string; values: Record<string, BackOfficeValue> };
+  let chunk: Candidate[] = [];
+  const flush = () => {
+    resolve(chunk, term ? relations : sortField.type === "relation" ? [sortField] : []);
+    for (const row of chunk) {
+      if (term && !backOfficeSearchMatches(object, term, id => display(row.values, id))) continue;
+      pager.add(row.id, backOfficeSortKey(display(row.values, sortField.id), row.values[sortField.id]), query.groupField && row.values[query.groupField]);
+    }
+    chunk = [];
+  };
+  store.db.exec("SAVEPOINT bo_record_query");
+  try {
+    for (const row of store.db.iterate(statement.sql, statement.params)) {
+      const id = String(row.id);
+      if (typeof row.data !== "string") {
+        const values: Record<string, BackOfficeValue> = {};
+        const sort = fragment(row.sortv), group = fragment(row.groupv);
+        if (sort !== undefined) values[sortField.id] = sort;
+        if (query.groupField && group !== undefined) values[query.groupField] = group;
+        chunk.push({ id, values });
+      } else {
+        const record: unknown = JSON.parse(row.data);
+        if (!isStoredRecord(record) || !Number(row.decided) && !store.canRead(scope, record, actor, model)) continue;
+        const visible = readableBackOfficeRecord(record, object, actor);
+        if (filter && !filter(visible)) continue;
+        chunk.push({ id, values: visible.values });
+      }
+      if (chunk.length >= 500) flush();
+    }
+    flush();
+    const page = pager.page();
+    const records = page.ids.flatMap(id => {
+      const record = store.raw(scope, id);
+      return record ? [readableBackOfficeRecord(record, object, actor)] : [];
+    });
+    return {
+      records,
+      ...pageLinks(store, scope, actor, model, object, records),
+      total: pager.total,
+      nextCursor: page.last && backOfficeQueryCursor(fingerprint, page.last),
+      ...(page.groups ? { groups: page.groups } : {}),
+    };
+  } finally {
+    store.db.exec("RELEASE bo_record_query");
+  }
+}
