@@ -249,14 +249,16 @@ export async function asBackfill<T>(tx: Tx, run: () => Promise<T>, action = "tas
 const hasTasks = (model: BackOfficeModel) => model.objects.some(object => object.id === "tasks" && !object.archived);
 
 /** The `back_office_backfills` row a type's records wait for, by type: a type without one (yet) waits for none. */
-const BACKFILLS: Readonly<Partial<Record<ProjectContentType, string>>> = { tasks: "tasks", calendarEntries: "calendarEntries" };
+const BACKFILLS: Readonly<Partial<Record<ProjectContentType, string>>> = {
+  tasks: "tasks", calendarEntries: "calendarEntries", notes: "projectItems", reviews: "projectItems", reviewRuns: "projectItems",
+};
 
 /**
- * Whether the firm's model has tasks or calendar entries (`only`: that type) whose old rows have
+ * Whether the firm's model has tasks, calendar entries or project items (`only`: that type) whose old rows have
  * not been moved into records yet (no `back_office_backfills` row of that name): readers apply the directory first.
  */
 export async function backfillPending(tx: Pick<Tx, "select">, orgId: string, model: BackOfficeModel, only?: ProjectContentType) {
-  const types = only ? [only] : ["tasks", "calendarEntries"] as const;
+  const types = only ? [only] : ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns"] as const;
   const names = [...new Set(types.filter(id => model.objects.some(object => object.id === id && !object.archived)).flatMap(id => BACKFILLS[id] ?? []))];
   return names.length > 0 && (await tx.select({ name: backOfficeBackfills.name }).from(backOfficeBackfills)
     .where(and(eq(backOfficeBackfills.orgId, orgId), inArray(backOfficeBackfills.name, names)))).length < names.length;
