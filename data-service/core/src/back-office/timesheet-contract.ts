@@ -45,5 +45,5 @@ export const TimesheetWindowSchema = z.strictObject({
   to: z.iso.date().optional(),
   workerIds: z.array(id).min(1).max(100).optional(),
   matterIds: z.array(id).min(1).max(100).optional(),
-});
+}).refine(window => !window.from || !window.to || window.from <= window.to, "A window ends on or after its start.");
 export type TimesheetWindow = z.infer<typeof TimesheetWindowSchema>;
