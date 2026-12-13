@@ -2188,6 +2188,6 @@ describe("Back Office access at the firm", () => {
     // About 100,000 records (RECORD_QUERY_SCALE scales them); only when asked for.
     it.skipIf(process.env.LEGALWORK_RECORD_QUERY_MEASURE !== "1")("measures the record query (apps/server record-query.measure.fixture.ts)", async () => {
       await runFixture("record-query.measure.fixture.ts", { scale: Number(process.env.RECORD_QUERY_SCALE ?? 1) });
-    }, 3_600_000);
+    }, 7_200_000);
   });
 });
