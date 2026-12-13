@@ -61,6 +61,8 @@ export const FULL_DESCRIPTION_FILENAME = "Description (full).md";
 const TEXT_MAX = 16000;
 const TITLE_MAX = 500;
 const BATCH = 500;
+/** One backfill batch, and how long one request moves records (a firm with more carries on in the next); tests set them lower. */
+export const BACKFILL = { batch: 500, ms: 6_000 };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STATUS = { open: "Open", in_progress: "In progress", done: "Done", cancelled: "Cancelled" } as const;
 const PRIORITY = ["No priority", "Urgent", "High", "Medium", "Low"] as const;
@@ -267,7 +269,8 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
   let unmapped = 0, unfinished = false;
   const run = async () => {
     for (let after = "00000000-0000-0000-0000-000000000000"; ;) {
-      if (Date.now() > until) {
+      // Past the time, after a batch at least: the next call carries on.
+      if (after !== "00000000-0000-0000-0000-000000000000" && Date.now() > until) {
         unfinished = true;
         break;
       }
@@ -276,7 +279,7 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
         .where(and(eq(intakeTasks.orgId, orgId), isNull(intakeTasks.withdrawnAt), gt(intakeTasks.id, after), only && "projectId" in only ? eq(intakeTasks.projectId, only.projectId) : undefined,
           only && "taskId" in only ? eq(intakeTasks.id, only.taskId) : undefined,
           sql`NOT EXISTS (SELECT 1 FROM back_office_records r WHERE r.org_id = ${orgId} AND r.id = ${intakeTasks.id})`))
-        .orderBy(asc(intakeTasks.id)).limit(BATCH);
+        .orderBy(asc(intakeTasks.id)).limit(BACKFILL.batch);
       if (!rows.length) break;
       after = rows[rows.length - 1].task.id;
       const projectIds = [...new Set(rows.flatMap(row => row.task.projectId ?? []))];

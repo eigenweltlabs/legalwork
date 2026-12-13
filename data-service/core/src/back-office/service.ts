@@ -63,7 +63,7 @@ import { touchFollowingProjects, withProjectSharing } from "../projects/record-s
 import { recordSync } from "./policy.ts";
 import { matterProjectId } from "./matter-projects.ts";
 import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
-import { backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithoutReader } from "./task-records.ts";
+import { BACKFILL, backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithoutReader } from "./task-records.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 import { currentMemberRole } from "../host/index.ts";
@@ -122,9 +122,6 @@ export async function syncDirectory(caller: DataCaller, raw: unknown) {
   return applyDirectory(caller, input);
 }
 
-/** How long one request moves tasks into records (task-records.ts); a firm with more carries on in the next. */
-const BACKFILL_MS = 6_000;
-
 export async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>) {
   const applied = await applyDirectoryOnce(caller, input);
   // The batches done are kept; the changes stay with the computer, which sends them again.
@@ -157,7 +154,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
       views = z.array(BackOfficeViewSchema).parse(root.views),
       cursor = root.cursor;
     // Once the model has tasks: the tasks of intake_tasks become records (task-records.ts).
-    const backfill = await backfillTasks(tx, caller.orgId, model, cursor + 1, undefined, Date.now() + BACKFILL_MS);
+    const backfill = await backfillTasks(tx, caller.orgId, model, cursor + 1, undefined, Date.now() + BACKFILL.ms);
     model = backfill.model;
     if (backfill.records.length) cursor++;
     const full = !input.page || previousModel !== model || input.changes.some(change => change.kind === "model");

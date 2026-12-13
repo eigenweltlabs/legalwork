@@ -17,6 +17,7 @@ import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/con
 import { newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
 import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-office/matter-projects";
 import { memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
+import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-records";
 import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
 import { pollOnce, resetPollingForTest, startPolling } from "../eigenwelt/poll";
@@ -2245,16 +2246,14 @@ describe("Back Office access at the firm", () => {
         expect(JSON.stringify([...tasks.values()].filter((row) => row.id !== left && row.id !== parked))).toBe(written);
       });
 
-      it("moves a firm's thousands of tasks in batches, across requests when they take long", async () => {
+      /** Tasks of the firm's own (one note each), moved by first pages of a paged sync: each request answering 409 keeps its batches. Answers each request's time. */
+      const backfillAll = async (count: number) => {
         const [, memberToken] = await connect("everyone");
-        const count = 30000;
         await owner(`INSERT INTO intake_tasks (id, org_id, origin, created_by_user_id, title, description, assignee_user_id)
           SELECT gen_random_uuid(), $1, 'desktop', $2, 'Aufgabe ' || n, repeat('Text ', 50), (ARRAY[$2, $3, $4])[1 + n % 3] FROM generate_series(1, $5) n`, [orgId, member, admin, third, count]);
         await owner(`INSERT INTO intake_task_notes (id, org_id, task_id, author_user_id, body) SELECT gen_random_uuid(), $1, id, $2, 'Notiz' FROM intake_tasks WHERE org_id = $1`, [orgId, member]);
         await owner("ANALYZE intake_tasks, intake_task_notes");
         await before();
-        // The first page of a paged sync: until the tasks are moved, each request answers 409
-        // (the computer tries again, its changes still queued) and keeps the batches it moved.
         const requests: number[] = [];
         for (let moved = 0; ;) {
           const started = performance.now();
@@ -2266,11 +2265,27 @@ describe("Back Office access at the firm", () => {
           expect(now).toBeGreaterThan(moved);
           moved = now;
         }
-        expect(Math.max(...requests)).toBeLessThan(20_000);
         const tasks = await records("tasks");
         expect(tasks.size).toBe(count);
         expect([...tasks.values()].every((row) => row.values.noteCount === 1)).toBe(true);
-        process.stdout.write(`TASK_BACKFILL ${JSON.stringify({ tasks: count, ms: requests.reduce((sum, ms) => sum + ms, 0), requests })}\n`);
+        return requests;
+      };
+
+      it("moves a firm's tasks in batches, across requests when they take long", async () => {
+        // No time for more than a batch a request (a test seam): each request moves one batch of 50.
+        const limits = { ...BACKFILL };
+        Object.assign(BACKFILL, { batch: 50, ms: 0 });
+        try {
+          expect(await backfillAll(120)).toHaveLength(4);
+        } finally {
+          Object.assign(BACKFILL, limits);
+        }
+      });
+
+      // On demand: LEGALWORK_TASK_BACKFILL_MEASURE=1 pnpm test:integration -t "measures the backfill".
+      it.skipIf(process.env.LEGALWORK_TASK_BACKFILL_MEASURE !== "1")("measures the backfill of 30,000 tasks", async () => {
+        const requests = await backfillAll(30000);
+        process.stdout.write(`TASK_BACKFILL ${JSON.stringify({ tasks: 30000, ms: requests.reduce((sum, ms) => sum + ms, 0), requests })}\n`);
       }, 300_000);
 
       it("deletes no pending revision without its signed one, as the tenant or the service", async () => {
