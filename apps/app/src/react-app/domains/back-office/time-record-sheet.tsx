@@ -12,7 +12,10 @@ import type { CaptureAction, CaptureProposal, CaptureState, PrivateBookingRevisi
 import { assignedTimeReviewer, proposedCharge, resolveTimePolicy, soleMatterClient, timeActivities, timePolicyError, TimeDraftSchema, type TimeDraft, type TimeEntry, type TimesheetCommand, type TimesheetState } from "@legalwork/types/timesheet";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
-import { applySavedRecord, loadBackOfficeState, writeBackOfficeRecord, type BackOfficeState } from "./api";
+import { applySavedRecord, writeBackOfficeRecord, type BackOfficeDirectory } from "./api";
+import { allRecordPages, pageRecords, recordsPrefix, useRecordsById, type RecordSource } from "./record-pages";
+import type { BackOfficeFilterCondition } from "@legalwork/types/back-office";
+import type { BackOfficeRecordPage } from "@legalwork/types/back-office-query";
 import { displayBackOfficeObject } from "./labels";
 import { TimeHeaderContent, TimekeeperControlTarget } from "./time-workspace-header";
 import { TimeRecordPicker, TimeSelect } from "./time-settings-controls";
@@ -30,7 +33,40 @@ import { Link, useNavigate } from "react-router-dom";
 
 const memberPrefix = "member:";
 const memberSource = (id: string) => "eigenwelt-member:" + id;
-const membersSchema = z.object({ members: z.array(z.object({ userId: z.string(), name: z.string().nullable(), email: z.string().nullable(), canRecordTimeFor: z.boolean().optional() })) });
+const membersSchema = z.object({ members: z.array(z.object({ userId: z.string(), name: z.string().nullable(), email: z.string().nullable(), canRecordTimeFor: z.boolean().optional(),
+  /** The member's contact in People (its id is the member's own: time-member-identity.ts on the server). */
+  contactId: z.string().optional() })) });
+export const timeMembersQuery = (client: Pick<LegalworkServerClient, "baseUrl" | "backOffice">, directory: BackOfficeDirectory) => ({
+  queryKey: ["back-office", client.baseUrl, "time-members", directory.scope, directory.directoryId, directory.permissions.userId, directory.permissions.principalKey],
+  queryFn: async () => membersSchema.parse(await client.backOffice("/time-members")), retry: false, refetchInterval: 60000 });
+const dayShift = (day: string, days: number) => {
+  const date = new Date(day + "T00:00:00Z");
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+/**
+ * The time entries of these days, every page of them (never all time entries): by service date, and
+ * those without one by their start, a day either side for time zones (serviceDate() then decides).
+ */
+export function usePeriodTimeEntries(source: RecordSource | undefined, dates: readonly string[], archived = false) {
+  const sorted = [...dates].sort(), from = sorted[0], to = sorted.at(-1);
+  const fields = source?.directory.model.objects.find(object => object.id === "timeEntries" && !object.archived)?.fields ?? [];
+  const has = (id: string, type: string) => fields.some(field => field.id === id && field.type === type);
+  return useQuery({
+    queryKey: [...source ? recordsPrefix(source) : ["back-office"], "time-period", { from, to, archived }],
+    enabled: Boolean(source && from && to),
+    queryFn: async ({ signal }): Promise<BackOfficeRecordPage> => {
+      if (!source || !from || !to) throw new Error(t("timesheets.unavailable"));
+      const read = (and: BackOfficeFilterCondition[]) => allRecordPages(source, { objectId: "timeEntries", archived, and }, Infinity, signal);
+      const pages = await Promise.all([
+        ...has("serviceDate", "date") ? [read([{ fieldId: "serviceDate", operator: "gte", values: [from] }, { fieldId: "serviceDate", operator: "lte", values: [to] }])] : [],
+        ...has("startedAt", "datetime") ? [read([{ fieldId: "startedAt", operator: "gte", values: [dayShift(from, -1) + "T00:00:00Z"] }, { fieldId: "startedAt", operator: "lt", values: [dayShift(to, 2) + "T00:00:00Z"] }])] : [],
+      ]);
+      const records = new Map(pages.flatMap(page => page.records).map(record => [record.id, record]));
+      return { records: [...records.values()], links: pages.flatMap(page => page.links), restricted: [...new Set(pages.flatMap(page => page.restricted))], total: records.size, nextCursor: null };
+    },
+  });
+}
 const responseSchema = z.object({ record: BackOfficeRecordSchema });
 const columnIds = ["startedAt", "timekeeper", "matter", "billingNarrative", "recordedMinutes", "billableMinutes", "status"];
 function errorMessage(error: unknown) {
@@ -59,7 +95,7 @@ export type TimeCaptureSheet = {
   visible?: boolean;
 };
 
-type Props = { onSaveView: SaveBackOfficeView; client: LegalworkServerClient; directory: BackOfficeState; state: TimesheetState; capture: TimeCaptureSheet; workspace: RenderTimeWorkspace;
+type Props = { onSaveView: SaveBackOfficeView; client: LegalworkServerClient; directory: BackOfficeDirectory; state: TimesheetState; capture: TimeCaptureSheet; workspace: RenderTimeWorkspace;
   firmCommand?: (command: TimesheetCommand, draft?: PrivateBookingRevision) => Promise<TimesheetState>;
   submit?: (ids: readonly string[]) => Promise<void>;
   reviewLink?: string;
@@ -113,15 +149,14 @@ function TimeRecordSheetGrid({ client, directory, state, capture, workspace, onS
   useLayoutEffect(() => { latestState.current = state; }, [state]);
   const [submitting, setSubmitting] = useState(false);
   const [submitNotice, setSubmitNotice] = useState<{ message: string; error?: boolean }>();
-  const roster = useQuery({ queryKey: ["back-office", client.baseUrl, "time-members", directory.scope, directory.directoryId, userId, directory.permissions.principalKey],
-    queryFn: async () => membersSchema.parse(await client.backOffice("/time-members")), retry: false, refetchInterval: 60000 });
+  const roster = useQuery(timeMembersQuery(client, directory));
   const [archived, setArchived] = useState(false);
-  const archiveKey = ["back-office", client.baseUrl, "time-entry-archive", scope, directory.permissions.replicaId, directory.permissions.finance, directory.permissions.model];
-  const archiveQuery = useQuery({
-    queryKey: archiveKey,
-    enabled: archived,
-    queryFn: ({ signal }) => loadBackOfficeState(client, cache.getQueryData<BackOfficeState>(archiveKey), signal, "timeEntries"),
-  });
+  // The period's time entries (and, in the archive, its archived ones), the bookings shown beside it by id,
+  // and the members' contacts by id: never all time entries or all people.
+  const source = { client, directory };
+  const period = usePeriodTimeEntries(source, capture.dates);
+  const archivePeriod = usePeriodTimeEntries(archived ? source : undefined, capture.dates, true);
+  const reading = archived ? archivePeriod : period;
   const self = memberPrefix + userId;
   const members = [
     { userId, name: null, email: null },
@@ -155,12 +190,19 @@ function TimeRecordSheetGrid({ client, directory, state, capture, workspace, onS
   useLayoutEffect(() => {
     if (composerId === blankId) grid.current?.querySelector<HTMLElement>('[data-sheet-blank] [data-col="0"]')?.focus();
   }, [composerId, blankId]);
+  const bookedPage = useRecordsById(source, "timeEntries", bookings.map(item => item.id)).data;
+  const booked = pageRecords(bookedPage);
+  const loaded = [...period.data?.records ?? [], ...booked.filter(record => record.objectId === "timeEntries")];
+  // The members' contacts, and those the loaded entries name as timekeeper.
+  const contactIds = [...new Set([...roster.data?.members.flatMap(member => member.contactId ? [member.contactId] : []) ?? [],
+    ...[...loaded, ...archivePeriod.data?.records ?? []].flatMap(record => typeof record.values.timekeeper === "string" ? [record.values.timekeeper] : [])])].sort();
+  const contactPage = useRecordsById(source, "people", contactIds).data;
   const raw = directory.model.objects.find(object => object.id === "timeEntries" && !object.archived);
   useEffect(() => {
-    for (const record of directory.records) {
+    for (const record of loaded) {
       if (record.revision >= (edits.confirmed.get(record.id)?.revision ?? Infinity)) edits.confirmed.delete(record.id);
     }
-  }, [directory.records, edits]);
+  }, [period.data, bookedPage, edits]);
   if (!raw) return <p role="alert">{t("timesheets.unavailable")}</p>;
 
   const labeled = displayBackOfficeObject(raw);
@@ -179,7 +221,7 @@ function TimeRecordSheetGrid({ client, directory, state, capture, workspace, onS
   const rosterIds = new Set(rosterBySource.values());
   const contacts = new Map<string, string>();
   for (const [member, contact] of edits.memberContacts) if (rosterIds.has(member)) contacts.set(contact, member);
-  for (const contact of directory.records) {
+  for (const contact of contactPage?.records ?? []) {
     if (contact.objectId !== "people") continue;
     const member = contact.sourceId ? rosterBySource.get(contact.sourceId) : undefined;
     if (member && !contact.archivedAt && contact.values.active !== false) contacts.set(contact.id, member);
@@ -259,13 +301,9 @@ function TimeRecordSheetGrid({ client, directory, state, capture, workspace, onS
     return person ? fieldValue(record, "timekeeper") === person || (person === self && isOwn(record))
       : isOwn(record) || rosterIds.has(String(fieldValue(record, "timekeeper")));
   }
-  const known = new Map(directory.records.filter(record => record.objectId === "timeEntries").map(record => [record.id, record]));
-  const archivedDirectory = archived && !archiveQuery.isError ? archiveQuery.data : undefined;
-  if (archivedDirectory?.directoryId === directory.directoryId && archivedDirectory?.permissions.userId === userId &&
-    archivedDirectory.permissions.principalKey === directory.permissions.principalKey) {
-    for (const record of archivedDirectory.records) {
-      if (record.objectId === "timeEntries" && record.revision > (known.get(record.id)?.revision ?? -1)) known.set(record.id, record);
-    }
+  const known = new Map(loaded.map(record => [record.id, record]));
+  if (archived && !archivePeriod.isError) for (const record of archivePeriod.data?.records ?? []) {
+    if (record.revision > (known.get(record.id)?.revision ?? -1)) known.set(record.id, record);
   }
   for (const [id, saved] of edits.confirmed) {
     if ((known.get(id)?.revision ?? -1) < saved.revision) known.set(id, saved);
@@ -377,7 +415,11 @@ function TimeRecordSheetGrid({ client, directory, state, capture, workspace, onS
     ...Object.entries(activityNames)
       .map(([id, name]) => ({ ...row(id, { name }), objectId: "timeActivityChoices" })),
   ] : [];
-  const records = [...directory.records.filter(record => record.objectId !== "timeEntries"), ...choices, ...extraChoices, ...rows, ...(showBlank ? [blankRow] : [])];
+  // Names of what the entries link to: the timesheet's matters and clients, and the titles the pages bring.
+  const linked = [...state.matters.map(matter => ({ ...row(matter.id, { name: matter.name }), objectId: "matters" })),
+    ...state.clients.map(client => ({ ...row(client.id, { name: client.name }), objectId: "clients" })),
+    ...[period.data, archivePeriod.data].flatMap(page => pageRecords(page).filter(record => record.objectId !== "timeEntries"))];
+  const records = [...linked, ...choices, ...extraChoices, ...rows, ...(showBlank ? [blankRow] : [])];
   const openRecord = (record: BackOfficeRecord) => { if (!record.objectId.startsWith("@")) navigate("/back-office/" + record.objectId + "?record=" + record.id + (record.archivedAt ? "&archived=true" : "")); };
 
   function enqueue(id: string, task: () => Promise<void>) {
@@ -392,7 +434,7 @@ function TimeRecordSheetGrid({ client, directory, state, capture, workspace, onS
     });
     return next;
   }
-  const availableClients = new Set(directory.records.filter(record => record.objectId === "clients" && !record.archivedAt).map(record => record.id));
+  const availableClients = new Set(state.clients.map(client => client.id));
   function billingClients(matterId: BackOfficeValue | undefined) {
     return state.matters.find(matter => matter.id === matterId)?.clientIds.filter(id => availableClients.has(id)) ?? [];
   }
@@ -855,8 +897,8 @@ function TimeRecordSheetGrid({ client, directory, state, capture, workspace, onS
         onChange={id => { setPerson(id); setComposerId(undefined); }} />
     </TimeHeaderContent>}
     {roster.error && <p className="bo-error" role="alert">{t("timesheets.sheet.members_error")} <Button size="xs" variant="outline" onClick={() => void roster.refetch()}>{t("timesheets.retry")}</Button></p>}
-    {archived && archiveQuery.isPending && <p role="status">{t("common.loading")}</p>}
-    {archived && archiveQuery.error && <p role="alert" className="bo-error">{archiveQuery.error.message} <Button size="xs" variant="outline" onClick={() => void archiveQuery.refetch()}>{t("timesheets.retry")}</Button></p>}
+    {reading.isPending && <p role="status">{t("common.loading")}</p>}
+    {reading.error && <p role="alert" className="bo-error">{reading.error.message} <Button size="xs" variant="outline" onClick={() => void reading.refetch()}>{t("timesheets.retry")}</Button></p>}
     {submitNotice && <p role={submitNotice.error ? "alert" : "status"} className={submitNotice.error ? "bo-error" : "px-3 py-1 text-sm"}>{submitNotice.message}</p>}
     {editable && !archived && <div className="time-entry-actions">
       {reviewLink && <Button size="sm" variant="ghost" nativeButton={false} render={<Link to={reviewLink} />}>{t("back_office.billing.detail")}</Button>}

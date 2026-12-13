@@ -55,7 +55,9 @@ export function CellEditor(props: CellEditorProps) {
   const source = useRecordSource(), creation = useRecordCreation();
   // This computer's own records not at the firm yet link only to what is on this computer (their `records`).
   const local = useContext(LocalCreationScope) || props.record && creation?.state.localRows?.some(row => row.id === props.record?.id);
-  return source && !local && props.field.type === "relation" && !props.allowedRelationIds ? <QueriedChoices {...props} source={source} /> : <EditorBody {...props} />;
+  // Choices of a screen's own (time sheet members, activities) are not records to query.
+  const queried = props.field.target === allRecordsTarget || source?.directory.model.objects.some(object => object.id === props.field.target);
+  return source && !local && queried && props.field.type === "relation" && !props.allowedRelationIds ? <QueriedChoices {...props} source={source} /> : <EditorBody {...props} />;
 }
 const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
 function QueriedChoices({ source, ...props }: CellEditorProps & { source: RecordSource }) {

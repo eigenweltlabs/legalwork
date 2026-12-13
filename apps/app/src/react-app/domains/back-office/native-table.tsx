@@ -5,7 +5,6 @@ import { Button, Input } from "twenty-ui/primitives/input";
 import { Plus } from "lucide-react";
 import {
   z,
-  BackOfficeRecordSchema,
   BackOfficeViewSchema,
   type BackOfficeRecord,
   type BackOfficeValue,
@@ -29,11 +28,11 @@ import {
   type NativeRow,
 } from "./native-model";
 import { RecordGrid } from "./record-grid";
+import { useLinkedRecords } from "./record-pages";
 import { RecordDetail } from "./record-detail";
 import "./back-office.css";
 
 type Client = LegalworkServerClient;
-const linkedPage = z.object({ rows: z.array(z.object({ record: BackOfficeRecordSchema })) });
 const linkedKey = (client: Client, state: BackOfficeDirectory) => [
   "native-directory",
   client.baseUrl,
@@ -41,17 +40,6 @@ const linkedKey = (client: Client, state: BackOfficeDirectory) => [
   state.permissions.userId,
   state.permissions.replicaId,
 ];
-/** Records of any type by id (what tasks and deadlines link to), a hundred at a time. */
-export function useLinkedRecords(client: Client, state: BackOfficeDirectory | undefined, ids: readonly string[]) {
-  const linkedIds = [...new Set(ids)].sort();
-  return useQuery({
-    queryKey: ["native-directory", client.baseUrl, state?.directoryId, state?.permissions.userId, state?.permissions.replicaId, "names", linkedIds],
-    enabled: Boolean(state) && linkedIds.length > 0,
-    meta: { liveBackOffice: true },
-    queryFn: async () => (await Promise.all(Array.from({ length: Math.ceil(linkedIds.length / 100) }, (_, index) =>
-      client.backOffice(`/record-page?ids=${linkedIds.slice(index * 100, index * 100 + 100).join(",")}`).then(page => linkedPage.parse(page).rows.map(row => row.record))))).flat(),
-  });
-}
 export function useNativeRows(
   client: Client,
   state: BackOfficeDirectory,

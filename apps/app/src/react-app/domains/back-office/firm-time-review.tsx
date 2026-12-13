@@ -11,7 +11,7 @@ import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import { hasTimeEntryPrice, resolveTimePolicy,  timeEntryPrice, timePolicyError, type TimeEntry, type TimesheetCommand, type TimesheetState } from "@legalwork/types/timesheet";
 import { t } from "@/i18n";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import type { BackOfficeState } from "./api";
+import type { BackOfficeDirectory } from "./api";
 import { displayBackOfficeObject } from "./labels";
 import { RecordHistorySidebar } from "./history-panel";
 import { RecordGrid, type SaveBackOfficeView } from "./record-grid";
@@ -22,7 +22,7 @@ type ReviewCommand = Extract<TimesheetCommand, { type: "review" | "approve" | "r
 export function FirmTimeReview({ client, state, directory, dates, onCommand, columnScope, onSaveView, reviewEntryId }: {
   client: LegalworkServerClient;
   state: TimesheetState;
-  directory: BackOfficeState;
+  directory: BackOfficeDirectory;
   dates: readonly string[];
   onCommand: (command: TimesheetCommand) => Promise<TimesheetState>;
   columnScope: string;

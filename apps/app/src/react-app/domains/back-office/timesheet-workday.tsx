@@ -17,8 +17,9 @@ import { isLoopbackLegalworkServerUrl, type LegalworkServerClient } from "@/app/
 import { calendarDay, occursOnDay, shiftDay } from "../calendar/calendar-format";
 import { useCalendarOccurrences, useVisibleConnectedCalendarEvents } from "../calendar/calendar-queries";
 import { calendarClientScope } from "../calendar/calendar-cache";
-import type { BackOfficeState } from "./api";
-import type { TimeCaptureSheet } from "./time-record-sheet";
+import type { BackOfficeDirectory } from "./api";
+import { timeMembersQuery, usePeriodTimeEntries, type TimeCaptureSheet } from "./time-record-sheet";
+import { useRecordsById } from "./record-pages";
 import { TimeSelect } from "./time-settings-controls";
 import { TimeHeaderContent, TimekeeperControlTarget, WorkspaceHeaderTarget } from "./time-workspace-header";
 import { TimeWorkspacePanels } from "./time-workspace-panels";
@@ -82,7 +83,7 @@ export function TimesheetWorkday({
   review?: ReactNode;
   requestedTab?: "entries" | "invoices" | "review";
   client: LegalworkServerClient;
-  directory: BackOfficeState;
+  directory: BackOfficeDirectory;
   state: TimesheetState;
   dateLocked?: boolean;
   visible?: boolean;
@@ -207,6 +208,13 @@ export function TimesheetWorkday({
   }, [visible, local, lastStoppedId, refetchWorkday]);
 
   const data = workday.data;
+  // Of the day's proposals, those already booked (a time entry of the proposal's id); the day's time entries
+  // a proposal may be linked to, and this member's own contact in People: by id and by date, never all of them.
+  const source = { client, directory };
+  const booked = useRecordsById(source, "timeEntries", data?.proposals.filter(p => p.date === date).map(p => p.key) ?? []).data?.records;
+  const day = usePeriodTimeEntries(source, [date]).data?.records ?? [];
+  const ownContactId = useQuery(timeMembersQuery(client, directory)).data?.members.find(member => member.userId === identity.user)?.contactId;
+  const ownContacts = useRecordsById(source, "people", ownContactId ? [ownContactId] : []).data?.records ?? [];
   const settings = data?.settings;
   const drafts = { ...overview.data, ...data?.drafts };
   const modelSelection = JSON.stringify(settings?.model);
@@ -305,7 +313,7 @@ export function TimesheetWorkday({
   }
   const isVisibleProposal = (p: CaptureProposal) =>
     p.date === date && !p.dismissed &&
-    !directory.records.some(record => record.objectId === "timeEntries" && record.id === p.key) &&
+    !booked?.some(record => record.id === p.key) &&
     !state.entries.some(e => e.workerId === identity.user && (
       e.groupId === p.key || e.proposalDigest === p.digest ||
       (e.proposalDigest && p.versions?.includes(e.proposalDigest))
@@ -355,15 +363,15 @@ export function TimesheetWorkday({
     setSelection(undefined);
     setCorrection(undefined);
   }
-  const ownContactIds = new Set(directory.records.filter(person =>
+  const ownContactIds = new Set(ownContacts.filter(person =>
     person.objectId === "people" && !person.archivedAt && person.values.active !== false &&
     person.sourceId === "eigenwelt-member:" + identity.user,
   ).map(person => person.id));
   const confirmed = state.entries.filter(entry => entry.workerId === identity.user &&
     entry.status !== "pending" && entry.status !== "declined");
   const ownEntries = new Set(confirmed.map(entry => entry.id));
-  const ownRecords = directory.records.filter(record => {
-    if (record.objectId !== "timeEntries" || record.archivedAt) return false;
+  const ownRecords = day.filter(record => {
+    if (record.archivedAt) return false;
     if (state.service !== "records") return ownEntries.has(record.id);
     const timekeeper = record.values.timekeeper;
     if (!timekeeper) return record.ownerId === identity.user;

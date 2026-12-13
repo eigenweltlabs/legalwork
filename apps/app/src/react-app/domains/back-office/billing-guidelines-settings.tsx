@@ -4,12 +4,12 @@ import type { TimesheetState } from "@legalwork/types/timesheet";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 import { calendarClientScope } from "../calendar/calendar-cache";
-import type { BackOfficeState } from "./api";
+import type { BackOfficeDirectory } from "./api";
 import { TimeWorkspaceGuidelines } from "./time-workspace-guidelines";
 
 export function BillingGuidelinesSettings({ client, directory, state, date, matterId, clientId }: {
   client: LegalworkServerClient;
-  directory: BackOfficeState;
+  directory: BackOfficeDirectory;
   state: TimesheetState;
   date: string;
   matterId?: string;

@@ -121,6 +121,17 @@ export function useRecord(source: RecordSource | undefined, id: string | null, o
   });
 }
 
+/** Records of any type by id (what tasks, deadlines and a history link to), a hundred at a time. */
+export function useLinkedRecords(client: Pick<LegalworkServerClient, "baseUrl" | "backOffice">, state: BackOfficeDirectory | undefined, ids: readonly string[]) {
+  const linkedIds = [...new Set(ids)].sort();
+  return useQuery({
+    queryKey: ["native-directory", client.baseUrl, state?.directoryId, state?.permissions.userId, state?.permissions.replicaId, "names", linkedIds],
+    enabled: Boolean(state) && linkedIds.length > 0,
+    meta: { liveBackOffice: true },
+    queryFn: async () => (await Promise.all(Array.from({ length: Math.ceil(linkedIds.length / 100) }, (_, index) =>
+      client.backOffice(`/record-page?ids=${linkedIds.slice(index * 100, index * 100 + 100).join(",")}`).then(page => RecordPanelSchema.parse(page).rows.map(row => row.record))))).flat(),
+  });
+}
 type Cached = Pages | BackOfficeRecordPage;
 const pagesOf = (data: Cached | undefined) => !data ? [] : "pages" in data ? data.pages : [data];
 

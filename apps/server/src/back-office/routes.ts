@@ -413,7 +413,10 @@ export function registerBackOfficeRoutes(options: {
       });
     },
   );
-  route("GET", "/time-members", async (_ctx, _store, { scope, actor }) => ({ members: await timeMembers(options.config, scope, actor) }));
+  // With each member's contact id in People, so the time sheet reads those contacts by id, not all people.
+  route("GET", "/time-members", async (_ctx, _store, { scope, actor }) => ({
+    members: (await timeMembers(options.config, scope, actor)).map(member => ({ ...member, contactId: timeMemberContactId(scope, member.userId) })),
+  }));
   route("POST", "/records", async (ctx, store, { scope, actor, app }) => {
     const { directoryId, expectedUserId, expectedPrincipalKey, expectedReplicaId, privateProposal, privateDraft, timekeeperUserId, ...body } = await input(ctx);
     if (app) {

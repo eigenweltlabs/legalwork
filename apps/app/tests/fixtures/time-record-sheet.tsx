@@ -5,7 +5,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import type { CaptureAction } from "@legalwork/types/time-capture";
 import type { TimeCaptureSheet } from "../../src/react-app/domains/back-office/time-record-sheet";
-import type { BackOfficeState } from "../../src/react-app/domains/back-office/api";
+import type { BackOfficeDirectory } from "../../src/react-app/domains/back-office/api";
+import { answerFromRecords } from "./back-office-query";
 
 const window = new Window({ url: "http://localhost" });
 window.document.write("<!doctype html><html><head></head><body></body></html>");
@@ -47,9 +48,9 @@ const workerContact = BackOfficeRecordSchema.parse({
   sourceId: "eigenwelt-member:worker", values: { name: "Worker", active: true },
   createdAt: first + "T00:00:00Z", updatedAt: first + "T00:00:00Z", archivedAt: null,
 });
-const directory: BackOfficeState = {
+const directory: BackOfficeDirectory = {
   scope: "fixture", directoryId: "directory", captureProfileId: "a".repeat(64), model: defaultBackOfficeModel(),
-  records: [workerContact], views: [], permissions: { userId: "worker", principalKey: "principal", edit: true, model: false, finance: true },
+  views: [], permissions: { userId: "worker", principalKey: "principal", edit: true, model: false, finance: true },
   sync: { enabled: true, cursor: 0, pending: 0, error: null },
 };
 const primary = crypto.randomUUID(), secondary = crypto.randomUUID(), unrelated = crypto.randomUUID(), noClients = crypto.randomUUID(), secondMatter = crypto.randomUUID();
@@ -89,9 +90,14 @@ const privateActions: CaptureAction[] = [];
 const client = createLegalworkServerClient({ baseUrl: "http://localhost" });
 client.backOffice = async (path, options) => {
   if (path === "/time-members" && rosterOffline) throw new Error("Roster unavailable");
-  if (path === "/time-members") return { members: [{ userId: "worker", name: "Worker", email: null }, { userId: "other", name: "Other worker", email: null, canRecordTimeFor: canDelegate }] };
-  if (path.startsWith("?manifest=") && path.includes("archivedObject=timeEntries")) return directory;
-  if (path === "/records/timeEntries?archived=true") return { records: [...createdRows.values()].filter(record => record.archivedAt) };
+  if (path === "/time-members") return { members: [{ userId: "worker", name: "Worker", email: null, contactId: workerContact.id }, { userId: "other", name: "Other worker", email: null, canRecordTimeFor: canDelegate }] };
+  if (path === "/query") {
+    // The records shown, as last written, and in the archive every archived row.
+    const latest = new Map(shown.map(record => [record.id, record]));
+    for (const record of createdRows.values()) if (latest.has(record.id) || record.archivedAt) latest.set(record.id, record);
+    if (latest.has(current.id)) latest.set(current.id, current);
+    return answerFromRecords([...latest.values()], options?.body);
+  }
   assert.equal(path, "/records");
   const write = writeSchema.parse(options?.body);
   writes.push(write);
@@ -125,17 +131,22 @@ const capture = (values: Partial<TimeCaptureSheet> = {}): TimeCaptureSheet => ({
   proposals: [], drafts: {}, date: first, dates: [first], selectDate: () => {},
   privateAvailable: false, act: async action => { privateActions.push(action); return true; }, openSource: () => {}, ...values,
 });
-const render = async (capture: TimeCaptureSheet, records = directory.records, workflow?: TimesheetState,
+let shown: BackOfficeRecord[] = [];
+const render = async (capture: TimeCaptureSheet, records = [workerContact], workflow?: TimesheetState,
   command?: (command: TimesheetCommand) => Promise<TimesheetState>) => {
+  shown = [...records, ...clientRecords, newMatter, singleClientMatter];
+  // Other records shown: as after a sync, the loaded ones are read again.
+  void queryClient.invalidateQueries({ queryKey: ["back-office", client.baseUrl, "records"] });
   await act(async () => root.render(<MemoryRouter><QueryClientProvider client={queryClient}><BackOfficeTheme>
-    <TimeRecordSheet onSaveView={async view => view} client={client} directory={{ ...directory, records: [...records, ...clientRecords, newMatter, singleClientMatter] }} state={workflow ?? state} capture={capture}
+    <TimeRecordSheet onSaveView={async view => view} client={client} directory={directory} state={workflow ?? state} capture={capture}
       firmCommand={workflow ? command ?? (async () => workflow) : undefined} submit={workflow ? async () => {} : undefined}
       workspace={(entries, renderProposal) => <>{entries}<aside>{capture.proposals.map(proposal => {
         const details = renderProposal(proposal);
         return details && <div key={proposal.key} data-private-proposal={proposal.key}>{details}</div>;
       })}</aside></>} />
   </BackOfficeTheme></QueryClientProvider></MemoryRouter>));
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)); });
+  // The period's records are read by query: a turn for the entries, one for the contacts they name, one for what those bring.
+  for (const ms of [15, 5, 5]) await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 };
 function row(id: string) {
   const result = host.querySelector<HTMLElement>('[data-record-id="' + id + '"]');
@@ -547,7 +558,9 @@ try {
   const nextSuggestion = captureProposalSchema.parse({
     ...beforeDirectoryRefresh, key: crypto.randomUUID(), digest: "f".repeat(64), narrative: "Other private work",
   });
-  const pendingDirectory = { ...directory, records: [workerContact, singleClientMatter, ...clientRecords] };
+  const pendingDirectory = directory;
+  shown = [workerContact, singleClientMatter, ...clientRecords];
+  void queryClient.invalidateQueries({ queryKey: ["back-office", client.baseUrl, "records"] });
   client.privateStopwatch = async () => ({ profileId: directory.captureProfileId ?? "", active: null, lastStopped: null, enabled: true });
   const workdayDrafts: TimeCaptureSheet["drafts"] = {};
   let sameProposalWasEdited = true;

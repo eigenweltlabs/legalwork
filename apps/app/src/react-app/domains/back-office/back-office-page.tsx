@@ -46,7 +46,7 @@ import {
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { onSyncPoke } from "@/react-app/kernel/sync-events";
 import { calendarClientScope } from "../calendar/calendar-cache";
-import { applySavedRecord, backOfficeReadFailure, BackOfficeStateSchema, loadBackOfficeDirectory, loadBackOfficeState, isWholeDirectory, writeBackOfficeRecord, type BackOfficeDirectory, type BackOfficeReadFailure, type BackOfficeState, ModelPreviewSchema } from "./api";
+import { applySavedRecord, backOfficeReadFailure, BackOfficeStateSchema, loadBackOfficeDirectory, writeBackOfficeRecord, type BackOfficeDirectory, ModelPreviewSchema } from "./api";
 import { allRecordPages, recordsPrefix, RecordSourceContext, useLoadedRecords, useRecord, useRecordPages, type RecordSource } from "./record-pages";
 import { RecordPageEnd } from "./record-views";
 import { ObjectIcon, primaryObjectIcons } from "./object-icon";
@@ -168,11 +168,9 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const query = useQuery({
     queryKey: key,
     queryFn: async ({ signal }) => {
-      const cached = cache.getQueryData<BackOfficeState | BackOfficeDirectory | BackOfficeReadFailure>(key);
       try {
-        // The timesheet still reads the whole directory; Back Office reads its records by query (record-pages.ts).
-        if (!timesheet) return await loadBackOfficeDirectory(client, selected);
-        return await loadBackOfficeState(client, cached && "records" in cached ? cached : undefined, signal);
+        // The directory without its records: screens read those by query (record-pages.ts).
+        return await loadBackOfficeDirectory(client, timesheet ? undefined : selected);
       } catch (error) {
         signal.throwIfAborted();
         if (!protectedDirectory) throw error;
@@ -185,7 +183,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   });
   const outcome = query.data;
   const data = outcome && "model" in outcome && (protectedDirectory || !query.isError) ? outcome : undefined;
-  const source = useMemo((): RecordSource | undefined => data && !timesheet ? { client, directory: data } : undefined, [client, data, timesheet]);
+  const source = useMemo((): RecordSource | undefined => data && { client, directory: data }, [client, data]);
   const known = useLoadedRecords(source);
   // A sync that brought something new: the loaded pages are read again (the directory itself is re-read every 30 seconds).
   const syncCursor = useRef(data?.sync.cursor);
@@ -198,9 +196,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const directoryError = query.error ?? (outcome && "loadError" in outcome ? outcome.loadError : undefined);
   useEffect(() => () => { conflictDecision.current?.(false); }, [selected, data?.directoryId, data?.permissions.principalKey, data?.permissions.replicaId, data?.permissions.finance, data?.permissions.model]);
   const team = Boolean(data && data.scope !== "local");
-  const fullDirectory = data && isWholeDirectory(data) ? data : undefined;
   // Forms and pickers: the directory, and the linked ids the loaded pages say this user may not read.
-  const creationState = useMemo(() => fullDirectory ?? (data && { ...data, restricted: known.restricted }), [fullDirectory, data, known.restricted]);
+  const creationState = useMemo(() => data && { ...data, restricted: known.restricted }, [data, known.restricted]);
   // Signed in to a firm that keeps no records of this member: why they stay here.
   const backOfficeSync = useOrgPolicyStore((state) => state.view?.recordSync?.backOffice ?? "on");
   const pendingChanges = useQuery({
@@ -554,8 +551,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               )}
             </div>
           )}
-          {fullDirectory && timesheet && <TimesheetWorkspace key={[client.baseUrl,credential,fullDirectory.scope,fullDirectory.directoryId,fullDirectory.captureProfileId,fullDirectory.permissions.userId,fullDirectory.permissions.model,fullDirectory.permissions.principalKey,fullDirectory.permissions.replicaId,fullDirectory.permissions.finance,fullDirectory.permissions.edit].join(":")}
-            onSaveView={saveView} client={client} directory={fullDirectory} page={timesheet}
+          {data && timesheet && <TimesheetWorkspace key={[client.baseUrl,credential,data.scope,data.directoryId,data.captureProfileId,data.permissions.userId,data.permissions.model,data.permissions.principalKey,data.permissions.replicaId,data.permissions.finance,data.permissions.edit].join(":")}
+            onSaveView={saveView} client={client} directory={data} page={timesheet}
             directoryRefresh={directoryError ? { error: directoryError, fetching: query.isFetching, retry: () => void query.refetch() } : undefined}
             renderRecords={(objectId, invoiceRegister) => <BackOfficePage key={objectId} client={client} embeddedObject={objectId} invoiceRegister={invoiceRegister} />}/>}
           {data && native && <NativeTable key={selected} client={client} state={data} kind={native}/>}

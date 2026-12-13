@@ -12,7 +12,7 @@ import { linkRecords } from "./api";
 import { CellEditor } from "./cell-editor";
 import { nativeModel, stringIds, type NativeKind } from "./native-model";
 import { BackOfficeTheme } from "./twenty-controls";
-import { useLinkedRecords } from "./native-table";
+import { useLinkedRecords } from "./record-pages";
 
 type Changes = BackOfficeLinkChanges | undefined;
 type Props = {

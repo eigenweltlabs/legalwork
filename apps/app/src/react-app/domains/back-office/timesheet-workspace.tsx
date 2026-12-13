@@ -21,7 +21,8 @@ import {
   type LegalworkServerClient,
 } from "@/app/lib/legalwork-server";
 import { calendarClientScope } from "../calendar/calendar-cache";
-import { backOfficeReadFailure, isBackOfficeAccessError, type BackOfficeReadFailure, type BackOfficeState } from "./api";
+import { backOfficeReadFailure, isBackOfficeAccessError, type BackOfficeDirectory, type BackOfficeReadFailure } from "./api";
+import { useRecordsById } from "./record-pages";
 import { timeRoutes } from "./time-routes";
 import { TimesheetLedger } from "./timesheet-ledger";
 import { BillingReview } from "./billing-review";
@@ -48,7 +49,7 @@ export function TimesheetWorkspace({
   directoryRefresh,
 }: {
   client: LegalworkServerClient;
-  directory: BackOfficeState;
+  directory: BackOfficeDirectory;
   page: keyof typeof timeRoutes;
   directoryRefresh?: { error: Error; retry: () => void; fetching: boolean };
   onSaveView: SaveBackOfficeView;
@@ -125,6 +126,7 @@ export function TimesheetWorkspace({
   const outcome = query.data;
   const blocked = outcome && "loadError" in outcome ? outcome.loadError : undefined;
   const state = outcome && "entries" in outcome ? outcome : undefined;
+  const legacyNames = useRecordsById({ client, directory }, "timeEntries", state?.unresolvedLegacyEntries ?? []).data?.records;
   const timesheetError = query.error ?? blocked;
   const loadError = timesheetError ?? directoryRefresh?.error;
   const recordsOnly = state?.service === "records";
@@ -142,6 +144,8 @@ export function TimesheetWorkspace({
       const latest = cache.getQueryData<TimesheetState | BackOfficeReadFailure>(key);
       if (latest && "loadError" in latest) throw latest.loadError;
       cache.setQueryData(key, next);
+      // The time entries the sheet reads by query (record-pages.ts) change with the command.
+      void cache.invalidateQueries({ queryKey: ["back-office", client.baseUrl, "records"] }, { cancelRefetch: false });
       if (command.type === "createInvoice")
         void cache.invalidateQueries({ queryKey: ["back-office", client.baseUrl, "auto"] });
       return next;
@@ -213,7 +217,7 @@ export function TimesheetWorkspace({
           <ul className="mt-2 space-y-1">
             {state.unresolvedLegacyEntries.map(id => <li key={id}>
               <Link className="underline" to={"/back-office/timeEntries?record=" + encodeURIComponent(id)}>
-                {String(directory.records.find(record => record.id === id)?.values.name ?? t("back_office.timeEntries.singular"))}
+                {String(legacyNames?.find(record => record.id === id)?.values.name ?? t("back_office.timeEntries.singular"))}
               </Link>
             </li>)}
           </ul>

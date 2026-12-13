@@ -30,7 +30,8 @@ import {
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
-import type { BackOfficeState } from "./api";
+import type { BackOfficeDirectory } from "./api";
+import { useLinkedRecords } from "./record-pages";
 import { ValueDisplay } from "./record-values";
 
 function HistoryValue({
@@ -331,7 +332,7 @@ export function HistoryEntries({
 
 export function RecordHistorySidebar({ client, directory, record, onClose, onOpen }: {
   client: LegalworkServerClient;
-  directory: BackOfficeState;
+  directory: BackOfficeDirectory;
   record: Pick<BackOfficeRecord, "id" | "revision">;
   onClose: () => void;
   onOpen: (record: BackOfficeRecord) => void;
@@ -360,7 +361,7 @@ export function RecordHistorySidebar({ client, directory, record, onClose, onOpe
     </header>
     <HistoryPanel client={client} team={directory.scope !== "local"} target={{ type: "record", id: record.id }}
       revision={record.revision} accessKey={JSON.stringify([directory.directoryId, principalKey ?? userId, replicaId, model, finance])}
-      records={directory.records} userId={userId} onOpen={onOpen} />
+      linkedIn={directory} userId={userId} onOpen={onOpen} />
   </aside>;
 }
 
@@ -370,7 +371,8 @@ export function HistoryPanel({
   target,
   revision,
   accessKey,
-  records,
+  records: shown,
+  linkedIn,
   userId,
   onOpen,
 }: {
@@ -379,7 +381,9 @@ export function HistoryPanel({
   target: BackOfficeHistoryTarget;
   revision: number;
   accessKey: string;
-  records: BackOfficeRecord[];
+  /** The linked records the history names; else read by id from `linkedIn`. */
+  records?: BackOfficeRecord[];
+  linkedIn?: BackOfficeDirectory;
   userId: string;
   onOpen: (record: BackOfficeRecord) => void;
 }) {
@@ -415,6 +419,13 @@ export function HistoryPanel({
     retry: false,
   });
   const page = query.isError ? undefined : query.data?.pages[0];
+  const linkedIds = shown ? [] : (query.data?.pages ?? []).flatMap(page => page.items.flatMap(item => [...item.beforeFields, ...item.afterFields]
+    .filter(field => field.type === "relation").flatMap(field => [item.before, item.after].flatMap(state => {
+      const stored = BackOfficeStoredRecordSchema.safeParse(state), value = stored.success ? stored.data.values[field.id] : null;
+      return (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string");
+    }))));
+  const linked = useLinkedRecords(client, linkedIn, linkedIds).data;
+  const records = shown ?? linked ?? [];
   const exportHistory = async () => {
     setExporting(true);
     setError("");
