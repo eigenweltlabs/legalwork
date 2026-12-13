@@ -793,6 +793,8 @@ export const backOfficeHistoryMode = (model: Pick<BackOfficeModel, "templateVers
     && own<BackOfficeHistoryMode>(BACK_OFFICE_HISTORY, objectId)) || "signed";
 /** The signed actions of history modes: a record's release from signed history, a released record's access change, an erase. */
 export const BACK_OFFICE_HISTORY_ACTIONS = { release: "history.release", access: "access.change", erase: "record.erase" } as const;
+/** The firm's answer to any write to an erased record, or a create under its id: the record stays erased. */
+export const BACK_OFFICE_ERASED = "This item was erased.";
 /**
  * Whether a record is private, so its owner may erase it: of a plain type (not `signed`), and nobody but its
  * owner reads it now. A project's content follows its project while `projectShared` (the project's switch at
@@ -807,17 +809,15 @@ export function backOfficePrivateRecord(record: Pick<BackOfficeRecord, "id" | "o
     : backOfficeSharing(record);
   return !sharing.follows && sharing.entries.every(entry => entry.kind === "user" && entry.id === record.ownerId);
 }
-/** The values an erased record keeps: where it is and what names it (a project item's key), nothing of its content. */
+/** The values an erased record keeps: where it is and the ids that place it, nothing of its content (not a project item's key: a note's is its title). */
 const ERASE_KEEPS: Readonly<Record<string, readonly string[]>> = {
-  tasks: ["project"], calendarEntries: ["project"], notes: ["project", "itemKey"], reviews: ["project", "itemKey"],
-  reviewRuns: ["project", "itemKey", "review"], folderConnections: ["project", "kind", "connectionId", "position", "legalStorageFolder"],
+  tasks: ["project"], calendarEntries: ["project"], notes: ["project"], reviews: ["project"],
+  reviewRuns: ["project", "review"], folderConnections: ["project", "kind", "connectionId", "position"],
 };
 /** An erased record: its content gone, named "Erased", archived (`at`), as every copy keeps it. */
 export function backOfficeErasedRecord<T extends Pick<BackOfficeRecord, "objectId" | "values" | "revision" | "updatedAt" | "archivedAt">>(record: T, at: string): T {
   const kept = Object.entries(record.values).filter(([id]) => own(ERASE_KEEPS, record.objectId)?.includes(id));
-  // A cloud folder's place is content: an empty one keeps the connection's shape. A Legal storage folder is the firm's.
-  const remote = record.objectId === "folderConnections" && typeof record.values.remote === "string" ? { remote: "" } : {};
-  return { ...record, values: { ...Object.fromEntries(kept), ...remote, name: "Erased" }, revision: record.revision + 1, updatedAt: at, archivedAt: at };
+  return { ...record, values: { ...Object.fromEntries(kept), name: "Erased" }, revision: record.revision + 1, updatedAt: at, archivedAt: at };
 }
 
 export function assertModelChange(
@@ -1372,14 +1372,16 @@ export function noteTitleOf(fileName: string) {
 const bodySet = (value: BackOfficeValue | undefined) => typeof value === "string" || (Array.isArray(value) && value.length > 0);
 /** A folder connection's field naming its folder, by its kind; the other kind's field stays empty. */
 const CONNECTION_FOLDER: Readonly<Record<string, "legalStorageFolder" | "remote">> = { "Legal storage": "legalStorageFolder", "Cloud storage": "remote" };
-/** Why a folder connection record is not as it must be (its id from its project and `connectionId`, a UUID). */
-function connectionShapeError(record: Pick<BackOfficeRecord, "id" | "values">): string | null {
+/** Why a folder connection record is not as it must be (its id from its project and `connectionId`, a UUID; archived, it may name no folder). */
+function connectionShapeError(record: Pick<BackOfficeRecord, "id" | "values" | "archivedAt">): string | null {
   const { project, connectionId, kind, position } = record.values;
   if (typeof project !== "string" || !containerUuid.test(project.toLowerCase())) return "A folder connection belongs to a project.";
   if (typeof connectionId !== "string" || !containerUuid.test(connectionId.toLowerCase())) return "A folder connection has no valid connection ID.";
   if (record.id.toLowerCase() !== projectItemRecordId(project, "folder", connectionId)) return "A folder connection's id does not match its project and connection ID.";
   const folder = typeof kind === "string" ? own(CONNECTION_FOLDER, kind) : undefined;
   const value = folder && record.values[folder], other = record.values[folder === "remote" ? "legalStorageFolder" : "remote"];
+  const none = (field: BackOfficeValue | undefined) => field === undefined || field === null;
+  if (record.archivedAt && folder && none(value) && none(other)) return typeof record.values.position === "number" ? null : "A folder connection has its place in its project's list.";
   if (!folder || typeof value !== "string" || (folder === "legalStorageFolder" && !containerUuid.test(value.toLowerCase())) || (other !== undefined && other !== null))
     return "A folder connection names one folder, in Legal storage or in a cloud storage.";
   return typeof position === "number" && Number.isInteger(position) && position >= 0 ? null : "A folder connection has its place in its project's list.";
@@ -1391,12 +1393,15 @@ export function backOfficeItemShapeError(record: Pick<BackOfficeRecord, "id" | "
   if (!item) return null;
   const { project, itemKey } = record.values;
   if (typeof project !== "string" || !containerUuid.test(project.toLowerCase())) return `${item.noun} belongs to a project.`;
+  const bodies = item.body.filter(id => bodySet(record.values[id])).length;
+  const body = bodies === 1 || (record.archivedAt && bodies === 0) ? null : `${item.noun} keeps its content in exactly one field.`;
+  // Archived (erased), it may keep no key: then there is nothing to compare its id with.
+  if (record.archivedAt && (itemKey === undefined || itemKey === null)) return body;
   if (typeof itemKey !== "string" || itemKey !== itemKey.normalize("NFC") || !item.key.test(itemKey)) return `${item.noun} has no valid key.`;
   if (record.id.toLowerCase() !== projectItemRecordId(project, item.kind, itemKey)) return `${item.noun}'s id does not match its project and key.`;
   if (item.kind === "run" && record.values.review !== projectItemRecordId(project, "review", `${itemKey.slice(8, 44)}.json`))
     return `${item.noun} belongs to its Tabular Review.`;
-  const bodies = item.body.filter(id => bodySet(record.values[id])).length;
-  return bodies === 1 || (record.archivedAt && bodies === 0) ? null : `${item.noun} keeps its content in exactly one field.`;
+  return body;
 }
 /** Where a computer is in a container: opaque, as the firm gave it. */
 const BackOfficePositionSchema = z.string().min(1).max(200);

@@ -2910,7 +2910,8 @@ describe("Back Office access at the firm", () => {
             resetIntakeRateLimits();
             const keyOf = (await owner<{ key: string }>("SELECT object_key AS key FROM back_office_files WHERE org_id = $1 AND id = $2", [orgId, file.id]))[0].key;
             const erased = await json<BackOfficeRecord>(await erase(memberToken, id));
-            expect(erased).toMatchObject({ values: { name: "Erased", project: placed, itemKey: key }, archivedAt: expect.any(String) });
+            expect(erased).toMatchObject({ values: { name: "Erased", project: placed }, archivedAt: expect.any(String) });
+            expect(erased.values.itemKey).toBeUndefined();
             expect((await records("notes")).get(id)).toEqual(erased);
             expect(await owner("SELECT id FROM back_office_files WHERE org_id = $1 AND record_id = $2", [orgId, id])).toEqual([]);
             expect(await owner("SELECT object_key FROM object_deletions WHERE object_key = $1", [keyOf])).toHaveLength(1);
@@ -2963,7 +2964,8 @@ describe("Back Office access at the firm", () => {
             await owner("INSERT INTO calendar_reminders (key, project_id, item_id, data, due_at) VALUES ($1, $2, $3, $4, now())", [`${placed}:${entry.id}`, placed, entry.id, old]);
 
             // A note in its file with its row of the old item sync; a review with an earlier run, each in its file and old row.
-            const key = "Brief-9f8e7d6c.md", noteId = projectItemRecordId(placed, "note", key);
+            // A note's file name is its title: it holds the secret too.
+            const key = `${secret}-9f8e7d6c.md`, noteId = projectItemRecordId(placed, "note", key);
             const noteFile = await upload(memberToken, "notes", noteId, "bodyFile", key, "text/markdown", bytes);
             const made = await saved(memberToken, note(placed, key, { name: secret, bodyFile: [noteFile] }));
             const review = randomUUID(), reviewKey = `${review}.json`, reviewId = projectItemRecordId(placed, "review", reviewKey);
@@ -3004,7 +3006,7 @@ describe("Back Office access at the firm", () => {
               expect(await owner("SELECT 1 FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityKey' = $2",
                 [orgId, backOfficeAuditEntityKey(orgId, "directory", `erase:${id}`)])).toHaveLength(1);
             }
-            expect(stored.get(folder.id)?.values).toEqual({ name: "Erased", project: placed, position: 0, connectionId, kind: "Cloud storage", remote: "" });
+            expect(stored.get(folder.id)?.values).toEqual({ name: "Erased", project: placed, position: 0, connectionId, kind: "Cloud storage" });
             expect(await owner("SELECT record_id FROM back_office_record_versions WHERE org_id = $1 AND record_id = ANY ($2) GROUP BY record_id HAVING count(*) > 1", [orgId, erased])).toEqual([]);
             // Their files and attachments in storage go through the deletion queue; the task's relation to its matter is gone.
             expect((await owner<{ key: string }>("SELECT object_key AS key FROM object_deletions WHERE object_key = ANY ($1)", [[...keys, objectKey(attachment)]])).map((row) => row.key).sort())
@@ -3022,6 +3024,61 @@ describe("Back Office access at the firm", () => {
             // The rest of the project stays: the matter, the Intake task, the project.
             expect((await records("tasks")).get(filed.id)?.values.name).toBe("Eingang");
             expect((await records("projects")).get(placed)?.archivedAt).toBeNull();
+          } finally {
+            storage.on = false;
+          }
+        });
+
+        it("keeps an erased item erased: a second computer's unsent edit, a create under its id, a file and a task's note are refused per record while the rest of the request goes through; erasing again answers the tombstone; the old folder routes leave an erased connection out", async () => {
+          storage.on = true;
+          try {
+            const [, memberToken] = await connect("everyone");
+            const placed = await project(memberToken);
+            resetIntakeRateLimits();
+            await json(await call("PATCH", `/api/projects/${placed}`, memberToken, { scope: { ...scope, notes: false, reviews: false, tasks: false } }));
+            const key = "Mandant Müller-1a2b3c4d.md";
+            const made = await saved(memberToken, note(placed, key, { name: "Mandant Müller", body: "Vertraulich" }));
+            const todo = await saved(memberToken, create("tasks", { name: "Frist", project: placed, status: "Open", priority: "No priority", origin: "Desktop" }));
+            const remote = JSON.stringify({ id: randomUUID(), connectionId: "conn-1", connectionName: "SharePoint", connectionFingerprint: "f".repeat(64), folder: { path: "/Clients/Acme", name: "Acme" } });
+            const connection = (connectionId: string, shared: boolean) => create("folderConnections", { name: "Acme", project: placed, position: shared ? 0 : 1, shared, connectionId,
+              kind: "Cloud storage", remote }, { id: projectItemRecordId(placed, "folder", connectionId) });
+            const [open, closed] = [randomUUID(), randomUUID()];
+            await saved(memberToken, connection(open, true));
+            const hidden = await saved(memberToken, connection(closed, false));
+            const erase = (target: string) => call("POST", `/api/back-office/records/${target}/erase`, memberToken);
+            const tombstone = await json<BackOfficeRecord>(await erase(made.id));
+            await json(await erase(todo.id));
+            await json(await erase(hidden.id));
+            resetIntakeRateLimits();
+            const entries = async (id: string) => (await owner("SELECT 1 FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityKey' = $2",
+              [orgId, backOfficeAuditEntityKey(orgId, "directory", `erase:${id}`)])).length;
+            // Erasing again: the tombstone, no second entry.
+            expect(await json(await erase(made.id))).toEqual(tombstone);
+            expect(await entries(made.id)).toBe(1);
+
+            // The owner's other computer sends its unsent edit (it brings the note back), and its own new file of the same name; a task's change; a new record beside.
+            const revive = edit(made, { values: { name: "Mandant Müller", body: "Vertraulich und neu" }, archivedAt: null }, ["archive"]);
+            const again = note(placed, key, { name: "Mandant Müller", body: "Vertraulich" });
+            const task = edit(todo, { values: { name: "Frist 2" } });
+            const beside = create("matters", { name: "Akte" });
+            const answer = await sync(memberToken, [revive, again, task, beside]);
+            expect(answer.conflicts).toEqual([revive, again, task].map((change) => ({ id: change.id, message: "This item was erased." })));
+            expect(answer.records.some((record) => record.id === beside.data.id)).toBe(true);
+            expect((await records("notes")).get(made.id)).toEqual(tombstone);
+            expect(await owner("SELECT version FROM back_office_record_versions WHERE org_id = $1 AND record_id = $2", [orgId, made.id])).toHaveLength(1);
+            // No file, no note of a task.
+            const bytes = Buffer.from("Vertraulich");
+            const file = { id: randomUUID(), recordId: made.id, fieldId: "bodyFile", name: key, size: bytes.byteLength, sha256: sha256(bytes), contentType: "text/markdown" };
+            expect(await json(await files(memberToken, { action: "prepare", objectId: "notes", file }), 409)).toMatchObject({ message: "This item was erased." });
+            expect(await owner("SELECT 1 FROM back_office_files WHERE org_id = $1 AND record_id = $2", [orgId, made.id])).toEqual([]);
+            expect(await json(await call("POST", `/api/back-office/records/${todo.id}/notes`, memberToken, { id: randomUUID(), body: "Notiz" }), 409)).toMatchObject({ message: "This item was erased." });
+            expect(await owner("SELECT 1 FROM intake_task_notes WHERE task_id = $1", [todo.id])).toEqual([]);
+
+            // The old folder routes: the shared connection alone; a write to the erased one is refused.
+            expect((await json<{ folders: { id: string }[] }>(await call("GET", `/api/projects/${placed}/folders`, memberToken))).folders.map((folder) => folder.id)).toEqual([open]);
+            expect(await json(await call("PUT", `/api/projects/${placed}/folders/${closed}`, memberToken, { kind: "cloud", position: 1, name: "Acme", remote: JSON.parse(remote) }), 403))
+              .toMatchObject({ message: "This item was erased." });
+            expect((await records("folderConnections")).get(hidden.id)?.values).toEqual({ name: "Erased", project: placed, position: 1, connectionId: closed, kind: "Cloud storage" });
           } finally {
             storage.on = false;
           }

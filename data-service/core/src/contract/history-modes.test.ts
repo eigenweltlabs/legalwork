@@ -53,21 +53,33 @@ test("a private record: plain, and read by its owner alone now", () => {
   expect(backOfficePrivateRecord(record("matters", { name: "M" }, randomUUID(), { entries: [], follows: false }), model, false)).toBe(false);
 });
 
-test("an erased record keeps only where it is and what names it, and still fits its type", () => {
+test("an erased record keeps only where it is and the ids that place it, no title, and still fits its type", () => {
   const key = "Secret title.md", id = projectItemRecordId(project, "note", key);
   const note = record("notes", { name: "Secret title", body: "Secret", project, itemKey: key }, id);
   const erased = backOfficeErasedRecord(note, at);
-  expect(erased).toMatchObject({ values: { name: "Erased", project, itemKey: key }, revision: 2, updatedAt: at, archivedAt: at });
-  expect(Object.keys(erased.values).sort()).toEqual(["itemKey", "name", "project"]);
+  expect(erased).toMatchObject({ values: { name: "Erased", project }, revision: 2, updatedAt: at, archivedAt: at });
+  expect(Object.keys(erased.values).sort()).toEqual(["name", "project"]);
   expect(backOfficeItemShapeError(erased)).toBeNull();
   expect(backOfficeErasedRecord(record("tasks", { name: "T", description: "D", project }), at).values).toEqual({ name: "Erased", project });
-  // A connection to a cloud folder loses where the folder is; it still fits its type.
-  const connectionId = randomUUID();
-  const cloud = record("folderConnections", { name: "Akten", project, connectionId, kind: "Cloud storage", position: 0, shared: false,
-    remote: "{\"service\":\"nextcloud\",\"path\":\"Mandanten/Müller\"}" }, projectItemRecordId(project, "folder", connectionId));
-  const gone = backOfficeErasedRecord(cloud, at);
-  expect(gone.values).toEqual({ name: "Erased", project, connectionId, kind: "Cloud storage", position: 0, remote: "" });
-  expect(backOfficeItemShapeError(gone)).toBeNull();
+  const review = randomUUID(), reviewId = projectItemRecordId(project, "review", `${review}.json`), runKey = `history/${review}-${randomUUID()}.json`;
+  const run = backOfficeErasedRecord(record("reviewRuns", { name: "R", project, itemKey: runKey, review: reviewId, runFile: [] }, projectItemRecordId(project, "run", runKey)), at);
+  expect(run.values).toEqual({ name: "Erased", project, review: reviewId });
+  expect(backOfficeItemShapeError(run)).toBeNull();
+  // A connection keeps neither its cloud folder nor its Legal storage folder.
+  for (const [kind, folder] of [["Cloud storage", { remote: "{\"folder\":{\"path\":\"/Mandanten/Müller\"}}" }], ["Legal storage", { legalStorageFolder: randomUUID() }]] as const) {
+    const connectionId = randomUUID();
+    const gone = backOfficeErasedRecord(record("folderConnections", { name: "Akten", project, connectionId, kind, position: 0, shared: false, ...folder },
+      projectItemRecordId(project, "folder", connectionId)), at);
+    expect(gone.values).toEqual({ name: "Erased", project, connectionId, kind, position: 0 });
+    expect(backOfficeItemShapeError(gone)).toBeNull();
+    // Not archived, the same values are refused: an item not erased is checked as before.
+    expect(backOfficeItemShapeError({ ...gone, archivedAt: null })).toBe("A folder connection names one folder, in Legal storage or in a cloud storage.");
+  }
+  expect(backOfficeItemShapeError({ ...erased, archivedAt: null })).toBe("A note has no valid key.");
+  expect(backOfficeItemShapeError({ ...run, archivedAt: null })).toBe("An earlier run has no valid key.");
+  // Archived with its key, its id is still compared; without a key, a body is still at most one.
+  expect(backOfficeItemShapeError({ ...note, id: randomUUID(), archivedAt: at })).toBe("A note's id does not match its project and key.");
+  expect(backOfficeItemShapeError({ ...erased, values: { ...erased.values, body: "x", bodyFile: "y" } })).toBe("A note keeps its content in exactly one field.");
 });
 
 test("plain versions read as history items, newest first, without proof, filtered by what the reader sees", () => {
