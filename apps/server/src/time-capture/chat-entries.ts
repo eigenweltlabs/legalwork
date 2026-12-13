@@ -42,7 +42,9 @@ export async function chatEntries(config: ServerConfig, state: TimesheetState, a
   const showRecords = state.service === "records";
   const legacy = new Set(localRecords ? entries.filter(entry => entry.legacy).map(entry => entry.id) : []);
   const records: ReturnType<typeof recordEntry>[] = [];
-  if (showRecords || legacy.size) for (const record of readableRecordsOf(await backOfficeStore(config), access.scope, access.actor, "timeEntries"))
+  // The day's time entries only: by service date, or by the day their start names (legacyServiceDate decides).
+  const day = { prefix: { fieldIds: ["serviceDate", "startedAt"], value: date } };
+  if (showRecords || legacy.size) for (const record of readableRecordsOf(await backOfficeStore(config), access.scope, access.actor, "timeEntries", day))
     if ((showRecords || legacy.has(record.id)) && ownRecord(access, record) && legacyServiceDate(record.values) === date) records.push(recordEntry(record, access.actor.edit));
   if (showRecords) return records;
   const workflow = entries.filter(entry => !legacy.has(entry.id)).map(entry => ({

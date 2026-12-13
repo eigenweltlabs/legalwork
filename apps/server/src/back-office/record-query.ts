@@ -123,7 +123,8 @@ export function readableRecords(store: BackOfficeStore, scope: string, actor: Ba
  * one of the targets (bo_record_relations).
  */
 export function* readableRecordsOf(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string,
-  options: { archived?: boolean; links?: { fieldId: string; targets: readonly string[] }; text?: { fieldId: string; values: readonly string[] } } = {}): Generator<BackOfficeRecord> {
+  options: { archived?: boolean; links?: { fieldId: string; targets: readonly string[] }; text?: { fieldId: string; values: readonly string[] };
+    prefix?: { fieldIds: readonly string[]; value: string } } = {}): Generator<BackOfficeRecord> {
   store.requireAccount(scope, actor);
   const model = store.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived);
   if (!object) return;
@@ -133,6 +134,12 @@ export function* readableRecordsOf(store: BackOfficeStore, scope: string, actor:
   // `text`: only those whose field holds one of these strings.
   if (options.text) linked.push(sql(`json_type(r.data,?)='text' AND json_extract(r.data,?) IN (SELECT value FROM json_each(?))`,
     path(options.text.fieldId), path(options.text.fieldId), JSON.stringify(options.text.values)));
+  // `prefix`: only those where one of these fields' text starts with the value (a day of a date or a date-time).
+  const prefix = options.prefix;
+  if (prefix) {
+    const any = join(prefix.fieldIds.map(fieldId => sql(`substr(json_extract(r.data,?),1,?)=?`, path(fieldId), prefix.value.length, prefix.value)), " OR ");
+    linked.push({ sql: `(${any.sql})`, params: any.params });
+  }
   for (let after = 0;;) {
     const query = join([sql("SELECT"), decided, sql(`AS decided, r.rowid AS position, r.data FROM bo_records r JOIN bo_record_index i ON i.scope=r.scope AND i.record_id=r.id
       WHERE r.scope=? AND r.object_id=? AND r.rowid>? AND (i.archived_at IS NOT NULL)=? AND`, scope, objectId, after, Number(Boolean(options.archived))),

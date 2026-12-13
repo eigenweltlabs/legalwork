@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { backOfficeAccess } from "../back-office/access.js";
 import { backOfficeTestConfig } from "../back-office/config.test-support.js";
 import { backOfficeStore } from "../back-office/store.js";
+import { readableRecordsOf } from "../back-office/record-query.js";
 import { commandTimesheet } from "../back-office/timesheet.js";
 import { readTimeDocument } from "../back-office/timesheet-data.js";
 import { startServer } from "../server.js";
@@ -73,6 +74,12 @@ test("the private chat translates or removes saved records and workflow entries 
       values: { ...values, name: narrative, billingNarrative: narrative } });
     const retained = add(original);
     const placeholders = Array.from({ length: 4 }, (_, i) => add("Placeholder " + i));
+    // Another day's entry is not read for this day; one with only its start on this day is.
+    store.saveRecord(scope, actor, { revision: 0, objectId: "timeEntries", values: { ...values, name: "Other day", serviceDate: "2025-09-01", startedAt: "2025-09-01T10:00:00Z" } });
+    const startOnly = store.saveRecord(scope, actor, { revision: 0, objectId: "timeEntries", values: { name: "Start only", matter: matter.id, startedAt: date + "T08:00:00Z", recordedMinutes: 5 } });
+    expect([...readableRecordsOf(store, scope, actor, "timeEntries", { prefix: { fieldIds: ["serviceDate", "startedAt"], value: date } })].map(record => record.id))
+      .toEqual([retained.id, ...placeholders.map(record => record.id), startOnly.id]);
+    store.saveRecord(scope, actor, { id: startOnly.id, objectId: "timeEntries", revision: startOnly.revision, values: {}, archived: true });
     const command = (input: unknown) => commandTimesheet(store, scope, actor, [{ id: actor.userId, name: "Timekeeper" }], input);
     const price = (revision: number, hourlyRate: number) => command({ type: "policy", policy: {
       scope: "firm", targetId: "firm", effectiveFrom: date, revision, hourlyRate, currency: "EUR", soloApproval: true,
