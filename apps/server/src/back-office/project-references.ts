@@ -35,7 +35,7 @@ export async function projectReferenceDirectory(config: ServerConfig, team?: boo
   };
 }
 function referenceObject(context: Awaited<ReturnType<typeof projectReferenceDirectory>>, field: ReferenceField) {
-  const object = context.model.objects.find(object => object.id === field.objectId && !object.archived && !isInternalBackOfficeObject(object.id));
+  const object = context.model.objects.find(object => object.id === field.objectId && !object.archived && !isInternalBackOfficeObject(object.id, context.model));
   if (!object || (!context.actor.finance && ["feeAgreements", "billingItems", "invoices"].includes(object.id)))
     throw new ApiError(400, "project_reference_unavailable", "The selected Back Office object is unavailable.");
   const error = projectReferenceFilterError(object, field.filters);
@@ -90,7 +90,7 @@ export async function projectReferenceOptions(config: ServerConfig, field: Refer
  */
 export function projectBackOfficeReferences(context: Awaited<ReturnType<typeof projectReferenceDirectory>>, projectFields: ProjectField[], projectId?: string) {
   context.store.requireAccount(context.scope, context.actor);
-  const fields = projectFields.flatMap(field => field.type === "backoffice" && field.value?.directoryId === context.directoryId && !isInternalBackOfficeObject(field.objectId)
+  const fields = projectFields.flatMap(field => field.type === "backoffice" && field.value?.directoryId === context.directoryId && !isInternalBackOfficeObject(field.objectId, context.model)
     ? [{ id: field.id, label: field.label, objectId: field.objectId, records: context.records(field.value.recordIds).filter(record => record.objectId === field.objectId) }] : []);
   const project = (projectId ? context.records([projectId]) : []).find(record => record.objectId === "projects") ?? null;
   const records = [...new Map(fields.flatMap(field => field.records).map(record => [record.id, record])).values()];
@@ -100,7 +100,7 @@ export function projectBackOfficeReferences(context: Awaited<ReturnType<typeof p
   const follow = (record: (typeof records)[number]) => {
     const object = context.model.objects.find(object => object.id === record.objectId);
     for (const field of object?.fields ?? []) {
-      if (field.type !== "relation" || !field.target || isInternalBackOfficeObject(field.target)
+      if (field.type !== "relation" || !field.target || isInternalBackOfficeObject(field.target, context.model)
         || !context.model.objects.some(object => object.id === field.target && !object.archived)
         || !context.actor.finance && ["feeAgreements", "billingItems", "invoices"].includes(field.target)) continue;
       const value = record.values[field.id];

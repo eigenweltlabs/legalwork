@@ -23,7 +23,7 @@ export function unknownRecords(store: BackOfficeStore) {
 // A presentation-only overlay on this device. These rows are not firm records or picker options.
 export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, includeRelations = false, archived = false) {
   store.requireAccount(scope, actor);
-  if (scope === "local" || !actor.principalKey || !actor.edit || isInternalBackOfficeObject(objectId)) return [];
+  if (scope === "local" || !actor.principalKey || !actor.edit || isInternalBackOfficeObject(objectId, store.model(scope))) return [];
   const local = store.model("local").objects.find(o => o.id === objectId && !o.archived);
   const shared = store.model(scope).objects.find(o => o.id === objectId && !o.archived);
   if (!local || !shared) return [];
@@ -89,7 +89,7 @@ export function createLocalRelated(store: BackOfficeStore, scope: string, actor:
       const field = shared.objects.find(o => !o.archived && o.id === target)?.fields.find(f => f.id === id);
       const localField = local.objects.find(o => !o.archived && o.id === target)?.fields.find(f => f.id === id);
       if (!field?.target || field.type !== "relation" || localField?.target !== field.target ||
-          field.visibility === "finance" && !actor.finance || field.visibility === "private" || isInternalBackOfficeObject(field.target))
+          field.visibility === "finance" && !actor.finance || field.visibility === "private" || isInternalBackOfficeObject(field.target, shared))
         throw new ApiError(403, "back_office_relation", "This relationship is unavailable.");
       target = field.target;
     }

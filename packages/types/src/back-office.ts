@@ -1529,10 +1529,13 @@ export function backOfficeProjectContext(
   };
 }
 
-/** Storage junctions are managed through relationship controls, not record tables. */
-export function isInternalBackOfficeObject(id: string) {
-  // A project's notes, Tabular Reviews and their runs are records, not shown yet; its folder connections are never shown.
-  return ["projectLinks", "notes", "reviews", "reviewRuns", "folderConnections"].includes(id);
+/**
+ * Types Back Office never shows: storage junctions are managed through relationship controls, a project's
+ * earlier review runs and folder connections by their screens. With the `model` at hand only LegalWork's own
+ * type under the id (builtInBackOfficeObject's rule): a firm's or user's own type under it is shown.
+ */
+export function isInternalBackOfficeObject(id: string, model?: Pick<BackOfficeModel, "templateVersion">) {
+  return ["projectLinks", "reviewRuns", "folderConnections"].includes(id) && !(model && model.templateVersion < (own(BACK_OFFICE_BUILT_IN_SINCE, id) ?? 0));
 }
 
 export function validateBackOfficeView(
@@ -1542,7 +1545,7 @@ export function validateBackOfficeView(
   const object = model.objects.find(
     (object) => object.id === view.objectId && !object.archived,
   );
-  if (!object || isInternalBackOfficeObject(object.id))
+  if (!object || isInternalBackOfficeObject(object.id, model))
     throw new Error("Choose a visible object for the view.");
   const fields = new Set(object.fields.map((field) => field.id));
   if (view.filterCriteria) {

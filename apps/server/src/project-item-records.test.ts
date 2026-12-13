@@ -22,6 +22,8 @@ import { ensureProjectId, updateProjectFolders } from "./project-store.js";
 import { PROJECT_SYNC_SCHEMA, projectSyncStore } from "./project-sync-store.js";
 import { ReviewStore } from "./reviews/storage.js";
 import { startServer } from "./server.js";
+import { nativePluginTools } from "./opencode-plugins/native-plugin-test-support.js";
+import ProjectPlugin from "./opencode-plugins/legalwork-project-tools.js";
 import { fakeFirm, FIRM_ORG, FIRM_URL, type Computer } from "./task-records.test-support.js";
 import type { ServerConfig } from "./types.js";
 
@@ -742,11 +744,14 @@ describe("project items: Tabular Reviews kept apart", () => {
 describe("project items in Back Office", () => {
   test("notes and reviews are not created, archived, restored or their own fields changed there; fields the firm added are", async () => {
     const root = await mkdtemp(join(tmpdir(), "legalwork-project-items-e2e-"));
-    const previous = { LEGALWORK_DATA_DIR: process.env.LEGALWORK_DATA_DIR, LEGALWORK_TOKEN_STORE: process.env.LEGALWORK_TOKEN_STORE };
+    const previous = { LEGALWORK_DATA_DIR: process.env.LEGALWORK_DATA_DIR, LEGALWORK_TOKEN_STORE: process.env.LEGALWORK_TOKEN_STORE,
+      LEGALWORK_SERVER_URL: process.env.LEGALWORK_SERVER_URL, LEGALWORK_SERVER_TOKEN: process.env.LEGALWORK_SERVER_TOKEN };
     process.env.LEGALWORK_DATA_DIR = join(root, "data");
     process.env.LEGALWORK_TOKEN_STORE = join(root, "tokens.json");
     const config: ServerConfig = backOfficeTestConfig(root, { token: "owner", projectsDirectory: join(root, "projects"), corsOrigins: ["*"], authorizedRoots: [root] });
     const server = await startServer(config), url = `http://127.0.0.1:${server.port}`;
+    process.env.LEGALWORK_SERVER_URL = url;
+    process.env.LEGALWORK_SERVER_TOKEN = "owner";
     cleanups.push(async () => {
       await server.stop();
       await closeBackOfficeStoreForTests(config);
@@ -764,6 +769,7 @@ describe("project items in Back Office", () => {
     await mkdir(join(workspace.path, "Notes"), { recursive: true });
     await writeFile(join(workspace.path, "Notes", NOTE), "Termin.\n");
     await writeFile(join(workspace.path, "Notes", "Alt-aaaaaaaa.md"), "Alt.\n");
+    await new ReviewStore(workspace.path).create(review());
     await syncProjectItemRecords(config, { now: () => Date.now() + 60_000 });
     await rm(join(workspace.path, "Notes", "Alt-aaaaaaaa.md"));
     await syncProjectItemRecords(config, { now: () => Date.now() + 60_000 });
@@ -786,6 +792,23 @@ describe("project items in Back Office", () => {
       .toEqual({ ...NOTES, message: `Row 1: ${NOTES.message}` });
     expect(await refusal(await request("/back-office/import/preview", { objectId: "reviews", csv: "name\nA", mapping: { name: "name" } })))
       .toEqual({ status: 400, code: "back_office_project_item", message: "Tabular Reviews are made in their project." });
+    // Their sharing follows the project's switches.
+    expect(await refusal(await request(`/back-office/records/${note.id}/sharing`, { revision: note.revision, sharing: { entries: [], follows: false } }, "PUT")))
+      .toEqual({ status: 400, code: "back_office_project_item", message: "Notes and Tabular Reviews are shared with the project's people in the project's Share dialog." });
+
+    // Open note and Open review: where each is on this computer.
+    const item = async (id: string) => z.object({ workspaceId: z.string().nullable(), kind: z.string(), path: z.string() }).parse(await (await request(`/back-office/project-items/${id}`)).json());
+    expect(await item(note.id)).toEqual({ workspaceId: workspace.id, kind: "note", path: join(workspace.path, "Notes", NOTE) });
+    expect(await item(projectItemRecordId(project, "review", `${REVIEW}.json`))).toEqual({ workspaceId: workspace.id, kind: "review", path: REVIEW });
+    expect((await refusal(await request(`/back-office/project-items/${randomUUID()}`))).status).toBe(404);
+    expect((await refusal(await request(`/back-office/project-items/${project}`))).status).toBe(404);
+
+    // The agent's listing has no fields for sync.
+    const crm = await nativePluginTools(ProjectPlugin, { directory: workspace.path });
+    cleanups.push(crm.close);
+    const listed = z.object({ records: z.array(z.object({ id: z.string(), values: z.record(z.string(), z.unknown()) })) })
+      .parse(JSON.parse(await crm.tool.legalwork_back_office_records.execute({ objectId: "notes" }))).records.find((record) => record.id === note.id);
+    expect(listed?.values).toEqual({ name: "Termin", body: "Termin.\n", project });
 
     // A field the firm adds to notes is edited here, with the note's own values sent unchanged.
     const extended = { ...model, objects: model.objects.map((object) => object.id === "notes" ? { ...object, fields: [...object.fields, { id: "fileReference", label: "File reference", type: "text" }] } : object) };

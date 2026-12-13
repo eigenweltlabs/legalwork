@@ -1341,7 +1341,7 @@ export class BackOfficeStore {
       if (op) continue;
       const record = this.raw(scope, id);
       const object = record && serverModel.objects.find(candidate => candidate.id === record.objectId);
-      if (!record || !object || isInternalBackOfficeObject(record.objectId) || (BILLING_OBJECTS.includes(record.objectId) && !actor.finance)) continue;
+      if (!record || !object || isInternalBackOfficeObject(record.objectId, serverModel) || (BILLING_OBJECTS.includes(record.objectId) && !actor.finance)) continue;
       if (!Object.keys(record.values).every(field => object.fields.some(candidate => candidate.id === field))) continue;
       ready.set(id, record);
     }

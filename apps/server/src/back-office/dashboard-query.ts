@@ -13,7 +13,7 @@ export const RESTRICTED_LINK = "Restricted";
 export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeActor, readRecords: (objectId: string) => BackOfficeRecord[], query: BackOfficeDataQuery, recordLinks = false, restricted: (id: string) => boolean = () => false,
   readLinked = (objectId: string, ids: ReadonlySet<string>) => readRecords(objectId).filter(record => ids.has(record.id))) {
   const object = model.objects.find(o => o.id === query.objectId && !o.archived);
-  if (!object || isInternalBackOfficeObject(object.id) || (!actor.finance && ["invoices", "billingItems", "feeAgreements"].includes(object.id)))
+  if (!object || isInternalBackOfficeObject(object.id, model) || (!actor.finance && ["invoices", "billingItems", "feeAgreements"].includes(object.id)))
     throw new ApiError(403, "directory_object_unavailable", "This Back Office model is unavailable.");
   const fields = new Map(object.fields.filter(f => actor.finance || f.visibility !== "finance").map(f => [f.id, f]));
   for (const metric of query.metrics ?? []) {
@@ -29,7 +29,7 @@ export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeA
   const related = new Map<string, Map<string, BackOfficeRecord>>();
   for (const key of requested) {
     const target = fields.get(key)?.target;
-    if (target && !isInternalBackOfficeObject(target) && !related.has(target)) {
+    if (target && !isInternalBackOfficeObject(target, model) && !related.has(target)) {
       // Only the linked records (and those a filter names), not the whole target type.
       const keys = [...requested].filter(field => fields.get(field)?.target === target);
       const ids = new Set([...records.flatMap(record => keys.flatMap(field => [record.values[field]].flat())),

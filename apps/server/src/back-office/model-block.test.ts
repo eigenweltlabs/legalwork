@@ -5,7 +5,7 @@ import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { BackOfficeStore } from "./store.js";
 import {
   BACK_OFFICE_BUILT_IN_SINCE, BACK_OFFICE_TEMPLATE, BackOfficeFieldSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, assertModelChange,
-  backOfficeModelBlock, builtInBackOfficeObject, defaultBackOfficeModel, upgradeBackOfficeModel, type BackOfficeActor, type BackOfficeModel,
+  backOfficeModelBlock, builtInBackOfficeObject, defaultBackOfficeModel, isInternalBackOfficeObject, upgradeBackOfficeModel, type BackOfficeActor, type BackOfficeModel,
 } from "./schema.js";
 
 // A type a firm made (through the agent's model tool or the API) under the id of a built-in type a later template brings.
@@ -62,6 +62,15 @@ test("a firm's own folder connections at template 12 hold the upgrade back at 12
   expect(backOfficeModelBlock(model)).toEqual({ objectId: "folderConnections", label: "Ordner", plural: "Ordner", templateVersion: 13 });
   expect(builtInBackOfficeObject(model, "folderConnections")).toBeUndefined();
   expect(builtInBackOfficeObject(model, "notes")?.id).toBe("notes");
+});
+
+test("an internal type is LegalWork's own: a firm's own type under its id is shown", () => {
+  const own = withOwn(ordinary(12), ownType("folderConnections", "Ordner"), ownType("reviewRuns", "Läufe"));
+  expect(["folderConnections", "reviewRuns", "projectLinks"].map(id => isInternalBackOfficeObject(id, own))).toEqual([false, true, true]);
+  expect(isInternalBackOfficeObject("reviewRuns", withOwn(ordinary(11), ownType("reviewRuns", "Läufe")))).toBe(false);
+  expect(isInternalBackOfficeObject("folderConnections", defaultBackOfficeModel())).toBe(true);
+  // Without the model: by the id alone.
+  expect(isInternalBackOfficeObject("folderConnections")).toBe(true);
 });
 
 test("a firm's own notes at template 11 hold the upgrade back without an error, with harmless fields or a clashing one", () => {

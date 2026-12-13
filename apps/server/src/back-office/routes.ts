@@ -20,7 +20,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { attachFile, attachedFile, historicalFile, fileFromHistory, fileField } from "./files.js";
 import { loadAttachedFile } from "./file-sync.js";
-import { BACK_OFFICE_FILE_LIMIT, BACK_OFFICE_ITEM_SCREEN_FIELDS, accessRulesChanged, canonicalBackOfficeAudit, withKnownAccessRules, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, backOfficeRoleAllows, isInternalBackOfficeObject } from "./schema.js";
+import { BACK_OFFICE_FILE_LIMIT, BACK_OFFICE_ITEM_SCREEN_FIELDS, accessRulesChanged, canonicalBackOfficeAudit, withKnownAccessRules, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, backOfficeRoleAllows, builtInBackOfficeObject, isInternalBackOfficeObject } from "./schema.js";
 import { accessRuleState, firmAccessRule, firmMembers, modelWithAccessRule, recordSharing } from "./sharing.js";
 import {
   readableBackOfficeRecord,
@@ -577,7 +577,7 @@ export function registerBackOfficeRoutes(options: {
         try {
           if (ids.has(record.id)) throw new ApiError(400, "back_office_duplicate_id", "This ID occurs twice in the batch.");
           refuseProjectItem(record.objectId);
-          if (isInternalBackOfficeObject(record.objectId)) throw new ApiError(400, "back_office_object", "Internal objects cannot be imported.");
+          if (isInternalBackOfficeObject(record.objectId, store.model(scope))) throw new ApiError(400, "back_office_object", "Internal objects cannot be imported.");
           if (record.objectId === "projects") throw projectRecordRefused();
           if (record.objectId === "tasks") throw new ApiError(400, "back_office_task_record", "Create tasks one at a time: in Tasks, or here with Add.");
           if (record.objectId === "calendarEntries") throw new ApiError(400, "back_office_calendar_record", "Create deadlines and events in a project's Calendar.");
@@ -643,6 +643,8 @@ export function registerBackOfficeRoutes(options: {
     const record = store.raw(scope, ctx.params.id);
     if (!record || !store.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record", "The record is unavailable.");
     if (record.objectId === "tasks" || record.objectId === "calendarEntries") throw sharedRefused(record.objectId);
+    if (Object.hasOwn(PROJECT_ITEMS, record.objectId))
+      throw new ApiError(400, "back_office_project_item", "Notes and Tabular Reviews are shared with the project's people in the project's Share dialog.");
     store.saveRecord(scope, actor, { id: record.id, objectId: record.objectId, revision: body.revision, values: {}, sharing: body.sharing });
     return recordSharing(store, scope, actor, record.id);
   });
@@ -950,6 +952,18 @@ export function registerBackOfficeRoutes(options: {
   }));
   // A calendar entry's project on this computer (Open in calendar).
   route("GET", "/calendar-entries/:id/project", async (ctx, _store, { scope }) => ({ workspaceId: (await calendarIn(options.config, scope)).workspaceOfEntry(ctx.params.id) }));
+  // A note's or Tabular Review's project on this computer (Open note, Open review), to a reader of its record:
+  // the note's file there, a review's id.
+  route("GET", "/project-items/:id", async (ctx, store, { scope, actor }) => {
+    const record = store.raw(scope, ctx.params.id);
+    const kind = record?.objectId === "notes" ? "note" : record?.objectId === "reviews" ? "review" : null;
+    if (!record || !kind || !builtInBackOfficeObject(store.model(scope), record.objectId) || !store.canRead(scope, record, actor))
+      throw new ApiError(404, "back_office_record_missing", "This record is unavailable.");
+    const key = String(record.values.itemKey ?? ""), project = String(record.values.project ?? "").toLowerCase();
+    const workspaceId = (await localProjectWorkspaces(options.config)).get(project) ?? null;
+    const workspace = options.config.workspaces.find(item => item.id === workspaceId);
+    return { workspaceId, kind, path: kind === "review" ? key.replace(/\.json$/, "") : workspace ? join(workspace.path, "Notes", key) : key };
+  });
   route("GET", "/native-links", async (ctx, store, access) => {
     const params = ctx.url.searchParams;
     const source = sourceSchema.parse(Object.fromEntries(params));

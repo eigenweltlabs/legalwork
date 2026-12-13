@@ -131,11 +131,11 @@ test("firm-only and iCal-backed fields are named for the functions that refuse t
   expect(backOfficeIcalMissing("tasks", ["name"])).toBe(false);
 });
 
-test("template 12 adds notes, Tabular Reviews and their runs as internal project content; an upgrade from 11 keeps the firm's fields", () => {
+test("template 12 adds notes and Tabular Reviews, shown, and their runs, internal, as project content; an upgrade from 11 keeps the firm's fields", () => {
   const ids = (version: number) => defaultBackOfficeModel(version).objects.map(item => item.id);
   expect(ids(12).slice(ids(12).indexOf("calendarEntries"), ids(12).indexOf("calendarEntries") + 4)).toEqual(["calendarEntries", "notes", "reviews", "reviewRuns"]);
   expect(ids(11).filter(id => ["notes", "reviews", "reviewRuns"].includes(id))).toEqual([]);
-  expect(["notes", "reviews", "reviewRuns"].map(isInternalBackOfficeObject)).toEqual([true, true, true]);
+  expect(["notes", "reviews", "reviewRuns"].map(id => isInternalBackOfficeObject(id))).toEqual([false, false, true]);
   // A firm's own field on tasks stays; the new types come.
   const eleven = defaultBackOfficeModel(11);
   const mine = { ...eleven, objects: eleven.objects.map(item => item.id !== "tasks" ? item : { ...item, fields: [...item.fields, BackOfficeFieldSchema.parse({ id: "billable", label: "Billable", type: "boolean" })] }) };

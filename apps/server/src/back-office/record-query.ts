@@ -177,7 +177,7 @@ export function readableRecordsById(store: BackOfficeStore, scope: string, actor
 /** The type a query may read, or why not. */
 export function queryObject(model: BackOfficeModel, actor: BackOfficeActor, objectId: string) {
   const object = model.objects.find(item => item.id === objectId && !item.archived);
-  if (!object || isInternalBackOfficeObject(object.id) || (!actor.finance && BILLING_OBJECTS.includes(object.id)))
+  if (!object || isInternalBackOfficeObject(object.id, model) || (!actor.finance && BILLING_OBJECTS.includes(object.id)))
     throw new ApiError(403, "back_office_object_unavailable", "This record type is unavailable.");
   return object;
 }
