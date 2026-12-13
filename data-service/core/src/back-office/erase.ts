@@ -6,8 +6,9 @@
 // says that it was erased, without content; a row in back_office_erasures keeps it so: every later
 // write to it, or create under its id, is refused (BACK_OFFICE_ERASED). A Tabular Review takes its earlier
 // runs with it, each its own tombstone. Everything else at the firm that holds
-// the content goes too (eraseContent). What stays: the signed chain, the
-// record's signed entries from before its release (sealed, no longer shown), its
+// the content goes too (eraseContent). A record of which the signed chain holds an
+// entry, or of one of its files, is not erased (signed before its release): the chain
+// keeps its content. What stays: the signed chain, without content of the record, its
 // access entries, and what belongs to the project or someone else (a project
 // document a calendar entry names, a Legal storage folder a connection names).
 
@@ -29,6 +30,7 @@ import {
 import { resolveIntakeCaller } from "../host/index.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../http/errors.ts";
 import { parseOrThrow, UuidSchema } from "../http/request.ts";
+import { backOfficeAuditEntityKey } from "./audit-integrity.ts";
 import { canReadDirectoryRecord } from "./permissions.ts";
 import { withBackOfficeRevisions } from "./revision-history.ts";
 import { directoryActor } from "./service.ts";
@@ -110,6 +112,15 @@ export const eraseRecord = (req: Request, { params }: Params) => (async () => {
     const runs = record.objectId === "reviews" ? await recordsById(tx, caller.orgId, (await tx.select({ id: backOfficeRecords.id }).from(backOfficeRecords)
       .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.objectId, "reviewRuns"),
         sql`lower(${backOfficeRecords.data}->'values'->>'review') = ${id.toLowerCase()}`))).map(row => row.id)) : [];
+    // Refused while the signed history holds content of it or of a file it had: an erase would leave that there.
+    const targets = [record, ...runs].map(target => target.id.toLowerCase());
+    const files = await tx.execute(sql`SELECT id::text AS id FROM back_office_files WHERE org_id = ${caller.orgId} AND record_id = ANY(${sql.param(targets)}::uuid[])
+      UNION SELECT jsonb_path_query(data, '$.values.*[*] ? (exists(@.sha256)).id') #>> '{}' FROM back_office_record_versions
+      WHERE org_id = ${caller.orgId} AND record_id = ANY(${sql.param(targets)}::uuid[])`);
+    const keys = [...targets.map(target => backOfficeAuditEntityKey(caller.orgId, "record", target)),
+      ...files.rows.map(row => backOfficeAuditEntityKey(caller.orgId, "file", String(row.id).toLowerCase()))];
+    if ((await tx.execute(sql`SELECT 1 FROM back_office_revision_entries WHERE org_id = ${caller.orgId} AND proof->>'entityKey' = ANY(${sql.param(keys)}::text[]) LIMIT 1`)).rows.length)
+      throw new IntakeError(409, "conflict", "Only a private record without signed history can be erased.");
     const at = new Date().toISOString(), seq = root.cursor + 1;
     const erased = [record, ...runs].map(target => backOfficeErasedRecord(target, at));
     for (const target of erased)

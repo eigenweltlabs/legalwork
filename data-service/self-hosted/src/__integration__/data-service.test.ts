@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, TestRunner, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, DATA_EXPORT_TABLES, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
@@ -22,7 +22,7 @@ import { backOfficeAuditEntityKey, newBackOfficeAuditKey } from "@teameigenweltl
 import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-office/matter-projects";
 import { memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
 import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-records";
-import { withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
+import { readBackOfficeRevisions, withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
 import { backOfficeModels, backOfficeRecords } from "@teameigenweltlabs/data-service-core/db/schema";
 import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
@@ -37,7 +37,7 @@ import { resetTokens } from "../auth/data-tokens";
 import { resetUpdatesForTest } from "../updates/updater-api";
 import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
 import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http/errors";
-import { applyTriage, collectCloudCalendarReminders, deleteAttachmentsOfEndpoint, eraseHostedCopy, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
+import { applyTriage, collectCloudCalendarReminders, deleteAttachmentsOfEndpoint, eraseHostedCopy, exportFirmRows, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
 import { putAttachment } from "@teameigenweltlabs/data-service-core/tasks/attachment-storage";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
@@ -3196,6 +3196,123 @@ describe("Back Office access at the firm", () => {
             storage.on = false;
           }
         }, 600_000);
+
+        it("erases what a computer made privately, a note, a review with its run, a task with its parts and an entry with its iCal: nothing of them stays at the firm, in a table, the signed history, the object store, an export or a reader (erase.fixture.ts)", async () => {
+          storage.on = true;
+          try {
+            const [, memberToken] = await connect("everyone");
+            const marker = `Zq${randomBytes(6).toString("hex")}`;
+            await runFixture("./erase.fixture.ts", { marker });
+            const made = await owner<{ id: string; object_id: string }>("SELECT id, object_id FROM back_office_records WHERE org_id = $1 AND data::text LIKE $2", [orgId, `%${marker}%`]);
+            expect(made.map((row) => row.object_id).sort()).toEqual(["calendarEntries", "notes", "reviewRuns", "reviews", "tasks"]);
+            const ids = made.map((row) => row.id);
+            // What else names the content: the files' hashes (also in their object keys) and those of the task's attachments.
+            const hashes = [...(await owner<{ sha: string }>("SELECT data->>'sha256' AS sha FROM back_office_files WHERE org_id = $1 AND record_id = ANY ($2)", [orgId, ids])),
+              ...(await owner<{ sha: string }>("SELECT sha256 AS sha FROM intake_attachments WHERE task_id = ANY ($1)", [ids]))].map((row) => row.sha);
+            expect(hashes.length).toBeGreaterThanOrEqual(5);
+            const fileIds = (await owner<{ id: string }>("SELECT id FROM back_office_files WHERE org_id = $1 AND record_id = ANY ($2)", [orgId, ids])).map((row) => row.id);
+            const needles = [marker, Buffer.from(marker).toString("hex"), ...hashes];
+            const found = (text: string) => needles.filter((needle) => text.includes(needle));
+            const erase = (target: string) => call("POST", `/api/back-office/records/${target}/erase`, memberToken);
+            for (const row of made.filter((row) => row.object_id !== "reviewRuns")) {
+              resetIntakeRateLimits();
+              expect((await json<BackOfficeRecord>(await erase(row.id))).values.name, row.object_id).toBe("Erased");
+            }
+            await withServiceDatabase("test", () => processObjectDeletions());
+
+            // Every table of the database (what a backup and the hosted copy hold), bytes as hex.
+            const tables = (await owner<{ name: string }>("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'")).map((row) => row.name);
+            for (const table of tables)
+              expect(found(JSON.stringify(await owner(`SELECT to_jsonb(t)::text AS row FROM public."${table}" t`))), table).toEqual([]);
+            // The signed history, opened: no entry holds any of it.
+            const chain = await withServiceDatabase("test", () => db.transaction(async (tx) => (await readBackOfficeRevisions(tx, orgId))?.entries ?? []));
+            expect(chain.length).toBeGreaterThan(0);
+            expect(found(JSON.stringify(chain))).toEqual([]);
+            // The object store, gzipped files opened.
+            for (const [key, bytes] of storage.objects) {
+              const text = bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes).toString("utf8") : bytes.toString("utf8");
+              expect(found(key + text), key).toEqual([]);
+            }
+            // The hosted copy's export of each table.
+            const { publicKey } = createMoveKey();
+            for (const table of DATA_EXPORT_TABLES)
+              for (let offset: number | null = 0; offset !== null;) {
+                const page = await exportFirmRows(orgId, table, offset, publicKey);
+                expect(found(JSON.stringify(page)), table).toEqual([]);
+                offset = page.nextOffset;
+              }
+            // The readers: the history of each record in both shapes and as an export, sync by protocol 1 and 2, its former files.
+            for (const id of ids)
+              for (const query of ["", "&plainVersions=true", "&export=true"]) {
+                resetIntakeRateLimits();
+                expect(found(JSON.stringify(await json(await call("GET", `/api/back-office/history?type=record&id=${id}${query}`, memberToken)))), query).toEqual([]);
+              }
+            expect(found(JSON.stringify(await sync(memberToken)))).toEqual([]);
+            const own = computer(memberToken);
+            await own.pull();
+            expect([...own.records.values()].filter((kept) => ids.includes(z.object({ id: z.string() }).parse(kept.record).id))).toHaveLength(5);
+            expect(found(JSON.stringify([...own.records.values()]))).toEqual([]);
+            for (const id of fileIds) {
+              resetIntakeRateLimits();
+              expect((await call("POST", "/api/back-office/files", memberToken, { action: "download", id, recordId: ids[0], fieldId: "bodyFile" })).status).toBe(404);
+            }
+          } finally {
+            storage.on = false;
+          }
+        }, 600_000);
+
+        it("refuses to erase an item whose content the signed history holds, one signed before its release and one whose file alone was signed, and changes nothing", async () => {
+          storage.on = true;
+          const superuser = new pg.Client({ connectionString: process.env.DATABASE_URL });
+          await superuser.connect();
+          /** As before migrations/0014: 0000's capture on records and files. */
+          const signedAsBefore = async <T>(run: () => Promise<T>) => {
+            for (const table of ["back_office_records", "back_office_files"])
+              await superuser.query(`ALTER TABLE public.${table} DISABLE TRIGGER back_office_history_capture;
+                CREATE TRIGGER test_revision_capture AFTER INSERT OR DELETE OR UPDATE ON public.${table} FOR EACH ROW EXECUTE FUNCTION public.back_office_revision_capture()`);
+            try {
+              return await run();
+            } finally {
+              for (const table of ["back_office_records", "back_office_files"])
+                await superuser.query(`DROP TRIGGER test_revision_capture ON public.${table}; ALTER TABLE public.${table} ENABLE TRIGGER back_office_history_capture`);
+            }
+          };
+          try {
+            const [, memberToken] = await connect("everyone");
+            const placed = await project(memberToken);
+            resetIntakeRateLimits();
+            await json(await switched(memberToken, placed, { notes: false, reviews: false }));
+            const signedOf = async (entityType: "record" | "file", entityId: string) => (await owner("SELECT 1 FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityKey' = $2",
+              [orgId, backOfficeAuditEntityKey(orgId, entityType, entityId)])).length;
+            // Signed as before the migration, released at its next write.
+            const old = await signedAsBefore(() => saved(memberToken, note(placed, "Alt-1a2b3c4d.md", { name: "Alt", body: "Alt" })));
+            await saved(memberToken, edit(old, { values: { body: "Neu" } }));
+            expect(await signedOf("record", old.id)).toBe(2);
+            // New, its file signed before it came: the record has no signed entry, its file has.
+            const key = "Datei-1a2b3c4d.md", id = projectItemRecordId(placed, "note", key);
+            const file = await signedAsBefore(() => upload(memberToken, "notes", id, "bodyFile", key, "text/markdown", Buffer.from("Datei ".repeat(3000))));
+            resetIntakeRateLimits();
+            await saved(memberToken, note(placed, key, { name: "Datei", bodyFile: [file] }));
+            expect([await signedOf("record", id), await signedOf("file", file.id)]).toEqual([0, 3]);
+            const state = async () => [
+              ...(await owner("SELECT to_jsonb(t) AS row FROM back_office_records t WHERE org_id = $1 AND id = ANY ($2)", [orgId, [old.id, id]])),
+              ...(await owner("SELECT to_jsonb(t) AS row FROM back_office_record_versions t WHERE org_id = $1 ORDER BY record_id, version", [orgId])),
+              ...(await owner("SELECT to_jsonb(t) AS row FROM back_office_files t WHERE org_id = $1 ORDER BY id", [orgId])),
+              ...(await owner("SELECT to_jsonb(t) AS row FROM back_office_erasures t WHERE org_id = $1", [orgId])),
+              ...(await owner("SELECT count(*) AS n FROM back_office_revision_entries WHERE org_id = $1", [orgId])),
+              ...(await owner("SELECT count(*) AS n FROM object_deletions")),
+            ];
+            const before = await state();
+            for (const target of [old.id, id]) {
+              resetIntakeRateLimits();
+              expect(await json(await call("POST", `/api/back-office/records/${target}/erase`, memberToken), 409)).toMatchObject({ message: "Only a private record without signed history can be erased." });
+            }
+            expect(await state()).toEqual(before);
+          } finally {
+            storage.on = false;
+            await superuser.end();
+          }
+        });
 
         describe("the rows of project_items as records", () => {
           /** A row of LegalWork's old item sync. */
