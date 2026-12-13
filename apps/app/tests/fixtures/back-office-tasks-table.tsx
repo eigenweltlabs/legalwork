@@ -68,6 +68,10 @@ for (const label of ["Matters", "Clients", "People", "Organisations"]) assert.ok
 const panel = document.querySelector("aside.bo-detail");
 assert.ok(panel?.textContent?.includes("Acme ./. Beta") && panel.textContent.includes("Beta GmbH"), "The record panel shows the task's links");
 assert.equal([...document.querySelectorAll("button")].some(item => item.textContent?.trim() === "Share"), false, "A task's sharing is not set by hand");
+// A task made on this computer lists no empty intake or workflow fields; the origin it holds is shown.
+const properties = [...(panel?.querySelectorAll(".bo-property label") ?? [])].map(label => label.textContent?.trim());
+for (const label of ["Intake endpoint", "Assignment note", "Workflow version", "Notes", "Last run on a computer"]) assert.equal(properties.includes(label), false, `Empty ${label} is listed`);
+assert.ok(properties.includes("Origin"), `Origin is missing: ${properties.join(", ")}`);
 // The view saved on the virtual table is now a view of Tasks.
 assert.equal(saved.length, 1);
 assert.partialDeepStrictEqual(saved[0], { id: viewId, objectId: "tasks", name: "Open and urgent", columns: ["name", "status", "dueDate"],

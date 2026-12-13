@@ -1173,6 +1173,20 @@ export class TaskStore {
     );
   }
 
+  /** How many notes and attachments this computer holds of a task: the counts a task of its own directory shows (a firm writes its own). */
+  private partCounts(taskId: string): { noteCount: number; attachmentCount: number } {
+    const count = (table: string) => nullableNumber(this.db.get(`SELECT COUNT(1) AS n FROM ${table} WHERE task_id = ?`, [taskId])?.n) ?? 0;
+    return { noteCount: count("task_notes"), attachmentCount: count("task_attachments") };
+  }
+
+  /** In this computer's own directory a task's counts follow its notes and attachments. */
+  private countParts(taskId: string, now: number): void {
+    const record = this.scope === "local" ? this.findRecord(taskId) : null;
+    if (!record) return;
+    const counts = Object.entries(this.partCounts(taskId)).filter(([key, value]) => (record.values[key] ?? 0) !== value);
+    if (counts.length) this.saveTask(taskId, Object.fromEntries(counts), { now });
+  }
+
   /** The project values of a move: a relation to its record when the directory has it, else a link kept here. */
   private placeIn(taskId: string, workspaceId: string | null): BackOfficeValue {
     const recordId = workspaceId ? this.projectRecordOf(workspaceId) : null;
@@ -1388,6 +1402,7 @@ export class TaskStore {
     );
     this.touch(taskId, now);
     this.queuePart(taskId, "note", id, now);
+    this.countParts(taskId, now);
     return {
       id,
       body: trimmed,
@@ -1439,6 +1454,7 @@ export class TaskStore {
     this.transaction(() => {
       this.touch(taskId, now);
       if (options.enqueue !== false) this.queuePart(taskId, "attachment_add", id, now);
+      this.countParts(taskId, now);
     });
     return this.requireTask(taskId);
   }
@@ -1465,6 +1481,7 @@ export class TaskStore {
       const waiting = this.db.get("SELECT seq FROM task_parts_outbox WHERE kind = 'attachment_add' AND part_id = ?", [attachmentId]);
       if (waiting) this.db.run("DELETE FROM task_parts_outbox WHERE seq = ?", [Number(waiting.seq)]);
       else this.queuePart(taskId, "attachment_delete", attachmentId, now);
+      this.countParts(taskId, now);
     });
     await rm(this.attachmentPath(taskId, attachmentId), { force: true });
     return this.requireTask(taskId);
@@ -1780,6 +1797,7 @@ export class TaskStore {
             ? this.workspaceByRecord.get(record.values.project) ?? null
             : nullableText(this.db.get("SELECT project_id FROM task_projects WHERE task_id = ?", [record.id])?.project_id);
           values.project = this.placeIn(record.id, workspace);
+          Object.assign(values, this.partCounts(record.id));
           const saved = this.saveTask(record.id, values, {
             now: epoch(record.updatedAt) ?? now, createdAt: epoch(record.createdAt) ?? now, ...(record.archivedAt ? { archived: true } : {}),
           });
@@ -2343,6 +2361,7 @@ export class TaskStore {
           workflowVersion: nullableNumber(row.workflow_version),
           cloudRunId: nullableText(row.cloud_run_id),
         } : {}),
+        ...(this.scope === "local" ? this.partCounts(id) : {}),
         ...values,
       }, {
         now,

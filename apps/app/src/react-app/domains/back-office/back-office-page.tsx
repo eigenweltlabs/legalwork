@@ -32,6 +32,7 @@ import {
 import { Dropdown } from "twenty-ui/components/navigation";
 import { Button } from "twenty-ui/primitives/input";
 import type {
+  BackOfficeObject,
   BackOfficeRecord,
   BackOfficeValue,
   BackOfficeView,
@@ -87,6 +88,12 @@ const pendingChangesSchema = z.object({
     })),
   })),
 });
+
+/** A task's fields the Tasks screen and the firm write, in its record panel only when they hold a value. */
+function withoutEmptyScreenFields(object: BackOfficeObject, record: BackOfficeRecord): BackOfficeObject {
+  const empty = (value: BackOfficeValue | undefined) => value == null || value === "" || (Array.isArray(value) && !value.length);
+  return { ...object, fields: object.fields.filter(field => !BACK_OFFICE_TASK_SCREEN_FIELDS.includes(field.id) || !empty(record.values[field.id])) };
+}
 
 /** The time entries of an invoice, a page at a time (Show more). */
 function InvoicedEntries({ source, invoice, onOpen }: { source: RecordSource; invoice: BackOfficeRecord; onOpen: (record: BackOfficeRecord) => void }) {
@@ -726,7 +733,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               focusName={focusNameId === detail.id}
               width={detailWidth}
               onWidthChange={setDetailWidth}
-              object={displayBackOfficeObject(detailObject)}
+              object={detail.objectId === "tasks" ? withoutEmptyScreenFields(displayBackOfficeObject(detailObject), detail) : displayBackOfficeObject(detailObject)}
               records={pendingDetail ? localDirectory?.localChoices ?? [] : records}
               editable={(data.permissions.edit || detail.objectId === "tasks") && canEditDirectoryRecord(detail, team, data.permissions.userId)}
               readOnlyFields={detail.objectId === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : undefined}

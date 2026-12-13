@@ -157,8 +157,9 @@ describe("task-store: local tasks", () => {
       ["Entwurf liegt vor.", "agent", "Ada"],
     ]);
     expect(store.getTask(task.id)?.updatedAt).toBe(new Date(3_000).toISOString());
-    // Notes are kept beside the record, not in it.
-    expect(recordOf(store, task.id)?.revision).toBe(1);
+    // Notes are kept beside the record, not in it; the record holds how many there are.
+    expect(recordOf(store, task.id)?.values).not.toHaveProperty("notes");
+    expect(recordOf(store, task.id)?.values.noteCount).toBe(2);
   });
 
   test("refuses an empty or oversized note", async () => {
@@ -254,6 +255,18 @@ describe("task-store: attachments", () => {
 
     expect(after.attachments).toEqual([]);
     await expect(stat(join(dir, "task-attachments", task.id, "att-1"))).rejects.toThrow();
+  });
+
+  test("in this computer's own directory the task's counts follow its notes and attachments", async () => {
+    const { store } = await makeStore();
+    const task = store.createTask({ title: "Zählen" }, ADA);
+    const counts = () => ({ notes: recordOf(store, task.id)?.values.noteCount ?? 0, attachments: recordOf(store, task.id)?.values.attachmentCount ?? 0 });
+    store.patchTask(task.id, { note: "Erste Notiz" }, ADA);
+    store.patchTask(task.id, { note: "Zweite Notiz" }, ADA);
+    await store.addAttachment(task.id, { filename: "a.txt", contentType: "text/plain", bytes: new Uint8Array([1]) }, { id: "att-1" });
+    expect(counts()).toEqual({ notes: 2, attachments: 1 });
+    await store.deleteAttachment(task.id, "att-1");
+    expect(counts()).toEqual({ notes: 2, attachments: 0 });
   });
 });
 
