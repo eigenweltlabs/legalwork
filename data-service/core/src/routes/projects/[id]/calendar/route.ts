@@ -9,6 +9,7 @@ import { CalendarItemSchema } from "../../../../calendar/schema.ts";
 import { projectVisible } from "../../../../projects/access.ts";
 import { assertProjectSync, loadVisibleProject, toScope } from "../../../../projects/wire.ts";
 import { projectTaskIds } from "../../../../back-office/task-records.ts";
+import { refuseOldCalendarSync } from "../../../../back-office/calendar-records.ts";
 import { withTenantRequest, resolveIntakeCaller } from "../../../../host/index.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../../http/errors.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../../http/request.ts";
@@ -17,7 +18,10 @@ export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ id: string }> };
 async function GETWithDatabase(req: Request, { params }: Context) {
   try {
-    const caller = await resolveIntakeCaller(req); if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    const caller = await resolveIntakeCaller(req);
+    // Calendar entries are records: an older LegalWork stops here and keeps its entries (calendar-records.ts).
+    await refuseOldCalendarSync(caller.orgId);
+    if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
     await assertProjectSync(caller);
     const id = parseOrThrow(UuidSchema, (await params).id, "project id");
     const project = await loadVisibleProject(caller, id);
@@ -30,7 +34,9 @@ async function GETWithDatabase(req: Request, { params }: Context) {
 const Body = z.strictObject({ items: z.array(z.strictObject({ data: CalendarItemSchema, baseRevision: z.number().int().nonnegative() })).max(100) });
 async function POSTWithDatabase(req: Request, { params }: Context) {
   try {
-    const caller = await resolveIntakeCaller(req); if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    const caller = await resolveIntakeCaller(req);
+    await refuseOldCalendarSync(caller.orgId);
+    if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
     await assertProjectSync(caller);
     const id = parseOrThrow(UuidSchema, (await params).id, "project id"), body = parseOrThrow(Body, await readIntakeJson(req, 8 * 1024 * 1024), "calendar revisions");
     const result = await db.transaction(async tx => {

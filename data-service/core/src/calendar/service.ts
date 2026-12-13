@@ -9,8 +9,12 @@ import { reminderInstant } from "./reminder-dates.ts";
 import { occurrences, exportCalendar, itemCalendar } from "./ical.ts";
 import { visibilityPredicate } from "../tasks/wire.ts";
 import { dueTaskRecords } from "../back-office/task-records.ts";
+import { CALENDAR_RECORD_FIRMS, reminderCalendarRecords, visibleCalendarRecords } from "../back-office/calendar-records.ts";
 
 export async function visibleCalendarItems(caller: ProjectCaller, projectId?: string) {
+  // Once the firm's calendar entries are records, those the caller reads (calendar-records.ts).
+  const records = await visibleCalendarRecords(caller, projectId);
+  if (records) return records;
   const rows = await db.select({ data: projectCalendars.data, name: projects.name }).from(projectCalendars).innerJoin(projects, eq(projects.id, projectCalendars.projectId))
     .where(and(projectVisible(caller), projectId ? eq(projects.id, projectId) : undefined, sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`));
   return rows.map(row => ({ item: CalendarItemSchema.parse(row.data), name: row.name }));
@@ -49,11 +53,12 @@ let resumeAt = 0;
  * a member keeps changing cannot take the process's time, only delay reminders.
  */
 export async function collectCloudCalendarReminders(now = Date.now(), { budgetMs = 2000 }: { budgetMs?: number } = {}) {
-  const listed = await db.select({ data: projectCalendars.data, projectId: projectCalendars.projectId, itemId: projectCalendars.id,
+  // Firms whose calendar entries are records: from the records (calendar-records.ts); the others' from project_calendars.
+  const listed = [...(await db.select({ data: projectCalendars.data, projectId: projectCalendars.projectId, itemId: projectCalendars.id,
     revision: projectCalendars.revision, name: projects.name, orgId: projects.orgId }).from(projectCalendars)
     .innerJoin(projects, eq(projects.id, projectCalendars.projectId))
-    .where(and(isNull(projects.deletedAt), sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`))
-    .orderBy(projectCalendars.projectId, projectCalendars.id);
+    .where(and(isNull(projects.deletedAt), sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`, sql`NOT ${CALENDAR_RECORD_FIRMS}`))),
+  ...await reminderCalendarRecords()].sort((a, b) => a.projectId.localeCompare(b.projectId) || a.itemId.localeCompare(b.itemId));
   const start = listed.length ? resumeAt % listed.length : 0;
   const rows = [...listed.slice(start), ...listed.slice(0, start)];
   const started = performance.now();

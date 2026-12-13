@@ -28,6 +28,7 @@ import {
   backOfficeMayLink,
   backOfficeRelationIds,
   backOfficeMayShare,
+  backOfficeIcalMissing,
   backOfficeRoleAllows,
   backOfficeSharing,
   canonicalBackOfficeAudit,
@@ -63,6 +64,8 @@ import { touchFollowingProjects, withProjectSharing } from "../projects/record-s
 import { recordSync } from "./policy.ts";
 import { matterProjectId } from "./matter-projects.ts";
 import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
+import { backfillCalendar } from "./calendar-records.ts";
+import { nextFileSeq } from "../projects/storage.ts";
 import { BACKFILL, backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithoutReader } from "./task-records.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
@@ -125,7 +128,7 @@ export async function syncDirectory(caller: DataCaller, raw: unknown) {
 export async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>) {
   const applied = await applyDirectoryOnce(caller, input);
   // The batches done are kept; the changes stay with the computer, which sends them again.
-  if (!applied) throw new IntakeError(409, "conflict", "The firm is still moving its tasks into Back Office. LegalWork tries again shortly.");
+  if (!applied) throw new IntakeError(409, "conflict", "The firm is still moving its tasks and calendar into Back Office. LegalWork tries again shortly.");
   return applied;
 }
 
@@ -153,10 +156,14 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
     let model = upgradeBackOfficeModel(previousModel),
       views = z.array(BackOfficeViewSchema).parse(root.views),
       cursor = root.cursor;
-    // Once the model has tasks: the tasks of intake_tasks become records (task-records.ts).
-    const backfill = await backfillTasks(tx, caller.orgId, model, cursor + 1, undefined, Date.now() + BACKFILL.ms);
-    model = backfill.model;
-    if (backfill.records.length) cursor++;
+    // Once the model has tasks: the tasks of intake_tasks become records (task-records.ts); then, with
+    // calendar entries, the entries of project_calendars (calendar-records.ts), in the time left.
+    const until = Date.now() + BACKFILL.ms;
+    const tasks = await backfillTasks(tx, caller.orgId, model, cursor + 1, undefined, until);
+    model = tasks.model;
+    if (tasks.records.length) cursor++;
+    const calendar = tasks.unfinished ? null : await backfillCalendar(tx, caller.orgId, model, cursor + 1, caller.userId, undefined, until);
+    if (calendar?.records.length) cursor++;
     const full = !input.page || previousModel !== model || input.changes.some(change => change.kind === "model");
     let records;
     if (full) {
@@ -197,7 +204,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
       if (next !== view) cursor++;
       return next;
     });
-    if (backfill.unfinished) {
+    if (tasks.unfinished || calendar?.unfinished) {
       await tx.update(backOfficeModels).set({ model, views, revision: model.revision, cursor }).where(eq(backOfficeModels.orgId, caller.orgId));
       await access.finish(model, cursor);
       return null;
@@ -368,8 +375,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
               "conflict",
               "The record changed on another device. Review both changes.",
             );
-          // A task's sharing is the firm's to derive from its values (below): what was sent is ignored.
-          const derived = object.id === "tasks";
+          // A task's or calendar entry's sharing is the firm's to derive from its values (below): what was sent is ignored.
+          const derived = object.id === "tasks" || object.id === "calendarEntries";
           // The entries when sent. Older versions send `access` and `members` only: a change
           // of those replaces the entries; a new record of theirs at the default gets its type's rule.
           const legacyChange = existing && (existing.access !== candidate.access ||
@@ -391,6 +398,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           const firmOnly = firmOnlyChanges(object.id, change.changedFields ?? Object.keys(candidate.values), candidate.values, existing?.values);
           if (firmOnly.length)
             throw new IntakeError(409, "conflict", `Only the firm writes a task's ${firmOnly.join(", ")}. Send the change without them.`);
+          if (backOfficeIcalMissing(object.id, change.changedFields ?? Object.keys(candidate.values)))
+            throw new IntakeError(409, "conflict", "Change a calendar entry's title, description, kind, status, dates, time zone or reminders together with its iCal.");
           const values = { ...(existing ? existing.values : defaultBackOfficeValues(object)) };
           if (
             !input.orderedListFields &&
@@ -555,7 +564,13 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           if (index < 0) records.push(record);
           else records[index] = record;
           // A new project's record: the tasks of intake_tasks that waited for it become records.
-          if (!existing && record.objectId === "projects") records.push(...(await backfillTasks(tx, caller.orgId, model, cursor + 1, { projectId: record.id })).records);
+          if (!existing && record.objectId === "projects") records.push(...(await backfillTasks(tx, caller.orgId, model, cursor + 1, { projectId: record.id })).records,
+            ...(await backfillCalendar(tx, caller.orgId, model, cursor + 1, caller.userId, { projectId: record.id })).records);
+          // A calendar entry's attachments changed: its project's file list is read again (as the old calendar sync did).
+          const paths = (item?: BackOfficeRecord) => item && !item.archivedAt ? item.values.attachmentPaths ?? null : null;
+          const placed = record.objectId === "calendarEntries" && typeof record.values.project === "string" ? record.values.project.toLowerCase() : null;
+          if (placed && paths(existing) !== paths(record) && (await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, placed))).length)
+            await nextFileSeq(tx, placed, 1, true);
           // A new matter gets its project with it (matter-projects.ts), unless that record is here or on its way.
           const inBatch = (id: string) => input.changes.some((other) => other.kind === "record" && z.object({ id: z.string() }).safeParse(other.data).data?.id === id);
           const project = existing ? null : backOfficeMatterProject(model, record, matterProjectId(record.id));

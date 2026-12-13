@@ -31,7 +31,7 @@ import { resetTokens } from "../auth/data-tokens";
 import { resetUpdatesForTest } from "../updates/updater-api";
 import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
 import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http/errors";
-import { applyTriage, deleteAttachmentsOfEndpoint, eraseHostedCopy, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
+import { applyTriage, collectCloudCalendarReminders, deleteAttachmentsOfEndpoint, eraseHostedCopy, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
 import { putAttachment } from "@teameigenweltlabs/data-service-core/tasks/attachment-storage";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
@@ -2230,7 +2230,7 @@ describe("Back Office access at the firm", () => {
         await before();
         await sync(memberToken);
         expect(JSON.stringify([...(await records("tasks")).values()])).toBe(written);
-        expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1", [orgId])).toEqual([{ name: "tasks" }]);
+        expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 ORDER BY name", [orgId])).toEqual([{ name: "calendarEntries" }, { name: "tasks" }]);
         resetIntakeRateLimits();
 
         // The parked task comes with its project's record.
@@ -2626,7 +2626,8 @@ describe("Back Office access at the firm", () => {
           expect(ours).toContain("Schriftsatz");
           expect(ours).toContain(`task-${id}@legalwork`);
           expect(await feed(thirdToken)).not.toContain(`task-${due.id}@legalwork`);
-          // The old calendar sync keeps a deadline's link to a task of the project that exists only as a record.
+          // The old calendar sync (while calendar entries are not records yet) keeps a deadline's link to a task of the project that exists only as a record.
+          await owner("DELETE FROM back_office_backfills WHERE org_id = $1 AND name = 'calendarEntries'", [orgId]);
           const entry = { id: randomUUID(), uid: "frist@legalwork.test", projectId: project, title: "Frist", description: "", start: "2026-11-02", end: null, kind: "deadline", status: "active",
             timeZone: "Europe/Berlin", assigneeUserId: null, taskIds: [due.id, randomUUID()], attachmentPaths: [], sessionIds: [], reminders: [], verified: true, revision: 0,
             provenance: { kind: "manual", source: "", reason: "" }, createdAt: now, updatedAt: now, deletedAt: null,
@@ -2643,6 +2644,137 @@ describe("Back Office access at the firm", () => {
           const linked = await json<{ links: unknown[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken,
             { changes: [{ kind: "task", sourceId: made.id, projectKey: "", recordId: client.id, stamp: randomUUID(), present: true }] }));
           expect(linked).toEqual({ links: [], accepted: [] });
+        });
+      });
+
+      describe("calendar entries as records (template 11)", () => {
+        const taskValues = { status: "Open", priority: "No priority", origin: "Desktop" };
+        /** An entry's iCal, as LegalWork writes one; `lines`: more of its event's properties. */
+        const ical = (uid: string, title: string, day: string, lines = "") =>
+          `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:${uid}\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:${day.replaceAll("-", "")}\r\nSUMMARY:${title}\r\n${lines}END:VEVENT\r\nEND:VCALENDAR\r\n`;
+        /** An entry of LegalWork's old calendar sync, in project_calendars. */
+        const entry = async (projectId: string, item: { [key: string]: unknown } = {}) => {
+          const id = randomUUID(), uid = `${id}@legalwork`;
+          const data = { id, uid, projectId, kind: "deadline", title: "Frist", description: "", start: "2026-11-02", end: null, timeZone: "Europe/Berlin", status: "active",
+            verified: true, assigneeUserId: null, taskIds: [], attachmentPaths: [], sessionIds: [], reminders: [], provenance: { kind: "manual", source: "", reason: "" },
+            ical: ical(uid, "Frist", "2026-11-02"), revision: 1, createdAt: now, updatedAt: now, deletedAt: null, ...item };
+          await owner("INSERT INTO project_calendars (project_id, id, uid, revision, operation_hash, data) VALUES ($1, $2, $3, 1, 'x', $4)", [projectId, data.id, data.uid, JSON.stringify(data)]);
+          return data;
+        };
+        /** A project of the member's at the firm (with its record unless `record` is false). */
+        const project = async (bearer: string, options: { calendar?: boolean; record?: boolean } = {}) => {
+          const id = randomUUID();
+          await json(await call("POST", "/api/projects", bearer, { id, name: "Akte", scope: { ...scope, calendar: options.calendar ?? true }, access: "org" }), 201);
+          if (options.record !== false) await saved(bearer, create("projects", { name: "Akte" }, { id, access: "members", sharing: { entries: [], follows: false } }));
+          return id;
+        };
+
+        it("moves each calendar entry into a signed record once: values, sharing by the switch, a long iCal as its file, deadline links, parked projects; the old calendar sync then answers 404", async () => {
+          storage.on = true;
+          try {
+            const [, memberToken] = await connect("everyone");
+            const [placed, closed, later] = [await project(memberToken), await project(memberToken, { calendar: false }), await project(memberToken, { record: false })];
+            const matter = await saved(memberToken, create("matters", { name: "Akte" }));
+            const todo = await saved(memberToken, create("tasks", { name: "Frist", project: placed, ...taskValues }));
+            resetIntakeRateLimits();
+            const long = "Sachverhalt ".repeat(1500);
+            const deadline = await entry(placed, { assigneeUserId: third, taskIds: [todo.id, randomUUID()], reminders: [60, 1440], attachmentPaths: ["Akte/brief.pdf"],
+              provenance: { kind: "manual", source: "ZPO", reason: "" } });
+            const id = randomUUID();
+            const folded = `DESCRIPTION:${long}`.match(/.{1,70}/g)?.join("\r\n ") ?? "";
+            const imported = await entry(placed, { id, uid: `${id}@legalwork`, kind: "event", title: "Termin", description: long, provenance: { kind: "imported", source: "kalender.ics" },
+              ical: ical(`${id}@legalwork`, "Termin", "2026-11-02", `${folded}\r\n`) });
+            const gone = await entry(placed, { deletedAt: "2026-01-04T00:00:00.000Z" });
+            const own = await entry(closed);
+            const parked = await entry(later);
+            for (const target of [matter.id, placed])
+              await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id) VALUES ($1, 'deadline', $2, $3, $4)", [orgId, deadline.id, placed, target]);
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+            await before();
+            await sync(memberToken);
+            expect(warned.mock.calls.map((call) => String(call[0]))).toEqual(["Back Office: 1 deadline link(s) to records of other types were not carried into calendar entry records."]);
+            warned.mockRestore();
+
+            let entries = await records("calendarEntries");
+            expect([...entries.keys()].sort()).toEqual([deadline.id, imported.id, gone.id, own.id].sort());
+            expect(entries.get(deadline.id)).toMatchObject({ ownerId: member, revision: 1, archivedAt: null, sharing: { entries: [], follows: true }, values: {
+              name: "Frist", kind: "Deadline", status: "Active", start: "2026-11-02", day: "2026-11-02", timeZone: "Europe/Berlin", verified: true, assignee: memberContactId(orgId, third),
+              project: placed, tasks: [todo.id], matters: [matter.id], reminders: ["60", "1440"], attachmentPaths: "Akte/brief.pdf", provenance: "Manual", provenanceSource: "ZPO",
+              uid: deadline.uid, ical: deadline.ical } });
+            // A long iCal is the record's file, stored as an uploaded record file; the description is cut (the iCal has it whole).
+            const moved = entries.get(imported.id);
+            expect(moved?.values).toMatchObject({ kind: "Event", provenance: "Imported", provenanceSource: "kalender.ics", description: long.slice(0, 16000),
+              icalFile: [{ recordId: imported.id, fieldId: "icalFile", name: "calendar.ics", contentType: "text/plain", size: Buffer.byteLength(imported.ical) }] });
+            expect(moved?.values).not.toHaveProperty("ical");
+            const [file] = await owner<{ key: string }>("SELECT object_key AS key FROM back_office_files WHERE org_id = $1 AND record_id = $2 AND uploaded_at IS NOT NULL", [orgId, imported.id]);
+            expect(storage.objects.get(file.key)?.toString()).toBe(imported.ical);
+            expect(entries.get(gone.id)?.archivedAt).toBe("2026-01-04T00:00:00.000Z");
+            expect(entries.get(own.id)?.sharing).toEqual({ entries: [], follows: false });
+
+            // Again, guarded or not: nothing changes. The parked entry comes with its project's record.
+            const written = JSON.stringify([...entries.values()]);
+            await before();
+            await sync(memberToken);
+            expect(JSON.stringify([...(await records("calendarEntries")).values()])).toBe(written);
+            resetIntakeRateLimits();
+            await saved(memberToken, create("projects", { name: "Akte" }, { id: later, access: "members", sharing: { entries: [], follows: false } }));
+            entries = await records("calendarEntries");
+            expect(entries.get(parked.id)).toMatchObject({ values: { project: later }, sharing: { entries: [], follows: true } });
+
+            // The old calendar sync answers 404 (an older LegalWork keeps its entries and syncs its documents); a deadline's links are fields now.
+            expect((await call("GET", `/api/projects/${placed}/calendar`, memberToken)).status).toBe(404);
+            expect((await call("POST", `/api/projects/${placed}/calendar`, memberToken, { items: [] })).status).toBe(404);
+            const linked = await json<{ links: unknown[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken,
+              { changes: [{ kind: "deadline", sourceId: deadline.id, projectKey: placed, recordId: matter.id, stamp: randomUUID(), present: true }] }));
+            expect(linked).toEqual({ links: [], accepted: [] });
+          } finally {
+            storage.on = false;
+          }
+        });
+
+        it("derives an entry's sharing from its project's calendar switch, takes its links alone, wants the iCal with what it holds, answers a stale change as a conflict, and serves feeds and reminders from the records", async () => {
+          const [adminToken, memberToken] = await connect("everyone");
+          const placed = await project(memberToken);
+          const matter = await saved(memberToken, create("matters", { name: "Akte" }));
+          resetIntakeRateLimits();
+          const today = new Date().toISOString().slice(0, 10), uid = `${randomUUID()}@legalwork`;
+          // What a computer sends for its sharing is ignored: it follows the project.
+          const made = await saved(memberToken, create("calendarEntries", { name: "Frist", kind: "Deadline", status: "Active", start: today, day: today, timeZone: "Europe/Berlin",
+            verified: true, reminders: ["1440"], provenance: "Manual", uid, ical: ical(uid, "Frist", today), project: placed }, { sharing: { entries: [{ kind: "firm", role: "manage" }], follows: false } }));
+          expect(made.sharing).toEqual({ entries: [], follows: true });
+          const reader = computer(adminToken);
+          await reader.pull();
+          expect(reader.ids()).toContain(made.id);
+          // Its links alone go without the iCal; its title does not.
+          const linked = await saved(memberToken, edit(made, { values: { matters: [matter.id] } }));
+          expect(linked.values.matters).toEqual([matter.id]);
+          expect((await one(memberToken, edit(linked, { values: { name: "Neu" } }))).conflict).toMatch(/together with its iCal/);
+          const renamed = await saved(memberToken, edit(linked, { values: { name: "Neu", ical: ical(uid, "Neu", today) } }));
+          // A change from an older revision is a conflict, as LegalWork's calendar store expects.
+          expect((await one(memberToken, edit(linked, { values: { verified: false } }))).conflict).toMatch(/changed on another device/);
+          resetIntakeRateLimits();
+
+          // Feeds and reminders read the records.
+          const feed = async () => {
+            const { token: link } = await json<{ token: string }>(await call("POST", "/api/calendar/feeds", adminToken, { projectId: null }), 201);
+            return (await call("GET", `/api/calendar/feed/${link}`)).text();
+          };
+          expect(await feed()).toContain(uid);
+          await withServiceDatabase("test", () => collectCloudCalendarReminders());
+          const { reminders } = await json<{ reminders: { itemId: string; title: string; revision: number }[] }>(await call("POST", "/api/calendar/reminders", adminToken));
+          expect(reminders.filter((reminder) => reminder.itemId === made.id)).toEqual([expect.objectContaining({ title: "Neu", revision: renamed.revision })]);
+
+          // "Share calendar" off: the entry is its owner's alone and leaves the reader; on: back.
+          const switched = async (calendar: boolean) => json(await call("PATCH", `/api/projects/${placed}`, memberToken, { scope: { ...scope, calendar } }));
+          await switched(false);
+          expect((await records("calendarEntries")).get(made.id)?.sharing).toEqual({ entries: [], follows: false });
+          expect((await reader.pull()).removed).toEqual([made.id]);
+          expect(await feed()).not.toContain(uid);
+          await switched(true);
+          await reader.pull();
+          expect(reader.records.get(made.id)?.record).toEqual((await records("calendarEntries")).get(made.id));
+          const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, memberToken));
+          expect(history.items.filter((item) => item.action === "calendar.sharing")).toHaveLength(2);
         });
       });
     });

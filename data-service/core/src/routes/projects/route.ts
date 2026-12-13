@@ -189,8 +189,9 @@ async function POSTWithDatabase(req: Request) {
       if (members.length > 0) await tx.insert(projectMembers).values(members.map((member) => ({ projectId: body.id, ...member })));
     }));
 
-    // Task records naming it follow it now if it shares its tasks (task-records.ts).
+    // Task and calendar entry records naming it follow it now if it shares them (task-records.ts).
     await shareProjectTasks(caller, body.id);
+    await shareProjectTasks(caller, body.id, "calendarEntries");
     const created = await loadVisibleProject(caller, body.id);
     if (created === null) throw new IntakeError(404, "not_found", "no such project");
     return intakeJson({ project: (await serializeProjects([created], caller))[0] }, existing ? 200 : 201);

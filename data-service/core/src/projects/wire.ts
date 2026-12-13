@@ -13,6 +13,7 @@ import { z } from "zod";
 import { db } from "../db/client.ts";
 import { intakeTaskNotes, intakeTasks, projectCalendars, projectFiles, projectFolders, projectMembers, projects } from "../db/schema.ts";
 import { CalendarItemSchema } from "../calendar/schema.ts";
+import { calendarRecordAttachments } from "../back-office/calendar-records.ts";
 import { type ProjectCaller, projectRoles, projectVisible, requireRole, type SyncResourceKind } from "./access.ts";
 import { loadMembers, type ProjectMember } from "./sharing.ts";
 import type { ProjectRole } from "../db/schema.ts";
@@ -274,6 +275,9 @@ export async function reviewedFor(projectId: string, scope: ProjectScope): Promi
 export async function attachedFor(projectId: string, scope: ProjectScope): Promise<Set<string>> {
   const paths = new Set<string>();
   if (scope.calendar) {
+    // Once the firm's calendar entries are records, theirs (calendar-records.ts).
+    const records = await calendarRecordAttachments(projectId);
+    if (records) return new Set(records.map(pathKey));
     const rows = await db.select({ data: projectCalendars.data }).from(projectCalendars).where(eq(projectCalendars.projectId, projectId));
     for (const row of rows) {
       const item = CalendarItemSchema.parse(row.data);
