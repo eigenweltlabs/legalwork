@@ -69,9 +69,9 @@ test("a queued change of a plain item is never signed; a signed type's and a mod
   edit(store, task.id, { name: "Synthetic task, mine" });
   const made = store.saveRecord("firm", actor, { objectId: "tasks", revision: 0, values: { name: "Synthetic new task" } });
   // A change queued for a task this computer does not hold yet: plain by the model now.
-  const ahead = store.transaction(() => store.enqueue("firm", actor, "record", 0, firmRecord("tasks", { name: "Synthetic ahead" }, ten), ["name"]));
+  const ahead = String(store.transaction(() => store.enqueue("firm", actor, "record", 0, firmRecord("tasks", { name: "Synthetic ahead" }, ten), ["name"])));
   edit(store, person.id, { name: "Synthetic person, mine" });
-  const model = store.transaction(() => store.enqueue("firm", actor, "model", ten.revision, ten));
+  const model = String(store.transaction(() => store.enqueue("firm", actor, "model", ten.revision, ten)));
   const plain = queued(store).slice(0, 3);
   expect(released(store)).toEqual(plain);
   expect(ahead).toBe(plain[2]);
@@ -172,8 +172,8 @@ test("a directory read again, a model that comes back older and a change whose r
   store.receive("firm", snapshot(nine, [store.raw("firm", task.id)!], 3), actor);
   edit(store, task.id, { name: "Synthetic under the older model" });
   const coming = firmRecord("tasks", { name: "Synthetic coming" }, nine), never = firmRecord("tasks", { name: "Synthetic never" }, nine);
-  const signed = store.transaction(() => store.enqueue("firm", actor, "record", 0, coming, ["name"]));
-  const orphan = store.transaction(() => store.enqueue("firm", actor, "record", 0, never, ["name"]));
+  const signed = String(store.transaction(() => store.enqueue("firm", actor, "record", 0, coming, ["name"])));
+  const orphan = String(store.transaction(() => store.enqueue("firm", actor, "record", 0, never, ["name"])));
   expect(signedText(store)).not.toMatch(/Synthetic waiting|Synthetic under the older model/);
   expect(signedText(store)).toContain("Synthetic coming");
   expect(store.checkIntegrity().locallyVerified).toBe(true);
