@@ -776,6 +776,47 @@ export function backOfficeModelBlock(model: Pick<BackOfficeModel, "templateVersi
 export const builtInBackOfficeObject = (model: Pick<BackOfficeModel, "templateVersion" | "objects">, objectId: string) =>
   model.templateVersion >= (own(BACK_OFFICE_BUILT_IN_SINCE, objectId) ?? 0) ? model.objects.find(object => object.id === objectId && !object.archived) : undefined;
 
+/**
+ * How a type's changes are kept (docs/back-office.md, "History"): `signed` in the signed history,
+ * `versions` as plain versions after its records' release, `none` not at all. Every other type,
+ * also every type a firm made (a firm's own type under one of these ids too), is `signed`.
+ * The SQL of both sides holds the same list (firm: back_office_history_mode, migrations/0014).
+ */
+export const BACK_OFFICE_HISTORY = {
+  projects: "versions", tasks: "versions", calendarEntries: "versions", notes: "versions", reviews: "versions",
+  folderConnections: "versions", reviewRuns: "none",
+} as const;
+export type BackOfficeHistoryMode = "signed" | "versions" | "none";
+/** The history mode of a type in this model: its entry in BACK_OFFICE_HISTORY when it is the model's built-in type, else `signed`. */
+export const backOfficeHistoryMode = (model: Pick<BackOfficeModel, "templateVersion" | "objects">, objectId: string): BackOfficeHistoryMode =>
+  (builtInBackOfficeObject(model, objectId) && own<BackOfficeHistoryMode>(BACK_OFFICE_HISTORY, objectId)) || "signed";
+/** The signed actions of history modes: a record's release from signed history, a released record's access change, an erase. */
+export const BACK_OFFICE_HISTORY_ACTIONS = { release: "history.release", access: "access.change", erase: "record.erase" } as const;
+/**
+ * Whether a record is private, so its owner may erase it: of a plain type (not `signed`), and nobody but its
+ * owner reads it now. A project's content follows its project while `projectShared` (the project's switch at
+ * the firm; a folder connection also only while `shared`); any other record by its own sharing.
+ */
+export function backOfficePrivateRecord(record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId" | "access" | "members" | "sharing">,
+  model: Pick<BackOfficeModel, "templateVersion" | "objects">, projectShared: boolean) {
+  if (backOfficeHistoryMode(model, record.objectId) === "signed") return false;
+  if (backOfficeRecordContainer(record).startsWith("user:")) return true;
+  const sharing = backOfficeSharingFromProject(record)
+    ? { entries: [], follows: projectShared && (record.objectId !== "folderConnections" || record.values.shared === true) }
+    : backOfficeSharing(record);
+  return !sharing.follows && sharing.entries.every(entry => entry.kind === "user" && entry.id === record.ownerId);
+}
+/** The values an erased record keeps: where it is and what names it (a project item's key), nothing of its content. */
+const ERASE_KEEPS: Readonly<Record<string, readonly string[]>> = {
+  tasks: ["project"], calendarEntries: ["project"], notes: ["project", "itemKey"], reviews: ["project", "itemKey"],
+  reviewRuns: ["project", "itemKey", "review"], folderConnections: ["project", "kind", "connectionId", "legalStorageFolder", "remote"],
+};
+/** An erased record: its content gone, named "Erased", archived (`at`), as every copy keeps it. */
+export function backOfficeErasedRecord<T extends Pick<BackOfficeRecord, "objectId" | "values" | "revision" | "updatedAt" | "archivedAt">>(record: T, at: string): T {
+  const kept = Object.entries(record.values).filter(([id]) => own(ERASE_KEEPS, record.objectId)?.includes(id));
+  return { ...record, values: { ...Object.fromEntries(kept), name: "Erased" }, revision: record.revision + 1, updatedAt: at, archivedAt: at };
+}
+
 export function assertModelChange(
   previous: BackOfficeModel,
   candidate: BackOfficeModel,
@@ -1869,6 +1910,26 @@ export const BackOfficeHistoryPageSchema = z.object({
   source: z.enum(["local", "platform"]),
   independentlyAcknowledged: z.boolean(),
 });
+/**
+ * An answer with plain versions (history `plainVersions=true`): each item says its `source`; a plain version
+ * has no proof and no payload. Without the flag a history answer is BackOfficeHistoryPageSchema's, as before.
+ */
+export const BackOfficeHistoryEntrySchema = z.discriminatedUnion("source", [
+  BackOfficeHistoryItemSchema.extend({ source: z.literal("signed") }),
+  BackOfficeHistoryItemSchema.extend({ source: z.literal("versions"), payload: z.null(), proof: z.null() }),
+]);
+export const BackOfficeVersionedHistoryPageSchema = BackOfficeHistoryPageSchema.extend({ items: z.array(BackOfficeHistoryEntrySchema) });
+export type BackOfficeHistoryEntry = z.infer<typeof BackOfficeHistoryEntrySchema>;
+/** A plain version of a record, as the firm (back_office_record_versions) and a computer keep it. */
+export const BackOfficeRecordVersionSchema = z.object({
+  recordId: z.string().uuid(),
+  version: z.number().int().positive(),
+  recordedAt: z.string().datetime(),
+  actor: BackOfficeAuditActorSchema,
+  action: z.string(),
+  data: z.json(),
+});
+export type BackOfficeRecordVersion = z.infer<typeof BackOfficeRecordVersionSchema>;
 export type BackOfficeHistoryItem = z.infer<typeof BackOfficeHistoryItemSchema>;
 export type BackOfficeHistoryTarget = z.infer<
   typeof BackOfficeHistoryTargetSchema
@@ -2280,8 +2341,70 @@ export function readableBackOfficeHistory(options: {
   return result.reverse();
 }
 
-export function pageBackOfficeHistory(
-  items: readonly BackOfficeHistoryItem[],
+/** The namespace of plain version item ids: the same at the firm and on a computer. */
+const VERSION_NAMESPACE = "6f1d2c4e-8a3b-4e5f-9c7d-0b2a4e6c8d10";
+type VersionItem = Extract<BackOfficeHistoryEntry, { source: "versions" }>;
+/**
+ * A record's plain versions (oldest first, as kept) as history items, newest first. Each side is filtered as
+ * readableBackOfficeHistory filters a record's state, by the model and records as they are now: `records`
+ * holds the record and those its relations name. The caller has decided that the record is readable.
+ */
+export function readableBackOfficeVersions(options: {
+  versions: readonly BackOfficeRecordVersion[];
+  model: BackOfficeModel;
+  records: readonly HistoryRecord[];
+  actor: BackOfficeActor;
+  supportsField?: (field: BackOfficeField) => boolean;
+  followedNow?: (id: string) => boolean;
+}): VersionItem[] {
+  const { actor, supportsField } = options;
+  const current = new Map(options.records.map(record => [record.id, record]));
+  const shown = (id: string) => {
+    const record = current.get(id);
+    return Boolean(record && (visibleBackOfficeRecord(record, actor) || options.followedNow?.(id)));
+  };
+  const side = (data: AuditJson | null): { value: AuditJson | null; fields: BackOfficeField[] } => {
+    const record = historyRecord(data), now = record && current.get(record.id);
+    const object = record && options.model.objects.find(object => object.id === record.objectId);
+    if (!record || !now || !object) return { value: null, fields: [] };
+    const fields: BackOfficeField[] = [];
+    const values = Object.fromEntries(Object.entries(record.values).flatMap(([id, value]) => {
+      const field = object.fields.find(field => field.id === id);
+      if (!field || (supportsField && !supportsField(field)) || !fieldReadable(field, now, actor)) return [];
+      fields.push(field);
+      if (field.type !== "relation" || value === null) return [[id, value]];
+      if (typeof value === "string") return shown(value) ? [[id, value]] : [];
+      return Array.isArray(value) && value.every(item => typeof item === "string") ? [[id, value.filter(shown)]] : [];
+    }));
+    return { value: auditJson({ ...record, values }), fields };
+  };
+  return options.versions.map((version, index): VersionItem => {
+    const previous = options.versions[index - 1]?.data ?? null;
+    const before = side(previous), after = side(version.data);
+    const record = historyRecord(version.data);
+    return {
+      source: "versions",
+      eventId: uuidV5(`${version.recordId.toLowerCase()}\n${version.version}`, VERSION_NAMESPACE),
+      entityType: "record",
+      entityId: version.recordId,
+      recordedAt: version.recordedAt,
+      actor: version.actor,
+      action: version.action,
+      modelRevision: record?.schemaRevision ?? 0,
+      before: before.value,
+      after: after.value,
+      beforeFields: before.fields,
+      afterFields: after.fields,
+      redacted: canonicalBackOfficeAudit(before.value) !== canonicalBackOfficeAudit(previous)
+        || canonicalBackOfficeAudit(after.value) !== canonicalBackOfficeAudit(version.data),
+      payload: null,
+      proof: null,
+    };
+  }).reverse();
+}
+
+export function pageBackOfficeHistory<T extends Pick<BackOfficeHistoryItem, "eventId">>(
+  items: readonly T[],
   limit = 50,
   cursor?: string | null,
 ) {
