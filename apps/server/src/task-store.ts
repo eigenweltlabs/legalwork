@@ -660,12 +660,12 @@ export class TaskStore {
     return this.directory.actor;
   }
 
-  /** This computer's copy of the firm's model: none yet, without the `tasks` type, or with it. */
-  firmModel(orgId: string): "none" | "without-tasks" | "tasks" {
+  /** This computer's copy of the firm's model: none yet, without the type (`tasks`, or calendar entries), or with it. */
+  firmModel(orgId: string, objectId = "tasks"): "none" | "without-tasks" | "tasks" {
     const row = this.db.get("SELECT data FROM bo_models WHERE scope = ?", [orgId]);
     if (typeof row?.data !== "string") return "none";
     const model = BackOfficeModelSchema.safeParse(JSON.parse(row.data));
-    return model.success && model.data.objects.some((object) => object.id === "tasks") ? "tasks" : "without-tasks";
+    return model.success && model.data.objects.some((object) => object.id === objectId) ? "tasks" : "without-tasks";
   }
 
   /** Read and write tasks in `directory` from now on (task-records.ts decides which). */
@@ -702,6 +702,15 @@ export class TaskStore {
   setWorkspace(workspaceId: string, recordId: string): void {
     this.recordByWorkspace.set(workspaceId, recordId);
     this.workspaceByRecord.set(recordId, workspaceId);
+  }
+
+  /** The project record a workspace is, and the workspace a project record is here: as far as this computer knows. */
+  recordOfWorkspace(workspaceId: string): string | null {
+    return this.recordByWorkspace.get(workspaceId) ?? null;
+  }
+
+  workspaceOfRecord(recordId: string): string | null {
+    return this.workspaceByRecord.get(recordId) ?? null;
   }
 
   /** The project record of a workspace, when it is in the directory. */
@@ -1108,14 +1117,15 @@ export class TaskStore {
     return timeMemberContact(this.records, this.scope, this.directory.actor, { userId, name: member?.name ?? null, email: member?.email ?? null });
   }
 
-  /** Whether a project shares its tasks with the firm (its "share tasks" switch), when this computer knows. */
-  private projectShared(recordId: string): boolean | null {
+  /** Whether a project shares its tasks (or its calendar) with the firm (its switch), when this computer knows. */
+  projectShared(recordId: string, content: "tasks" | "calendar" = "tasks"): boolean | null {
     const row = this.db.get("SELECT settings_json FROM project_links WHERE project_id = ? AND state = 'active'", [recordId]);
     if (!row) return null;
     try {
       const settings: unknown = JSON.parse(text(row.settings_json));
-      return typeof settings === "object" && settings !== null && "scope" in settings && typeof settings.scope === "object" && settings.scope !== null
-        && "tasks" in settings.scope && settings.scope.tasks === true;
+      if (typeof settings !== "object" || settings === null || !("scope" in settings) || typeof settings.scope !== "object" || settings.scope === null) return false;
+      // The calendar is shared unless switched off; tasks only when switched on.
+      return content === "calendar" ? !("calendar" in settings.scope) || settings.scope.calendar !== false : "tasks" in settings.scope && settings.scope.tasks === true;
     } catch {
       return false;
     }
@@ -1525,7 +1535,7 @@ export class TaskStore {
 
   // --- Members (the firm's, cached for the assignee picker) -------------------
 
-  private findMember(userId: string): TaskMember | null {
+  findMember(userId: string): TaskMember | null {
     const row = this.db.get("SELECT * FROM task_members WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1", [userId]);
     return row ? { userId: text(row.user_id), name: nullableText(row.name), email: nullableText(row.email), role: text(row.role) } : null;
   }
@@ -1762,13 +1772,15 @@ export class TaskStore {
    * go when sync is back. Runs inside the store's transaction.
    */
   static keepFirmTasks(records: BackOfficeStore, scope: string): number {
-    let store = openStores.get(records);
-    if (!store) {
-      // The record store is opening and suspends at once: the task tables, without the rest of the task store.
-      for (const statement of [...SCHEMA, ...PROJECT_SYNC_SCHEMA]) records.db.exec(statement);
-      store = new TaskStore(records, "");
-    }
-    return store.keepFirmCopy(scope);
+    return TaskStore.of(records).keepFirmCopy(scope);
+  }
+
+  /** The task store of `records`; while the record store is opening, its tables without the rest of the task store. */
+  static of(records: BackOfficeStore): TaskStore {
+    const store = openStores.get(records);
+    if (store) return store;
+    for (const statement of [...SCHEMA, ...PROJECT_SYNC_SCHEMA]) records.db.exec(statement);
+    return new TaskStore(records, "");
   }
 
   keepFirmCopy(scope: string, now: number = Date.now()): number {
@@ -2471,7 +2483,7 @@ export async function taskStore(config: ServerConfig): Promise<TaskStore> {
 }
 
 /** The firm the connection is signed in to. */
-function signedInOrg(connection: EigenweltConnection): string | null {
+export function signedInOrg(connection: EigenweltConnection): string | null {
   return (Boolean(connection.platformToken) || Boolean(connection.refreshToken)) ? connection.account?.orgId ?? null : null;
 }
 
@@ -2479,9 +2491,9 @@ function signedInOrg(connection: EigenweltConnection): string | null {
  * Where tasks live on this computer: signed in, and this computer's copy of
  * the firm's model has tasks, the firm's directory; otherwise `local`.
  */
-export function taskDirectoryOf(connection: EigenweltConnection, store: TaskStore): TaskDirectory {
+export function taskDirectoryOf(connection: EigenweltConnection, store: TaskStore, objectId = "tasks"): TaskDirectory {
   const account = connection.account;
-  if (!account || !signedInOrg(connection) || !connection.platformURL || store.firmModel(account.orgId) !== "tasks") return LOCAL_TASK_DIRECTORY;
+  if (!account || !signedInOrg(connection) || !connection.platformURL || store.firmModel(account.orgId, objectId) !== "tasks") return LOCAL_TASK_DIRECTORY;
   const principalKey = backOfficePrincipalKey(connection.platformURL, account.orgId, account.userId);
   const cached = store.records.currentCachedActor(account.orgId);
   return {

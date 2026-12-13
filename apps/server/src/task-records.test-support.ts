@@ -2,6 +2,7 @@
 // the record part routes for notes, attachments and intake, the org policy and the
 // members list. Every computer of a test talks to the same one through a fetch spy.
 import { Database } from "bun:sqlite";
+import { z } from "zod";
 import { spyOn } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,6 +40,8 @@ export class FakeFirm {
   readonly notes = new Map<string, Note[]>();
   readonly attachments = new Map<string, Attachment[]>();
   readonly submissions = new Map<string, unknown>();
+  /** Record files (an entry's iCal file) by id, uploaded through the record file routes. */
+  readonly files = new Map<string, Uint8Array>();
   readonly members: { userId: string; name: string; email: null; role: string }[] = [];
   /** Requests to the record part routes, as `METHOD path`. */
   readonly partRequests: string[] = [];
@@ -99,6 +102,12 @@ export class FakeFirm {
     return files.find((item) => item.id === file.id)!;
   }
 
+  /** As the firm decides it, simply: a record not following its project and shared with nobody is its owner's. */
+  private visible(record: BackOfficeRecord, userId: string) {
+    const sharing = record.sharing;
+    return !sharing || sharing.follows || record.ownerId === userId || sharing.entries.some((entry) => entry.kind !== "user" || entry.id === userId);
+  }
+
   private takeChanges(changes: unknown[]) {
     const accepted: string[] = [], conflicts: { id: string; message: string }[] = [];
     for (const raw of changes) {
@@ -136,8 +145,21 @@ export class FakeFirm {
       const body = JSON.parse(String(init?.body));
       if (body.protocol === 2) return Response.json({ code: "invalid_request", message: "Protocol 1 only." }, { status: 400 });
       const { accepted, conflicts } = this.takeChanges(body.changes ?? []);
-      return Response.json({ protocol: 1, model: this.model, records: [...this.records.values()], views: [], cursor: this.cursor, accepted, conflicts });
+      return Response.json({ protocol: 1, model: this.model, records: [...this.records.values()].filter((record) => this.visible(record, userId)), views: [], cursor: this.cursor, accepted, conflicts });
     }
+    if (path === "/api/back-office/files") {
+      const body = z.object({ action: z.string(), id: z.string().optional(), file: z.object({ id: z.string() }).optional() }).parse(JSON.parse(String(init?.body)));
+      const id = body.file?.id ?? body.id ?? "";
+      if (body.action === "prepare") return Response.json({ uploaded: this.files.has(id), url: `${FIRM_URL}/files/${id}` });
+      if (body.action === "download") return this.files.has(id) ? Response.json({ url: `${FIRM_URL}/files/${id}` }) : Response.json({ code: "not_found" }, { status: 404 });
+      return Response.json({});
+    }
+    const file = path.match(/^\/files\/([^/]+)$/);
+    if (file && method === "PUT") {
+      this.files.set(file[1], new Uint8Array(await new Response(init?.body ?? null).arrayBuffer()));
+      return new Response(null, { status: 200 });
+    }
+    if (file) return new Response(this.files.get(file[1])?.slice() ?? null, { status: this.files.has(file[1]) ? 200 : 404 });
     const part = path.match(/^\/api\/back-office\/records\/([^/]+)\/(notes|attachments|intake)(?:\/([^/]+))?$/);
     if (!part) return new Response(null, { status: 404 });
     this.partRequests.push(`${method} ${path}`);
@@ -307,8 +329,28 @@ export class FirmCopy {
     this.cursor += 1;
   }
 
-  deliver(store: TaskStore) {
-    store.records.receive(this.orgId, { protocol: 1, model: this.model, records: [...this.records.values()], views: [], cursor: this.cursor, accepted: [], conflicts: [] }, this.actor);
+  deliver(store: Pick<TaskStore, "records" | "useDirectory">, answer: { accepted: string[]; conflicts: { id: string; message: string }[] } = { accepted: [], conflicts: [] }) {
+    store.records.receive(this.orgId, { protocol: 1, model: this.model, records: [...this.records.values()], views: [], cursor: this.cursor, ...answer }, this.actor);
     store.useDirectory({ scope: this.orgId, actor: this.actor });
+  }
+
+  /** A sync round: the firm takes the queued changes (one made on another revision than its own is refused), then delivers. */
+  round(store: Pick<TaskStore, "records" | "useDirectory">) {
+    const answer: { accepted: string[]; conflicts: { id: string; message: string }[] } = { accepted: [], conflicts: [] };
+    for (const { change } of store.records.pending(this.orgId)) {
+      if (change.kind !== "record") {
+        answer.accepted.push(change.id);
+        continue;
+      }
+      const record = BackOfficeRecordSchema.parse(change.data);
+      if ((this.records.get(record.id)?.revision ?? 0) !== change.baseRevision) {
+        answer.conflicts.push({ id: change.id, message: "The record changed on another device." });
+        continue;
+      }
+      this.records.set(record.id, { ...record, revision: change.baseRevision + 1 });
+      this.cursor += 1;
+      answer.accepted.push(change.id);
+    }
+    this.deliver(store, answer);
   }
 }

@@ -2,7 +2,6 @@ import { canonicalFilePath } from "./file-write-lock.js";
 import { isSigningOut, syncDownloadSignal, syncUploadSignal } from "./signout-sync.js";
 import { retainDownloadedCopyOwnership } from "./project-sync-ownership.js";
 import { workspaceContentPath, projectHome } from "./project-storage.js";
-import { syncProjectCalendar } from "./calendar/sync.js";
 import { calendarStore } from "./calendar/store.js";
 import { updateProjectRemote } from "./project-store.js";
 import { syncProjectRecord } from "./back-office/project-records.js";
@@ -769,7 +768,7 @@ async function localChanges(config: ServerConfig, store: ProjectSyncStore, link:
   const items = workspace ? await layoutTwo(workspace) !== null : false;
   root = workspace ? filesRoot(workspace, items) : root;
   const supportAvailable = await folderAvailable(stateRoot);
-  const pending = store.pendingOps(link.projectId).length + (await calendarStore(config)).pending(link.workspaceId).length
+  const pending = store.pendingOps(link.projectId).length
     + (supportAvailable && link.settings.scope.reviews ? await pendingReviewChanges(stateRoot, store.reviewBase(link.projectId)) : 0);
   const owned = store.ownedCopy(link.workspaceId);
   // After a successful content deletion, missing files are the completed cleanup
@@ -811,7 +810,7 @@ async function localChanges(config: ServerConfig, store: ProjectSyncStore, link:
 /** The project stays here as a local project: nothing about it syncs any more. */
 async function keepAsLocal(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink): Promise<void> {
   const workspace = workspaceOf(config, link.workspaceId);
-  (await calendarStore(config)).withdraw(link.workspaceId, true);
+  (await calendarStore(config)).keepAsOwn(link.workspaceId);
   // A member's own folder may be the owner's too (a shared drive): its id is not the member's to clear.
   const ownFolder = link.origin === "local" && link.role !== "owner";
   if (workspace && !ownFolder && (await folderAvailable(workspace.path))) await setProjectSyncId(workspace.path, null, link.role !== "owner");
@@ -859,7 +858,6 @@ async function removeCopies(config: ServerConfig, store: ProjectSyncStore, links
 /** The copy's folder goes; its workspace, still listed, is returned. */
 async function removeCopyFolder(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink, preserveUnowned: boolean): Promise<WorkspaceInfo | null> {
   const workspace = workspaceOf(config, link.workspaceId);
-  (await calendarStore(config)).withdraw(link.workspaceId, false);
   if (workspace && await layoutTwo(workspace)) {
     // A layout 2 copy is its own folder only; its connections' folders are never its to delete. It goes only when
     // sync made it and nothing in it is only here (files in its own folder, notes not synced yet); else it stays, as unowned folders do.
@@ -1231,14 +1229,12 @@ export function runProjectSync(
 async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, orgId: string): Promise<void> {
   const dataset = await newFirmDataset(config, "projects");
   if (dataset?.orgId !== orgId) return;
-  const calendar = await calendarStore(config);
   for (const link of store.links(orgId)) {
     store.clearFileBase(link.projectId);
     store.clearReviewBase(link.projectId);
     store.remoteIndex(link.projectId).clear();
     store.itemsIndex(link.projectId).clear();
     store.updateLink(link.workspaceId, { filesReconciledAt: null });
-    calendar.resendAll(link.workspaceId);
     if (link.role === "owner" && link.state === "active" && link.confirmed && !store.pendingOps(link.projectId).some((op) => op.kind === "create"))
       store.enqueue(link.projectId, { kind: "create" });
   }
@@ -1319,10 +1315,6 @@ async function runRound(
       signal.throwIfAborted();
       if (link.state !== "active" || !link.confirmed) continue;
       if (scope && !scope.has(link.workspaceId)) continue;
-      if (platform === REAL_PLATFORM) {
-        try { await syncProjectCalendar(config, client, link, local); }
-        catch (error) { if (!(error instanceof ApiError && error.status === 404)) throw error; /* An older platform may not have the calendar API yet. Keep the outbox and continue document sync. */ }
-      }
       await markSharedFolders(config, link);
       const settled = await syncDocuments(config, platform, client, store, link, runner, local, tracked);
       followUp.stale ||= settled.stale;
@@ -1330,11 +1322,6 @@ async function runRound(
       if (settled.stale || settled.waiting) followUp.links.add(link.workspaceId);
       // Gone through as the firm's list had it: a poke's round leaves it alone until that moves.
       else if (!local && store.linkByWorkspace(link.workspaceId)?.lastError === null) walked.set(`${key}\n${link.workspaceId}`, link.remoteUpdatedAt);
-      if (platform === REAL_PLATFORM) {
-        const pendingCalendar = (await calendarStore(config)).pending(link.workspaceId).length;
-        const report = store.linkByWorkspace(link.workspaceId)?.report;
-        if (pendingCalendar > 0) store.updateLink(link.workspaceId, { report: { pending: (report?.pending ?? 0) + pendingCalendar, skipped: report?.skipped ?? [], heldDeletions: report?.heldDeletions ?? 0 } });
-      }
     }
     signal.throwIfAborted();
     roundStates.set(key, { offline: false, error: null, at: Date.now() });

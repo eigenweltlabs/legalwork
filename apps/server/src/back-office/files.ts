@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { mkdirSync, readFileSync } from "node:fs";
+import { readFile, readdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { runtimeDbPath } from "../runtime-db.js";
 import { ApiError } from "../errors.js";
@@ -73,8 +74,12 @@ export function fileField(
   return { record, object, field };
 }
 export function encryptedFilePath(config: ServerConfig, file: BackOfficeFile, scope: string, keyId: string) {
+  return encryptedFileIn(dirname(runtimeDbPath(config)), file, scope, keyId);
+}
+/** `root`: the runtime database's folder. */
+function encryptedFileIn(root: string, file: BackOfficeFile, scope: string, keyId: string) {
   return join(
-    dirname(runtimeDbPath(config)),
+    root,
     "back-office-files-v2",
     createHash("sha256").update(scope).digest("hex"),
     keyId,
@@ -112,16 +117,34 @@ export async function cacheFile(
   scope: string,
   actor: BackOfficeActor,
 ) {
+  cacheFileIn(dirname(runtimeDbPath(config)), file, bytes, store, scope, actor);
+}
+/** cacheFile at once, for a caller whose writes are synchronous (a calendar entry's iCal file). `root`: the runtime database's folder. */
+export function cacheFileIn(root: string, file: BackOfficeFile, bytes: Uint8Array, store: BackOfficeStore, scope: string, actor: BackOfficeActor) {
   verifyFile(file, bytes);
   const { keyId, key } = store.prepareFileManifest(scope, actor, file);
-  const path = encryptedFilePath(config, file, scope, keyId);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const path = encryptedFileIn(root, file, scope, keyId);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const nonce = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, nonce);
   cipher.setAAD(associatedData(scope, file));
   const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()]);
   durableWrite(path, dirname(path), { version: 1, nonce: nonce.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: encrypted.toString("base64") }, true);
-  decryptFile(await readFile(path, "utf8"), key, scope, file);
+  decryptFile(readFileSync(path, "utf8"), key, scope, file);
   store.commitFileManifest(scope, actor, file.id, keyId);
+}
+/** cachedFile at once (see cacheFileIn). */
+export function cachedFileIn(root: string, file: BackOfficeFile, store: BackOfficeStore, scope: string, actor: BackOfficeActor): Uint8Array | null {
+  store.requireAccount(scope, actor);
+  const manifest = store.fileManifest(scope, file.id);
+  if (!manifest || !manifest.ready || canonicalBackOfficeAudit(BackOfficeFileSchema.parse(manifest)) !== canonicalBackOfficeAudit(file)) return null;
+  const key = store.journal.storage.fileKey(manifest.keyId);
+  if (!key || createHash("sha256").update(key).digest("hex") !== manifest.keyHash) throw new Error("The attachment key is missing or changed. Preserve the data before recovery.");
+  try {
+    return decryptFile(readFileSync(encryptedFileIn(root, file, scope, manifest.keyId), "utf8"), key, scope, file);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
+  }
 }
 export async function cachedFile(
   config: ServerConfig,

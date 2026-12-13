@@ -5,8 +5,15 @@ import { join } from "node:path";
 import { CalendarStore } from "./store.js";
 import { exportCalendar, occurrences, parseCalendar, updateCalendar } from "./ical.js";
 import { calculateDeadline } from "./deadline-rules.js";
+import { FirmCopy } from "../task-records.test-support.js";
 
 const store = async () => CalendarStore.open(join(await mkdtemp(join(tmpdir(), "calendar-test-")), "runtime.sqlite"));
+/** A store in a firm's directory, with the firm (FirmCopy.round is a sync round). */
+const firmStore = async () => {
+  const db = await store(), firm = new FirmCopy("org-calendar", "me");
+  firm.deliver(db);
+  return { db, firm, round: () => { firm.round(db); db.noteRefusals(); } };
+};
 const fixture = (properties: string) => `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:series@test\r\nDTSTAMP:20260901T000000Z\r\n${properties}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
 describe("calendar storage and RFC5545", () => {
   test("empty calendars retain a required component without inventing an entry", () => {
@@ -128,22 +135,36 @@ describe("calendar storage and RFC5545", () => {
     expect(occurrences(item, "P", "2026-10-24", "2026-10-28").map(item => item.start)).toEqual(["2026-10-24T07:00:00.000Z", "2026-10-25T08:00:00.000Z", "2026-10-26T08:00:00.000Z"]);
   });
   test("offline conflict keeps local edits and resolves explicitly", async () => {
-    const db = await store(), item = db.create("project", { title: "Original", start: "2026-09-30" });
-    db.receive("project", { ...item, projectId: "canonical", revision: 1 }, item.revision);
-    const local = db.get("project", item.id), mine = db.patch("project", item.id, { revision: local.revision, title: "Mine" });
-    db.receive("project", { ...item, projectId: "canonical", title: "Theirs", revision: 2 });
+    const { db, firm, round } = await firmStore(), item = db.create("project", { title: "Original", start: "2026-09-30" });
+    round();
+    const local = db.get("project", item.id);
+    db.patch("project", item.id, { revision: local.revision, title: "Mine" });
+    firm.write(item.id, "calendarEntries", { name: "Theirs" });
+    round();
+    const mine = db.get("project", item.id);
     expect(db.get("project", item.id).title).toBe("Mine"); expect(db.conflicts("project")).toHaveLength(1);
-    expect(db.resolve("project", item.id, mine.revision, "mine").title).toBe("Mine"); expect(db.pending("project")[0].baseRevision).toBe(2);
+    expect(db.conflicts("project")[0].title).toBe("Theirs");
+    expect(() => db.patch("project", item.id, { revision: mine.revision, title: "Again" })).toThrow("Choose which version");
+    expect(db.resolve("project", item.id, mine.revision, "mine").title).toBe("Mine"); expect(db.records.pending("org-calendar")[0].change.baseRevision).toBe(2);
     expect(db.history("project", item.id).some(item => item.title === "Original")).toBe(true);
+    round();
+    expect(firm.records.get(item.id)?.values.name).toBe("Mine");
+    // Theirs: the firm's version stands and nothing goes.
+    db.patch("project", item.id, { revision: db.get("project", item.id).revision, title: "Mine again" });
+    firm.write(item.id, "calendarEntries", { name: "Theirs again" });
+    round();
+    expect(db.resolve("project", item.id, db.get("project", item.id).revision, "theirs").title).toBe("Theirs again");
+    expect(db.records.pending("org-calendar")).toHaveLength(0); expect(db.conflicts("project")).toHaveLength(0);
   });
-  test("scope withdrawal and reattachment never replace existing history revisions", async () => {
-    const db = await store(), original = db.create("project", { title: "Original", start: "2026-09-30" });
-    db.receive("project", original, original.revision);
-    const replica = db.get("project", original.id), edited = db.patch("project", original.id, { revision: replica.revision, title: "Earlier edit" });
-    db.receive("project", { ...edited, revision: 2 }, edited.revision);
+  test("a change from the firm never replaces existing history revisions", async () => {
+    const { db, firm, round } = await firmStore(), original = db.create("project", { title: "Original", start: "2026-09-30" });
+    round();
+    const replica = db.get("project", original.id);
+    db.patch("project", original.id, { revision: replica.revision, title: "Earlier edit" });
+    round();
     const before = db.history("project", original.id);
-    db.withdraw("project", false);
-    db.receive("project", { ...original, title: "Reattached", revision: 3 });
+    firm.write(original.id, "calendarEntries", { name: "Reattached" });
+    round();
     const after = db.history("project", original.id);
     expect(after.slice(1)).toEqual(before);
     expect(after[0].revision).toBeGreaterThan(before[0].revision);
