@@ -4039,7 +4039,8 @@ describe("Back Office access at the firm", () => {
       const stored = async (id: string) => (await owner<{ data: BackOfficeRecord }>("SELECT data FROM back_office_records WHERE org_id = $1 AND id = $2", [orgId, id]))[0]?.data;
       const connect = (bearer: string, objectId = "matters", external: BackOfficeExternal | null = source, status = 200) =>
         ask<{ model: BackOfficeModel; source: { count: number } | null; message?: string }>("PUT", EXTERNAL, bearer, { objectId, revision: model.revision, external }, status);
-      const start = (bearer: string, now = false, objectId = "matters") => ask<Started>("POST", PASS, bearer, { key, objectId, start: true, ...(now ? { now } : {}) });
+      const start = (bearer: string, now = false, objectId = "matters", extra: { full?: true } = {}) =>
+        ask<Started>("POST", PASS, bearer, { key, objectId, start: true, now, ...extra });
       const upload = (bearer: string, pass: string | null, items: unknown[], done = false, extra: { [key: string]: unknown } = {}, status = 200) =>
         ask<Uploaded>("POST", PASS, bearer, { key, objectId: "matters", pass, items, done, ...extra }, status);
       const item = (id: string, name = `Akte ${id}`) => ({ id, name, fileNumber: `F-${id}` });
@@ -4123,7 +4124,7 @@ describe("Back Office access at the firm", () => {
         resetIntakeRateLimits();
         expect((await upload(memberToken, randomUUID(), [item("A-2")], false, {}, 409)).message).toBe("Another computer is updating these records.");
         expect((await upload(memberToken, randomUUID(), Array.from({ length: 201 }, (_, index) => item(`B-${index}`)), false, {}, 400)).message)
-          .toBe("Send a pass to start, or a page of at most 200 records of it.");
+          .toBe("Send a pass to start, a page of at most 200 records of it, or why it failed.");
         expect((await ask("POST", PASS, memberToken, { key, objectId: "clients", start: true }, 409)).message).toBe("This system is not connected to this record type. Refresh the data model.");
         expect((await ask("POST", PASS, memberToken, { key, objectId: "matters", start: true, agentId: "back-office" }, 403)).code).toBe("forbidden");
         const [state] = (await ask<{ sources: { count: number; lastUpdatedAt: string | null }[] }>("GET", EXTERNAL, memberToken)).sources;
@@ -4206,7 +4207,7 @@ describe("Back Office access at the firm", () => {
         expect(held).toMatchObject({ heldRemovals: 33, problem: { reason: "removals_held" }, count: 33 });
         // Only a firm admin removes them, with the next full pass ("Remove 33 matters": at once, a full one).
         resetIntakeRateLimits();
-        const confirmed = await start(memberToken, true);
+        const confirmed = await start(memberToken, true, "matters", { full: true });
         expect(confirmed.full).toBe(true);
         expect((await upload(memberToken, confirmed.pass, [], true, { confirmRemovals: true }, 403)).message).toBe("Only firm administrators may remove records the other system no longer has.");
         expect(await upload(adminToken, confirmed.pass, [], true, { confirmRemovals: true })).toMatchObject({ archived: 33, heldRemovals: null });
@@ -4302,6 +4303,25 @@ describe("Back Office access at the firm", () => {
         expect(taken).toMatchObject({ pass: expect.any(String), full: true });
         expect((await upload(memberToken, pass, [item("A-2")], true, {}, 409)).message).toBe("Another computer is updating these records.");
         expect(await upload(thirdToken, taken.pass, [item("A-1"), item("A-2")], true)).toMatchObject({ written: 1, unchanged: 1, archived: 0 });
+
+        // A pass the source failed: it ends uncompleted, nothing archived, the lease free, the problem shown until a pass completes.
+        await dayLater();
+        const broken = await start(thirdToken);
+        expect(broken.full).toBe(true);
+        const problem = (pass: string | null, status = 200) => ask<{ message?: string }>("POST", PASS, thirdToken, { key, objectId: "matters", pass, problem: "unreachable" }, status);
+        expect((await problem(randomUUID(), 409)).message).toBe("Another computer is updating these records.");
+        await problem(broken.pass);
+        const state = async () => (await ask<{ sources: { problem: { reason: string; at: string } | null; passActive: boolean; count: number; lastFullAt: string | null }[] }>("GET", EXTERNAL, memberToken)).sources[0];
+        const failed = await state();
+        expect(failed).toMatchObject({ problem: { reason: "unreachable", at: expect.any(String) }, passActive: false, count: 2 });
+        expect((await upload(thirdToken, broken.pass, [], true, {}, 409)).message).toBe("Another computer is updating these records.");
+        const next = await start(memberToken);
+        expect(next.full).toBe(true);
+        await upload(memberToken, next.pass, [item("A-1"), item("A-2")]);
+        await upload(memberToken, next.pass, [], true);
+        expect(await state()).toMatchObject({ problem: null, count: 2 });
+        // A pass with a problem it does not know is no request.
+        expect((await call("POST", PASS, memberToken, { key, objectId: "matters", pass: next.pass, problem: "removals_held" })).status).toBe(400);
       });
 
       it("takes a full pass of many records in pages of at most 200, clients before matters, linked by their ids, and stays verifiable", async () => {

@@ -12,7 +12,7 @@ export const POST = withTenantRequest(async (req: Request) => {
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "batch");
     return intakeJson(await externalPass(caller, await readIntakeJson(req, 4 * 1024 * 1024)));
   } catch (error) {
-    if (error instanceof z.ZodError) return intakeError(400, "invalid_request", "Send a pass to start, or a page of at most 200 records of it.");
+    if (error instanceof z.ZodError) return intakeError(400, "invalid_request", "Send a pass to start, a page of at most 200 records of it, or why it failed.");
     return intakeErrorResponse(error);
   }
 }, "member");

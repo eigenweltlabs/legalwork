@@ -56,10 +56,13 @@ export const ExternalSourceChangeSchema = z.object({
   objectId: ObjectIdSchema, revision: z.number().int().nonnegative(), external: BackOfficeExternalSchema.nullable(),
   accessKey: z.string().min(1).max(4096).optional(), ...agent,
 });
+const SOURCE_PROBLEMS = z.enum(["unreachable", "refused", "invalid_answer", "too_large", "address", "timeout"]);
 export const ExternalPassSchema = z.union([
-  z.object({ key: z.uuid(), objectId: ObjectIdSchema, start: z.literal(true), now: z.boolean().optional(), ...agent }),
+  z.object({ key: z.uuid(), objectId: ObjectIdSchema, start: z.literal(true), now: z.boolean().optional(), full: z.literal(true).optional(), ...agent }),
   z.object({ key: z.uuid(), objectId: ObjectIdSchema, pass: z.uuid(), items: z.array(ExternalItemSchema).max(EXTERNAL_PAGE_ITEMS), done: z.boolean(),
     confirmRemovals: z.boolean().optional(), ...agent }),
+  // A pass that failed at the source: it ends uncompleted, the index as it is.
+  z.object({ key: z.uuid(), objectId: ObjectIdSchema, pass: z.uuid(), problem: SOURCE_PROBLEMS, ...agent }),
 ]);
 export type ExternalSourceState = {
   key: string; objectId: "matters" | "clients"; system: string; runner: BackOfficeExternal["runner"]; keySaved: boolean;
@@ -175,14 +178,16 @@ function computerSource(model: BackOfficeModel, key: string, objectId: string) {
 
 /**
  * POST /api/back-office/external/pass: a computer starts a pass (`start`) when one is due (full:
- * 24 hours after the last full one, else 15 minutes after the last start; `now`: at once) and no
- * other computer holds the lease (5 minutes, renewed by each page), or uploads a page of it.
+ * 24 hours after the last full one, else 15 minutes after the last start; `now`: at once; `full`: a
+ * full one at once) and no other computer holds the lease (5 minutes, renewed by each page), uploads
+ * a page of it (the last with `done`), or ends it with the source's `problem`.
  */
 export async function externalPass(caller: DataCaller, raw: unknown) {
   await directoryActor(caller);
   const input = ExternalPassSchema.parse(raw);
   if (input.agentId) throw new IntakeError(403, "forbidden", AGENT);
   if ("start" in input) return startPass(caller, input);
+  if ("problem" in input) return failedPass(caller, input);
   if (input.confirmRemovals && caller.orgRole !== "org:admin") throw new IntakeError(403, "forbidden", CONFIRM);
   return withBackOfficeRevisions(caller, "external.index", async tx => {
     const stored = await storedModel(tx, caller.orgId, true);
@@ -204,20 +209,34 @@ export async function externalPass(caller: DataCaller, raw: unknown) {
 
 const DueSchema = z.object({ leased: z.boolean(), full: z.boolean(), due: z.boolean(), changed_since: z.string().nullable() });
 
-async function startPass(caller: DataCaller, input: { key: string; objectId: string; now?: boolean }) {
+/** A pass the source failed: its lease released, the problem kept for the type's Settings; nothing archived. */
+async function failedPass(caller: DataCaller, input: { key: string; objectId: string; pass: string; problem: z.infer<typeof SOURCE_PROBLEMS> }) {
+  return db.transaction(async tx => {
+    const stored = await storedModel(tx, caller.orgId, false);
+    if (!stored) throw new IntakeError(409, "conflict", NOT_CONNECTED);
+    const { object, external } = computerSource(stored.model, input.key, input.objectId);
+    const ended = await tx.update(backOfficeExternalPasses).set({ passId: null, leaseUntil: null, problem: input.problem, problemAt: sql`now()` }).where(and(
+      eq(backOfficeExternalPasses.orgId, caller.orgId), eq(backOfficeExternalPasses.sourceKey, external.key), eq(backOfficeExternalPasses.objectId, object.id),
+      eq(backOfficeExternalPasses.passId, input.pass), sql`${backOfficeExternalPasses.leaseUntil} > now()`)).returning({ key: backOfficeExternalPasses.sourceKey });
+    if (!ended.length) throw new IntakeError(409, "conflict", LOST);
+    return { source: await sourceState(tx, caller.orgId, object, external) };
+  });
+}
+
+async function startPass(caller: DataCaller, input: { key: string; objectId: string; now?: boolean; full?: true }) {
   return db.transaction(async tx => {
     const stored = await storedModel(tx, caller.orgId, false);
     if (!stored) throw new IntakeError(409, "conflict", NOT_CONNECTED);
     const { object, external } = computerSource(stored.model, input.key, input.objectId);
     const where = and(eq(backOfficeExternalPasses.orgId, caller.orgId), eq(backOfficeExternalPasses.sourceKey, external.key), eq(backOfficeExternalPasses.objectId, object.id));
     await tx.insert(backOfficeExternalPasses).values({ orgId: caller.orgId, sourceKey: external.key, objectId: object.id }).onConflictDoNothing();
-    // A full pass is due a day after the last one (or never completed); `now` makes a held removal's pass a full one.
+    // A full pass is due a day after the last one (or never completed); `full` asks for one at once (an admin's "Remove N").
     const [state] = await rows(tx, DueSchema, sql`SELECT COALESCE(pass_id IS NOT NULL AND lease_until > now(), false) AS leased,
-      (last_full_at IS NULL OR last_completed_start IS NULL OR last_full_at < now() - interval '24 hours' OR (held_removals IS NOT NULL AND ${Boolean(input.now)})) AS full,
+      (last_full_at IS NULL OR last_completed_start IS NULL OR last_full_at < now() - interval '24 hours' OR ${Boolean(input.full)}) AS full,
       (started_at IS NULL OR started_at < now() - interval '15 minutes') AS due,
       to_char((last_completed_start - interval '5 minutes') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS changed_since
       FROM back_office_external_passes WHERE ${where} FOR UPDATE`);
-    if (state.leased || !(state.full || state.due || input.now)) return { pass: null };
+    if (state.leased || !(state.full || state.due || input.now || input.full)) return { pass: null };
     const pass = randomUUID();
     await tx.update(backOfficeExternalPasses).set({ passId: pass, full: state.full, startedAt: sql`now()`, leaseUntil: sql`now() + interval '5 minutes'` }).where(where);
     return { pass, full: state.full, changedSince: state.full ? null : state.changed_since };
@@ -355,7 +374,7 @@ export async function finishPass(tx: Tx, orgId: string, model: BackOfficeModel, 
     const stale = await rows(tx, StaleSchema, sql`SELECT e.record_id::text AS id ${current(orgId, external.key, object.id)}
       AND e.seen_at < (SELECT p.started_at FROM back_office_external_passes p WHERE p.org_id = e.org_id AND p.source_key = e.source_key AND p.object_id = e.object_id)`);
     const [{ count }] = await rows(tx, CountSchema, sql`SELECT count(*)::int AS count ${current(orgId, external.key, object.id)}`);
-    if (stale.length > Math.max(20, count / 10) && !confirmRemovals) heldRemovals = stale.length;
+    if (stale.length > Math.max(20, Math.ceil(count / 10)) && !confirmRemovals) heldRemovals = stale.length;
     else if (stale.length) await asBackfill(tx, async () => {
       const now = new Date().toISOString();
       for (const before of await recordsById(tx, orgId, stale.map(row => row.id))) {
@@ -368,7 +387,9 @@ export async function finishPass(tx: Tx, orgId: string, model: BackOfficeModel, 
   }
   await tx.update(backOfficeExternalPasses).set({
     passId: null, leaseUntil: null, lastCompletedStart: sql`started_at`,
-    ...(full ? { lastFullAt: sql`started_at`, heldRemovals, problem: heldRemovals === null ? null : "removals_held", problemAt: heldRemovals === null ? null : sql`now()` } : {}),
+    // A completed pass clears a problem at the source; held removals stay until a full pass settles them.
+    ...(full ? { lastFullAt: sql`started_at`, heldRemovals, problem: heldRemovals === null ? null : "removals_held", problemAt: heldRemovals === null ? null : sql`now()` }
+      : { problem: sql`CASE WHEN problem = 'removals_held' THEN problem END`, problemAt: sql`CASE WHEN problem = 'removals_held' THEN problem_at END` }),
   }).where(where);
   return { archived, heldRemovals: full ? heldRemovals : (await sourceState(tx, orgId, object, external)).heldRemovals };
 }
