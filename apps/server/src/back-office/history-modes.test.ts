@@ -53,14 +53,17 @@ test("a database made before migration 6 verifies its signed history unchanged a
   // The fixture's person is made up (os:1000:demo), signed into its entries.
   expect(new Set(store.journal.evidence("local").entries.flatMap(entry => entry.payload.actor.kind === "user" ? [`${entry.payload.actor.id}|${entry.payload.actor.name}`] : []))).toEqual(new Set(["os:1000:demo|demo"]));
   expect(store.db.get("SELECT version FROM bo_migrations WHERE version=6")).toBeTruthy();
-  // Only the captures of records and files changed, each for its successor.
+  // Only the captures of records, files and queued changes changed, each for its successor.
   const now = triggers(store.db);
   const gone = Object.keys(old).filter(name => !(name in now)), added = Object.keys(now).filter(name => !(name in old));
   expect(gone.sort()).toEqual(["bo_files_journal_capture_DELETE", "bo_files_journal_capture_INSERT", "bo_files_journal_capture_UPDATE",
+    "bo_outbox_journal_capture_DELETE", "bo_outbox_journal_capture_INSERT", "bo_outbox_journal_capture_UPDATE",
     "bo_records_journal_capture_DELETE", "bo_records_journal_capture_INSERT", "bo_records_journal_capture_UPDATE"]);
   expect(added.sort()).toEqual(["bo_erasures_guard_DELETE", "bo_erasures_guard_INSERT", "bo_erasures_guard_UPDATE",
     "bo_files_history_capture_DELETE", "bo_files_history_capture_INSERT", "bo_files_history_capture_UPDATE", "bo_files_history_record_UPDATE",
     "bo_history_releases_guard_DELETE", "bo_history_releases_guard_INSERT", "bo_history_releases_guard_UPDATE",
+    "bo_outbox_history_capture_DELETE", "bo_outbox_history_capture_INSERT", "bo_outbox_history_capture_UPDATE", "bo_outbox_history_record_UPDATE",
+    "bo_outbox_releases_guard_DELETE", "bo_outbox_releases_guard_INSERT", "bo_outbox_releases_guard_UPDATE",
     "bo_records_erased_guard_INSERT", "bo_records_erased_guard_UPDATE",
     "bo_records_history_capture_DELETE", "bo_records_history_capture_INSERT", "bo_records_history_capture_UPDATE"]);
   for (const name of Object.keys(old)) if (name in now) expect(now[name]).toBe(old[name]);
@@ -91,6 +94,8 @@ async function pendingRows(sql: string[], statements: string[]) {
   db.exec(`CREATE TABLE bo_models (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE bo_records (scope TEXT NOT NULL, id TEXT NOT NULL, object_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
     CREATE TABLE bo_files (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
+    CREATE TABLE bo_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, error TEXT);
+    CREATE TABLE bo_outbox_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(scope,id));
     CREATE TABLE bo_journal_context (id INTEGER PRIMARY KEY CHECK(id=1), actor TEXT NOT NULL, action TEXT NOT NULL);
     CREATE TABLE bo_journal_pending (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, before_data TEXT, after_data TEXT, actor TEXT NOT NULL, action TEXT NOT NULL, model_revision INTEGER NOT NULL);
     CREATE TABLE bo_history_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(scope,id));
@@ -111,8 +116,11 @@ test("signed types are captured as before: the same pending rows for every signe
   const old = triggers(raw);
   raw.close();
   const store = await open(root), now = triggers(store.db);
-  // The other tables' captures are unchanged (above); records and files of signed types write what the old captures wrote.
-  const captures = (all: Record<string, string>, kind: string) => Object.entries(all).filter(([name]) => /^bo_(records|files)_/.test(name) && name.includes(kind)).map(([, sql]) => sql);
+  // The other tables' captures are unchanged (above); records, files and queued changes of signed types, of a model
+  // and of a view write what the old captures wrote.
+  const captures = (all: Record<string, string>, kind: string) => Object.entries(all).filter(([name]) => /^bo_(records|files|outbox)_/.test(name) && name.includes(kind)).map(([, sql]) => sql);
+  const change = (kind: string, data: object, base = 0) => JSON.stringify({ id: randomUUID(), kind, baseRevision: base, schemaRevision: 1, data, changedMetadata: [], authorKey: "someone" }).replaceAll("'", "''");
+  const model = defaultBackOfficeModel();
   const person = (name: string) => JSON.stringify({ id: PERSON, objectId: "people", values: { name } });
   const file = (name: string, recordId: string) => JSON.stringify({ id: "33333333-3333-4333-8333-333333333333", recordId, name });
   const statements = [
@@ -123,10 +131,17 @@ test("signed types are captured as before: the same pending rows for every signe
     `UPDATE bo_files SET data='${file("b.pdf", PERSON)}'`,
     `INSERT INTO bo_files VALUES('local','44444444-4444-4444-8444-444444444444','${file("c.pdf", randomUUID())}')`,
     `DELETE FROM bo_files`,
+    `INSERT INTO bo_outbox(scope,id,data) VALUES('local','p1','${change("record", { id: PERSON, objectId: "people", values: { name: "C" } }, 1)}')`,
+    `UPDATE bo_outbox SET data='${change("record", { id: PERSON, objectId: "people", values: { name: "D" } }, 1)}' WHERE id='p1'`,
+    `UPDATE bo_outbox SET error='Synthetic conflict' WHERE id='p1'`,
+    `INSERT INTO bo_outbox(scope,id,data) VALUES('local','p2','${change("record", { id: randomUUID(), objectId: "people", values: { name: "New" } })}')`,
+    `INSERT INTO bo_outbox(scope,id,data) VALUES('local','m1','${change("model", { ...model, objects: model.objects.slice(0, 3) }, model.revision)}')`,
+    `INSERT INTO bo_outbox(scope,id,data) VALUES('local','v1','${change("view", { id: randomUUID(), objectId: "tasks", name: "Synthetic view" })}')`,
+    `DELETE FROM bo_outbox`,
     `DELETE FROM bo_records`,
   ];
   const expected = await pendingRows(captures(old, "_journal_capture_"), statements);
-  expect(expected.length).toBe(8);
+  expect(expected.length).toBe(17);
   expect(await pendingRows(captures(now, "_history_capture_"), statements)).toEqual(expected);
 });
 
@@ -222,7 +237,7 @@ const firmActor: BackOfficeActor = { userId: "lawyer", model: false, edit: true,
 const snapshot = (model: BackOfficeModel, records: BackOfficeRecord[], cursor: number, conflicts: BackOfficeSnapshot["conflicts"] = []): BackOfficeSnapshot =>
   ({ protocol: 1, model, records, views: [], cursor, accepted: [], conflicts });
 
-test("erase in a firm's directory: the firm's tombstone, nothing shredded, an erased change never sent again, a tombstone that arrives is erased here", async () => {
+test("erase in a firm's directory: the firm's tombstone, nothing shredded, an erased change never sent nor signed, a tombstone that arrives is erased here", async () => {
   const storage = memoryBackOfficeAuditStorage();
   const store = new BackOfficeStore(await openSqlite(":memory:"), storage);
   stores.push(store);
@@ -233,17 +248,15 @@ test("erase in a firm's directory: the firm's tombstone, nothing shredded, an er
   expect(store.journal.holdsContent("firm", task.id)).toBe(false);
   const stream = String(store.db.get("SELECT stream_id FROM bo_journal_active WHERE scope='firm'")?.stream_id);
 
-  // A queued change the firm refuses as erased goes, and never again. Signed here as sent, it keeps that item from being erased here.
+  // A queued change the firm refuses as erased goes, and never again. Of a released record it was never signed: the item stays erasable.
   const edited = BackOfficeRecordSchema.parse({ ...task, id: randomUUID(), values: { name: "Synthetic edited" } });
   store.receive("firm", snapshot(model, [task, edited], 2), firmActor);
   store.saveRecord("firm", firmActor, { id: edited.id, objectId: "tasks", revision: 1, values: { name: "Synthetic, mine" } });
   const [queued] = store.pending("firm", 100, firmActor);
   store.receive("firm", snapshot(model, [task, edited], 3, [{ id: queued.change.id, message: BACK_OFFICE_ERASED }]), firmActor);
   expect(store.pending("firm", 100, firmActor)).toEqual([]);
-  expect(store.eraseRefusal("firm", firmActor, store.raw("firm", edited.id) ?? edited, false)?.code).toBe("back_office_erase_signed");
-  const before = store.journal.evidence("firm").entries.length;
-  expect(() => store.erase("firm", firmActor, edited.id, { ...edited, values: { name: "Erased" }, revision: 2, archivedAt: new Date().toISOString() })).toThrow("Only a private record without signed history can be erased.");
-  expect(store.journal.evidence("firm").entries.length).toBe(before);
+  expect(store.eraseRefusal("firm", firmActor, store.raw("firm", edited.id) ?? edited, false)).toBeNull();
+  expect(JSON.stringify(store.journal.evidence("firm").entries.map(entry => entry.payload))).not.toContain("Synthetic, mine");
 
   const at = new Date().toISOString();
   const tombstone = { ...task, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at };
