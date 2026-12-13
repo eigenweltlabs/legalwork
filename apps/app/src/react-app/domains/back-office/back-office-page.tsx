@@ -46,7 +46,9 @@ import {
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { onSyncPoke } from "@/react-app/kernel/sync-events";
 import { calendarClientScope } from "../calendar/calendar-cache";
-import { applySavedRecord, backOfficeReadFailure, BackOfficeStateSchema, loadBackOfficeState, writeBackOfficeRecord, type BackOfficeReadFailure, type BackOfficeState, ModelPreviewSchema } from "./api";
+import { applySavedRecord, backOfficeReadFailure, BackOfficeStateSchema, loadBackOfficeDirectory, loadBackOfficeState, isWholeDirectory, writeBackOfficeRecord, type BackOfficeDirectory, type BackOfficeReadFailure, type BackOfficeState, ModelPreviewSchema } from "./api";
+import { allRecordPages, recordsPrefix, RecordSourceContext, useLoadedRecords, useRecord, useRecordPages, type RecordSource } from "./record-pages";
+import { RecordPageEnd } from "./record-views";
 import { ObjectIcon, primaryObjectIcons } from "./object-icon";
 import { RecordGrid } from "./record-grid";
 import { RecordChip, ValueDisplay } from "./record-values";
@@ -83,6 +85,19 @@ const pendingChangesSchema = z.object({
   })),
 });
 
+/** The time entries of an invoice, a page at a time (Show more). */
+function InvoicedEntries({ source, invoice, onOpen }: { source: RecordSource; invoice: BackOfficeRecord; onOpen: (record: BackOfficeRecord) => void }) {
+  const entries = useRecordPages(source, { objectId: "timeEntries", filterCriteria: { mode: "all", conditions: [{ fieldId: "invoice", operator: "is", values: [invoice.id] }] }, limit: 20 });
+  if (!entries.rows.length && !entries.error) return null;
+  return <div className="bo-property">
+    <label><ObjectIcon id="timeEntries" size={13} />{t("back_office.timeEntries.plural")}</label>
+    <div className="bo-relation-values">
+      {entries.rows.map(entry => <RecordChip key={entry.id} record={entry} onOpen={onOpen} />)}
+    </div>
+    <RecordPageEnd paged={entries} manual />
+  </div>;
+}
+
 function canEditDirectoryRecord(record: BackOfficeRecord, team: boolean, userId: string) {
   return !team || record.objectId !== "timeEntries" || record.revision === 0 ||
     (record.ownerId === userId && !["Submitted", "Approved", "Invoiced", "Written off"].includes(String(record.values.status)));
@@ -112,6 +127,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const archivedParam = params.get("archived") === "true";
   const [detailId, setDetailId] = useState<string | null>(recordParam),
     [error, setError] = useState("");
+  // The open record's type, when known (a row or link opened it; from the address, the page's type to begin with).
+  const [detailType, setDetailType] = useState<string | undefined>(selected);
   const [draft, setDraft] = useState<BackOfficeRecord | null>(null);
   const [focusNameId, setFocusNameId] = useState<string | null>(null);
   const creations = useRef(new Map<string, Promise<BackOfficeRecord>>());
@@ -141,6 +158,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   };
   const openRecord = (record: BackOfficeRecord) => {
     setDetailId(record.id);
+    setDetailType(record.objectId);
     changeLinkedRecord(record.id);
   };
   const directoryView = timesheet ? "timesheets" : selected;
@@ -150,9 +168,11 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const query = useQuery({
     queryKey: key,
     queryFn: async ({ signal }) => {
-      const cached = cache.getQueryData<BackOfficeState | BackOfficeReadFailure>(key);
+      const cached = cache.getQueryData<BackOfficeState | BackOfficeDirectory | BackOfficeReadFailure>(key);
       try {
-        return await loadBackOfficeState(client, cached && "records" in cached ? cached : undefined, signal, undefined, timesheet ? undefined : selected);
+        // The timesheet still reads the whole directory; Back Office reads its records by query (record-pages.ts).
+        if (!timesheet) return await loadBackOfficeDirectory(client, selected);
+        return await loadBackOfficeState(client, cached && "records" in cached ? cached : undefined, signal);
       } catch (error) {
         signal.throwIfAborted();
         if (!protectedDirectory) throw error;
@@ -164,11 +184,23 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     refetchInterval: active ? 30_000 : false,
   });
   const outcome = query.data;
-  const data = outcome && "records" in outcome && (protectedDirectory || !query.isError) ? outcome : undefined;
+  const data = outcome && "model" in outcome && (protectedDirectory || !query.isError) ? outcome : undefined;
+  const source = useMemo((): RecordSource | undefined => data && !timesheet ? { client, directory: data } : undefined, [client, data, timesheet]);
+  const known = useLoadedRecords(source);
+  // A sync that brought something new: the loaded pages are read again (the directory itself is re-read every 30 seconds).
+  const syncCursor = useRef(data?.sync.cursor);
+  useEffect(() => {
+    if (source && syncCursor.current !== undefined && syncCursor.current !== data?.sync.cursor)
+      void cache.invalidateQueries({ queryKey: recordsPrefix(source) }, { cancelRefetch: false });
+    syncCursor.current = data?.sync.cursor;
+  }, [data?.sync.cursor, source]);
 
   const directoryError = query.error ?? (outcome && "loadError" in outcome ? outcome.loadError : undefined);
   useEffect(() => () => { conflictDecision.current?.(false); }, [selected, data?.directoryId, data?.permissions.principalKey, data?.permissions.replicaId, data?.permissions.finance, data?.permissions.model]);
   const team = Boolean(data && data.scope !== "local");
+  const fullDirectory = data && isWholeDirectory(data) ? data : undefined;
+  // Forms and pickers: the directory, and the linked ids the loaded pages say this user may not read.
+  const creationState = useMemo(() => fullDirectory ?? (data && { ...data, restricted: known.restricted }), [fullDirectory, data, known.restricted]);
   // Signed in to a firm that keeps no records of this member: why they stay here.
   const backOfficeSync = useOrgPolicyStore((state) => state.view?.recordSync?.backOffice ?? "on");
   const pendingChanges = useQuery({
@@ -197,6 +229,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     setDraft(null);
     setFocusNameId(null);
     setDetailId(recordParam);
+    setDetailType(selected);
     setArchived(archivedParam);
     setError("");
   }, [selected, team, recordParam, archivedParam]);
@@ -211,28 +244,27 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   useEffect(() => {
     if (tabTitle) onTitleChange?.(tabTitle);
   }, [tabTitle, onTitleChange]);
-  const archiveKey = [...key, "archive", selected, data?.scope, data?.permissions.principalKey, data?.permissions.replicaId, data?.permissions.finance, data?.permissions.model];
-  const archivedRecords = useQuery({
-    queryKey: archiveKey,
-    enabled: archived && Boolean(object),
-    queryFn: ({signal}) => loadBackOfficeState(client, cache.getQueryData<BackOfficeState>(archiveKey), signal, selected, selected),
+  // In the archive, this computer's own archived records not at the firm yet (first sync).
+  const archivedLocal = useQuery({
+    queryKey: [...key, "archive", selected, data?.scope, data?.permissions.principalKey, data?.permissions.replicaId, data?.permissions.finance, data?.permissions.model],
+    enabled: archived && team && Boolean(object && (data?.firstSync?.unassigned || data?.firstSync?.waiting)),
+    queryFn: async () => BackOfficeStateSchema.pick({ directoryId: true, localRows: true, localChoices: true })
+      .parse(await client.backOffice(`?manifest=1&schema=1&archivedObject=${encodeURIComponent(selected)}&pendingLocalObject=${encodeURIComponent(selected)}`)),
   });
-  const records = useMemo(() => [
-    ...(data?.records ?? []),
-    ...(archived && data && !archivedRecords.isError && archivedRecords.data?.directoryId === data.directoryId ? archivedRecords.data?.records ?? [] : []),
-  ], [data?.records, data?.directoryId, archived, archivedRecords.data, archivedRecords.isError]);
-  const localDirectory = archived && archivedRecords.data?.directoryId === data?.directoryId ? archivedRecords.data : data;
-  const pendingDetail = team ? localDirectory?.localRows?.find(record => record.id === detailId && !records.some(shared => shared.id === detailId)) : undefined;
-  const detail = timesheet ? undefined : draft && draft.id === detailId ? draft : records.find((record) => record.id === detailId) ?? pendingDetail,
+  // Names of linked records: what the loaded pages hold (record-pages.ts).
+  const records = known.records;
+  const localDirectory = archived ? (archivedLocal.data?.directoryId === data?.directoryId ? archivedLocal.data : undefined) : data;
+  const fetchedDetail = useRecord(timesheet || draft?.id === detailId ? undefined : source, detailId, detailType);
+  const sharedDetail = [fetchedDetail.data?.records.find(record => record.id === detailId), detailId ? known.rows.get(detailId) : undefined]
+    .filter(record => record !== undefined).sort((a, b) => b.revision - a.revision)[0];
+  const pendingDetail = team && !sharedDetail && !fetchedDetail.isFetching ? localDirectory?.localRows?.find(record => record.id === detailId) : undefined;
+  const detail = timesheet ? undefined : draft && draft.id === detailId ? draft : sharedDetail ?? pendingDetail,
     detailObject = data?.model.objects.find(
       (object) =>
         object.id === detail?.objectId &&
         !isInternalBackOfficeObject(object.id),
     );
   const billingTarget = detail?.objectId === "matters" ? "matter" : detail?.objectId === "clients" ? "client" : undefined;
-  const invoicedEntries = detail?.objectId === "invoices" && !pendingDetail
-    ? records.filter(record => record.objectId === "timeEntries" && record.values.invoice === detail.id)
-    : [];
   const timeTracking = useQuery(timeTrackingProfile(billingTarget || billingSettings ? client : null));
   const request = (path: string, body: unknown, method = "POST") =>
     client.backOffice(path, { method, body, team });
@@ -249,7 +281,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       id: record.id, create: true, objectId: record.objectId, revision: 0, values: record.values,
     }).then(async response => {
       const { record: saved } = z.object({ record: BackOfficeRecordSchema }).parse(response);
-      await applySavedRecord(cache, client.baseUrl, data, saved);
+      // The draft stays until the pages are read again, which bring the new record.
+      await (await applySavedRecord(cache, client.baseUrl, data, saved)).read;
       setDraft(current => current?.id === saved.id ? null : current);
       return saved;
     }).finally(() => creations.current.delete(record.id));
@@ -263,11 +296,11 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   ) => {
     if (!data) return;
     if (!canEditDirectoryRecord(record, team, data.permissions.userId)) throw new Error(t("back_office.update_failed"));
-    const localCopy = localDirectory?.localRows?.some(row => row.id === record.id) && !data.records.some(row => row.id === record.id);
+    const localCopy = localDirectory?.localRows?.some(row => row.id === record.id) && !known.rows.has(record.id);
     let base = record;
     if (record.revision === 0) {
       const creating = creations.current.get(record.id);
-      const saved = creating ? await creating : cache.getQueryData<BackOfficeState>(key)?.records.find(row => row.id === record.id);
+      const saved = creating ? await creating : known.rows.get(record.id);
       if (saved) base = saved;
       else {
         const next = { ...(draft?.id === record.id ? draft : record), values: { ...(draft?.id === record.id ? draft.values : record.values), ...values } };
@@ -360,8 +393,20 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       }
     }
   };
-  const exportCsv = () => {
-    if (!object) return;
+  const [exporting, setExporting] = useState(false);
+  // Every record of the type, page after page (and the archived ones when the archive is shown), as before.
+  const exportCsv = async () => {
+    if (!object || !source || exporting) return;
+    setMore(false);
+    setExporting(true);
+    let records: BackOfficeRecord[];
+    try {
+      records = [...(await allRecordPages(source, { objectId: object.id })).records,
+        ...archived ? (await allRecordPages(source, { objectId: object.id, archived: true })).records : []];
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t("back_office.load_failed"));
+      return;
+    } finally { setExporting(false); }
     const columns = object.fields.filter(
       (field) => field.visibility !== "finance" || data?.permissions.finance,
     );
@@ -373,7 +418,6 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
         .map(escape)
         .join(","),
       ...records
-        .filter((record) => record.objectId === object.id)
         .map((record) =>
           columns
             .map((field) => {
@@ -402,7 +446,6 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     anchor.download = object.id + ".csv";
     anchor.click();
     URL.revokeObjectURL(url);
-    setMore(false);
   };
   const show = (id: string) => {
     navigate("/back-office/" + id);
@@ -425,7 +468,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   return (
     <DirectoryTheme>
       <DirectoryDialogContainer.Provider value={embeddedObject ? recordPane : parentDialogContainer}>
-      <RecordCreationProvider client={client} state={data}>
+      <RecordSourceContext.Provider value={source}>
+      <RecordCreationProvider client={client} state={creationState}>
       <RecordFilesProvider
         key={data?.scope}
         records={draft ? [...records, draft] : records}
@@ -510,8 +554,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               )}
             </div>
           )}
-          {data && timesheet && <TimesheetWorkspace key={[client.baseUrl,credential,data.scope,data.directoryId,data.captureProfileId,data.permissions.userId,data.permissions.model,data.permissions.principalKey,data.permissions.replicaId,data.permissions.finance,data.permissions.edit].join(":")}
-            onSaveView={saveView} client={client} directory={data} page={timesheet}
+          {fullDirectory && timesheet && <TimesheetWorkspace key={[client.baseUrl,credential,fullDirectory.scope,fullDirectory.directoryId,fullDirectory.captureProfileId,fullDirectory.permissions.userId,fullDirectory.permissions.model,fullDirectory.permissions.principalKey,fullDirectory.permissions.replicaId,fullDirectory.permissions.finance,fullDirectory.permissions.edit].join(":")}
+            onSaveView={saveView} client={client} directory={fullDirectory} page={timesheet}
             directoryRefresh={directoryError ? { error: directoryError, fetching: query.isFetching, retry: () => void query.refetch() } : undefined}
             renderRecords={(objectId, invoiceRegister) => <BackOfficePage key={objectId} client={client} embeddedObject={objectId} invoiceRegister={invoiceRegister} />}/>}
           {data && native && <NativeTable key={selected} client={client} state={data} kind={native}/>}
@@ -572,7 +616,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                     }
                   >
                     <Dropdown.ActionItem
-                      onClick={exportCsv}
+                      onClick={() => void exportCsv()}
+                      disabled={exporting}
                       startIcon={<ArrowDownToLine size={14} />}
                     >
                       {t("review.export")}
@@ -604,6 +649,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               {!team && backOfficeSync !== "on" && <p className="bo-muted">{t(backOfficeSync === "off" ? "back_office.sync_off" : "back_office.needs_subscription")}</p>}
               <RecordGrid
                 key={JSON.stringify([object.id, client.baseUrl, data.directoryId, data.permissions.userId, data.permissions.principalKey, team])}
+                source={source}
                 columnScope={JSON.stringify([client.baseUrl, data.scope, data.directoryId, data.permissions.userId, data.permissions.principalKey])}
                 object={object}
                 records={records}
@@ -675,17 +721,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               share={!pendingDetail && detail.revision > 0 ? <RecordShareButton client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
                 model={data.model} userId={data.permissions.userId} /> : undefined}
             >
-              {invoicedEntries.length > 0 && (
-                <div className="bo-property">
-                  <label>
-                    <ObjectIcon id="timeEntries" size={13} />
-                    {t("back_office.timeEntries.plural")}
-                  </label>
-                  <div className="bo-relation-values">
-                    {invoicedEntries.map(entry => <RecordChip key={entry.id} record={entry} onOpen={openRecord} />)}
-                  </div>
-                </div>
-              )}
+              {detail.objectId === "invoices" && !pendingDetail && source && <InvoicedEntries source={source} invoice={detail} onOpen={openRecord} />}
               {!pendingDetail && detail.revision > 0 && !detail.archivedAt && <>
                 {timeTracking.data?.enabled !== false && billingTarget && data.directoryId && (
                   // Two inline links: keep them apart ("Reviewer and billing rules" / "Billing guidelines").
@@ -815,6 +851,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
         </div>
       </RecordFilesProvider>
       </RecordCreationProvider>
+      </RecordSourceContext.Provider>
       </DirectoryDialogContainer.Provider>
     </DirectoryTheme>
   );

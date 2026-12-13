@@ -53,7 +53,8 @@ import { useRecordGridColumns, revealGridColumn } from "./record-grid-columns";
 import { ColumnResizeHandle } from "./column-resize-handle";
 import { FieldIcon } from "./record-values";
 import { RecordGridRow, type EditingCell } from "./record-grid-row";
-import { RecordKanban, RecordCalendar, RecordList } from "./record-views";
+import { RecordKanban, RecordCalendar, RecordList, RecordPageEnd } from "./record-views";
+import { useDebounced, useRecordPages, type RecordQueryInput, type RecordSource } from "./record-pages";
 import {
   DirectoryMenu,
   DirectorySelect,
@@ -136,8 +137,10 @@ export function RecordGrid({
   onSaveView,
   archived,
   sheet,
-  onArchivedChange, columnScope, lockedSchema = false, readOnlyFields, selectionActions, renderCell,
+  onArchivedChange, columnScope, lockedSchema = false, readOnlyFields, selectionActions, renderCell, source,
 }: {
+  /** Rows by query, a page at a time (the Back Office page); without it, `records` are the rows. */
+  source?: RecordSource;
   sheet?: {
     columns: string[];
     allowedRelationIds?: (record: BackOfficeRecord, field: string) => readonly string[] | undefined;
@@ -280,12 +283,13 @@ export function RecordGrid({
     const shared = new Set(records.map(record => record.id));
     return new Set(localRows.filter(record => !shared.has(record.id)).map(record => record.id));
   }, [localRows, records]);
+  const paging = Boolean(source) && !sheet;
   const own = useMemo(() => {
-    const own = records.filter(record => record.objectId === object.id && Boolean(record.archivedAt) === archived);
+    const own = paging ? [] : records.filter(record => record.objectId === object.id && Boolean(record.archivedAt) === archived);
     if (localRows?.length) own.push(...localRows.filter(row => row.objectId === object.id && Boolean(row.archivedAt) === archived && localIds.has(row.id)));
     if (draft && !archived && draft.objectId === object.id && !own.some(row => row.id === draft.id)) own.push(draft);
     return own;
-  }, [records, object.id, archived, localRows, localIds, draft]);
+  }, [records, object.id, archived, localRows, localIds, draft, paging]);
   const recordById = useMemo(() => new Map(records.map(record => [record.id, record])), [records]);
   const fieldById = useMemo(() => new Map(object.fields.map(field => [field.id, field])), [object]);
   const display = useCallback((record: BackOfficeRecord, id: string) =>
@@ -301,7 +305,16 @@ export function RecordGrid({
     ...record, values: Object.fromEntries(object.fields.map(({ id }) => [id, fieldValue(record, id) ?? null])),
   }) : undefined, [fieldValue, object]);
   const collator = useMemo(backOfficeCollator, []);
-  const rows = useMemo(() => {
+  // By query: the server filters, searches, sorts and totals; here only this computer's own rows not at the firm yet (and a draft).
+  const searched = useDebounced(query);
+  const sortable = object.fields.some(field => field.id === sort.field && field.visibility !== "private" && (field.visibility !== "finance" || finance));
+  const request: RecordQueryInput = {
+    objectId: object.id, archived, query: searched, filterCriteria: filters.conditions.length ? filters : null,
+    sortField: sortable ? sort.field : "name", sortDirection: sort.direction === "desc" ? "desc" : "asc",
+  };
+  const sumFields = visibleFields.filter(field => field.type === "currency").map(field => field.id);
+  const paged = useRecordPages(paging ? source : undefined, { ...request, sumFields }, layout === "table" || layout === "list");
+  const localMatches = useMemo(() => {
     const matches = compileBackOfficeFilters(object, filters);
     return searchRows.filter(record => record.id === sheet?.blankId || !filters.conditions.length
       || matches(filterRecord ? filterRecord(record) : record)).sort((a, b) => {
@@ -311,6 +324,12 @@ export function RecordGrid({
       return sort.direction === "asc" ? order : -order;
     });
   }, [searchRows, object, filters, sort, collator, display, sheet, filterRecord]);
+  const rows = useMemo(() => {
+    if (!paging) return localMatches;
+    const loaded = new Set(paged.rows.map(row => row.id));
+    return [...paged.rows, ...localMatches.filter(row => !loaded.has(row.id))];
+  }, [paging, paged.rows, localMatches]);
+  const count = paging ? paged.total + rows.length - paged.rows.length : rows.filter(row => row.id !== sheet?.blankId).length + (sheet?.appendedRowCount ?? 0);
   const selectedIds = useMemo(() => new Set(selected), [selected]);
   const selectable = useMemo(() => rows.filter(record => record.revision > 0), [rows]);
   const selectedCount = useMemo(() => selectable.reduce((sum, row) => sum + Number(selectedIds.has(row.id)), 0), [selectable, selectedIds]);
@@ -508,6 +527,11 @@ export function RecordGrid({
     }
   }, [rows, visibleFields, rowWindow, sheet, windowed, editCell]);
   const summaryCells = useMemo(() => layout !== "table" ? null : visibleFields.map((field) => {
+    const totals = paged.sums?.filter(sum => sum.fieldId === field.id);
+    if (paging) return <div key={field.id}>
+      {field.id === "name" ? <span className="bo-muted">{t("back_office.records_count", { count })}</span>
+        : totals?.length === 1 ? new Intl.NumberFormat(locale, { style: "currency", currency: totals[0].currency }).format(totals[0].amount) : null}
+    </div>;
     const amounts = field.type !== "currency" ? [] : rows.flatMap((record) => {
       const value = record.values[field.id];
       return value &&
@@ -535,7 +559,7 @@ export function RecordGrid({
         ) : null}
       </div>
     );
-  }), [layout, rows, visibleFields, locale, sheet?.sumFields, durationFormat]);
+  }), [layout, rows, visibleFields, locale, sheet?.sumFields, durationFormat, paging, paged.sums, count]);
   const renderRow = (record: BackOfficeRecord, index: number, top?: number) => (
     <RecordGridRow key={record.id} sheet={Boolean(sheet)} blank={record.id === sheet?.blankId} fieldValue={sheet?.fieldValue} onFocus={sheet?.onFocus ? () => sheet.onFocus?.(record) : undefined} trailing={sheet?.trailing?.(record)} leading={sheet?.leading?.(record)} details={sheet?.details?.(record, columns)} record={record} index={index} top={top}
       measure={windowed && index < rows.length ? rowWindow.measureElement : undefined} template={template}
@@ -549,7 +573,7 @@ export function RecordGrid({
   );
   const viewProps = {
     rows, records, localIds, localChoices, readOnlyFields, fields: visibleFields, editable: editable && !archived,
-    userId, onSave, onOpen, onCreate, canEditRecord,
+    userId, onSave, onOpen, onCreate, canEditRecord, source: paging ? source : undefined, request, paged,
   };
   return (
     <div className="bo-record-grid">
@@ -569,7 +593,7 @@ export function RecordGrid({
             >
               {archived && <span>{t("back_office.archive")} · </span>}{activeView?.name ||
                 t("back_office.all_records", { name: object.plural })}
-              <span className="bo-view-count">· {rows.filter(row => row.id !== sheet?.blankId).length + (sheet?.appendedRowCount ?? 0)}</span>
+              {(layout === "table" || layout === "list" || !paging) && <span className="bo-view-count">· {count}</span>}
             </Button>
           }
         >
@@ -635,7 +659,7 @@ export function RecordGrid({
         </DirectoryMenu>
         <div className="bo-view-actions">
           <RecordSearchFilters query={query} onQuery={setQuery} object={object} records={records} rows={searchRows.filter(row => row.id !== sheet?.blankId)} filterRecord={filterRecord}
-            finance={finance} filters={filters} onFilters={setFilters} />
+            finance={finance} filters={filters} onFilters={setFilters} counted={paging && source ? { source, request } : undefined} />
           <DirectoryMenu
             trigger={
               <Button size="sm" variant="ghost">
@@ -900,7 +924,8 @@ export function RecordGrid({
               : rows.map((record, index) => renderRow(record, index))}
           </div>
           {sheet?.afterRows?.((record, index) => renderRow(record, rows.length + index))}
-          {!sheet && !rows.length && (
+          {paging && <RecordPageEnd paged={paged} />}
+          {!sheet && !rows.length && !paged.pending && !paged.error && (
             <div className="bo-empty">
               <Columns3 size={26} />
               <strong>

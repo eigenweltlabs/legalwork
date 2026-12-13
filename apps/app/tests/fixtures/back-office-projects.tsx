@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
+import { answerRecordQuery } from "./back-office-query";
 import { openSqlite } from "../../../server/src/runtime-db";
 import type { ProjectField } from "@legalwork/types/workspace";
 
@@ -52,6 +53,8 @@ const client = {
         ] } : {}) };
     }
     if (path.startsWith("/native-linked/")) return { links: [] };
+    const answer = answerRecordQuery(store, "local", actor, path, options?.body);
+    if (answer) return answer;
     if (path === "/records" && options?.body) { saves++; return { record: store.saveRecord("local", actor, options.body) }; }
     throw new Error(`Unexpected request ${path}`);
   },

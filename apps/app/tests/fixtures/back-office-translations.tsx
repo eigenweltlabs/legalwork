@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
+import { answerRecordQuery } from "./back-office-query";
 import { openSqlite } from "../../../server/src/runtime-db";
 
 const window = new Window({ url: "http://localhost" });
@@ -36,6 +37,8 @@ const client = {
   backOffice: async (path: string, options?: { body?: unknown }) => {
     if (path.startsWith("?")) return { scope: "local", directoryId: "local:translations", orderedListFields: true, model, records: store.records("local", actor), views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
     if (path === "/projects") return { projects: [] };
+    const answer = answerRecordQuery(store, "local", actor, path, options?.body);
+    if (answer) return answer;
     if (path === "/records") { writes++; return { record: store.saveRecord("local", actor, options?.body) }; }
     if (path === "/model/preview") return { valid: true, changes: [], errors: [] };
     if (path === "/model") {

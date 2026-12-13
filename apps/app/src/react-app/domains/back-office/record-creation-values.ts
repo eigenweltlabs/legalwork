@@ -1,6 +1,6 @@
 import { defaultBackOfficeValues, isInternalBackOfficeObject, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "@legalwork/types/back-office";
 import type { ProjectReferenceFilters } from "@legalwork/types/workspace";
-import type { BackOfficeState } from "./api";
+import type { BackOfficeDirectory } from "./api";
 import { t } from "@/i18n";
 import { matterPickerOptions, recentMatterIds } from "../workspace/matter-picker-options";
 
@@ -22,7 +22,7 @@ export function quickCreateFieldIds(object: BackOfficeObject): string[] {
   return defaults[object.id] ?? object.fields.filter(field => ["relation", "select", "boolean"].includes(field.type)).map(field => field.id);
 }
 
-export function creatableRecordObject(state: BackOfficeState | undefined, objectId?: string) {
+export function creatableRecordObject(state: BackOfficeDirectory | undefined, objectId?: string) {
   // A project's record is made with its project (New project), never on its own.
   if (!state?.directoryId || !state.permissions.edit || !objectId || isInternalBackOfficeObject(objectId) || objectId === "projects") return undefined;
   if (!state.permissions.finance && ["feeAgreements", "billingItems", "invoices"].includes(objectId)) return undefined;

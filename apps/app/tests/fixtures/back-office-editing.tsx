@@ -25,6 +25,8 @@ const { RecordGrid } = await import("../../src/react-app/domains/back-office/rec
 const { MemoryRouter } = await import("react-router-dom");
 const { BackOfficeTheme } = await import("../../src/react-app/domains/back-office/twenty-controls");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const queries = new QueryClient();
 type EditingCell = import("../../src/react-app/domains/back-office/record-grid-row").EditingCell;
 const field = BackOfficeFieldSchema.parse({ id: "notes", label: "Notes", type: "text" });
 const nameField = BackOfficeFieldSchema.parse({ id: "name", label: "Name", type: "text" });
@@ -50,7 +52,7 @@ function Row({ record, popup = false, sheet = false, column = field }: { record:
 const host = document.createElement("div");
 document.body.append(host);
 let root = createRoot(host);
-const render = async (children: ReactNode) => { await act(async () => { root.render(<BackOfficeTheme>{children}</BackOfficeTheme>); }); };
+const render = async (children: ReactNode) => { await act(async () => { root.render(<QueryClientProvider client={queries}><BackOfficeTheme>{children}</BackOfficeTheme></QueryClientProvider>); }); };
 const reset = async () => {
   await act(async () => root.unmount());
   root = createRoot(host);
@@ -313,5 +315,6 @@ try {
   console.log("All editing regressions passed");
 } finally {
   await act(async () => root.unmount());
+  queries.clear();
   await window.happyDOM.close();
 }

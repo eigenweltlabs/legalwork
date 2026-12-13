@@ -374,6 +374,17 @@
   border-bottom: 1px solid var(--bo-border);
 }
 
+/* The end of a list read a page at a time: loading, Show more, or a retry. */
+.bo-page-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 9px;
+  color: var(--bo-muted);
+  font-size: 12px;
+}
+
 .bo-grid-summary > div {
   padding: 10px 8px;
   color: var(--t-font-color-secondary);

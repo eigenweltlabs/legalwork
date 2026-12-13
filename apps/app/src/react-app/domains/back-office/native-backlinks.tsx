@@ -8,7 +8,7 @@ import { Plus, X } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 import { toast } from "@/components/ui/sonner";
-import { linkRecords, type BackOfficeState } from "./api";
+import { linkRecords, type BackOfficeDirectory } from "./api";
 import { useNativeRows } from "./native-table";
 import { DirectoryMenu, DirectorySelect } from "./twenty-controls";
 import type { NativeKind } from "./native-model";
@@ -25,7 +25,7 @@ export function NativeBacklinks({
   id,
 }: {
   client: LegalworkServerClient;
-  state: BackOfficeState;
+  state: BackOfficeDirectory;
   id: string;
 }) {
   const [open, setOpen] = useState(false),

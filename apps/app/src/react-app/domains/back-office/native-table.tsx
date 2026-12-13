@@ -5,6 +5,7 @@ import { Button, Input } from "twenty-ui/primitives/input";
 import { Plus } from "lucide-react";
 import {
   z,
+  BackOfficeRecordSchema,
   BackOfficeViewSchema,
   type BackOfficeRecord,
   type BackOfficeValue,
@@ -19,7 +20,7 @@ import { useProjectBackOffice } from "../workspace/project-record-field";
 import { RecordCreationProvider } from "./record-creation-context";
 import { BackOfficeTheme, DirectoryDialog, DirectorySelect } from "./twenty-controls";
 import { linkRecords } from "./api";
-import type { BackOfficeState } from "./api";
+import type { BackOfficeDirectory } from "./api";
 import {
   choices,
   nativeModel,
@@ -33,7 +34,10 @@ import { RecordDetail } from "./record-detail";
 import "./back-office.css";
 
 type Client = LegalworkServerClient;
-const linkedKey = (client: Client, state: BackOfficeState) => [
+const linkedPage = z.object({ rows: z.array(z.object({ record: BackOfficeRecordSchema })) });
+/** The directory; `records` where it is loaded whole (outside Back Office), else linked names are read by id. */
+type NativeDirectory = BackOfficeDirectory & { records?: BackOfficeRecord[] };
+const linkedKey = (client: Client, state: BackOfficeDirectory) => [
   "native-directory",
   client.baseUrl,
   state.directoryId,
@@ -42,7 +46,7 @@ const linkedKey = (client: Client, state: BackOfficeState) => [
 ];
 export function useNativeRows(
   client: Client,
-  state: BackOfficeState,
+  state: BackOfficeDirectory,
   kind: NativeKind,
   project: string,
   archived = false,
@@ -186,7 +190,7 @@ export function NativeTable({
   children,
 }: {
   client: Client;
-  state: BackOfficeState;
+  state: NativeDirectory;
   kind: NativeKind;
   project?: string;
   children?: ReactNode;
@@ -271,7 +275,16 @@ export function NativeTable({
     sourceId: undefined,
     values: { name: m.label },
   }));
-  const records = [...displayed, ...members, ...state.records];
+  // What the rows link to, by id (any type), a hundred at a time.
+  const linkedIds = state.records ? [] : [...new Set(displayed.flatMap(record => stringIds(record.values.linked)))].sort();
+  const linked = useQuery({
+    queryKey: [...linkedKey(client, state), "names", linkedIds],
+    enabled: linkedIds.length > 0,
+    meta: { liveBackOffice: true },
+    queryFn: async () => (await Promise.all(Array.from({ length: Math.ceil(linkedIds.length / 100) }, (_, index) =>
+      client.backOffice(`/record-page?ids=${linkedIds.slice(index * 100, index * 100 + 100).join(",")}`).then(page => linkedPage.parse(page).rows.map(row => row.record))))).flat(),
+  });
+  const records = [...displayed, ...members, ...state.records ?? linked.data ?? []];
   const selected = displayed.find((r) => r.id === detail),
     selectedRow = rows.find((r) => r.record.id === detail);
   const post = (body: Record<string, unknown>) =>

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
+import { answerRecordQuery } from "./back-office-query";
 import { accessRuleState, modelWithAccessRule, recordSharing, restrictedLinks } from "../../../server/src/back-office/sharing";
 import { memoryBackOfficeAuditStorage } from "../../../server/src/back-office/audit-storage";
 import { openSqlite } from "../../../server/src/runtime-db";
@@ -57,6 +58,8 @@ const client = {
     if (path === "/members") return { members: [{ userId: "anna", name: "Anna", email: "anna@kanzlei.test", role: "org:admin" }, { userId: "ben", name: "Ben", email: null, role: "org:member" }, { userId: "cleo", name: "Cleo", email: null, role: "org:member" }] };
     if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
     if (path.startsWith("/native-linked/")) return { links: [] };
+    const answer = answerRecordQuery(store, "firm", actor, path, options?.body);
+    if (answer) return answer;
     const sharing = /^\/records\/([^/]+)\/sharing$/.exec(path);
     if (sharing && options?.method === "PUT") {
       const current = store.raw("firm", sharing[1]);

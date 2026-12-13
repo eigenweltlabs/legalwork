@@ -37,6 +37,8 @@ import type {
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const billingQueries = new QueryClient();
 const { BillingReview: BillingReviewView } = await import("../../src/react-app/domains/back-office/billing-review");
 const { BillingPreferences } = await import(
   "../../src/react-app/domains/back-office/billing-preferences"
@@ -120,7 +122,7 @@ const client = {
 const viewTarget = host.appendChild(document.createElement("div"));
 const billingRoot = createRoot(viewTarget);
 const render = async (node: ReactNode) =>
-  act(async () => billingRoot.render(<MemoryRouter><BackOfficeTheme>{node}</BackOfficeTheme></MemoryRouter>));
+  act(async () => billingRoot.render(<QueryClientProvider client={billingQueries}><MemoryRouter><BackOfficeTheme>{node}</BackOfficeTheme></MemoryRouter></QueryClientProvider>));
 const draw = (state: TimesheetState, canEdit = true) =>
   render(<BillingReview canEdit={canEdit} state={state} onCommand={command} client={client} />);
 const match = (s: string) => {
@@ -680,5 +682,6 @@ try {
   console.log("Billing review passed");
 } finally {
   await act(async () => billingRoot.unmount());
+  billingQueries.clear();
   await window.happyDOM.close();
 }

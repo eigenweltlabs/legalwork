@@ -8,6 +8,7 @@ import {
   BackOfficeViewSchema,
 } from "@legalwork/types/back-office";
 import { t } from "@/i18n";
+import { patchRecordPages } from "./record-pages";
 export const BackOfficeStateSchema = z.object({
   scope: z.string().default("local"),
   directoryId: z.string().optional(),
@@ -48,6 +49,15 @@ const pageSchema = z.object({
 export type BackOfficeState = z.infer<typeof BackOfficeStateSchema> & {
   transfer?: { version: string; index: z.infer<typeof recordIndex> };
 };
+/** The directory without its records: model, views, permissions, sync (records: record-pages.ts). */
+export const BackOfficeDirectorySchema = BackOfficeStateSchema.omit({ records: true });
+export type BackOfficeDirectory = z.infer<typeof BackOfficeDirectorySchema>;
+export const isWholeDirectory = (directory: BackOfficeDirectory | BackOfficeState): directory is BackOfficeState => "records" in directory;
+/** `pendingLocalObject`: also this computer's records of that type not at the firm yet (first sync). */
+export async function loadBackOfficeDirectory(client: Pick<LegalworkServerClient, "backOffice">, pendingLocalObject?: string) {
+  // `manifest`: the sync runs in the background, as for the manifest read, instead of before the answer.
+  return BackOfficeDirectorySchema.parse(await client.backOffice(`?manifest=1&schema=1${pendingLocalObject ? "&pendingLocalObject=" + encodeURIComponent(pendingLocalObject) : ""}`));
+}
 
 const accessCodes = ["back_office_account_changed", "back_office_directory_changed", "back_office_permissions_changed"];
 export function isBackOfficeAccessError(error: unknown) {
@@ -65,7 +75,7 @@ export function backOfficeReadFailure(error: unknown): BackOfficeReadFailure {
 
 // A replica identifies a replaceable read cache. Writes target the directory and
 // account, and the server checks current record and field access on every request.
-export async function writeBackOfficeRecord(client: Pick<LegalworkServerClient, "backOffice">, state: BackOfficeState, values: Record<string, unknown>) {
+export async function writeBackOfficeRecord(client: Pick<LegalworkServerClient, "backOffice">, state: BackOfficeDirectory, values: Record<string, unknown>) {
   if (!state.directoryId) throw new Error(t("back_office.write.account_unavailable"));
   const body = { ...values, directoryId: state.directoryId, expectedUserId: state.permissions.userId, expectedPrincipalKey: state.permissions.principalKey };
   const post = () => client.backOffice("/records", { method: "POST", body });
@@ -82,9 +92,11 @@ export async function writeBackOfficeRecord(client: Pick<LegalworkServerClient, 
   }
 }
 
-export async function applySavedRecord(cache: QueryClient, baseUrl: string, state: BackOfficeState, record: z.infer<typeof BackOfficeRecordSchema>, localCopy = false) {
+/** Shows a saved record at once in what is loaded, then reads it again (the returned promise: once read). */
+export async function applySavedRecord(cache: QueryClient, baseUrl: string, state: BackOfficeDirectory, record: z.infer<typeof BackOfficeRecordSchema>, localCopy = false) {
   const filter = { queryKey: ["back-office", baseUrl, "auto"], predicate: (query: { queryKey: readonly unknown[] }) => query.queryKey.length <= 4 };
   await cache.cancelQueries(filter);
+  if (!localCopy) patchRecordPages(cache, baseUrl, record);
   cache.setQueriesData<BackOfficeState>(filter, previous => {
     if (!previous || previous.directoryId !== state.directoryId || previous.permissions.userId !== state.permissions.userId ||
         previous.permissions.principalKey !== state.permissions.principalKey || previous.permissions.replicaId !== state.permissions.replicaId) return previous;
@@ -96,7 +108,7 @@ export async function applySavedRecord(cache: QueryClient, baseUrl: string, stat
     const transfer = previous.transfer && !localCopy ? { version: "", index: previous.transfer.index.filter(([id]) => id !== record.id) } : previous.transfer;
     return { ...previous, transfer, [field]: record.archivedAt ? rows : [...rows, record], ...(localCopy && previous.localChoices ? { localChoices: [...previous.localChoices.filter(row => row.id !== record.id), ...(record.archivedAt ? [] : [record])] } : {}) };
   });
-  void cache.invalidateQueries({ queryKey: ["back-office", baseUrl] }, { cancelRefetch: false });
+  return { read: cache.invalidateQueries({ queryKey: ["back-office", baseUrl] }, { cancelRefetch: false }) };
 }
 
 /** Publish the new directory only after every changed page matches its manifest. */
@@ -170,7 +182,7 @@ export type ModelPreview = z.infer<typeof ModelPreviewSchema>;
 
 export function linkRecords(
   client: LegalworkServerClient,
-  state: BackOfficeState,
+  state: BackOfficeDirectory,
   kind: NativeKind,
   id: string,
   workspace: string,

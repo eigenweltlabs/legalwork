@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
 import { openSqlite } from "../../../server/src/runtime-db";
+import { answerRecordQuery } from "./back-office-query";
 import type { ProjectField } from "@legalwork/types/workspace";
 
 const window = new Window({ url: "http://localhost" });
@@ -39,6 +40,8 @@ const client = {
   backOffice: async (path: string, options?: { body?: unknown }) => {
     if (path.startsWith("?")) return { scope: teamSyncIssue ? "firm" : "local", directoryId: teamSyncIssue ? "team:fixture" : "local:fixture", ...(teamSyncIssue ? { localRows: path.includes("pendingLocalObject=matters") ? [localMatter] : [], firstSync: { unassigned: 25, waiting: 3, selection: "fixture", firm: "Review firm" } } : {}), model: store.model("local"), records: store.records("local", actor), views: [], permissions: { ...actor, replicaId: replica }, sync: { enabled: teamSyncIssue, cursor: 0, pending: 0, error: teamSyncIssue ? "Back Office sync failed (HTTP 500)." : null } };
     if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
+    const answer = answerRecordQuery(store, "local", actor, path, options?.body);
+    if (answer) return answer;
     if (path === "/records" && options?.body) {
       if (retireDuringWrite) { retireDuringWrite = false; throw new LegalworkServerError(409, "back_office_replica_changed", "Replica replaced"); }
       assert.equal(Reflect.get(Object(options.body), "expectedUserId"), actor.userId);
@@ -69,8 +72,10 @@ async function render(links = false) {
 }
 function input(label: string) { const element = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`input[aria-label="${label}"], textarea[aria-label="${label}"]`); assert.ok(element, `Missing ${label}: ${document.body.textContent?.slice(-1300)}`); return element; }
 function button(text: string) { const element = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label") === text || button.textContent?.trim() === text); assert.ok(element, `Missing button ${text}: ${document.body.textContent?.slice(-1300)}`); return element; }
-async function click(label: string) { await act(async () => button(label).click()); }
-async function type(label: string, value: string) { await act(async () => { const element = input(label); element.focus(); const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")?.set; assert.ok(setter); setter.call(element, value); element.dispatchEvent(new window.Event("input", { bubbles: true })); }); }
+async function click(label: string) { await act(async () => button(label).click()); await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); }); }
+// A search waits for typing to pause before it asks: wait past that, and for the answer.
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+async function type(label: string, value: string) { await act(async () => { const element = input(label); element.focus(); const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")?.set; assert.ok(setter); setter.call(element, value); element.dispatchEvent(new window.Event("input", { bubbles: true })); }); await settle(); }
 async function key(label: string, key: string, metaKey = false) { await act(async () => input(label).dispatchEvent(new window.KeyboardEvent("keydown", { key, metaKey, bubbles: true, cancelable: true }))); }
 
 try {
@@ -95,8 +100,11 @@ try {
   replica = "next";
   await act(async () => { await cache.invalidateQueries({ queryKey: ["back-office"] }); });
   assert.equal(input("Search Clients").value, "ABC", "Refreshing the cache preserves the open picker and its search");
+  // A new replica is another identity: its choices are read again, under the same search.
+  const freshOption = [...document.querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(option => option.textContent?.includes("ABC GmbH"));
+  assert.ok(freshOption);
   retireDuringWrite = true;
-  await act(async () => clientOption.click());
+  await act(async () => freshOption.click());
   assert.equal(document.querySelector('button[type="submit"]')?.textContent === "Apply", false);
   await key("Search Clients", "Escape");
   assert.equal(writes, 4);

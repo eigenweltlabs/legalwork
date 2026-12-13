@@ -72,7 +72,7 @@ export function RecordCreateForm({ object, name, filters, persistenceNotice, ini
   fields.sort((a, b) => rank(a.id) - rank(b.id));
   const primary = (field: typeof fields[number]) => field.required || quickFields.includes(field.id) || initialValues?.[field.id] !== undefined || filters?.conditions.some(condition => condition.fieldId === field.id);
   const visible = fields.filter(field => more || primary(field));
-  return <RecordFilesProvider client={creation.client} records={[...creation.state.records, draft]} projects={projects.data?.projects ?? []}>
+  return <RecordFilesProvider client={creation.client} records={[...creation.state.records ?? [], draft]} projects={projects.data?.projects ?? []}>
     <div className="bo-create-record bo-cell-form" role="form" aria-label={t("back_office.create.title", { name: object.label })} onKeyDown={event => {
       event.stopPropagation();
       if (event.key === "Escape") { event.preventDefault(); if (!busy) onCancel(); }
@@ -94,7 +94,7 @@ export function RecordCreateForm({ object, name, filters, persistenceNotice, ini
             <span className="bo-create-value">{displayValue(draft.values[field.id], field)}</span>
           </Popover.Trigger>
           <Popover.Portal><Popover.Positioner align="start" sideOffset={4}><DirectoryEditorPopup style={{ width: field.type === "date" ? "max-content" : 260 }}>
-            <CellEditor key={draft.id + field.id} record={draft} field={editorField} records={creation.state.records} value={draft.values[field.id]} onCancel={() => setEdit(null)} onSave={async value => values({ [field.id]: value })} />
+            <CellEditor key={draft.id + field.id} record={draft} field={editorField} records={creation.state.records ?? []} value={draft.values[field.id]} onCancel={() => setEdit(null)} onSave={async value => values({ [field.id]: value })} />
           </DirectoryEditorPopup></Popover.Positioner></Popover.Portal>
         </Popover.Root>}
       </div>; })}</div>

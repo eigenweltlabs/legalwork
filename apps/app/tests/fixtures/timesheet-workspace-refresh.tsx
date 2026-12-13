@@ -3,6 +3,7 @@ import { Window } from "happy-dom";
 import { BackOfficeRecordSchema, defaultBackOfficeModel } from "@legalwork/types/back-office";
 import type { TimeEntry, TimesheetCommand, TimesheetState } from "@legalwork/types/timesheet";
 import type { BackOfficeState } from "../../src/react-app/domains/back-office/api";
+import { answerFromRecords } from "./back-office-query";
 
 const window = new Window({ url: "http://localhost" });
 window.document.write("<!doctype html><html><body><div id='root'></div></body></html>");
@@ -137,6 +138,7 @@ const fetchReview: typeof globalThis.fetch = Object.assign(async (resource: Requ
     return Response.json({ ...reviewState, supportsInvoiceCreation: creationSupported, userId: activeTimesheetUser, invoices: [],
       ...(recordsMode ? { service: "records" } : {}) });
   }
+  if (url.pathname === "/back-office/query" && typeof init?.body === "string") return Response.json(answerFromRecords([invoiceRecord], JSON.parse(init.body)));
   assert.equal(url.pathname, "/back-office");
   if (officeFailure) return new Response("Fixture directory temporarily unavailable", { status: officeFailure });
   return Response.json({ ...reviewDirectory, records: [invoiceRecord], permissions: { ...reviewDirectory.permissions, finance } });

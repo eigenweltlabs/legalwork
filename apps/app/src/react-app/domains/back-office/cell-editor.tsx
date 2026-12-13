@@ -6,7 +6,9 @@ import { useTimeDurationFormat } from "./time-duration-controls";
 import { formatTimeDuration, parseTimeDuration, isTimeDurationField } from "./time-duration";
 import { cellInputText, parseCellInput } from "./cell-input";
 import { FileCellEditor } from "./record-files";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { keepPreviousData, useQueries } from "@tanstack/react-query";
+import { queryRecords, recordsPrefix, useDebounced, useRecordSource, useRecordsById, type RecordSource } from "./record-pages";
 import { toast } from "@/components/ui/sonner";
 import { Plus, X } from "lucide-react";
 import { DatePicker } from "twenty-ui/components/input";
@@ -32,20 +34,7 @@ function focusEditorInput(input: HTMLInputElement | HTMLTextAreaElement | null) 
   input?.focus({ preventScroll: true });
 }
 
-export function CellEditor({
-  field,
-  record,
-  value,
-  records,
-  onSave,
-  onCancel,
-  creationFilters,
-  projectScope,
-  canTab,
-  allowedRelationIds,
-  onTab,
-  multiline,
-}: {
+type CellEditorProps = {
   field: BackOfficeField;
   record?: BackOfficeRecord;
   value: BackOfficeValue | undefined;
@@ -58,6 +47,56 @@ export function CellEditor({
   allowedRelationIds?: readonly string[];
   onTab?: (event: KeyboardEvent<HTMLElement>) => void;
   multiline?: boolean;
+};
+
+/** Where records are read by query, a relation's choices are: the first page of its type, searched as you type, and the chosen ones by id. */
+export function CellEditor(props: CellEditorProps) {
+  const source = useRecordSource(), creation = useRecordCreation();
+  // This computer's own records not at the firm yet link only to what is on this computer (their `records`).
+  const local = useContext(LocalCreationScope) || props.record && creation?.state.localRows?.some(row => row.id === props.record?.id);
+  return source && !local && props.field.type === "relation" && !props.allowedRelationIds ? <QueriedChoices {...props} source={source} /> : <EditorBody {...props} />;
+}
+const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
+function QueriedChoices({ source, ...props }: CellEditorProps & { source: RecordSource }) {
+  const [search, setSearch] = useState(""), [type, setType] = useState("");
+  const searched = useDebounced(search.trim());
+  const { model, permissions } = source.directory;
+  const types = props.field.target === allRecordsTarget
+    ? model.objects.filter(object => !object.archived && !isInternalBackOfficeObject(object.id) && (permissions.finance || !BILLING_OBJECTS.includes(object.id)) && (!type || object.id === type)).map(object => object.id)
+    : [props.field.target ?? ""];
+  const choices = useQueries({ queries: types.map(objectId => {
+    const input = { objectId, query: searched, limit: types.length > 1 ? 10 : 50 };
+    return { queryKey: [...recordsPrefix(source), "choices", input], queryFn: ({ signal }: { signal: AbortSignal }) => queryRecords(source, input, signal), placeholderData: keepPreviousData };
+  }) });
+  const selected = Array.isArray(props.value) ? props.value.filter(item => typeof item === "string") : typeof props.value === "string" ? [props.value] : [];
+  const chosen = useRecordsById(source, types.length === 1 ? types[0] : undefined, selected);
+  const found = choices.flatMap(choice => choice.data?.records ?? []);
+  // Searching shows what the search found; otherwise the chosen ones come first (known by id, also beyond the first page).
+  const records = searched ? found : [...new Map([...chosen.data?.records ?? props.records.filter(record => selected.includes(record.id)), ...found].map(record => [record.id, record])).values()];
+  return <EditorBody {...props} records={records} onQuery={setSearch} onTargetType={setType} searching={choices.some(choice => choice.isFetching)} />;
+}
+
+function EditorBody({
+  field,
+  record,
+  value,
+  records,
+  onSave,
+  onCancel,
+  creationFilters,
+  projectScope,
+  canTab,
+  allowedRelationIds,
+  onTab,
+  multiline,
+  onQuery,
+  onTargetType,
+  searching,
+}: CellEditorProps & {
+  /** By query: the search text and type go to the query, and `records` are already what it found. */
+  onQuery?: (query: string) => void;
+  onTargetType?: (type: string) => void;
+  searching?: boolean;
 }) {
   const locale = useLocale();
   const duration = isTimeDurationField(record?.objectId, field.id);
@@ -85,6 +124,8 @@ export function CellEditor({
     ).slice(0, 7),
   );
   const [query, setQuery] = useState("");
+  useEffect(() => { onQuery?.(query); }, [query]);
+  useEffect(() => { onTargetType?.(targetType); }, [targetType]);
   const selectedValues = Array.isArray(value) ? value.filter(item => typeof item === "string") : typeof value === "string" && value ? [value] : [];
   const [pending, setPending] = useState<{ id: string; add: boolean }[]>([]);
   const queue = useRef(Promise.resolve());
@@ -113,7 +154,7 @@ export function CellEditor({
   if (field.type === "relation") {
     const available = [...new Map([...created.filter(item => item.replica === creation?.state.permissions.replicaId).map(item => item.record), ...records].map(item => [item.id, item])).values()]
       .filter(item => (polymorphic ? !item.objectId.startsWith("@") && !isInternalBackOfficeObject(item.objectId) && (!targetType || item.objectId === targetType) : item.objectId === field.target) && !item.archivedAt && (!allowedRelationIds || allowedRelationIds.includes(item.id)));
-    options = relationPickerOptions(available, query, field.target === "matters" ? projectScope : undefined, creation?.state.records)
+    options = relationPickerOptions(available, onQuery ? "" : query, field.target === "matters" ? projectScope : undefined, creation?.state.records)
       .map(({ record, subtitle }) => ({ id: record.id, label: String(record.values.name ?? ""), subtitle:polymorphic ? creation?.state.model.objects.find(o=>o.id===record.objectId)?.label : subtitle }))
       .sort((a, b) => {
         const left = selected.indexOf(a.id), right = selected.indexOf(b.id);
@@ -286,7 +327,7 @@ export function CellEditor({
                 ))}
               {!options.length && (
                 <p className="bo-muted">
-                  {t("back_office.create.empty")}
+                  {searching ? t("back_office.loading_more") : t("back_office.create.empty")}
                 </p>
               )}
             </div>

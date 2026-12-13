@@ -4,6 +4,7 @@ import type { TimesheetCommand, TimesheetState, TimeEntry, TimePolicy } from "@l
 import type { LegalworkExtensionActionCall, LegalworkExtensionActionResult } from "../../src/app/lib/legalwork-server";
 import type { BackOfficeState } from "../../src/react-app/domains/back-office/api";
 import type { CaptureAction, CaptureProposal, CaptureSettings, CaptureState, StopwatchAction, StopwatchState } from "@legalwork/types/time-capture";
+import { answerFromRecords } from "./back-office-query";
 
 const window = new Window({ url: "http://localhost" });
 let workspaceWidth = 1100;
@@ -1514,8 +1515,10 @@ try {
     const targets = { ...weeklyState,
       clients: [...weeklyState.clients, { id: clientRecord.id, name: clientRecord.values.name }],
       matters: [...weeklyState.matters, { id: matterRecord.id, name: matterRecord.values.name, clientIds: [clientRecord.id], reference: "" }] };
-    const linkedClient = { ...settingsClient, backOffice: async (path: string) => {
+    const linkedClient = { ...settingsClient, backOffice: async (path: string, options?: { body?: unknown }) => {
       if (path.startsWith("/timesheet?")) return targets;
+      if (path === "/query") return answerFromRecords(directory.records, options?.body);
+      if (path.startsWith("/record-page?ids=")) return { rows: directory.records.filter(record => path.includes(record.id)).map(record => ({ record, digest: "0".repeat(64) })) };
       if (path === "/projects") return { projects: [] };
       if (path.startsWith("/native-linked/")) return { links: [] };
       assert.ok(path.startsWith("?manifest="), path);

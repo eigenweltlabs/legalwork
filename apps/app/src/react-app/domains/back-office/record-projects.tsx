@@ -10,7 +10,7 @@ import { currentLocale, t } from "@/i18n";
 import { workspaceCalendarRoute, workspaceProjectRoute, workspaceTasksRoute } from "../../shell/workspace-routes";
 import { useProjectSyncStore } from "../workspace/project-sync-store";
 import { useBackOfficeNavigate } from "./back-office-navigation";
-import type { BackOfficeState } from "./api";
+import type { BackOfficeDirectory } from "./api";
 import { ObjectIcon } from "./object-icon";
 
 const linkedProjects = z.object({
@@ -19,7 +19,7 @@ const linkedProjects = z.object({
   work: z.array(z.object({ kind: z.enum(["task", "deadline"]), id: z.string(), title: z.string(), date: z.string().nullable(), workspaceId: z.string(), project: z.string() })).default([]),
 });
 
-function useLinkedProjects(client: LegalworkServerClient, state: BackOfficeState, record: BackOfficeRecord) {
+function useLinkedProjects(client: LegalworkServerClient, state: BackOfficeDirectory, record: BackOfficeRecord) {
   return useQuery({
     queryKey: ["native-directory", client.baseUrl, state.directoryId, state.permissions.userId, state.permissions.replicaId, "projects", record.id],
     meta: { liveBackOffice: true },
@@ -53,7 +53,7 @@ function OpenProject({ client, projectId }: { client: LegalworkServerClient; pro
  * computer, else its record (with Open project for who may edit it). On a
  * project's own record: the way to the project.
  */
-export function RecordProjects({ client, state, record }: { client: LegalworkServerClient; state: BackOfficeState; record: BackOfficeRecord }) {
+export function RecordProjects({ client, state, record }: { client: LegalworkServerClient; state: BackOfficeDirectory; record: BackOfficeRecord }) {
   const navigate = useBackOfficeNavigate();
   const query = useLinkedProjects(client, state, record);
   const projects = query.data?.projects ?? [];
@@ -87,7 +87,7 @@ export function RecordProjects({ client, state, record }: { client: LegalworkSer
  * of its projects on this computer, each naming its project and opening it
  * there; the projects not on this computer in one line. Only what is here.
  */
-export function MatterProjectWork({ client, state, record }: { client: LegalworkServerClient; state: BackOfficeState; record: BackOfficeRecord }) {
+export function MatterProjectWork({ client, state, record }: { client: LegalworkServerClient; state: BackOfficeDirectory; record: BackOfficeRecord }) {
   const navigate = useBackOfficeNavigate();
   const query = useLinkedProjects(client, state, record);
   if (!query.isSuccess) return null;
