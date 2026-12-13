@@ -806,14 +806,15 @@ export async function readBackOfficeEntityRevisions(
   const { stream, key } = opened;
   const history = await verifiedHistory(tx, stream, key);
   const entries = new Map<number, BackOfficeAuditEntry>();
-  const recordKey = (id: string) => backOfficeAuditEntityKey(orgId, "record", id);
+  // A record's entries with its time state's (migrations/0015): a time entry's project at each version.
+  const recordKeys = (id: string) => [backOfficeAuditEntityKey(orgId, "record", id), backOfficeAuditEntityKey(orgId, "timesheet", id)];
   const complete = new Set([backOfficeAuditEntityKey(orgId, "model", "model")]);
   const ids = new Set<string>(), shown = new Set<string>();
   const linked = new Set(target.type === "record" ? history.links.get(target.id) : []);
   if (target.type === "record") {
     ids.add(target.id);
     shown.add(target.id);
-    complete.add(recordKey(target.id));
+    for (const key of recordKeys(target.id)) complete.add(key);
   }
   let keys = [...complete], sequences = [...linked];
   while (keys.length || sequences.length) {
@@ -846,8 +847,10 @@ export async function readBackOfficeEntityRevisions(
     for (const id of next)
       if (uuid.test(id) && !ids.has(id)) {
         ids.add(id);
-        complete.add(recordKey(id));
-        keys.push(recordKey(id));
+        for (const key of recordKeys(id)) {
+          complete.add(key);
+          keys.push(key);
+        }
       }
   }
   if ((await prefixStamp(tx, orgId, history.head.sequence)) !== history.stamp)

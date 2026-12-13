@@ -1835,7 +1835,7 @@ describe("Back Office access at the firm", () => {
   describe("the timesheet's billing state as rows of back_office_time_states (migrations/0015)", () => {
     const owner = <T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[] = []) =>
       ownerTransaction(async (client) => (await client.query<T>(text, values)).rows);
-    type Sheet = { entries: { id: string; revision: number; date: string; workerId: string; matterId: string; status: string }[];
+    type Sheet = { entries: { id: string; revision: number; date: string; workerId: string; matterId: string; status: string; narrative: string }[];
       invoices: { id: string; number: number; issuedAt: string; entries: { id: string }[] }[]; canInvoice: boolean; window?: unknown };
     const sheet = async (bearer: string, query = "", body?: unknown, status = 200): Promise<Sheet> => {
       resetIntakeRateLimits();
@@ -1998,6 +1998,95 @@ describe("Back Office access at the firm", () => {
         await client.query("SET LOCAL session_replication_role = replica");
         await client.query("DELETE FROM back_office_time_states WHERE org_id = $1 AND id = ANY($2::uuid[])", [orgId, [a, b]]);
       });
+    }, 300_000);
+
+    it("shows a time entry's old version only to those who read its project then: by its key before the move, by its signed time state during and after it, never when that is unknown", async () => {
+      await ensureConnected();
+      await pollOnce();
+      const [adminToken, memberToken] = await Promise.all([token(admin), token(member)]);
+      await sync(memberToken);
+      const scope = { documents: true, notes: true, tasks: false, recordings: false, metadata: true };
+      const [a, b] = [randomUUID(), randomUUID()];
+      for (const [id, access, members] of [[a, "members", [{ userId: member, role: "viewer" }]], [b, "org", []]] as const) {
+        const response = await call("POST", "/api/projects", adminToken, { id, name: `Projekt ${id.slice(0, 4)}`, scope, access, members });
+        expect(response.status, await response.clone().text()).toBe(201);
+      }
+      const client = await saved(adminToken, create("clients", { name: "Mandantin Verlauf" }));
+      const matter = await saved(adminToken, create("matters", { name: "Akte Verlauf", clients: [client.id] }));
+      for (const projectId of [a, b]) await saved(adminToken, create("projectLinks", { name: "Verknüpfung", projectId, matter: matter.id }));
+      await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2026-01-01", currency: "EUR", hourlyRate: 300 } });
+      const draft = (projectId: string, narrative: string) => ({ date: "2026-04-01", matterId: matter.id, clientId: client.id, projectId, activity: "TEL",
+        narrative, workedMinutes: 10, billableMinutes: 10, billable: true });
+      const record = async (projectId: string, narrative: string) => {
+        const state = await sheet(memberToken, "", { type: "create", requestId: randomUUID(), entry: draft(projectId, narrative) });
+        const entry = state.entries.find((item) => item.narrative === narrative);
+        if (!entry) throw new Error("The entry is not served to its writer.");
+        return (await sheet(memberToken, "", { type: "submit", entries: [{ id: entry.id, revision: entry.revision }] })).entries.find((item) => item.id === entry.id) ?? entry;
+      };
+      const signed = (action: string, statement: ReturnType<typeof sql>) =>
+        withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: member }, action, async (tx) => { await tx.execute(statement); }));
+      // Written as LegalWork did before the move (the billing state in the record's keys), each edited once more so.
+      const moving = await record(a, "Auf A, dann B"), staying = await record(b, "Immer auf B");
+      await signed("test.legacy", sql`UPDATE back_office_records r SET data = r.data || t.data FROM back_office_time_states t WHERE r.org_id = ${orgId} AND t.org_id = r.org_id AND t.id = r.id`);
+      await signed("test.legacy", sql`DELETE FROM back_office_time_states WHERE org_id = ${orgId}`);
+      await signed("timesheet.update", sql`UPDATE back_office_records SET revision = revision + 1, data = jsonb_set(jsonb_set(jsonb_set(data, '{revision}', to_jsonb(revision + 1)),
+        '{timesheet,entry,revision}', to_jsonb(revision + 1)), '{values,name}', '"Vor dem Umzug bearbeitet"') WHERE org_id = ${orgId} AND id = ANY(${sql.param([moving.id, staying.id])}::uuid[])`);
+      expect(await keyed()).toBeGreaterThan(0);
+      // The move (during), then edits after it: the entry goes from project A to B.
+      await sync(memberToken);
+      expect(await keyed()).toBe(0);
+      const current = (await sheet(memberToken)).entries;
+      const now = (id: string) => current.find((entry) => entry.id === id) ?? moving;
+      await sheet(memberToken, "", { type: "update", id: moving.id, revision: now(moving.id).revision, entry: draft(b, "Auf A, dann B") });
+      await sheet(memberToken, "", { type: "update", id: staying.id, revision: now(staying.id).revision, entry: draft(b, "Immer auf B, bearbeitet") });
+      // A version without its time state: its project is unknown.
+      const unknown = await record(b, "Ohne Stand");
+      await signed("test.unknown", sql`UPDATE back_office_records SET revision = revision + 1, data = jsonb_set(jsonb_set(data, '{revision}', to_jsonb(revision + 1)),
+        '{values,name}', '"Ohne signierten Stand"') WHERE org_id = ${orgId} AND id = ${unknown.id}`);
+
+      type Side = { revision: number; values: { name?: string } } | null;
+      type Item = { eventId: string; before: Side; after: Side };
+      const history = async (bearer: string, id: string) => {
+        resetIntakeRateLimits();
+        const read = async (query: string) => {
+          const response = await call("GET", `/api/back-office/history?type=record&id=${id}${query}`, bearer);
+          expect(response.status, await response.clone().text()).toBe(200);
+          return response.json();
+        };
+        const items: Item[] = (await read("")).items, versioned: (Item & { source: string })[] = (await read("&plainVersions=true")).items;
+        const exported: Item[] = (await read("&export=true")).body.items;
+        // Both shapes and the export answer the same.
+        expect(versioned.map(({ source, ...item }) => (expect(source).toBe("signed"), item))).toEqual(items);
+        expect(exported.map(({ eventId, before, after }) => ({ eventId, before, after }))).toEqual(items.map(({ eventId, before, after }) => ({ eventId, before, after })));
+        return { items, revisions: [...new Set(items.flatMap((item) => [item.before, item.after]).flatMap((side) => side ? [side.revision] : []))].sort((x, y) => x - y) };
+      };
+      const records = async (id: string) => (await owner<{ n: number }>(`SELECT count(*)::int AS n FROM back_office_revision_entries WHERE org_id = $1
+        AND proof->>'entityKey' = $2`, [orgId, backOfficeAuditEntityKey(orgId, "record", id)]))[0].n;
+
+      // Reading A, every version: those with keys (1, 2), the move's (2) and after it (3).
+      const all = await history(memberToken, moving.id);
+      expect(all.revisions).toEqual([1, 2, 3]);
+      expect(all.items).toHaveLength(await records(moving.id));
+      // No longer reading A: its versions under A are gone, the one under B stays.
+      await owner("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", [a, member]);
+      const hidden = await history(memberToken, moving.id);
+      expect(hidden.revisions).toEqual([3]);
+      expect(hidden.items).toEqual([expect.objectContaining({ before: null, after: expect.objectContaining({ revision: 3 }) })]);
+      // Reading A again: all of them again.
+      await owner("INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'viewer')", [a, member]);
+      expect(await history(memberToken, moving.id)).toEqual(all);
+      await owner("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", [a, member]);
+
+      // An entry that never changed project: every version, as signed, whether its project came from its key or its time state.
+      const kept = await history(memberToken, staying.id);
+      expect(kept.revisions).toEqual([1, 2, 3]);
+      expect(kept.items).toHaveLength(await records(staying.id));
+      expect(kept.items.slice(0, -1).every((item) => item.before !== null && item.after !== null)).toBe(true);
+
+      // The version without its time state is shown to nobody; the ones before it are.
+      const unknowns = await history(memberToken, unknown.id);
+      expect(unknowns.revisions).toEqual([1]);
+      expect(unknowns.items[0]).toMatchObject({ before: expect.objectContaining({ revision: 1 }), after: null });
     }, 300_000);
   });
 
