@@ -17,8 +17,9 @@ async function handle(req: Request) {
       : undefined;
     const query = new URL(req.url).searchParams;
     const list = (name: string) => query.get(name)?.split(",");
-    const window = ["from", "to", "workerIds", "matterIds"].some(name => query.has(name))
-      ? TimesheetWindowSchema.parse({ from: query.get("from") ?? undefined, to: query.get("to") ?? undefined, workerIds: list("workerIds"), matterIds: list("matterIds") })
+    const window = TimesheetWindowSchema.keyof().options.some(name => query.has(name))
+      ? TimesheetWindowSchema.parse({ from: query.get("from") ?? undefined, to: query.get("to") ?? undefined, workerIds: list("workerIds"),
+        matterIds: list("matterIds"), groupIds: list("groupIds"), proposalDigests: list("proposalDigests") })
       : undefined;
     return intakeJson(await firmTimesheet(caller, command, query.get("origin") === "timekeeping" ? "timekeeping" : undefined, window));
   } catch (error) {

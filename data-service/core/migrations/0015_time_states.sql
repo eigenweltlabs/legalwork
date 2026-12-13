@@ -9,6 +9,8 @@
 --   is what the firm read before. A row of a record has the record's id.
 -- * Signed: back_office_time_state_capture() is 0000's back_office_revision_capture() word for
 --   word, with entity type `timesheet`; 0011's commit guard on the pending revision covers it.
+-- * A time entry is found by its booking's request id (`groupId`, back_office_time_states_group) and
+--   its suggestion's digest (`proposalDigest`, back_office_time_states_proposal): a window of bookings.
 -- * Numbers the firm issues are unique per firm (back_office_time_states_number); a move
 --   gives an issued invoice its number there only when no other row has it, so invoices a
 --   firm already had under one number move as they are.
@@ -46,6 +48,8 @@ CREATE TABLE public.back_office_time_states (
 );
 CREATE INDEX back_office_time_states_worker ON public.back_office_time_states USING btree (org_id, worker_id, service_date);
 CREATE INDEX back_office_time_states_matter ON public.back_office_time_states USING btree (org_id, matter_id, service_date);
+CREATE INDEX back_office_time_states_group ON public.back_office_time_states USING btree (org_id, ((data #>> '{timesheet,entry,groupId}'))) WHERE kind = 'entry';
+CREATE INDEX back_office_time_states_proposal ON public.back_office_time_states USING btree (org_id, ((data #>> '{timesheet,entry,proposalDigest}'))) WHERE kind = 'entry';
 CREATE UNIQUE INDEX back_office_time_states_number ON public.back_office_time_states USING btree (org_id, number) WHERE kind = 'invoice';
 
 -- As back_office_revision_capture() (0000), word for word, but for the kind `timesheet` and the row's id as target.
