@@ -252,7 +252,7 @@ export function historicalFile(store: BackOfficeStore, scope: string, actor: Bac
   throw new ApiError(404, "back_office_file", "This historical attachment is unavailable with your current access.");
 }
 
-export function fileFromHistory(items: BackOfficeHistoryItem[], recordId: string, fieldId: string, fileId: string, eventId: string) {
+export function fileFromHistory(items: readonly Pick<BackOfficeHistoryItem, "eventId" | "before" | "after">[], recordId: string, fieldId: string, fileId: string, eventId: string) {
   const item = items.find(item => item.eventId === eventId);
   if (!item) return null;
   for (const value of [item.before, item.after]) {

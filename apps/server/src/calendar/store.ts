@@ -871,6 +871,13 @@ export class CalendarStore {
   }
   enqueueReminder(key: string, data: unknown) { this.enqueueReminders([{ key, data }]); }
   /** One write for a whole claim, and none for a reminder that is already queued unchanged. */
+  /** An erased entry (docs/back-office.md, "Erase"): what this computer keeps beside its record goes, its rows of the old calendar tables too. */
+  forgetErased(id: string) {
+    for (const table of ["calendar_history", "calendar_conflicts", "calendar_projects", "calendar_sessions", "calendar_firm_copies", "calendar_record_conflicts", "calendar_kept_local"])
+      this.db.run(`DELETE FROM ${table} WHERE item_id = ?`, [id]);
+    this.db.run("DELETE FROM calendar_items WHERE id = ?", [id]);
+    this.db.run("DELETE FROM calendar_reminders WHERE json_extract(data, '$.itemId') = ?", [id]);
+  }
   enqueueReminders(reminders: { key: string; data: unknown }[]) {
     if (!reminders.length) return;
     // One statement for all of them: preparing a statement per reminder cost more than writing it.

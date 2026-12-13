@@ -2267,6 +2267,12 @@ export class TaskStore {
     });
   }
 
+  /** An erased task (docs/back-office.md, "Erase"): what this computer keeps beside its record goes, and its row of the old task tables. */
+  async forgetErased(id: string): Promise<void> {
+    if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")) this.db.run("DELETE FROM tasks WHERE id = ?", [id]);
+    await this.forgetParts([id]);
+  }
+
   /** What this computer keeps beside the records of `taskIds`: notes, attachments and their files, notifications. */
   private async forgetParts(taskIds: string[]): Promise<void> {
     this.transaction(() => {

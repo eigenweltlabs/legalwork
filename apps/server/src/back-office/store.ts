@@ -23,8 +23,13 @@ import { openSqlite, runtimeDbPath, type SqliteHandle } from "../runtime-db.js";
 import { ensureDir } from "../utils.js";
 import type { ServerConfig } from "../types.js";
 import {
+  BACK_OFFICE_ERASED,
   BackOfficeChangeSchema,
   BackOfficeContainerPageSchema,
+  BackOfficeRecordVersionSchema,
+  backOfficeErasedRecord,
+  backOfficeHistoryMode,
+  backOfficePrivateRecord,
   BackOfficeModelSchema,
   BackOfficeRecordSchema,
   BackOfficeStoredRecordSchema,
@@ -120,6 +125,8 @@ const RebaseSchema = z.object({
 const PUT_BACK_TRIES = 3;
 type Rebase = z.infer<typeof RebaseSchema>;
 const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
+/** The types an owner erases here. A note's or Tabular Review's file stays on disk until their project sync follows an erase. */
+const ERASABLE = ["tasks", "calendarEntries"];
 /** A project's content: their stores move them between directories. */
 export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"];
 /** Who writes these records is the record's to decide (a project's sharing; a project's content: any member), not the directory edit role. */
@@ -1216,6 +1223,60 @@ export class BackOfficeStore {
       { actor, action: "view.save" },
     );
   }
+  /** A record's plain versions here, oldest first (bo_record_versions). */
+  versions(scope: string, id: string) {
+    return this.db.all("SELECT * FROM bo_record_versions WHERE scope=? AND id=? ORDER BY version", [scope, id]).map(row => BackOfficeRecordVersionSchema.parse({
+      recordId: row.id, version: row.version, recordedAt: row.recorded_at, actor: JSON.parse(String(row.actor)), action: row.action, data: JSON.parse(String(row.data)),
+    }));
+  }
+  /**
+   * Why `actor` may not erase this record here (docs/back-office.md, "Erase"); null: they may. Its owner erases a
+   * private record of a type with versions (`projectShared`: its project shares this content with the firm); never a
+   * project or a task from Intake, and not yet a note, Tabular Review or folder connection (their files would stay).
+   */
+  eraseRefusal(scope: string, actor: BackOfficeActor, record: BackOfficeRecord, projectShared: boolean): ApiError | null {
+    const model = this.model(scope);
+    if (backOfficeHistoryMode(model, record.objectId) === "signed")
+      return new ApiError(409, "back_office_erase", "Only a private record without signed history can be erased.");
+    if (record.objectId === "projects")
+      return new ApiError(409, "back_office_erase", "A project is not erased as a record. Remove the project with Remove project, or choose Leave project.");
+    if (!ERASABLE.includes(record.objectId)) return new ApiError(409, "back_office_erase_later", "This item cannot be erased yet.");
+    if (record.ownerId !== actor.userId) return new ApiError(403, "back_office_erase", "Only its owner can erase a record.");
+    if (record.objectId === "tasks" && record.values.origin === "Intake")
+      return new ApiError(409, "back_office_erase", "A task that came in through Intake cannot be erased.");
+    if (scope !== "local" && !backOfficePrivateRecord(record, model, projectShared))
+      return new ApiError(409, "back_office_erase", "Only a private record without signed history can be erased.");
+    return null;
+  }
+  /**
+   * Erases a record here (docs/back-office.md, "Erase"): it becomes its tombstone, in `local` this computer's
+   * (backOfficeErasedRecord, with a signed `erase:<id>` entry without content), in a firm's directory the firm's.
+   * Its files, queued changes and plain versions but the tombstone's go; in a firm's directory its signed entries
+   * here from before its release too (the directory's history key is shredded and its history begun again).
+   * `also`: what other stores keep of it, in the same transaction.
+   */
+  erase(scope: string, actor: BackOfficeActor, id: string, tombstone?: unknown, also?: () => void): BackOfficeRecord {
+    return this.transaction(() => {
+      this.requireAccount(scope, actor);
+      const record = this.raw(scope, id), object = record && this.model(scope).objects.find(object => object.id === record.objectId);
+      if (!record || !object || !this.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record", "The record is unavailable.");
+      const at = new Date().toISOString();
+      const erased = tombstone === undefined ? backOfficeErasedRecord(record, at) : BackOfficeRecordSchema.parse(tombstone);
+      if (erased.id !== record.id || erased.objectId !== record.objectId) throw new ApiError(502, "back_office_erase", "The firm's server answered with another record.");
+      const files = this.db.all("SELECT id FROM bo_files WHERE scope=? AND json_extract(data,'$.recordId')=?", [scope, id]).map(row => String(row.id));
+      const signed = scope !== "local" && this.journal.holdsSigned(scope, [{ kind: "record", id }, ...files.map(file => ({ kind: "file" as const, id: file }))]);
+      this.db.run("UPDATE bo_records SET data=? WHERE scope=? AND id=?", [JSON.stringify(erased), scope, id]);
+      this.db.run("DELETE FROM bo_files WHERE scope=? AND json_extract(data,'$.recordId')=?", [scope, id]);
+      this.fileCleanupNeeded = true;
+      this.db.run("DELETE FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.id')=?", [scope, id]);
+      this.db.run("DELETE FROM bo_text_conflicts WHERE scope=? AND record_id=?", [scope, id]);
+      this.db.run("DELETE FROM bo_record_versions WHERE scope=? AND id=? AND version<(SELECT max(version) FROM bo_record_versions WHERE scope=? AND id=?)", [scope, id, scope, id]);
+      if (scope === "local") this.journal.erased(scope, id, { erasedAt: at, by: this.journal.actor(actor).id });
+      else if (signed) this.journal.retire(scope);
+      also?.();
+      return readableBackOfficeRecord(erased, object, actor);
+    }, { actor, action: "record.erase" });
+  }
   history(scope: string, actor: BackOfficeActor, id: string) {
     this.requireAccount(scope, actor);
     if (id !== "model") {
@@ -1405,6 +1466,12 @@ export class BackOfficeStore {
         const params = [scope, conflict.id, backOfficeAuthorKey(actor)];
         const where = " WHERE scope=? AND id=? AND json_extract(data,'$.authorKey')=?";
         const row = this.db.get("SELECT data,json_extract(data,'$.editBase') AS base FROM bo_outbox" + where, params);
+        // The record was erased (at the firm, from any computer): the change never goes again.
+        if (row && conflict.message === BACK_OFFICE_ERASED) {
+          this.db.run("DELETE FROM bo_outbox" + where, params);
+          dropped.add(conflict.id);
+          continue;
+        }
         // Project records (and tasks and calendar entries) are edited without the edit role too.
         if (row && typeof row.base === "string" && (actor.edit || MEMBER_WRITTEN.includes(recordObjectOf(row.data) ?? ""))) {
           const change = BackOfficeChangeSchema.parse(JSON.parse(String(row.data)));
