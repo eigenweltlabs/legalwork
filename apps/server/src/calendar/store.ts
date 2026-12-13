@@ -487,6 +487,8 @@ export class CalendarStore {
           journal.verify();
           recorded = journal.evidence(at.scope).entries.filter(entry => entry.payload.entityId === id).reverse()
             .flatMap(entry => BackOfficeRecordSchema.safeParse(entry.payload.after).data ?? []);
+          // Since step 10 a calendar entry keeps plain versions after its signed entries (docs/back-office.md, "Version history").
+          recorded = [...this.records.versions(at.scope, id).reverse().flatMap(version => BackOfficeRecordSchema.safeParse(version.data).data ?? []), ...recorded];
           this.db.exec("COMMIT");
         } catch (error) { this.db.exec("ROLLBACK"); throw error; }
       } finally { journal.storage.release(); }
