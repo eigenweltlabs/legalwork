@@ -1,4 +1,4 @@
-import { scheduleTaskSync } from "../task-sync.js";
+import { scheduleTaskSync } from "../task-records.js";
 import { scheduleProjectSync } from "../project-sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { BackOfficeSyncRounds } from "./sync-rounds.js";
@@ -208,7 +208,8 @@ export async function syncNativeLinks(
     if (!sources.allowed(e)) return undefined;
     if (e.kind === "deadline") return projectsByWorkspace.get(e.projectKey);
     const task = sources.tasks.getTask(e.sourceId);
-    if (task?.sync.orgId !== scope) return undefined;
+    // The firm has the task's record only once its create went through.
+    if (task?.sync.orgId !== scope || !sources.tasks.atFirm(task.id)) return undefined;
     if (task.projectId) {
       const project = sources.projects.linkByWorkspace(task.projectId);
       if (!project || project.orgId !== scope || !project.confirmed || project.state !== "active" || !project.settings.scope.tasks) return undefined;

@@ -8,7 +8,7 @@ import { notePlatformAnswer, notePlatformBusy, platformBusyMs } from "./platform
 import { scheduleFirmHubSync } from "./firm-hub.js";
 import { scheduleOrgPolicySync } from "./org-policy.js";
 import { scheduleProjectSync, setProjectSyncPoked } from "./project-sync.js";
-import { scheduleTaskSync } from "./task-sync.js";
+import { scheduleTaskSync } from "./task-records.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
 import type { ServerConfig } from "./types.js";
 import { pokeWikiSync, setWikiSyncPoked } from "./wiki/sync.js";

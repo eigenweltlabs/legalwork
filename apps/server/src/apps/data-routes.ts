@@ -18,7 +18,7 @@ import { projectFieldLabel } from "../project-schema.js";
 import { readProjectDetails } from "../project-store.js";
 import { addRoute, type RequestContext, type Route } from "../routes/registry.js";
 import { taskStore, type Task, type TaskStatus } from "../task-store.js";
-import { scheduleTaskSync } from "../task-sync.js";
+import { scheduleTaskSync } from "../task-records.js";
 import { connectedTaskOrgId, parseTaskCreate, parseTaskPatch, taskActorOf } from "../tasks-api.js";
 import { beginTaskObservation } from "../time-capture/activity-workday.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";

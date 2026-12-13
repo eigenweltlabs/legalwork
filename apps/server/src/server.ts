@@ -324,15 +324,15 @@ import { isOrgPolicyKey } from "./org-policy-schema.js";
 import {
   EIGENWELT_INTAKE_MAX_UPLOAD_BYTES,
   EIGENWELT_INTAKE_MAX_UPLOAD_FILES,
-  intakeDownloadAttachment,
   intakeListMembers,
   onAccessOutdated,
+  recordDownloadAttachment,
   requireIntakeClient,
 } from "./eigenwelt-intake.js";
 import { parseTaskConflictChoice, taskStore } from "./task-store.js";
 import { startTaskReminderTimer } from "./task-notifications.js";
 import { watchCalendarReminders } from "./calendar/reminder-watch.js";
-import { runTaskSync, scheduleTaskSync, signOutOfFirmTasks, startTaskSyncTimer } from "./task-sync.js";
+import { firmTaskIds, forgetFirmTasks, refreshTaskParts, runTaskSync, scheduleTaskSync, taskSyncStatus, uploadTaskParts } from "./task-records.js";
 import {
   configureProjectSync,
   noteProjectDetailsSaved,
@@ -1431,7 +1431,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     if (!config.readOnly) await Promise.all(config.workspaces.filter(workspace => !config.projectsDirectory || workspace.contentPath).map(workspace => keepProjectStateDownloaded(workspace.path)));
     backgroundStarted = true;
     restartReloadWatchers();
-    for (const start of [() => startTaskSyncTimer(config), () => startProjectSyncTimer(config), () => startSyncEvents(config),
+    for (const start of [() => startProjectSyncTimer(config), () => startSyncEvents(config),
       () => startSandboxSettingsSync(config), () => startTaskReminderTimer(config), () => watchCalendarReminders(config)]) backgroundStops.push(start());
     void scheduleOrgPolicySync(config, { force: true });
     void scheduleFirmHubSync(config, { force: true });
@@ -3427,9 +3427,9 @@ function createRoutes(
         // Every check first, then anything leaves: synced project copies go
         // only once the tasks may go too.
         const directoryPending = await signOutBackOffice(config, { force, apply: false }); lap("back office check");
+        const partsPending = force ? 0 : await uploadTaskParts(config); lap("task parts");
         const projects = await signOutOfFirmProjects(config, { force, apply: false }); lap("projects check");
-        const tasks = await signOutOfFirmTasks(config, { force }); lap("tasks");
-        const pending = directoryPending + (projects.ok ? 0 : projects.pending) + (tasks.ok ? 0 : tasks.pending);
+        const pending = directoryPending + partsPending + (projects.ok ? 0 : projects.pending);
         if (pending > 0) {
           throw new ApiError(
             409,
@@ -3438,7 +3438,11 @@ function createRoutes(
             { pending },
           );
         }
+        const firmOrg = (await readEigenweltConnection(config)).account?.orgId ?? null;
+        const firmTasks = firmOrg ? await firmTaskIds(config, firmOrg) : [];
         await signOutBackOffice(config, { force: true, apply: true, skipSync: true }); lap("back office");
+        // The firm's tasks went with its records: their notes, files and notification state go too.
+        if (firmOrg) await forgetFirmTasks(config, firmOrg, firmTasks);
         await signOutOfFirmProjects(config, { force: true, skipSync: true, lap }); lap("projects");
         await revokeEigenweltConnection(config); lap("revoke");
         await refreshFirmMcp();
@@ -4423,7 +4427,9 @@ function createRoutes(
   addRoute(routes, "GET", "/workspace/:id/tasks/:taskId", "client", async (ctx) => {
     await resolveWorkspace(config, ctx.params.id);
     const store = await taskStore(config);
-    return jsonResponse(store.getDetail(ctx.params.taskId));
+    const detail = store.getDetail(ctx.params.taskId);
+    void refreshTaskParts(config, ctx.params.taskId);
+    return jsonResponse(detail);
   });
 
   addRoute(routes, "PATCH", "/workspace/:id/tasks/:taskId", "client", async (ctx) => {
@@ -4578,8 +4584,7 @@ function createRoutes(
             "This file is still on the platform. Sign in with Eigenwelt to fetch it.",
           );
         }
-        const download = await intakeDownloadAttachment(requireIntakeClient(connection), taskId, attachmentId);
-        bytes = new Uint8Array(download.bytes);
+        bytes = await recordDownloadAttachment(requireIntakeClient(connection), taskId, attachmentId);
         await store.cacheAttachment(taskId, attachmentId, bytes);
       }
       const headers = new Headers();
@@ -4612,25 +4617,6 @@ function createRoutes(
     return jsonResponse({ members: store.listMembers(orgId) });
   });
 
-  // Where the local store stands against the platform (task-sync.ts); POST
-  // runs a round now (the pane's refresh button) and answers with the result.
-  const taskSyncStatus = async () => {
-    const store = await taskStore(config);
-    const { connection, orgId } = await localTaskConnection();
-    const state = orgId ? store.getSyncState(orgId) : null;
-    return {
-      connected: orgId !== null,
-      orgId,
-      accountUserId: connection.account?.userId ?? null,
-      pending: store.outboxSize(),
-      lastSyncAt: state?.lastPullAt ?? null,
-      error: state?.lastError ?? null,
-      // Signed out after a sign-out took the firm's tasks: the pane says so
-      // rather than showing a bare empty list. Nothing about the firm is kept.
-      signedOut: orgId === null && store.signedOutBefore(),
-    };
-  };
-
   // What the app announces about the tasks (task-notifications.ts): every
   // notification noted since the last claim, read against its task as it
   // stands. A claim marks them delivered, so each is shown once, by one
@@ -4645,14 +4631,15 @@ function createRoutes(
 
   addRoute(routes, "GET", "/workspace/:id/task-sync", "client", async (ctx) => {
     await resolveWorkspace(config, ctx.params.id);
-    return jsonResponse(await taskSyncStatus());
+    return jsonResponse(await taskSyncStatus(config));
   });
 
+  // Where the tasks stand against the firm (task-records.ts); POST syncs now (the pane's refresh button).
   addRoute(routes, "POST", "/workspace/:id/task-sync", "client", async (ctx) => {
     ensureWritable(config);
     await resolveWorkspace(config, ctx.params.id);
-    const round = await runTaskSync(config);
-    return jsonResponse({ ...(await taskSyncStatus()), round });
+    await runTaskSync(config);
+    return jsonResponse(await taskSyncStatus(config));
   });
 
   // Synced projects (project-sync.ts). The status reads without the folder,

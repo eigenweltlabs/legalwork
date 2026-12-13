@@ -32,6 +32,12 @@ afterEach(async () => {
   else process.env.EIGENWELT_PLATFORM_URL = originalURL;
 });
 
+/** The firm took the create of record `id`: what a sync round's receipt does. */
+function reachFirm(store: BackOfficeStore, actor: BackOfficeActor, id: string) {
+  store.acknowledgeUploads("firm", actor, store.pending("firm", 100, actor)
+    .filter(entry => entry.change.kind === "record" && BackOfficeRecordSchema.parse(entry.change.data).id === id).map(entry => entry.change.id));
+}
+
 async function fixture(platformURL = "http://127.0.0.1:55499") {
   const root = await mkdtemp(join(tmpdir(), "legalwork-bo-accounts-"));
   const config = backOfficeTestConfig(root, { hostToken: "fixture-host" });
@@ -468,7 +474,7 @@ test("native links survive an unavailable platform, wait for both shared endpoin
   };
   await syncNativeLinks(config, store, "firm", alice);
   expect(sent.at(-1)).toEqual([]);
-  sources.tasks.markSynced(task.id, "firm", new Date().toISOString());
+  reachFirm(store, alice, task.id);
   await syncNativeLinks(config, store, "firm", alice);
   expect(sent.at(-1)?.map(c=>c.stamp)).toEqual([String(stamp)]);
   expect(pending()).toBeNull();
@@ -499,11 +505,13 @@ test.each(["source first", "directory first"])("a local link publishes once both
     sent.push(...changes.map(c=>c.stamp));
     return Response.json({links:sent.length ? [edge] : [],accepted:changes.map(c=>c.stamp)});
   };
+  // The firm lists the task's record once it took it.
+  let taskShared = false;
   const shareDirectory = () => {
-    store.receive("firm",snapshot([original,{...record,ownerId:"alice",revision:1}]),alice);
+    store.receive("firm",snapshot([original,{...record,ownerId:"alice",revision:1},...(taskShared ? [store.raw("firm",task.id)!] : [])]),alice);
     store.db.run("UPDATE bo_first_sync SET confirmed=1 WHERE id=? AND principal=?", [record.id,alice.principalKey!]);
   };
-  const shareTask = () => sources.tasks.markSynced(task.id,"firm",new Date().toISOString());
+  const shareTask = () => { reachFirm(store, alice, task.id); taskShared = true; };
   if(order==="source first") shareTask(); else shareDirectory();
   await syncNativeLinks(config,store,"firm",alice);
   expect(sent).toEqual([]);

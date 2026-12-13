@@ -75,8 +75,6 @@ import {
 } from "./project-sync-store.js";
 import { reviewRunActive } from "./reviews/service.js";
 import { createLocalProjectFolder, registerLocalProject, renameRegisteredWorkspace, unregisterWorkspaces } from "./routes/workspaces.js";
-import { taskStore } from "./task-store.js";
-import { scheduleTaskSync } from "./task-sync.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 import { acknowledgeFirmDataset, newFirmDataset } from "./firm-dataset.js";
@@ -704,9 +702,6 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
   if (origin === "remote") store.ownCopy(workspace.id, remote.id, await canonicalFilePath(remote.layout === 2 ? workspace.path : workspaceContentPath(workspace)));
   if (remote.scope.metadata) await applyRemoteProjectDetails(config, store, link, workspace, remote);
   if (remote.remote && remote.layout !== 2) await applyRemoteFolders(workspace, remote.remote);
-  const tasks = await taskStore(config);
-  tasks.linkRemoteProjectTasks(remote.id, workspace.id);
-  if (remote.scope.tasks) tasks.publishProjectTasks(workspace.id);
   return true;
 }
 
@@ -730,8 +725,6 @@ async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: 
   const settings = pending.some((op) => op.kind === "settings")
     ? link.settings
     : remoteSettings(remote);
-  const tasks = await taskStore(config);
-  if (settings.scope.tasks && !link.settings.scope.tasks) tasks.publishProjectTasks(link.workspaceId);
   if (link.state === "revoked") {
     // Given access again after a while without it (its owner may have stopped
     // syncing it, which empties the firm's copy): what both sides last agreed
@@ -818,7 +811,6 @@ async function localChanges(config: ServerConfig, store: ProjectSyncStore, link:
 /** The project stays here as a local project: nothing about it syncs any more. */
 async function keepAsLocal(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink): Promise<void> {
   const workspace = workspaceOf(config, link.workspaceId);
-  (await taskStore(config)).keepProjectTasksLocal(link.workspaceId);
   (await calendarStore(config)).withdraw(link.workspaceId, true);
   // A member's own folder may be the owner's too (a shared drive): its id is not the member's to clear.
   const ownFolder = link.origin === "local" && link.role !== "owner";
@@ -1347,10 +1339,6 @@ async function runRound(
     signal.throwIfAborted();
     roundStates.set(key, { offline: false, error: null, at: Date.now() });
     if (!local && !only) wholeAt.set(key, Date.now());
-    // Tasks published this round go up with the task sync (which waits for a
-    // project's first upload before sending its tasks); a project that
-    // arrived brings its tasks down with it.
-    if (!uploadOnly && (result.arrived > 0 || (await taskStore(config)).outboxSize() > 0)) scheduleTaskSync(config);
   } catch (error) {
     result.error = messageOf(error);
     roundStates.set(key, { offline: unreachable(error), error: result.error, at: Date.now() });
@@ -1755,7 +1743,6 @@ export async function saveProjectSyncSettings(
     throw new ApiError(409, "project_sync_network_folder", "Files on a network drive are not uploaded: colleagues open them from the same drive.");
   }
   settings = await layoutTwo(workspace) ? { ...settings, scope: layoutTwoScope(settings.scope) } : folderSettings(settings, block);
-  const tasks = await taskStore(config);
   if (!link && store.pendingOffers(orgId).some((offer) => offer.workspaceId === workspace.id)) {
     throw new ApiError(409, "project_sync_offer_pending", "This folder is already a project shared with you: decide first whether to use it as your copy.");
   }
@@ -1782,7 +1769,6 @@ export async function saveProjectSyncSettings(
       report: null,
     });
     store.enqueue(projectId, { kind: "create" });
-    if (settings.scope.tasks) tasks.publishProjectTasks(workspace.id);
   } else {
     store.updateLink(workspace.id, { settings, lastError: null });
     store.enqueue(link.projectId, { kind: "settings", settings: { ...settings, scope: { ...settings.scope, calendar: settings.scope.calendar !== false } },
@@ -1791,8 +1777,6 @@ export async function saveProjectSyncSettings(
       const details = await readProjectDetails(workspace.path);
       store.enqueue(link.projectId, { kind: "personalization", prompt: details.personalizationPrompt ?? "", changedAt: new Date().toISOString() });
     }
-    if (link.settings.scope.tasks && !settings.scope.tasks) tasks.keepProjectTasksLocal(workspace.id);
-    if (!link.settings.scope.tasks && settings.scope.tasks) tasks.publishProjectTasks(workspace.id);
   }
   scheduleProjectSync(config, 500);
   // The project gets its record, if it has none yet; the firm shares it as the project.

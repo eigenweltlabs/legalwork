@@ -1,5 +1,5 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -60,7 +60,6 @@ import { notePlatformBusy } from "./platform-answer-timeout.js";
 import { ReviewStore } from "./reviews/storage.js";
 import { createLocalProjectFolder, moveLocalProjectFolder, registerLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
-import * as taskSync from "./task-sync.js";
 import { withSignOutSync } from "./signout-sync.js";
 import type { RecorderBridge, ServerConfig, WorkspaceInfo } from "./types.js";
 
@@ -82,13 +81,6 @@ afterAll(() => {
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
 });
-beforeEach(() => {
-  // These tests use a fake project platform. Record the handoff to task sync
-  // without starting a real HTTP round after this fixture has been removed.
-  const scheduled = spyOn(taskSync, "scheduleTaskSync").mockImplementation(() => {});
-  cleanups.push(async () => { scheduled.mockRestore(); });
-});
-
 const ALL = { documents: true, notes: true, tasks: true, recordings: false, metadata: true, reviews: true };
 
 /**
@@ -1329,7 +1321,7 @@ describe("project sync between computers", () => {
     expect((await projectSyncOverview(member.config)).states[own.id]).toBe("offered");
     expect((await projectSyncOverview(member.config)).roles?.[own.id]).toBeUndefined();
     expect(projectsOf(member.config).map((workspace) => workspace.id)).toEqual([own.id]);
-    expect(tasks.listOutbox().filter((entry) => entry.taskId === task.id)).toEqual([]);
+    expect(tasks.getTask(task.id)?.sync).toMatchObject({ orgId: null, pending: false });
     await expect(saveProjectSyncSettings(member.config, own, settings())).rejects.toMatchObject({ code: "project_sync_offer_pending" });
 
     // Even a slow cloud/client inspection must finish before the immediate
@@ -1347,7 +1339,7 @@ describe("project sync between computers", () => {
     expect(copy?.path).not.toBe(folderPath);
     expect(copy ? await read(copy, "a.txt") : null).toBe("a");
     expect(await projectSyncStatus(member.config, own)).toMatchObject({ mode: "local", state: "local", offer: null });
-    expect(tasks.listOutbox().filter((entry) => entry.taskId === task.id)).toEqual([]);
+    expect(tasks.getTask(task.id)?.sync).toMatchObject({ orgId: null, pending: false });
   });
 
   test("used as the member's copy, their own folder stays theirs when they are taken off or leave", async () => {
@@ -1422,25 +1414,21 @@ describe("project sync between computers", () => {
     expect(await read(copy, "recordings/2026-09-25-mandantengesprach/transcript.md")).toBe("# Mandantengespräch");
   });
 
-  test("tasks of a local project stay on this computer; turning sync on sends them", async () => {
+  test("a project's sync leaves its tasks where the task directory is: here, while the firm's directory has no tasks", async () => {
     const { platform } = fakeFirm();
     const owner = await machine("user_anna", "Anna");
     const akte = await localProject(owner.config, "Akte");
     const tasks = await taskStore(owner.config);
     const actor = { userId: "user_anna", name: "Anna", email: null };
     const task = tasks.createTask({ title: "Frist prüfen", projectId: akte.id }, actor);
-    expect(tasks.listOutbox().filter((entry) => entry.taskId === task.id)).toEqual([]);
+    expect(tasks.getTask(task.id)?.sync).toMatchObject({ orgId: null, pending: false });
 
     await saveProjectSyncSettings(owner.config, akte, settings());
-    expect(tasks.listOutbox().filter((entry) => entry.taskId === task.id).map((entry) => entry.op.kind)).toEqual(["create"]);
-
-    // Taking tasks out of the scope keeps them here again.
     await runProjectSync(owner.config, { platform });
-    expect(taskSync.scheduleTaskSync).toHaveBeenCalledWith(owner.config);
+    expect(tasks.getTask(task.id)).toMatchObject({ projectId: akte.id, sync: { orgId: null, pending: false } });
     await saveProjectSyncSettings(owner.config, akte, settings({ scope: { ...ALL, tasks: false } }));
-    expect(tasks.getTask(task.id)?.sync.orgId).toBeNull();
     tasks.patchTask(task.id, { title: "Frist prüfen (lokal)" }, actor);
-    expect(tasks.listOutbox().filter((entry) => entry.taskId === task.id)).toEqual([]);
+    expect(tasks.getTask(task.id)).toMatchObject({ title: "Frist prüfen (lokal)", sync: { orgId: null, pending: false } });
   });
 });
 

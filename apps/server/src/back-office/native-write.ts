@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ApiError } from "../errors.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { parseTaskCreate, parseTaskPatch, taskActorOf } from "../tasks-api.js";
-import { scheduleTaskSync } from "../task-sync.js";
+import { scheduleTaskSync } from "../task-records.js";
 import { scheduleProjectSync } from "../project-sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import type { ServerConfig } from "../types.js";

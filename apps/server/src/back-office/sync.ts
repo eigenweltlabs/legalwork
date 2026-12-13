@@ -32,6 +32,7 @@ import { ApiError } from "../errors.js";
 import { projectSyncStore } from "../project-sync-store.js";
 import { acknowledgeFirmDataset, newFirmDataset } from "../firm-dataset.js";
 import type { ServerConfig } from "../types.js";
+import { syncTaskRecords } from "../task-records.js";
 import { BackOfficeSyncRounds } from "./sync-rounds.js";
 import { connectedBackOfficePrincipal, requireBackOfficePrincipal } from "./accounts.js";
 import { backOfficeAuthorKey, backOfficeDirectoryKey, backOfficePrincipalKey } from "./principal.js";
@@ -171,7 +172,7 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
         }
         return;
       }
-      let accepted = false, conflicted = false, supportsNativeLinks = false, pulled = false;
+      let accepted = false, conflicted = false, supportsNativeLinks = false, pulled = false, more = false;
       do {
         // A file field must exist on the platform before its bytes are prepared.
         // Preserve operation order while splitting model changes from record batches.
@@ -222,7 +223,7 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           }, signal);
           const snapshot=result.snapshot;
           supportsNativeLinks = result.nativeLinks;
-          if (result.more) scheduleBackOfficeSync(config);
+          if (result.more) { more = true; scheduleBackOfficeSync(config); }
           if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields) break;
           // A whole listing from before what this computer holds: the server went back (a restored
           // backup). Nothing it lacks is deleted here, and newer versions go back to it.
@@ -246,6 +247,8 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
       if (staged || pulled || before.cursor !== store.syncState(scope, actor).cursor) void syncProjectRecords(config).catch(() => undefined);
       retryDelay.delete(config.configPath ?? "default");
       if (supportsNativeLinks) scheduleNativeLinkSync(config,store,scope,actor);
+      // Tasks: their parts, arrivals and what moves into the firm's directory (task-records.ts).
+      void syncTaskRecords(config, { complete: !more }).catch(error => console.warn("[tasks] Task sync failed", error instanceof Error ? error.message : "unknown error"));
       const after = store.syncState(scope, actor);
       if (accepted || staged || pulled || before.cursor !== after.cursor || before.pending !== after.pending ||
           listFieldsBefore !== store.supportsOrderedListFields(scope) || before.enabled !== after.enabled || before.error !== after.error || replicaBefore !== store.replicaId(scope))

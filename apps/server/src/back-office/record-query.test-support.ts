@@ -27,7 +27,7 @@ import {
   type BackOfficeValue,
 } from "./schema.js";
 import type { BackOfficeActor } from "./schema.js";
-import type { BackOfficeStore } from "./store.js";
+import { PROJECT_CONTENT_TYPES, type BackOfficeStore } from "./store.js";
 
 export type Random = () => number;
 /** A seeded generator (mulberry32). */
@@ -228,5 +228,6 @@ export async function allPages(input: BackOfficeRecordQueryInput, ask: (input: B
 
 /** Every record this reader may read, type by type (store.records reads one type: no code reads a whole directory at once). */
 export function everyRecord(store: Pick<BackOfficeStore, "model" | "records">, scope: string, actor: BackOfficeActor, archived = false) {
-  return store.model(scope).objects.flatMap(object => store.records(scope, actor, object.id, archived));
+  // Tasks and calendar entries are the app's content, not directory records.
+  return store.model(scope).objects.filter(object => !PROJECT_CONTENT_TYPES.includes(object.id)).flatMap(object => store.records(scope, actor, object.id, archived));
 }
