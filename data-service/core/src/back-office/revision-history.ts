@@ -47,7 +47,7 @@ const StreamSchema = z.object({
 const PendingSchema = z.object({
   id: z.coerce.number().int().positive().safe(),
   org_id: z.string(),
-  entity_type: z.enum(["record", "model", "file", "proposal", "policy"]),
+  entity_type: z.enum(["record", "model", "file", "proposal", "policy", "directory"]),
   entity_id: z.string(),
   previous_data: z.json().nullable(),
   next_data: z.json().nullable(),
@@ -148,6 +148,14 @@ const root = (stream: Stream): BackOfficeAuditHead => ({
   hash: BACK_OFFICE_AUDIT_GENESIS,
 });
 
+/**
+ * Rows still in the signed history: a record (or a record's file) without a release row (migrations/0014).
+ * A release row exists only beside the signed release entry that ended the record's signed states, or for
+ * a record never signed; so a release row forged for a record still signed leaves its signed state without
+ * a row, and the projection fails.
+ */
+const signed = (row: "r" | "f", recordId: "id" | "record_id") =>
+  sql.raw(`NOT EXISTS (SELECT 1 FROM back_office_history_releases h WHERE h.org_id = ${row}.org_id AND h.record_id = ${row}.${recordId})`);
 async function current(tx: Tx, orgId: string, only?: Map<string, string[]>) {
   const ids = (kind: string) =>
     only
@@ -156,8 +164,8 @@ async function current(tx: Tx, orgId: string, only?: Map<string, string[]>) {
   const include = (kind: string) => !only || only.has(kind);
   const result = await tx.execute(sql`
     SELECT 'model' AS kind,'model' AS target,to_jsonb(m)-'org_id' AS data FROM back_office_models m WHERE org_id=${orgId} AND ${include("model")}
-    UNION ALL SELECT 'record',id::text,to_jsonb(r)-'org_id' FROM back_office_records r WHERE org_id=${orgId} ${ids("record")}
-    UNION ALL SELECT 'file',id::text,to_jsonb(f)-'org_id' FROM back_office_files f WHERE org_id=${orgId} ${ids("file")}
+    UNION ALL SELECT 'record',id::text,to_jsonb(r)-'org_id' FROM back_office_records r WHERE org_id=${orgId} AND ${signed("r", "id")} ${ids("record")}
+    UNION ALL SELECT 'file',id::text,to_jsonb(f)-'org_id' FROM back_office_files f WHERE org_id=${orgId} AND ${signed("f", "record_id")} ${ids("file")}
     UNION ALL SELECT 'proposal',id::text,to_jsonb(o)-'org_id' FROM back_office_operations o WHERE org_id=${orgId} ${ids("proposal")}
     UNION ALL SELECT 'policy','permissions',COALESCE((SELECT jsonb_object_agg(entry.key,entry.value) FROM org_policies p CROSS JOIN LATERAL jsonb_each(p.entries) entry WHERE p.org_id=${orgId} AND (entry.key LIKE 'backOffice.%' OR entry.key = 'records.sync')),'{}'::jsonb) WHERE ${include("policy")}`);
   return result.rows.map((row) =>
@@ -225,8 +233,8 @@ async function assertProjection(
   const versions = (
     await tx.execute(sql`
     SELECT 'model' AS kind,'model' AS target,xmin::text||':'||ctid::text AS version FROM back_office_models WHERE org_id=${org}
-    UNION ALL SELECT 'record',id::text,xmin::text||':'||ctid::text FROM back_office_records WHERE org_id=${org}
-    UNION ALL SELECT 'file',id::text,xmin::text||':'||ctid::text FROM back_office_files WHERE org_id=${org}
+    UNION ALL SELECT 'record',id::text,xmin::text||':'||ctid::text FROM back_office_records r WHERE org_id=${org} AND ${signed("r", "id")}
+    UNION ALL SELECT 'file',id::text,xmin::text||':'||ctid::text FROM back_office_files f WHERE org_id=${org} AND ${signed("f", "record_id")}
     UNION ALL SELECT 'proposal',id::text,xmin::text||':'||ctid::text FROM back_office_operations WHERE org_id=${org}
     UNION ALL SELECT 'policy','permissions',COALESCE((SELECT xmin::text||':'||ctid::text FROM org_policies WHERE org_id=${org}),'absent')`)
   ).rows;

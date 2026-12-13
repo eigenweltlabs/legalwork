@@ -710,6 +710,18 @@ export const backOfficeContainerMoves = pgTable("back_office_container_moves", {
 export const backOfficeBackfills = pgTable("back_office_backfills", {
   orgId: text("org_id").notNull(), name: text("name").notNull(), doneAt: timestamp("done_at", { withTimezone: true }).notNull().defaultNow(),
 }, t => [primaryKey({ columns: [t.orgId, t.name] }), ...rowSecurityPolicies("back_office_backfills")]).enableRLS();
+/** A record out of the signed history, with its files (migrations/0014): written once, at its first write since. */
+export const backOfficeHistoryReleases = pgTable("back_office_history_releases", {
+  orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.recordId] }), ...rowSecurityPolicies("back_office_history_releases")]).enableRLS();
+/** A released record's plain versions, each insert and update (migrations/0014). */
+export const backOfficeRecordVersions = pgTable("back_office_record_versions", {
+  orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), version: integer("version").notNull(),
+  recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(), actor: jsonb("actor").notNull(),
+  action: text("action").notNull(), data: jsonb("data").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.recordId, t.version] }),
+  foreignKey({ columns: [t.orgId, t.recordId], foreignColumns: [backOfficeRecords.orgId, backOfficeRecords.id] }).onDelete("cascade"),
+  ...rowSecurityPolicies("back_office_record_versions")]).enableRLS();
 
 export const nativeRecordLinks = pgTable("native_record_links", {
   present: boolean("present").notNull().default(true), generation: uuid("generation"),
