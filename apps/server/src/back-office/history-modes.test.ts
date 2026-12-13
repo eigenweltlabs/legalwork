@@ -1,0 +1,247 @@
+import { afterEach, expect, test } from "bun:test";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { openSqlite, type SqliteHandle } from "../runtime-db.js";
+import { BackOfficeStore } from "./store.js";
+import { memoryBackOfficeAuditStorage, openBackOfficeAuditStorage } from "./audit-storage.js";
+import { localBackOfficeHistoryPage } from "./history.js";
+import {
+  BACK_OFFICE_BUILT_IN_SINCE, BACK_OFFICE_ERASED, BACK_OFFICE_HISTORY, BackOfficeFileSchema, BackOfficeRecordSchema, defaultBackOfficeModel,
+  type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSnapshot,
+} from "./schema.js";
+
+const owner: BackOfficeActor = { userId: "local", model: true, edit: true, finance: true };
+const fixture = new URL("./fixtures/before-history-modes/", import.meta.url);
+const PERSON = "11111111-1111-4111-8111-111111111111", TASK = "22222222-2222-4222-8222-222222222222";
+const stores: BackOfficeStore[] = [];
+const directories: string[] = [];
+afterEach(async () => {
+  for (const store of stores.splice(0)) store.close();
+  for (const root of directories.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+/** The fixture's database, made by the code before migration 6 (a person and a task, each written twice), and its audit directory. */
+async function before() {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-history-modes-"));
+  directories.push(root);
+  await cp(new URL("audit", fixture), join(root, "audit"), { recursive: true });
+  const db = await openSqlite(join(root, "runtime.sqlite"));
+  db.exec(await readFile(new URL("runtime.sql", fixture), "utf8"));
+  db.close();
+  return root;
+}
+async function open(root: string) {
+  const store = new BackOfficeStore(await openSqlite(join(root, "runtime.sqlite")), await openBackOfficeAuditStorage(join(root, "audit"), true));
+  stores.push(store);
+  return store;
+}
+const rows = (db: SqliteHandle, sql: string, params: string[] = []) => db.all(sql, params).map(row => ({ ...row }));
+const triggers = (db: SqliteHandle) => Object.fromEntries(db.all("SELECT name,sql FROM sqlite_master WHERE type='trigger'").map(row => [String(row.name), String(row.sql)]));
+/** Entries of the active history as their actions, oldest first. */
+const actions = (store: BackOfficeStore, scope: string) => store.journal.evidence(scope).entries.map(entry => `${entry.payload.entityType}:${entry.payload.entityId}:${entry.payload.action}`);
+
+test("a database made before migration 6 verifies its signed history unchanged after it", async () => {
+  const root = await before();
+  const raw = await openSqlite(join(root, "runtime.sqlite"));
+  const entries = rows(raw, "SELECT * FROM bo_journal_entries ORDER BY rowid"), old = triggers(raw);
+  raw.close();
+  const store = await open(root);
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+  expect(rows(store.db, "SELECT * FROM bo_journal_entries ORDER BY rowid")).toEqual(entries);
+  // The fixture's person is made up (os:1000:demo), signed into its entries.
+  expect(new Set(store.journal.evidence("local").entries.flatMap(entry => entry.payload.actor.kind === "user" ? [`${entry.payload.actor.id}|${entry.payload.actor.name}`] : []))).toEqual(new Set(["os:1000:demo|demo"]));
+  expect(store.db.get("SELECT version FROM bo_migrations WHERE version=6")).toBeTruthy();
+  // Only the captures of records and files changed, each for its successor.
+  const now = triggers(store.db);
+  const gone = Object.keys(old).filter(name => !(name in now)), added = Object.keys(now).filter(name => !(name in old));
+  expect(gone.sort()).toEqual(["bo_files_journal_capture_DELETE", "bo_files_journal_capture_INSERT", "bo_files_journal_capture_UPDATE",
+    "bo_records_journal_capture_DELETE", "bo_records_journal_capture_INSERT", "bo_records_journal_capture_UPDATE"]);
+  expect(added.sort()).toEqual(["bo_files_history_capture_DELETE", "bo_files_history_capture_INSERT", "bo_files_history_capture_UPDATE",
+    "bo_history_releases_guard_DELETE", "bo_history_releases_guard_INSERT", "bo_history_releases_guard_UPDATE",
+    "bo_records_history_capture_DELETE", "bo_records_history_capture_INSERT", "bo_records_history_capture_UPDATE"]);
+  for (const name of Object.keys(old)) if (name in now) expect(now[name]).toBe(old[name]);
+
+  // Release on first write: the task (signed so far) leaves with one signed entry, then keeps versions; the person stays signed.
+  const signed = actions(store, "local").length;
+  const task = store.raw("local", TASK), person = store.raw("local", PERSON);
+  store.saveRecord("local", owner, { id: TASK, objectId: "tasks", revision: task?.revision ?? 0, values: { name: "Synthetic task, third" } });
+  store.saveRecord("local", owner, { id: TASK, objectId: "tasks", revision: (task?.revision ?? 0) + 1, values: { name: "Synthetic task, fourth" } });
+  store.saveRecord("local", owner, { id: PERSON, objectId: "people", revision: person?.revision ?? 0, values: { name: "Synthetic client AG" } });
+  expect(actions(store, "local").slice(signed)).toEqual([`record:${TASK}:history.release`, `record:${PERSON}:record.update`]);
+  expect(store.versions("local", TASK).map(version => version.data)).toMatchObject([{ values: { name: "Synthetic task, third" } }, { values: { name: "Synthetic task, fourth" } }]);
+  // Its history: the versions, newest first, then its signed entries ending with the release.
+  const items = localBackOfficeHistoryPage(store, "local", owner, { type: "record", id: TASK }).items;
+  expect(items.map(item => [item.source, item.action])).toEqual([["versions", "record.write"], ["versions", "record.write"],
+    ["signed", "history.release"], ["signed", "record.update"], ["signed", "record.create"]]);
+  expect(items[0].proof).toBeNull();
+
+  // The next start verifies everything from the root.
+  store.close();
+  stores.splice(stores.indexOf(store), 1);
+  expect((await open(root)).checkIntegrity().locallyVerified).toBe(true);
+});
+
+/** The pending rows a capture writes for these statements, with its triggers (`sql`) on otherwise bare tables. */
+async function pendingRows(sql: string[], statements: string[]) {
+  const db = await openSqlite(":memory:");
+  db.exec(`CREATE TABLE bo_models (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE bo_records (scope TEXT NOT NULL, id TEXT NOT NULL, object_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
+    CREATE TABLE bo_files (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
+    CREATE TABLE bo_journal_context (id INTEGER PRIMARY KEY CHECK(id=1), actor TEXT NOT NULL, action TEXT NOT NULL);
+    CREATE TABLE bo_journal_pending (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, before_data TEXT, after_data TEXT, actor TEXT NOT NULL, action TEXT NOT NULL, model_revision INTEGER NOT NULL);
+    CREATE TABLE bo_history_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(scope,id));
+    CREATE TABLE bo_history_changed (scope TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(scope,id));
+    CREATE TABLE bo_record_versions (scope TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, recorded_at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id,version));`);
+  for (const trigger of sql) db.exec(trigger);
+  db.run("INSERT INTO bo_models VALUES('local',?)", [JSON.stringify(defaultBackOfficeModel())]);
+  db.run("INSERT INTO bo_journal_context VALUES(1,'{\"id\":\"someone\"}','record.write')");
+  for (const statement of statements) db.exec(statement);
+  const result = rows(db, "SELECT * FROM bo_journal_pending ORDER BY seq");
+  db.close();
+  return result;
+}
+
+test("signed types are captured as before: the same pending rows for every signed table and operation", async () => {
+  const root = await before();
+  const raw = await openSqlite(join(root, "runtime.sqlite"));
+  const old = triggers(raw);
+  raw.close();
+  const store = await open(root), now = triggers(store.db);
+  // The other tables' captures are unchanged (above); records and files of signed types write what the old captures wrote.
+  const captures = (all: Record<string, string>, kind: string) => Object.entries(all).filter(([name]) => /^bo_(records|files)_/.test(name) && name.includes(kind)).map(([, sql]) => sql);
+  const person = (name: string) => JSON.stringify({ id: PERSON, objectId: "people", values: { name } });
+  const file = (name: string, recordId: string) => JSON.stringify({ id: "33333333-3333-4333-8333-333333333333", recordId, name });
+  const statements = [
+    `INSERT INTO bo_records VALUES('local','${PERSON}','people','${person("A")}')`,
+    `UPDATE bo_records SET data='${person("B")}' WHERE id='${PERSON}'`,
+    `UPDATE bo_records SET data='${person("B")}' WHERE id='${PERSON}'`,
+    `INSERT INTO bo_files VALUES('local','33333333-3333-4333-8333-333333333333','${file("a.pdf", PERSON)}')`,
+    `UPDATE bo_files SET data='${file("b.pdf", PERSON)}'`,
+    `INSERT INTO bo_files VALUES('local','44444444-4444-4444-8444-444444444444','${file("c.pdf", randomUUID())}')`,
+    `DELETE FROM bo_files`,
+    `DELETE FROM bo_records`,
+  ];
+  const expected = await pendingRows(captures(old, "_journal_capture_"), statements);
+  expect(expected.length).toBe(8);
+  expect(await pendingRows(captures(now, "_history_capture_"), statements)).toEqual(expected);
+});
+
+test("the history list in SQL is the contract's", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  const sql = String(store.db.get("SELECT sql FROM sqlite_master WHERE name='bo_records_history_capture_INSERT'")?.sql);
+  const since = Object.fromEntries([...sql.matchAll(/WHEN '(\w+)' THEN (\d+)/g)].map(match => [match[1], Number(match[2])]));
+  expect(since).toEqual(Object.fromEntries(Object.keys(BACK_OFFICE_HISTORY).map(id => [id, BACK_OFFICE_BUILT_IN_SINCE[id]])));
+  expect(sql).toContain("WHEN 'reviewRuns' THEN 'none' ELSE 'versions'");
+  expect(Object.entries(BACK_OFFICE_HISTORY).filter(([, mode]) => mode === "none").map(([id]) => id)).toEqual(["reviewRuns"]);
+});
+
+test("an unknown trigger still blocks, also an old capture after migration 6, and an older desktop finds the triggers changed", async () => {
+  const root = await before();
+  const store = await open(root);
+  store.db.exec("CREATE TRIGGER bo_records_journal_capture_INSERT AFTER INSERT ON bo_records BEGIN SELECT 1; END;");
+  expect(() => store.checkIntegrity()).toThrow("Unexpected Back Office audit security trigger");
+  store.db.exec("DROP TRIGGER bo_records_journal_capture_INSERT; CREATE TRIGGER bo_records_extra AFTER INSERT ON bo_records BEGIN SELECT 1; END;");
+  expect(() => store.checkIntegrity()).toThrow("Unexpected Back Office audit security trigger");
+  store.db.exec("DROP TRIGGER bo_records_extra");
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+  store.close();
+  stores.splice(0);
+  // Code that knows no migration 6 expects the old captures: it blocks Back Office.
+  const raw = await openSqlite(join(root, "runtime.sqlite"));
+  raw.run("DELETE FROM bo_migrations WHERE version=6");
+  raw.close();
+  expect(open(root)).rejects.toThrow("Back Office audit security triggers were changed or removed. Further changes are blocked.");
+});
+
+test("a forged release row fails verification, and a signed type is never released", async () => {
+  const root = await before();
+  const store = await open(root);
+  const forge = (id: string) => {
+    store.db.run("INSERT INTO bo_journal_context VALUES(1,'{}','forged')");
+    try { store.db.run("INSERT INTO bo_history_releases(scope,id) VALUES('local',?)", [id]); } finally { store.db.run("DELETE FROM bo_journal_context"); }
+  };
+  expect(() => store.db.run("INSERT INTO bo_history_releases(scope,id) VALUES('local',?)", [TASK])).toThrow("audited transaction");
+  expect(() => forge(PERSON)).toThrow("Only a record of a type without signed history leaves it");
+  // The task is still signed: a release row without its release entry takes an expected row out of the projection.
+  forge(TASK);
+  expect(() => store.checkIntegrity()).toThrow("differ from their recorded history");
+  store.close();
+  stores.splice(0);
+  expect(open(root)).rejects.toThrow();
+  const raw = await openSqlite(join(root, "runtime.sqlite"));
+  expect(() => raw.run("DELETE FROM bo_history_releases")).toThrow("append-only");
+  expect(() => raw.run("UPDATE bo_history_releases SET id=id")).toThrow("append-only");
+  raw.close();
+});
+
+test("a new plain record is released at its insert: no signed entry, its files leave with it, versions only", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  store.model("local");
+  const signed = actions(store, "local").length;
+  const id = randomUUID();
+  // A file uploaded ahead of its record is signed, then leaves with the record.
+  const file = BackOfficeFileSchema.parse({ id: randomUUID(), recordId: id, fieldId: "attachments", name: "Synthetic.pdf", contentType: "application/pdf", size: 3, sha256: "a".repeat(64) });
+  store.prepareFileManifest("local", owner, file);
+  store.saveRecord("local", owner, { id, create: true, objectId: "tasks", revision: 0, values: { name: "Synthetic" } });
+  expect(actions(store, "local").slice(signed)).toEqual([`file:${file.id}:file.prepare`, `file:${file.id}:history.release`]);
+  expect(store.versions("local", id)).toHaveLength(1);
+  expect(store.db.get("SELECT 1 FROM bo_record_index WHERE record_id=?", [id])).toBeTruthy();
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
+
+test("erase in this computer's directory leaves a tombstone, one signed entry without content and only its version", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  const task = store.saveRecord("local", owner, { objectId: "tasks", revision: 0, values: { name: "Synthetic secret", description: "Do not keep" } });
+  store.saveRecord("local", owner, { id: task.id, objectId: "tasks", revision: task.revision, values: { name: "Synthetic secret, later" } });
+  const person = store.saveRecord("local", owner, { objectId: "people", revision: 0, values: { name: "Synthetic person" } });
+  expect(store.eraseRefusal("local", owner, person, false)?.message).toBe("Only a private record without signed history can be erased.");
+  expect(store.eraseRefusal("local", owner, task, false)).toBeNull();
+  expect(store.eraseRefusal("local", { ...owner, userId: "someone" }, task, false)?.status).toBe(403);
+  const erased = store.erase("local", owner, task.id);
+  expect(erased).toMatchObject({ values: { name: "Erased" }, revision: task.revision + 2 });
+  expect(erased.archivedAt).toBeTruthy();
+  expect(store.versions("local", task.id).map(version => version.data)).toEqual([JSON.parse(String(store.db.get("SELECT data FROM bo_records WHERE id=?", [task.id])?.data))]);
+  const erase = store.journal.evidence("local").entries.find(entry => entry.payload.entityId === `erase:${task.id}`);
+  expect(erase?.payload).toMatchObject({ entityType: "directory", action: "record.erase", before: null, after: { by: expect.any(String) } });
+  expect(JSON.stringify(store.journal.evidence("local").entries.map(entry => entry.payload))).not.toContain("Synthetic secret");
+  expect(localBackOfficeHistoryPage(store, "local", owner, { type: "record", id: task.id }).items.map(item => item.source)).toEqual(["versions"]);
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
+
+const firmActor: BackOfficeActor = { userId: "lawyer", model: false, edit: true, finance: false };
+const snapshot = (model: BackOfficeModel, records: BackOfficeRecord[], cursor: number, conflicts: BackOfficeSnapshot["conflicts"] = []): BackOfficeSnapshot =>
+  ({ protocol: 1, model, records, views: [], cursor, accepted: [], conflicts });
+
+test("erase in a firm's directory: the firm's tombstone, this computer's signed entries of it shredded, an erased change never sent again", async () => {
+  const storage = memoryBackOfficeAuditStorage();
+  const store = new BackOfficeStore(await openSqlite(":memory:"), storage);
+  stores.push(store);
+  // Before step 10 the firm's tasks were signed here: a model whose template is before tasks.
+  const model = defaultBackOfficeModel(10), signedModel = { ...model, templateVersion: 9 };
+  const task = BackOfficeRecordSchema.parse({ id: randomUUID(), objectId: "tasks", values: { name: "Synthetic firm task" }, revision: 1, schemaRevision: model.revision,
+    ownerId: "lawyer", access: "org", members: [], archivedAt: null, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() });
+  store.receive("firm", snapshot(signedModel, [task], 1), firmActor);
+  expect(actions(store, "firm")).toContain(`record:${task.id}:record.create`);
+  store.receive("firm", snapshot(model, [task], 2), firmActor);
+  const stream = String(store.db.get("SELECT stream_id FROM bo_journal_active WHERE scope='firm'")?.stream_id);
+
+  // A queued change the firm refuses as erased goes, and never again.
+  store.saveRecord("firm", firmActor, { id: task.id, objectId: "tasks", revision: 1, values: { name: "Synthetic, mine" } });
+  const [queued] = store.pending("firm", 100, firmActor);
+  store.receive("firm", snapshot(model, [task], 3, [{ id: queued.change.id, message: BACK_OFFICE_ERASED }]), firmActor);
+  expect(store.pending("firm", 100, firmActor)).toEqual([]);
+
+  const at = new Date().toISOString();
+  const tombstone = { ...task, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at };
+  expect(store.erase("firm", firmActor, task.id, tombstone)).toMatchObject({ values: { name: "Erased" }, revision: 2 });
+  expect(storage.key(stream)).toBeNull();
+  expect(store.db.get("SELECT stream_id FROM bo_journal_active WHERE scope='firm'")?.stream_id).not.toBe(stream);
+  expect(JSON.stringify(store.journal.evidence("firm").entries.map(entry => entry.payload))).not.toContain("Synthetic");
+  expect(store.versions("firm", task.id).map(version => version.data)).toMatchObject([{ values: { name: "Erased" } }]);
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
