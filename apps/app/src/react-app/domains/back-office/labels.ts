@@ -51,6 +51,14 @@ const objectLabels = (language?: Language): Record<string, { label: string; plur
     label: t("back_office.invoices.singular", language),
     plural: t("back_office.invoices.plural", language),
   },
+  notes: {
+    label: t("back_office.notes.singular", language),
+    plural: t("back_office.notes.plural", language),
+  },
+  reviews: {
+    label: t("back_office.reviews.singular", language),
+    plural: t("back_office.reviews.plural", language),
+  },
   // Kept under the name of the former Deadlines table (Back Office > More > Deadlines).
   calendarEntries: {
     label: t("calendar.deadline", language),
@@ -250,10 +258,16 @@ const calendarOptionKeys: Record<string, string> = {
   "Manual": "calendar.manual", "Imported": "calendar.imported", "Calculated": "calendar.calculated",
 };
 const calendarFields = new Set(defaults.find(object => object.id === "calendarEntries")?.fields.filter(field => field.options.length) ?? []);
+/** A Tabular Review's status, as its screen names it. */
+const reviewOptionKeys: Record<string, string> = {
+  "Draft": "review.draft", "Running": "review.running", "Complete": "review.complete", "Needs review": "review.needs_review",
+  "Cancelled": "review.cancelled", "Interrupted": "review.interrupted",
+};
+const reviewStatus = defaults.find(object => object.id === "reviews")?.fields.find(field => field.id === "status");
 export function backOfficeOptionLabel(field: BackOfficeField, value: string): string {
   const baseline = defaultFields.find(item => item.id === field.id && item.type === field.type &&
     shippedFieldLabel(field, item) && item.options.length === field.options.length && item.options.every((option, index) => option === field.options[index]));
-  const key = baseline && (calendarFields.has(baseline) ? calendarOptionKeys[value] : optionTranslationKeys[value]);
+  const key = baseline && (calendarFields.has(baseline) ? calendarOptionKeys[value] : baseline === reviewStatus ? reviewOptionKeys[value] : optionTranslationKeys[value]);
   return key ? t(key) : value;
 }
 

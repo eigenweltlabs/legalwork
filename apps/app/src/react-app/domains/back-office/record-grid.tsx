@@ -82,6 +82,8 @@ const defaults: Record<string, string[]> = {
   tasks: ["name", "status", "priority", "dueDate", "assignee", "matters", "clients", "people", "companies", "tags"],
   // As the former Deadlines table, with the entry's kind and project, its Linked column now the four link fields.
   calendarEntries: ["name", "kind", "status", "day", "assignee", "project", "matters", "clients", "people", "companies"],
+  notes: ["name", "project"],
+  reviews: ["name", "status", "documentCount", "columnCount", "project"],
   matters: [
     "name",
     "fileNumber",

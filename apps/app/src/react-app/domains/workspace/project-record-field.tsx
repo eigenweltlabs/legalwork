@@ -48,7 +48,7 @@ export function ProjectRecordScope({ client, source, children }: { client?: Lega
 }
 
 export function projectReferenceObjects(data: ReturnType<typeof useProjectBackOffice>["data"]) {
-  return data?.model.objects.filter(object => !object.archived && !isInternalBackOfficeObject(object.id) && (data.permissions.finance || !["feeAgreements", "billingItems", "invoices"].includes(object.id))).map(displayBackOfficeObject) ?? [];
+  return data?.model.objects.filter(object => !object.archived && !isInternalBackOfficeObject(object.id, data.model) && (data.permissions.finance || !["feeAgreements", "billingItems", "invoices"].includes(object.id))).map(displayBackOfficeObject) ?? [];
 }
 
 type RecordField = Extract<ProjectField, { type: "backoffice" }>;

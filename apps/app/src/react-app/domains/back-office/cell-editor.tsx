@@ -64,7 +64,7 @@ function QueriedChoices({ source, ...props }: CellEditorProps & { source: Record
   const searched = useDebounced(search.trim());
   const { model, permissions } = source.directory;
   const types = props.field.target === allRecordsTarget
-    ? model.objects.filter(object => !object.archived && !isInternalBackOfficeObject(object.id) && linkTargetAllowed(props.field, object.id) && (permissions.finance || !BILLING_OBJECTS.includes(object.id)) && (!type || object.id === type)).map(object => object.id)
+    ? model.objects.filter(object => !object.archived && !isInternalBackOfficeObject(object.id, model) && linkTargetAllowed(props.field, object.id) && (permissions.finance || !BILLING_OBJECTS.includes(object.id)) && (!type || object.id === type)).map(object => object.id)
     : [props.field.target ?? ""];
   // A project's selectable records: only those its field's rules allow (checked here again, as the project does).
   const rules = props.creationFilters?.conditions.length ? props.creationFilters : null;
@@ -167,7 +167,7 @@ function EditorBody({
   let options: { id: string; label: string; subtitle?: string }[];
   if (field.type === "relation") {
     const available = [...new Map([...created.filter(item => item.replica === creation?.state.permissions.replicaId).map(item => item.record), ...records].map(item => [item.id, item])).values()]
-      .filter(item => (polymorphic ? !item.objectId.startsWith("@") && !isInternalBackOfficeObject(item.objectId) && linkTargetAllowed(field, item.objectId) && (!targetType || item.objectId === targetType) : item.objectId === field.target) && !item.archivedAt && (!allowedRelationIds || allowedRelationIds.includes(item.id)));
+      .filter(item => (polymorphic ? !item.objectId.startsWith("@") && !isInternalBackOfficeObject(item.objectId, creation?.state.model) && linkTargetAllowed(field, item.objectId) && (!targetType || item.objectId === targetType) : item.objectId === field.target) && !item.archivedAt && (!allowedRelationIds || allowedRelationIds.includes(item.id)));
     options = relationPickerOptions(available, onQuery && !matchWords ? "" : query, field.target === "matters" ? projectScope : undefined, linked ?? creation?.state.records)
       .map(({ record, subtitle }) => ({ id: record.id, label: String(record.values.name ?? ""), subtitle:polymorphic ? creation?.state.model.objects.find(o=>o.id===record.objectId)?.label : subtitle }))
       .sort((a, b) => {

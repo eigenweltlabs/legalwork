@@ -47,6 +47,7 @@ import {
   validateBackOfficeValues,
   isInternalBackOfficeObject,
   BACK_OFFICE_CALENDAR_SCREEN_FIELDS,
+  BACK_OFFICE_ITEM_SCREEN_FIELDS,
   BACK_OFFICE_PLUMBING_FIELDS,
   BACK_OFFICE_TASK_SCREEN_FIELDS,
 } from "@legalwork/types/back-office";
@@ -63,6 +64,7 @@ import { RecordDetail } from "./record-detail";
 import { creatableRecordObject } from "./record-creation-values";
 import { ModelEditor } from "./model-editor";
 import { MovedObjectsNotice } from "./moved-objects-notice";
+import { ProjectItemLinks } from "./project-item-links";
 import {
   DirectoryDialog,
   DirectoryDialogContainer,
@@ -106,11 +108,14 @@ function withoutEmptyScreenFields(object: BackOfficeObject, record: BackOfficeRe
   const fields = Object.hasOwn(WHEN_SET, object.id) ? WHEN_SET[object.id] : [];
   return { ...object, fields: object.fields.filter(field => !fields.includes(field.id) || !empty(record.values[field.id])) };
 }
-/** Tasks and calendar entries: any member writes them, through their own screens' stores, never shared by hand. */
-const memberWritten = (objectId: string) => objectId === "tasks" || objectId === "calendarEntries";
-/** What the Tasks screen or the Calendar writes: shown, not changed in Back Office. */
+/** A project's notes and Tabular Reviews: made, archived and restored in their project only. */
+const projectItem = (objectId: string) => objectId === "notes" || objectId === "reviews";
+/** Tasks, calendar entries, notes and reviews: any member writes them, through their own screens' stores, never shared by hand. */
+const memberWritten = (objectId: string) => objectId === "tasks" || objectId === "calendarEntries" || projectItem(objectId);
+/** What the Tasks screen, the Calendar or a project writes: shown, not changed in Back Office. */
 const screenFields = (objectId: string) =>
-  objectId === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : objectId === "calendarEntries" ? [...BACK_OFFICE_CALENDAR_SCREEN_FIELDS] : undefined;
+  objectId === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : objectId === "calendarEntries" ? [...BACK_OFFICE_CALENDAR_SCREEN_FIELDS]
+    : projectItem(objectId) ? [...BACK_OFFICE_ITEM_SCREEN_FIELDS[objectId]] : undefined;
 
 /** The time entries of an invoice, a page at a time (Show more). */
 function InvoicedEntries({ source, invoice, onOpen }: { source: RecordSource; invoice: BackOfficeRecord; onOpen: (record: BackOfficeRecord) => void }) {
@@ -273,7 +278,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     (object) =>
       object.id === selected &&
       !object.archived &&
-      !isInternalBackOfficeObject(object.id),
+      !isInternalBackOfficeObject(object.id, data?.model),
   );
   const object = useMemo(() => rawObject && offeredObject(displayBackOfficeObject(rawObject)), [rawObject, locale]);
   const tabTitle = selected === "data-model" ? t("back_office.data_model") : object?.plural;
@@ -298,7 +303,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     detailObject = data?.model.objects.find(
       (object) =>
         object.id === detail?.objectId &&
-        !isInternalBackOfficeObject(object.id),
+        !isInternalBackOfficeObject(object.id, data?.model),
     );
   const billingTarget = detail?.objectId === "matters" ? "matter" : detail?.objectId === "clients" ? "client" : undefined;
   const timeTracking = useQuery(timeTrackingProfile(billingTarget || billingSettings ? client : null));
@@ -569,7 +574,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 .filter(
                   (object) =>
                     !object.archived &&
-                    !isInternalBackOfficeObject(object.id) &&
+                    !isInternalBackOfficeObject(object.id, data?.model) &&
                     !primaryObjectIcons.has(object.id),
                 )
                 .map((object) => (
@@ -648,8 +653,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   {object.plural}
                 </h1>
                 <div className="bo-object-actions">
-                  {/* A project's record comes with its project, a calendar entry is made in the project's Calendar. */}
-                  {object.id !== "projects" && object.id !== "calendarEntries" && <Button
+                  {/* A project's record comes with its project, a calendar entry is made in the project's Calendar, a note or review in its project. */}
+                  {object.id !== "projects" && object.id !== "calendarEntries" && !projectItem(object.id) && <Button
                     size="sm"
                     variant="solid"
                     color="accent"
@@ -719,7 +724,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 onSave={save}
                 onOpen={openRecord}
                 // A project's record comes and goes with its project: New project and the project list.
-                onCreate={object.id === "projects" || object.id === "calendarEntries" ? undefined : (values) => void beginCreate(values)}
+                onCreate={object.id === "projects" || object.id === "calendarEntries" || projectItem(object.id) ? undefined : (values) => void beginCreate(values)}
                 emptyHint={object.id === "calendarEntries" ? { text: t("back_office.deadlines_empty"), action: t("back_office.open_calendar"), onAction: () => navigate("/calendar") } : undefined}
                 onSaveView={saveView}
                 archived={archived}
@@ -799,7 +804,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   <Button size="sm" variant="ghost" startIcon={<ArrowUpRight size={14} />} onClick={() => showTask(detail.id)}>{t("back_office.open_task")}</Button>
                 </div> : detail.objectId === "calendarEntries" ? <div className="bo-native-links">
                   <Button size="sm" variant="ghost" startIcon={<ArrowUpRight size={14} />} onClick={() => void openInCalendar(detail.id)}>{t("back_office.open_in_calendar")}</Button>
-                </div> : <NativeBacklinks client={client} state={data} id={detail.id} objectId={detail.objectId}/>}
+                </div> : projectItem(detail.objectId) ? <ProjectItemLinks client={client} team={team} record={detail} /> : <NativeBacklinks client={client} state={data} id={detail.id} objectId={detail.objectId}/>}
                 {detail.objectId === "matters" && <MatterProjectWork client={client} state={data} record={detail} />}
               </>}
             </RecordDetail>

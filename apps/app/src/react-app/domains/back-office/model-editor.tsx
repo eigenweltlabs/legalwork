@@ -463,7 +463,7 @@ export function ModelEditor({
               {model.objects
                 .filter(
                   (object) =>
-                    !isInternalBackOfficeObject(object.id) &&
+                    !isInternalBackOfficeObject(object.id, model) &&
                     object.archived === showArchived &&
                     displayBackOfficeObject(object)
                       .plural.toLocaleLowerCase()
@@ -757,7 +757,7 @@ export function ModelEditor({
                               .filter(
                                 (object) =>
                                   !object.archived &&
-                                  !isInternalBackOfficeObject(object.id),
+                                  !isInternalBackOfficeObject(object.id, model),
                               )
                               .map((object) => ({
                                 value: object.id,

@@ -41,4 +41,8 @@ In a shared project, a review running on a colleague's computer is watched rathe
 
 In **Workflows**, open **Tabular Review Prompts**, then **Sets** or **All prompts**. Create questions, combine them into a set, or copy a built-in entry before customizing it. Editing a saved prompt creates a new version; existing reviews keep their copied questions. **Team** lists shared prompt sets; **Add to my prompts** installs a personal copy and **Update** refreshes that copy. Sharing a set does not share the reviewed matter documents.
 
+## Reviews in Back Office
+
+In a project with folders, every Tabular Review is also listed in **Back Office > More > Tabular Reviews**, with its name, status, number of documents and questions, and its project. There you can find the reviews of all your projects in one table, filter them by status or project, and fill in fields your firm added to reviews. The review itself is changed here, in its project: choose **Open review** in its Back Office panel to open it. Who sees a review follows the project's **Tabular Reviews** switch in **Share** (see [Share with colleagues](projects-sharing.md#share-with-colleagues)); with the switch off, a review is yours alone, on all your computers.
+
 Related: [Workflows](skills-workflows.md), [Models and OCR](models-fusion.md), [Files](files-documents.md).

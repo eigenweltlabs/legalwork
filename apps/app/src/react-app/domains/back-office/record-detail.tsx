@@ -340,8 +340,8 @@ export function RecordDetail({
               {record.archivedAt ? t("project_browser.archived") : object.label}
             </span>
             {share}
-            {/* A project's record is archived with its project, never here. */}
-            {record.objectId !== "projects" && <DirectoryMenu
+            {/* A project's record is archived with its project, a note or review in its project, never here. */}
+            {!["projects", "notes", "reviews"].includes(record.objectId) && <DirectoryMenu
               trigger={
                 <Button
                   size="sm"
