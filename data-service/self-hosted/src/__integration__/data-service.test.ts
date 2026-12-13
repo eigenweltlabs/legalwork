@@ -3187,6 +3187,16 @@ describe("Back Office access at the firm", () => {
           }
         }, 600_000);
 
+        it("syncs folder connections between computers: shared to a colleague, unshared to the owner's other computer, stopped, removed, a refused Legal storage folder, a viewer's change, an old change, the old folder route (apps/server project connection records, project-items.fixture.ts)", async () => {
+          storage.on = true;
+          try {
+            await connect("everyone");
+            await runFixture("./project-items.fixture.ts", { part: "connections" });
+          } finally {
+            storage.on = false;
+          }
+        }, 600_000);
+
         describe("the rows of project_items as records", () => {
           /** A row of LegalWork's old item sync. */
           const item = (projectId: string, kind: "note" | "review", key: string, body: string | null, seq: number, deletedAt: string | null = null) =>
