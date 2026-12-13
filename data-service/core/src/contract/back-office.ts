@@ -1183,7 +1183,7 @@ const containerUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  * The container a record is in: a project record in its own project's, a project's content
  * in its project's (without one, the core), a personal item in its owner's, the rest in
  * the firm core. A relation moves nothing. The firm's index says the same in SQL
- * (migrations/0011, `back_office_index_records`): change both together.
+ * (migrations/0011 and 0012, `back_office_index_container`): change both together.
  */
 export function backOfficeRecordContainer(record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId">): string {
   if (record.objectId === "projects") return `project:${record.id.toLowerCase()}`;
