@@ -268,7 +268,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
               "The shared model changed. Refresh and review the change.",
             );
           // Older versions do not know access rules: a type they send without one keeps its own.
-          const candidate = withKnownAccessRules(model, BackOfficeModelSchema.parse(change.data));
+          // A change keeps the model's template: only an upgrade brings a built-in type.
+          const candidate = withKnownAccessRules(model, { ...BackOfficeModelSchema.parse(change.data), templateVersion: model.templateVersion });
           requirePermission(!accessRulesChanged(model, candidate) || caller.orgRole === "org:admin",
             "Only firm administrators may change who sees new records.");
           requirePermission(!createProjectsChanged(model, candidate) || caller.orgRole === "org:admin",
@@ -317,7 +318,6 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           if (refollowed.size) await access.note(model, records.filter(record => refollowed.has(record.objectId)));
           model = {
             ...candidate,
-            templateVersion: model.templateVersion,
             revision: model.revision + 1,
           };
         } else if (change.kind === "record") {
@@ -595,7 +595,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             ...(await backfillProjectItems(tx, caller.orgId, model, cursor + 1, caller.userId, { projectId: record.id })).records);
           // A calendar entry's attachments changed: its project's file list is read again (as the old calendar sync did).
           const paths = (item?: BackOfficeRecord) => item && !item.archivedAt ? item.values.attachmentPaths ?? null : null;
-          const placed = record.objectId === "calendarEntries" && typeof record.values.project === "string" ? record.values.project.toLowerCase() : null;
+          const placed = record.objectId === "calendarEntries" && typeof record.values.project === "string" && /^[0-9a-f-]{36}$/i.test(record.values.project) ? record.values.project.toLowerCase() : null;
           if (placed && paths(existing) !== paths(record) && (await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, placed))).length)
             await nextFileSeq(tx, placed, 1, true);
           // A new matter gets its project with it (matter-projects.ts), unless that record is here or on its way.
