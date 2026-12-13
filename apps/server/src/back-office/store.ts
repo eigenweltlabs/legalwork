@@ -77,6 +77,14 @@ import {
   type BackOfficeFile,
 } from "./schema.js";
 
+// Expression indexes over the JSON: one row that is not JSON would make them, and every open, fail.
+const timesheetIndexes = `
+CREATE INDEX IF NOT EXISTS bo_timesheets_kind_date ON bo_timesheets(scope,json_extract(data,'$.kind'),json_extract(data,'$.value.date'));
+CREATE INDEX IF NOT EXISTS bo_timesheets_invoice_number ON bo_timesheets(scope,json_extract(data,'$.value.number')) WHERE json_extract(data,'$.kind')='invoice';
+CREATE INDEX IF NOT EXISTS bo_timesheets_suggestion ON bo_timesheets(scope,json_extract(data,'$.value.authorId'),json_extract(data,'$.value.proposalDigest'));
+CREATE INDEX IF NOT EXISTS bo_timesheets_delegated ON bo_timesheets(scope,json_extract(data,'$.value.authorId')) WHERE json_extract(data,'$.kind')='entry' AND json_extract(data,'$.value.authorId')<>json_extract(data,'$.value.workerId');
+CREATE INDEX IF NOT EXISTS bo_timesheets_group ON bo_timesheets(scope,json_extract(data,'$.value.groupId')) WHERE json_extract(data,'$.kind')='entry';
+`;
 const table = `
 CREATE TABLE IF NOT EXISTS bo_first_sync (id TEXT PRIMARY KEY, principal TEXT NOT NULL, staged INTEGER, baseline TEXT, operation TEXT, confirmed INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS bo_first_sync_operation ON bo_first_sync(operation) WHERE operation IS NOT NULL;
@@ -91,11 +99,6 @@ CREATE TABLE IF NOT EXISTS native_directory_links (
   present INTEGER NOT NULL, stamp TEXT, generation TEXT, PRIMARY KEY(account,kind,sourceId,projectKey,recordId));
 CREATE TABLE IF NOT EXISTS bo_invoice_files (scope TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL, docx TEXT NOT NULL, pdf TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_timesheets (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
-CREATE INDEX IF NOT EXISTS bo_timesheets_kind_date ON bo_timesheets(scope,json_extract(data,'$.kind'),json_extract(data,'$.value.date'));
-CREATE INDEX IF NOT EXISTS bo_timesheets_invoice_number ON bo_timesheets(scope,json_extract(data,'$.value.number')) WHERE json_extract(data,'$.kind')='invoice';
-CREATE INDEX IF NOT EXISTS bo_timesheets_suggestion ON bo_timesheets(scope,json_extract(data,'$.value.authorId'),json_extract(data,'$.value.proposalDigest'));
-CREATE INDEX IF NOT EXISTS bo_timesheets_delegated ON bo_timesheets(scope,json_extract(data,'$.value.authorId')) WHERE json_extract(data,'$.kind')='entry' AND json_extract(data,'$.value.authorId')<>json_extract(data,'$.value.workerId');
-CREATE INDEX IF NOT EXISTS bo_timesheets_group ON bo_timesheets(scope,json_extract(data,'$.value.groupId')) WHERE json_extract(data,'$.kind')='entry';
 INSERT OR IGNORE INTO bo_migrations VALUES(7,datetime('now'));
 CREATE TABLE IF NOT EXISTS bo_views (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, error TEXT);
@@ -240,6 +243,9 @@ export class BackOfficeStore {
         db.exec("PRAGMA busy_timeout=5000");
         db.exec("PRAGMA secure_delete=ON");
         db.exec(table);
+        // A damaged timesheet row keeps the store open without the timesheet indexes (reads scan as before them).
+        if (db.all("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'bo\\_timesheets\\_%' ESCAPE '\\'").length < 5 &&
+            !db.get("SELECT 1 FROM bo_timesheets WHERE NOT json_valid(data) LIMIT 1")) db.exec(timesheetIndexes);
         if (!db.all("PRAGMA table_info(native_directory_links)").some(column => column.name === "generation"))
           db.exec("ALTER TABLE native_directory_links ADD COLUMN generation TEXT");
         this.journal = new BackOfficeJournal(db, storage);
