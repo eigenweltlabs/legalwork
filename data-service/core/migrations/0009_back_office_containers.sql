@@ -14,8 +14,9 @@
 --
 -- Pokes: a change of records says which containers changed (`containers`:
 -- `core` as such, any other as the first 16 hex digits of the SHA-256 of its
--- name, null for more than 100); a cursor-only update of back_office_models adds
--- nothing to that (`containers: []`), a model or views change pokes as before.
+-- name, null for more than 100; a project record's change names `core` too);
+-- a cursor-only update of back_office_models adds nothing to that
+-- (`containers: []`), a model or views change pokes as before.
 --
 -- Going back: the previous version ignores sync_seq, epoch, the new table and
 -- the `containers` of pokes, and keeps working with these functions. To remove
@@ -110,9 +111,13 @@ CREATE OR REPLACE FUNCTION public.back_office_container_poke() RETURNS trigger
 DECLARE firm text; named jsonb;
 BEGIN
   FOR firm IN SELECT DISTINCT org_id FROM changed LOOP
-    SELECT CASE WHEN count(DISTINCT container) > 100 THEN NULL
-      ELSE jsonb_agg(DISTINCT CASE WHEN container = 'core' THEN container ELSE substr(encode(sha256(convert_to(container, 'UTF8')), 'hex'), 1, 16) END) END
-      INTO named FROM changed WHERE org_id = firm;
+    -- A project record's change names the core too: the core's position is where a computer
+    -- finds the project containers it may hold now (sync-containers.ts).
+    SELECT CASE WHEN count(DISTINCT container) > 100 THEN NULL ELSE jsonb_agg(DISTINCT name) END
+      INTO named FROM changed,
+        LATERAL unnest(ARRAY[CASE WHEN container = 'core' THEN container ELSE substr(encode(sha256(convert_to(container, 'UTF8')), 'hex'), 1, 16) END]
+          || CASE WHEN object_id = 'projects' THEN ARRAY['core'] ELSE ARRAY[]::text[] END) AS name
+      WHERE org_id = firm;
     PERFORM pg_notify('eigenwelt_sync', json_build_object('org', firm, 'kind', 'backOffice', 'containers', named)::text);
   END LOOP;
   RETURN NULL;

@@ -5,11 +5,12 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { spawn } from "node:child_process";
+import pg from "pg";
 import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { BackOfficeContainerPageSchema, BackOfficeSnapshotSchema, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { z, BackOfficeContainerPageSchema, BackOfficeSnapshotSchema, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
@@ -1941,6 +1942,31 @@ describe("Back Office access at the firm", () => {
       expect(page.updates).toEqual([expect.objectContaining({ container: "core", reset: true })]);
       // An older firm server: protocol 2 is a bad request there (checked here by what protocol 1 refuses).
       expect((await call("POST", "/api/back-office", thirdToken, { protocol: 3, held: [], changes: [] })).status).toBe(400);
+    });
+
+    it("names the core in the poke of a project record's change: the containers a computer may come to hold are found from the core", async () => {
+      const [, memberToken] = await withThird();
+      const listener = new pg.Client({ connectionString: process.env.DATABASE_URL });
+      await listener.connect();
+      const named: unknown[] = [];
+      listener.on("notification", (message) => {
+        const poke = z.object({ org: z.string(), kind: z.string(), containers: z.array(z.string()).nullable().optional() }).safeParse(JSON.parse(message.payload ?? "null"));
+        if (poke.success && poke.data.org === orgId && poke.data.kind === "backOffice") named.push(poke.data.containers);
+      });
+      await listener.query("LISTEN eigenwelt_sync");
+      try {
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+        const record = await saved(memberToken, create("projects", { name: "Privat" }, { access: "members", sharing: { entries: [], follows: false } }));
+        await settle();
+        named.length = 0;
+        // Shared with the admin, whose computer does not hold the project's container yet.
+        await saved(memberToken, edit(record, { sharing: { entries: [{ kind: "user", id: admin, role: "view" }], follows: false } }, ["sharing"]));
+        await settle();
+        const digest = createHash("sha256").update(`project:${record.id}`).digest("hex").slice(0, 16);
+        expect(named.filter((containers) => Array.isArray(containers) && containers.includes(digest))).toEqual([expect.arrayContaining(["core", digest])]);
+      } finally {
+        await listener.end();
+      }
     });
 
     it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
