@@ -42,14 +42,18 @@ async function itemsFirm(sharing?: BackOfficeSharing) {
   const made = await fakeFirm();
   cleanups.push(made.close);
   const project = randomUUID();
-  made.firm.write(project, "projects", { name: "Akte Müller" }, { ownerId: ANNA, ...(sharing ? withBackOfficeSharing({ access: "org", members: [] }, sharing) : {}) });
+  // Named as the computers' folder: a name of its own would rename the project there, and the project round that follows
+  // would write its `project_links` row in the middle of a pass.
+  made.firm.write(project, "projects", { name: "Akte" }, { ownerId: ANNA, ...(sharing ? withBackOfficeSharing({ access: "org", members: [] }, sharing) : {}) });
   made.firm.shareProject(project, { notes: true, reviews: true });
   let clock = Date.now() + 60_000;
   const running = new Set<string>();
+  /** A link's settings as the project sync writes them: anything that rewrites the row keeps the switches. */
+  const settings = (scope: Scope) => JSON.stringify({ access: "members", memberIds: [], scope: { calendar: true, documents: false, tasks: true, recordings: false, metadata: true, ...scope } });
   const link = (db: Database, scope: Scope) => {
     for (const statement of PROJECT_SYNC_SCHEMA) db.exec(statement);
     db.run("INSERT OR REPLACE INTO project_links (workspace_id, project_id, org_id, origin, role, settings_json, confirmed, state, created_at, updated_at) VALUES (?, ?, ?, 'remote', 'member', ?, 1, 'active', 0, 0)",
-      [WS, project, FIRM_ORG, JSON.stringify({ scope })]);
+      [WS, project, FIRM_ORG, settings(scope)]);
   };
   const computer = async (userId: string, name = userId, options: { signedIn?: boolean } = {}): Promise<Desk> => {
     const desk = await made.computer(userId, name, { ...options, before: (db) => link(db, { notes: true, reviews: true }) });
@@ -64,7 +68,7 @@ async function itemsFirm(sharing?: BackOfficeSharing) {
   // from what the firm says, and this fake firm has no project sync: before a pass the row is as set here.
   const known = new Map<string, Scope>();
   const linked = async (desk: Desk) => (await backOfficeStore(desk.config)).db.run("UPDATE project_links SET settings_json = ? WHERE project_id = ?",
-    [JSON.stringify({ scope: known.get(desk.root) ?? { notes: true, reviews: true } }), project]);
+    [settings(known.get(desk.root) ?? { notes: true, reviews: true }), project]);
   const pass = async (desk: Desk, complete = true) => {
     await linked(desk);
     await syncProjectItemRecords(desk.config, { complete, now: () => clock, runningHere: (_path, id) => running.has(id) });
