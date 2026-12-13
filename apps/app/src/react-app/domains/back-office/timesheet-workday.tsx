@@ -231,7 +231,11 @@ export function TimesheetWorkday({
   const lookupKey = [...bookings?.key ?? [], periodId, bookingKeys === undefined ? "whole" : bookingKeys ?? {}];
   const lookup = useQuery({
     queryKey: lookupKey, enabled: Boolean(bookings) && periodReady && privateSettled && bookingKeys !== null,
-    queryFn: async () => ({ period: periodId, window: bookingKeys ?? undefined, state: bookings ? await bookings.read(bookingKeys ?? undefined) : periodState }),
+    queryFn: async () => {
+      const read = bookings ? await bookings.read(bookingKeys ?? undefined) : periodState;
+      // Without its window (refused, or an older firm): the whole timesheet, which covers every proposal.
+      return { period: periodId, window: read.window, state: read };
+    },
     placeholderData: keepWithin(bookings?.key ?? []), retry: false, refetchInterval: 30000,
   });
   const ready = periodReady && (!bookings || (bookingKeys === null ? privateSettled : lookup.data?.period === periodId));
@@ -433,7 +437,10 @@ export function TimesheetWorkday({
     if (deciding && deciding.key !== selected?.key) editors.push(deciding);
     // An earlier period stays mounted, hidden, while this one loads: its drafts and edits are kept.
     const loading = (node: ReactNode) => <>
-      {!ready && <div className="bo-loading">{t("timesheets.loading")}</div>}
+      {!ready && (lookup.error && !lookup.isFetching ? <div className="bo-empty" role="alert">
+        {lookup.error.message}{" "}
+        <Button size="sm" variant="outline" onClick={() => void lookup.refetch()}>{t("timesheets.retry")}</Button>
+      </div> : <div className="bo-loading">{t("timesheets.loading")}</div>)}
       <div className={ready ? "contents" : "hidden"}>{node}</div>
     </>;
     return <TimeWorkspacePanels conversation={conversation} visible={visible} scope={JSON.stringify([client.baseUrl, directory.directoryId, identity])}
@@ -556,11 +563,11 @@ export function TimesheetWorkday({
         <div ref={setTimekeeperTarget} className="time-workspace-timekeeper" />
         {local && profileId && <div className="ml-auto titlebar-no-drag"><TimeWorkspaceStopwatch key={profileId} stopwatch={stopwatch} matters={state.matters} /></div>}
       </div></TimeHeaderContent>}
-      {(error || workday.error || overview.error || lookup.error) && <p className="time-workspace-status" role="alert">
+      {(error || workday.error || overview.error || (ready && lookup.error)) && <p className="time-workspace-status" role="alert">
         {error || workday.error?.message || overview.error?.message || lookup.error?.message}
         {workday.error && <Button variant="ghost" size="xs" onClick={() => void workday.refetch()}>{t("timesheets.retry")}</Button>}
         {overview.error && <Button variant="ghost" size="xs" onClick={() => void overview.refetch()}>{t("timesheets.retry")}</Button>}
-        {lookup.error && <Button variant="ghost" size="xs" onClick={() => void lookup.refetch()}>{t("timesheets.retry")}</Button>}
+        {ready && lookup.error && <Button variant="ghost" size="xs" onClick={() => void lookup.refetch()}>{t("timesheets.retry")}</Button>}
       </p>}
       <TimekeeperControlTarget.Provider value={timekeeperTarget}>{children(capture, renderWorkspace, state)}</TimekeeperControlTarget.Provider>
     </section>

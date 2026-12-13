@@ -29,7 +29,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
+const { createLegalworkServerClient, LegalworkServerError } = await import("../../src/app/lib/legalwork-server");
 const { TimesheetWorkspace } = await import("../../src/react-app/domains/back-office/timesheet-workspace");
 const { WorkspaceHeaderTarget } = await import("../../src/react-app/domains/back-office/time-workspace-header");
 const { BackOfficeTheme } = await import("../../src/react-app/domains/back-office/twenty-controls");
@@ -53,6 +53,7 @@ const proposals = [
   proposal(3, { versions: ["8".repeat(64)] }), // booked on 1 April by an earlier version
   proposal(4), // not booked: booked during the test
   proposal(5), // booked for another person only
+  proposal(8, { digest: "e".repeat(64) }), // booked for Anna by Ben on 4 May, by its digest
 ];
 const openDrafts: CaptureState["drafts"] = {
   [uuid(6)]: { date: day, values: { workflow: true, narrative: "Draft booked in January" } },
@@ -74,6 +75,7 @@ const whole: TimesheetState = {
     entry("p3", "2026-04-01", { groupId: uuid(13), source: "suggestion", proposalDigest: "8".repeat(64) }),
     entry("p5", "2026-03-20", { groupId: uuid(5), workerId: "ben", status: "submitted" }),
     entry("d6", "2026-01-05", { groupId: uuid(6) }),
+    entry("p8", "2026-05-04", { groupId: uuid(18), authorId: "ben", source: "suggestion", proposalDigest: "e".repeat(64) }),
     ...Array.from({ length: 200 }, (_, index) => entry("filler-" + index, new Date(Date.UTC(2025, 0, index + 1)).toISOString().slice(0, 10))),
   ],
   delegatedEntries: [
@@ -90,7 +92,11 @@ const directory: BackOfficeDirectory = {
 };
 
 type Answer = { window?: TimesheetWindow; entries: number };
-async function run(windows: boolean) {
+/** old: a server without windows; refuse-*: a firm that refuses those windows; fail-bookings: the bookings read fails once. */
+type Mode = "old" | "windowed" | "refuse-bookings" | "refuse-periods" | "fail-bookings";
+async function run(mode: Mode) {
+  const windows = mode !== "old";
+  let failures = mode === "fail-bookings" ? 1 : 0;
   let state = structuredClone(whole);
   // Each run opens the default workspace layout: Entries in front of Invoices.
   localStorage.clear();
@@ -117,6 +123,10 @@ async function run(windows: boolean) {
       const asked = query.has("from") || query.has("groupIds") || query.has("proposalDigests") ? TimesheetWindowSchema.parse({
         from: query.get("from") ?? undefined, to: query.get("to") ?? undefined, groupIds: list("groupIds"), proposalDigests: list("proposalDigests"),
       }) : undefined;
+      const bookingsRead = Boolean(asked?.groupIds || asked?.proposalDigests);
+      if ((mode === "refuse-bookings" && bookingsRead) || (mode === "refuse-periods" && asked))
+        throw new LegalworkServerError(400, "intake_invalid_request", "Unrecognized key groupIds");
+      if (bookingsRead && failures-- > 0) throw new LegalworkServerError(503, "back_office_unavailable", "The firm's server is not reachable.");
       // The computer's windowed read answers what the whole read answers for the window (timesheet-window.test.ts).
       const answer = windows && asked ? timesheetInWindow(state, asked) : state;
       if (holdPeriods && asked?.from) await new Promise(() => {});
@@ -161,7 +171,14 @@ async function run(windows: boolean) {
   });
   const ready = () => entriesPane()?.querySelector(".bo-time-summary") && !entriesPane()?.querySelector(".bo-loading") &&
     shownProposals().length > 0 && view().values.includes("Draft still open");
+  if (mode === "fail-bookings") {
+    const failed = () => entriesPane()?.querySelector<HTMLElement>('[role="alert"]');
+    await until(failed, "a failed bookings read is shown in the entries");
+    assert.match(failed()?.textContent ?? "", /not reachable.*Try again/);
+    await act(async () => failed()?.querySelector("button")?.click());
+  }
   await until(ready, "the week, its proposals and its open draft are shown");
+  assert.equal(document.querySelector('[role="alert"]'), null, "no error is shown");
   for (let i = 0; i < 10; i++) await settle();
   const week = view();
   const before = answers.length;
@@ -177,7 +194,7 @@ async function run(windows: boolean) {
   // Day view of the same date while new period reads do not answer: the cached week's booking is cut into it.
   const button = (label: string) => [...header.querySelectorAll("button")].find(item => item.textContent?.trim() === label);
   let day_: ReturnType<typeof view> | undefined;
-  if (windows) {
+  if (mode === "windowed") {
     await act(async () => button("Day")?.click());
     await until(ready, "the day loads");
     await act(async () => button("Week")?.click());
@@ -200,7 +217,7 @@ async function run(windows: boolean) {
   return { week, booked, day: day_, daily, wholeBefore };
 }
 
-const old = await run(false), windowed = await run(true);
+const old = await run("old"), windowed = await run("windowed");
 assert.deepEqual(windowed.week, old.week, "the week shows the same rows, totals, open draft and proposals");
 assert.deepEqual(old.week.proposals, [uuid(4), uuid(5)], "proposals booked on other dates are marked as booked");
 assert.ok(old.week.rows.some(row => row.startsWith("first:")) && old.week.rows.some(row => row.startsWith("last:")));
@@ -213,8 +230,14 @@ assert.equal(windowed.wholeBefore, 0);
 const weekAnswer = windowed.daily.find(answer => answer.window?.from === "2026-03-09");
 assert.equal(weekAnswer?.entries, 6, "the week's own, pending and reviewed entries");
 const bookingsAnswer = windowed.daily.find(answer => answer.window?.groupIds);
-assert.equal(bookingsAnswer?.entries, 5, "the entries of the proposals and drafts booked on other dates");
-assert.ok(windowed.daily.every(answer => answer.entries <= 6));
+assert.equal(bookingsAnswer?.entries, 6, "the entries of the proposals and drafts booked on other dates");
+assert.ok(windowed.daily.every(answer => answer.entries <= 6), "no daily answer holds more than its period or its bookings");
+// A firm that refuses a window is read whole for that part; a failed read is retried; each shows what the whole read shows.
+for (const mode of ["refuse-bookings", "refuse-periods", "fail-bookings"] as const) {
+  const result = await run(mode);
+  assert.deepEqual(result.week, old.week, mode + ": the week shows the same");
+  assert.deepEqual(result.booked, old.booked, mode + ": after a booking both show the same");
+}
 await window.happyDOM.abort();
 console.log("Timesheet period reads passed");
 // The held period read never answers; end here instead of waiting for it.

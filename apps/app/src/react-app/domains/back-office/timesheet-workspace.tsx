@@ -125,9 +125,13 @@ export function TimesheetWorkspace({
       throw new LegalworkServerError(409, "back_office_account_changed", t("timesheets.account_changed"));
     return state;
   }
-  async function read(window?: TimesheetWindow) {
+  async function read(window?: TimesheetWindow): Promise<TimesheetState | BackOfficeReadFailure> {
     try { return await request(undefined, undefined, window); }
-    catch (error) { return backOfficeReadFailure(error); }
+    catch (error) {
+      // A firm that refuses this window is read whole, as before windows.
+      if (window && error instanceof LegalworkServerError && [400, 404, 422].includes(error.status) && !isBackOfficeAccessError(error)) return read();
+      return backOfficeReadFailure(error);
+    }
   }
   async function readBookings(window?: TimesheetWindow) {
     const result = await read(window);
