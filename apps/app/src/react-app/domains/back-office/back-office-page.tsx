@@ -41,6 +41,7 @@ import type {
 import {
   BackOfficeRecordSchema,
   BackOfficeViewSchema,
+  backOfficeHistoryMode,
   backOfficeMajorAmount,
   isOrderedListField,
   defaultBackOfficeValues,
@@ -766,6 +767,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               client={client}
               team={team}
               historyAccessKey={`${data.permissions.principalKey ?? data.permissions.userId}:${data.permissions.replicaId ?? "local"}:${data.permissions.model}:${data.permissions.finance}`}
+              historyMode={backOfficeHistoryMode(data.model, detail.objectId)}
               key={detail.id}
               record={detail}
               focusName={focusNameId === detail.id}
