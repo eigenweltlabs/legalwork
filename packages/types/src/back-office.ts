@@ -377,6 +377,14 @@ export const BACK_OFFICE_ICAL_FIELDS: readonly string[] = ["name", "description"
 /** The firm-only fields a change of a record of `objectId` names (refused anywhere but at the firm). */
 export const backOfficeFirmOnlyFields = (objectId: string, fields: readonly string[]) =>
   fields.filter(id => own(BACK_OFFICE_FIRM_ONLY_FIELDS, objectId)?.includes(id));
+/** Task fields no Back Office edit changes: the firm's, the origin and the last run on a computer (the Tasks screen's). */
+export const BACK_OFFICE_TASK_SCREEN_FIELDS: readonly string[] = [...(BACK_OFFICE_FIRM_ONLY_FIELDS.tasks ?? []), "origin", "lastLocalRunAt"];
+/**
+ * A task's links to other records: its relation fields with several values (Matters, Clients,
+ * People, Organisations and those a firm adds), not its assignee, project or tasks.
+ */
+export const backOfficeTaskLinkFields = (object: Pick<BackOfficeObject, "fields"> | undefined) =>
+  object?.fields.filter(field => field.type === "relation" && field.multiple && field.target && !["assignee", "project", "tasks"].includes(field.id)) ?? [];
 /** Whether a change of a calendar entry changes what its iCal holds without the iCal. */
 export const backOfficeIcalMissing = (objectId: string, fields: readonly string[]) =>
   objectId === "calendarEntries" && fields.some(id => BACK_OFFICE_ICAL_FIELDS.includes(id)) && !fields.some(id => id === "ical" || id === "icalFile");
@@ -387,6 +395,8 @@ function contentObjects(templateVersion: number) {
     relation("project", "Project", "projects"),
     relation("matters", "Matters", "matters", true),
     relation("clients", "Clients", "clients", true),
+    relation("people", "People", "people", true),
+    relation("companies", "Organisations", "companies", true),
   ];
   return [
     ...(templateVersion < 10 ? [] : [object("tasks", "Task", "Tasks", "check", [
@@ -1178,7 +1188,11 @@ export function upgradeBackOfficeModel(
   current: BackOfficeModel,
   baseline = defaultBackOfficeModel(),
 ): BackOfficeModel {
-  if (current.templateVersion >= baseline.templateVersion) return current;
+  // A model at the template already that lacks a protected field of a project content type
+  // (made before that field shipped with the same template) gets it all the same.
+  const lacksContentField = baseline.objects.some(core => Object.hasOwn(PROJECT_CONTENT, core.id) &&
+    current.objects.some(object => object.id === core.id && core.fields.some(field => field.protected && !object.fields.some(item => item.id === field.id))));
+  if (current.templateVersion >= baseline.templateVersion && !lacksContentField) return current;
   const objects = current.objects.map((object) => {
     const core = baseline.objects.find((item) => item.id === object.id);
     if (!core) return object;
@@ -1303,11 +1317,11 @@ export function backOfficeProjectContext(
 }
 
 /**
- * Storage junctions are managed through relationship controls, not record tables. Tasks and
- * calendar entries stay hidden until the versions that ship them (templates 10 and 11).
+ * Storage junctions are managed through relationship controls, not record tables. Calendar
+ * entries stay hidden until the version that ships them (template 11).
  */
 export function isInternalBackOfficeObject(id: string) {
-  return id === "projectLinks" || id === "tasks" || id === "calendarEntries";
+  return id === "projectLinks" || id === "calendarEntries";
 }
 
 export function validateBackOfficeView(
