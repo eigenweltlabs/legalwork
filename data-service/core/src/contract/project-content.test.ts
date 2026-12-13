@@ -90,6 +90,20 @@ test("a task's sharing follows its project, is its owner's with the switch off, 
     .toEqual({ entries: [{ kind: "firm", role: "edit" }], follows: false });
 });
 
+test("tasks and calendar entries link to matters, clients, people and organisations; a model without those links gets them", () => {
+  const links = (model: BackOfficeModel, id: string) => model.objects.find(item => item.id === id)?.fields
+    .filter(field => field.type === "relation" && field.multiple && field.id !== "tasks").map(field => [field.id, field.target]);
+  const expected = [["matters", "matters"], ["clients", "clients"], ["people", "people"], ["companies", "companies"]];
+  expect(links(defaultBackOfficeModel(11), "tasks")).toEqual(expected);
+  expect(links(defaultBackOfficeModel(11), "calendarEntries")).toEqual(expected);
+  const current = defaultBackOfficeModel();
+  const before = { ...current, objects: current.objects.map(item => item.id !== "tasks" ? item : { ...item, fields: item.fields.filter(field => field.id !== "people" && field.id !== "companies") }) };
+  const upgraded = upgradeBackOfficeModel(before);
+  expect(links(upgraded, "tasks")?.map(([id]) => id).sort()).toEqual(["clients", "companies", "matters", "people"]);
+  expect(upgraded.revision).toBe(before.revision + 1);
+  expect(upgradeBackOfficeModel(upgraded)).toBe(upgraded);
+});
+
 test("the closed choices of tasks and calendar entries keep exactly their shipped options", () => {
   const change = (objectId: string, fieldId: string, options: (before: string[]) => string[]) => BackOfficeModelSchema.parse({ ...model, revision: model.revision + 1,
     objects: model.objects.map(item => item.id !== objectId ? item : { ...item, fields: item.fields.map(field => field.id !== fieldId ? field

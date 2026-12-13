@@ -1217,7 +1217,11 @@ export function upgradeBackOfficeModel(
   current: BackOfficeModel,
   baseline = defaultBackOfficeModel(),
 ): BackOfficeModel {
-  if (current.templateVersion >= baseline.templateVersion) return current;
+  // A model at the template already that lacks a protected field of a project content type
+  // (made before that field shipped with the same template) gets it all the same.
+  const lacksContentField = baseline.objects.some(core => Object.hasOwn(PROJECT_CONTENT, core.id) &&
+    current.objects.some(object => object.id === core.id && core.fields.some(field => field.protected && !object.fields.some(item => item.id === field.id))));
+  if (current.templateVersion >= baseline.templateVersion && !lacksContentField) return current;
   const objects = current.objects.map((object) => {
     const core = baseline.objects.find((item) => item.id === object.id);
     if (!core) return object;
