@@ -29,7 +29,7 @@ import { backOfficeAccessChanges, backOfficeRecordIndex, backOfficeRecords, proj
 import { projectVisible } from "../projects/access.ts";
 import { parseDirectoryRecord } from "./permissions.ts";
 import { accessRecords, recordsById } from "./sync-page.ts";
-import { isInternalBillingObject } from "./timesheet-storage.ts";
+import { isInternalBillingObject, recordData } from "./timesheet-storage.ts";
 
 /** Who reads a record: a listed person as listed, every other member as `others`. */
 export const BackOfficeReadersSchema = z.object({ others: z.boolean(), users: z.record(z.string(), z.boolean()) });
@@ -126,7 +126,7 @@ async function affected(tx: Tx, orgId: string, model: BackOfficeModel, seeds: Ba
     const ids = new Set(round.map(record => record.id));
     const next: BackOfficeRecord[] = [];
     if (ids.size) {
-      const naming = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords).where(and(eq(backOfficeRecords.orgId, orgId),
+      const naming = await tx.select({ data: recordData() }).from(backOfficeRecords).where(and(eq(backOfficeRecords.orgId, orgId),
         sql`EXISTS (SELECT 1 FROM back_office_record_relations l WHERE l.org_id = ${orgId} AND l.record_id = ${backOfficeRecords.id} AND l.target_id = ANY(${sql.param([...ids])}::text[]))`));
       for (const record of naming.map(row => parseDirectoryRecord(row.data))) {
         const object = model.objects.find(item => item.id === record.objectId);
@@ -146,9 +146,10 @@ async function affected(tx: Tx, orgId: string, model: BackOfficeModel, seeds: Ba
     // A project's time entries and links, which need it.
     const projectIdsNow = [...bound, ...round.filter(record => record.objectId === "projects").map(record => record.id)];
     if (projectIdsNow.length) {
-      const rows = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords).where(and(eq(backOfficeRecords.orgId, orgId),
+      const rows = await tx.select({ data: recordData() }).from(backOfficeRecords).where(and(eq(backOfficeRecords.orgId, orgId),
         inArray(backOfficeRecords.objectId, ["timeEntries", "projectLinks"]),
-        sql`(${backOfficeRecords.data}->'values'->>'projectId' = ANY(${sql.param(projectIdsNow)}::text[]) OR ${backOfficeRecords.data}->'timesheet'->'entry'->>'projectId' = ANY(${sql.param(projectIdsNow)}::text[]))`));
+        sql`(${backOfficeRecords.data}->'values'->>'projectId' = ANY(${sql.param(projectIdsNow)}::text[]) OR ${backOfficeRecords.data}->'timesheet'->'entry'->>'projectId' = ANY(${sql.param(projectIdsNow)}::text[])
+          OR EXISTS (SELECT 1 FROM back_office_time_states t WHERE t.org_id = ${orgId} AND t.id = ${backOfficeRecords.id} AND t.project_id = ANY(${sql.param(projectIdsNow)}::text[])))`));
       next.push(...rows.map(row => parseDirectoryRecord(row.data)));
     }
     bound = [];

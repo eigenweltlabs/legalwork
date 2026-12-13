@@ -34,3 +34,16 @@ export const TimesheetApprovalCommandSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("createInvoice"), requestId: z.uuid(), invoice: InvoiceDraftInputSchema }),
 ]);
 export type TimesheetApprovalCommand = z.infer<typeof TimesheetApprovalCommandSchema>;
+
+/**
+ * The part of the timesheet an answer holds (query `from`, `to`: service dates, both included;
+ * `workerIds`, `matterIds`: comma-separated): the entries in it, and the invoices issued in it for
+ * those matters. Without one, all, as always. A firm that honours it names it in the answer (`window`).
+ */
+export const TimesheetWindowSchema = z.strictObject({
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+  workerIds: z.array(id).min(1).max(100).optional(),
+  matterIds: z.array(id).min(1).max(100).optional(),
+});
+export type TimesheetWindow = z.infer<typeof TimesheetWindowSchema>;
