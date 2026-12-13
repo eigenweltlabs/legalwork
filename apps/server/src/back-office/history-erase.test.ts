@@ -207,3 +207,28 @@ test("E2: what an interrupted erase left of a task's notes and attachments is re
   // Nothing of it in the first-sync and rebase states or the old audit table either.
   expect(JSON.stringify([again.records.db.all("SELECT * FROM bo_first_sync"), again.records.db.all("SELECT * FROM bo_rebase"), again.records.db.all("SELECT * FROM bo_audit")])).not.toContain(made.id);
 });
+
+test("F: an erased task or entry takes nothing more, and nothing of it stays, also in memory", async () => {
+  const root = await directory();
+  const path = join(root, "runtime.sqlite"), files = join(root, "task-attachments");
+  const nobody = { userId: null, name: null, email: null };
+  const tasks = await TaskStore.open(path, files);
+  const calendar = await CalendarStore.open(path, tasks);
+  stores.push(tasks.records);
+  const store = tasks.records;
+  const made = tasks.createTask({ title: "Synthetic kiwi task" }, nobody);
+  tasks.recordTaskSession(made.id, { sessionId: "ses_synthetic", workspaceId: "p", kind: "run", workflowName: "Synthetic kiwi workflow" });
+  store.erase("local", owner, made.id);
+  await tasks.sweepErased();
+  await expect(tasks.addAttachment(made.id, { filename: "Synthetic-kiwi.pdf", contentType: "application/pdf", bytes: new Uint8Array([1]) })).rejects.toThrow(BACK_OFFICE_ERASED);
+  expect(existsSync(join(files, made.id))).toBe(false);
+  expect(() => tasks.patchTask(made.id, { note: "Synthetic kiwi note" }, nobody)).toThrow(BACK_OFFICE_ERASED);
+  expect(() => tasks.recordTaskSession(made.id, { sessionId: "ses_other", workspaceId: "p", kind: "run" })).toThrow(BACK_OFFICE_ERASED);
+  // A calendar entry whose iCal is a file: its text leaves memory too.
+  const entry = calendar.create("p", { title: "Synthetic kiwi deadline", start: "2026-10-01", description: "Synthetic kiwi entry ".repeat(700) });
+  store.erase("local", owner, entry.id);
+  expect(() => calendar.patch("p", entry.id, { revision: 1, title: "Synthetic kiwi again" })).toThrow();
+  expect(JSON.stringify(store.db.all("SELECT name FROM sqlite_master WHERE type='table'").map(row => store.db.all(`SELECT * FROM "${String(row.name)}"`)))).not.toMatch(/kiwi/);
+  const icals: unknown = Reflect.get(calendar, "icals");
+  expect(icals instanceof Map && JSON.stringify([...icals.values()])).not.toMatch(/kiwi/);
+});

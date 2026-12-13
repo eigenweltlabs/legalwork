@@ -191,14 +191,14 @@ export class CalendarStore {
   private icalFile(scope: string, value: BackOfficeValue | undefined): string | null {
     const file = BackOfficeFilesSchema.safeParse(value).data?.[0];
     if (!file) return null;
-    const known = this.icals.get(file.id);
+    const known = this.icals.get(`${file.recordId}:${file.id}`);
     if (known !== undefined) return known;
     let bytes: Uint8Array | null = null;
     try { bytes = cachedFileIn(this.root, file, this.records, scope, this.actorOf(scope)); } catch { return null; }
     if (!bytes) return null;
     const ical = new TextDecoder().decode(bytes);
     if (this.icals.size >= 100) this.icals.clear();
-    this.icals.set(file.id, ical);
+    this.icals.set(`${file.recordId}:${file.id}`, ical);
     return ical;
   }
   /** iCal files of the directory's entries not on this computer yet: what calendar/records.ts downloads. */
@@ -325,7 +325,7 @@ export class CalendarStore {
     const file: BackOfficeFile = { id: randomUUID(), recordId: item.id, fieldId: "icalFile", name: "calendar.ics", size: bytes.byteLength,
       sha256: createHash("sha256").update(bytes).digest("hex"), contentType: "text/plain" };
     cacheFileIn(this.root, file, bytes, this.records, scope, this.actorOf(scope), OBJECT);
-    this.icals.set(file.id, item.ical);
+    this.icals.set(`${file.recordId}:${file.id}`, item.ical);
     return { ical: null, icalFile: [file] };
   }
   /** Write an entry's record in `scope`: what differs from `existing`, its sharing derived as the firm derives it. `more`: fields no entry holds (its links, the firm's own). */
@@ -881,6 +881,9 @@ export class CalendarStore {
       this.db.run(`DELETE FROM ${table} WHERE item_id = ?`, [id]);
     this.db.run("DELETE FROM calendar_items WHERE id = ?", [id]);
     this.db.run("DELETE FROM calendar_reminders WHERE json_extract(data, '$.itemId') = ?", [id]);
+    // Nor in memory: its iCal and its parsed entry.
+    for (const key of this.icals.keys()) if (key.startsWith(`${id}:`)) this.icals.delete(key);
+    for (const [key, parsed] of this.parsedForReminders) if (parsed.item.id === id) this.parsedForReminders.delete(key);
   }
   /** One write for a whole claim, and none for a reminder that is already queued unchanged. */
   enqueueReminders(reminders: { key: string; data: unknown }[]) {

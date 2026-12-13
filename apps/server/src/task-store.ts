@@ -5,7 +5,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { taskLinkValues } from "./back-office/task-links.js";
-import { BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BACK_OFFICE_BUILT_IN_SINCE, BackOfficeModelSchema, backOfficeModelBlock, builtInBackOfficeObject, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
+import { BACK_OFFICE_ERASED, BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BACK_OFFICE_BUILT_IN_SINCE, BackOfficeModelSchema, backOfficeModelBlock, builtInBackOfficeObject, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
 import { backOfficePrincipalKey } from "./back-office/principal.js";
 import { BackOfficeStore, backOfficeStoreAt } from "./back-office/store.js";
 import { timeMemberContactId, timeMemberUserId } from "./back-office/time-member-identity.js";
@@ -846,6 +846,7 @@ export class TaskStore {
     now: number = Date.now(),
   ): Task {
     this.requireTask(taskId);
+    if (this.records.isErased(this.scope, taskId)) throw new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
     this.db.run(
       `INSERT INTO task_sessions (task_id, session_id, workspace_id, kind, workflow_name, started_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(task_id, session_id) DO UPDATE SET workspace_id = excluded.workspace_id, kind = excluded.kind, workflow_name = excluded.workflow_name`,
@@ -1471,14 +1472,23 @@ export class TaskStore {
     options: { id?: string; now?: number; enqueue?: boolean } = {},
   ): Promise<Task> {
     this.requireTask(taskId);
+    // An erased task takes nothing: refused before a byte is written.
+    if (this.records.isErased(this.scope, taskId)) throw new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
     const id = options.id?.trim() || randomUUID();
     const now = options.now ?? Date.now();
     await this.writeAttachment(taskId, id, file, now);
-    this.transaction(() => {
-      this.touch(taskId, now);
-      if (options.enqueue !== false) this.queuePart(taskId, "attachment_add", id, now);
-      this.countParts(taskId, now);
-    });
+    try {
+      this.transaction(() => {
+        this.touch(taskId, now);
+        if (options.enqueue !== false) this.queuePart(taskId, "attachment_add", id, now);
+        this.countParts(taskId, now);
+      });
+    } catch (error) {
+      // Refused after the write: the file and its row go again.
+      this.db.run("DELETE FROM task_attachments WHERE id = ? AND task_id = ?", [id, taskId]);
+      await rm(this.attachmentPath(taskId, id), { force: true });
+      throw error;
+    }
     return this.requireTask(taskId);
   }
 
@@ -2274,7 +2284,7 @@ export class TaskStore {
    * transaction (BackOfficeStore.onErase), and their row of the old task tables.
    */
   private forgetErasedRows(ids: string[]) {
-    const tables = ["task_notes", "task_attachments", "task_notifications", "task_record_details", "task_projects", "task_text_conflicts", "task_parts_outbox"];
+    const tables = ["task_notes", "task_attachments", "task_notifications", "task_record_details", "task_projects", "task_text_conflicts", "task_parts_outbox", "task_sessions"];
     if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")) tables.push("tasks");
     for (const id of ids) for (const table of tables) this.db.run(`DELETE FROM ${table} WHERE ${table === "tasks" ? "id" : "task_id"} = ?`, [id]);
   }
