@@ -724,10 +724,10 @@ export const backOfficeExternalSources = pgTable("back_office_external_sources",
   ciphertext: text("ciphertext").notNull(), iv: text("iv").notNull(), authTag: text("auth_tag").notNull(), keyVersion: integer("key_version").notNull(),
   updatedBy: text("updated_by").notNull(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, t => [primaryKey({ columns: [t.orgId, t.sourceKey] }), ...rowSecurityPolicies("back_office_external_sources")]).enableRLS();
-/** Which record of ours each record of another system is, and when a pass last saw it (migrations/0016). */
+/** Which record of ours each record of another system is, and which pass last saw it (migrations/0016). */
 export const backOfficeExternalRecords = pgTable("back_office_external_records", {
   orgId: text("org_id").notNull(), sourceKey: uuid("source_key").notNull(), objectId: text("object_id").notNull(), externalId: text("external_id").notNull(),
-  recordId: uuid("record_id").notNull(), seenAt: timestamp("seen_at", { withTimezone: true, mode: "string" }).notNull(),
+  recordId: uuid("record_id").notNull(), seenPass: uuid("seen_pass").notNull(),
 }, t => [primaryKey({ columns: [t.orgId, t.sourceKey, t.objectId, t.externalId] }), unique("back_office_external_records_org_id_record_id_key").on(t.orgId, t.recordId),
   foreignKey({ columns: [t.orgId, t.recordId], foreignColumns: [backOfficeRecords.orgId, backOfficeRecords.id] }).onDelete("cascade"),
   ...rowSecurityPolicies("back_office_external_records")]).enableRLS();

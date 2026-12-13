@@ -4324,6 +4324,93 @@ describe("Back Office access at the firm", () => {
         expect((await call("POST", PASS, memberToken, { key, objectId: "matters", pass: next.pass, problem: "removals_held" })).status).toBe(400);
       });
 
+      it("removes what a full pass did not see by the pass, not the clock; holds removing a whole index; counts a refused item as seen; never adopts another source's record; keeps a sealed key to its address", async () => {
+        const [adminToken, memberToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        const state = async () => (await ask<{ sources: { problem: { reason: string } | null; heldRemovals: number | null; count: number }[] }>("GET", EXTERNAL, memberToken)).sources[0];
+        /** A full pass at once ("Remove N"), its items in pages, then its closing request, as the computer sends them. */
+        const full = async (items: ReturnType<typeof item>[], confirmRemovals = false) => {
+          resetIntakeRateLimits();
+          const { pass } = await start(memberToken, true, "matters", { full: true });
+          for (let at = 0; at < items.length; at += 200) await upload(memberToken, pass, items.slice(at, at + 200));
+          return upload(confirmRemovals ? adminToken : memberToken, pass, [], true, confirmRemovals ? { confirmRemovals } : {});
+        };
+        expect(await full([item("A-1"), item("A-2"), item("A-3")])).toMatchObject({ archived: 0, heldRemovals: null });
+
+        const [a1, a2, a3] = ["A-1", "A-2", "A-3"].map((id) => externalRecordId(key, "matters", id));
+        // The clock steps back during a pass: its start reads later than when it saw A-1 and A-2. Only A-3 goes.
+        resetIntakeRateLimits();
+        const { pass } = await start(memberToken, true, "matters", { full: true });
+        await upload(memberToken, pass, [item("A-1"), item("A-2")]);
+        await owner("UPDATE back_office_external_passes SET started_at = now() + interval '1 hour' WHERE org_id = $1", [orgId]);
+        expect(await upload(memberToken, pass, [], true)).toMatchObject({ archived: 1, heldRemovals: null });
+        expect([(await stored(a1))?.archivedAt, (await stored(a2))?.archivedAt, (await stored(a3))?.archivedAt === null]).toEqual([null, null, false]);
+
+        // A refused item counts as seen in its pass. (A record still in the index is never refused today: the firm's model check keeps its
+        // values valid, and only a private record of a project type is erased. A-3, archived, is erased here as the erase route would.)
+        await ownerTransaction(async (client) => {
+          await client.query("SELECT set_config('app.back_office_org', $1, true), set_config('app.back_office_actor', '{\"id\":\"test\"}', true)", [orgId]);
+          await client.query("INSERT INTO back_office_erasures (org_id, record_id) VALUES ($1, $2)", [orgId, a3]);
+        });
+        resetIntakeRateLimits();
+        const again = await start(memberToken, true, "matters", { full: true });
+        expect((await upload(memberToken, again.pass, [item("A-1"), item("A-2"), item("A-3")])).refused).toEqual([{ id: "A-3", message: "This item was erased." }]);
+        expect(await owner("SELECT external_id FROM back_office_external_records WHERE org_id = $1 AND seen_pass = $2 ORDER BY 1", [orgId, again.pass]))
+          .toEqual([{ external_id: "A-1" }, { external_id: "A-2" }, { external_id: "A-3" }]);
+        expect(await upload(memberToken, again.pass, [], true)).toMatchObject({ archived: 0, heldRemovals: null });
+
+        // The whole index (2 of 2) is held, whatever its size; an incremental pass keeps it held, and a failed pass's problem gives way to it again.
+        expect(await full([])).toMatchObject({ archived: 0, heldRemovals: 2 });
+        const incremental = async () => {
+          resetIntakeRateLimits();
+          const started = await start(memberToken, true);
+          expect(started.full).toBe(false);
+          return started.pass;
+        };
+        expect(await upload(memberToken, await incremental(), [], true)).toMatchObject({ archived: 0, heldRemovals: 2 });
+        expect(await state()).toMatchObject({ problem: { reason: "removals_held" }, heldRemovals: 2 });
+        await ask("POST", PASS, memberToken, { key, objectId: "matters", pass: await incremental(), problem: "timeout" });
+        expect(await state()).toMatchObject({ problem: { reason: "timeout" }, heldRemovals: 2 });
+        await upload(memberToken, await incremental(), [], true);
+        expect(await state()).toMatchObject({ problem: { reason: "removals_held" }, heldRemovals: 2, count: 2 });
+        // 20 of 20 held; a full pass that holds nothing clears it; 1 of 30 goes.
+        const twenty = [item("A-1"), item("A-2"), ...Array.from({ length: 18 }, (_, index) => item(`M-${index}`))];
+        expect(await full(twenty)).toMatchObject({ heldRemovals: null });
+        expect(await state()).toMatchObject({ problem: null, heldRemovals: null, count: 20 });
+        expect(await full([])).toMatchObject({ archived: 0, heldRemovals: 20 });
+        const thirty = [...twenty, ...Array.from({ length: 10 }, (_, index) => item(`N-${index}`))];
+        expect(await full(thirty)).toMatchObject({ archived: 0, heldRemovals: null });
+        expect(await full(thirty.slice(0, 29))).toMatchObject({ archived: 1, heldRemovals: null });
+
+        // Another source: its item named with the first one's marker takes nothing of it, even without the first one's rows.
+        await connect(adminToken, "matters", null);
+        await sync(memberToken);
+        await owner("DELETE FROM back_office_external_records WHERE org_id = $1 AND source_key = $2", [orgId, key]);
+        const other: BackOfficeExternal = { ...source, key: "1f0e2d3c-4b5a-4968-8776-a5b4c3d2e1f0", system: "Anderes System" };
+        await connect(adminToken, "matters", other);
+        await sync(memberToken);
+        resetIntakeRateLimits();
+        const taken = await ask<Started>("POST", PASS, memberToken, { key: other.key, objectId: "matters", start: true, now: true });
+        const theirs = `external:${key}:A-1`;
+        await ask("POST", PASS, memberToken, { key: other.key, objectId: "matters", pass: taken.pass, items: [item(theirs)], done: false });
+        await ask("POST", PASS, memberToken, { key: other.key, objectId: "matters", pass: taken.pass, items: [], done: true });
+        expect((await stored(a1))?.sourceId).toBe(`external:${key}:A-1`);
+        expect((await stored(externalRecordId(other.key, "matters", theirs)))?.sourceId).toBe(`external:${other.key}:${theirs}`);
+
+        // A sealed key (made up here: F1 keeps none yet) belongs to its address: a new address without the key is refused; the name may change; it goes with its source.
+        await owner("INSERT INTO back_office_external_sources (org_id, source_key, ciphertext, iv, auth_tag, key_version, updated_by) VALUES ($1, $2, 'x', 'x', 'x', 1, $3)", [orgId, other.key, admin]);
+        resetIntakeRateLimits();
+        expect((await connect(adminToken, "matters", { ...other, address: "https://elsewhere.example.test/v1" }, 409)).message)
+          .toBe("The access key was saved for the old address. Enter it again for the new address.");
+        await connect(adminToken, "matters", { ...other, system: "Anderes System 2" });
+        await sync(memberToken);
+        expect(await owner("SELECT 1 FROM back_office_external_sources WHERE org_id = $1", [orgId])).toHaveLength(1);
+        await connect(adminToken, "matters", null);
+        expect(await owner("SELECT 1 FROM back_office_external_sources WHERE org_id = $1", [orgId])).toEqual([]);
+        await verified();
+      });
+
       it("takes a full pass of many records in pages of at most 200, clients before matters, linked by their ids, and stays verifiable", async () => {
         const [adminToken, memberToken] = await withThird();
         await connect(adminToken);
