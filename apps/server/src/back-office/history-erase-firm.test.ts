@@ -46,7 +46,7 @@ async function firmWithProject() {
     const current = made.firm.records.get(erase[1]);
     if (!current) return Response.json({ code: "not_found", message: "The record is unavailable." }, { status: 404 });
     const at = new Date().toISOString();
-    const tombstone = { ...backOfficeErasedRecord(current, at), revision: current.revision + 1, updatedAt: at };
+    const tombstone = { ...backOfficeErasedRecord(current, at), revision: current.revision + 1, updatedAt: at, erased: true };
     made.firm.records.set(current.id, tombstone);
     made.firm.cursor += 1;
     return Response.json(tombstone);

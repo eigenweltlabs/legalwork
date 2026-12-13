@@ -60,12 +60,15 @@ test("a database made before migration 6 verifies its signed history unchanged a
     "bo_outbox_journal_capture_DELETE", "bo_outbox_journal_capture_INSERT", "bo_outbox_journal_capture_UPDATE",
     "bo_records_journal_capture_DELETE", "bo_records_journal_capture_INSERT", "bo_records_journal_capture_UPDATE"]);
   expect(added.sort()).toEqual(["bo_erasures_guard_DELETE", "bo_erasures_guard_INSERT", "bo_erasures_guard_UPDATE",
-    "bo_files_history_capture_DELETE", "bo_files_history_capture_INSERT", "bo_files_history_capture_UPDATE", "bo_files_history_record_UPDATE",
+    "bo_files_history_capture_DELETE", "bo_files_history_capture_INSERT", "bo_files_history_capture_UPDATE",
+    "bo_files_history_identity_INSERT", "bo_files_history_identity_UPDATE", "bo_files_history_record_UPDATE",
     "bo_history_releases_guard_DELETE", "bo_history_releases_guard_INSERT", "bo_history_releases_guard_UPDATE",
-    "bo_outbox_history_capture_DELETE", "bo_outbox_history_capture_INSERT", "bo_outbox_history_capture_UPDATE", "bo_outbox_history_record_UPDATE",
+    "bo_outbox_history_capture_DELETE", "bo_outbox_history_capture_INSERT", "bo_outbox_history_capture_UPDATE",
+    "bo_outbox_history_identity_INSERT", "bo_outbox_history_identity_UPDATE", "bo_outbox_history_record_UPDATE",
     "bo_outbox_releases_guard_DELETE", "bo_outbox_releases_guard_INSERT", "bo_outbox_releases_guard_UPDATE",
-    "bo_records_erased_guard_INSERT", "bo_records_erased_guard_UPDATE", "bo_records_history_ahead_INSERT",
-    "bo_records_history_capture_DELETE", "bo_records_history_capture_INSERT", "bo_records_history_capture_UPDATE"]);
+    "bo_records_erased_guard_INSERT", "bo_records_erased_guard_UPDATE",
+    "bo_records_history_capture_DELETE", "bo_records_history_capture_INSERT", "bo_records_history_capture_UPDATE",
+    "bo_records_history_identity_INSERT", "bo_records_history_identity_UPDATE", "bo_records_history_type_INSERT", "bo_records_history_type_UPDATE"]);
   for (const name of Object.keys(old)) if (name in now) expect(now[name]).toBe(old[name]);
 
   // Release on first write: the task (signed so far) leaves with one signed entry, then keeps versions; the person stays signed.
@@ -95,10 +98,10 @@ async function pendingRows(sql: string[], statements: string[]) {
     CREATE TABLE bo_records (scope TEXT NOT NULL, id TEXT NOT NULL, object_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
     CREATE TABLE bo_files (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
     CREATE TABLE bo_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, error TEXT);
-    CREATE TABLE bo_outbox_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(scope,id));
+    CREATE TABLE bo_outbox_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, object_id TEXT NOT NULL, UNIQUE(scope,id));
     CREATE TABLE bo_journal_context (id INTEGER PRIMARY KEY CHECK(id=1), actor TEXT NOT NULL, action TEXT NOT NULL);
     CREATE TABLE bo_journal_pending (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, before_data TEXT, after_data TEXT, actor TEXT NOT NULL, action TEXT NOT NULL, model_revision INTEGER NOT NULL);
-    CREATE TABLE bo_history_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(scope,id));
+    CREATE TABLE bo_history_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, ahead INTEGER NOT NULL DEFAULT 0, object_id TEXT NOT NULL, UNIQUE(scope,id));
     CREATE TABLE bo_history_changed (scope TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(scope,id));
     CREATE TABLE bo_record_versions (scope TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, recorded_at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id,version));`);
   for (const trigger of sql) db.exec(trigger);
@@ -178,14 +181,16 @@ test("an unknown trigger still blocks, also an old capture after migration 6, an
 test("a forged release row fails verification, and a signed type is never released", async () => {
   const root = await before();
   const store = await open(root);
-  const forge = (id: string) => {
+  const forge = (id: string, objectId: string) => {
     store.db.run("INSERT INTO bo_journal_context VALUES(1,'{}','forged')");
-    try { store.db.run("INSERT INTO bo_history_releases(scope,id) VALUES('local',?)", [id]); } finally { store.db.run("DELETE FROM bo_journal_context"); }
+    try { store.db.run("INSERT INTO bo_history_releases(scope,id,object_id) VALUES('local',?,?)", [id, objectId]); } finally { store.db.run("DELETE FROM bo_journal_context"); }
   };
-  expect(() => store.db.run("INSERT INTO bo_history_releases(scope,id) VALUES('local',?)", [TASK])).toThrow("audited transaction");
-  expect(() => forge(PERSON)).toThrow("Only a record of a type without signed history leaves it");
+  expect(() => store.db.run("INSERT INTO bo_history_releases(scope,id,object_id) VALUES('local',?,'tasks')", [TASK])).toThrow("audited transaction");
+  // Of a signed type, or under another type than its record's.
+  expect(() => forge(PERSON, "people")).toThrow("Only a record of a type without signed history leaves it");
+  expect(() => forge(PERSON, "tasks")).toThrow("Only a record of a type without signed history leaves it");
   // The task is still signed: a release row without its release entry takes an expected row out of the projection.
-  forge(TASK);
+  forge(TASK, "tasks");
   expect(() => store.checkIntegrity()).toThrow("differ from their recorded history");
   store.close();
   stores.splice(0);
@@ -238,7 +243,7 @@ test("a release ahead written by hand does not hide signed content", async () =>
     const guard = String(store.db.get("SELECT sql FROM sqlite_master WHERE name='bo_history_releases_guard_INSERT'")?.sql);
     if (bypass) store.db.exec("DROP TRIGGER bo_history_releases_guard_INSERT");
     store.db.run("INSERT INTO bo_journal_context VALUES(1,'{}','forged')");
-    try { store.db.run("INSERT INTO bo_history_releases(scope,id,ahead) VALUES('local',?,1)", [id]); } finally {
+    try { store.db.run("INSERT INTO bo_history_releases(scope,id,ahead,object_id) VALUES('local',?,1,'tasks')", [id]); } finally {
       store.db.run("DELETE FROM bo_journal_context");
       if (bypass) store.db.exec(guard);
     }
@@ -303,7 +308,7 @@ test("erase in a firm's directory: the firm's tombstone, nothing shredded, an er
   expect(JSON.stringify(store.journal.evidence("firm").entries.map(entry => entry.payload))).not.toContain("Synthetic, mine");
 
   const at = new Date().toISOString();
-  const tombstone = { ...task, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at };
+  const tombstone = { ...task, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at, erased: true };
   // Only the tombstone of this record is taken.
   for (const answer of [{ ...tombstone, values: { name: "Erased", description: "Synthetic firm task" } }, { ...tombstone, id: randomUUID() }, { ...tombstone, archivedAt: null }, { record: tombstone }])
     expect(() => store.erase("firm", firmActor, task.id, answer)).toThrow("The firm's server answered with another record.");
@@ -320,7 +325,7 @@ test("erase in a firm's directory: the firm's tombstone, nothing shredded, an er
   const other = BackOfficeRecordSchema.parse({ ...task, id: randomUUID(), values: { name: "Synthetic other", description: "Synthetic text" } });
   store.receive("firm", snapshot(model, [store.raw("firm", task.id) ?? task, other], 4), firmActor);
   store.saveRecord("firm", firmActor, { id: other.id, objectId: "tasks", revision: 1, values: { name: "Synthetic other, mine" } });
-  const gone = BackOfficeRecordSchema.parse({ ...other, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at });
+  const gone = BackOfficeRecordSchema.parse({ ...other, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at, erased: true });
   store.receive("firm", snapshot(model, [store.raw("firm", task.id) ?? task, gone], 5), firmActor);
   expect(store.isErased("firm", other.id)).toBe(true);
   expect(store.raw("firm", other.id)?.values).toEqual({ name: "Erased" });
@@ -329,7 +334,8 @@ test("erase in a firm's directory: the firm's tombstone, nothing shredded, an er
   // And stays so: the firm's copy with content again is not taken.
   store.receive("firm", snapshot(model, [store.raw("firm", task.id) ?? task, { ...other, revision: 3 }], 6), firmActor);
   expect(store.raw("firm", other.id)?.values).toEqual({ name: "Erased" });
-  // An archived task merely named so is not a tombstone.
-  expect(store.eraseRefusal("firm", firmActor, { ...gone, id: randomUUID(), values: { name: "Erased", description: "Kept" } }, false)?.code).not.toBe("back_office_erased");
+  // An archived task merely named so is not a tombstone: only the firm's mark says erased.
+  const { erased: _erased, ...unmarked } = gone;
+  expect(store.eraseRefusal("firm", firmActor, { ...unmarked, id: randomUUID() }, false)?.code).not.toBe("back_office_erased");
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });

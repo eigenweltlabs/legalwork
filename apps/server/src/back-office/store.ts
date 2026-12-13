@@ -535,6 +535,7 @@ export class BackOfficeStore {
     const model = this.model(scope);
     return this.transaction(() => {
       this.requireAccount(scope, actor);
+      if (this.isErased(scope, file.recordId)) throw new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
       const previous = this.fileManifest(scope, file.id);
       if (previous) {
         if (canonicalBackOfficeAudit(BackOfficeFileSchema.parse(previous)) !== canonicalBackOfficeAudit(file))
@@ -548,8 +549,8 @@ export class BackOfficeStore {
       const manifest = { ...file, keyId, keyHash: createHash("sha256").update(key).digest("hex"), ready: false };
       if (objectId && backOfficeHistoryMode(model, objectId) !== "signed" && !this.raw(scope, file.recordId))
         // Not when a file of it is signed already: that one would leave without its entry.
-        this.db.run(`INSERT INTO bo_history_releases(scope,id,ahead) SELECT ?1,?2,1 WHERE NOT EXISTS(SELECT 1 FROM bo_history_releases WHERE scope=?1 AND id=?2)
-          AND NOT EXISTS(SELECT 1 FROM bo_files WHERE scope=?1 AND json_extract(data,'$.recordId')=?2)`, [scope, file.recordId]);
+        this.db.run(`INSERT INTO bo_history_releases(scope,id,ahead,object_id) SELECT ?1,?2,1,?3 WHERE NOT EXISTS(SELECT 1 FROM bo_history_releases WHERE scope=?1 AND id=?2)
+          AND NOT EXISTS(SELECT 1 FROM bo_files WHERE scope=?1 AND json_extract(data,'$.recordId')=?2)`, [scope, file.recordId, objectId]);
       this.db.run("INSERT INTO bo_files VALUES(?,?,?)", [scope, file.id, JSON.stringify(manifest)]);
       return { ...manifest, key };
     }, { actor, action: "file.prepare" });
@@ -635,6 +636,9 @@ export class BackOfficeStore {
     schemaRevision = this.model(scope).revision,
   ) {
     if (scope === "local") return;
+    // Only the firm's server marks a record erased.
+    const sent = kind === "record" ? z.record(z.string(), z.unknown()).safeParse(data).data : undefined;
+    if (sent && "erased" in sent) data = Object.fromEntries(Object.entries(sent).filter(([key]) => key !== "erased"));
     if (kind === "record" && revision > 0) {
       const { fieldPreviews: _fieldPreviews, ...record } = BackOfficeRecordSchema.parse(data);
       data = {
@@ -1249,7 +1253,7 @@ export class BackOfficeStore {
   private eraseHooks: ((scope: string, id: string) => void)[] = [];
   /** Erased stays erased, and a record with content in this computer's signed history is not erased: what remains readable would keep it. */
   private eraseBlocked(scope: string, record: BackOfficeRecord): ApiError | null {
-    if (this.isErased(scope, record.id) || (scope !== "local" && erasedRecord(record)))
+    if (this.isErased(scope, record.id) || (scope !== "local" && record.erased === true))
       return new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
     if (backOfficeHistoryMode(this.model(scope), record.objectId) === "signed" || !this.db.get("SELECT 1 FROM bo_history_releases WHERE scope=? AND id=?", [scope, record.id])
         || this.journal.holdsContent(scope, record.id))
@@ -1289,7 +1293,7 @@ export class BackOfficeStore {
       if (blocked) throw blocked;
       const at = new Date().toISOString();
       const parsed = tombstone === undefined ? null : BackOfficeRecordSchema.safeParse(tombstone).data;
-      if (tombstone !== undefined && (!parsed || parsed.id !== record.id || parsed.objectId !== record.objectId || !erasedRecord(parsed)))
+      if (tombstone !== undefined && (!parsed || parsed.erased !== true || parsed.id !== record.id || parsed.objectId !== record.objectId || !erasedRecord(parsed)))
         throw new ApiError(502, "back_office_erase", "The firm's server answered with another record.");
       const erased = parsed ?? backOfficeErasedRecord(record, at);
       this.db.run("UPDATE bo_records SET data=? WHERE scope=? AND id=?", [JSON.stringify(erased), scope, id]);
@@ -1596,8 +1600,8 @@ export class BackOfficeStore {
       const changedIds: string[] = [], withdrawn = new Set<string>();
       for (const record of inbox ? inbox.records() : snapshot.records) {
         const previous = this.raw(scope, record.id);
-        // Erased stays erased. A tombstone (erased on another computer) is taken as it is, without this computer's queued changes.
-        const tombstone = backOfficeHistoryMode(snapshot.model, record.objectId) !== "signed" && erasedRecord(record);
+        // Erased stays erased. A record the firm marks erased (on another computer) is taken as its tombstone, without this computer's queued changes.
+        const tombstone = backOfficeHistoryMode(snapshot.model, record.objectId) !== "signed" && record.erased === true;
         if (!tombstone && this.isErased(scope, record.id)) continue;
         if (rebase && record.id in rebase.held) {
           // The server has it again (put back from here or by a colleague): a queued copy is not needed.
@@ -1623,7 +1627,7 @@ export class BackOfficeStore {
             continue;
           }
         }
-        let projected = record;
+        let projected = tombstone ? { ...record, values: backOfficeErasedRecord(record, record.updatedAt).values, archivedAt: record.archivedAt ?? record.updatedAt } : record;
         const object = snapshot.model.objects.find(object => object.id === record.objectId);
         for (const queued of tombstone ? [] : pending) {
           if (queued.change.kind !== "record" || queued.error || !object || withdrawn.has(queued.change.id)) continue;

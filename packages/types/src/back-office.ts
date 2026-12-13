@@ -188,6 +188,8 @@ export const BackOfficeRecordSchema = BackOfficeStoredRecordSchema.extend({
     visibility: BackOfficeFieldSchema.shape.visibility.unwrap(),
     value: z.string().max(512).nullable(),
   })).max(100).optional(),
+  /** Set only by the firm's server on a record its owner erased; never accepted from a client. */
+  erased: z.literal(true).optional(),
 }).transform(
   (record) => {
     // Retire the preview template's provider-specific field without losing import identity.

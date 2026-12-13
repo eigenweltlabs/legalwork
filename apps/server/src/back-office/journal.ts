@@ -9,6 +9,7 @@ import type { SqliteHandle } from "../runtime-db.js";
 import {
   BACK_OFFICE_AUDIT_GENESIS,
   BACK_OFFICE_AUDIT_VERSION,
+  BACK_OFFICE_HISTORY,
   BackOfficeAuditActorSchema,
   BackOfficeAuditProofSchema,
   canonicalBackOfficeAudit,
@@ -103,6 +104,8 @@ const historyModeOf = (scope: string, objectId: string) => `(SELECT CASE ${objec
   AND EXISTS(SELECT 1 FROM json_each(m.data,'$.objects') o WHERE json_extract(o.value,'$.id')=${objectId}))`;
 const historyMode = (row: string) => historyModeOf(`${row}.scope`, `${row}.object_id`);
 const released = (row: string) => `EXISTS(SELECT 1 FROM bo_history_releases h WHERE h.scope=${row}.scope AND h.id=${row}.id)`;
+/** A type that can be plain at all (BACK_OFFICE_HISTORY): only its records and queued changes have release rows. */
+const plainable = (objectId: string) => `COALESCE(${objectId} IN (${Object.keys(BACK_OFFICE_HISTORY).map(id => `'${id}'`).join(",")}),0)`;
 const revision = (row: string) => `COALESCE((SELECT json_extract(data,'$.revision') FROM bo_models WHERE scope=${row}.scope),0)`;
 const sharingOf = (row: string) => `json_object('access',json_extract(${row}.data,'$.access'),'members',json_extract(${row}.data,'$.members'),'sharing',json_extract(${row}.data,'$.sharing'),'ownerId',json_extract(${row}.data,'$.ownerId'))`;
 const pending = "INSERT INTO bo_journal_pending(scope,kind,target,before_data,after_data,actor,action,model_revision)";
@@ -112,11 +115,11 @@ const pending = "INSERT INTO bo_journal_pending(scope,kind,target,before_data,af
  * back_office_erasures: an erased record stays erased).
  */
 const HISTORY_TABLES = `
-CREATE TABLE IF NOT EXISTS bo_history_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, ahead INTEGER NOT NULL DEFAULT 0, UNIQUE(scope,id));
+CREATE TABLE IF NOT EXISTS bo_history_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, ahead INTEGER NOT NULL DEFAULT 0, object_id TEXT NOT NULL, UNIQUE(scope,id));
 CREATE TABLE IF NOT EXISTS bo_history_changed (scope TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_record_versions (scope TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, recorded_at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id,version));
 CREATE TABLE IF NOT EXISTS bo_erasures (scope TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(scope,id));
-CREATE TABLE IF NOT EXISTS bo_outbox_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(scope,id));
+CREATE TABLE IF NOT EXISTS bo_outbox_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, object_id TEXT NOT NULL, UNIQUE(scope,id));
 `;
 /** What a tombstone keeps of each type besides its name: the contract's ERASE_KEEPS (packages/types back-office.ts), change both together. */
 export const BACK_OFFICE_ERASE_KEEPS: Readonly<Record<string, readonly string[]>> = {
@@ -132,7 +135,7 @@ const audited = "SELECT RAISE(ABORT,'Back Office changes require an audited tran
 const outboxReleased = (row: string) => `EXISTS(SELECT 1 FROM bo_outbox_releases h WHERE h.scope=${row}.scope AND h.id=${row}.id)`;
 const changeOf = (row: string) => `json_extract(${row}.data,'$.kind')='record'`;
 /** Whether a queued record change is plain at its insert: its record released, or not there yet and of a plain type in this directory's model. */
-const plainChange = (row: string) => `(${changeOf(row)} AND (EXISTS(SELECT 1 FROM bo_history_releases h WHERE h.scope=${row}.scope AND h.id=json_extract(${row}.data,'$.data.id'))
+const plainChange = (row: string) => `(${changeOf(row)} AND (EXISTS(SELECT 1 FROM bo_history_releases h WHERE h.scope=${row}.scope AND h.id=json_extract(${row}.data,'$.data.id') AND h.object_id=json_extract(${row}.data,'$.data.objectId'))
   OR (NOT EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=${row}.scope AND r.id=json_extract(${row}.data,'$.data.id'))
     AND ${historyModeOf(`${row}.scope`, `json_extract(${row}.data,'$.data.objectId')`)} IS NOT NULL)))`;
 const erasedAs = (row: string) => `EXISTS(SELECT 1 FROM bo_erasures e WHERE e.scope=${row}.scope AND e.id=${row}.id)`;
@@ -155,7 +158,7 @@ function historyTriggers() {
   const release = (operation: string) => `${operation === "UPDATE" ? `${pending} SELECT NEW.scope,'record',NEW.id,OLD.data,NULL,actor,'history.release',${revision("NEW")} FROM bo_journal_context WHERE id=1 AND ${historyMode("NEW")} IS NOT NULL AND NOT ${released("NEW")};` : ""}
     ${pending} SELECT f.scope,'file',f.id,f.data,NULL,c.actor,'history.release',${revision("NEW")} FROM bo_files f, bo_journal_context c WHERE c.id=1 AND f.scope=NEW.scope AND json_extract(f.data,'$.recordId')=NEW.id AND ${historyMode("NEW")} IS NOT NULL AND NOT ${released("NEW")} ORDER BY f.id;
     ${pending} SELECT o.scope,'proposal',o.id,o.data,NULL,c.actor,'history.release',${revision("NEW")} FROM bo_outbox o, bo_journal_context c WHERE c.id=1 AND o.scope=NEW.scope AND ${changeOf("o")} AND json_extract(o.data,'$.data.id')=NEW.id AND NOT ${outboxReleased("o")} AND ${historyMode("NEW")} IS NOT NULL AND NOT ${released("NEW")} ORDER BY o.seq;
-    INSERT INTO bo_outbox_releases(scope,id) SELECT o.scope,o.id FROM bo_outbox o WHERE o.scope=NEW.scope AND ${changeOf("o")} AND json_extract(o.data,'$.data.id')=NEW.id AND NOT ${outboxReleased("o")} AND ${historyMode("NEW")} IS NOT NULL AND NOT ${released("NEW")} ORDER BY o.seq;`;
+    INSERT INTO bo_outbox_releases(scope,id,object_id) SELECT o.scope,o.id,json_extract(o.data,'$.data.objectId') FROM bo_outbox o WHERE o.scope=NEW.scope AND ${changeOf("o")} AND json_extract(o.data,'$.data.id')=NEW.id AND NOT ${outboxReleased("o")} AND ${historyMode("NEW")} IS NOT NULL AND NOT ${released("NEW")} ORDER BY o.seq;`;
   const files = ["INSERT", "UPDATE", "DELETE"].map(operation => {
     const side = operation === "INSERT" ? "NEW" : "OLD";
     return `CREATE TRIGGER IF NOT EXISTS bo_files_history_capture_${operation} AFTER ${operation} ON bo_files ${operation === "UPDATE" ? "WHEN OLD.data IS NOT NEW.data" : ""}
@@ -163,13 +166,16 @@ function historyTriggers() {
         AND NOT EXISTS(SELECT 1 FROM bo_history_releases h WHERE h.scope=${side}.scope AND h.id=json_extract(${side}.data,'$.recordId')); END;`;
   });
   return `
-CREATE TRIGGER IF NOT EXISTS bo_records_history_ahead_INSERT BEFORE INSERT ON bo_records
-  WHEN EXISTS(SELECT 1 FROM bo_history_releases h WHERE h.scope=NEW.scope AND h.id=NEW.id AND h.ahead=1)
-  BEGIN ${audited} SELECT RAISE(ABORT,'A record cannot change its history mode.') WHERE ${historyMode("NEW")} IS NULL; END;
+${["INSERT", "UPDATE"].map(operation => `CREATE TRIGGER IF NOT EXISTS bo_records_history_type_${operation} BEFORE ${operation} ON bo_records
+  WHEN ${operation === "UPDATE" ? "OLD.data IS NOT NEW.data AND " : ""}EXISTS(SELECT 1 FROM bo_history_releases h WHERE h.scope=NEW.scope AND h.id=NEW.id AND (h.object_id IS NOT NEW.object_id OR h.object_id IS NOT json_extract(NEW.data,'$.objectId')))
+  BEGIN ${audited} SELECT RAISE(ABORT,'A record cannot change its history mode.'); END;`).join("\n")}
+${[["bo_records", "NEW.object_id IS NOT json_extract(NEW.data,'$.objectId') OR "], ["bo_files", ""], ["bo_outbox", ""]].flatMap(([table, more]) => ["INSERT", "UPDATE"].map(operation =>
+  `CREATE TRIGGER IF NOT EXISTS ${table}_history_identity_${operation} BEFORE ${operation} ON ${table} WHEN ${operation === "UPDATE" ? "OLD.data IS NOT NEW.data AND " : ""}(${more}NEW.id IS NOT json_extract(NEW.data,'$.id'))
+  BEGIN ${audited} SELECT RAISE(ABORT,'A row differs from its own data.'); END;`)).join("\n")}
 CREATE TRIGGER IF NOT EXISTS bo_records_history_capture_INSERT AFTER INSERT ON bo_records
   BEGIN ${pending} SELECT NEW.scope,'record',NEW.id,NULL,NEW.data,actor,action,${revision("NEW")} FROM bo_journal_context WHERE id=1 AND NOT ${plain("NEW")};
     ${release("INSERT")}
-    INSERT INTO bo_history_releases(scope,id) SELECT NEW.scope,NEW.id WHERE ${historyMode("NEW")} IS NOT NULL AND NOT ${released("NEW")};
+    INSERT INTO bo_history_releases(scope,id,object_id) SELECT NEW.scope,NEW.id,NEW.object_id WHERE ${historyMode("NEW")} IS NOT NULL AND NOT ${released("NEW")};
     INSERT INTO bo_history_changed SELECT NEW.scope,NEW.id WHERE ${released("NEW")} AND NOT EXISTS(SELECT 1 FROM bo_history_changed c WHERE c.scope=NEW.scope AND c.id=NEW.id);
     ${version} END;
 CREATE TRIGGER IF NOT EXISTS bo_records_history_capture_UPDATE AFTER UPDATE ON bo_records WHEN OLD.data IS NOT NEW.data
@@ -177,7 +183,7 @@ CREATE TRIGGER IF NOT EXISTS bo_records_history_capture_UPDATE AFTER UPDATE ON b
     ${release("UPDATE")}
     ${pending} SELECT NEW.scope,'directory','access:'||NEW.id||':'||lower(hex(randomblob(8))),NULL,json_object('before',${sharingOf("OLD")},'after',${sharingOf("NEW")}),actor,'access.change',${revision("NEW")}
       FROM bo_journal_context WHERE id=1 AND ${plain("NEW")} AND ${sharingOf("OLD")} IS NOT ${sharingOf("NEW")};
-    INSERT INTO bo_history_releases(scope,id) SELECT NEW.scope,NEW.id WHERE ${historyMode("NEW")} IS NOT NULL AND NOT ${released("NEW")};
+    INSERT INTO bo_history_releases(scope,id,object_id) SELECT NEW.scope,NEW.id,NEW.object_id WHERE ${historyMode("NEW")} IS NOT NULL AND NOT ${released("NEW")};
     INSERT INTO bo_history_changed SELECT NEW.scope,NEW.id WHERE ${released("NEW")} AND NOT EXISTS(SELECT 1 FROM bo_history_changed c WHERE c.scope=NEW.scope AND c.id=NEW.id);
     ${version} END;
 CREATE TRIGGER IF NOT EXISTS bo_records_history_capture_DELETE AFTER DELETE ON bo_records
@@ -189,7 +195,8 @@ CREATE TRIGGER IF NOT EXISTS bo_files_history_record_UPDATE BEFORE UPDATE ON bo_
   BEGIN ${audited} SELECT RAISE(ABORT,'An attachment stays with its record.'); END;
 CREATE TRIGGER IF NOT EXISTS bo_history_releases_guard_INSERT BEFORE INSERT ON bo_history_releases
   BEGIN ${audited}
-    SELECT RAISE(ABORT,'Only a record of a type without signed history leaves it') WHERE NEW.ahead IS NOT 1 AND NOT EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=NEW.scope AND r.id=NEW.id AND ${historyMode("r")} IS NOT NULL);
+    SELECT RAISE(ABORT,'Only a record of a type without signed history leaves it') WHERE NOT ${plainable("NEW.object_id")}
+      OR (NEW.ahead IS NOT 1 AND NOT EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=NEW.scope AND r.id=NEW.id AND r.object_id=NEW.object_id AND ${historyMode("r")} IS NOT NULL));
     SELECT RAISE(ABORT,'Only a record not here yet is released ahead of it') WHERE NEW.ahead IS 1 AND (EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=NEW.scope AND r.id=NEW.id)
       OR EXISTS(SELECT 1 FROM bo_files f WHERE f.scope=NEW.scope AND json_extract(f.data,'$.recordId')=NEW.id)); END;
 CREATE TRIGGER IF NOT EXISTS bo_history_releases_guard_UPDATE BEFORE UPDATE ON bo_history_releases
@@ -197,19 +204,21 @@ CREATE TRIGGER IF NOT EXISTS bo_history_releases_guard_UPDATE BEFORE UPDATE ON b
 CREATE TRIGGER IF NOT EXISTS bo_history_releases_guard_DELETE BEFORE DELETE ON bo_history_releases
   BEGIN SELECT RAISE(ABORT,'Back Office history releases are append-only') WHERE EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=OLD.scope AND r.id=OLD.id); END;
 CREATE TRIGGER IF NOT EXISTS bo_outbox_history_capture_INSERT AFTER INSERT ON bo_outbox
-  BEGIN INSERT INTO bo_outbox_releases(scope,id) SELECT NEW.scope,NEW.id FROM bo_journal_context WHERE id=1 AND ${plainChange("NEW")};
+  BEGIN INSERT INTO bo_outbox_releases(scope,id,object_id) SELECT NEW.scope,NEW.id,json_extract(NEW.data,'$.data.objectId') FROM bo_journal_context WHERE id=1 AND ${plainChange("NEW")};
     ${pending} SELECT NEW.scope,'proposal',NEW.id,NULL,NEW.data,actor,action,${revision("NEW")} FROM bo_journal_context WHERE id=1 AND NOT ${outboxReleased("NEW")}; END;
 CREATE TRIGGER IF NOT EXISTS bo_outbox_history_capture_UPDATE AFTER UPDATE ON bo_outbox WHEN OLD.data IS NOT NEW.data
   BEGIN ${pending} SELECT NEW.scope,'proposal',NEW.id,OLD.data,NEW.data,actor,action,${revision("NEW")} FROM bo_journal_context WHERE id=1 AND NOT ${outboxReleased("NEW")}; END;
 CREATE TRIGGER IF NOT EXISTS bo_outbox_history_capture_DELETE AFTER DELETE ON bo_outbox
   BEGIN ${pending} SELECT OLD.scope,'proposal',OLD.id,OLD.data,NULL,actor,action,${revision("OLD")} FROM bo_journal_context WHERE id=1 AND NOT ${outboxReleased("OLD")}; END;
 CREATE TRIGGER IF NOT EXISTS bo_outbox_history_record_UPDATE BEFORE UPDATE ON bo_outbox
-  WHEN json_extract(OLD.data,'$.kind') IS NOT json_extract(NEW.data,'$.kind') OR (${changeOf("OLD")} AND json_extract(OLD.data,'$.data.id') IS NOT json_extract(NEW.data,'$.data.id'))
+  WHEN json_extract(OLD.data,'$.kind') IS NOT json_extract(NEW.data,'$.kind') OR (${changeOf("OLD")} AND (json_extract(OLD.data,'$.data.id') IS NOT json_extract(NEW.data,'$.data.id')
+    OR json_extract(OLD.data,'$.data.objectId') IS NOT json_extract(NEW.data,'$.data.objectId')))
   BEGIN ${audited} SELECT RAISE(ABORT,'A queued change stays with its record.'); END;
 CREATE TRIGGER IF NOT EXISTS bo_outbox_releases_guard_INSERT BEFORE INSERT ON bo_outbox_releases
   BEGIN ${audited}
-    SELECT RAISE(ABORT,'Only a queued change of a record without signed history leaves it') WHERE NOT EXISTS(SELECT 1 FROM bo_outbox o WHERE o.scope=NEW.scope AND o.id=NEW.id AND ${changeOf("o")}
-      AND (${plainChange("o")} OR EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=o.scope AND r.id=json_extract(o.data,'$.data.id') AND ${historyMode("r")} IS NOT NULL))); END;
+    SELECT RAISE(ABORT,'Only a queued change of a record without signed history leaves it') WHERE NOT ${plainable("NEW.object_id")} OR NOT EXISTS(SELECT 1 FROM bo_outbox o WHERE o.scope=NEW.scope AND o.id=NEW.id AND ${changeOf("o")}
+      AND json_extract(o.data,'$.data.objectId')=NEW.object_id
+      AND (${plainChange("o")} OR EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=o.scope AND r.id=json_extract(o.data,'$.data.id') AND r.object_id=NEW.object_id AND ${historyMode("r")} IS NOT NULL))); END;
 CREATE TRIGGER IF NOT EXISTS bo_outbox_releases_guard_UPDATE BEFORE UPDATE ON bo_outbox_releases
   BEGIN SELECT RAISE(ABORT,'Back Office history releases are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS bo_outbox_releases_guard_DELETE BEFORE DELETE ON bo_outbox_releases

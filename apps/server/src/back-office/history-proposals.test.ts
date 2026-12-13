@@ -197,9 +197,9 @@ test("a release row of a signed type's change written by hand is found", async (
   const [change] = queued(store);
   const forge = () => {
     store.db.run("INSERT INTO bo_journal_context VALUES(1,'{}','forged')");
-    try { store.db.run("INSERT INTO bo_outbox_releases(scope,id) VALUES('firm',?)", [change]); } finally { store.db.run("DELETE FROM bo_journal_context"); }
+    try { store.db.run("INSERT INTO bo_outbox_releases(scope,id,object_id) VALUES('firm',?,'people')", [change]); } finally { store.db.run("DELETE FROM bo_journal_context"); }
   };
-  expect(() => store.db.run("INSERT INTO bo_outbox_releases(scope,id) VALUES('firm',?)", [change])).toThrow("audited transaction");
+  expect(() => store.db.run("INSERT INTO bo_outbox_releases(scope,id,object_id) VALUES('firm',?,'people')", [change])).toThrow("audited transaction");
   expect(() => forge()).toThrow("Only a queued change of a record without signed history leaves it");
   // Past the guard (dropped and put back word for word): the projection lacks a signed change.
   const guard = String(store.db.get("SELECT sql FROM sqlite_master WHERE name='bo_outbox_releases_guard_INSERT'")?.sql);
@@ -215,7 +215,7 @@ test("a tombstone that arrives for an item whose content this computer signed is
   edit(store, task.id, { name: "Synthetic signed change" });
   store.receive("firm", snapshot(ten, [task], 2), actor);
   const at = new Date().toISOString();
-  store.receive("firm", snapshot(ten, [{ ...task, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at }], 3), actor);
+  store.receive("firm", snapshot(ten, [{ ...task, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at, erased: true }], 3), actor);
   expect(store.isErased("firm", task.id)).toBe(true);
   expect(store.raw("firm", task.id)?.values).toEqual({ name: "Erased" });
   expect(queued(store)).toEqual([]);
