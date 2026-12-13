@@ -3,14 +3,16 @@ import { isSigningOut, syncDownloadSignal, syncUploadSignal } from "../signout-s
 import { SyncInbox } from "./sync-inbox.js";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { pullDirectory } from "./paged-sync.js";
+import { bytes, CONTAINER_REQUEST_BYTES, ContainersUnsupported, HELD_BYTES, pullContainers } from "./container-sync.js";
 import { createHash, randomUUID } from "node:crypto";
 import { firstSyncBatch, assignLocalRecords, firstSyncStatus, unknownRecords, connectFirstSyncProjects, stageFirstSync } from "./first-sync.js";
 import { syncProjectRecords } from "./project-records.js";
 import { syncRecordFiles } from "./file-sync.js";
 import { backOfficeAccess, refreshBackOfficeActor } from "./access.js";
-import { backOfficeStore, existingBackOfficeStore } from "./store.js";
+import { backOfficeStore, existingBackOfficeStore, type BackOfficeStore } from "./store.js";
 import { mergePublishModel } from "./publish-model.js";
 import {
+  BACK_OFFICE_CONTAINER_PROTOCOL,
   BackOfficeRecordSchema,
   BackOfficeSnapshotSchema,
   BackOfficeDeltaSchema,
@@ -35,6 +37,30 @@ import { backOfficeAuthorKey, backOfficeDirectoryKey, backOfficePrincipalKey } f
 
 const rounds = new BackOfficeSyncRounds(),
   scheduled = new Map<string, ReturnType<typeof setTimeout>>();
+/**
+ * Firms that answered protocol 2 as a bad request (a firm server from before it), or whose
+ * containers do not fit a request: protocol 1 until then. Kept in memory, so an app start asks again.
+ */
+const protocolOne = new Map<string, number>();
+const PROTOCOL_RETRY_MS = 24 * 60 * 60_000;
+const containersFor = (firm: string) => (protocolOne.get(firm) ?? 0) <= Date.now();
+/** Protocol 2: what this computer holds, when it fits a request with room for changes; null otherwise. */
+function heldFor(store: BackOfficeStore, scope: string, actor: BackOfficeActor, firm: string) {
+  const held = store.heldContainers(scope, actor) ?? [];
+  if (bytes(held) <= HELD_BYTES) return held;
+  protocolOne.set(firm, Date.now() + PROTOCOL_RETRY_MS);
+  return null;
+}
+/** Back to `batch` what does not fit one request beside `held` (at least one change goes). */
+function fitChanges(chunk: unknown[], batch: unknown[], held: unknown) {
+  let size = bytes(held) + bytes(chunk);
+  while (chunk.length > 1 && size > CONTAINER_REQUEST_BYTES) {
+    const last = chunk.pop();
+    batch.unshift(last);
+    size -= bytes(last) + 1;
+  }
+  return size <= CONTAINER_REQUEST_BYTES;
+}
 export async function backOfficePlatform(
   config: ServerConfig,
   changes: unknown[] = [],
@@ -82,6 +108,7 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
       return;
     }
     const store = await backOfficeStore(config);
+    const firm = `${config.configPath}:${backOfficeDirectoryKey(connection.platformURL!, scope)}`;
     try {
       store.restrictTeamAccess(scope, actor);
       if (!options.uploadOnly) {
@@ -123,15 +150,27 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           await syncRecordFiles(config, chunk, actor.principalKey, signal);
           const position = store.directoryPosition(scope, actor);
           const client = { ...requireIntakeClient(await requireBackOfficePrincipal(config, initialPrincipal)), signal };
-          const response = BackOfficeSnapshotSchema.pick({ accepted: true, conflicts: true }).parse(await intakeRequest(client, "POST", "/api/back-office", {
-            protocol: 1, orderedListFields: true, readOnlyFieldPreviews: true, changes: chunk, cursor: position?.cursor ?? 0, page: { access: position?.access ?? null },
-          }));
+          // Under protocol 2 with what this computer holds: its answer is not applied, only its receipts.
+          const held = containersFor(firm) ? heldFor(store, scope, actor, firm) : null;
+          const send = (containers: boolean) => intakeRequest(client, "POST", "/api/back-office", containers
+            ? { protocol: BACK_OFFICE_CONTAINER_PROTOCOL, orderedListFields: true, readOnlyFieldPreviews: true, held, changes: chunk }
+            : { protocol: 1, orderedListFields: true, readOnlyFieldPreviews: true, changes: chunk, cursor: position?.cursor ?? 0, page: { access: position?.access ?? null } });
+          let raw: unknown;
+          if (held && fitChanges(chunk, batch, held)) {
+            try {
+              raw = await send(true);
+            } catch (error) {
+              if (!(error instanceof ApiError && error.status === 400 && error.code === "intake_invalid_request")) throw error;
+              protocolOne.set(firm, Date.now() + PROTOCOL_RETRY_MS);
+            }
+          }
+          const response = BackOfficeSnapshotSchema.pick({ accepted: true, conflicts: true }).parse(raw ?? await send(false));
           store.acknowledgeUploads(scope, actor, response.accepted);
           if (response.conflicts.length || response.accepted.length < chunk.length) break;
         }
         return;
       }
-      let accepted = false, conflicted = false, supportsNativeLinks = false;
+      let accepted = false, conflicted = false, supportsNativeLinks = false, pulled = false;
       do {
         // A file field must exist on the platform before its bytes are prepared.
         // Preserve operation order while splitting model changes from record batches.
@@ -151,6 +190,27 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           record.values.projectId=localProjects.get(record.values.projectId) ?? record.values.projectId;
         };
         try {
+          // Protocol 2 when the firm has it; refused as a bad request, the same changes go by protocol 1.
+          const held = containersFor(firm) ? heldFor(store, scope, actor, firm) : null;
+          const containers = held && fitChanges(chunk, batch, held)
+            ? await pullContainers(config, initialPrincipal, held, chunk, store.syncState(scope).cursor, inbox, translate, signal).catch((error: unknown) => {
+              if (!(error instanceof ContainersUnsupported)) throw error;
+              protocolOne.set(firm, Date.now() + PROTOCOL_RETRY_MS);
+              return null;
+            })
+            : null;
+          if (containers) {
+            supportsNativeLinks = containers.nativeLinks;
+            pulled ||= containers.changed;
+            const { snapshot } = containers;
+            if (!containers.changed && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields) break;
+            const replicaId = store.receive(scope, snapshot, actor, undefined, false, inbox, containers.containers);
+            if (replicaId) actor = { ...actor, replicaId };
+            accepted ||= snapshot.accepted.length > 0;
+            conflicted ||= snapshot.conflicts.length > 0;
+            if (snapshot.conflicts.length || snapshot.accepted.length < chunk.length) break;
+            continue;
+          }
           const result=await pullDirectory(config,initialPrincipal,position,chunk,inbox,translate,()=>{
             store.requireAccount(scope,actor);
             store.suspendTeam(scope,"Directory permissions changed while reconnecting.");
@@ -179,11 +239,11 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
         scheduleBackOfficeSync(config);
       await connectFirstSyncProjects(config, store, scope, actor, backOfficeDirectoryKey(connection.platformURL!, scope));
       // Project records that came or changed: the projects here take them (and a project's own record is made).
-      if (staged || before.cursor !== store.syncState(scope, actor).cursor) void syncProjectRecords(config).catch(() => undefined);
+      if (staged || pulled || before.cursor !== store.syncState(scope, actor).cursor) void syncProjectRecords(config).catch(() => undefined);
       retryDelay.delete(config.configPath ?? "default");
       if (supportsNativeLinks) scheduleNativeLinkSync(config,store,scope,actor);
       const after = store.syncState(scope, actor);
-      if (accepted || staged || before.cursor !== after.cursor || before.pending !== after.pending ||
+      if (accepted || staged || pulled || before.cursor !== after.cursor || before.pending !== after.pending ||
           listFieldsBefore !== store.supportsOrderedListFields(scope) || before.enabled !== after.enabled || before.error !== after.error || replicaBefore !== store.replicaId(scope))
         announceSyncChange(config, "backOffice");
     } catch (error) {
@@ -218,6 +278,25 @@ export function cancelScheduledBackOfficeSync(config: ServerConfig) {
   retryDelay.delete(key);
   clearTimeout(scheduled.get(key));
   scheduled.delete(key);
+}
+/**
+ * A poke from the firm. `containers` names the containers that changed (`core`, any other as the first
+ * 16 hex digits of the SHA-256 of its name): when this computer holds none of them, there is nothing
+ * to ask. Without the list, or on protocol 1, it syncs as before.
+ */
+export async function pokeBackOffice(config: ServerConfig, containers?: string[] | null) {
+  if (containers && !(await holdsAny(config, containers).catch(() => true))) return;
+  scheduleBackOfficeSync(config);
+}
+async function holdsAny(config: ServerConfig, named: string[]) {
+  const connection = await readEigenweltConnection(config), account = connection.account;
+  if (!account || !connection.platformURL) return true;
+  const principalKey = backOfficePrincipalKey(connection.platformURL, account.orgId, account.userId);
+  const held = (await existingBackOfficeStore(config))?.heldContainers(account.orgId, { userId: account.userId, principalKey, model: false, edit: false, finance: false });
+  if (!held) return true;
+  const names = new Set(named);
+  return held.some(group => group.containers.some(container =>
+    names.has(container === "core" ? container : createHash("sha256").update(container).digest("hex").slice(0, 16))));
 }
 export function scheduleBackOfficeSync(config: ServerConfig, delay = 1000) {
   const key = config.configPath ?? "default";

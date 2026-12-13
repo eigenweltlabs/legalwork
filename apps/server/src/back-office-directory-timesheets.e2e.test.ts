@@ -227,7 +227,10 @@ test("a firm without a workflow service uses existing records; private evidence 
       return new Response(null, { status: 400 });
     }
     if (path === "/api/back-office") {
-      const body = z.object({ changes: z.array(BackOfficeChangeSchema) }).parse(await request.json());
+      const raw = await request.json();
+      // A firm from before protocol 2.
+      if (z.object({ protocol: z.literal(2) }).safeParse(raw).success) return Response.json({ code: "invalid_request", message: "Check the directory operation and model revision." }, { status: 400 });
+      const body = z.object({ changes: z.array(BackOfficeChangeSchema) }).parse(raw);
       for (const change of body.changes) {
         uploads.push(change);
         if (change.kind !== "record") throw new Error("Unexpected model mutation");

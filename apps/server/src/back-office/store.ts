@@ -22,6 +22,7 @@ import { ensureDir } from "../utils.js";
 import type { ServerConfig } from "../types.js";
 import {
   BackOfficeChangeSchema,
+  BackOfficeContainerPageSchema,
   BackOfficeModelSchema,
   BackOfficeRecordSchema,
   BackOfficeValueSchema,
@@ -171,8 +172,12 @@ function selectionField(model: BackOfficeModel, record: BackOfficeRecord, fields
   const field = definition?.fields.find(item => item.id === fields[0]);
   if (field?.type === "multiselect" || (field?.type === "relation" && field.multiple)) return field.id;
 }
-const ReplicaBindingSchema = z.object({ id: z.literal("replica"), orderedListFields: z.boolean().optional(), principalKey: z.string(), replicaId: z.string().uuid().optional(), position: z.object({ access: z.string(), cursor: z.number().int().nonnegative() }).optional(), permissions: z.object({ model: z.boolean(), edit: z.boolean(), finance: z.boolean() }).optional() });
+const ReplicaBindingSchema = z.object({ id: z.literal("replica"), orderedListFields: z.boolean().optional(), principalKey: z.string(), replicaId: z.string().uuid().optional(), position: z.object({ access: z.string(), cursor: z.number().int().nonnegative() }).optional(), held: BackOfficeContainerPageSchema.shape.held.optional(), permissions: z.object({ model: z.boolean(), edit: z.boolean(), finance: z.boolean() }).optional() });
 
+/** What a protocol 2 computer holds, by position, exactly as the firm gave it (docs/back-office.md, "Containers and protocol 2"). */
+export type BackOfficeHeld = z.infer<typeof BackOfficeContainerPageSchema.shape.held>;
+/** A protocol 2 answer, all its pages, to apply: what `held` lists now, the containers read from the start, the ids to remove. */
+export type BackOfficeContainerUpdate = { held: BackOfficeHeld; reset: ReadonlySet<string>; removed: ReadonlySet<string>; full: boolean };
 function recordObjectOf(data: unknown) {
   const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
   return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data).objectId : undefined;
@@ -416,7 +421,7 @@ export class BackOfficeStore {
     const binding = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
     if (binding) {
       const previous = ReplicaBindingSchema.parse(JSON.parse(String(binding.data)));
-      this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...previous, position: undefined, replicaId: randomUUID() }), scope]);
+      this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...previous, position: undefined, held: undefined, replicaId: randomUUID() }), scope]);
     }
     this.journal.retire(scope);
   }
@@ -1197,6 +1202,12 @@ export class BackOfficeStore {
     const binding = ReplicaBindingSchema.parse(JSON.parse(String(row.data)));
     return binding.principalKey === backOfficeAuthorKey(actor) && binding.replicaId === actor.replicaId ? binding.position ?? null : null;
   }
+  /** Protocol 2: the containers this computer holds for the signed-in user, as the firm last gave them; null before its first protocol 2 sync. */
+  heldContainers(scope: string, actor: BackOfficeActor): BackOfficeHeld | null {
+    const row = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
+    const binding = row ? ReplicaBindingSchema.parse(JSON.parse(String(row.data))) : null;
+    return binding?.principalKey === backOfficeAuthorKey(actor) && (!actor.replicaId || binding.replicaId === actor.replicaId) ? binding.held ?? null : null;
+  }
   acknowledgeUploads(scope: string, actor: BackOfficeActor, accepted: string[]) {
     this.transaction(() => {
       this.requireAccount(scope, actor);
@@ -1232,7 +1243,7 @@ export class BackOfficeStore {
       const binding = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
       if (binding) {
         const previous = ReplicaBindingSchema.parse(JSON.parse(String(binding.data)));
-        this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...previous, position: undefined }), scope]);
+        this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...previous, position: undefined, held: undefined }), scope]);
       }
     });
   }
@@ -1273,7 +1284,13 @@ export class BackOfficeStore {
       send(id, record, waitingFor(record));
     }
   }
-  receive(scope: string, snapshot: BackOfficeSnapshot, actor: BackOfficeActor, position?: DirectoryPosition, incremental = false, inbox?: SyncInbox) {
+  /**
+   * Applies a sync answer. Protocol 1: a whole listing, or (`incremental`) what changed since `position`.
+   * Protocol 2 (`containers`, the records in `inbox`): its records and removals, the containers read from
+   * the start replaced, those no longer held dropped; a read from nothing (`full`) is a whole listing.
+   */
+  receive(scope: string, snapshot: BackOfficeSnapshot, actor: BackOfficeActor, position?: DirectoryPosition, incremental = false, inbox?: SyncInbox, containers?: BackOfficeContainerUpdate) {
+    if (containers) incremental = !containers.full;
     const before = this.restrictionState(scope, actor);
     const localized = incremental && before.signature === this.lastRestricted?.signature;
     const replicaId = this.transaction(() => {
@@ -1292,7 +1309,7 @@ export class BackOfficeStore {
       const previousModel = this.db.get("SELECT data FROM bo_models WHERE scope=?", [scope]);
       let revoked = Boolean(previousModel && canonicalBackOfficeAudit(BackOfficeModelSchema.parse(JSON.parse(String(previousModel.data)))) !== canonicalBackOfficeAudit(snapshot.model));
       const settledIds = new Set<string>();
-      if (incremental) for (const id of [...snapshot.accepted, ...snapshot.conflicts.map(item => item.id)]) {
+      if (incremental || containers) for (const id of [...snapshot.accepted, ...snapshot.conflicts.map(item => item.id)]) {
         const entry=this.db.get("SELECT json_extract(data,'$.data.id') AS record FROM bo_outbox WHERE scope=? AND id=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.authorKey')=?",
           [scope,id,backOfficeAuthorKey(actor)]);
         if (entry?.record) settledIds.add(String(entry.record));
@@ -1349,7 +1366,8 @@ export class BackOfficeStore {
         ),
       );
       const incomingIds = new Set(snapshot.records.map(record => record.id));
-      const missing = incremental
+      const missing = containers ? this.containersMissing(scope, containers, settledIds, inbox)
+        : incremental
         ? [...settledIds].filter(id => !(inbox ? inbox.get(id) : incomingIds.has(id))).map(id => ({id}))
         : inbox ? inbox.missing(this.db,scope) : this.db.all("SELECT id FROM bo_records WHERE scope=?", [scope]).filter(row => !incomingIds.has(String(row.id)));
       for (const row of missing) {
@@ -1457,8 +1475,9 @@ export class BackOfficeStore {
       const bound = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
       if (bound) {
         const binding=ReplicaBindingSchema.parse(JSON.parse(String(bound.data)));
-        if (binding.position?.access !== position?.access || binding.position?.cursor !== position?.cursor || binding.orderedListFields !== snapshot.orderedListFields)
-          this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?",[JSON.stringify({...binding,position,orderedListFields:snapshot.orderedListFields}),scope]);
+        if (binding.position?.access !== position?.access || binding.position?.cursor !== position?.cursor || binding.orderedListFields !== snapshot.orderedListFields ||
+            canonicalBackOfficeAudit(binding.held ?? null) !== canonicalBackOfficeAudit(containers?.held ?? null))
+          this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?",[JSON.stringify({...binding,position,held:containers?.held,orderedListFields:snapshot.orderedListFields}),scope]);
       }
       return this.replicaId(scope);
     });
@@ -1467,6 +1486,26 @@ export class BackOfficeStore {
       this.lastRestricted = after.version === before.version ? after : null;
     }
     return replicaId;
+  }
+
+  /**
+   * Protocol 2: what this computer holds that the answer takes away. The ids removed, the records of a
+   * container no longer held or read from the start that did not come again, and a change just sent
+   * whose record did not come back (as under protocol 1).
+   */
+  private *containersMissing(scope: string, update: BackOfficeContainerUpdate, settled: Set<string>, inbox?: SyncInbox) {
+    const held = new Set(update.held.flatMap(group => group.containers));
+    const came = (id: string) => Boolean(inbox?.get(id));
+    for (const id of settled) if (!came(id)) yield { id };
+    for (const id of update.removed) if (!settled.has(id)) yield { id };
+    const gone = this.db.all("SELECT DISTINCT container FROM bo_record_index WHERE scope=?", [scope]).map(row => String(row.container))
+      .filter(container => !held.has(container) || update.reset.has(container));
+    if (!gone.length) return;
+    for (const row of this.db.all("SELECT record_id,container FROM bo_record_index WHERE scope=? AND container IN (SELECT value FROM json_each(?))", [scope, JSON.stringify(gone)])) {
+      const id = String(row.record_id);
+      if (settled.has(id) || update.removed.has(id) || (held.has(String(row.container)) && came(id))) continue;
+      yield { id };
+    }
   }
 
   /**

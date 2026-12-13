@@ -46,6 +46,8 @@ async function fixture(platformURL = "http://127.0.0.1:55499") {
     requests.push({ url, authorization: new Headers(init?.headers).get("authorization") });
     if (url.endsWith("/api/desktop/policy")) return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Fixture firm", revision: backend.revision, role: "member", updatedAt: null, entries: { "backOffice.sync": { mode: "enforced", value: { enabled: backend.enabled, modelEditors: ["alice"], directoryEditors: ["alice", "bob"], billingMembers: backend.finance } } } });
     if (url.endsWith("/api/desktop/policy/secrets")) return Response.json({ schemaVersion: 1, revision: backend.revision, secrets: {} });
+    // A firm from before protocol 2 (container-sync.test.ts has one with it).
+    if (url.endsWith("/api/back-office") && String(init?.body).includes('"protocol":2')) return Response.json({ code: "invalid_request", message: "Check the directory operation and model revision." }, { status: 400 });
     if (backend.respond && url.includes("/api/back-office")) return backend.respond(init);
     if (url.endsWith("/api/back-office")) return Response.json(snapshot());
     return new Response(null, { status: 404 });

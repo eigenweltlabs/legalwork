@@ -1,4 +1,4 @@
-import { scheduleBackOfficeSync } from "./back-office/sync.js";
+import { pokeBackOffice, scheduleBackOfficeSync } from "./back-office/sync.js";
 import { serverSentEvents, syncPokeOf, type SyncPoke } from "./sync-events.js";
 
 import { readEigenweltConnection, runtimeDbPath } from "./eigenwelt-connection-store.js";
@@ -99,7 +99,7 @@ function catchUp(config: ServerConfig): OnPoke {
   let later: ReturnType<typeof setTimeout> | null = null;
   // `whole`: through every project; else the project round takes those the firm's list says changed.
   const pull = (poke: SyncPoke, whole = false) => {
-    if (poke.backOffice) scheduleBackOfficeSync(config);
+    if (poke.backOffice) void pokeBackOffice(config, poke.backOfficeContainers);
     if (poke.projects) scheduleProjectSync(config, POKE_DELAY_MS, false, undefined, !whole);
     if (poke.wikis) pokeWikiSync(config);
     if (poke.tasks) scheduleTaskSync(config, POKE_DELAY_MS);

@@ -9,7 +9,7 @@ export class SyncInbox {
     const db = await openSqlite("");
     try {
       db.exec(
-        "PRAGMA secure_delete=ON; CREATE TABLE incoming(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID",
+        "PRAGMA secure_delete=ON; CREATE TABLE incoming(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL, container TEXT) WITHOUT ROWID",
       );
       return new SyncInbox(db);
     } catch (error) {
@@ -20,6 +20,7 @@ export class SyncInbox {
   add(
     records: BackOfficeRecord[],
     translate: (record: BackOfficeRecord) => void,
+    container: string | null = null,
   ) {
     if (!records.length) return;
     this.db.exec("BEGIN");
@@ -27,8 +28,8 @@ export class SyncInbox {
       for (const row of records) {
         translate(row);
         this.db.run(
-          "INSERT INTO incoming VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,data=excluded.data WHERE excluded.revision>=incoming.revision",
-          [row.id, row.revision, JSON.stringify(row)],
+          "INSERT INTO incoming VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,data=excluded.data,container=excluded.container WHERE excluded.revision>=incoming.revision",
+          [row.id, row.revision, JSON.stringify(row), container],
         );
       }
       this.db.exec("COMMIT");
@@ -79,6 +80,14 @@ export class SyncInbox {
   }
   clear() {
     this.db.exec("DELETE FROM incoming");
+  }
+  /** Protocol 2: a record removed since it came. */
+  remove(id: string) {
+    this.db.run("DELETE FROM incoming WHERE id=?", [id]);
+  }
+  /** Protocol 2: what came of a container read again from the start, or of containers no longer held. */
+  drop(containers: string[], keep = false) {
+    this.db.run(`DELETE FROM incoming WHERE container ${keep ? "NOT IN" : "IN"} (SELECT value FROM json_each(?))`, [JSON.stringify(containers)]);
   }
   close() {
     this.db.close();
