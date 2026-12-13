@@ -629,6 +629,8 @@ export class TaskStore {
     for (const statement of PROJECT_SYNC_SCHEMA) db.exec(statement);
     const store = new TaskStore(records, filesDir);
     openStores.set(records, store);
+    records.onErase((_scope, id) => store.forgetErasedRows([id]));
+    await store.sweepErased();
     await store.migrateLocal();
     store.migrateLinks();
     // The first cut kept one link per task, the agent's filing session, in
@@ -2267,10 +2269,21 @@ export class TaskStore {
     });
   }
 
-  /** An erased task (docs/back-office.md, "Erase"): what this computer keeps beside its record goes, and its row of the old task tables. */
-  async forgetErased(id: string): Promise<void> {
-    if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")) this.db.run("DELETE FROM tasks WHERE id = ?", [id]);
-    await this.forgetParts([id]);
+  /**
+   * Erased tasks (docs/back-office.md, "Erase"): what this computer keeps beside their records goes, in the erase's
+   * transaction (BackOfficeStore.onErase), and their row of the old task tables.
+   */
+  private forgetErasedRows(ids: string[]) {
+    const tables = ["task_notes", "task_attachments", "task_notifications", "task_record_details", "task_projects", "task_text_conflicts", "task_parts_outbox"];
+    if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")) tables.push("tasks");
+    for (const id of ids) for (const table of tables) this.db.run(`DELETE FROM ${table} WHERE ${table === "tasks" ? "id" : "task_id"} = ?`, [id]);
+  }
+  /** The attachment files of erased tasks, after the erase; at a start, also what an interrupted erase left. */
+  async sweepErased(): Promise<void> {
+    const ids = this.db.all("SELECT id FROM bo_erasures").map((row) => text(row.id));
+    const left = ids.filter((id) => this.db.get("SELECT 1 FROM task_notes WHERE task_id = ? UNION ALL SELECT 1 FROM task_attachments WHERE task_id = ?", [id, id]));
+    if (left.length) this.transaction(() => this.forgetErasedRows(left));
+    for (const id of ids) if (existsSync(join(this.filesDir, id))) await rm(join(this.filesDir, id), { recursive: true, force: true });
   }
 
   /** What this computer keeps beside the records of `taskIds`: notes, attachments and their files, notifications. */

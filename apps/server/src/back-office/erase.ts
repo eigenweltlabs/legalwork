@@ -38,17 +38,17 @@ async function firmErase(config: ServerConfig, scope: string, actor: BackOfficeA
   }
 }
 
-/** Erases a record: here in `local`, at the firm in its directory; then this computer's copy and what the task and calendar stores keep of it. */
+/** Erases a record: here in `local`, at the firm in its directory; then this computer's copy and what the task and calendar stores keep of it (BackOfficeStore.onErase). */
 export async function eraseRecord(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, id: string) {
   if (actor.agentId) throw new ApiError(403, "back_office_erase_agent", "Only a person can erase an item: Erase permanently in its panel in Back Office.");
   const { record, refusal } = await eraseRefusal(config, store, scope, actor, id);
-  // In a firm's directory the firm decides; what this computer does not erase yet it refuses itself.
-  if (refusal && (scope === "local" || refusal.code === "back_office_erase_later")) throw refusal;
+  // In a firm's directory the firm decides who may erase (`back_office_erase`); what this computer knows it refuses itself.
+  if (refusal && (scope === "local" || refusal.code !== "back_office_erase")) throw refusal;
+  // The stores that keep more of it are open, so that their part goes in the erase's transaction.
+  await calendarStore(config);
   const tombstone = scope === "local" ? undefined : await firmErase(config, scope, actor, id);
-  const tasks = await taskStore(config);
-  const calendar = record.objectId === "calendarEntries" ? await calendarStore(config) : null;
-  const erased = store.erase(scope, actor, id, tombstone, () => calendar?.forgetErased(id));
-  if (record.objectId === "tasks") await tasks.forgetErased(id);
+  const erased = store.erase(scope, actor, id, tombstone);
+  await (await taskStore(config)).sweepErased();
   announceSyncChange(config, record.objectId === "tasks" ? "tasks" : "projects");
   return erased;
 }

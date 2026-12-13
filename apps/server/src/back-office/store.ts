@@ -128,6 +128,8 @@ type Rebase = z.infer<typeof RebaseSchema>;
 const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
 /** The types an owner erases here. A note's or Tabular Review's file stays on disk until their project sync follows an erase. */
 const ERASABLE = ["tasks", "calendarEntries"];
+/** Whether a record is a tombstone (backOfficeErasedRecord): archived, with nothing but what its type keeps. */
+const erasedRecord = (record: BackOfficeRecord) => Boolean(record.archivedAt && isDeepStrictEqual(backOfficeErasedRecord(record, record.archivedAt).values, record.values));
 /** A project's content: their stores move them between directories. */
 export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"];
 /** Who writes these records is the record's to decide (a project's sharing; a project's content: any member), not the directory edit role. */
@@ -391,6 +393,9 @@ export class BackOfficeStore {
         if (!level) this.journal.rollback();
         else this.journal.rollbackTo(journalSavepoint);
       }
+      // The database refuses a write to an erased record (bo_records_erased_guard_*).
+      if (!(error instanceof ApiError) && error instanceof Error && error.message.includes(BACK_OFFICE_ERASED))
+        throw new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
       throw error;
     } finally {
       this.transactionDepth--;
@@ -1230,57 +1235,80 @@ export class BackOfficeStore {
       recordId: row.id, version: row.version, recordedAt: row.recorded_at, actor: JSON.parse(String(row.actor)), action: row.action, data: JSON.parse(String(row.data)),
     }));
   }
+  /** Whether the record was erased here, or arrived as erased (bo_erasures). */
+  isErased(scope: string, id: string) {
+    return Boolean(this.db.get("SELECT 1 FROM bo_erasures WHERE scope=? AND id=?", [scope, id]));
+  }
+  /** What other stores keep of an erased record, removed in the erase's transaction (TaskStore, CalendarStore). */
+  onErase(hook: (scope: string, id: string) => void) { this.eraseHooks.push(hook); }
+  private eraseHooks: ((scope: string, id: string) => void)[] = [];
+  /** Erased stays erased, and a record with content in this computer's signed history is not erased: what remains readable would keep it. */
+  private eraseBlocked(scope: string, record: BackOfficeRecord): ApiError | null {
+    if (this.isErased(scope, record.id) || (scope !== "local" && erasedRecord(record)))
+      return new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
+    if (backOfficeHistoryMode(this.model(scope), record.objectId) === "signed" || !this.db.get("SELECT 1 FROM bo_history_releases WHERE scope=? AND id=?", [scope, record.id])
+        || this.journal.holdsContent(scope, record.id))
+      return new ApiError(409, "back_office_erase_signed", "Only a private record without signed history can be erased.");
+    return null;
+  }
   /**
    * Why `actor` may not erase this record here (docs/back-office.md, "Erase"); null: they may. Its owner erases a
-   * private record of a type with versions (`projectShared`: its project shares this content with the firm); never a
-   * project or a task from Intake, and not yet a note, Tabular Review or folder connection (their files would stay).
+   * private record of a type with versions (`projectShared`: its project shares this content with the firm) that
+   * has no content in this computer's signed history; never a project or a task from Intake, and not yet a note,
+   * Tabular Review or folder connection (their files would stay). The codes the firm decides on are `back_office_erase`.
    */
   eraseRefusal(scope: string, actor: BackOfficeActor, record: BackOfficeRecord, projectShared: boolean): ApiError | null {
-    const model = this.model(scope);
-    // Erased stays erased: here its signed erase says so, a firm's tombstone by its shape (backOfficeErasedRecord).
-    if ((scope === "local" && this.journal.holdsSigned(scope, [{ kind: "directory", id: `erase:${record.id}` }]))
-      || (record.archivedAt && isDeepStrictEqual(backOfficeErasedRecord(record, record.archivedAt).values, record.values)))
-      return new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
-    if (backOfficeHistoryMode(model, record.objectId) === "signed")
-      return new ApiError(409, "back_office_erase", "Only a private record without signed history can be erased.");
+    const blocked = this.eraseBlocked(scope, record);
+    if (blocked) return blocked;
     if (record.objectId === "projects")
-      return new ApiError(409, "back_office_erase", "A project is not erased as a record. Remove the project with Remove project, or choose Leave project.");
+      return new ApiError(409, "back_office_erase_project", "A project is not erased as a record. Remove the project with Remove project, or choose Leave project.");
     if (!ERASABLE.includes(record.objectId)) return new ApiError(409, "back_office_erase_later", "This item cannot be erased yet.");
     if (record.ownerId !== actor.userId) return new ApiError(403, "back_office_erase", "Only its owner can erase a record.");
     if (record.objectId === "tasks" && record.values.origin === "Intake")
       return new ApiError(409, "back_office_erase", "A task that came in through Intake cannot be erased.");
-    if (scope !== "local" && !backOfficePrivateRecord(record, model, projectShared))
+    if (scope !== "local" && !backOfficePrivateRecord(record, this.model(scope), projectShared))
       return new ApiError(409, "back_office_erase", "Only a private record without signed history can be erased.");
     return null;
   }
   /**
    * Erases a record here (docs/back-office.md, "Erase"): it becomes its tombstone, in `local` this computer's
-   * (backOfficeErasedRecord, with a signed `erase:<id>` entry without content), in a firm's directory the firm's.
-   * Its files, queued changes and plain versions but the tombstone's go; in a firm's directory its signed entries
-   * here from before its release too (the directory's history key is shredded and its history begun again).
-   * `also`: what other stores keep of it, in the same transaction.
+   * (backOfficeErasedRecord, with a signed `erase:<id>` entry without content), in a firm's directory the firm's,
+   * accepted only as the tombstone of this record. What else this computer keeps of it goes (forgetErased).
    */
-  erase(scope: string, actor: BackOfficeActor, id: string, tombstone?: unknown, also?: () => void): BackOfficeRecord {
+  erase(scope: string, actor: BackOfficeActor, id: string, tombstone?: unknown): BackOfficeRecord {
     return this.transaction(() => {
       this.requireAccount(scope, actor);
       const record = this.raw(scope, id), object = record && this.model(scope).objects.find(object => object.id === record.objectId);
       if (!record || !object || !this.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record", "The record is unavailable.");
+      const blocked = this.eraseBlocked(scope, record);
+      if (blocked) throw blocked;
       const at = new Date().toISOString();
-      const erased = tombstone === undefined ? backOfficeErasedRecord(record, at) : BackOfficeRecordSchema.parse(tombstone);
-      if (erased.id !== record.id || erased.objectId !== record.objectId) throw new ApiError(502, "back_office_erase", "The firm's server answered with another record.");
-      const files = this.db.all("SELECT id FROM bo_files WHERE scope=? AND json_extract(data,'$.recordId')=?", [scope, id]).map(row => String(row.id));
-      const signed = scope !== "local" && this.journal.holdsSigned(scope, [{ kind: "record", id }, ...files.map(file => ({ kind: "file" as const, id: file }))]);
+      const parsed = tombstone === undefined ? null : BackOfficeRecordSchema.safeParse(tombstone).data;
+      if (tombstone !== undefined && (!parsed || parsed.id !== record.id || parsed.objectId !== record.objectId || !erasedRecord(parsed)))
+        throw new ApiError(502, "back_office_erase", "The firm's server answered with another record.");
+      const erased = parsed ?? backOfficeErasedRecord(record, at);
       this.db.run("UPDATE bo_records SET data=? WHERE scope=? AND id=?", [JSON.stringify(erased), scope, id]);
-      this.db.run("DELETE FROM bo_files WHERE scope=? AND json_extract(data,'$.recordId')=?", [scope, id]);
-      this.fileCleanupNeeded = true;
-      this.db.run("DELETE FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.id')=?", [scope, id]);
-      this.db.run("DELETE FROM bo_text_conflicts WHERE scope=? AND record_id=?", [scope, id]);
-      this.db.run("DELETE FROM bo_record_versions WHERE scope=? AND id=? AND version<(SELECT max(version) FROM bo_record_versions WHERE scope=? AND id=?)", [scope, id, scope, id]);
+      this.forgetErased(scope, id);
       if (scope === "local") this.journal.erased(scope, id, { erasedAt: at, by: this.journal.actor(actor).id });
-      else if (signed) this.journal.retire(scope);
-      also?.();
       return readableBackOfficeRecord(erased, object, actor);
     }, { actor, action: "record.erase" });
+  }
+  /**
+   * In an erase's transaction, or for a tombstone that arrived (erased on another computer): the record is marked
+   * erased, and what this computer keeps of it besides goes: files, queued changes, text conflicts, versions but
+   * the tombstone's, its place in a rebase and a first sync, and what other stores keep (onErase).
+   */
+  private forgetErased(scope: string, id: string) {
+    this.db.run("DELETE FROM bo_files WHERE scope=? AND json_extract(data,'$.recordId')=?", [scope, id]);
+    this.fileCleanupNeeded = true;
+    this.db.run("DELETE FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.id')=?", [scope, id]);
+    this.db.run("DELETE FROM bo_text_conflicts WHERE scope=? AND record_id=?", [scope, id]);
+    this.db.run("DELETE FROM bo_record_versions WHERE scope=? AND id=? AND version<(SELECT max(version) FROM bo_record_versions WHERE scope=? AND id=?)", [scope, id, scope, id]);
+    const key = `"${id}"`;
+    this.db.run(`UPDATE bo_rebase SET data=json_remove(data,'$.held.${key}','$.tries.${key}','$.links.${key}') WHERE scope=?`, [scope]);
+    if (scope === "local") this.db.run("DELETE FROM bo_first_sync WHERE id=?", [id]);
+    this.db.run("INSERT INTO bo_erasures VALUES(?,?)", [scope, id]);
+    for (const hook of this.eraseHooks) hook(scope, id);
   }
   history(scope: string, actor: BackOfficeActor, id: string) {
     this.requireAccount(scope, actor);
@@ -1563,6 +1591,9 @@ export class BackOfficeStore {
       const changedIds: string[] = [], withdrawn = new Set<string>();
       for (const record of inbox ? inbox.records() : snapshot.records) {
         const previous = this.raw(scope, record.id);
+        // Erased stays erased. A tombstone (erased on another computer) is taken as it is, without this computer's queued changes.
+        const tombstone = backOfficeHistoryMode(snapshot.model, record.objectId) !== "signed" && erasedRecord(record);
+        if (!tombstone && this.isErased(scope, record.id)) continue;
         if (rebase && record.id in rebase.held) {
           // The server has it again (put back from here or by a colleague): a queued copy is not needed.
           const op = rebase.held[record.id];
@@ -1589,7 +1620,7 @@ export class BackOfficeStore {
         }
         let projected = record;
         const object = snapshot.model.objects.find(object => object.id === record.objectId);
-        for (const queued of pending) {
+        for (const queued of tombstone ? [] : pending) {
           if (queued.change.kind !== "record" || queued.error || !object || withdrawn.has(queued.change.id)) continue;
           const draft = BackOfficeRecordSchema.parse(queued.change.data);
           if (draft.id !== record.id) continue;
@@ -1623,6 +1654,7 @@ export class BackOfficeStore {
           "INSERT INTO bo_records VALUES(?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data",
           [scope, record.id, record.objectId, JSON.stringify(projected)],
         );
+        if (tombstone && !this.isErased(scope, record.id)) this.forgetErased(scope, record.id);
       }
       if (!pending.some(entry => entry.change.kind === "view")) {
         const kept = new Set(snapshot.views.map(view => view.id));

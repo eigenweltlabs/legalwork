@@ -123,6 +123,9 @@ export class CalendarStore {
   static async open(path: string, tasks?: TaskStore) {
     const store = CalendarStore.over(tasks ?? await TaskStore.open(path, join(dirname(path), "task-attachments")));
     openStores.set(store.records, store);
+    // An erased entry (docs/back-office.md, "Erase"): what Calendar keeps of it goes in the erase's transaction; at a start, what an earlier one left.
+    store.records.onErase((_scope, id) => store.forgetErased(id));
+    for (const row of store.db.all("SELECT e.id FROM bo_erasures e JOIN calendar_items c ON c.id = e.id")) store.forgetErased(String(row.id));
     store.migrateOld();
     store.migrateLinks();
     return store;
@@ -328,6 +331,7 @@ export class CalendarStore {
   /** Write an entry's record in `scope`: what differs from `existing`, its sharing derived as the firm derives it. `more`: fields no entry holds (its links, the firm's own). */
   private save(scope: string, item: CalendarItem, existing: BackOfficeRecord | null, more: Values = {}): BackOfficeRecord {
     const actor = this.actorOf(scope), provenance = item.provenance;
+    const fileAfter = scope === "local" && !existing && item.ical.length > TEXT_MAX;
     const kept = new Set((Array.isArray(existing?.values.tasks) ? existing.values.tasks : []).filter(id => typeof id === "string"));
     const all: Record<string, BackOfficeValue> = {
       name: item.title, description: item.description.slice(0, TEXT_MAX), kind: LABELS.kind[item.kind], status: LABELS.status[item.status],
@@ -340,7 +344,9 @@ export class CalendarStore {
       provenance: LABELS.provenance[provenance.kind], provenanceSource: provenance.kind === "calculated" ? null : provenance.source || null,
       overrideReason: provenance.kind === "manual" ? provenance.reason || null : null,
       calculation: provenance.kind === "calculated" ? JSON.stringify(provenance.calculation) : null,
-      uid: item.uid, ...this.icalValues(scope, item, existing), ...more,
+      // In this computer's directory a new entry's iCal file follows its record: written first, the file would be signed
+      // before the record leaves the signed history, and the entry could not be erased (docs/back-office.md, "Erase").
+      uid: item.uid, ...(!fileAfter ? this.icalValues(scope, item, existing) : { ical: null, icalFile: null }), ...more,
     };
     const values = existing ? Object.fromEntries(Object.entries(all).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(existing.values[key] ?? null))) : all;
     const archived = Boolean(item.deletedAt);
@@ -358,9 +364,11 @@ export class CalendarStore {
       id: item.id, objectId: OBJECT, revision: existing?.revision ?? 0, values, ...(existing ? {} : { create: true }),
       ...(archived !== Boolean(existing?.archivedAt) ? { archived } : {}),
     }, undefined, undefined, { now: item.updatedAt, createdAt: item.createdAt, ...(sharing ? { sharing } : {}) });
+    const placed = !fileAfter ? saved : this.records.saveRecord(scope, actor,
+      { id: item.id, objectId: OBJECT, revision: saved.revision, values: this.icalValues(scope, item, saved) }, undefined, undefined, { now: item.updatedAt });
     this.db.run("INSERT INTO calendar_sessions (item_id, session_ids) VALUES (?, ?) ON CONFLICT(item_id) DO UPDATE SET session_ids = excluded.session_ids",
       [item.id, JSON.stringify(item.sessionIds)]);
-    return saved;
+    return placed;
   }
   private write(item: CalendarItem, expected?: number, links?: LinkChanges, more: Values = {}): CalendarItem {
     CalendarItemSchema.parse(item);

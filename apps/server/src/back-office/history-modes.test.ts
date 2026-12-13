@@ -58,8 +58,10 @@ test("a database made before migration 6 verifies its signed history unchanged a
   const gone = Object.keys(old).filter(name => !(name in now)), added = Object.keys(now).filter(name => !(name in old));
   expect(gone.sort()).toEqual(["bo_files_journal_capture_DELETE", "bo_files_journal_capture_INSERT", "bo_files_journal_capture_UPDATE",
     "bo_records_journal_capture_DELETE", "bo_records_journal_capture_INSERT", "bo_records_journal_capture_UPDATE"]);
-  expect(added.sort()).toEqual(["bo_files_history_capture_DELETE", "bo_files_history_capture_INSERT", "bo_files_history_capture_UPDATE",
+  expect(added.sort()).toEqual(["bo_erasures_guard_DELETE", "bo_erasures_guard_INSERT", "bo_erasures_guard_UPDATE",
+    "bo_files_history_capture_DELETE", "bo_files_history_capture_INSERT", "bo_files_history_capture_UPDATE", "bo_files_history_record_UPDATE",
     "bo_history_releases_guard_DELETE", "bo_history_releases_guard_INSERT", "bo_history_releases_guard_UPDATE",
+    "bo_records_erased_guard_INSERT", "bo_records_erased_guard_UPDATE",
     "bo_records_history_capture_DELETE", "bo_records_history_capture_INSERT", "bo_records_history_capture_UPDATE"]);
   for (const name of Object.keys(old)) if (name in now) expect(now[name]).toBe(old[name]);
 
@@ -190,6 +192,8 @@ test("a new plain record is released at its insert: no signed entry, its files l
   expect(actions(store, "local").slice(signed)).toEqual([`file:${file.id}:file.prepare`, `file:${file.id}:history.release`]);
   expect(store.versions("local", id)).toHaveLength(1);
   expect(store.db.get("SELECT 1 FROM bo_record_index WHERE record_id=?", [id])).toBeTruthy();
+  // Its file's name stays in the signed history: the record is not erased.
+  expect(store.eraseRefusal("local", owner, store.raw("local", id) as BackOfficeRecord, false)?.code).toBe("back_office_erase_signed");
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
 
@@ -218,38 +222,57 @@ const firmActor: BackOfficeActor = { userId: "lawyer", model: false, edit: true,
 const snapshot = (model: BackOfficeModel, records: BackOfficeRecord[], cursor: number, conflicts: BackOfficeSnapshot["conflicts"] = []): BackOfficeSnapshot =>
   ({ protocol: 1, model, records, views: [], cursor, accepted: [], conflicts });
 
-test("erase in a firm's directory: the firm's tombstone, this computer's signed entries of it shredded, an erased change never sent again", async () => {
+test("erase in a firm's directory: the firm's tombstone, nothing shredded, an erased change never sent again, a tombstone that arrives is erased here", async () => {
   const storage = memoryBackOfficeAuditStorage();
   const store = new BackOfficeStore(await openSqlite(":memory:"), storage);
   stores.push(store);
-  // Before step 10 the firm's tasks were signed here: a model whose template is before tasks.
-  const model = defaultBackOfficeModel(10), signedModel = { ...model, templateVersion: 9 };
+  const model = defaultBackOfficeModel(10);
   const task = BackOfficeRecordSchema.parse({ id: randomUUID(), objectId: "tasks", values: { name: "Synthetic firm task" }, revision: 1, schemaRevision: model.revision,
-    ownerId: "lawyer", access: "org", members: [], archivedAt: null, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() });
-  store.receive("firm", snapshot(signedModel, [task], 1), firmActor);
-  expect(actions(store, "firm")).toContain(`record:${task.id}:record.create`);
-  store.receive("firm", snapshot(model, [task], 2), firmActor);
+    ownerId: "lawyer", access: "members", members: [], archivedAt: null, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() });
+  store.receive("firm", snapshot(model, [task], 1), firmActor);
+  expect(store.journal.holdsContent("firm", task.id)).toBe(false);
   const stream = String(store.db.get("SELECT stream_id FROM bo_journal_active WHERE scope='firm'")?.stream_id);
 
-  // A queued change the firm refuses as erased goes, and never again.
-  store.saveRecord("firm", firmActor, { id: task.id, objectId: "tasks", revision: 1, values: { name: "Synthetic, mine" } });
+  // A queued change the firm refuses as erased goes, and never again. Signed here as sent, it keeps that item from being erased here.
+  const edited = BackOfficeRecordSchema.parse({ ...task, id: randomUUID(), values: { name: "Synthetic edited" } });
+  store.receive("firm", snapshot(model, [task, edited], 2), firmActor);
+  store.saveRecord("firm", firmActor, { id: edited.id, objectId: "tasks", revision: 1, values: { name: "Synthetic, mine" } });
   const [queued] = store.pending("firm", 100, firmActor);
-  store.receive("firm", snapshot(model, [task], 3, [{ id: queued.change.id, message: BACK_OFFICE_ERASED }]), firmActor);
+  store.receive("firm", snapshot(model, [task, edited], 3, [{ id: queued.change.id, message: BACK_OFFICE_ERASED }]), firmActor);
   expect(store.pending("firm", 100, firmActor)).toEqual([]);
+  expect(store.eraseRefusal("firm", firmActor, store.raw("firm", edited.id) ?? edited, false)?.code).toBe("back_office_erase_signed");
+  const before = store.journal.evidence("firm").entries.length;
+  expect(() => store.erase("firm", firmActor, edited.id, { ...edited, values: { name: "Erased" }, revision: 2, archivedAt: new Date().toISOString() })).toThrow("Only a private record without signed history can be erased.");
+  expect(store.journal.evidence("firm").entries.length).toBe(before);
 
   const at = new Date().toISOString();
   const tombstone = { ...task, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at };
+  // Only the tombstone of this record is taken.
+  for (const answer of [{ ...tombstone, values: { name: "Erased", description: "Synthetic firm task" } }, { ...tombstone, id: randomUUID() }, { ...tombstone, archivedAt: null }, { record: tombstone }])
+    expect(() => store.erase("firm", firmActor, task.id, answer)).toThrow("The firm's server answered with another record.");
+  expect(store.raw("firm", task.id)?.values.name).toBe("Synthetic firm task");
   expect(store.erase("firm", firmActor, task.id, tombstone)).toMatchObject({ values: { name: "Erased" }, revision: 2 });
-  expect(storage.key(stream)).toBeNull();
-  expect(store.db.get("SELECT stream_id FROM bo_journal_active WHERE scope='firm'")?.stream_id).not.toBe(stream);
-  expect(JSON.stringify(store.journal.evidence("firm").entries.map(entry => entry.payload))).not.toContain("Synthetic");
+  expect(storage.key(stream)).not.toBeNull();
+  expect(store.db.get("SELECT stream_id FROM bo_journal_active WHERE scope='firm'")?.stream_id).toBe(stream);
+  expect(JSON.stringify(store.journal.evidence("firm").entries.map(entry => entry.payload))).not.toContain("Synthetic firm task");
   expect(store.versions("firm", task.id).map(version => version.data)).toMatchObject([{ values: { name: "Erased" } }]);
   expect(store.checkIntegrity().locallyVerified).toBe(true);
-  // A tombstone, the firm's or one another computer received, is not offered for erase again.
   expect(store.eraseRefusal("firm", firmActor, store.raw("firm", task.id) ?? task, false)?.message).toBe(BACK_OFFICE_ERASED);
-  const other = BackOfficeRecordSchema.parse({ ...tombstone, id: randomUUID(), values: { name: "Erased", project: randomUUID() } });
+
+  // Erased on another computer: its tombstone arrives, and this computer keeps nothing else of it.
+  const other = BackOfficeRecordSchema.parse({ ...task, id: randomUUID(), values: { name: "Synthetic other", description: "Synthetic text" } });
   store.receive("firm", snapshot(model, [store.raw("firm", task.id) ?? task, other], 4), firmActor);
-  expect(store.eraseRefusal("firm", firmActor, store.raw("firm", other.id) ?? other, false)?.message).toBe(BACK_OFFICE_ERASED);
+  store.saveRecord("firm", firmActor, { id: other.id, objectId: "tasks", revision: 1, values: { name: "Synthetic other, mine" } });
+  const gone = BackOfficeRecordSchema.parse({ ...other, values: { name: "Erased" }, revision: 2, updatedAt: at, archivedAt: at });
+  store.receive("firm", snapshot(model, [store.raw("firm", task.id) ?? task, gone], 5), firmActor);
+  expect(store.isErased("firm", other.id)).toBe(true);
+  expect(store.raw("firm", other.id)?.values).toEqual({ name: "Erased" });
+  expect(store.pending("firm", 100, firmActor)).toEqual([]);
+  expect(JSON.stringify(store.versions("firm", other.id))).not.toContain("Synthetic");
+  // And stays so: the firm's copy with content again is not taken.
+  store.receive("firm", snapshot(model, [store.raw("firm", task.id) ?? task, { ...other, revision: 3 }], 6), firmActor);
+  expect(store.raw("firm", other.id)?.values).toEqual({ name: "Erased" });
   // An archived task merely named so is not a tombstone.
-  expect(store.eraseRefusal("firm", firmActor, { ...other, values: { name: "Erased", description: "Kept" } }, false)?.code).not.toBe("back_office_erased");
+  expect(store.eraseRefusal("firm", firmActor, { ...gone, id: randomUUID(), values: { name: "Erased", description: "Kept" } }, false)?.code).not.toBe("back_office_erased");
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
