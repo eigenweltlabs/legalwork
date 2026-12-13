@@ -243,7 +243,14 @@ export const TimeInvoiceSchema = z.object({
   clientId: id,
 });
 export type TimeInvoice = z.infer<typeof TimeInvoiceSchema>;
+/** A timesheet read of these service days (both included), workers and matters; the firm echoes it when it honours it. */
+export const TimesheetWindowSchema = z.strictObject({
+  from: z.iso.date().optional(), to: z.iso.date().optional(),
+  workerIds: z.array(id).min(1).max(100).optional(), matterIds: z.array(id).min(1).max(100).optional(),
+});
+export type TimesheetWindow = z.infer<typeof TimesheetWindowSchema>;
 export const TimesheetStateSchema = z.object({
+  window: TimesheetWindowSchema.optional(),
   service: z.enum(["workflow", "records"]).optional(),
   userId: id,
   scope: z.string(),
