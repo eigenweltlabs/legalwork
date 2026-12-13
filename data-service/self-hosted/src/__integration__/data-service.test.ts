@@ -5,12 +5,13 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { spawn } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import pg from "pg";
 import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { z, BackOfficeContainerPageSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
@@ -1358,8 +1359,8 @@ describe("Back Office access at the firm", () => {
     await pollOnce();
     const [adminToken, memberToken, thirdToken] = await Promise.all([token(admin), token(member), token(third)]);
     await sync(memberToken);
-    // A type of the firm's own whose records name a matter in `matter`.
-    const notes = { id: "notes", label: "Note", plural: "Notes", description: "", icon: "database", protected: false, archived: false,
+    // A type of the firm's own whose records name a matter in `matter` (not `notes`: template 12 has those).
+    const notes = { id: "fileNotes", label: "File note", plural: "File notes", description: "", icon: "database", protected: false, archived: false,
       fields: [{ id: "name", label: "Name", type: "text", protected: false, required: true, multiple: false, options: [], visibility: "normal" },
         { id: "matter", label: "Matter", type: "relation", target: "matters", protected: false, required: false, multiple: false, options: [], visibility: "normal" }] };
     expect((await sync(memberToken, [modelChange({ ...model, objects: [...model.objects, notes] })])).conflicts).toEqual([]);
@@ -1370,7 +1371,7 @@ describe("Back Office access at the firm", () => {
     const matter = await saved(memberToken, create("matters", { name: "Akte", clients: [client.id] }));
     const project = await saved(memberToken, create("projects", { name: "Projekt", matters: [matter.id] }, { access: "members", sharing: { entries: [], follows: true } }));
     const privateProject = await saved(memberToken, create("projects", { name: "Privat" }, { access: "members" }));
-    const note = await saved(memberToken, create("notes", { name: "Notiz", matter: matter.id }));
+    const note = await saved(memberToken, create("fileNotes", { name: "Notiz", matter: matter.id }));
     expect(privateProject.sharing).toEqual({ entries: [], follows: false });
     expect(await served(thirdToken)).toEqual([client.id, matter.id, note.id, project.id].sort());
     // A private project is its owner's alone, on each of their computers (one account, one answer).
@@ -2788,6 +2789,178 @@ describe("Back Office access at the firm", () => {
           expect(reader.records.get(made.id)?.record).toEqual((await records("calendarEntries")).get(made.id));
           const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, memberToken));
           expect(history.items.filter((item) => item.action === "calendar.sharing")).toHaveLength(2);
+        });
+      });
+
+      describe("a project's notes, Tabular Reviews and earlier runs as records (template 12)", () => {
+        const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+        const files = (bearer: string, body: unknown) => call("POST", "/api/back-office/files", bearer, body);
+        /** A record file as LegalWork's record file sync sends it: prepared, its bytes uploaded, committed. */
+        const upload = async (bearer: string, objectId: string, recordId: string, fieldId: string, name: string, contentType: string, bytes: Buffer) => {
+          const file = { id: randomUUID(), recordId, fieldId, name, size: bytes.byteLength, sha256: sha256(bytes), contentType };
+          expect(await json(await files(bearer, { action: "prepare", objectId, file }))).toMatchObject({ uploaded: false });
+          storage.objects.set(`uploads/back-office/${encodeURIComponent(orgId)}/${file.id}`, bytes);
+          await json(await files(bearer, { action: "commit", id: file.id }));
+          return BackOfficeFileSchema.parse(file);
+        };
+        const download = (bearer: string, file: { id: string; recordId: string; fieldId: string }, eventId?: string) =>
+          files(bearer, { action: "download", id: file.id, recordId: file.recordId, fieldId: file.fieldId, ...(eventId ? { eventId } : {}) });
+        const refused = async (response: Response) => ({ status: response.status, ...await response.json() });
+        /** A project of the member's at the firm with its record: the admin edits it, the third views it. */
+        const project = async (bearer: string) => {
+          const id = randomUUID();
+          await json(await call("POST", "/api/projects", bearer, { id, name: "Akte", scope: { ...scope, reviews: true }, access: "members",
+            members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] }), 201);
+          await saved(bearer, create("projects", { name: "Akte" }, { id, access: "members", sharing: { entries: [], follows: false } }));
+          return id;
+        };
+        const switched = (bearer: string, projectId: string, switches: { notes: boolean; reviews: boolean }) =>
+          call("PATCH", `/api/projects/${projectId}`, bearer, { scope: { ...scope, ...switches } });
+        const note = (projectId: string, key: string, values: BackOfficeRecord["values"], extra: Partial<BackOfficeRecord> = {}) =>
+          create("notes", { name: "Brief", project: projectId, itemKey: key, ...values }, { id: projectItemRecordId(projectId, "note", key), ...extra });
+
+        it("keeps a note with its project's notes switch: its readers get it, a viewer cannot change it, sent sharing is ignored; off it is its owner's alone, its file too, by an earlier event as well", async () => {
+          storage.on = true;
+          try {
+            const [adminToken, memberToken, thirdToken] = await connect("everyone");
+            const placed = await project(memberToken);
+            resetIntakeRateLimits();
+            // What a computer sends for its sharing is ignored: it follows the project.
+            const made = await saved(memberToken, note(placed, "Brief-1a2b3c4d.md", { body: "Hallo" }, { sharing: { entries: [{ kind: "firm", role: "manage" }], follows: false } }));
+            expect(made.sharing).toEqual({ entries: [], follows: true });
+            // A long note's text is its file.
+            const key = "Lang-1a2b3c4d.md";
+            const file = await upload(memberToken, "notes", projectItemRecordId(placed, "note", key), "bodyFile", key, "text/markdown", Buffer.from("Absatz\n".repeat(4000)));
+            const long = await saved(memberToken, note(placed, key, { bodyFile: [file] }));
+            const [colleague, viewer] = [computer(adminToken), computer(thirdToken)];
+            for (const device of [colleague, viewer]) await device.pull();
+            for (const device of [colleague, viewer]) expect(device.ids()).toEqual(expect.arrayContaining([made.id, long.id]));
+            await json(await download(thirdToken, file));
+            // The viewer writes no note; the editor does.
+            expect((await one(thirdToken, edit(made, { values: { body: "Neu" } }))).conflict).toBe("This project is shared with you to view only.");
+            expect((await one(thirdToken, note(placed, "Eigen-1a2b3c4d.md", { body: "" }))).conflict).toBe("This project is shared with you to view only.");
+            await saved(adminToken, edit(made, { values: { body: "Hallo Welt" } }));
+            resetIntakeRateLimits();
+
+            // Off: each note is its owner's alone, on all their computers; no colleague or admin reads it or its file, not by an earlier event either.
+            await json(await switched(memberToken, placed, { notes: false, reviews: true }));
+            expect([(await records("notes")).get(made.id)?.sharing, (await records("notes")).get(long.id)?.sharing]).toEqual([{ entries: [], follows: false }, { entries: [], follows: false }]);
+            for (const device of [colleague, viewer]) {
+              await device.pull();
+              expect(device.ids()).not.toEqual(expect.arrayContaining([made.id]));
+              expect(device.ids()).not.toContain(long.id);
+            }
+            const own = computer(memberToken);
+            await own.pull();
+            expect(own.ids()).toEqual(expect.arrayContaining([made.id, long.id]));
+            await json(await download(memberToken, file));
+            for (const bearer of [adminToken, thirdToken])
+              expect(await refused(await download(bearer, file))).toEqual({ status: 404, code: "not_found", message: "The attachment is unavailable." });
+            const events = await json<{ items: { eventId: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${long.id}`, memberToken));
+            expect(events.items.length).toBeGreaterThan(0);
+            for (const { eventId } of events.items)
+              expect(await refused(await download(adminToken, file, eventId))).toEqual({ status: 404, code: "not_found", message: "The record history is unavailable." });
+            resetIntakeRateLimits();
+
+            // On again: the project's readers have them back.
+            await json(await switched(memberToken, placed, { notes: true, reviews: true }));
+            await colleague.pull();
+            expect(colleague.records.get(made.id)?.record).toEqual((await records("notes")).get(made.id));
+            await json(await download(adminToken, file));
+            const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, memberToken));
+            expect(history.items.filter((item) => item.action === "notes.sharing")).toHaveLength(2);
+          } finally {
+            storage.on = false;
+          }
+        });
+
+        it("refuses a note that does not fit: no project, one not readable, its body, key or id, a change of project, and a create under another's id as any stale create", async () => {
+          const [adminToken, memberToken] = await connect("everyone");
+          const [placed, other] = [await project(memberToken), await project(memberToken)];
+          resetIntakeRateLimits();
+          const key = "Brief-1a2b3c4d.md";
+          const refusal = async (bearer: string, change: { data: { id: string } }) => (await one(bearer, change)).conflict;
+          expect(await refusal(memberToken, create("notes", { name: "Brief", body: "", itemKey: key }, { id: projectItemRecordId(placed, "note", key) }))).toBe("A note belongs to a project.");
+          expect(await refusal(memberToken, note("Akte", key, { body: "" }))).toBe("Choose an accessible related record.");
+          expect(await refusal(memberToken, note(placed, key, {}))).toBe("A note keeps its content in exactly one field.");
+          expect(await refusal(memberToken, note(placed, "Brief.txt", { body: "" }))).toBe("A note has no valid key.");
+          expect(await refusal(memberToken, note(placed, key, { body: "" }, { id: randomUUID() }))).toBe("A note's id does not match its project and key.");
+          const made = await saved(memberToken, note(placed, key, { body: "Hallo" }));
+          expect(await refusal(memberToken, edit(made, { values: { project: other } }))).toBe("A note, Tabular Review or earlier run stays in its project.");
+          expect(await refusal(memberToken, edit(made, { values: { itemKey: "Anders.md" } }))).toBe("A note's id does not match its project and key.");
+          resetIntakeRateLimits();
+          // The same note made by a colleague: refused as any stale create, whether they read the member's or not.
+          const stale = "The record changed on another device. Review both changes.";
+          expect(await refusal(adminToken, note(placed, key, { body: "Meins" }))).toBe(stale);
+          await json(await switched(memberToken, placed, { notes: false, reviews: true }));
+          expect(await refusal(adminToken, note(placed, key, { body: "Meins" }))).toBe(stale);
+          expect((await records("notes")).get(made.id)?.values.body).toBe("Hallo");
+        });
+
+        it("takes a Tabular Review as its file and its earlier runs once, then only their archive; checks a file against its record alone; follows the reviews switch", async () => {
+          storage.on = true;
+          try {
+            const [adminToken, memberToken, thirdToken] = await connect("everyone");
+            const placed = await project(memberToken);
+            resetIntakeRateLimits();
+            const review = randomUUID(), reviewId = projectItemRecordId(placed, "review", `${review}.json`);
+            const bytes = gzipSync(JSON.stringify({ id: review, name: "Prüfung", documents: [{}, {}], columns: [{}, {}, {}] }));
+            // Prepare, commit and download read the record and what it follows, never the firm's whole directory.
+            const queries = vi.spyOn(pg.Client.prototype, "query");
+            const file = await upload(memberToken, "reviews", reviewId, "reviewFile", "review.json.gz", "application/octet-stream", bytes);
+            const written = queries.mock.calls.length;
+            const made = await saved(memberToken, create("reviews", { name: "Prüfung", status: "Draft", documentCount: 2, columnCount: 3, project: placed,
+              itemKey: `${review}.json`, reviewFile: [file] }, { id: reviewId }));
+            const read = queries.mock.calls.length;
+            await json(await download(thirdToken, file));
+            const texts = queries.mock.calls.map(([query]) => typeof query === "string" ? query : z.object({ text: z.string() }).safeParse(query).data?.text ?? "");
+            queries.mockRestore();
+            const whole = (text: string) => /from "back_office_records" where "back_office_records"\."org_id" = \$1$/.test(text);
+            const routes = [...texts.slice(0, written), ...texts.slice(read)];
+            expect(routes.filter((text) => text.includes('from "back_office_records"')).length).toBeGreaterThan(0);
+            expect(routes.filter(whole)).toEqual([]);
+            // The record write in between (a protocol 1 sync, not the file routes) reads the whole directory: the check sees such a read.
+            expect(texts.slice(written, read).filter(whole).length).toBeGreaterThan(0);
+            expect(made.sharing).toEqual({ entries: [], follows: true });
+            const sent = storage.objects.get((await owner<{ key: string }>("SELECT object_key AS key FROM back_office_files WHERE org_id = $1 AND id = $2", [orgId, file.id]))[0].key);
+            expect(sent?.equals(bytes)).toBe(true);
+
+            // An earlier run is written once; then only its archive changes.
+            const runKey = `history/${review}-${randomUUID()}.json`, runId = projectItemRecordId(placed, "run", runKey);
+            const runFile = await upload(adminToken, "reviewRuns", runId, "runFile", "review.json.gz", "application/octet-stream", bytes);
+            const run = await saved(adminToken, create("reviewRuns", { name: "Prüfung", project: placed, itemKey: runKey, review: reviewId, runFile: [runFile] }, { id: runId }));
+            expect((await one(adminToken, edit(run, { values: { name: "Neu" } }))).conflict).toBe("An earlier run is written once: only its archive changes.");
+            const archived = await saved(adminToken, edit(run, { archivedAt: new Date().toISOString() }, ["archive"]));
+            expect(archived.archivedAt).not.toBeNull();
+            resetIntakeRateLimits();
+
+            // Reviews off: the review and its runs are their owners' alone, their files too; notes stay shared.
+            await json(await switched(memberToken, placed, { notes: true, reviews: false }));
+            expect([(await records("reviews")).get(made.id)?.sharing, (await records("reviewRuns")).get(run.id)?.sharing]).toEqual([{ entries: [], follows: false }, { entries: [], follows: false }]);
+            expect(await refused(await download(thirdToken, file))).toEqual({ status: 404, code: "not_found", message: "The attachment is unavailable." });
+            expect(await refused(await download(memberToken, runFile))).toEqual({ status: 404, code: "not_found", message: "The attachment is unavailable." });
+            await json(await download(adminToken, runFile));
+            const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${run.id}`, adminToken));
+            expect(history.items.filter((item) => item.action === "reviews.sharing")).toHaveLength(1);
+          } finally {
+            storage.on = false;
+          }
+        });
+
+        it("answers LegalWork's old item sync 409 update_required once the firm's model has notes, and as before until then", async () => {
+          await ensureConnected();
+          await pollOnce();
+          const memberToken = await token(member);
+          const id = randomUUID(), items = `/api/projects/${id}/items`, put = { kind: "note", key: "Brief.md", body: "Hallo" };
+          await json(await call("POST", "/api/projects", memberToken, { id, name: "Akte", scope, access: "org" }), 201);
+          // Back Office never synced: no model, the old routes as before.
+          await json(await call("PUT", items, memberToken, put), 201);
+          expect((await json<{ items: { key: string }[] }>(await call("GET", items, memberToken))).items.map((item) => item.key)).toEqual(["Brief.md"]);
+          // The model has notes: a LegalWork before records is told to update, and shows it as this project's sync problem.
+          await sync(memberToken);
+          const old: [string, string, unknown?][] = [["GET", items], ["PUT", items, { ...put, body: "Neu" }], ["DELETE", `${items}?kind=note&key=Brief.md`]];
+          for (const [method, path, body] of old)
+            expect(await json(await call(method, path, memberToken, body), 409), `${method} ${path}`).toEqual({ code: "update_required", message: "Update LegalWork to keep syncing notes and Tabular Reviews." });
         });
       });
     });
