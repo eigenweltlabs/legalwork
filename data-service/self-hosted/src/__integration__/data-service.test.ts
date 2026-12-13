@@ -7,7 +7,7 @@ import { createServer, type Server } from "node:http";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { BackOfficeSnapshotSchema, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { BackOfficeContainerPageSchema, BackOfficeSnapshotSchema, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
@@ -640,7 +640,7 @@ describe("a firm's own data service", () => {
     }));
     const expected = await index();
     expect(expected.relations).toEqual([{ field_id: "clients", target_id: client.id }]);
-    expect(expected.state).toEqual([{ version: 2 }]);
+    expect(expected.state).toEqual([{ version: 3 }]);
 
     // A firm as before the index: its next Back Office transaction indexes it again.
     await withServiceDatabase("test", async () => {
@@ -1470,7 +1470,7 @@ describe("Back Office access at the firm", () => {
     resetIntakeRateLimits();
 
     // A link to a record the writer cannot read stays when they save, and they may remove it, but never link one anew.
-    const closed = { access: "members", sharing: { entries: [], follows: false } };
+    const closed: Partial<Record> = { access: "members", sharing: { entries: [], follows: false } };
     const secret = await saved(memberToken, create("clients", { name: "Geheim" }, closed));
     const secret2 = await saved(memberToken, create("clients", { name: "Geheim zwei" }, closed));
     let openMatter = await saved(memberToken, create("matters", { name: "Offen mit Geheimnis", clients: [secret.id] }, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }));
@@ -1691,5 +1691,254 @@ describe("Back Office access at the firm", () => {
     for (const response of both) expect(response.status, await response.clone().text()).toBeLessThan(300);
     expect((await Promise.all(both.map((response) => response.json()))).map((body) => body.project.id)).toEqual([twice, twice]);
     expect((await (await call("GET", `/api/projects/${twice}`, memberToken)).json()).project).toMatchObject({ ownerUserId: member, role: "owner" });
+  });
+
+  describe("by container (protocol 2)", () => {
+    type Pulled = { records: number; removed: string[]; resets: string[]; accepted: string[]; conflicts: { id: string; message: string }[]; pages: number };
+    /** A computer on protocol 2: what it holds, by container, and where. */
+    const computer = (bearer: string) => {
+      const records = new Map<string, { container: string; record: unknown }>();
+      let held: { position: string; containers: string[] }[] = [];
+      const pull = async (changes: unknown[] = []): Promise<Pulled> => {
+        const got: Pulled = { records: 0, removed: [], resets: [], accepted: [], conflicts: [], pages: 0 };
+        for (let first = true; ; first = false) {
+          const response = await call("POST", "/api/back-office", bearer, { protocol: 2, orderedListFields: true, held, changes: first ? changes : [] });
+          expect(response.status, await response.clone().text()).toBe(200);
+          const page = BackOfficeContainerPageSchema.parse(await response.json());
+          if (first) Object.assign(got, { accepted: page.accepted, conflicts: page.conflicts });
+          got.pages++;
+          for (const update of page.updates) {
+            if (update.reset) {
+              got.resets.push(update.container);
+              for (const [id, kept] of records) if (kept.container === update.container) records.delete(id);
+            }
+            for (const record of update.records) records.set(record.id, { container: update.container, record });
+            for (const id of update.removed) records.delete(id);
+            got.records += update.records.length;
+            got.removed.push(...update.removed);
+          }
+          // What it may no longer hold goes with its container.
+          const listed = new Set(page.held.flatMap((group) => group.containers));
+          for (const [id, kept] of records) if (!listed.has(kept.container)) records.delete(id);
+          held = page.held;
+          if (!page.more) return got;
+        }
+      };
+      return { records, pull, containers: () => held.flatMap((group) => group.containers).sort(), ids: () => [...records.keys()].sort() };
+    };
+    const memos = { id: "memos", label: "Memo", plural: "Memos", description: "", icon: "database", protected: false, archived: false,
+      fields: [{ id: "name", label: "Name", type: "text", protected: false, required: true, multiple: false, options: [], visibility: "normal" },
+        { id: "matter", label: "Matter", type: "relation", target: "matters", protected: false, required: false, multiple: false, options: [], visibility: "normal" }] };
+    const withThird = async () => {
+      plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }],
+        members: [...directory().members, { userId: third, role: "org:member" }] };
+      await ensureConnected();
+      await pollOnce();
+      const tokens = await Promise.all([token(admin), token(member), token(third)]);
+      await sync(tokens[1]);
+      return tokens;
+    };
+    const switched = (on: boolean) => ({ ...model, objects: model.objects.map((object) => object.id === "matters" ? { ...object, createProjects: on } : object) });
+    const json = async <T = { [key: string]: unknown }>(response: Response, status = 200): Promise<T> => {
+      expect(response.status, await response.clone().text()).toBe(status);
+      return response.json();
+    };
+
+    it("keeps each computer, step by step, as a fresh read would leave it, and tells it only of records it could read", async () => {
+      const [adminToken, memberToken, thirdToken] = await withThird();
+      const people: [string, string][] = [[admin, adminToken], [member, memberToken], [third, thirdToken]];
+      const computers = new Map(people.map(([user, bearer]) => [user, computer(bearer)]));
+      const seen = new Map(people.map(([user]) => [user, new Set<string>()]));
+      const last = new Map<string, Pulled>();
+      /** Every computer pulls; each is what a fresh read (protocol 2) and protocol 1 give, and was never told of a record it could not read. */
+      const check = async (core = false) => {
+        resetIntakeRateLimits();
+        for (const [user, bearer] of people) {
+          const device = computers.get(user);
+          if (!device) throw new Error("no computer");
+          const pulled = await device.pull();
+          last.set(user, pulled);
+          // The core is read again only where a step says so.
+          expect(pulled.resets.includes("core")).toBe(core);
+          const fresh = computer(bearer);
+          await fresh.pull();
+          expect(Object.fromEntries(device.records)).toEqual(Object.fromEntries(fresh.records));
+          expect(device.containers()).toEqual(fresh.containers());
+          expect(device.ids()).toEqual((await sync(bearer)).records.map((row) => row.id).sort());
+          for (const id of [...pulled.removed, ...device.ids()]) expect(seen.get(user)?.has(id) || device.records.has(id), `${user} told of ${id}`).toBe(true);
+          for (const id of device.ids()) seen.get(user)?.add(id);
+        }
+        resetIntakeRateLimits();
+      };
+      await check(true);
+      expect((await sync(adminToken, [modelChange({ ...switched(true), objects: [...switched(true).objects, memos] })])).conflicts).toEqual([]);
+      // A new type changes the core's fields: it is read again.
+      await check(true);
+
+      // A client everyone reads; a matter of the member and the third, with its project record (automatic) and memos.
+      const team: Sharing = { entries: [{ kind: "user", id: third, role: "edit" }], follows: false };
+      const client = await saved(memberToken, create("clients", { name: "Mandantin" }));
+      let matter = await saved(memberToken, create("matters", { name: "Akte", clients: [client.id] }, { access: "members", sharing: team }));
+      const project = matterProjectId(matter.id);
+      const memo = await saved(memberToken, create("memos", { name: "Vermerk", matter: matter.id }));
+      await check();
+      expect(computers.get(third)?.containers()).toContain(`project:${project}`);
+      expect(computers.get(admin)?.containers()).not.toContain(`project:${project}`);
+      for (const id of [matter.id, memo.id, project]) expect(computers.get(third)?.records.has(id)).toBe(true);
+
+      // The third opens the project (made for its owner); a project link (as time entries do) needs it: the two who have it get the link.
+      await json(await call("POST", "/api/projects", thirdToken, { id: project, name: "Akte", scope: { documents: false, notes: true, tasks: true, recordings: false, metadata: true },
+        access: "members", memberIds: [], layout: 2 }), 201);
+      await check();
+      const open = await saved(memberToken, create("matters", { name: "Offen" }, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }));
+      const entry = await saved(memberToken, create("projectLinks", { name: "Akte", projectId: project, matter: open.id }));
+      await check();
+      expect(computers.get(third)?.records.has(entry.id)).toBe(true);
+      expect(computers.get(member)?.records.has(entry.id)).toBe(true);
+      expect(computers.get(admin)?.records.has(entry.id)).toBe(false);
+
+      // The matter restricted to its owner: the third loses it, what names it, the project and its container.
+      matter = await saved(memberToken, edit(matter, { sharing: { entries: [], follows: false } }, ["sharing"]));
+      await check();
+      expect(last.get(third)?.removed.sort()).toEqual([matter.id, memo.id, entry.id].sort());
+      expect(computers.get(third)?.containers()).not.toContain(`project:${project}`);
+      expect(last.get(admin)).toMatchObject({ records: 0, removed: [] });
+      // Opened again: the project's container is read from the start.
+      matter = await saved(memberToken, edit(matter, { sharing: team }, ["sharing"]));
+      await check();
+      expect(last.get(third)?.resets).toEqual([`project:${project}`]);
+      resetIntakeRateLimits();
+
+      // The project's members through its route: the admin gets the project and the link, and loses them again.
+      await json(await call("PATCH", `/api/projects/${project}`, memberToken, { members: [{ userId: admin, role: "viewer" }] }));
+      await check();
+      expect(computers.get(admin)?.containers()).toContain(`project:${project}`);
+      expect(computers.get(admin)?.records.has(entry.id)).toBe(true);
+      await json(await call("PATCH", `/api/projects/${project}`, memberToken, { members: [] }));
+      await check();
+      expect(computers.get(admin)?.containers()).not.toContain(`project:${project}`);
+      expect(last.get(admin)?.removed).toEqual([entry.id]);
+
+      // A client that follows the matters naming it: "apply to existing" makes it the matter team's.
+      const rule: NonNullable<BackOfficeModel["objects"][number]["accessRule"]> = { newRecords: "linked", follow: { objectId: "matters", fieldId: "clients" } };
+      expect((await sync(adminToken, [modelChange(withRule("clients", rule))])).conflicts).toEqual([]);
+      await check();
+      await json(await call("POST", "/api/back-office/access-rule", adminToken, { objectId: "clients", rule, apply: true }));
+      await check();
+      expect(last.get(admin)?.removed).toEqual([client.id]);
+      expect(computers.get(third)?.records.has(client.id)).toBe(true);
+      // The matter names it no more: the third loses it; named again, it comes back.
+      matter = await saved(memberToken, edit(matter, { values: { clients: [] } }));
+      await check();
+      expect(last.get(third)?.removed).toEqual([client.id]);
+      matter = await saved(memberToken, edit(matter, { values: { clients: [client.id] } }));
+      await check();
+      expect(computers.get(third)?.records.has(client.id)).toBe(true);
+      resetIntakeRateLimits();
+
+      // A new project's record following no matter, private; its owner turns following on.
+      const own = await saved(memberToken, create("projects", { name: "Eigen", matters: [matter.id] }, { access: "members", sharing: { entries: [], follows: false } }));
+      await check();
+      expect(computers.get(third)?.containers()).not.toContain(`project:${own.id}`);
+      await saved(memberToken, edit(own, { sharing: { entries: [], follows: true } }, ["sharing"]));
+      await check();
+      expect(computers.get(third)?.containers()).toContain(`project:${own.id}`);
+
+      // The third becomes a firm admin: nothing to read changes.
+      plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }],
+        members: [...directory().members, { userId: third, role: "org:admin" }] };
+      await pollOnce();
+      await check();
+      expect(last.get(third)).toMatchObject({ records: 0, removed: [], resets: [] });
+      // Archived, a record stays and comes again; a new field reads the core again.
+      await saved(memberToken, edit(memo, { archivedAt: now }, ["archive"]));
+      await check();
+      expect(last.get(third)).toMatchObject({ records: 1, removed: [] });
+      const field = { id: "court", label: "Court", type: "text", protected: false, required: false, multiple: false, options: [], visibility: "normal" };
+      expect((await sync(adminToken, [modelChange({ ...model, objects: model.objects.map((object) => object.id === "matters" ? { ...object, fields: [...object.fields, field] } : object) })])).conflicts).toEqual([]);
+      await check(true);
+      expect(last.get(third)?.resets).toEqual(["core"]);
+    });
+
+    it("sends a sharing change on one matter to who it concerns, and nothing to anyone else, in a directory of thousands", async () => {
+      const [adminToken, memberToken, thirdToken] = await withThird();
+      expect((await sync(adminToken, [modelChange({ ...switched(false), objects: [...model.objects, memos] })])).conflicts).toEqual([]);
+      const team: Sharing = { entries: [{ kind: "user", id: third, role: "edit" }], follows: false };
+      const matter = await saved(memberToken, create("matters", { name: "Akte" }, { access: "members", sharing: team }));
+      const named = Array.from({ length: 50 }, (_, index) => create("memos", { name: `Vermerk ${index}`, matter: matter.id }));
+      const others = Array.from({ length: 3000 }, (_, index) => create("clients", { name: `Mandant ${index}` }));
+      for (let index = 0; index < named.length + others.length; index += 100) {
+        resetIntakeRateLimits();
+        expect((await sync(memberToken, [...named, ...others].slice(index, index + 100))).conflicts).toEqual([]);
+      }
+      resetIntakeRateLimits();
+      const [ada, max, tim] = [computer(adminToken), computer(memberToken), computer(thirdToken)];
+      for (const device of [ada, max, tim]) {
+        const first = await device.pull();
+        expect(first.pages).toBeGreaterThan(5);
+      }
+      expect(tim.records.size).toBe(3051);
+      expect(ada.records.size).toBe(3000);
+
+      // The third is taken off the matter: it loses the matter and its 50 memos, and gets nothing else.
+      const current = (await sync(memberToken)).records.find((row) => row.id === matter.id);
+      if (!current) throw new Error("The matter is its owner's.");
+      await saved(memberToken, edit(current, { sharing: { entries: [], follows: false } }, ["sharing"]));
+      resetIntakeRateLimits();
+      const [toAda, toMax, toTim] = [await ada.pull(), await max.pull(), await tim.pull()];
+      expect(toTim).toMatchObject({ records: 0, resets: [], pages: 1 });
+      expect(toTim.removed.sort()).toEqual([matter.id, ...named.map((change) => change.data.id)].sort());
+      expect(toAda).toMatchObject({ records: 0, removed: [], resets: [], pages: 1 });
+      expect(toMax).toMatchObject({ records: 1, removed: [], resets: [], pages: 1 });
+      // Given back: the 51 again, nothing else.
+      await saved(memberToken, edit({ ...current, revision: current.revision + 1 }, { sharing: team }, ["sharing"]));
+      resetIntakeRateLimits();
+      expect(await tim.pull()).toMatchObject({ records: 51, removed: [], resets: [] });
+      expect(await ada.pull()).toMatchObject({ records: 0, removed: [], resets: [] });
+    });
+
+    it("never names a record to someone who could not read it, takes queued changes as protocol 1 does, and leaves protocol 1 as it was", async () => {
+      const [adminToken, memberToken, thirdToken] = await withThird();
+      const tim = computer(thirdToken), ada = computer(adminToken);
+      await tim.pull();
+      await ada.pull();
+      // Private to the member, changed and shared with the admin and taken back before anyone syncs.
+      const secret = await saved(memberToken, create("clients", { name: "Geheim" }, { access: "members", sharing: { entries: [], follows: false } }));
+      let shared = await saved(memberToken, edit(secret, { sharing: { entries: [{ kind: "user", id: admin, role: "view" }], follows: false } }, ["sharing"]));
+      shared = await saved(memberToken, edit(shared, { sharing: { entries: [], follows: false } }, ["sharing"]));
+      await saved(memberToken, edit(shared, { values: { name: "Noch geheimer" } }));
+      const toTim = await tim.pull();
+      expect(toTim.removed).not.toContain(secret.id);
+      expect(tim.records.has(secret.id)).toBe(false);
+      // The admin could read it after their position: its id may come, nothing more.
+      const toAda = await ada.pull();
+      expect(toAda.removed).toEqual([secret.id]);
+      expect(ada.records.has(secret.id)).toBe(false);
+      resetIntakeRateLimits();
+
+      // Queued changes: accepted, refused and conflicting as protocol 1 answers them.
+      const viewOnly = await saved(memberToken, create("clients", { name: "Ansicht" }, { sharing: { entries: [{ kind: "user", id: third, role: "view" }], follows: false } }));
+      const fresh = create("clients", { name: "Von Tim" }, { ownerId: third });
+      const refused = edit(viewOnly, { values: { name: "Nein" } });
+      const stale = edit({ ...viewOnly, revision: viewOnly.revision - 1 }, { values: { name: "Alt" } });
+      const second = computer(thirdToken);
+      const viaTwo = await second.pull([fresh, refused, stale]);
+      const viaOne = await sync(thirdToken, [{ ...refused, id: randomUUID() }, { ...stale, id: randomUUID() }]);
+      expect(viaTwo.accepted).toEqual([fresh.id]);
+      const answers = (conflicts: { message: string }[]) => conflicts.map((conflict) => conflict.message);
+      expect(answers(viaTwo.conflicts)).toEqual(answers(viaOne.conflicts));
+      expect(viaTwo.conflicts.map((conflict) => conflict.id)).toEqual([refused.id, ...(viaOne.conflicts.length > 1 ? [stale.id] : [])]);
+      expect(viaOne.conflicts[0]?.message).toMatch(/view only/);
+      expect(second.records.has(fresh.data.id)).toBe(true);
+      // Protocol 1 beside it: the same records, its paged read as before.
+      expect(second.ids()).toEqual(viaOne.records.map((row) => row.id).sort());
+      expect(await served(thirdToken)).toEqual(second.ids());
+      // A position the firm cannot place (here: from another index) reads the container again.
+      const page = BackOfficeContainerPageSchema.parse(await json(await call("POST", "/api/back-office", thirdToken,
+        { protocol: 2, held: [{ position: "1.00000000.00000000.5", containers: ["core"] }], changes: [] })));
+      expect(page.updates).toEqual([expect.objectContaining({ container: "core", reset: true })]);
+      // An older firm server: protocol 2 is a bad request there (checked here by what protocol 1 refuses).
+      expect((await call("POST", "/api/back-office", thirdToken, { protocol: 3, held: [], changes: [] })).status).toBe(400);
+    });
   });
 });

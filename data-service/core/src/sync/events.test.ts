@@ -42,3 +42,12 @@ it("passes the desktop state's kinds: models, entitlements, settings and storage
     pg.clients[0].emit("notification", { channel: "eigenwelt_sync", payload: JSON.stringify({ org: "org_state", kind }) });
   expect(firm).toEqual(["resync", "models", "entitlements", "settings", "storage"]);
 });
+
+it("passes which Back Office containers changed, and none when the trigger names none", async () => {
+  const firm: [PokeKind, string[] | null | undefined][] = [];
+  subscribeToSyncPokes("org_containers", (kind, containers) => firm.push([kind, containers]));
+  await vi.waitFor(() => expect(firm).toEqual([["resync", undefined]]));
+  for (const payload of [{ kind: "backOffice", containers: ["core", "0123456789abcdef"] }, { kind: "backOffice", containers: null }, { kind: "backOffice" }])
+    pg.clients[0].emit("notification", { channel: "eigenwelt_sync", payload: JSON.stringify({ org: "org_containers", ...payload }) });
+  expect(firm).toEqual([["resync", undefined], ["backOffice", ["core", "0123456789abcdef"]], ["backOffice", null], ["backOffice", undefined]]);
+});

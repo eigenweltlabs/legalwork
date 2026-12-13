@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { BackOfficeSyncSchema } from "../../contract/index.ts";
+import { BackOfficeContainerSyncSchema, BackOfficeSyncSchema } from "../../contract/index.ts";
 import { syncDirectory } from "../../back-office/service.ts";
+import { syncContainers } from "../../back-office/sync-containers.ts";
 import { withTenantRequest, resolveIntakeCaller } from "../../host/index.ts";
 import { enforceIntakeRateLimit, intakeError, intakeErrorResponse, intakeJson } from "../../http/errors.ts";
 import { readIntakeJson } from "../../http/request.ts";
@@ -20,7 +21,14 @@ async function GETWithDatabase(req: Request) {
 async function POSTWithDatabase(req: Request) {
   try {
     const caller = await resolveIntakeCaller(req);
-    const input = BackOfficeSyncSchema.parse(await readIntakeJson(req, 2 * 1024 * 1024));
+    const body = await readIntakeJson(req, 2 * 1024 * 1024);
+    // Protocol 2 (by container) beside protocol 1, which is answered as before.
+    const containers = BackOfficeContainerSyncSchema.safeParse(body);
+    if (containers.success) {
+      enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, containers.data.changes.length ? "write" : "transfer");
+      return intakeJson(await syncContainers(caller, containers.data));
+    }
+    const input = BackOfficeSyncSchema.parse(body);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, input.changes.length ? "write" : input.page ? "transfer" : "read");
     return intakeJson(await syncDirectory(caller, input));
   } catch (error) {

@@ -39,7 +39,10 @@ const PLACEMENT_CHECK_MS = 10_000;
  * `{"storage":true}` for those parts of the desktop state (the platform's
  * GET /api/desktop/state; old desktops ignore kinds they do not know),
  * `{"resync":true}` first, once pokes are sure to come, and whenever some may
- * have been missed. A poke only says to pull; what changed, and whether the
+ * have been missed. With `backOffice`, `backOfficeContainers` names the Back
+ * Office containers that changed, when known (`core`, any other as the first 16
+ * hex digits of the SHA-256 of its name): a protocol 2 computer pulls those it
+ * holds; older ones ignore it. A poke only says to pull; what changed, and whether the
  * caller may see it, the pull tells.
  */
 async function GETWithDatabase(req: Request) {
@@ -52,16 +55,22 @@ async function GETWithDatabase(req: Request) {
       start(controller) {
         let open = true;
         let pending = new Set<PokeKind>();
+        // The Back Office containers named; null: any.
+        let named: Set<string> | null = new Set();
         let flush: ReturnType<typeof setTimeout> | null = null;
         const write = (text: string) => {
           if (open) controller.enqueue(encoder.encode(text));
         };
-        const unsubscribe = subscribeToSyncPokes(caller.orgId, (kind) => {
+        const unsubscribe = subscribeToSyncPokes(caller.orgId, (kind, containers) => {
           pending.add(kind);
+          if (kind === "backOffice") named = containers && named ? new Set([...named, ...containers]) : null;
           flush ??= setTimeout(() => {
             flush = null;
-            write(`data: ${JSON.stringify(Object.fromEntries([...pending].map((each) => [each, true])))}\n\n`);
+            const poke: { [kind: string]: boolean | string[] } = Object.fromEntries([...pending].map((each) => [each, true]));
+            if (pending.has("backOffice") && named) poke.backOfficeContainers = [...named];
+            write(`data: ${JSON.stringify(poke)}\n\n`);
             pending = new Set();
+            named = new Set();
           }, COALESCE_MS);
         });
         const ping = setInterval(() => write(": ping\n\n"), PING_MS);
