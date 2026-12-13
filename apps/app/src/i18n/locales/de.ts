@@ -754,7 +754,7 @@ const de = {
   "back_office.blocked_feature.calendar": "geteilte Fristen und Termine",
   "back_office.blocked_feature.items": "geteilte Notizen und Tabular Reviews",
   "back_office.object_moved": "Ihr Objekt „{object}“ hatte die ID „{id}“, die LegalWork jetzt für seine eigenen {feature} braucht. LegalWork hat Ihrem Objekt eine neue ID gegeben. Darin hat sich nichts geändert: Seine Datensätze, Felder, Ansichten, Anhänge und Verknüpfungen sind alle noch da, unter „{object}“. Apps, Dashboards, Projektvorlagen und Links in früheren Chats, die „{id}“ verwendet haben, erreichen jetzt stattdessen die {feature} von LegalWork; bitten Sie den LegalWork-Assistenten, sie auf „{object}“ umzustellen. Um die beiden zu unterscheiden, können Sie Ihr Objekt unter Back Office > Datenmodell umbenennen.",
-  "back_office.object_moved_ok": "OK",
+  "back_office.object_moved_ok": "Verstanden",
   "back_office.moved_feature.projects": "Projekte",
   "back_office.moved_feature.tasks": "Aufgaben",
   "back_office.moved_feature.calendar": "Fristen und Termine",
