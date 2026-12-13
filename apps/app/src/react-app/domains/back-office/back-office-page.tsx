@@ -62,6 +62,7 @@ import { RecordChip, ValueDisplay } from "./record-values";
 import { RecordDetail } from "./record-detail";
 import { creatableRecordObject } from "./record-creation-values";
 import { ModelEditor } from "./model-editor";
+import { MovedObjectsNotice } from "./moved-objects-notice";
 import {
   DirectoryDialog,
   DirectoryDialogContainer,
@@ -590,6 +591,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               {t("back_office.data_model")}
             </Button>
           </nav>}
+          {!timesheet && !embeddedObject && <MovedObjectsNotice moves={data?.movedObjects} onSeen={() => void client.backOffice("/moved-objects/seen", { method: "POST", body: {} }).then(refresh)} />}
           {!data && (
             <div className="bo-loading">
               {directoryError ? (

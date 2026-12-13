@@ -30,6 +30,8 @@ export const BackOfficeDirectorySchema = z.object({
   localChoices: z.array(BackOfficeRecordSchema).optional(),
   localRows: z.array(BackOfficeRecordSchema).optional(),
   firstSync: z.object({ unassigned: z.number(), selection: z.string().nullable(), waiting: z.number(), firm: z.string() }).optional(),
+  /** This computer's own objects LegalWork gave a new ID, as their IDs were taken by its own (once seen, the notice is gone). */
+  movedObjects: z.array(z.object({ fromId: z.string(), toId: z.string(), plural: z.string(), movedAt: z.string(), seen: z.boolean() })).optional(),
   sync: z.object({
     enabled: z.boolean(),
     cursor: z.number(),

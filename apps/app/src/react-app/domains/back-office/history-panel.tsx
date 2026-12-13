@@ -75,6 +75,9 @@ function HistoryValue({
   );
 }
 
+/** LegalWork gave the user's own type a new ID on this computer: each record's removal under the old one and its return under the new. */
+const MOVED = "model.move-own-type";
+
 function historyAction(
   item: BackOfficeHistoryItem,
   before: { archivedAt: string | null } | null,
@@ -83,6 +86,7 @@ function historyAction(
 ) {
   if (item.action.startsWith("baseline."))
     return t("back_office.history.baseline");
+  if (item.action === MOVED) return t("back_office.history.moved");
   if (projectLink) {
     if (!after || after.archivedAt)
       return t("back_office.history.project_unlinked");
@@ -145,7 +149,8 @@ function HistoryEntry({
       field,
     ]),
   );
-  const changed = [...fields.values()].filter(
+  const moved = item.action === MOVED;
+  const changed = moved ? [] : [...fields.values()].filter(
     (field) =>
       canonicalBackOfficeAudit(before?.values[field.id] ?? null) !==
       canonicalBackOfficeAudit(after?.values[field.id] ?? null),
@@ -166,7 +171,7 @@ function HistoryEntry({
         <Avatar size="sm" name={actor} colorSeed={item.actor.id} />
         <div>
           <div>
-            <strong>{actor}</strong> <span className="bo-muted">{action}</span>
+            {moved ? <strong>{action}</strong> : <><strong>{actor}</strong> <span className="bo-muted">{action}</span></>}
             {app ? (
               <span className="bo-muted"> {t("back_office.history.through_app", { app })}</span>
             ) : item.actor.kind === "agent" && (
@@ -257,7 +262,7 @@ function HistoryEntry({
               {t("back_office.history.access_changed")}
             </p>
           )}
-        {!projectLink && !changed.length && !baseline && (
+        {!projectLink && !changed.length && !baseline && !moved && (
           <p className="bo-history-note">
             {t("back_office.history.details_recorded")}
           </p>
@@ -315,7 +320,8 @@ export function HistoryEntries({
   useLocale();
   return (
     <div className="bo-history-entries">
-      {items.map((item) => (
+      {/* Of a move, the removal under the old ID is not shown: the record did not go. */}
+      {items.filter(item => item.action !== MOVED || item.proof.afterHash !== BACK_OFFICE_AUDIT_EMPTY_STATE).map((item) => (
         <HistoryEntry
           key={item.eventId}
           item={item}
