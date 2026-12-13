@@ -40,7 +40,7 @@ Calculated and imported dates can show **Needs review**. Inspect the source and 
 
 Reminders notify you; they do not file a document or execute a workflow. Local reminders can work offline while the runtime is running. Shared reminder delivery depends on the firm's service; desktop notifications arrive while the desktop is running or after it reconnects. This calendar does not promise reminder emails or mobile push notifications. Check OS notification permissions as well as the entry's reminders.
 
-Open the entry's history to inspect revisions. If two computers edit the same record, resolve the reported conflict rather than assuming the last date you typed replaced the other version. Deleted entries have restore controls. Removing an attachment from an entry removes its link, not the source project file.
+Open the entry's history to inspect revisions. If you and a colleague change the same entry before it syncs, the calendar shows your version and reports the conflict: choose **Keep your version** or **Use shared version**. Until you choose, the entry cannot be changed. If your firm's sync is unavailable, the firm's entries stay in your calendar and can be edited; they go back to the firm when sync works again. Deleted entries have restore controls. Removing an attachment from an entry removes its link, not the source project file.
 
 ## Share or subscribe
 

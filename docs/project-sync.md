@@ -129,4 +129,4 @@ End to end, two LegalWork servers (owner and member, each with the web UI) ran a
 
 ## Calendars
 
-Calendar sharing defaults to enabled. Calendars use the existing project access rules and subscription connection, with their own whole-record revision sync. Dated task projections additionally respect task sharing. See [Project calendars and deadline skills](project-calendars.md) for the APIs, calculation coverage, conflicts, reminders and rollout requirements.
+Calendar sharing defaults to enabled. Calendar entries are records of the firm's directory and travel with the Back Office record sync, not with project rounds; the project's calendar switch decides their sharing ([Back Office](back-office.md#tasks-and-calendar-entries)). Dated task projections additionally respect task sharing. See [Project calendars and deadline skills](project-calendars.md) for the APIs, calculation coverage, conflicts, reminders and rollout requirements.
