@@ -9,6 +9,7 @@ import { join } from "node:path";
 
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import {
+  BACK_OFFICE_FIRM_ONLY_FIELDS,
   BackOfficeChangeSchema,
   BackOfficeRecordSchema,
   defaultBackOfficeModel,
@@ -110,6 +111,13 @@ export class FakeFirm {
       const current = this.records.get(record.id);
       if ((current?.revision ?? 0) !== change.baseRevision) {
         conflicts.push({ id: change.id, message: "The record changed on another device." });
+        continue;
+      }
+      // As the real firm: only it writes the firm-only fields (a new task's are empty).
+      const firmOnly = (BACK_OFFICE_FIRM_ONLY_FIELDS[record.objectId] ?? []).find((id) => (current ? change.changedFields?.includes(id) : true) &&
+        (record.values[id] ?? null) !== (current?.values[id] ?? null));
+      if (firmOnly) {
+        conflicts.push({ id: change.id, message: `Only the firm writes a task's ${firmOnly}. Send the change without them.` });
         continue;
       }
       this.write(record.id, record.objectId, record.values, { ...record, values: record.values });

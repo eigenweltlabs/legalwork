@@ -167,6 +167,9 @@ describe("task records: where tasks live", () => {
     expect(local.scope).toBe("local");
     const task = local.createTask({ title: "Eigene Aufgabe" }, ANNA);
     local.patchTask(task.id, { note: "Vorher notiert." }, ANNA);
+    local.patchTask(task.id, { note: "Noch eine Notiz." }, ANNA);
+    // On this computer the task counts its notes; the firm, which writes the counts, never gets these.
+    expect(local.records.raw("local", task.id)?.values.noteCount).toBe(2);
     await signIn(anna);
     await sync(anna);
     await sync(anna);
@@ -175,8 +178,21 @@ describe("task records: where tasks live", () => {
     expect(tasks.scope).toBe(FIRM_ORG);
     expect(tasks.getTask(task.id)).toMatchObject({ title: "Eigene Aufgabe", sync: { orgId: FIRM_ORG, pending: false } });
     expect(platform.records.get(task.id)?.values.name).toBe("Eigene Aufgabe");
-    expect(platform.notes.get(task.id)?.map((note) => note.body)).toEqual(["Vorher notiert."]);
+    expect(platform.notes.get(task.id)?.map((note) => note.body)).toEqual(["Vorher notiert.", "Noch eine Notiz."]);
+    expect(platform.records.get(task.id)?.values.noteCount).toBe(2);
+    expect(tasks.pendingCount()).toBe(0);
     expect(tasks.records.raw("local", task.id)).toBeNull();
+  });
+
+  test("the firm refuses counts sent from a computer", async () => {
+    const { computer, sync, firm: platform } = await firm();
+    const anna = await computer(ANNA.userId, "Anna");
+    const tasks = await sync(anna);
+    const task = tasks.createTask({ title: "Gezählt" }, ANNA);
+    tasks.records.saveRecord(FIRM_ORG, tasks.directoryActor, { id: task.id, objectId: "tasks", revision: tasks.findRecord(task.id)?.revision, values: { noteCount: 3 } });
+    await sync(anna);
+    expect(platform.records.get(task.id)?.values.noteCount ?? null).toBeNull();
+    expect(tasks.records.pending(FIRM_ORG)[0]?.error).toBe("Only the firm writes a task's noteCount. Send the change without them.");
   });
 
   test("a firm whose model has no tasks yet keeps them here and says its server needs an update", async () => {
@@ -334,6 +350,8 @@ describe("task records: while sync is unavailable", () => {
     expect(held.listTasks().tasks.map((item) => item.id).sort()).toEqual([task.id, second.id].sort());
     held.patchTask(task.id, { title: "Letter to the client, sent" }, ANNA, Date.now() + 1_000);
     held.patchTask(task.id, { note: "Per Post." }, ANNA);
+    // Held here, the task counts what this computer holds of it.
+    expect(held.records.raw("local", task.id)?.values.noteCount).toBe(1);
     expect(await taskSyncStatus(anna.config)).toMatchObject({ connected: true, paused: "unavailable", pending: 2 });
     // Ben changes the other task at the firm meanwhile.
     platform.write(second.id, "tasks", { priority: "Urgent" });
