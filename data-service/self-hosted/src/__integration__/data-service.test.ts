@@ -2272,9 +2272,32 @@ describe("Back Office access at the firm", () => {
         process.stdout.write(`TASK_BACKFILL ${JSON.stringify({ tasks: count, ms: requests.reduce((sum, ms) => sum + ms, 0), requests })}\n`);
       }, 300_000);
 
-      it("commits no change whose revision is still pending", async () => {
-        await expect(ownerTransaction((client) => client.query(`INSERT INTO back_office_revision_pending (org_id, transaction_id, entity_type, entity_id, actor, action, model_revision)
-          VALUES ($1, txid_current(), 'record', $2, '{}', 'tasks.backfill', 0)`, [orgId, randomUUID()]))).rejects.toThrow(/without signed revision history/);
+      it("deletes no pending revision without its signed one, as the tenant or the service", async () => {
+        for (const role of ["legalwork_tenant", "legalwork_service"])
+          await expect(ownerTransaction(async (client) => {
+            const { rows: [pending] } = await client.query<{ id: string }>(`INSERT INTO back_office_revision_pending (org_id, transaction_id, entity_type, entity_id, actor, action, model_revision)
+              VALUES ($1, txid_current(), 'record', $2, '{}', 'tasks.backfill', 0) RETURNING id`, [orgId, randomUUID()]);
+            await client.query(`SET LOCAL ROLE ${role}`);
+            await client.query("SELECT set_config('app.org_id', $1, true), set_config('app.back_office_finalize', '1', true)", [orgId]);
+            await client.query("DELETE FROM back_office_revision_pending WHERE id = $1", [pending.id]);
+          })).rejects.toThrow(/requires its signed revision/);
+      });
+
+      it("commits no record change whose revision is left unsigned, nor one whose pending revision is deleted", async () => {
+        await connect("everyone");
+        await before();
+        const change = async (client: pg.PoolClient) => {
+          await client.query("SELECT set_config('app.back_office_org', $1, true), set_config('app.back_office_actor', $2, true)", [orgId, JSON.stringify({ kind: "user", id: member })]);
+          const id = randomUUID();
+          await client.query(`INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq)
+            VALUES ($1, $2::uuid, 'people', jsonb_build_object('id', $2::text, 'objectId', 'people', 'values', '{}'::jsonb), 0, 0)`, [orgId, id]);
+        };
+        await expect(ownerTransaction(change)).rejects.toThrow(/without signed revision history/);
+        await expect(ownerTransaction(async (client) => {
+          await change(client);
+          await client.query("SELECT set_config('app.back_office_finalize', '1', true)");
+          await client.query("DELETE FROM back_office_revision_pending WHERE org_id = $1 AND transaction_id = txid_current()", [orgId]);
+        })).rejects.toThrow(/requires its signed revision/);
       });
     });
 

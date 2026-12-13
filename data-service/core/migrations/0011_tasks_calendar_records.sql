@@ -18,7 +18,7 @@
 --   is deleted and no table is dropped.
 -- * The record index is kept by statement triggers (all rows of a statement in one
 --   call of back_office_index_records), no longer by a row trigger, and a record's
---   commit guard moves to its pending revision (back_office_revision_pending_guard).
+--   commit guard moves to its pending revision (back_office_revision_pending_commit_guard).
 --
 -- The index version stays 3: no task or calendar record exists before this
 -- release, so no row's container changes and nothing is read again.
@@ -31,7 +31,7 @@
 -- back_office_record_indexed() and its row trigger again, drop the trigger
 -- back_office_container_moves_poke, add 0000's back_office_revision_commit_guard
 -- trigger on back_office_records back and drop the trigger and function
--- back_office_revision_pending_guard, the functions
+-- back_office_revision_pending_commit_guard, the functions
 -- back_office_container_move_poke() and back_office_index_container(text, uuid, jsonb),
 -- the tables back_office_container_moves and back_office_backfills (the two
 -- indexes by task may stay), run
@@ -149,8 +149,9 @@ CREATE TRIGGER back_office_record_index_update AFTER UPDATE ON public.back_offic
 -- A record's commit guard looked for any pending revision of the firm's transaction, once per
 -- written row at commit; the signed rows, deleted in the same transaction, are still visited, so a
 -- transaction of 30,000 records spent 40 s there. The guard on the pending row itself asks the
--- same (no change commits while its revision is pending) with one key lookup a row.
-CREATE OR REPLACE FUNCTION public.back_office_revision_pending_guard() RETURNS trigger
+-- same (no change commits while its revision is pending) with one key lookup a row. 0000's
+-- back_office_revision_pending_guard (no pending row is deleted without its signed revision) stays.
+CREATE OR REPLACE FUNCTION public.back_office_revision_pending_commit_guard() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$ BEGIN
@@ -159,12 +160,12 @@ CREATE OR REPLACE FUNCTION public.back_office_revision_pending_guard() RETURNS t
   END IF;
   RETURN NULL;
 END $$;
-REVOKE ALL ON FUNCTION public.back_office_revision_pending_guard() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.back_office_revision_pending_guard() TO legalwork_tenant;
-GRANT EXECUTE ON FUNCTION public.back_office_revision_pending_guard() TO legalwork_service;
-DROP TRIGGER IF EXISTS back_office_revision_pending_guard ON public.back_office_revision_pending;
-CREATE CONSTRAINT TRIGGER back_office_revision_pending_guard AFTER INSERT ON public.back_office_revision_pending
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.back_office_revision_pending_guard();
+REVOKE ALL ON FUNCTION public.back_office_revision_pending_commit_guard() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.back_office_revision_pending_commit_guard() TO legalwork_tenant;
+GRANT EXECUTE ON FUNCTION public.back_office_revision_pending_commit_guard() TO legalwork_service;
+DROP TRIGGER IF EXISTS back_office_revision_pending_commit_guard ON public.back_office_revision_pending;
+CREATE CONSTRAINT TRIGGER back_office_revision_pending_commit_guard AFTER INSERT ON public.back_office_revision_pending
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.back_office_revision_pending_commit_guard();
 DROP TRIGGER IF EXISTS back_office_revision_commit_guard ON public.back_office_records;
 
 -- A move names the container left, as back_office_container_poke names the one entered (0009).
