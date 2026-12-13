@@ -1940,6 +1940,16 @@ describe("Back Office access at the firm", () => {
       const page = BackOfficeContainerPageSchema.parse(await json(await call("POST", "/api/back-office", thirdToken,
         { protocol: 2, held: [{ position: "1.00000000.00000000.5", containers: ["core"] }], changes: [] })));
       expect(page.updates).toEqual([expect.objectContaining({ container: "core", reset: true })]);
+      // That is the same data, read again; a position from a history this firm lacks (or the request's
+      // cursor past the firm's) is from another copy: `behind`.
+      expect(page.behind).toBe(false);
+      const ahead = async (body: object) => BackOfficeContainerPageSchema.parse(await json(await call("POST", "/api/back-office", thirdToken,
+        { protocol: 2, held: [], changes: [], ...body }))).behind;
+      const [own] = page.held;
+      expect(await ahead({ held: [own] })).toBe(false);
+      expect(await ahead({ held: [{ ...own, position: own.position.replace(/\.\d+~[0-9a-f]+\./, ".99999~0123456789ab.") }] })).toBe(true);
+      expect(await ahead({ cursor: page.cursor + 1 })).toBe(true);
+      expect(await ahead({ cursor: page.cursor })).toBe(false);
       // An older firm server: protocol 2 is a bad request there (checked here by what protocol 1 refuses).
       expect((await call("POST", "/api/back-office", thirdToken, { protocol: 3, held: [], changes: [] })).status).toBe(400);
     });
@@ -1976,6 +1986,27 @@ describe("Back Office access at the firm", () => {
       const everyone = [admin, member, third];
       await json(await call("PUT", "/api/org-policy", browser, { revision, entries: { "records.sync": { mode: "enforced", value: { enabled: true } },
         "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [admin], directoryEditors: everyone, billingMembers: everyone } } } }));
+      const restoreFixture = async (step: string) => {
+        const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+        await client.connect();
+        try {
+          const tables = (await client.query<{ table_name: string }>(`SELECT table_name FROM information_schema.columns
+            WHERE table_schema = 'public' AND column_name = 'org_id' AND table_name IN (SELECT table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE')`))
+            .rows.map((row) => row.table_name).filter((table) => step !== "empty" || /^(back_office_|project|native_|object_deletions)/.test(table));
+          await client.query("BEGIN");
+          await client.query("SET LOCAL session_replication_role = replica");
+          if (step === "snapshot") await client.query("DROP SCHEMA IF EXISTS fixture_backup CASCADE; CREATE SCHEMA fixture_backup");
+          for (const table of tables) {
+            if (step === "snapshot") await client.query(`CREATE TABLE fixture_backup."${table}" AS SELECT * FROM public."${table}" WHERE org_id = $1`, [orgId]);
+            else await client.query(`DELETE FROM public."${table}" WHERE org_id = $1`, [orgId]);
+            if (step === "restore") await client.query(`INSERT INTO public."${table}" SELECT * FROM fixture_backup."${table}"`);
+          }
+          if (step === "restore") await client.query("DROP SCHEMA fixture_backup CASCADE");
+          await client.query("COMMIT");
+        } finally {
+          await client.end();
+        }
+      };
       // The data service over HTTP, as LegalWork reaches it; the fixture resets its request limits between steps.
       const served = createServer((req, res) => {
         const chunks: Buffer[] = [];
@@ -1983,6 +2014,12 @@ describe("Back Office access at the firm", () => {
         req.on("end", () => void (async () => {
           if (req.url === "/__fixture/limits") {
             resetIntakeRateLimits();
+            res.end();
+            return;
+          }
+          // The firm's data set back to a backup (each table's rows of this firm, as a restore leaves them), or a new, empty copy.
+          if (req.url?.startsWith("/__fixture/") && ["snapshot", "restore", "empty"].includes(req.url.slice(11))) {
+            await restoreFixture(req.url.slice(11));
             res.end();
             return;
           }

@@ -36,7 +36,7 @@ const scope = settings.orgId;
 const root = await mkdtemp(join(tmpdir(), "legalwork-bo-containers-"));
 
 // What the desktops send to /api/back-office, and what they get.
-type Sent = { user: string; protocol: number; bytes: number; held: number; changes: number; status: number; full: boolean; records: number; removed: string[]; resets: string[] };
+type Sent = { user: string; protocol: number; behind: boolean; bytes: number; held: number; changes: number; status: number; full: boolean; records: number; removed: string[]; resets: string[] };
 const sent: Sent[] = [];
 const older = new Set<string>();
 const userOf = (authorization: string | null) => Object.entries(settings.tokens).find(([, token]) => authorization === `Bearer ${token}`)?.[0] ?? "";
@@ -51,7 +51,7 @@ globalThis.fetch = Object.assign(async (target: Parameters<typeof fetch>[0], ini
   const answer: unknown = response.ok ? await response.clone().json() : null;
   const page = BackOfficeContainerPageSchema.safeParse(answer), listing = BackOfficeSnapshotSchema.safeParse(answer);
   sent.push({
-    user, protocol: body.protocol, bytes: Buffer.byteLength(init.body), held: body.held?.flatMap(group => group.containers).length ?? 0, changes: body.changes.length, status: response.status,
+    user, protocol: body.protocol, behind: page.success && page.data.behind, bytes: Buffer.byteLength(init.body), held: body.held?.flatMap(group => group.containers).length ?? 0, changes: body.changes.length, status: response.status,
     // A read of the whole directory: protocol 1 from nothing, or protocol 2 reading the core from the start.
     full: body.protocol === 1 ? body.page?.access === null || !body.page : page.success && page.data.updates.some(update => update.container === "core" && update.reset),
     records: page.success ? page.data.updates.reduce((sum, update) => sum + update.records.length, 0) : listing.success ? listing.data.records.length : 0,
@@ -132,8 +132,8 @@ async function check(step: string, devices: Device[]) {
     model = BackOfficeModelSchema.parse(fresh.model);
     const sort = (records: BackOfficeRecord[]) => [...records].sort((a, b) => a.id.localeCompare(b.id));
     assert.deepEqual(sort(holds(each)), sort(fresh.records.map(record => BackOfficeRecordSchema.parse(record))),
-      `${step}: ${each.user}'s computer (${JSON.stringify({ state: each.store.syncState(scope), sent: requests.get(each.user) })})`);
-    assert.equal(each.store.pending(scope, 0).length, 0, `${step}: ${each.user} has nothing waiting`);
+      `${step}: ${each.user}'s computer (${JSON.stringify({ state: each.store.syncState(scope), rebase: each.store.rebaseState(scope), sent: requests.get(each.user)?.slice(-2) }).slice(0, 4000)})`);
+    assert.equal(each.store.pending(scope, 0).length, 0, `${step}: ${each.user} has nothing waiting (${JSON.stringify(each.store.pending(scope, 0)).slice(0, 1500)})`);
     assert.equal(each.store.syncState(scope).error, null, `${step}: ${each.user} synced without an error`);
   }
   return requests;
@@ -313,6 +313,75 @@ async function run() {
   older.delete(third);
   Date.now = () => clock() + 75 * 60 * 60_000;
   await check("and back to 2", all);
+
+  // The firm set back to an earlier state, and then a new, empty copy of its data: the desktops keep
+  // everything (records made since, a newer model, a waiting change) and put it back, each once.
+  const valuesOf = (records: BackOfficeRecord[]) => new Map(records.map(record => [record.id, JSON.stringify([record.objectId, record.values, record.archivedAt])]));
+  const settle = async () => {
+    // Each desktop until nothing waits (100 changes a request), owners first: the firm makes whoever
+    // puts a record back its owner, so a colleague's computer going first would take it over.
+    for (let round = 0; round < 3; round++)
+      for (const each of all)
+        for (let tries = 0; tries < 20 && (tries < 1 || each.store.pending(scope, 0).length || each.store.rebaseState(scope)); tries++) await sync(each);
+  };
+  const putBack = async (step: string, waiting: { id: string; name: string }, since: string[] = []) => {
+    const kept = current(waiting.id);
+    const before = new Map(all.map(each => [each.user, valuesOf(holds(each))]));
+    max.store.saveRecord(scope, await actorOf(max), { id: kept.id, objectId: kept.objectId, revision: kept.revision, values: { name: waiting.name } });
+    await settle();
+    requests = await check(step, all);
+    for (const each of all) {
+      const now = valuesOf(holds(each)), had = before.get(each.user);
+      assert.ok(had);
+      for (const [id, values] of had) if (id !== waiting.id) assert.equal(now.get(id), values, `${step}: ${each.user} keeps ${id}`);
+      assert.deepEqual([...now.keys()].sort(), [...had.keys(), ...since].sort(), `${step}: ${each.user} holds the same records and those written since, none twice`);
+      assert.equal(each.store.rebaseState(scope), null, `${step}: ${each.user} has put everything back`);
+    }
+    assert.equal(max.store.raw(scope, waiting.id)?.values.name, waiting.name);
+    assert.ok(model.objects.find(object => object.id === "matters")?.fields.some(field => field.id === "since"), `${step}: the newer model is back`);
+  };
+  await network(`${settings.url}/__fixture/snapshot`, { method: "POST" });
+  const sinceField = { id: "since", label: "Since", type: "text", protected: false, required: false, multiple: false, options: [], visibility: "normal" };
+  await send(admin, [{ id: randomUUID(), kind: "model", baseRevision: model.revision, schemaRevision: model.revision,
+    data: { ...model, objects: model.objects.map(object => object.id === "matters" ? { ...object, fields: [...object.fields, sinceField] } : object) } }]);
+  model = BackOfficeModelSchema.parse((await served(admin)).model);
+  const lateClient = create(member, model, "clients", { name: "Nach der Sicherung" }), lateMatter = create(admin, model, "matters", { name: "Spät", since: "2026" }, { access: "members", sharing: team("edit") });
+  await send(member, [lateClient]);
+  await send(admin, [lateMatter]);
+  await send(member, [edit(model, current(client.id), { values: { name: "Mandantin (nach der Sicherung)" } })]);
+  await check("written after the backup", all);
+  assert.ok(tim.store.raw(scope, lateMatter.data.id));
+  // Restored to the backup; the third meets it by protocol 1, the others by 2.
+  older.add(third);
+  Date.now = () => clock() + 100 * 60 * 60_000;
+  await network(`${settings.url}/__fixture/restore`, { method: "POST" });
+  assert.equal((await served(admin)).records.some(record => record.id === lateMatter.data.id), false);
+  // Written to since, past the cursor the desktops had: only the signed history tells it is another copy.
+  const since: string[] = [], restored = BackOfficeModelSchema.parse((await served(member)).model);
+  for (let round = 0; round < 2; round++) {
+    const batch = Array.from({ length: 100 }, (_, index) => create(member, restored, "memos", { name: `Seit der Sicherung ${round * 100 + index}` }));
+    await send(member, batch);
+    since.push(...batch.map(change => change.data.id));
+  }
+  for (const each of all) assert.ok((await served(admin)).cursor > each.store.syncState(scope).cursor, "the firm's cursor is past each desktop's");
+  await putBack("the firm restored to a backup", { id: matterId, name: "Akte (gewartet)" }, since);
+  for (const [user, id] of [[member, lateClient.data.id], [admin, lateMatter.data.id]]) assert.ok((await served(user)).records.some(record => record.id === id), `the firm has ${id} again`);
+  const behind = (user: string) => sent.some(request => request.user === user && request.behind);
+  assert.ok(behind(admin) && behind(member), "both protocol 2 desktops were told the firm is behind");
+  // A new, empty copy of the firm's data; the third, last on protocol 1, meets it by protocol 2 first.
+  older.delete(third);
+  Date.now = () => clock() + 125 * 60 * 60_000;
+  sent.length = 0;
+  await network(`${settings.url}/__fixture/empty`, { method: "POST" });
+  assert.equal((await served(member)).records.length, 0);
+  await putBack("a new, empty copy of the firm's data", { id: client.id, name: "Mandantin (leere Kopie)" });
+  assert.ok(behind(admin) && behind(member) && behind(third));
+  // A model change reads the core again, and is no rebase.
+  sent.length = 0;
+  await send(admin, [{ id: randomUUID(), kind: "model", baseRevision: model.revision, schemaRevision: model.revision,
+    data: { ...model, objects: model.objects.map(object => object.id === "matters" ? { ...object, fields: [...object.fields, { ...sinceField, id: "until", label: "Until" }] } : object) } }]);
+  requests = await check("a model change after the copy", all);
+  for (const each of all) assert.ok(only(requests.get(each.user)).some(request => request.resets.includes("core")) && !behind(each.user) && !each.store.rebaseState(scope));
 
   // Thousands of project containers (a matter import with automatic projects): every request stays
   // within the firm's 2 MiB, a sync with nothing new is one request.
