@@ -3,7 +3,7 @@ import { workspaceContentPath, workspaceFileRoot } from "./project-storage.js";
 import { signOutBackOffice } from "./back-office/sync.js";
 import { withSignOutSync } from "./signout-sync.js";
 import { scheduleBackOfficeSync, cancelScheduledBackOfficeSync } from "./back-office/sync.js";
-import { syncProjectRecords } from "./back-office/project-records.js";
+import { followObjectMoves, syncProjectRecords } from "./back-office/project-records.js";
 import { taskFormLinks } from "./back-office/task-links.js";
 import { registerBackOfficeRoutes } from "./back-office/routes.js";
 import { registerAppRoutes } from "./apps/routes.js";
@@ -1437,7 +1437,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     void scheduleOrgPolicySync(config, { force: true });
     void scheduleFirmHubSync(config, { force: true });
     // Each project becomes (or meets) its Back Office record once this version runs.
-    if (!config.readOnly) void syncProjectRecords(config).catch(() => undefined);
+    if (!config.readOnly) void followObjectMoves(config).catch(() => undefined).then(() => syncProjectRecords(config)).catch(() => undefined);
     wikiSync.start();
     await assistantRuntime.start();
     if (!config.readOnly) backgroundStops.push(scheduledRunner.start(signal => checkScheduledWorkday(config, { signal, startChat: assistantRuntime.startTimeReview })));

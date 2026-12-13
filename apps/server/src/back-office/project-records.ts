@@ -5,7 +5,7 @@
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField, ProjectRecordReference, ProjectSyncRole, ProjectSyncSettings } from "@legalwork/types/workspace";
-import { ensureProjectId, readProjectDetails, updateProjectDetails } from "../project-store.js";
+import { ensureProjectId, readProjectDetails, renameProjectFieldObjects, updateProjectDetails } from "../project-store.js";
 import { projectSyncStore } from "../project-sync-store.js";
 import { noteProjectDetailsSaved, noteProjectRenamed } from "../project-sync.js";
 import { renameRegisteredWorkspace } from "../routes/workspaces.js";
@@ -13,7 +13,7 @@ import { ApiError } from "../errors.js";
 import { isTimekeepingProject } from "../native-shared-values.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
-import { backOfficeStore, type BackOfficeStore } from "./store.js";
+import { backOfficeStore, existingBackOfficeStore, type BackOfficeStore } from "./store.js";
 import { readableRecordsOf } from "./record-query.js";
 import { scheduleBackOfficeSync } from "./sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
@@ -278,6 +278,20 @@ export async function syncProjectRecords(config: ServerConfig, ids?: ReadonlySet
     if (ids && !ids.has((await readProjectDetails(workspace.path).catch(() => null))?.projectId ?? "")) continue;
     await syncProjectRecord(config, workspace).catch(() => undefined);
   }
+}
+
+/**
+ * Project fields that name one of this computer's own types by the id LegalWork gave it a new one for
+ * (with this computer's directory in their value) name the new id, once per move: a field added later
+ * names LegalWork's type (docs/back-office.md, "A firm's own type under a built-in id"). A folder out of reach keeps the old id.
+ */
+export async function followObjectMoves(config: ServerConfig): Promise<void> {
+  const store = await existingBackOfficeStore(config), moves = store?.objectMoves("local", true) ?? [];
+  if (!store || !moves.length) return;
+  const directoryId = await backOfficeDirectoryIdentity(config, "local", store), renames = Object.fromEntries(moves.map(move => [move.fromId, move.toId]));
+  for (const workspace of config.workspaces.filter(isProject))
+    await renameProjectFieldObjects(workspace.path, directoryId, renames).catch(error => console.warn("[back-office] A project's fields could not follow a moved object.", error instanceof Error ? error.message : error));
+  store.markObjectMoves("local", "followed");
 }
 
 /**

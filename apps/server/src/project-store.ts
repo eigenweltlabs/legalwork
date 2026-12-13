@@ -202,6 +202,14 @@ export async function ensureProjectId(root: string, id?: string): Promise<Projec
     : { ...latest, projectId: id ?? latest.syncProjectId ?? randomUUID() }, false);
 }
 
+/** Back Office fields into this directory that name a type by an old id name it by its new one (followObjectMoves). */
+export async function renameProjectFieldObjects(root: string, directoryId: string, renames: Readonly<Record<string, string>>) {
+  const rename = (field: ProjectField): ProjectField => field.type === "backoffice" && field.value?.directoryId === directoryId && Object.hasOwn(renames, field.objectId)
+    ? { ...field, objectId: renames[field.objectId] } : field;
+  if ((await readProjectDetails(root)).fields.every(field => rename(field) === field)) return;
+  await writeProjectDetails(root, current => ({ ...current, fields: current.fields.map(rename) }));
+}
+
 /** One write at a time per folder, each against the details as they stand. */
 async function writeProjectDetails(
   root: string,

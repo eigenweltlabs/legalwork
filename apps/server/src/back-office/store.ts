@@ -335,10 +335,10 @@ export class BackOfficeStore {
       return current;
     }
   }
-  /** The types LegalWork gave a new ID in this directory (moveOwnTypes). */
-  objectMoves(scope: string) {
-    return this.db.all("SELECT from_id,to_id,plural,moved_at,seen,followed FROM bo_object_moves WHERE scope=? ORDER BY moved_at,from_id", [scope])
-      .map(row => ({ fromId: String(row.from_id), toId: String(row.to_id), plural: String(row.plural), movedAt: String(row.moved_at), seen: Boolean(row.seen), followed: Boolean(row.followed) }));
+  /** The types LegalWork gave a new ID in this directory (moveOwnTypes); `unfollowed`: only those project fields do not follow yet. */
+  objectMoves(scope: string, unfollowed = false) {
+    return this.db.all(`SELECT from_id,to_id,plural,moved_at,seen FROM bo_object_moves WHERE scope=?${unfollowed ? " AND followed=0" : ""} ORDER BY moved_at,from_id`, [scope])
+      .map(row => ({ fromId: String(row.from_id), toId: String(row.to_id), plural: String(row.plural), movedAt: String(row.moved_at), seen: Boolean(row.seen) }));
   }
   /** The user saw the notice of these moves; `followed`: the project fields naming the old ids name the new ones. */
   markObjectMoves(scope: string, column: "seen" | "followed") {

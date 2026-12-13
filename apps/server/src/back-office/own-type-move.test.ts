@@ -1,8 +1,17 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
+import type { ProjectField } from "@legalwork/types/workspace";
+import { readProjectDetails, updateProjectDetails } from "../project-store.js";
+import { registerLocalProject } from "../routes/workspaces.js";
+import { startServer } from "../server.js";
+import { closeEigenweltConnectionForTests, writeEigenweltConnection } from "../eigenwelt-connection-store.js";
+import { resetOrgPolicyRuntimeForTests, scheduleOrgPolicySync } from "../org-policy.js";
+import { backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
+import { followObjectMoves } from "./project-records.js";
 import { attachFile, cachedFile } from "./files.js";
 import { localBackOfficeHistoryExport, localBackOfficeHistoryPage } from "./history.js";
 import { verifyBackOfficeHistoryExport } from "./history-export.js";
@@ -30,7 +39,7 @@ const modelAt = (template: number, ...objects: BackOfficeObject[]): BackOfficeMo
 
 async function directory() {
   const root = await mkdtemp(join(tmpdir(), "bo-own-type-move-"));
-  const config = backOfficeTestConfig(root);
+  const config = backOfficeTestConfig(root, { projectsDirectory: join(root, "Projects") });
   cleanups.push(async () => { await closeBackOfficeStoreForTests(config); await rm(root, { recursive: true, force: true }); });
   return config;
 }
@@ -83,7 +92,7 @@ test("own tasks at 9 move to a new id with their records, view and attachment; e
   if (!attached) throw new Error("The attachment was not made.");
   expect(store.raw("local", attached.id)?.values.scan).toEqual([attached.file]);
   expect(new TextDecoder().decode((await cachedFile(config, attached.file, store, "local", me)) ?? undefined)).toBe("%PDF Vollmacht");
-  expect(store.objectMoves("local")).toEqual([{ fromId: "tasks", toId: to, plural: "To-dos", movedAt: expect.any(String), seen: false, followed: false }]);
+  expect(store.objectMoves("local")).toEqual([{ fromId: "tasks", toId: to, plural: "To-dos", movedAt: expect.any(String), seen: false }]);
 });
 
 test("a relation to own tasks and a rule that follows them name the new id; relation values and the index follow", async () => {
@@ -232,3 +241,62 @@ test("a firm's directory with its own tasks is never moved", async () => {
   expect(again.objectMoves("firm")).toEqual([]);
   expect(again.db.get("SELECT count(*) AS n FROM bo_object_moves")?.n).toBe(0);
 });
+
+test("a project field naming own tasks in this computer's directory follows the move once; one added later names LegalWork's tasks", async () => {
+  const config = await directory();
+  let id = "";
+  await seeded(config, modelAt(9, ownType("tasks", "To-dos")), store => { id = store.saveRecord("local", me, { objectId: "tasks", revision: 0, values: { name: "Eins" } }).id; });
+  const store = await backOfficeStore(config), directoryId = await backOfficeDirectoryIdentity(config, "local", store);
+  const field = (fieldId: string, value: { directoryId: string; recordIds: string[] }): ProjectField => ({ id: fieldId, label: "To-dos", type: "backoffice", objectId: "tasks", multiple: true, value });
+  const folderPath = join(config.projectsDirectory ?? "", "Akte");
+  await mkdir(folderPath, { recursive: true });
+  const { workspace } = await registerLocalProject(config, { folderPath, name: "Akte", preset: "starter" });
+  const elsewhere = { directoryId: "firm-directory", recordIds: [id] };
+  await updateProjectDetails(workspace.path, { revision: (await readProjectDetails(workspace.path)).revision,
+    fields: [field("mine", { directoryId, recordIds: [id] }), field("firms", elsewhere)] });
+  await followObjectMoves(config);
+  const to = movedTo(store, "tasks"), followed = await readProjectDetails(workspace.path);
+  expect(followed.fields.map(item => item.type === "backoffice" ? item.objectId : null)).toEqual([to, "tasks"]);
+  expect(store.objectMoves("local", true)).toEqual([]);
+  await updateProjectDetails(workspace.path, { revision: followed.revision, fields: [...followed.fields, field("later", { directoryId, recordIds: [id] })] });
+  await followObjectMoves(config);
+  expect((await readProjectDetails(workspace.path)).fields.map(item => item.type === "backoffice" ? item.objectId : null)).toEqual([to, "tasks", "tasks"]);
+});
+
+test("the directory answer lists the moves in this computer's directory and in the firm's, until and after the user saw them", async () => {
+  const config = await directory();
+  await seeded(config, modelAt(9, ownType("tasks", "To-dos")));
+  const platform = Bun.serve({ port: 0, fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "admin", updatedAt: null,
+      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: ["reviewer"], directoryEditors: ["reviewer"], billingMembers: ["reviewer"] } } } });
+    if (url.pathname === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
+    return new Response(null, { status: 404 });
+  } });
+  const oldURL = process.env.EIGENWELT_PLATFORM_URL;
+  process.env.EIGENWELT_PLATFORM_URL = platform.url.origin;
+  await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform", accessTokenExpiresAt: Date.now() + 3600000,
+    account: { userId: "reviewer", orgId: "firm", orgName: "Test firm", orgRole: "org:admin", userName: "Reviewer", userEmail: null } });
+  await scheduleOrgPolicySync(config, { force: true });
+  const server = await startServer(config);
+  const call = (path: string, method = "GET") => fetch(`http://127.0.0.1:${server.port}/back-office${path}`, { method, headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host" } });
+  const moved = async (scope: string) => {
+    const response = await call(`?manifest=1&schema=1&scope=${scope}`);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const answer = z.object({ scope: z.string(), movedObjects: z.array(z.object({ fromId: z.string(), toId: z.string(), plural: z.string(), movedAt: z.string(), seen: z.boolean() })) }).parse(await response.json());
+    expect(answer.scope).toBe(scope === "team" ? "firm" : "local");
+    return answer.movedObjects;
+  };
+  try {
+    const to = movedTo(await backOfficeStore(config), "tasks");
+    for (const scope of ["local", "team"]) expect(await moved(scope)).toEqual([{ fromId: "tasks", toId: to, plural: "To-dos", movedAt: expect.any(String), seen: false }]);
+    expect((await call("/moved-objects/seen?scope=local", "POST")).status).toBe(200);
+    for (const scope of ["local", "team"]) expect((await moved(scope)).map(move => move.seen)).toEqual([true]);
+  } finally {
+    await server.stop();
+    await resetOrgPolicyRuntimeForTests(config);
+    await closeEigenweltConnectionForTests(config);
+    platform.stop(true);
+    if (oldURL === undefined) delete process.env.EIGENWELT_PLATFORM_URL; else process.env.EIGENWELT_PLATFORM_URL = oldURL;
+  }
+}, 30000);

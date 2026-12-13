@@ -285,6 +285,8 @@ export function registerBackOfficeRoutes(options: {
       ...(scope !== "local" && actor.principalKey ? { firstSync: { ...firstSyncStatus(store, actor), firm: (await readEigenweltConnection(options.config)).account?.orgName ?? scope } } : {}),
       views: store.views(scope),
       sync: store.syncState(scope, actor),
+      // This computer's own types LegalWork gave a new ID, whichever directory is open (docs/back-office.md).
+      ...access.app ? {} : { movedObjects: store.objectMoves("local") },
     };
     const archivedObject = ctx.url.searchParams.get("archivedObject") || undefined;
     // This computer's records not at the firm yet (first sync), of one type: the app shows them beside the firm's.
@@ -293,6 +295,10 @@ export function registerBackOfficeRoutes(options: {
       ? localDirectoryRows(store, scope, actor, localObject, Boolean(archivedObject)) : {};
     // The directory without its records: those are read by POST /query and /record-page?ids= (docs/back-office.md, "Record query").
     return { ...metadata, ...local };
+  });
+  route("POST", "/moved-objects/seen", async (_ctx, store) => {
+    store.markObjectMoves("local", "seen");
+    return { ok: true };
   });
   route("POST", "/dashboard-query", async (ctx, store, { scope, actor }) => {
     const query = BackOfficeQueryPageSchema.parse(await input(ctx));
