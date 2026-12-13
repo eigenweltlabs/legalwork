@@ -69,7 +69,11 @@ export function backOfficeTools(ctx: Plugin.Context) {
       execute: async (input, context) => {
         const command = input.action === "apply" ? input.command : undefined;
         const id = await resolveWorkspaceId(context, { requireDirectory: true });
-        const response = await fetch(serverUrl() + "/workspace/" + encodeURIComponent(id) + "/timekeeping/billing", {
+        // A read by period or matter asks only for that time; the answer is filtered below as well.
+        const window = new URLSearchParams(input.action !== "read" || input.invoiceNumber !== undefined ? {} : {
+          ...(input.from ? { from: input.from } : {}), ...(input.to ? { to: input.to } : {}), ...(input.matterId ? { matterIds: input.matterId } : {}),
+        });
+        const response = await fetch(serverUrl() + "/workspace/" + encodeURIComponent(id) + "/timekeeping/billing" + (window.size ? "?" + window : ""), {
           method: command ? "POST" : "GET", headers: { ...await workspaceToolHeaders(context), "Content-Type": "application/json" },
           body: command ? JSON.stringify(command) : undefined, signal: nativeToolSignal(180_000),
         });

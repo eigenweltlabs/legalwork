@@ -5,7 +5,8 @@ import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
 import { requireBackOfficePrincipal } from "./accounts.js";
 import type { backOfficeAccess } from "./access.js";
-import { TimesheetStateSchema } from "./timesheet-schema.js";
+import { TimesheetStateSchema, type TimesheetWindow } from "./timesheet-schema.js";
+import { timesheetWindowQuery } from "./timesheet-data.js";
 
 type Access = Awaited<ReturnType<typeof backOfficeAccess>>;
 
@@ -33,7 +34,7 @@ export async function requestPlatformTimesheet(
       // Keep the existing write recovery path. A failed response may follow a committed write.
       const upstreamStatus = error instanceof ApiError && error.code === "back_office_sync_failed"
         ? error.details : undefined;
-      if (method !== "GET" || path || typeof upstreamStatus !== "number" || ![500, 502, 503, 504].includes(upstreamStatus))
+      if (method !== "GET" || path.startsWith("/") || typeof upstreamStatus !== "number" || ![500, 502, 503, 504].includes(upstreamStatus))
         throw error;
       await delay(250);
       return request();
@@ -56,10 +57,13 @@ export async function readPlatformTimesheet(
   access: Access,
   method = "GET",
   body?: unknown,
+  window?: TimesheetWindow,
 ) {
-  const origin = method === "POST" && access.actor.agentId === "timekeeping" ? "?origin=timekeeping" : "";
+  // A firm that does not know the window ignores it and answers the whole timesheet.
+  const query = window ? timesheetWindowQuery(window) : new URLSearchParams();
+  if (method === "POST" && access.actor.agentId === "timekeeping") query.set("origin", "timekeeping");
   const result = TimesheetStateSchema.safeParse(
-    await requestPlatformTimesheet(config, access, method, origin, body),
+    await requestPlatformTimesheet(config, access, method, query.size ? "?" + query : "", body),
   );
   if (
     !result.success ||

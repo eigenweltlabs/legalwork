@@ -252,7 +252,7 @@ async function intakeFailure(response: Response, path: string): Promise<ApiError
   }
   const { code, message } = errorFrom(text);
   const json = text ? safeParseJson(text) : null;
-  if (response.status === 501 && (path === "/api/back-office/timesheet" || path.startsWith("/api/back-office/timesheet/")))
+  if (response.status === 501 && (path === "/api/back-office/timesheet" || /^\/api\/back-office\/timesheet[/?]/.test(path)))
     return new ApiError(501, "timesheet_service_unavailable", "The firm has not implemented the timesheet service.");
   if (response.status === 422 && path === "/api/back-office/timesheet")
     return new ApiError(422, "intake_invalid_request", message || "The timesheet request was rejected.");
