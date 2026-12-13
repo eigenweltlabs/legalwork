@@ -2134,6 +2134,10 @@ describe("Back Office access at the firm", () => {
             res.end();
             return;
           }
+          if (req.url === "/__fixture/memory") {
+            res.end(JSON.stringify(process.memoryUsage()));
+            return;
+          }
           // The firm's data set back to a backup (each table's rows of this firm, as a restore leaves them), or a new, empty copy.
           if (req.url?.startsWith("/__fixture/") && ["snapshot", "restore", "empty"].includes(req.url.slice(11))) {
             await restoreFixture(req.url.slice(11));
@@ -2168,5 +2172,10 @@ describe("Back Office access at the firm", () => {
     it("answers the record query, page by page, as LegalWork's table shows what the firm serves each member (apps/server record-query.fixture.ts)", async () => {
       await runFixture("record-query.fixture.ts", { seeds: 4 });
     }, 600_000);
+
+    // About 100,000 records (RECORD_QUERY_SCALE scales them); only when asked for.
+    it.skipIf(process.env.LEGALWORK_RECORD_QUERY_MEASURE !== "1")("measures the record query (apps/server record-query.measure.fixture.ts)", async () => {
+      await runFixture("record-query.measure.fixture.ts", { scale: Number(process.env.RECORD_QUERY_SCALE ?? 1) });
+    }, 3_600_000);
   });
 });
