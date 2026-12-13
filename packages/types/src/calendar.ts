@@ -49,7 +49,7 @@ export type CalendarOccurrence = {
 };
 
 export const CalendarCreateSchema = z.strictObject({
-  title: z.string().trim().min(1).max(1000), description: z.string().max(20000).default(""),
+  title: z.string().trim().min(1).max(1000), description: z.string().max(16000).default(""),
   kind: z.enum(["event", "deadline"]).default("deadline"),
   start: CalendarValueSchema, end: CalendarValueSchema.nullable().optional(),
   timeZone: z.string().min(1).max(100).default("Europe/Berlin"),

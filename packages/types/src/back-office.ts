@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { BackOfficeFilterCriteriaSchema, backOfficeFilterError } from "./back-office-filters.js";
 import { BackOfficeMoneySchema } from "./back-office-money.js";
+import { CalendarValueSchema } from "./calendar.js";
 export * from "./back-office-filters.js";
 export * from "./back-office-money.js";
 export { z } from "zod";
 
 export const BACK_OFFICE_PROTOCOL = 1;
-export const BACK_OFFICE_TEMPLATE = 10;
+export const BACK_OFFICE_TEMPLATE = 11;
 export const DEFAULT_INTERNAL_PERSON_TYPES = ["Partner", "Counsel", "Associate", "Assistant", "Operations", "Freelancer", "Other team member"];
 const identifier = z
   .string()
@@ -368,12 +369,14 @@ function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined 
 const fixed = (objectId: string, id: string, label: string) => selection(id, label, [...FIXED_OPTIONS[objectId][id]]);
 /** Text fields with a lower limit than every text value's. */
 const TEXT_LIMITS: Readonly<Record<string, Readonly<Record<string, number>>>> = { tasks: { name: 500 } };
+/** Text fields holding a calendar value (a day, a time with its offset, or a floating local time). */
+const CALENDAR_VALUES: Readonly<Record<string, readonly string[]>> = { calendarEntries: ["start", "end"] };
 /** Task fields only the firm writes: the intake details and the counts of notes and attachments. */
 export const BACK_OFFICE_FIRM_ONLY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   tasks: ["intakeEndpointId", "intakeEndpointName", "assignmentNote", "workflowHubItemId", "workflowVersion", "cloudRunId", "noteCount", "attachmentCount"],
 };
 /** Calendar entry fields its iCal holds: a change of one carries the iCal (`ical` or `icalFile`) too. */
-export const BACK_OFFICE_ICAL_FIELDS: readonly string[] = ["name", "description", "kind", "status", "start", "end", "timeZone", "reminders"];
+export const BACK_OFFICE_ICAL_FIELDS: readonly string[] = ["name", "description", "kind", "status", "start", "end", "day", "timeZone", "reminders"];
 /** The firm-only fields a change of a record of `objectId` names (refused anywhere but at the firm). */
 export const backOfficeFirmOnlyFields = (objectId: string, fields: readonly string[]) =>
   fields.filter(id => own(BACK_OFFICE_FIRM_ONLY_FIELDS, objectId)?.includes(id));
@@ -424,6 +427,8 @@ function contentObjects(templateVersion: number) {
       // Text, not dates: an entry's floating local time (YYYY-MM-DDTHH:mm:ss) is no datetime.
       field("start", "Start"),
       field("end", "End"),
+      // The start's day (a series: its first), for tables, filters and the calendar view.
+      field("day", "Date", "date"),
       field("timeZone", "Time zone"),
       field("verified", "Verified", "boolean"),
       ...links(),
@@ -764,6 +769,8 @@ export function validateBackOfficeValues(
     if (!valid) throw new Error(`Check the value of ${field.label}.`);
     const limit = field.protected ? own(own(TEXT_LIMITS, object.id) ?? {}, field.id) : undefined;
     if (limit && typeof value === "string" && value.length > limit) throw new Error(`${field.label} takes at most ${limit} characters.`);
+    if (field.protected && own(CALENDAR_VALUES, object.id)?.includes(field.id) && !CalendarValueSchema.safeParse(value).success)
+      throw new Error(`Use a date, or a date and time, for ${field.label}.`);
     if (
       field.type === "select" &&
       typeof value === "string" &&

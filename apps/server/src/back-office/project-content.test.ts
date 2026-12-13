@@ -6,7 +6,7 @@ import {
   type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing,
 } from "./schema.js";
 
-// Tasks (template 10) and calendar entries (11, shipped by a later version): a project's content.
+// Tasks (template 10) and calendar entries (11): a project's content.
 const model = defaultBackOfficeModel(11);
 const record = (objectId: string, values: BackOfficeRecord["values"], extra: Partial<BackOfficeRecord> = {}) => BackOfficeRecordSchema.parse({
   id: crypto.randomUUID(), objectId, values, revision: 1, schemaRevision: model.revision, ownerId: "anna", access: "members", members: [],
@@ -19,11 +19,11 @@ const object = (id: string, from: BackOfficeModel = model) => {
 };
 const actor = (userId: string): BackOfficeActor => ({ userId, model: false, edit: true, finance: false });
 
-test("tasks come with template 10, calendar entries with 11 (hidden until then)", () => {
+test("tasks come with template 10, calendar entries with 11 (internal)", () => {
   const ids = (version: number) => defaultBackOfficeModel(version).objects.map(item => item.id).filter(id => id === "tasks" || id === "calendarEntries");
-  expect(BACK_OFFICE_TEMPLATE).toBe(10);
+  expect(BACK_OFFICE_TEMPLATE).toBe(11);
   expect(ids(9)).toEqual([]);
-  expect(ids(BACK_OFFICE_TEMPLATE)).toEqual(["tasks"]);
+  expect(ids(BACK_OFFICE_TEMPLATE)).toEqual(["tasks", "calendarEntries"]);
   expect(ids(10)).toEqual(["tasks"]);
   expect(ids(11)).toEqual(["tasks", "calendarEntries"]);
   expect([isInternalBackOfficeObject("tasks"), isInternalBackOfficeObject("calendarEntries")]).toEqual([false, true]);
@@ -34,7 +34,10 @@ test("tasks come with template 10, calendar entries with 11 (hidden until then)"
   }
   expect(object("tasks").fields.find(field => field.id === "name")?.label).toBe("Title");
   validateBackOfficeValues(object("tasks"), { name: "Draft the reply", status: "Open", priority: "Urgent", dueDate: "2026-12-20T09:00:00.000Z", tags: ["court"], origin: "Desktop" });
-  validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", kind: "deadline", status: "active", start: "2026-12-20T09:00:00", verified: false, provenance: "manual", reminders: ["60"] });
+  validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", kind: "deadline", status: "active", start: "2026-12-20T09:00:00", day: "2026-12-20", verified: false, provenance: "manual", reminders: ["60"] });
+  for (const start of ["2026-12-20", "2026-12-20T09:00:00Z", "2026-12-20T09:00:00+01:00"]) validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", start, end: start });
+  expect(() => validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", start: "next Monday" })).toThrow("Start");
+  expect(() => validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", end: "2026-13-40" })).toThrow("End");
   expect(() => validateBackOfficeValues(object("tasks"), { name: "x".repeat(501) })).toThrow("500");
   expect(() => validateBackOfficeValues(object("tasks"), { name: "Task", status: "Waiting" })).toThrow("Status");
 });
