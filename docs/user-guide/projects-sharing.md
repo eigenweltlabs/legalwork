@@ -57,7 +57,7 @@ Project edits keep the starting version while an editor is open. If another wind
 
 In **Settings > Customization > Projects**, edit a template. For each Back Office field, open **Selection settings**, enable **Show as a quick action**, and save. This works for named roles and custom objects. Legal Matter offers **Link Matter** and **Link Client**. Internal Project and Research & Analysis offer **Add Project owner** to assign someone on the firm’s team. Contract & Deal offers **Add Counterparty** for the organisation on the other side and **Add Project owner** for the person handling the work. Linking a matter already makes its clients available. Use the direct Client field for a separate project assignment. Template changes apply to new projects. To change an existing project, use **Project Home > Project details > Customize fields**.
 
-On **Projects**, use **Filter** to choose a metadata field. Record fields offer searchable record names, **Is**, **Is not**, **Is empty** and **Is not empty**. Several selected records match any of the selected choices. Saved filters follow record identities, so renaming a client does not break them. Only records available in the current directory are offered.
+On **Projects**, use **Filter** to choose a metadata field. Record fields offer the records your listed projects name, searchable by name, with **Is**, **Is not**, **Is empty** and **Is not empty**. Several selected records match any of the selected choices. Saved filters follow record identities, so renaming a client does not break them. Only records available in the current directory are offered.
 
 ### Filter a record field's choices
 
