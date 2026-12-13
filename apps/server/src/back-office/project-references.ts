@@ -5,7 +5,7 @@ import type { ServerConfig } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore } from "./store.js";
 import { backOfficeRecordUrl, isInternalBackOfficeObject, type BackOfficeRecord } from "./schema.js";
-import { readableRecordsById, readableRecordsOf } from "./record-query.js";
+import { queryBackOfficeRecords, readableRecordsById } from "./record-query.js";
 
 type ReferenceField = Extract<ProjectField, { type: "backoffice" }>;
 function previousSelection(before: ProjectField[], field: ReferenceField) {
@@ -23,8 +23,15 @@ export async function projectReferenceDirectory(config: ServerConfig, team?: boo
     scope, actor, store, directoryId, model,
     /** The active records of these ids the actor reads, with their url, as the whole directory lists them. */
     records: (ids: Iterable<string>) => readableRecordsById(store, scope, actor, ids).map(linked),
-    /** A type's active records the actor reads, a page at a time. */
-    *ofType(objectId: string) { for (const record of readableRecordsOf(store, scope, actor, objectId)) yield linked(record); },
+    /** A type's active records the actor reads that the search and filters find, page by page (the record query). */
+    *ofType(objectId: string, query = "", filterCriteria?: ReferenceField["filters"]) {
+      let cursor: string | null = null;
+      do {
+        const page = queryBackOfficeRecords(store, scope, actor, { objectId, query, limit: 200, cursor, ...filterCriteria?.conditions.length ? { filterCriteria } : {} });
+        for (const record of page.records) yield linked(record);
+        cursor = page.nextCursor;
+      } while (cursor);
+    },
   };
 }
 function referenceObject(context: Awaited<ReturnType<typeof projectReferenceDirectory>>, field: ReferenceField) {
@@ -66,7 +73,7 @@ export async function validateProjectReferences(config: ServerConfig, before: Pr
 export async function projectReferenceOptions(config: ServerConfig, field: ReferenceField, query: string) {
   const context = await projectReferenceDirectory(config), object = referenceObject(context, field);
   const records = [], term = query.toLocaleLowerCase();
-  for (const record of context.ofType(field.objectId))
+  for (const record of context.ofType(field.objectId, query.trim(), field.filters))
     if (matchesProjectReferenceFilters(record, object, field.filters) && String(record.values.name ?? "").toLocaleLowerCase().includes(term)) records.push(record);
   return {
     directoryId: context.directoryId,
