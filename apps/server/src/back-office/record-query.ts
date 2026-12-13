@@ -18,6 +18,8 @@ import {
   backOfficeQueryError,
   backOfficeQueryFilters,
   backOfficeQueryFingerprint,
+  backOfficeRecordDate,
+  backOfficeRecordDatesMatch,
   backOfficeRelationIds,
   backOfficeSearchMatches,
   backOfficeSearchTerm,
@@ -209,16 +211,23 @@ export function queryBackOfficeRecords(store: BackOfficeStore, scope: string, ac
   const conditions = criteria.conditions.map(condition => ({ condition, sql: sqlCondition(scope, fields.get(condition.fieldId)!, condition) }));
   const inSql = criteria.mode === "all" ? conditions.filter(item => item.sql) : conditions.every(item => item.sql) ? conditions : [];
   const inRecord = conditions.filter(item => !inSql.includes(item)).map(item => item.condition);
-  const filter = inRecord.length ? compileBackOfficeFilters(object, { mode: criteria.mode, conditions: inRecord }) : null;
+  // `and`: besides the filters, always all of them; the record's own dates come from the index.
+  const dates = query.and.filter(condition => backOfficeRecordDate(object, condition.fieldId));
+  const required = query.and.filter(condition => !dates.includes(condition)).map(condition => ({ condition, sql: sqlCondition(scope, fields.get(condition.fieldId)!, condition) }));
+  const requiredInRecord = required.filter(item => !item.sql).map(item => item.condition);
+  const matches = inRecord.length ? compileBackOfficeFilters(object, { mode: criteria.mode, conditions: inRecord }) : null;
+  const also = requiredInRecord.length ? compileBackOfficeFilters(object, { mode: "all", conditions: requiredInRecord }) : null;
+  const filter = matches || also ? (record: BackOfficeRecord) => (!matches || matches(record)) && (!also || also(record)) : null;
   const term = backOfficeSearchTerm(query.query);
   const sortField = fields.get(query.sortField)!;
   const { candidate, decided, direct } = access(actor, model, "i", "i.own");
-  const filters = inSql.length ? [join([sql("("), join(inSql.map(item => item.sql!), criteria.mode === "all" ? " AND " : " OR "), sql(")")], "")] : [];
-  // The record's JSON is read only where a filter, the search, the sort or the group needs it
+  const filters = [...inSql.length ? [join([sql("("), join(inSql.map(item => item.sql!), criteria.mode === "all" ? " AND " : " OR "), sql(")")], "")] : [],
+    ...required.flatMap(item => item.sql ? [item.sql] : [])];
+  // The record's JSON is read only where a filter, the search, a total, the sort or the group needs it
   // (the name is in the index); decided rows without search or filter bring only their values.
-  const withData = Boolean(term || filter), joined = withData || filters.length > 0 || sortField.id !== "name" || Boolean(query.groupField);
+  const withData = Boolean(term || filter || query.sumFields.length), joined = withData || filters.length > 0 || sortField.id !== "name" || Boolean(query.groupField);
   const statement = join([
-    sql("SELECT record_id AS id,"), decided, sql("AS decided, sortv, groupv, data FROM (SELECT i.scope, i.record_id, i.object_id, i.owner_id, i.follows, i.matter,"),
+    sql("SELECT record_id AS id,"), decided, sql("AS decided, sortv, groupv, data, createdv, updatedv FROM (SELECT i.scope, i.record_id, i.object_id, i.owner_id, i.follows, i.matter, i.created_at AS createdv, i.updated_at AS updatedv,"),
     direct("i"),
     sql(`AS own, ${sortField.id === "name" ? "i.name" : "r.data -> ?"} AS sortv, ${query.groupField ? "r.data -> ?" : "NULL"} AS groupv, ${withData ? "r.data" : "NULL"} AS data
       FROM bo_record_index i ${joined ? "JOIN bo_records r ON r.scope=i.scope AND r.id=i.record_id" : ""}
@@ -251,7 +260,7 @@ export function queryBackOfficeRecords(store: BackOfficeStore, scope: string, ac
     resolve(chunk, term ? relations : sortField.type === "relation" ? [sortField] : []);
     for (const row of chunk) {
       if (term && !backOfficeSearchMatches(object, term, id => display(row.values, id))) continue;
-      pager.add(row.id, backOfficeSortKey(display(row.values, sortField.id), row.values[sortField.id]), query.groupField && row.values[query.groupField]);
+      pager.add(row.id, backOfficeSortKey(display(row.values, sortField.id), row.values[sortField.id]), query.groupField && row.values[query.groupField], row.values);
     }
     chunk = [];
   };
@@ -259,6 +268,7 @@ export function queryBackOfficeRecords(store: BackOfficeStore, scope: string, ac
   try {
     for (const row of store.db.iterate(statement.sql, statement.params)) {
       const id = String(row.id);
+      if (dates.length && !backOfficeRecordDatesMatch(dates, { createdAt: String(row.createdv), updatedAt: String(row.updatedv) })) continue;
       // An undecided row without its JSON: read it to decide.
       const data = typeof row.data === "string" || Number(row.decided) ? row.data : store.db.get("SELECT data FROM bo_records WHERE scope=? AND id=?", [scope, id])?.data;
       if (typeof data !== "string") {
@@ -288,6 +298,7 @@ export function queryBackOfficeRecords(store: BackOfficeStore, scope: string, ac
       total: pager.total,
       nextCursor: page.last && backOfficeQueryCursor(fingerprint, page.last),
       ...(page.groups ? { groups: page.groups } : {}),
+      ...(page.sums ? { sums: page.sums } : {}),
     };
   } finally {
     store.db.exec("RELEASE bo_record_query");

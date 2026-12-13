@@ -8,11 +8,14 @@ import {
   backOfficeCollator,
   backOfficeDisplay,
   backOfficeFilterOperators,
+  backOfficeQueryAnd,
   backOfficeQueryFilters,
   backOfficeSearchMatches,
   backOfficeSearchTerm,
   compareBackOfficeDisplay,
   compileBackOfficeFilters,
+  sumBackOfficeMoney,
+  BackOfficeMoneySchema,
   type BackOfficeField,
   type BackOfficeFilterCondition,
   type BackOfficeModel,
@@ -181,11 +184,11 @@ export function referenceQuery(object: BackOfficeObject, readable: readonly Back
   const named = new Map(readable.filter(record => !record.archivedAt || query.archived && record.objectId === object.id).map(record => [record.id, record]));
   const fields = new Map(object.fields.map(field => [field.id, field]));
   const display = (record: BackOfficeRecord, fieldId: string) => backOfficeDisplay(fields.get(fieldId), record.values[fieldId], id => named.get(id)?.values.name);
-  const criteria = backOfficeQueryFilters(query), matches = compileBackOfficeFilters(object, criteria), term = backOfficeSearchTerm(query.query);
+  const criteria = backOfficeQueryFilters(query), matches = compileBackOfficeFilters(object, criteria), term = backOfficeSearchTerm(query.query), and = backOfficeQueryAnd(object, query);
   const collator = backOfficeCollator();
   const rows = readable.filter(record => record.objectId === object.id && Boolean(record.archivedAt) === query.archived)
     .sort((a, b) => a.id < b.id ? -1 : 1)
-    .filter(record => (!query.ids || query.ids.includes(record.id)) && (!criteria.conditions.length || matches(record))
+    .filter(record => (!query.ids || query.ids.includes(record.id)) && (!criteria.conditions.length || matches(record)) && and(record)
       && (!term || backOfficeSearchMatches(object, term, id => display(record, id))))
     .sort((a, b) => {
       const order = compareBackOfficeDisplay(collator, display(a, query.sortField), display(b, query.sortField), a.values[query.sortField], b.values[query.sortField]);
@@ -197,21 +200,26 @@ export function referenceQuery(object: BackOfficeObject, readable: readonly Back
     const key = typeof value === "string" && value ? value : value ? undefined : null;
     if (key !== undefined) groups.set(key, (groups.get(key) ?? 0) + 1);
   }
-  return { ids: rows.map(record => record.id), groups: query.groupField ? Object.fromEntries([...groups].map(([key, count]) => [String(key), count])) : undefined };
+  const sums = query.sumFields.flatMap(fieldId => {
+    const amounts = rows.flatMap(record => { const money = BackOfficeMoneySchema.safeParse(record.values[fieldId]); return money.success ? [money.data] : []; });
+    return [...new Set(amounts.map(amount => amount.currency))].sort().map(currency => ({ fieldId, currency, amount: sumBackOfficeMoney(amounts.filter(amount => amount.currency === currency)) }));
+  }).sort((a, b) => a.fieldId < b.fieldId ? -1 : a.fieldId > b.fieldId ? 1 : 0);
+  return { ids: rows.map(record => record.id), groups: query.groupField ? Object.fromEntries([...groups].map(([key, count]) => [String(key), count])) : undefined, sums };
 }
 
 /** Every page of a query put together. */
-export async function allPages(input: BackOfficeRecordQueryInput, ask: (input: BackOfficeRecordQueryInput) => Promise<{ records: { id: string }[]; nextCursor: string | null; total: number; groups?: { value: string | null; count: number }[] }>) {
+export async function allPages(input: BackOfficeRecordQueryInput, ask: (input: BackOfficeRecordQueryInput) => Promise<{ records: { id: string }[]; nextCursor: string | null; total: number; groups?: { value: string | null; count: number }[]; sums?: { fieldId: string; currency: string; amount: number }[] }>) {
   const ids: string[] = [];
-  let cursor: string | null = null, total = -1, groups: Record<string, number> | undefined, pages = 0;
+  let cursor: string | null = null, total = -1, groups: Record<string, number> | undefined, pages = 0, sums: { fieldId: string; currency: string; amount: number }[] | undefined;
   do {
     const page = await ask({ ...input, cursor });
     ids.push(...page.records.map(record => record.id));
     if (total >= 0 && page.total !== total) throw new Error("The total changed between pages.");
     total = page.total;
     groups = page.groups && Object.fromEntries(page.groups.map(group => [String(group.value), group.count]));
+    sums = page.sums;
     cursor = page.nextCursor;
     if (++pages > 1000) throw new Error("Too many pages.");
   } while (cursor);
-  return { ids, total, groups };
+  return { ids, total, groups, sums };
 }

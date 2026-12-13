@@ -179,3 +179,43 @@ test("a paged walk of a type gives what store.records gives, in its order, and b
     }
   }
 }, 120_000);
+
+test("`and` holds besides filters of either mode, the record's dates come from the index, and totals count every matching record", async () => {
+  const times = ["2023-12-31T23:59:59.000Z", "2024-01-05T09:00:00.000Z", "2024-01-06T00:00:00.000Z", "2024-02-01T12:00:00.000Z"];
+  const ands: BackOfficeRecordQueryInput["and"][] = [
+    [{ fieldId: "createdAt", operator: "gte", values: ["2024-01-05T00:00:00.000Z"] }, { fieldId: "createdAt", operator: "lt", values: ["2024-01-06T00:00:00.000+00:00"] }],
+    [{ fieldId: "updatedAt", operator: "gt", values: ["2024-01-01T00:00:00Z"] }],
+    [{ fieldId: "stage", operator: "is", values: ["Neu"] }], [{ fieldId: "stage", operator: "empty", values: [] }],
+    [{ fieldId: "day", operator: "gte", values: ["2024-01-05"] }, { fieldId: "day", operator: "lte", values: ["2024-01-10"] }],
+    [{ fieldId: "at", operator: "lt", values: ["2024-01-05T09:30:00.000Z"] }], [{ fieldId: "matter", operator: "empty", values: [] }],
+  ];
+  let compared = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const random = seeded(seed);
+    const { model, records } = generateDirectory(random, defaultBackOfficeModel());
+    for (const record of records) { record.createdAt = times[Math.floor(random() * times.length)]; record.updatedAt = times[Math.floor(random() * times.length)]; }
+    for (const user of QUERY_USERS) {
+      const actor = actors[user], store = await firm(records, model, actor), all = readable(store, actor);
+      for (let index = 0; index < 10; index++) {
+        const base = randomQuery(random, store.model("firm"), records, actor.finance, ["probes"]);
+        const input = { ...base, and: ands[Math.floor(random() * ands.length)], sumFields: actor.finance ? ["fee"] : [] };
+        const object = store.model("firm").objects.find(item => item.id === "probes")!;
+        if (backOfficeQueryError(object, BackOfficeRecordQuerySchema.parse(input), actor.finance)) continue;
+        const expected = referenceQuery(object, all, input);
+        const pages = await allPages(input, ask(store, actor));
+        expect({ seed, user, input, ids: pages.ids, groups: pages.groups, sums: pages.sums ?? [] }).toEqual({ seed, user, input, ids: expected.ids, groups: expected.groups, sums: expected.sums });
+        compared++;
+      }
+      store.close();
+      stores.splice(0);
+    }
+  }
+  expect(compared).toBeGreaterThan(200);
+  const store = await firm([record("matters", { name: "A", claimValue: { amountMinor: 150, currency: "EUR" } }), record("matters", { name: "B", claimValue: { amountMinor: 1, currency: "EUR", exactAmount: { amountMinor: 5, minorUnitScale: 1000 } } })], defaultBackOfficeModel());
+  expect(queryBackOfficeRecords(store, "firm", actors.ada, { objectId: "matters", sumFields: ["claimValue"], limit: 1 }).sums).toEqual([{ fieldId: "claimValue", currency: "EUR", amount: 1.505 }]);
+  // Totals and `and` are held to what the reader may see, and record dates to their comparisons.
+  expect(() => queryBackOfficeRecords(store, "firm", actors.tim, { objectId: "matters", sumFields: ["claimValue"] })).toThrow();
+  expect(() => queryBackOfficeRecords(store, "firm", actors.ada, { objectId: "matters", sumFields: ["name"] })).toThrow();
+  expect(() => queryBackOfficeRecords(store, "firm", actors.tim, { objectId: "matters", and: [{ fieldId: "claimValue", operator: "empty", values: [] }] })).toThrow();
+  expect(() => queryBackOfficeRecords(store, "firm", actors.ada, { objectId: "matters", and: [{ fieldId: "createdAt", operator: "is", values: ["2024-01-01T00:00:00Z"] }] })).toThrow();
+}, 120_000);
