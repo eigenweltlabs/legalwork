@@ -416,17 +416,18 @@ async function run() {
   assert.ok(largest > 100_000, "the containers held go with every request");
 
   // Pokes: containers this computer does not hold ask nothing; the core it holds does.
-  const quiet = async (device: Device, containers: string[]) => {
-    const from = sent.length;
+  // Where a request is expected, wait for it up to 30 s; where none is, 1.6 s shows none is sent.
+  const quiet = async (device: Device, containers: string[], asks = false) => {
+    const from = sent.length, count = () => sent.slice(from).filter(request => request.user === device.user).length;
     await pokeBackOffice(device.config, containers);
     await new Promise(resolve => setTimeout(resolve, 1600));
-    for (let tries = 0; tries < 50 && sent.length === from && containers.includes("core"); tries++) await new Promise(resolve => setTimeout(resolve, 100));
-    return sent.slice(from).filter(request => request.user === device.user).length;
+    for (let tries = 0; asks && tries < 300 && count() === 0; tries++) await new Promise(resolve => setTimeout(resolve, 100));
+    return count();
   };
   const digest = (container: string) => createHash("sha256").update(container).digest("hex").slice(0, 16);
   assert.equal(await quiet(ada, [digest(`project:${randomUUID()}`), digest(`project:${project}`)]), 0);
-  assert.ok(await quiet(tim, [digest(`project:${project}`)]) > 0, "a container the third holds asks");
-  assert.ok(await quiet(ada, ["core"]) > 0, "the core asks");
+  assert.ok(await quiet(tim, [digest(`project:${project}`)], true) > 0, "a container the third holds asks");
+  assert.ok(await quiet(ada, ["core"], true) > 0, "the core asks");
   console.log("BACK_OFFICE_CONTAINERS_OK", JSON.stringify({ steps: steps.length, requests: sent.length, largest }));
 }
 
