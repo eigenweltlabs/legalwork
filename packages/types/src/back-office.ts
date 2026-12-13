@@ -726,6 +726,16 @@ export function backOfficeModelBlock(model: Pick<BackOfficeModel, "templateVersi
     .filter(({ since }) => since > model.templateVersion && since <= upTo).sort((a, b) => a.since - b.since)[0];
   return blocking ? { objectId: blocking.object.id, label: blocking.object.label, plural: blocking.object.plural, templateVersion: blocking.since } : null;
 }
+/** Every type of the directory's own under the id of a built-in type a template after its own and up to `upTo` brings, archived ones too. */
+export const ownTypesUnderBuiltInIds = (model: Pick<BackOfficeModel, "templateVersion" | "objects">, upTo = BACK_OFFICE_TEMPLATE) =>
+  model.objects.filter(object => { const since = own(BACK_OFFICE_BUILT_IN_SINCE, object.id) ?? 0; return since > model.templateVersion && since <= upTo; });
+/** The model with these types under new ids (old id → new id): the types, the relations to them and the rules that follow them. */
+export function renameBackOfficeObjects(model: BackOfficeModel, renames: Readonly<Record<string, string>>): BackOfficeModel {
+  const to = (id: string) => own(renames, id) ?? id;
+  return { ...model, revision: model.revision + 1, objects: model.objects.map(object => ({ ...object, id: to(object.id),
+    fields: object.fields.map(field => field.target === undefined ? field : { ...field, target: to(field.target) }),
+    ...object.accessRule?.follow?.objectId ? { accessRule: { ...object.accessRule, follow: { ...object.accessRule.follow, objectId: to(object.accessRule.follow.objectId) } } } : {} })) };
+}
 /** The model's built-in type of this id: there, not archived, and not a firm's own type made before its template. */
 export const builtInBackOfficeObject = (model: Pick<BackOfficeModel, "templateVersion" | "objects">, objectId: string) =>
   model.templateVersion >= (own(BACK_OFFICE_BUILT_IN_SINCE, objectId) ?? 0) ? model.objects.find(object => object.id === objectId && !object.archived) : undefined;
@@ -1979,8 +1989,9 @@ export function readableBackOfficeHistory(options: {
     const oldObject = models
       .get(record.schemaRevision)
       ?.objects.find((object) => object.id === record.objectId);
+    // By the record's type now: on this computer LegalWork may have given the type a new ID since.
     const newObject = options.model.objects.find(
-      (object) => object.id === record.objectId,
+      (object) => object.id === now.objectId,
     );
     if (!oldObject || !newObject) return { value: null, fields: [] };
     const fields: BackOfficeField[] = [];
@@ -2027,7 +2038,7 @@ export function readableBackOfficeHistory(options: {
       .get(revision)
       ?.objects.find((object) => object.id === view.objectId);
     const newObject = options.model.objects.find(
-      (object) => object.id === view.objectId,
+      (object) => object.id === (currentView ?? view).objectId,
     );
     if (!oldObject || !newObject) return { value: null, fields: [] };
     const allowed = (id: string) => {

@@ -27,6 +27,7 @@ import {
   BackOfficeContainerPageSchema,
   BackOfficeModelSchema,
   BackOfficeRecordSchema,
+  BackOfficeStoredRecordSchema,
   BackOfficeValueSchema,
   BackOfficeFilesSchema,
   isOrderedListField,
@@ -59,6 +60,8 @@ import {
   withBackOfficeSharing,
   withKnownAccessRules,
   upgradeBackOfficeModel,
+  ownTypesUnderBuiltInIds,
+  renameBackOfficeObjects,
   upgradeBackOfficeRecord,
   upgradeBackOfficeView,
   type BackOfficeAccessLookup,
@@ -97,6 +100,7 @@ CREATE TABLE IF NOT EXISTS bo_sync (scope TEXT PRIMARY KEY, cursor INTEGER NOT N
 CREATE TABLE IF NOT EXISTS bo_rebase (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bo_project_records (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_text_conflicts (scope TEXT NOT NULL, record_id TEXT NOT NULL, field_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,record_id,field_id));
+CREATE TABLE IF NOT EXISTS bo_object_moves (scope TEXT NOT NULL, from_id TEXT NOT NULL, to_id TEXT NOT NULL, moved_at TEXT NOT NULL, plural TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, followed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,from_id,moved_at));
 INSERT OR IGNORE INTO bo_migrations VALUES(1,datetime('now'));
 ${RECORD_INDEX_TABLES}`;
 /**
@@ -251,7 +255,7 @@ export class BackOfficeStore {
     ]);
     if (typeof row?.data === "string") {
       const current = BackOfficeModelSchema.parse(JSON.parse(row.data));
-      if (scope !== "local" || upgradeBackOfficeModel(current) === current)
+      if (scope !== "local" || (upgradeBackOfficeModel(current) === current && (this.moveFailed || !ownTypesUnderBuiltInIds(current).length)))
         return current;
     }
     // Re-read after acquiring the transaction lock. Another process may have
@@ -269,7 +273,8 @@ export class BackOfficeStore {
           ]);
           return model;
         }
-        const current = BackOfficeModelSchema.parse(JSON.parse(latest.data));
+        let current = BackOfficeModelSchema.parse(JSON.parse(latest.data));
+        if (scope === "local" && !this.moveFailed && ownTypesUnderBuiltInIds(current).length) current = this.moveOwnTypes(current);
         const upgraded =
           scope === "local" ? upgradeBackOfficeModel(current) : current;
         if (upgraded !== current) {
@@ -291,6 +296,53 @@ export class BackOfficeStore {
       },
       { action: "model.initialize-or-upgrade" },
     );
+  }
+  /** Moving the user's own types failed once: this store keeps the model blocked instead of trying on every read. */
+  private moveFailed = false;
+  /**
+   * In `local` only: the user's own types under ids that built-in types of later templates take get
+   * new ids, and everything of theirs follows (docs/back-office.md, "A firm's own type under a built-in id").
+   * Records are deleted and inserted again (their type is part of a row's identity), each the same but for
+   * `objectId`, `revision` and `schemaRevision`. A failure leaves all as it was, and the model blocked.
+   */
+  private moveOwnTypes(current: BackOfficeModel): BackOfficeModel {
+    try {
+      return this.transaction(() => {
+        const objects = ownTypesUnderBuiltInIds(current), movedAt = new Date().toISOString();
+        const renames = Object.fromEntries(objects.map(object => [object.id, "custom_" + randomUUID().replaceAll("-", "")]));
+        const moved = renameBackOfficeObjects(current, renames);
+        // The model first: the records' events carry its revision.
+        this.db.run("UPDATE bo_models SET data=? WHERE scope='local'", [JSON.stringify(moved)]);
+        for (const object of objects) {
+          const to = renames[object.id];
+          for (const row of this.db.all("SELECT id,data FROM bo_records WHERE scope='local' AND object_id=?", [object.id])) {
+            // From the stored JSON as it is: the record schema would rewrite values.
+            const stored = z.record(z.string(), z.unknown()).parse(JSON.parse(String(row.data)));
+            const record = { ...stored, objectId: to, revision: BackOfficeStoredRecordSchema.parse(stored).revision + 1, schemaRevision: moved.revision };
+            BackOfficeStoredRecordSchema.parse(record);
+            this.db.run("DELETE FROM bo_records WHERE scope='local' AND id=?", [String(row.id)]);
+            this.db.run("INSERT INTO bo_records VALUES('local',?,?,?)", [String(row.id), to, JSON.stringify(record)]);
+          }
+          for (const row of this.db.all("SELECT id,data FROM bo_views WHERE scope='local' AND json_extract(data,'$.objectId')=?", [object.id]))
+            this.db.run("UPDATE bo_views SET data=? WHERE scope='local' AND id=?", [JSON.stringify({ ...z.record(z.string(), z.unknown()).parse(JSON.parse(String(row.data))), objectId: to }), String(row.id)]);
+          this.db.run("INSERT INTO bo_object_moves(scope,from_id,to_id,moved_at,plural) VALUES('local',?,?,?,?)", [object.id, to, movedAt, object.plural]);
+        }
+        return moved;
+      }, { action: "model.move-own-type" });
+    } catch (error) {
+      this.moveFailed = true;
+      console.warn("[back-office] Your own object could not be given a new ID; Back Office stays as it was.", error instanceof Error ? error.message : error);
+      return current;
+    }
+  }
+  /** The types LegalWork gave a new ID in this directory (moveOwnTypes). */
+  objectMoves(scope: string) {
+    return this.db.all("SELECT from_id,to_id,plural,moved_at,seen,followed FROM bo_object_moves WHERE scope=? ORDER BY moved_at,from_id", [scope])
+      .map(row => ({ fromId: String(row.from_id), toId: String(row.to_id), plural: String(row.plural), movedAt: String(row.moved_at), seen: Boolean(row.seen), followed: Boolean(row.followed) }));
+  }
+  /** The user saw the notice of these moves; `followed`: the project fields naming the old ids name the new ones. */
+  markObjectMoves(scope: string, column: "seen" | "followed") {
+    this.db.run(`UPDATE bo_object_moves SET ${column}=1 WHERE scope=?`, [scope]);
   }
   transaction<T>(
     fn: () => T,
@@ -2056,6 +2108,8 @@ export function backOfficeStoreAt(path: string, config?: ServerConfig): Promise<
         // Most of the full verification below, in slices: other requests are answered meanwhile.
         await authenticateBackOfficeJournalInSlices(db, storage);
         store = new BackOfficeStore(db, storage);
+        // The user's own types move out of the way before any other store reads this computer's records.
+        if (db.get("SELECT scope FROM bo_models WHERE scope='local'")) store.model("local");
         if (config) {
           const { migrateLegacyFiles } = await import("./files.js");
           await migrateLegacyFiles(config, store);
