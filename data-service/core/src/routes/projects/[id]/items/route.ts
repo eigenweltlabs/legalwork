@@ -10,7 +10,7 @@ import { z } from "zod";
 
 import { db, type Tx } from "../../../../db/client.ts";
 import { backOfficeModels, projectItems, projects } from "../../../../db/schema.ts";
-import { BackOfficeModelSchema } from "../../../../contract/index.ts";
+import { BackOfficeModelSchema, builtInBackOfficeObject } from "../../../../contract/index.ts";
 import { IntakeError, intakeJson } from "../../../../http/errors.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../../http/request.ts";
 import { memberRoute } from "../../../../http/route.ts";
@@ -52,7 +52,7 @@ function itemKey(kind: "note" | "review", raw: string): string {
  */
 async function refuseOldItemSync(orgId: string) {
   const [root] = await db.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
-  if (root && BackOfficeModelSchema.parse(root.model).objects.some(object => object.id === "notes" && !object.archived))
+  if (root && builtInBackOfficeObject(BackOfficeModelSchema.parse(root.model), "notes"))
     throw new IntakeError(409, "update_required", "Update LegalWork to keep syncing notes and Tabular Reviews.");
 }
 

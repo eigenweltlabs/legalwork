@@ -10,6 +10,7 @@ import {
   backOfficeContentSharing,
   backOfficeItemShapeError,
   backOfficeReviewStatusLabel,
+  builtInBackOfficeObject,
   noteTitleOf,
   projectItemRecordId,
   validateBackOfficeValues,
@@ -114,7 +115,7 @@ function itemRecord(model: BackOfficeModel, item: Item, body: string | null, sha
  */
 export async function backfillProjectItems(tx: Tx, orgId: string, model: BackOfficeModel, seq: number, userId: string, only?: { projectId: string }, until = Infinity) {
   const none = { records: [], unfinished: false };
-  if (!model.objects.some(item => item.id === "notes" && !item.archived) || (!only && !(await backfillPending(tx, orgId, model, "notes")))) return none;
+  if (!builtInBackOfficeObject(model, "notes") || (!only && !(await backfillPending(tx, orgId, model, "notes")))) return none;
   const rows = await tx.select({ projectId: projectItems.projectId, kind: projectItems.kind, key: projectItems.key, seq: projectItems.seq, updatedAt: projectItems.updatedAt,
     deletedAt: projectItems.deletedAt, bytes: sql<number>`coalesce(octet_length(${projectItems.body}), 0)`, ownerId: projects.ownerUserId })
     .from(projectItems).innerJoin(projects, eq(projects.id, projectItems.projectId))

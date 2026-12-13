@@ -13,6 +13,7 @@ import {
   backOfficeFirmOnlyFields,
   backOfficeNewSharing,
   backOfficeSharing,
+  builtInBackOfficeObject,
   canonicalBackOfficeAudit,
   sameBackOfficeSharing,
   validateBackOfficeValues,
@@ -246,7 +247,7 @@ export async function asBackfill<T>(tx: Tx, run: () => Promise<T>, action = "tas
   return result;
 }
 
-const hasTasks = (model: BackOfficeModel) => model.objects.some(object => object.id === "tasks" && !object.archived);
+const hasTasks = (model: BackOfficeModel) => builtInBackOfficeObject(model, "tasks") !== undefined;
 
 /** The `back_office_backfills` row a type's records wait for, by type: a type without one (yet) waits for none. */
 const BACKFILLS: Readonly<Partial<Record<ProjectContentType, string>>> = {
@@ -259,7 +260,7 @@ const BACKFILLS: Readonly<Partial<Record<ProjectContentType, string>>> = {
  */
 export async function backfillPending(tx: Pick<Tx, "select">, orgId: string, model: BackOfficeModel, only?: ProjectContentType) {
   const types = only ? [only] : ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns"] as const;
-  const names = [...new Set(types.filter(id => model.objects.some(object => object.id === id && !object.archived)).flatMap(id => BACKFILLS[id] ?? []))];
+  const names = [...new Set(types.filter(id => builtInBackOfficeObject(model, id)).flatMap(id => BACKFILLS[id] ?? []))];
   return names.length > 0 && (await tx.select({ name: backOfficeBackfills.name }).from(backOfficeBackfills)
     .where(and(eq(backOfficeBackfills.orgId, orgId), inArray(backOfficeBackfills.name, names)))).length < names.length;
 }
@@ -278,7 +279,7 @@ export async function backfillPending(tx: Pick<Tx, "select">, orgId: string, mod
  */
 export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeModel, seq: number, only?: { projectId: string } | { taskId: string }, until = Infinity) {
   const none = { model, records: [], unfinished: false };
-  const found = model.objects.find(object => object.id === "tasks" && !object.archived);
+  const found = builtInBackOfficeObject(model, "tasks");
   if (!found) return none;
   let object = found;
   if (!only) {
@@ -372,7 +373,7 @@ export async function writeTask(tx: Tx, orgId: string, taskId: string, values: R
   const [root] = await tx.select().from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId)).for("update");
   if (!root) return;
   const model = BackOfficeModelSchema.parse(root.model);
-  const object = model.objects.find(item => item.id === "tasks" && !item.archived);
+  const object = builtInBackOfficeObject(model, "tasks");
   const [existing] = await recordsById(tx, orgId, [taskId]);
   if (!object || existing?.objectId !== "tasks") return;
   const next = Object.fromEntries(Object.entries({ ...existing.values, ...values }).filter((entry): entry is [string, BackOfficeValue] => entry[1] !== null));
@@ -453,7 +454,7 @@ export async function refuseOldTaskSync(orgId: string) {
 export async function taskRecordModel(tx: Tx, orgId: string, objectId: ProjectContentType = "tasks") {
   const [root] = await tx.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
   const model = root && BackOfficeModelSchema.parse(root.model);
-  return model && model.objects.some(object => object.id === objectId && !object.archived) && !(await backfillPending(tx, orgId, model, objectId)) ? model : null;
+  return model && builtInBackOfficeObject(model, objectId) && !(await backfillPending(tx, orgId, model, objectId)) ? model : null;
 }
 
 /** The ids of the task records in a project (its container); null while the firm's tasks are not records. */
@@ -472,7 +473,7 @@ export async function projectTaskIds(tx: Tx, orgId: string, projectId: string) {
 async function shareTaskBatch(tx: Tx, caller: DataCaller, projectId: string, after: string, objectId: string, action: string) {
   const [root] = await tx.select().from(backOfficeModels).where(eq(backOfficeModels.orgId, caller.orgId)).for("update");
   const model = root && BackOfficeModelSchema.parse(root.model);
-  const object = model?.objects.find(item => item.id === objectId && !item.archived);
+  const object = model && builtInBackOfficeObject(model, objectId);
   if (!model || !object) return null;
   const ids = (await tx.select({ id: backOfficeRecordIndex.recordId }).from(backOfficeRecordIndex).where(and(eq(backOfficeRecordIndex.orgId, caller.orgId),
     eq(backOfficeRecordIndex.objectId, objectId), eq(backOfficeRecordIndex.container, `project:${projectId.toLowerCase()}`), gt(backOfficeRecordIndex.recordId, after)))

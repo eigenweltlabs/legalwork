@@ -9,6 +9,7 @@ import {
   BackOfficeFilesSchema,
   BackOfficeRecordSchema,
   backOfficeContentSharing,
+  builtInBackOfficeObject,
   validateBackOfficeValues,
   withBackOfficeSharing,
   type BackOfficeFile,
@@ -105,7 +106,7 @@ export function backfilledEntry(model: BackOfficeModel, entry: Backfilled): Back
  */
 export async function backfillCalendar(tx: Tx, orgId: string, model: BackOfficeModel, seq: number, userId: string, only?: { projectId: string }, until = Infinity) {
   const none = { records: [], unfinished: false };
-  if (!model.objects.some(item => item.id === OBJECT && !item.archived) || (!only && !(await backfillPending(tx, orgId, model, OBJECT)))) return none;
+  if (!builtInBackOfficeObject(model, OBJECT) || (!only && !(await backfillPending(tx, orgId, model, OBJECT)))) return none;
   const written: BackOfficeRecord[] = [];
   let unmapped = 0, skipped = 0, unfinished = false;
   await asBackfill(tx, async () => {

@@ -9,7 +9,7 @@
 
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { BackOfficeModelSchema, backOfficeRoleAllows } from "../contract/index.ts";
+import { BackOfficeModelSchema, backOfficeRoleAllows, builtInBackOfficeObject } from "../contract/index.ts";
 import { db } from "../db/client.ts";
 import { backOfficeModels, dataDirTaskSources, intakeTaskNotes, intakeTasks } from "../db/schema.ts";
 import { resolveIntakeCaller } from "../host/index.ts";
@@ -51,6 +51,7 @@ async function taskOf(req: Request, { params }: Params, write: boolean) {
     const [record] = await recordsById(tx, caller.orgId, [id]);
     if (!root || record?.objectId !== "tasks") return null;
     const model = BackOfficeModelSchema.parse(root.model);
+    if (!builtInBackOfficeObject(model, "tasks")) return null;
     const role = directoryRole(record, [record, ...(await accessRecords(tx, caller.orgId, model, [record]))], actor, model);
     return role && { record, role };
   });

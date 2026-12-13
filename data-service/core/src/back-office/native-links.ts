@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { BackOfficeModelSchema, backOfficeProjectAllowed, isInternalBackOfficeObject } from "../contract/index.ts";
+import { BackOfficeModelSchema, backOfficeProjectAllowed, builtInBackOfficeObject, isInternalBackOfficeObject } from "../contract/index.ts";
 import { taskRecordModel } from "./task-records.ts";
 import { db } from "../db/client.ts";
 import {
@@ -44,11 +44,11 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
       .select()
       .from(backOfficeModels)
       .where(eq(backOfficeModels.orgId, caller.orgId));
-    const model = definition ? BackOfficeModelSchema.parse(definition.model) : { objects: [] };
+    const model = definition ? BackOfficeModelSchema.parse(definition.model) : { templateVersion: 0, objects: [] };
     // Once the model has tasks a task's links are its record's fields: task rows are neither served nor taken (a change of them stays queued).
     // A deadline's too, once calendar entries are records (the model has them and their backfill ran).
     const entries = definition ? await taskRecordModel(tx, caller.orgId, "calendarEntries") : null;
-    const kinds = [...(model.objects.some((o) => o.id === "tasks" && !o.archived) ? [] : ["task"]), ...(entries ? [] : ["deadline"])];
+    const kinds = [...(builtInBackOfficeObject(model, "tasks") ? [] : ["task"]), ...(entries ? [] : ["deadline"])];
     const stored = z
       .array(state)
       .parse(await tx.select().from(nativeRecordLinks).where(eq(nativeRecordLinks.orgId, caller.orgId)))
