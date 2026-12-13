@@ -40,8 +40,8 @@ export const FIRM_ORG = "org_kanzlei";
 
 type Note = { id: string; body: string; source: "member" | "agent"; authorUserId: string; authorName: string | null; authorEmail: null; createdAt: string };
 type Attachment = { id: string; filename: string; contentType: string; size: number; bytes: Uint8Array };
-/** A project's notes, Tabular Reviews and earlier runs: their sharing is the firm's to derive (design D of step 8). */
-const PROJECT_ITEMS = ["notes", "reviews", "reviewRuns"];
+/** A project's notes, Tabular Reviews, earlier runs and folder connections: their sharing is the firm's to derive (design D of step 8). */
+const PROJECT_ITEMS = ["notes", "reviews", "reviewRuns", "folderConnections"];
 
 export class FakeFirm {
   model: BackOfficeModel = defaultBackOfficeModel();
@@ -56,6 +56,10 @@ export class FakeFirm {
   readonly members: { userId: string; name: string; email: null; role: string }[] = [];
   /** The projects' switches for their notes and reviews (`projects.scope` at the firm); a project without an entry shares neither. */
   readonly projectScopes = new Map<string, { notes: boolean; reviews: boolean }>();
+  /** Legal storage folders no member may open: a folder connection naming one is refused. */
+  readonly closedFolders = new Set<string>();
+  /** Set: the firm refuses every write of a folder connection with this message. */
+  connectionRefusal: string | null = null;
   /** Requests to the record part routes, as `METHOD path`. */
   readonly partRequests: string[] = [];
   cursor = 1;
@@ -127,11 +131,11 @@ export class FakeFirm {
     });
   }
 
-  /** Whether a project shares its items of `objectId`: the switch, on a project the firm has. */
-  private itemsShared(projectId: unknown, objectId: string) {
+  /** Whether a project shares its item `record`: the switch (a folder connection's own), on a project the firm has. */
+  private itemsShared(projectId: unknown, record: BackOfficeRecord) {
     const project = typeof projectId === "string" ? this.records.get(projectId) : undefined;
     const scope = typeof projectId === "string" ? this.projectScopes.get(projectId) : undefined;
-    return Boolean(project && !project.archivedAt && (objectId === "notes" ? scope?.notes : scope?.reviews));
+    return Boolean(project && !project.archivedAt && (record.objectId === "folderConnections" ? record.values.shared === true : record.objectId === "notes" ? scope?.notes : scope?.reviews));
   }
 
   /** A project's switches changed: its items' sharing is derived again, each a new revision. */
@@ -139,7 +143,7 @@ export class FakeFirm {
     this.projectScopes.set(projectId, scope);
     for (const record of [...this.records.values()]) {
       if (!PROJECT_ITEMS.includes(record.objectId) || record.values.project !== projectId) continue;
-      this.write(record.id, record.objectId, {}, withBackOfficeSharing(record, { entries: [], follows: this.itemsShared(projectId, record.objectId) }));
+      this.write(record.id, record.objectId, {}, withBackOfficeSharing(record, { entries: [], follows: this.itemsShared(projectId, record) }));
     }
   }
 
@@ -149,9 +153,12 @@ export class FakeFirm {
     const record = { ...change, values: { ...current?.values, ...change.values } };
     const shape = backOfficeItemShapeError(record);
     if (shape) return shape;
-    if (current && current.values.project !== record.values.project) return "A note, Tabular Review or earlier run stays in its project.";
+    if (current && current.values.project !== record.values.project)
+      return record.objectId === "folderConnections" ? "A folder connection stays in its project." : "A note, Tabular Review or earlier run stays in its project.";
     const project = this.records.get(String(record.values.project));
     if (!project || !backOfficeRoleAllows(this.role(current ?? project, userId), "edit")) return "This project is shared with you to view only.";
+    if (record.objectId === "folderConnections" && this.connectionRefusal) return this.connectionRefusal;
+    if (record.objectId === "folderConnections" && !record.archivedAt && this.closedFolders.has(String(record.values.legalStorageFolder))) return "Choose a Legal storage folder you can open.";
     if (record.objectId === "reviewRuns" && current && canonicalBackOfficeAudit(current.values) !== canonicalBackOfficeAudit(record.values)) return "An earlier run is written once: only its archive changes.";
     return null;
   }
@@ -191,7 +198,7 @@ export class FakeFirm {
         continue;
       }
       // Its sharing is derived, whatever was sent.
-      const record = item ? withBackOfficeSharing(parsed, { entries: [], follows: this.itemsShared(current?.values.project ?? parsed.values.project, parsed.objectId) }) : parsed;
+      const record = item ? withBackOfficeSharing(parsed, { entries: [], follows: this.itemsShared(current?.values.project ?? parsed.values.project, { ...parsed, values: { ...current?.values, ...parsed.values } }) }) : parsed;
       this.write(record.id, record.objectId, record.values, { ...record, values: record.values });
       accepted.push(change.id);
     }

@@ -31,6 +31,7 @@ import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ApiError } from "./errors.js";
 import { entry, pageEntries, type StorageAdapter, type WriteCondition } from "./file-storage/common.js";
 import { layoutTwo, reviewDocumentPaths } from "./project-connections.js";
+import { syncProjectConnections, unsentConnectionChanges } from "./project-connection-records.js";
 import { fileKey, hashFile, syncExcluded, syncProjectFiles, type FileBaseStore, type FileSyncSkip, type LocalEntry } from "./project-file-sync.js";
 import { pendingReviewChanges, REVIEW_SYNC_PREFIX, syncProjectReviews, type ReviewBaseStore } from "./project-review-sync.js";
 import { projectSyncStore, type ProjectSyncStore } from "./project-sync-store.js";
@@ -59,6 +60,8 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
  * A record that is absent, unreadable or not here yet is listed as last
  * confirmed (nothing is downloaded over or removed from its file); after a
  * whole read it is detached: its file stays and no longer syncs.
+ *
+ * The project's folder connections go in the same pass (project-connection-records.ts).
  */
 
 /** A note, review or run: a folder connection is no file here. */
@@ -636,7 +639,11 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
   // The firm's directory when it holds the project's record, else this computer's own.
   const firm = taskDirectoryOf(connection, tasks, "notes");
   const { scope, actor } = firm.scope !== "local" && holds(firm.scope, firm.actor) ? firm : LOCAL_TASK_DIRECTORY;
-  if (!holds(scope, actor)) return false;
+  // Its folder connections only in the firm's: project.json is this computer's copy of them (project-connection-records.ts).
+  const folders = taskDirectoryOf(connection, tasks, "folderConnections");
+  const connections = folders.scope !== "local" && holds(folders.scope, folders.actor)
+    && await syncProjectConnections(config, workspace, projectId, records, folders, Boolean(options.complete) && records.rebaseState(folders.scope) === null);
+  if (!holds(scope, actor)) return connections;
   const now = options.now ?? Date.now;
   const store = await projectSyncStore(config);
   const items = new ProjectItems(config, records, scope, actor, projectId, { note: switchOf(records, projectId, "notes"), review: switchOf(records, projectId, "reviews") },
@@ -667,7 +674,7 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
   const rows = items.rows();
   const before = JSON.stringify(reports.get(reportKey(config, workspace.id)) ?? null);
   reports.set(reportKey(config, workspace.id), {
-    pending: files.pending + reviews.pending + rows.filter(row => row.written_sha256 !== null || row.written_archive).length,
+    pending: files.pending + reviews.pending + rows.filter(row => row.written_sha256 !== null || row.written_archive).length + unsentConnectionChanges(records.db, projectId),
     skipped: [
       ...disk.clashes.map((path): FileSyncSkip => ({ path, reason: "name_clash" })),
       ...items.skipped, ...files.skipped,
@@ -676,7 +683,7 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
   });
   const changedHere = files.downloaded + files.removedLocal + files.conflicts.length + reviews.downloaded + reviews.removedLocal > 0;
   if (changedHere || before !== JSON.stringify(reports.get(reportKey(config, workspace.id)))) noteProjectItemsSynced(config, workspace.id, changedHere);
-  return items.wrote;
+  return items.wrote || connections;
 }
 
 /** What the last pass left of a project's notes and reviews: changes not at the firm yet, and what does not sync, with why. */
@@ -707,7 +714,7 @@ export async function unsentItemChanges(config: ServerConfig, workspace: Workspa
   for (const [path, entry] of base) if (isNote(entry.path) && !seen.has(path)) changed += 1;
   // A queued change carries the fields it changes: the record here says whose item it is.
   const queued = records.db.get(`SELECT COUNT(*) AS count FROM bo_outbox o JOIN bo_records r ON r.scope = o.scope AND r.id = json_extract(o.data, '$.data.id')
-    WHERE o.scope = ? AND json_extract(o.data, '$.kind') = 'record' AND r.object_id IN (${ITEM_TYPES.map(() => "?").join(", ")})
-      AND json_extract(r.data, '$.values.project') = ?`, [orgId, ...ITEM_TYPES, projectId]);
-  return changed + await pendingReviewChanges(workspace.path, store.reviewBase(key)) + Number(queued?.count ?? 0);
+    WHERE o.scope = ? AND json_extract(o.data, '$.kind') = 'record' AND r.object_id IN (${[...ITEM_TYPES, "folderConnections"].map(() => "?").join(", ")})
+      AND json_extract(r.data, '$.values.project') = ?`, [orgId, ...ITEM_TYPES, "folderConnections", projectId]);
+  return changed + await pendingReviewChanges(workspace.path, store.reviewBase(key)) + Number(queued?.count ?? 0) + unsentConnectionChanges(records.db, projectId);
 }

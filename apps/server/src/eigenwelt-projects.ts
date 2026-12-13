@@ -1,6 +1,6 @@
 import type { ProjectRemote } from "@legalwork/types/workspace";
 import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
-import { projectFieldSchema, projectRemoteSchema, remoteFolderSchema } from "./project-schema.js";
+import { projectFieldSchema, projectRemoteSchema } from "./project-schema.js";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open } from "node:fs/promises";
@@ -407,30 +407,3 @@ export async function deleteRemoteProjectFile(
     throw new ApiError(409, "storage_conflict", "The file changed on the firm's side since it was last synced.");
   }
 }
-
-// --- Layout 2: folder connections and items ----------------------------------------
-
-const remoteConnectionSchema = z.object({
-  id: z.string().uuid(),
-  position: z.number().int(),
-  kind: z.enum(["legal-storage", "cloud"]),
-  name: z.string(),
-  folderId: z.string().uuid().nullable().optional(),
-  remote: remoteFolderSchema.nullable().optional(),
-});
-/** A folder connection the project shares with its people. */
-export type RemoteProjectConnection = z.infer<typeof remoteConnectionSchema>;
-
-export async function listRemoteProjectConnections(client: IntakeClient, projectId: string): Promise<RemoteProjectConnection[]> {
-  return parsed(z.object({ folders: z.array(remoteConnectionSchema) }), await intakeRequest(client, "GET", `${base(projectId)}/folders`)).folders;
-}
-
-export async function putRemoteProjectConnection(client: IntakeClient, projectId: string, connection: RemoteProjectConnection): Promise<void> {
-  const { id, position, kind, name, folderId, remote } = connection;
-  await intakeRequest(client, "PUT", `${base(projectId)}/folders/${encodeURIComponent(id)}`, kind === "cloud" ? { kind, position, name, remote } : { kind, position, name, folderId });
-}
-
-export async function deleteRemoteProjectConnection(client: IntakeClient, projectId: string, id: string): Promise<void> {
-  await intakeRequest(client, "DELETE", `${base(projectId)}/folders/${encodeURIComponent(id)}`);
-}
-

@@ -945,7 +945,8 @@ export function RecordGrid({
               <span>
                 {query || filters.conditions.length > 0
                   ? t("back_office.adjust_search")
-                  : emptyHint?.text ?? t("back_office.first_record", { name: object.plural })}
+                  : emptyHint?.text ?? (object.id === "projects" ? t("back_office.projects_empty") : object.id === "notes" ? t("back_office.notes_empty")
+                    : object.id === "reviews" ? t("back_office.reviews_empty") : t("back_office.first_record", { name: object.plural }))}
               </span>
               {emptyHint && !query && !filters.conditions.length && (
                 <Button size="sm" variant="solid" color="accent" startIcon={<CalendarDays size={14} />} onClick={emptyHint.onAction}>
