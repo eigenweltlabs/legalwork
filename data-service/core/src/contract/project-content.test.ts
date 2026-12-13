@@ -179,7 +179,8 @@ test("a folder connection (template 13): internal, in its project, its id from i
   expect(shape({ project: "Akte" })).toBe("A folder connection belongs to a project.");
   expect(shape({ connectionId: "main" })).toBe("A folder connection has no valid connection ID.");
   expect(shape({}, crypto.randomUUID())).toBe("A folder connection's id does not match its project and connection ID.");
-  for (const wrong of [{ kind: "Local" }, { kind: null }, { legalStorageFolder: "Akte" }, { remote: "{}" }, { kind: "Cloud storage" }])
+  const wrongs: BackOfficeRecord["values"][] = [{ kind: "Local" }, { kind: null }, { legalStorageFolder: "Akte" }, { remote: "{}" }, { kind: "Cloud storage" }];
+  for (const wrong of wrongs)
     expect(shape(wrong)).toBe("A folder connection names one folder, in Legal storage or in a cloud storage.");
   for (const position of [-1, 1.5, null]) expect(shape({ position })).toBe("A folder connection has its place in its project's list.");
   validateBackOfficeValues(connections, values);
