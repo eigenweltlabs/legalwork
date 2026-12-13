@@ -77,7 +77,7 @@ it("writes the same pending rows for every signed table and operation as 0000's 
   // A firm held back at template 11 with its own `notes`: a firm-made type, signed, though its id is a plain one's.
   const own = BackOfficeObjectSchema.parse({ id: "notes", label: "Notiz", plural: "Notizen", fields: [{ id: "name", label: "Name", type: "text", required: true, protected: true }] });
   const held = { ...defaultBackOfficeModel(11), objects: [...defaultBackOfficeModel(11).objects, own] };
-  const ids = { matter: randomUUID(), note: randomUUID(), file: randomUUID(), noteFile: randomUUID() };
+  const ids = { matter: randomUUID(), note: randomUUID(), file: randomUUID(), noteFile: randomUUID(), matterAhead: randomUUID(), noteAhead: randomUUID() };
   const pending = async (old: boolean) => {
     const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
     await client.connect();
@@ -91,7 +91,10 @@ it("writes the same pending rows for every signed table and operation as 0000's 
       await client.query(`SELECT set_config('app.org_id', $1, true), set_config('app.user_id', $2, true), set_config('app.back_office_org', $1, true),
         set_config('app.back_office_actor', $3, true)`, [org, user, JSON.stringify({ id: user })]);
       await client.query("INSERT INTO back_office_models (org_id, model, revision) VALUES ($1, $2, 3)", [org, held]);
-      for (const [id, objectId, fileId] of [[ids.matter, "matters", ids.file], [ids.note, "notes", ids.noteFile]]) {
+      for (const [id, objectId, fileId, ahead] of [[ids.matter, "matters", ids.file, ids.matterAhead], [ids.note, "notes", ids.noteFile, ids.noteAhead]]) {
+        // A file ahead of its record, as LegalWork sends them.
+        await client.query(`INSERT INTO back_office_files (org_id, id, record_id, object_id, field_id, data, object_key, created_by, created_at)
+          VALUES ($1, $2, $3, $4, 'file', '{"name":"c"}', $5, $6, '2026-01-01')`, [org, ahead, id, objectId, `back-office/${org}/${ahead}`, user]);
         const record = stored(objectId, { name: "A" }, id);
         await client.query("INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq) VALUES ($1, $2, $3, $4, 1, 1)", [org, id, objectId, record]);
         await client.query("SELECT set_config('app.back_office_action', 'test.update', true)");
@@ -112,7 +115,7 @@ it("writes the same pending rows for every signed table and operation as 0000's 
     }
   };
   const before = await pending(true), after = await pending(false);
-  const each = ["record:record.insert", "record:test.update", "file:file.insert", "file:file.update", "file:file.delete", "record:record.delete"];
+  const each = ["file:file.insert", "record:record.insert", "record:test.update", "file:file.insert", "file:file.update", "file:file.delete", "record:record.delete"];
   expect(before.map((row) => `${row.entity_type}:${row.action}`)).toEqual(["model:model.insert", ...each, ...each]);
   expect(after).toEqual(before);
 });
@@ -176,6 +179,45 @@ it("keeps a signed history from before the migration verifiable; a plain record 
     await put(tx, org, { ...matter, revision: 2, values: { name: "Akte 2" } });
   }));
   expect((await verify(org)).length).toBe(all.length + 1);
+});
+
+it("signs no file of a plain type that comes ahead of its record, and every file of a signed type whatever comes first; a record or file of another mode under a released id is refused", async () => {
+  const org = await firm();
+  await signed(org, (tx) => setModel(tx, org, defaultBackOfficeModel()));
+  const note = stored("notes", { name: "Brief" }), matter = stored("matters", { name: "Akte" });
+  const ids = { note: randomUUID(), second: randomUUID(), matter: randomUUID(), later: randomUUID() };
+  const before = (await entries(org)).length;
+  // Files first (prepared, committed: each its own transaction), then their records, as LegalWork sends them.
+  await signed(org, (tx) => file(tx, org, note, ids.note));
+  expect(await releases(org)).toEqual([note.id]);
+  await signed(org, (tx) => file(tx, org, note, ids.note, "b.pdf"));
+  await signed(org, (tx) => file(tx, org, note, ids.second));
+  await signed(org, (tx) => file(tx, org, matter, ids.matter));
+  await signed(org, async (tx) => { await put(tx, org, note); await put(tx, org, matter); });
+  await signed(org, (tx) => file(tx, org, matter, ids.later));
+  expect((await entries(org)).slice(before).map((row) => row.key)).toEqual([backOfficeAuditEntityKey(org, "file", ids.matter),
+    backOfficeAuditEntityKey(org, "record", matter.id), backOfficeAuditEntityKey(org, "file", ids.later)]);
+  expect(await releases(org)).toEqual([note.id]);
+  expect(await versions(org, note.id)).toEqual([{ version: 1, name: "Brief" }]);
+  await verify(org);
+
+  // Under the id of a plain record yet to come: neither a signed record nor a signed type's file.
+  const other = stored("notes", { name: "Anders" });
+  await signed(org, (tx) => file(tx, org, other, randomUUID()));
+  const refusal = (run: Promise<unknown>) => run.then(() => null, (error: Error) => error.cause instanceof Error ? error.cause.message : error.message);
+  expect(await refusal(signed(org, (tx) => put(tx, org, { ...other, objectId: "matters" })))).toBe("A record cannot change its history mode.");
+  expect(await refusal(signed(org, (tx) => file(tx, org, { ...other, objectId: "matters" }, randomUUID())))).toBe("A record cannot change its history mode.");
+  await verify(org);
+
+  // A release for a record yet to come whose file ahead is signed (as before the migration) would leave that file's signed state without a row.
+  const old = stored("notes", { name: "Alt" });
+  await signed(org, (tx) => file(tx, org, old, randomUUID()), true);
+  await expect(signed(org, (tx) => tx.execute(sql`INSERT INTO back_office_history_releases VALUES (${org}, ${old.id})`)))
+    .rejects.toThrow("Back Office database contents differ from their signed revision history.");
+  await owner.query("SET session_replication_role = replica");
+  await owner.query("INSERT INTO back_office_history_releases VALUES ($1, $2)", [org, old.id]);
+  await owner.query("SET session_replication_role = DEFAULT");
+  await expect(verify(org)).rejects.toThrow("Back Office database contents differ from their signed revision history.");
 });
 
 it("refuses a forged release, a release of a signed record, a change of history mode, and a change of a release", async () => {
