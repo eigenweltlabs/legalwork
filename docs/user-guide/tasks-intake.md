@@ -36,7 +36,9 @@ deliverables; you do not need file paths pasted into the description.
 
 ## Local work and firm intake
 
-Tasks can be created locally. When the firm's Eigenwelt account is connected, the work list also syncs tasks visible to the signed-in user, including submissions received at the firm's platform intake addresses. Signing out affects access to the firm's synced work; it does not mean a local task creation flow requires a cloud account. Check the displayed sync status before assuming the list is current.
+Tasks can be created without an account; they stay on this computer. When you sign in to your firm, your tasks move into the firm's records with their notes and files, and the work list shows the firm's tasks you may see, including submissions received at the firm's intake addresses. Changes made offline wait and go with the next sync. Check the sync status on the Tasks screen before assuming the list is current: it says when changes are waiting, and when your firm's server needs an update before tasks can be shared (until then your tasks stay on this computer). A file of a colleague's task is downloaded the first time you open it.
+
+Signing out first sends what is waiting. If something cannot be sent, LegalWork asks before it signs you out. The firm's tasks then leave this computer with their notes and files; they come back at your next sign-in. Tasks you made before you first signed in are part of the firm's tasks by then.
 
 Configure the firm's intake addresses and platform-side rules through the relevant firm account/platform surface. The desktop task view is not a full email inbox. The built-in task tools do not send mail back to a submitter. Sending a reply requires an appropriate separately connected communication tool or the user's mail app.
 
