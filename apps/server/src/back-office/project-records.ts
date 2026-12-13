@@ -14,6 +14,7 @@ import { isTimekeepingProject } from "../native-shared-values.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
+import { readableRecordsOf } from "./record-query.js";
 import { scheduleBackOfficeSync } from "./sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { taskStore } from "../task-store.js";
@@ -121,7 +122,7 @@ function saveState(directory: Directory, id: string, state: State) {
 
 /** Matters the legacy `projectLinks` rows link this project to. */
 function linkedMatters(directory: Directory, ids: string[]) {
-  return directory.store.records(directory.scope, directory.actor, "projectLinks").flatMap(link =>
+  return Array.from(readableRecordsOf(directory.store, directory.scope, directory.actor, "projectLinks", { text: { fieldId: "projectId", values: ids } })).flatMap(link =>
     typeof link.values.projectId === "string" && ids.includes(link.values.projectId) && typeof link.values.matter === "string" ? [link.values.matter] : []);
 }
 

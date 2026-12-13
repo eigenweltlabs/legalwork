@@ -27,6 +27,7 @@ import {
   type BackOfficeRecord,
 } from "./schema.js";
 import type { BackOfficeStore } from "./store.js";
+import { readableRecordsOf } from "./record-query.js";
 import { timeMemberUserId } from "./time-member-identity.js";
 
 const invoice = TimesheetStateSchema.shape.invoices.element;
@@ -114,7 +115,8 @@ export function timeDirectory(
   people: TimeDirectory["people"],
   workspaces: TimeDirectory["projects"] = [],
 ): TimeDirectory {
-  const options = (object: string) => store.records(scope, actor, object);
+  // Every project link, matter, client and person: the timesheet's pickers list them all (read a page at a time).
+  const options = (object: string) => Array.from(readableRecordsOf(store, scope, actor, object));
   const projects = new Map<string, TimeDirectory["projects"][number]>();
   for (const record of options("projectLinks")) {
     const { projectId, matter, name } = record.values;

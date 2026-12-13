@@ -2,6 +2,7 @@ import type { z } from "zod";
 import { announceSyncChange } from "../app-sync-events.js";
 import type { backOfficeAccess } from "../back-office/access.js";
 import type { BackOfficeRecord } from "../back-office/schema.js";
+import { readableRecordsOf } from "../back-office/record-query.js";
 import { backOfficeStore } from "../back-office/store.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
 import { timeMemberContactId } from "../back-office/time-member-identity.js";
@@ -40,9 +41,9 @@ export async function chatEntries(config: ServerConfig, state: TimesheetState, a
   const localRecords = access.scope === "local";
   const showRecords = state.service === "records";
   const legacy = new Set(localRecords ? entries.filter(entry => entry.legacy).map(entry => entry.id) : []);
-  const records = showRecords || legacy.size ? (await backOfficeStore(config)).records(access.scope, access.actor, "timeEntries")
-    .filter(record => (showRecords || legacy.has(record.id)) && ownRecord(access, record) && legacyServiceDate(record.values) === date)
-    .map(record => recordEntry(record, access.actor.edit)) : [];
+  const records: ReturnType<typeof recordEntry>[] = [];
+  if (showRecords || legacy.size) for (const record of readableRecordsOf(await backOfficeStore(config), access.scope, access.actor, "timeEntries"))
+    if ((showRecords || legacy.has(record.id)) && ownRecord(access, record) && legacyServiceDate(record.values) === date) records.push(recordEntry(record, access.actor.edit));
   if (showRecords) return records;
   const workflow = entries.filter(entry => !legacy.has(entry.id)).map(entry => ({
     storage: "workflow" as const, id: entry.id, revision: entry.revision, date: entry.date, matterId: entry.matterId, narrative: entry.narrative,

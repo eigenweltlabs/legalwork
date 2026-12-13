@@ -10,7 +10,7 @@ import { firstSyncStatus, assignLocalRecords, localDirectoryRows, editLocalCopy,
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
-import { queryBackOfficeRecords } from "./record-query.js";
+import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
 import { projectFilePath } from "../project-file-schema.js";
 import { projectBackOfficeReferences, projectReferenceDirectory } from "./project-references.js";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -227,6 +227,8 @@ export function registerBackOfficeRoutes(options: {
     // An app reads records object by object, never the whole directory.
     if (access.app) throw appRefused("Apps read the records of one object at a time.");
     const archivedObject = ctx.url.searchParams.get("archivedObject") || undefined;
+    // The whole directory, for the app's screens as they load it today: goes away at the end of
+    // step 6, when they read POST /query (docs/back-office.md, "Record query").
     const records = store.records(scope, actor, archivedObject, Boolean(archivedObject));
     const localObject = ctx.url.searchParams.get("pendingLocalObject");
     const local = localObject && (!archivedObject || archivedObject === localObject) && metadata.firstSync && (metadata.firstSync.unassigned || metadata.firstSync.waiting)
@@ -247,13 +249,13 @@ export function registerBackOfficeRoutes(options: {
       await refreshBackOfficeActor(options.config, scope, actor);
     }
     const model = store.model(scope);
-    const result = queryDirectoryRecords(model, actor, (objectId) => {
-      const active = store.records(scope, actor, objectId);
-      return query.includeArchived ? active.concat(store.records(scope, actor, objectId, true)) : active;
-    }, query, ctx.url.searchParams.get("links") === "1", id => {
+    // The type itself, read in pages (its rows are aggregated and sorted as a whole); of linked types only the records named.
+    const result = queryDirectoryRecords(model, actor, (objectId) => [...readableRecordsOf(store, scope, actor, objectId),
+      ...query.includeArchived ? readableRecordsOf(store, scope, actor, objectId, { archived: true }) : []],
+    query, ctx.url.searchParams.get("links") === "1", id => {
       const target = store.raw(scope, id);
       return !target || !store.canRead(scope, target, actor, model);
-    });
+    }, (objectId, ids) => readableRecordsById(store, scope, actor, ids, { archived: query.includeArchived }).filter(record => record.objectId === objectId));
     return result;
   }, true);
   // One page of one type, filtered, searched and sorted (docs/back-office.md, "Record query").
@@ -261,6 +263,8 @@ export function registerBackOfficeRoutes(options: {
     if (scope !== "local") scheduleBackOfficeSync(options.config);
     return queryBackOfficeRecords(store, scope, actor, await input(ctx));
   }, true);
+  // The app's manifest load and the apps' library read whole types here: both go away at the end
+  // of step 6, for POST /query (the apps' library keeps /records/:object until it has a query).
   route("GET", "/record-page", async (ctx, store, {scope, actor, app}) => {
     const ids = z.array(z.string().uuid()).min(1).max(100).parse(ctx.url.searchParams.get("ids")?.split(","));
     const directoryId = await directoryIdentity(options.config, scope, store);
@@ -689,8 +693,12 @@ export function registerBackOfficeRoutes(options: {
     } catch {
       /* Keep local proposals readable while offline. */
     }
-    const model = store.model(scope),
-      records = store.records(scope, actor);
+    const model = store.model(scope);
+    /** The readable active record of each id, trimmed, as the whole directory listed them. */
+    const linked = (ids: unknown[]) => {
+      const found = new Map(readableRecordsById(store, scope, actor, ids.filter(id => typeof id === "string")).map(record => [record.id, record]));
+      return (id: unknown) => typeof id === "string" ? found.get(id) : undefined;
+    };
     return {
       changes: store.pending(scope, 100, actor).map((entry) => {
         if (entry.change.kind !== "record")
@@ -728,15 +736,10 @@ export function registerBackOfficeRoutes(options: {
           if (
             object.fields.find((field) => field.id === fieldId)?.type ===
             "relation"
-          )
-            return (Array.isArray(value) ? value : [value])
-              .filter(Boolean)
-              .map(
-                (id) =>
-                  records.find((record) => record.id === id)?.values.name ??
-                  "Related record",
-              )
-              .join(", ");
+          ) {
+            const ids = (Array.isArray(value) ? value : [value]).filter(Boolean), record = linked(ids);
+            return ids.map((id) => record(id)?.values.name ?? "Related record").join(", ");
+          }
           return value === undefined || value === null
             ? "Empty"
             : typeof value === "object"

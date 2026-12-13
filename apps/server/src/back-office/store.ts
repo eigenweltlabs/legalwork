@@ -7,6 +7,7 @@ import { prepareTimeRecordClient, validateGenericTime } from "./timesheet-data.j
 import { isTimeMemberSource, memberSource, timeMemberContactId, timeMemberUserId } from "./time-member-identity.js";
 import { authenticateBackOfficeJournalInSlices, BackOfficeJournal } from "./journal.js";
 import { ensureRecordIndex, RECORD_INDEX_TABLES, refreshRecordIndex } from "./record-index.js";
+import { readableRecordsOf } from "./record-query.js";
 import { backOfficeAuthorKey, backOfficePrincipalKey } from "./principal.js";
 import { matterProjectId } from "./matter-projects.js";
 import {
@@ -854,7 +855,7 @@ export class BackOfficeStore {
         if (
           object.id === "projectLinks" &&
           (!values.matter ||
-            this.records(scope, actor, "projectLinks").some(
+            [...readableRecordsOf(this, scope, actor, "projectLinks", typeof values.projectId === "string" ? { text: { fieldId: "projectId", values: [values.projectId] } } : {})].some(
               (record) =>
                 record.id !== existing?.id &&
                 record.values.projectId === values.projectId &&

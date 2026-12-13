@@ -24,6 +24,7 @@ import {
 } from "./timesheet-platform.js";
 import { backOfficeDirectoryIdentity, backOfficeAccess } from "./access.js";
 import type { BackOfficeStore } from "./store.js";
+import { readableRecordsOf } from "./record-query.js";
 import {
   readTimeDocument,
   readTimesheet,
@@ -99,27 +100,18 @@ export function registerTimesheetRoutes(
       store,
     );
     const workspaces = await timeWorkspaces(config.workspaces, directoryId);
-    const people = [
+    const people: { id: string; name: string; directoryOnly?: true }[] = [
       {
         id: access.actor.userId,
         name: access.scope === "local" ? "Local user" : access.actor.userId,
       },
-      ...store
-        .records(access.scope, access.actor, "people")
-        .flatMap(({ id, values }) => {
-          const { active, name, personType } = values;
-          if (
-            id === access.actor.userId ||
-            active !== true ||
-            typeof name !== "string" ||
-            !name ||
-            typeof personType !== "string" ||
-            !DEFAULT_INTERNAL_PERSON_TYPES.includes(personType)
-          )
-            return [];
-          return [{ id, name, directoryOnly: true as const }];
-        }),
     ];
+    // The firm's active internal people, read a page at a time.
+    for (const { id, values } of readableRecordsOf(store, access.scope, access.actor, "people")) {
+      const { active, name, personType } = values;
+      if (id !== access.actor.userId && active === true && typeof name === "string" && name && typeof personType === "string" && DEFAULT_INTERNAL_PERSON_TYPES.includes(personType))
+        people.push({ id, name, directoryOnly: true });
+    }
     return { people, workspaces };
   }
   for (const method of ["GET", "POST"]) {

@@ -9,6 +9,7 @@ import type { SqlValue } from "../runtime-db.js";
 import type { BackOfficeStore } from "./store.js";
 import {
   BackOfficeQueryPager,
+  BackOfficeRecordSchema,
   BackOfficeRecordQuerySchema,
   backOfficeCollator,
   backOfficeDisplay,
@@ -104,6 +105,56 @@ export function readableRecords(store: BackOfficeStore, scope: string, actor: Ba
     }
   }
   return found;
+}
+
+/**
+ * Every record of a type the actor may read, trimmed, as store.records gives them and in its
+ * order (bo_records' rows), read 500 at a time (never the whole type at once). `links`: only those whose field names
+ * one of the targets (bo_record_relations).
+ */
+export function* readableRecordsOf(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string,
+  options: { archived?: boolean; links?: { fieldId: string; targets: readonly string[] }; text?: { fieldId: string; values: readonly string[] } } = {}): Generator<BackOfficeRecord> {
+  store.requireAccount(scope, actor);
+  const model = store.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived);
+  if (!object) return;
+  const { candidate, decided } = access(actor);
+  const linked = options.links ? [sql(`EXISTS (SELECT 1 FROM bo_record_relations l WHERE l.scope=i.scope AND l.record_id=i.record_id AND l.field_id=?
+    AND l.target_id IN (SELECT value FROM json_each(?)))`, options.links.fieldId, JSON.stringify(options.links.targets))] : [];
+  // `text`: only those whose field holds one of these strings.
+  if (options.text) linked.push(sql(`json_type(r.data,?)='text' AND json_extract(r.data,?) IN (SELECT value FROM json_each(?))`,
+    path(options.text.fieldId), path(options.text.fieldId), JSON.stringify(options.text.values)));
+  for (let after = 0;;) {
+    const query = join([sql("SELECT"), decided, sql(`AS decided, r.rowid AS position, r.data FROM bo_records r JOIN bo_record_index i ON i.scope=r.scope AND i.record_id=r.id
+      WHERE r.scope=? AND r.object_id=? AND r.rowid>? AND (i.archived_at IS NOT NULL)=? AND`, scope, objectId, after, Number(Boolean(options.archived))),
+    join([candidate, ...linked], " AND "), sql("ORDER BY r.rowid LIMIT 500")], " ");
+    const rows = store.db.all(query.sql, query.params);
+    for (const row of rows) {
+      const record = BackOfficeRecordSchema.parse(JSON.parse(String(row.data)));
+      if (Number(row.decided) || store.canRead(scope, record, actor, model)) yield readableBackOfficeRecord(record, object, actor);
+    }
+    if (rows.length < 500) return;
+    after = Number(rows[rows.length - 1].position);
+  }
+}
+
+/**
+ * The records of these ids the actor may read, trimmed, as the whole directory (store.records)
+ * lists them and in its order: of active types, and only active ones unless `archived`.
+ */
+export function readableRecordsById(store: BackOfficeStore, scope: string, actor: BackOfficeActor, ids: Iterable<string>, options: { archived?: boolean } = {}) {
+  store.requireAccount(scope, actor);
+  const model = store.model(scope), all = [...new Set(ids)], found: { objectId: string; position: number; record: BackOfficeRecord }[] = [];
+  const { candidate, decided } = access(actor);
+  for (let start = 0; start < all.length; start += 500) {
+    const query = join([sql("SELECT"), decided, sql(`AS decided, r.rowid AS position, r.data FROM bo_record_index i JOIN bo_records r ON r.scope=i.scope AND r.id=i.record_id
+      WHERE i.scope=? AND i.record_id IN (SELECT value FROM json_each(?)) AND (? OR i.archived_at IS NULL) AND`, scope, JSON.stringify(all.slice(start, start + 500)), Number(Boolean(options.archived))), candidate], " ");
+    for (const row of store.db.all(query.sql, query.params)) {
+      const record = BackOfficeRecordSchema.parse(JSON.parse(String(row.data))), object = model.objects.find(item => item.id === record.objectId && !item.archived);
+      if (object && (Number(row.decided) || store.canRead(scope, record, actor, model)))
+        found.push({ objectId: record.objectId, position: Number(row.position), record: readableBackOfficeRecord(record, object, actor) });
+    }
+  }
+  return found.sort((a, b) => a.objectId < b.objectId ? -1 : a.objectId > b.objectId ? 1 : a.position - b.position).map(item => item.record);
 }
 
 /** The type a query may read, or why not. */

@@ -3,6 +3,7 @@ import { isSigningOut, syncDownloadSignal, syncUploadSignal } from "../signout-s
 import { SyncInbox } from "./sync-inbox.js";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { pullDirectory } from "./paged-sync.js";
+import { readableRecordsOf } from "./record-query.js";
 import { bytes, CONTAINER_REQUEST_BYTES, ContainersUnsupported, HELD_BYTES, pullContainers } from "./container-sync.js";
 import { createHash, randomUUID } from "node:crypto";
 import { firstSyncBatch, assignLocalRecords, firstSyncStatus, unknownRecords, connectFirstSyncProjects, stageFirstSync } from "./first-sync.js";
@@ -318,14 +319,16 @@ export async function previewBackOfficePublish(config: ServerConfig) {
   store.requireAccount(scope, actor);
   const { selection } = firstSyncStatus(store, actor);
   const records = unknownRecords(store).map(row => store.raw("local", String(row.id))!);
-  const team = store.records(scope, actor);
+  // Names the team already has, per type of a record to publish (read a page at a time).
+  const taken = new Map(records.map(record => [record.objectId, new Set<unknown>()]));
+  for (const [objectId, names] of taken) for (const other of readableRecordsOf(store, scope, actor, objectId)) names.add(other.values.name);
   const planId = randomUUID(), now = Date.now();
   for (const [id, plan] of publishPlans) if (plan.expires < now) publishPlans.delete(id);
   const local = store.model("local"), shared = store.model(scope);
   publishPlans.set(planId, { principal: backOfficeAuthorKey(actor), selection, revision: local.revision, expires: now + 600000 });
   return { planId, count: records.length,
     records: records.map(record => ({ id: record.id, objectId: record.objectId, name: record.values.name,
-      duplicate: team.some(other => other.objectId === record.objectId && other.values.name === record.values.name) })),
+      duplicate: Boolean(taken.get(record.objectId)?.has(record.values.name)) })),
     needsModelUpdate: records.length > 0 && JSON.stringify(mergePublishModel(local, shared).objects) !== JSON.stringify(shared.objects),
   };
 }

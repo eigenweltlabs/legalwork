@@ -9,7 +9,9 @@ import { queryIndexedRows } from "../wiki/data-query.js";
 /** A linked record the reader cannot see reads as this, never by its name. */
 export const RESTRICTED_LINK = "Restricted";
 
-export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeActor, readRecords: (objectId: string) => BackOfficeRecord[], query: BackOfficeDataQuery, recordLinks = false, restricted: (id: string) => boolean = () => false) {
+/** `readRecords`: every record of a type the actor reads; `readLinked`: those of a type among these ids (by default from readRecords). */
+export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeActor, readRecords: (objectId: string) => BackOfficeRecord[], query: BackOfficeDataQuery, recordLinks = false, restricted: (id: string) => boolean = () => false,
+  readLinked = (objectId: string, ids: ReadonlySet<string>) => readRecords(objectId).filter(record => ids.has(record.id))) {
   const object = model.objects.find(o => o.id === query.objectId && !o.archived);
   if (!object || isInternalBackOfficeObject(object.id) || (!actor.finance && ["invoices", "billingItems", "feeAgreements"].includes(object.id)))
     throw new ApiError(403, "directory_object_unavailable", "This Back Office model is unavailable.");
@@ -28,7 +30,11 @@ export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeA
   for (const key of requested) {
     const target = fields.get(key)?.target;
     if (target && !isInternalBackOfficeObject(target) && !related.has(target)) {
-      const rows = target === object.id ? records : readRecords(target);
+      // Only the linked records (and those a filter names), not the whole target type.
+      const keys = [...requested].filter(field => fields.get(field)?.target === target);
+      const ids = new Set([...records.flatMap(record => keys.flatMap(field => [record.values[field]].flat())),
+        ...(query.filters ?? []).filter(filter => keys.includes(filter.field)).flatMap(filter => [filter.value].flat())].filter(id => typeof id === "string"));
+      const rows = target === object.id ? records.filter(record => ids.has(record.id)) : readLinked(target, ids);
       related.set(target, new Map(rows.map(row => [row.id, row])));
     }
   }

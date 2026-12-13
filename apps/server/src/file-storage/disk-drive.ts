@@ -27,7 +27,7 @@ const DISK_PREFIX = "disk:";
 const LINK_FILE = ".legalwork-folder.json";
 
 export type DiskLocation = { id: string; name: string; service: string; root: string };
-export type RecordDirectory = { directoryId: string; records: Map<string, BackOfficeRecord> } | null;
+export type RecordDirectory = { directoryId: string; records: Pick<Map<string, BackOfficeRecord>, "get"> } | null;
 
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const ids = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : typeof value === "string" && value ? [value] : [];
@@ -95,7 +95,7 @@ const projectRoots = (config: ServerConfig) => Promise.all(localProjects(config)
 /** The firm's Back Office clients and matters, to name the records folders link to. */
 export async function recordDirectory(config: ServerConfig): Promise<RecordDirectory> {
   const found = await projectReferenceDirectory(config).catch(() => null);
-  return found ? { directoryId: found.directoryId, records: new Map(found.records.map((record) => [record.id, record])) } : null;
+  return found ? { directoryId: found.directoryId, records: { get: (id: string) => found.records([id])[0] } } : null;
 }
 
 const recordName = (records: RecordDirectory, id: string) => text(records?.records.get(id)?.values.name);

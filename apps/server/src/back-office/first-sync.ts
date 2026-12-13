@@ -7,6 +7,7 @@ import type { ServerConfig } from "../types.js";
 import { mergePublishModel } from "./publish-model.js";
 import { BackOfficeRecordSchema, isInternalBackOfficeObject, visibleBackOfficeRecord, readableBackOfficeRecord, canonicalBackOfficeAudit, validateBackOfficeValues, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord } from "./schema.js";
 import type { BackOfficeStore } from "./store.js";
+import { readableRecordsById, readableRecordsOf } from "./record-query.js";
 
 // Timesheet projections are local read models. The authoritative workflow owns sharing.
 const ordinary = " NOT EXISTS (SELECT 1 FROM bo_timesheets time WHERE time.scope=r.scope AND time.id=r.id)";
@@ -62,7 +63,7 @@ export function localDirectoryRows(store: BackOfficeStore, scope: string, actor:
     const relations = object?.fields.filter(field => field.type === "relation" && field.target) ?? [];
     for (const target of new Set(relations.map(field => field.target!))) {
       for (const row of pendingLocalRows(store, scope, actor, target)) choices.set(row.id, row);
-      for (const row of store.records(scope, actor, target)) {
+      for (const row of readableRecordsOf(store, scope, actor, target)) {
         const copy = store.raw("local", row.id);
         if (copy && !copy.archivedAt && copy.objectId === target) choices.set(row.id, row);
       }
@@ -100,7 +101,11 @@ export function createLocalRelated(store: BackOfficeStore, scope: string, actor:
         throw new ApiError(403, "back_office_field", "This field is unavailable.");
       if (field.type === "relation" && value) {
         const ids = new Set(pendingLocalRows(store, scope, actor, field.target!).map(row => row.id));
-        for (const id of [value].flat()) if (typeof id !== "string" || !ids.has(id) && !store.records(scope, actor, field.target).some(row => row.id === id))
+        // Or an active record of the type there the actor reads.
+        const team = new Set(readableRecordsById(store, scope, actor, [value].flat().filter((id): id is string => typeof id === "string" && !ids.has(id)))
+          .filter(row => row.objectId === field.target).map(row => row.id));
+        const active = (id: string) => team.has(id);
+        for (const id of [value].flat()) if (typeof id !== "string" || !ids.has(id) && !active(id))
           throw new ApiError(400, "back_office_relation", "Choose an available record on this computer.");
       }
     }

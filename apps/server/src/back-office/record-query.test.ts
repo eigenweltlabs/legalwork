@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { openSqlite } from "../runtime-db.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { BackOfficeStore } from "./store.js";
-import { queryBackOfficeRecords } from "./record-query.js";
+import { queryBackOfficeRecords, readableRecordsOf } from "./record-query.js";
 import { allPages, generateDirectory, randomQuery, referenceQuery, seeded, QUERY_USERS } from "./record-query.test-support.js";
 import { backOfficeQueryError, BackOfficeRecordQuerySchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeRecordQueryInput, type BackOfficeSharing } from "./schema.js";
 
@@ -153,3 +153,23 @@ test("a filter, sort or group on a field the reader may not see is refused, as i
   refused(actors.ada, { objectId: "projectLinks" });
   expect(queryBackOfficeRecords(store, "firm", actors.ada, { objectId: "matters", sortField: "claimValue" }).total).toBe(1);
 });
+
+test("a paged walk of a type gives what store.records gives, in its order, and by link what links there", async () => {
+  for (let seed = 1; seed <= 10; seed++) {
+    const { model, records } = generateDirectory(seeded(seed), defaultBackOfficeModel(), { scale: 8 });
+    for (const user of QUERY_USERS) {
+      const actor = actors[user], store = await firm(records, model, actor), shared = await everything(records, model);
+      for (const [held, scope] of [[store, "firm"], [shared, "local"]] as const)
+        for (const objectId of ["matters", "probes", "timeEntries", "invoices", "projectLinks", "nothing"]) for (const archived of [false, true]) {
+          const all = held.records(scope, actor, objectId, archived);
+          expect([...readableRecordsOf(held, scope, actor, objectId, { archived })]).toEqual(all);
+          const targets = held.records(scope, actor, "matters").slice(0, 3).map(record => record.id).concat("missing");
+          expect([...readableRecordsOf(held, scope, actor, objectId, { archived, links: { fieldId: "matter", targets } })])
+            .toEqual(all.filter(record => [record.values.matter].flat().some(id => typeof id === "string" && targets.includes(id))));
+        }
+      store.close();
+      shared.close();
+      stores.splice(0);
+    }
+  }
+}, 120_000);
