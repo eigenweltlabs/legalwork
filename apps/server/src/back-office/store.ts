@@ -964,8 +964,9 @@ export class BackOfficeStore {
         "back_office_model",
         "Model administrator permission is required.",
       );
-    const candidate = BackOfficeModelSchema.parse(input),
-      current = this.model(scope);
+    // A change keeps the model's template (saveModel): only an upgrade brings a built-in type.
+    const current = this.model(scope),
+      candidate = { ...BackOfficeModelSchema.parse(input), templateVersion: current.templateVersion };
     if (revision !== current.revision)
       conflict("The data model changed while you were editing.");
     const changes = candidate.objects.flatMap((object) => {
@@ -1042,7 +1043,7 @@ export class BackOfficeStore {
             "The data model changed while you were editing.",
           );
         // A type sent without its rule keeps it; changing one is for firm admins (in `local`, the user).
-        const candidate = withKnownAccessRules(current, parsed);
+        const candidate = withKnownAccessRules(current, { ...parsed, templateVersion: current.templateVersion });
         if (accessRulesChanged(current, candidate)) refuseAgentAccessChange(actor);
         if (scope !== "local" && !actor.admin && accessRulesChanged(current, candidate))
           throw new ApiError(403, "back_office_access_rule", "Only firm administrators can change who sees new records.");

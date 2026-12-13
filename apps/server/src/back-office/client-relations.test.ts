@@ -9,7 +9,7 @@ const actor = { userId: "owner", edit: true, model: true, finance: true };
 test("client preview upgrade retires redundant type and view settings while retaining links and signed history", async () => {
   const store = new BackOfficeStore(await openSqlite(":memory:"));
   try {
-    const model = defaultBackOfficeModel(); model.templateVersion = 6;
+    const model = defaultBackOfficeModel(6);
     const clients = model.objects.find(object => object.id === "clients")!;
     clients.fields.push(BackOfficeFieldSchema.parse({ id: "clientType", label: "Client type", type: "select", protected: true, options: ["Organisation", "Individual"] }));
     clients.fields.push(BackOfficeFieldSchema.parse({ id: "firmReference", label: "Firm reference", type: "text" }));
@@ -34,10 +34,9 @@ test("client preview upgrade retires redundant type and view settings while reta
 });
 
 test("the starter needs only a person or organisation link and preserves a firm's custom client type", () => {
-  const current = defaultBackOfficeModel(), clients = current.objects.find(object => object.id === "clients")!;
+  const current = defaultBackOfficeModel(6), clients = current.objects.find(object => object.id === "clients")!;
   expect(clients.fields.filter(field => field.type === "relation").map(field => field.target)).toEqual(["companies", "people"]);
   expect(clients.fields.some(field => field.id === "clientType")).toBe(false);
-  current.templateVersion = 6;
   clients.fields.push(BackOfficeFieldSchema.parse({ id: "clientType", label: "Firm category", type: "select", options: ["Strategic", "Standard"] }));
   const next = upgradeBackOfficeModel(current);
   expect(next.objects.find(object => object.id === "clients")?.fields.find(field => field.id === "clientType")?.label).toBe("Firm category");

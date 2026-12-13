@@ -7,8 +7,7 @@ import { everyRecord } from "./record-query.test-support.js";
 const stores: BackOfficeStore[] = [];
 afterEach(() => { for (const store of stores.splice(0)) store.close(); });
 function legacyModel() {
-  const model = defaultBackOfficeModel();
-  model.templateVersion = 4;
+  const model = defaultBackOfficeModel(4);
   for (const object of model.objects) {
     if (object.id === "companies") {
       object.label = "Company"; object.plural = "Companies"; object.icon = "company";

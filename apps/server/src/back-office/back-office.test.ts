@@ -700,8 +700,7 @@ test("conflict review combines queued field edits and discarding leaves unrelate
 test("preview template migration removes provider fields while preserving import identity and firm fields", async () => {
   const store = await database();
   const record = add(store, "companies", "Legacy company");
-  const legacyModel = store.model("local");
-  legacyModel.templateVersion = 2;
+  const legacyModel = { ...defaultBackOfficeModel(2), revision: store.model("local").revision };
   const company = legacyModel.objects.find(
     (object) => object.id === "companies",
   )!;

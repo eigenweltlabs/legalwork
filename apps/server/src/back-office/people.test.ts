@@ -20,7 +20,7 @@ test("People Type is an editable select and new records have explicit active/ext
 
 test("the preview upgrade enables Active without assigning a guessed person type or rewriting old identities", async () => {
   const store = new BackOfficeStore(await openSqlite(":memory:")); stores.push(store);
-  const model = defaultBackOfficeModel(); model.templateVersion = 5;
+  const model = defaultBackOfficeModel(5);
   model.objects.find(object => object.id === "people")!.fields = model.objects.find(object => object.id === "people")!.fields.filter(field => !["active", "personType"].includes(field.id));
   const person = BackOfficeRecordSchema.parse({ id: crypto.randomUUID(), objectId: "people", values: { name: "Existing person", email: "person@example.test" }, revision: 1, schemaRevision: 1, ownerId: actor.userId, createdAt: "2026-11-08T09:00:00Z", updatedAt: "2026-11-08T09:00:00Z", archivedAt: null });
   store.transaction(() => {

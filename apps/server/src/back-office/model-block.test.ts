@@ -1,0 +1,129 @@
+import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { openSqlite } from "../runtime-db.js";
+import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
+import { BackOfficeStore } from "./store.js";
+import {
+  BACK_OFFICE_BUILT_IN_SINCE, BACK_OFFICE_TEMPLATE, BackOfficeFieldSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, assertModelChange,
+  backOfficeModelBlock, builtInBackOfficeObject, defaultBackOfficeModel, upgradeBackOfficeModel, type BackOfficeActor, type BackOfficeModel,
+} from "./schema.js";
+
+// A type a firm made (through the agent's model tool or the API) under the id of a built-in type a later template brings.
+const editor: BackOfficeActor = { userId: "lawyer", model: false, edit: true, finance: false };
+const stores: BackOfficeStore[] = [];
+afterEach(() => { for (const store of stores.splice(0)) store.close(); });
+
+const ownType = (id: string, plural: string, fields: unknown[] = []) => BackOfficeObjectSchema.parse({ id, label: plural, plural,
+  fields: [{ id: "name", label: "Name", type: "text", required: true, protected: true }, ...fields] });
+const withOwn = (model: BackOfficeModel, ...objects: ReturnType<typeof ownType>[]): BackOfficeModel => ({ ...model, objects: [...model.objects, ...objects] });
+
+// An ordinary firm's model at a template: the shipped one with a field and a type of its own.
+const ordinary = (version: number): BackOfficeModel => {
+  const shipped = defaultBackOfficeModel(version);
+  return { ...shipped, revision: 7, objects: [...shipped.objects.map(object => object.id !== "matters" ? object
+    : { ...object, fields: [...object.fields, BackOfficeFieldSchema.parse({ id: "custom_court", label: "Court", type: "text" })] }),
+  { ...shipped.objects[0], id: "custom_00000000-0000-4000-8000-000000000001", label: "Expert", plural: "Experts", protected: false, fields: shipped.objects[0].fields.filter(field => field.id === "name") }] };
+};
+
+test("the built-in types of templates 9 and later are named by the template that brings each", () => {
+  for (const [id, version] of Object.entries(BACK_OFFICE_BUILT_IN_SINCE)) {
+    expect(defaultBackOfficeModel(version).objects.some(object => object.id === id)).toBe(true);
+    expect(defaultBackOfficeModel(version - 1).objects.some(object => object.id === id)).toBe(false);
+  }
+  const ids = (version: number) => new Set(defaultBackOfficeModel(version).objects.map(object => object.id));
+  for (let version = 9; version <= BACK_OFFICE_TEMPLATE; version++)
+    expect([...ids(version)].filter(id => !ids(version - 1).has(id)).every(id => BACK_OFFICE_BUILT_IN_SINCE[id] === version)).toBe(true);
+});
+
+test("an ordinary model at templates 8 to 11 upgrades to 12 exactly as before", () => {
+  // sha256 of the upgrade's result by the code before upgrades stopped at a firm's own type.
+  const before: Record<number, string> = {
+    8: "e2374c0c591064f1a709081f1f089f4b57b412b13009959d62922cb01c11c0fe",
+    9: "af6b452a39b334f0a19ed75e2e1b9b720138674637a2c0f48f87c8d131a4f920",
+    10: "927a805c690d4d5b174028283bdc86bccea0358a78114d73349c4a1c42c3d970",
+    11: "b55e196ec5ee47f6970b21113e23da74178ae5c40ce29c97cc0798a6dcc354e0",
+  };
+  for (const version of [8, 9, 10, 11]) {
+    const model = ordinary(version);
+    expect(backOfficeModelBlock(model)).toBeNull();
+    const upgraded = upgradeBackOfficeModel(model);
+    expect(upgraded.templateVersion).toBe(12);
+    expect(createHash("sha256").update(JSON.stringify(upgraded)).digest("hex")).toBe(before[version]);
+  }
+});
+
+test("a firm's own notes at template 11 hold the upgrade back without an error, with harmless fields or a clashing one", () => {
+  for (const fields of [[{ id: "author", label: "Author", type: "text" }], [{ id: "project", label: "Project", type: "text" }]]) {
+    const model = withOwn(ordinary(11), ownType("notes", "Notizen", fields));
+    expect(upgradeBackOfficeModel(model)).toBe(model);
+    expect(backOfficeModelBlock(model)).toEqual({ objectId: "notes", label: "Notizen", plural: "Notizen", templateVersion: 12 });
+    expect(builtInBackOfficeObject(model, "notes")).toBeUndefined();
+    expect(builtInBackOfficeObject(model, "tasks")?.id).toBe("tasks");
+  }
+});
+
+test("a firm's own tasks at template 9 keep the model at 9 and the firm without built-in tasks", () => {
+  const model = withOwn(ordinary(9), ownType("tasks", "To-dos"));
+  expect(upgradeBackOfficeModel(model)).toBe(model);
+  expect(backOfficeModelBlock(model)?.templateVersion).toBe(10);
+  expect(builtInBackOfficeObject(model, "tasks")).toBeUndefined();
+  expect(builtInBackOfficeObject(model, "projects")?.id).toBe("projects");
+});
+
+test("a firm's own calendar entries at template 8 let the upgrade reach 10, not 11; once it is gone the next upgrade reaches 12", () => {
+  const model = withOwn(ordinary(8), ownType("calendarEntries", "Termine"));
+  const ten = upgradeBackOfficeModel(model);
+  expect(ten.templateVersion).toBe(10);
+  expect(ten.objects.find(object => object.id === "calendarEntries")).toEqual(model.objects.find(object => object.id === "calendarEntries"));
+  expect(builtInBackOfficeObject(ten, "tasks")?.id).toBe("tasks");
+  expect(builtInBackOfficeObject(ten, "calendarEntries")).toBeUndefined();
+  expect(upgradeBackOfficeModel(ten)).toBe(ten);
+  const deleted = { ...ten, objects: ten.objects.filter(object => object.id !== "calendarEntries") };
+  expect(() => assertModelChange(ten, deleted)).not.toThrow();
+  const twelve = upgradeBackOfficeModel(deleted);
+  expect(twelve.templateVersion).toBe(12);
+  expect(builtInBackOfficeObject(twelve, "calendarEntries")?.fields.some(field => field.id === "ical")).toBe(true);
+  expect(backOfficeModelBlock(twelve)).toBeNull();
+});
+
+test("a model change may not add a type under a built-in type's id; another id, or one the model has, is fine", () => {
+  const nine = ordinary(9);
+  for (const id of ["tasks", "notes", "reviewRuns"])
+    expect(() => assertModelChange(nine, withOwn(nine, ownType(id, "Mine")))).toThrow(`LegalWork keeps the ID “${id}”`);
+  // The id of a type from before template 9 too, when the model lacks it.
+  const lacking = { ...nine, objects: nine.objects.filter(object => object.id !== "invoices") };
+  expect(() => assertModelChange(lacking, withOwn(lacking, ownType("invoices", "Rechnungen")))).toThrow("LegalWork keeps the ID “invoices”");
+  for (const id of ["custom_7c2f9a40-5d1e-4b8a-9f3c-2e6d8b1a0c55", "experts"])
+    expect(() => assertModelChange(nine, withOwn(nine, ownType(id, "Mine")))).not.toThrow();
+  // Saved again with a firm's own type that has the id already: unchanged in that respect.
+  const blocked = withOwn(nine, ownType("tasks", "To-dos"));
+  expect(() => assertModelChange(blocked, { ...blocked, objects: blocked.objects.map(object => object.id === "matters" ? { ...object, label: "Akte" } : object) })).not.toThrow();
+  // The built-in types arrive with an upgrade.
+  for (const version of [8, 9, 10, 11]) expect(() => assertModelChange(ordinary(version), upgradeBackOfficeModel(ordinary(version)))).not.toThrow();
+});
+
+test("a computer keeps a blocked firm's model as received and its records syncing, and refuses a new type under a built-in id here", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  const model = withOwn(ordinary(11), ownType("notes", "Notizen", [{ id: "project", label: "Project", type: "text" }]));
+  const at = new Date(0).toISOString();
+  const record = (objectId: string, values: Record<string, string>) => BackOfficeRecordSchema.parse({ id: crypto.randomUUID(), objectId, values, revision: 1,
+    schemaRevision: model.revision, ownerId: "colleague", access: "org", members: [], archivedAt: null, createdAt: at, updatedAt: at });
+  const matter = record("matters", { name: "Meier ./. Schulz" }), note = record("notes", { name: "Telefonat", project: "Akte 12" });
+  store.receive("firm", { protocol: 1, model, records: [matter, note], views: [], cursor: 1, accepted: [], conflicts: [] }, editor);
+  expect(store.model("firm")).toEqual(model);
+  expect(store.raw("firm", note.id)?.values).toEqual(note.values);
+  // The firm's other records keep coming.
+  const client = record("clients", { name: "Meier GmbH" });
+  store.receive("firm", { protocol: 1, model, records: [matter, note, client], views: [], cursor: 2, accepted: [], conflicts: [] }, editor);
+  expect(store.raw("firm", client.id)?.values.name).toBe("Meier GmbH");
+  expect(store.model("firm")).toEqual(model);
+  // A new type under a built-in id is refused, also when the change claims a later template; a type of the firm's own is not.
+  const admin = { ...editor, model: true };
+  const reviews = { ...withOwn(model, ownType("reviews", "Prüfungen")), templateVersion: 12 };
+  expect(() => store.saveModel("firm", admin, reviews, model.revision)).toThrow("LegalWork keeps the ID “reviews”");
+  expect(store.previewModel("firm", admin, reviews, model.revision).errors.join(" ")).toContain("LegalWork keeps the ID “reviews”");
+  const saved = store.saveModel("firm", admin, withOwn(model, ownType("custom_5b1e0f7a-2c4d-4e8f-9a1b-3c5d7e9f0a12", "Gutachten")), model.revision);
+  expect(saved.templateVersion).toBe(11);
+  expect(saved.objects.find(object => object.id === "notes")).toEqual(model.objects.find(object => object.id === "notes"));
+});
