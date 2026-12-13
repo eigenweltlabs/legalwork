@@ -9,6 +9,25 @@ afterEach(async () => { for (const runtime of runtimes.splice(0)) await runtime.
 async function pluginRuntime(directory?: string) { const runtime = nativePluginTestRuntime(directory); runtimes.push(runtime); await runtime.start(LegalWorkCapabilitiesKnowledge); return runtime; }
 
 describe("LegalWork capabilities knowledge plugin", () => {
+  test("leaves OpenCode instructions, discovery and native tool help intact", async () => {
+    const plugin = await pluginRuntime();
+    const event = {
+      agent: "legalwork", sessionID: "test",
+      system: [{ type: "text", text: "# Code Mode\nUse search({query})\n## Available tools\n\n- legalwork_task_get (1 tool, none shown)\n\n<env>\n  Working directory: /project\n  Workspace root folder: /project\n</env>" }],
+      tools: {
+        edit: {
+          description: "Edit the contents of a file by finding exact text.",
+          input: { type: "object", properties: { path: { type: "string", description: "Path to the target file" } } },
+        },
+      },
+    };
+    const original = structuredClone(event);
+    for (const hook of ["context", "generate"]) {
+      await plugin.hook("session", hook, event);
+      expect(event).toEqual(original);
+    }
+  });
+
   test("keeps product how-to in the bundled help skill, out of the system prompt", async () => {
     const plugin = await pluginRuntime();
     const output: { system: Array<{ text: string }> } = { system: [] };

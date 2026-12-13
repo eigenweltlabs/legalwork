@@ -98,8 +98,14 @@ JSON spacing, and all other initial message content including reminders.
 This keeps the fixed-cost figure comparable across revisions. It excludes
 transport metadata and provider-specific formatting. Real messages, firm
 instructions, custom tools, account details and open files can change the
-total. The engine test also checks catalog contents and character budgets
-without a tokenizer dependency.
+total.
+
+The 6,000-token target applies to the whole request. Both fixtures currently
+exceed it with OpenCode's full catalog and native help. Keep that result
+visible when reporting measurements. The engine test checks that OpenCode's
+instructions, built-in skills and tool help reach the model. LegalWork limits
+its own base prompt separately in `legalwork-runtime-config.test.ts` and
+loads detailed procedures from skills.
 
 ## Model API verification
 

@@ -1,4 +1,3 @@
-import { agentSkillRoutes } from "./agent-skill-routes.js";
 import { permissionAction } from "./agent-sandbox/permissions.js";
 import { CORE_OPENCODE_FILES } from "./core-skills.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
@@ -380,16 +379,15 @@ describe("legalwork runtime config files", () => {
       expect(coreSkill(name)).toContain('view="proposed"');
       expect(coreSkill(name)).toContain('search=""');
     }
-    expect(Object.keys(agentSkillRoutes).length).toBeGreaterThan(12);
-    for (const name of Object.keys(agentSkillRoutes)) {
+    for (const name of ["legalwork-help", "start-tabular-review", "legalwork-documents", "docx-edit"]) {
       expect(system).toContain(name);
       expect(coreSkill(name), name).toBeDefined();
     }
-    // Budget: detailed procedures belong in skills, tool descriptions or reminders, not in every request.
-    expect(LEGALWORK_AGENT_PROMPT.length).toBeLessThan(5_500);
-    expect(parsed.permissions).toEqual(expect.arrayContaining([
-      { action: "skill", resource: "opencode", effect: "deny" }, { action: "skill", resource: "report", effect: "deny" },
-    ]));
+    // Budget only the app-owned base prompt. The engine provides its own catalog.
+    expect(LEGALWORK_AGENT_PROMPT.length).toBeLessThan(4_000);
+    for (const resource of ["opencode", "report"]) {
+      expect(parsed.permissions).not.toContainEqual({ action: "skill", resource, effect: "deny" });
+    }
     expect(parsed.agents?.reviewer?.model).toMatchObject({ providerID: "opencode", model: "big-pickle" });
 
     const common = await readConfigurationFile(legalworkRuntimeConfigFilePath(config));

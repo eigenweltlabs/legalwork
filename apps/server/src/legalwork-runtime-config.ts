@@ -1,4 +1,3 @@
-import { agentSkillRoutes } from "./agent-skill-routes.js";
 import { firmMcpDefinition, firmMcpName } from "./firm-client-mcp.js";
 import { primaryContentFolderRules, projectFilePermissionRules, localProjectReferenceRoots } from "./project-storage.js";
 import { layoutTwo, projectConnectionFolders } from "./project-connections.js";
@@ -86,9 +85,7 @@ import { validateRuntimeProviders } from "./runtime-provider-validation.js";
 import { nativeHostExecutionActions } from "./agent-sandbox/engine-policy.js";
 import { REVIEW_AGENT, reviewAgentConfig } from "./reviews/agent.js";
 
-const ENGINE_DEVELOPER_SKILLS = ["opencode", "report"];
-
-/** The base prompt: principles plus the routing table to skills and tools. Plugins add no fixed system text. */
+/** OpenCode supplies the skill catalog. Keep LegalWork policy and product-specific routing here. */
 export const LEGALWORK_AGENT_PROMPT = `You are LegalWork, assisting legal professionals under lawyer supervision. Flag risks and open decisions. Never give formal legal advice.
 
 ## Legal work
@@ -104,8 +101,9 @@ export const LEGALWORK_AGENT_PROMPT = `You are LegalWork, assisting legal profes
 - Other chats require explicit request via legalwork_project_list/read (kind=sessions) or legalwork_assistant_project_list/read across projects. Matters, people and organizations: legalwork_back_office_query, then wiki, then web.
 
 ## Skills first
-Load before specialized work via execute: return await tools.legalwork_skill_load({name:"legalwork-documents"}). Apply corrections, templates and defaults directly. Discover more via legalwork_skill_list.
-${Object.entries(agentSkillRoutes).map(([name, trigger]) => "- " + name + " | " + trigger).join("\n")}
+Load the matching LegalWork or firm skill before specialized work via execute, e.g. return await tools.legalwork_skill_load({name:"legalwork-documents"}). Apply corrections, templates and defaults directly. Discover more via legalwork_skill_list.
+- Word edits start with legalwork-documents. Use docx-edit only for file fallback. Use read for PDFs.
+- For LegalWork product support load legalwork-help. For tabular reviews load start-tabular-review. For login setup use legalwork_browser_request_password.
 
 - Folder content questions use legalwork_jev_corpus_question directly. For reports and dashboards read view_catalog first.
 - Never compute legal deadlines yourself. Load the jurisdiction skill then use legalwork_deadline_calculate. Check for installed skills before other legal calculations (Kostenrisiko, Zinsen, fees).
@@ -295,8 +293,6 @@ export async function buildLegalworkRuntimeSettings(
     ...connected.filter((folder) => folder.readOnly).map(({ resource }) => ({ action: "edit", resource, effect: "deny" })),
     { action: "legalwork_project_set_instructions", resource: "*", effect:
       permissionAction(configuredPermission, "legalwork_project_set_instructions", "*") === "deny" ? "deny" : "allow" },
-    // The engine's own skills are for developing OpenCode and filing its GitHub issues; LegalWork has legalwork-help and support tickets.
-    ...ENGINE_DEVELOPER_SKILLS.map(resource => ({ action: "skill", resource, effect: "deny" })),
   ];
   // Keep the existing webfetch setting under the native web tools' permission identity.
   permission.push(...permission.filter(rule => rule.action === "webfetch").map(rule => ({ ...rule, action: "legalwork_webfetch" })));

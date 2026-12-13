@@ -252,12 +252,18 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
     const initialSystem = initial.messages.find(message => message.role === "system")?.content;
     expect(initialSystem).toContain("legalwork_skill_load");
     expect(initialSystem).toContain("Synthetic cache regression skill");
-    expect(initialSystem).toContain("inapp_docx_*");
-    expect(initialSystem).not.toContain("legalwork_task_get (1 tool, none shown)");
-    expect(initialSystem).not.toContain("<available_skills>");
-    // Fast regression guards even where the optional o200k counter is absent.
-    expect(JSON.stringify(initial.tools).length).toBeLessThan(11_500);
-    expect(JSON.stringify(initial.messages).length).toBeLessThan(desktop ? 14_500 : 11_500);
+    // Verify that the native catalog, discovery instructions and tool help reach the provider.
+    expect(initialSystem).toContain("legalwork_task_get (1 tool, none shown)");
+    expect(initialSystem).toContain("<available_skills>");
+    expect(initialSystem).toContain("<id>legalwork-documents</id>");
+    expect(initialSystem).toContain("<id>opencode</id>");
+    expect(initialSystem).toContain("<id>report</id>");
+    expect(initialSystem).toContain("Do not guess tool names.");
+    const tools = JSON.stringify(initial.tools);
+    expect(tools).toContain("Edit the contents of a file by finding");
+    expect(tools).toContain("Run JavaScript in a confined Code Mode runtime");
+    expect(tools).toContain("File or directory to read");
+    expect(tools).toContain("Images and PDFs are presented directly to the model.");
     if (desktop) {
       expect(JSON.stringify(initial.messages)).toContain("alex@example.test");
       expect(initialSystem).not.toContain("alex@example.test");

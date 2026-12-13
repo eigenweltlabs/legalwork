@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Schema } from "effect";
 import type { Plugin } from "@opencode/plugin";
 import type { Result } from "@opencode/plugin/promise/tool";
 import { constants } from "node:fs";
@@ -21,10 +22,10 @@ export function nativePdfResult(result: PdfResult): Result {
 }
 
 const readArgs = pdfReadOptions.extend({
-  path: z.string(),
-  offset: z.number().int().min(0).optional().describe("Line offset. PDF: zero-based text character. Does not select PDF pages."),
-  limit: z.number().int().min(0).optional().describe("Lines or PDF text characters (default 16000, max 80000)."),
+  offset: z.number().int().min(0).optional(),
+  limit: z.number().int().min(0).optional(),
 });
+const pdfFields = z.toJSONSchema(pdfReadOptions).properties;
 const nativeMediaLimit = z.object({
   _tag: z.literal("Tool.Error"),
   error: z.object({ _tag: z.literal("ReadTool.MediaIngestLimitError"), resource: z.string(), maximumBytes: z.literal(20 * 1024 * 1024) }),
@@ -62,7 +63,6 @@ async function attachPdf(file: Attachment, pages: number[] | undefined, signal: 
 
 export function pdfReading() {
   const models = new Map<string, boolean>();
-  const description = "Read files (line numbers for reference), directories or images. PDF modes combine. Max 1 GiB, 1000 pages, 2M characters. Follow next_offset with same modes/pages. complete covers extraction only. Missing text may be scans. Check page_sources. For uncertainty or errors try another relevant mode before shell. Stop once clear.";
 
   const read = async (file: Attachment | FileSource, options: z.infer<typeof pdfReadOptions> & { offset?: number; limit?: number }, context: OpenCodeContext): Promise<PdfResult> => {
     try {
@@ -175,8 +175,12 @@ export function pdfReading() {
         if (!original) return;
         editor.update(original.id, tool => {
           const execute = tool.execute;
-          tool.description = description;
-          tool.input = z.toJSONSchema(readArgs);
+          // Preserve the native reader's help, constraints and fields. Only add
+          // LegalWork's PDF options. A future native field takes precedence.
+          const native = Schema.isSchema(tool.input) ? Schema.toJsonSchemaDocument(tool.input).schema : tool.input;
+          const fields = "properties" in native ? native.properties : undefined;
+          if (!fields || typeof fields !== "object" || Object.keys(pdfReadOptions.shape).some(key => Object.hasOwn(fields, key))) return;
+          tool.input = { ...native, properties: { ...fields, ...pdfFields } };
           // Native text/directory results and PDF extraction envelopes are both retained truthfully.
           tool.output = z.toJSONSchema(z.json());
           tool.execute = async (input, call) => {
