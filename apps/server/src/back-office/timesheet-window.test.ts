@@ -134,6 +134,18 @@ test("a windowed read parses only its own entries and searches indexes", async (
   }
 });
 
+test("a window keeps the whole read's order by id, also for characters beyond the Basic Multilingual Plane", async () => {
+  const { store, record } = await fixture();
+  const template = record(owner, "2026-03-02");
+  store.transaction(() => {
+    for (const id of ["\u{1F600}", "\uFFFD", "z", "\u00E9"])
+      writeTimeDocument(store, "local", { kind: "entry", id, value: { ...template, id, groupId: undefined } });
+  }, { actor: owner, action: "test.entries" });
+  const window = { from: "2026-03-01", to: "2026-03-31" }, whole = readTimesheet(store, "local", owner, people);
+  expect(whole.entries.map(entry => entry.id).slice(-4)).toEqual(["z", "\u00E9", "\uFFFD", "\u{1F600}"]);
+  expect(readTimesheet(store, "local", owner, people, [], false, undefined, window)).toEqual(cut(whole, window));
+});
+
 test("a read of bookings answers their entries on any date, from the group and suggestion indexes", async () => {
   const { store, run, record, client, matter } = await fixture();
   const entry = (date: string): TimeDraft => ({ date, clientId: client.id, matterId: matter.id, activity: "RES",

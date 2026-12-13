@@ -204,7 +204,8 @@ function windowDocuments(store: BackOfficeStore, scope: string, actor: BackOffic
       AND json_extract(data,'$.kind') IN ('adjustment','policy','template','product','invoice')`, [scope]),
     ...(draft ? [draft] : []),
     ...entries.values(),
-  ].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  // SQLite's order: by UTF-8 bytes.
+  ].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
 }
 
 export function legacyServiceDate(values: BackOfficeRecord["values"]) {
