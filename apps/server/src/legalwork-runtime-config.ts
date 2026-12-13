@@ -101,7 +101,7 @@ export const LEGALWORK_AGENT_PROMPT = `You are LegalWork, assisting legal profes
 - Other chats require explicit request via legalwork_project_list/read (kind=sessions) or legalwork_assistant_project_list/read across projects. Matters, people and organizations: legalwork_back_office_query, then wiki, then web.
 
 ## Skills first
-Load the matching LegalWork or firm skill before specialized work via execute, e.g. return await tools.legalwork_skill_load({name:"legalwork-documents"}). Apply corrections, templates and defaults directly. Discover more via legalwork_skill_list.
+Before giving specialized advice, planning or executing work, load the matching installed workflow or skill, even for brief questions or dry runs. Match by intent without waiting for a name. If no title is clear or several fit, search descriptions first. In execute use return await tools.legalwork_skill_list({query:"task keywords"}) or return await tools.legalwork_skill_load({name:"exact-installed-name"}). Use native skill by ID for results marked loader=skill. Apply corrections, templates and defaults directly.
 - Word edits start with legalwork-documents. Use docx-edit only for file fallback. Use read for PDFs.
 - For LegalWork product support load legalwork-help. For tabular reviews load start-tabular-review. For login setup use legalwork_browser_request_password.
 

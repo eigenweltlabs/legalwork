@@ -1,4 +1,6 @@
 import { Plugin } from "@opencode/plugin";
+import { registerLegalWorkCatalog } from "./legalwork-catalog.js";
+import { searchSkills } from "./skill-search.js";
 import { nativeTool, nativeToolSignal, nativeObjectOutput } from "./native-tool.js";
 import { SkillLessonInputSchema } from "../skill-lesson-schema.js";
 import { researchExperienceAction } from "../research-experience-schema.js";
@@ -69,7 +71,9 @@ const createArgs = z.object({
     .describe("Replace an existing skill of the same name. Defaults to false — an existing name is reported back instead."),
 });
 
-const listArgs = z.object({});
+const listArgs = z.object({
+  query: z.string().trim().min(1).max(256).optional().describe("Keywords from the task or a skill title. Returns up to five relevant descriptions. Omit for the full library."),
+});
 const packageEntry = z.object({ name: z.string(), directory: z.string(), files: z.array(z.object({ path: z.string(), size: z.number() })) }).passthrough();
 const resourceArgs = z.object({
   name: z.string().min(1).describe("Exact name from a workflow or skill loaded in this chat with legalwork_skill_load."),
@@ -156,6 +160,7 @@ async function attachResources(
   return { attached, warnings };
 }
 export default Plugin.define({id:"legalwork.skills",async setup(ctx){
+const advertised = await registerLegalWorkCatalog(ctx);
 const loaded = new Map<string, Map<string, z.infer<typeof packageEntry>>>();
 function sessionKey(workspace: string, context: OpenCodeContext) {
     if (!context.sessionID || !context.ask) throw new Error("Skill resources require a chat identity and permission checks.");
@@ -281,9 +286,10 @@ async execute(rawArgs: unknown, context: OpenCodeContext) {
         }
       }}));
 editor.add(nativeTool(ctx,{name:"legalwork_skill_list", outputSchema: nativeObjectOutput(z.object({ok:z.literal(true),skills:z.array(z.object({name:z.string(),description:z.string(),kind:z.string(),scope:z.string().optional()}).passthrough()),workflows:z.array(z.object({name:z.string(),description:z.string(),kind:z.string(),scope:z.string().optional()}).passthrough())}).passthrough()),description:
-        "List the skills and workflows installed in this LegalWork workspace, including the firm's shared library. Use before creating one to avoid duplicating an existing skill or workflow, or when the user asks what skills/workflows they have.",
+        "Search installed skill and workflow descriptions by task keywords. Use query to identify the best match before loading it. Omit query to list everything or check for duplicates before creating one.",
 schema: listArgs,
-async execute(_rawArgs: unknown, context: OpenCodeContext) {
+async execute(raw: unknown, context: OpenCodeContext) {
+        const { query } = listArgs.parse(raw);
         try {
           const workspaceId = await resolveWorkspaceId(context);
           const result = await requestJson(`/workspace/${encodeURIComponent(workspaceId)}/skills?includeGlobal=true`, { context });
@@ -301,6 +307,18 @@ async execute(_rawArgs: unknown, context: OpenCodeContext) {
                 ]
               : [],
           );
+          if (query) {
+            const visible = advertised(context.sessionID ?? "");
+            const indexed = new Map(entries.map(entry => [entry.name, entry]));
+            const candidates = Array.from(visible ?? [], ([name, description]) => {
+              const installed = indexed.get(name);
+              // Native-only file packages can still be selected by exact ID.
+              return installed ?? { name, description, kind: name.startsWith("workflow-") ? "workflow" : "skill", loader: "skill" };
+            });
+            const matches = searchSkills(candidates, query);
+            return JSON.stringify({ ok: true, skills: matches.filter(item => item.kind === "skill"),
+              workflows: matches.filter(item => item.kind === "workflow") });
+          }
           return JSON.stringify(
             {
               ok: true,

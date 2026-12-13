@@ -51,62 +51,105 @@ function compactTools(text: string, tools: ReadonlySet<string>) {
 const skillHeader = "<available_skills>\n";
 const skillFooter = "</available_skills>";
 
-function compactSkills(text: string, skills: ReadonlyMap<string, string>) {
+export type CatalogSkill = { description: string; bundled: boolean };
+type Visible = Map<string, string>;
+
+function compactSkills(text: string, skills: ReadonlyMap<string, CatalogSkill>, visible: Visible) {
   const header = text.indexOf(skillHeader);
   const start = header + skillHeader.length;
   const end = text.indexOf(skillFooter, start);
   if (header < 0 || end < 0 || !text.slice(0, header).includes(skillIntro)) return text;
 
   const hints: string[] = [];
+  const titles: string[] = [];
   const remaining = text.slice(start, end).replace(
     /^  <skill>\n    <id>([\w.-]+)<\/id>\n    <name>\1<\/name>\n    <description>([^<\n]*)<\/description>\n  <\/skill>\n/gm,
     (entry, id: string, description: string) => {
-      if (!Object.hasOwn(routes, id) || skills.get(id) !== description) return entry;
-      hints.push(id + ": " + routes[id]);
+      const match = skills.get(id);
+      if (!match || match.description !== description) return entry;
+      visible.set(id, description);
+      if (match.bundled && Object.hasOwn(routes, id)) hints.push(id + ": " + routes[id]);
+      else titles.push(id);
       return "";
     },
   );
-  if (!hints.length) return text;
+  if (!hints.length && !titles.length) return text;
+  if (titles.length) hints.push("Installed skills and workflows: " + titles.join(", "));
   return text.slice(0, start) + remaining + skillFooter + "\nLegalWork skills via legalwork_skill_load\n" +
     hints.join("\n") + text.slice(end + skillFooter.length);
 }
 
-// Leave built-in help, signatures, third-party entries and unknown formats
-// verbatim. The engine's registry, schemas and permissions are never edited.
-export function compactLegalWorkCatalog(text: string, tools: ReadonlySet<string>, skills: ReadonlyMap<string, string>) {
-  if (text.startsWith("# Code Mode\n")) return compactSkills(compactTools(text, tools), skills);
-  return text.startsWith(skillIntro) ? compactSkills(text, skills) : text;
+// Leave built-in help, native skills, MCP namespaces, inline signatures and
+// unfamiliar formats verbatim. Never edit the registry or the user's files.
+export function compactLegalWorkCatalog(text: string, tools: ReadonlySet<string>, skills: ReadonlyMap<string, CatalogSkill>, visible: Visible = new Map()) {
+  if (text.startsWith("# Code Mode\n")) return compactSkills(compactTools(text, tools), skills, visible);
+  return text.startsWith(skillIntro) ? compactSkills(text, skills, visible) : text;
 }
 
-export function bundledSkill(skill: { id: string; name: string; path?: string }) {
-  return skill.id === skill.name && Object.hasOwn(routes, skill.id) &&
-    skill.path?.replaceAll("\\", "/").endsWith("/capability-library/.opencode/skills/" + skill.id + "/SKILL.md");
+export function catalogSkill(skill: { id: string; name: string; path?: string; description?: string; autoinvoke?: boolean }): CatalogSkill | undefined {
+  if (skill.id !== skill.name || !skill.description || skill.autoinvoke === false ||
+      skill.id === "opencode" || skill.id === "report") return;
+  const path = skill.path?.replaceAll("\\", "/");
+  // Only local installed packages. A plugin supplying a similarly named skill
+  // or a native ID that differs from the name retains its own advertisement.
+  if (!path || !/(?:^|\/)(?:skills|Skills)\/.+\/SKILL\.md$/.test(path) || path.includes("://")) return;
+  return { description: skill.description, bundled: path.endsWith("/capability-library/.opencode/skills/" + skill.id + "/SKILL.md") };
 }
+
+// A Code Mode refresh is a chronological system message, separate from the
+// initial catalog. Only shorten the same LegalWork rows on the outgoing copy.
+const changeHeader = "The Code Mode tool catalog has changed. This catalog supersedes the previous Code Mode tool catalog.\n\n";
+export function compactCatalogUpdate(text: string, tools: ReadonlySet<string>) {
+  if (!text.startsWith(changeHeader + "# Code Mode\n")) return text;
+  const catalog = text.slice(changeHeader.length);
+  // A refresh can end at the last tool instead of continuing with skills.
+  return changeHeader + compactTools(catalog + "\n\n", tools).slice(0, -2);
+}
+
 
 export async function registerLegalWorkCatalog(ctx: Plugin.Context) {
   const tools = bundledTools.get(ctx) ?? new Set<string>();
-  // The skill editor can run before configured files are resolved. Read the
-  // final catalog once per load and invalidate on a native skill refresh.
-  let loaded: Promise<Map<string, string>> | undefined;
-  await ctx.skill.transform(() => { loaded = undefined; });
+  // Search only entries the engine actually advertised to this session.
+  // Keep description references, never the contents of skill files.
+  const advertised = new Map<string, Visible>();
+  let loaded: Promise<Map<string, CatalogSkill>> | undefined;
+  await ctx.skill.transform(() => { loaded = undefined; advertised.clear(); });
   const readSkills = async () => {
-    const skills = new Map<string, string>();
+    const skills = new Map<string, CatalogSkill>();
     const { data } = await ctx.skill.list();
     for (const skill of data) {
-      if (skill.description && bundledSkill(skill)) skills.set(skill.id, skill.description);
+      const item = catalogSkill(skill);
+      if (item) skills.set(skill.id, item);
     }
     return skills;
   };
   await registerModelContext(ctx, async event => {
     if (event.agent !== "legalwork") return;
     const skills = await (loaded ??= readSkills()).catch(() => {
-      // Keep every skill visible if discovery fails and retry next time.
       loaded = undefined;
-      return new Map<string, string>();
+      return new Map<string, CatalogSkill>();
     });
+    const visible: Visible = new Map();
     event.system = event.system.map(part => {
-      const text = compactLegalWorkCatalog(part.text, tools, skills);
+      const text = compactLegalWorkCatalog(part.text, tools, skills, visible);
       return text === part.text ? part : { ...part, text };
     });
+    event.messages = event.messages.map(message => {
+      if (message.role !== "system") return message;
+      const content = message.content.map(part => {
+        if (part.type !== "text") return part;
+        const text = compactCatalogUpdate(part.text, tools);
+        return text === part.text ? part : { ...part, text };
+      });
+      return { ...message, content };
+    });
+
+    advertised.delete(event.sessionID);
+    if (advertised.size >= 128) {
+      const oldest = advertised.keys().next().value;
+      if (oldest) advertised.delete(oldest);
+    }
+    advertised.set(event.sessionID, visible);
   });
+  return (sessionID: string) => advertised.get(sessionID);
 }

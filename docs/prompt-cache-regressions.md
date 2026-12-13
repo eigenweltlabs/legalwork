@@ -105,7 +105,11 @@ exceed it. Report the full result including cache reads and writes for live
 requests. The engine test checks that OpenCode's instructions, built-in skills
 and tool help reach the model. LegalWork groups its own tool listings by
 searchable prefix and shortens the descriptions of its bundled skills.
-Project overrides and third-party entries retain their full descriptions.
+Installed local skills and workflows keep their exact names in the prompt.
+Use `legalwork_skill_list({query: "task keywords"})` to retrieve up to five
+matching descriptions, then load the selected skill. A call without a query
+still returns the full library. Native built-ins, MCP entries, explicit skill
+selection and unfamiliar catalog formats retain their original behavior.
 The base prompt has a separate limit in `legalwork-runtime-config.test.ts`.
 
 ## Model API verification

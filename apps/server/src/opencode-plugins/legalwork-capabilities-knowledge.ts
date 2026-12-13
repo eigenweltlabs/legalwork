@@ -7,14 +7,12 @@ import { registerBoundedProviderRetries } from "./bounded-provider-retries.js";
  */
 
 import { Plugin } from "@opencode/plugin";
-import { registerLegalWorkCatalog } from "./legalwork-catalog.js";
 import { registerAppStateReminders } from "./native-app-state-reminders.js";
 import { projectPersonalizationPrompt } from "./project-personalization.js";
 
 export default Plugin.define({
   id: "legalwork.capabilities",
   async setup(ctx) {
-    await registerLegalWorkCatalog(ctx);
     const cleanup = await registerAppStateReminders(ctx, {
       topic: "project-prompt",
       read: (_sessionID, directory) => projectPersonalizationPrompt(directory),

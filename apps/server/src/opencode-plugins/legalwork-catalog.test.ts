@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { bundledSkill, compactLegalWorkCatalog } from "./legalwork-catalog.js";
+import { compactCatalogUpdate, catalogSkill, compactLegalWorkCatalog } from "./legalwork-catalog.js";
 
 const tools = new Set(["legalwork_task_get", "legalwork_task_list", "word_edit", "view_custom"]);
-const skills = new Map([["legalwork-documents", "Bundled document instructions"]]);
+const skills = new Map([
+  ["legalwork-documents", { bundled: true, description: "Bundled document instructions" }],
+  ["pdf-tools", { bundled: false, description: "Use the custom team PDF playbook" }],
+  ["workflow-assistant-cite-check", { bundled: false, description: "Verify citations in court filings" }],
+  ["hidden", { bundled: false, description: "Not advertised" }],
+]);
 const compact = (text: string) => compactLegalWorkCatalog(text, tools, skills);
 const code = "# Code Mode\nUse search({query: ...}). Do not guess tool names.\n## Available tools\n\n";
 const intro = "Skills provide specialized instructions and workflows for specific tasks.\nUse the skill tool as documented.\n";
@@ -28,26 +33,38 @@ test("groups only registered, unexpanded LegalWork rows and preserves every othe
   expect(compactLegalWorkCatalog(original, new Set(), skills)).toBe(original);
 });
 
-test("keeps the native skill instructions, built-ins and firm descriptions unchanged", () => {
-  const stock = entry("legalwork-documents", "Bundled document instructions");
-  const other = entry("opencode", "Native") + entry("report", "Native report") + entry("firm", "A custom skill");
-  const original = intro + "<available_skills>\n" + stock + other + "</available_skills>\nOriginal suffix";
-  const result = compact(original);
-  expect(result).toBe(intro + "<available_skills>\n" + other + "</available_skills>\nLegalWork skills via legalwork_skill_load\n" +
-    "legalwork-documents: Word, Excel, PowerPoint, Markdown, templates, redlines and locations\nOriginal suffix");
+test("keeps local titles, uses managed hints only for managed files and preserves native or hidden entries", () => {
+  const bundled = entry("legalwork-documents", "Bundled document instructions");
+  const project = entry("pdf-tools", "Use the custom team PDF playbook");
+  const workflow = entry("workflow-assistant-cite-check", "Verify citations in court filings");
+  const native = entry("opencode", "Native") + entry("report", "Native report") + entry("plugin", "Plugin skill");
+  const list = (body: string) => intro + "<available_skills>\n" + body + "</available_skills>\nOriginal suffix";
+  const original = list(bundled + project + workflow + native);
+  const visible = new Map<string, string>();
+  const result = compactLegalWorkCatalog(original, tools, skills, visible);
+  expect(result).toBe(intro + "<available_skills>\n" + native + "</available_skills>\nLegalWork skills via legalwork_skill_load\n" +
+    "legalwork-documents: Word, Excel, PowerPoint, Markdown, templates, redlines and locations\n" +
+    "Installed skills and workflows: pdf-tools, workflow-assistant-cite-check\nOriginal suffix");
+  expect([...visible.keys()]).toEqual(["legalwork-documents", "pdf-tools", "workflow-assistant-cite-check"]);
   expect(compact(result)).toBe(result);
   expect(compactLegalWorkCatalog(original, tools, new Map())).toBe(original);
-  const replacement = original.replace(stock, entry("legalwork-documents", "Firm override"));
+  const replacement = list(entry("pdf-tools", "Changed after the catalog loaded"));
   expect(compact(replacement)).toBe(replacement);
 });
 
-test("only recognizes the managed bundled skill with its original identity", () => {
-  const skill = { id: "docx-edit", name: "docx-edit", path: "/app/capability-library/.opencode/skills/docx-edit/SKILL.md" };
-  expect(bundledSkill(skill)).toBe(true);
-  expect(bundledSkill({ ...skill, path: skill.path.replaceAll("/", "\\") })).toBe(true);
-  expect(bundledSkill({ ...skill, path: "/matter/.opencode/skills/docx-edit/SKILL.md" })).toBe(false);
-  expect(bundledSkill({ ...skill, name: "custom" })).toBe(false);
+test("recognizes installed paths without applying bundled hints to project overrides", () => {
+  const skill = { id: "docx-edit", name: "docx-edit", description: "Custom", path: "/app/capability-library/.opencode/skills/docx-edit/SKILL.md" };
+  expect(catalogSkill(skill)?.bundled).toBe(true);
+  expect(catalogSkill({ ...skill, path: skill.path.replaceAll("/", "\\") })?.bundled).toBe(true);
+  for (const path of ["/matter/.opencode/skills/docx-edit/SKILL.md", "/shared/opencode/skills/docx-edit/SKILL.md", "/matter/Skills/docx-edit/SKILL.md"]) {
+    expect(catalogSkill({ ...skill, path })?.bundled).toBe(false);
+  }
+  expect(catalogSkill({ ...skill, name: "custom" })).toBeUndefined();
+  expect(catalogSkill({ ...skill, path: "mcp://remote/skills/docx-edit/SKILL.md" })).toBeUndefined();
+  expect(catalogSkill({ ...skill, id: "opencode", name: "opencode" })).toBeUndefined();
+  expect(catalogSkill({ ...skill, autoinvoke: false })).toBeUndefined();
 });
+
 
 test("leaves other text and unknown formats unchanged", () => {
   const row = "- legalwork_task_get (1 tool, none shown)";
@@ -58,4 +75,17 @@ test("leaves other text and unknown formats unchanged", () => {
     code + row + " // new metadata\n\n",
     intro + "<available_skills>\n" + entry("legalwork-documents", "Bundled document instructions"),
   ]) expect(compact(text)).toBe(text);
+});
+
+test("reuses grouping for LegalWork rows at the end of a catalog refresh", () => {
+  const change = "The Code Mode tool catalog has changed. This catalog supersedes the previous Code Mode tool catalog.\n\n";
+  const first = "- legalwork_task_get (1 tool, none shown)";
+  const other = "- opencode (5 tools, 1 shown) // Native help";
+  const last = "- word_edit (1 tool, none shown)";
+  const input = change + code + [first, other, last].join("\n");
+  const expected = change + code + "LegalWork tools by prefix: legalwork_task_*, word_*\n" + other;
+  expect(compactCatalogUpdate(input, tools)).toBe(expected);
+  expect(compactCatalogUpdate(expected, tools)).toBe(expected);
+  expect(compactCatalogUpdate("Unknown " + input, tools)).toBe("Unknown " + input);
+  expect(compactCatalogUpdate(input, new Set())).toBe(input);
 });

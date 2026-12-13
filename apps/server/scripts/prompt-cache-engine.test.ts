@@ -251,7 +251,9 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
     const initial = recovered[0].request;
     const initialSystem = initial.messages.find(message => message.role === "system")?.content;
     expect(initialSystem).toContain("legalwork_skill_load");
-    expect(initialSystem).toContain("Synthetic cache regression skill");
+    expect(initialSystem).toContain("cache-fixture");
+    expect(initialSystem).not.toContain("Synthetic cache regression skill");
+    expect(initialSystem).toContain("legalwork_skill_list");
     // Verify that the native catalog, discovery instructions and tool help reach the provider.
     expect(initialSystem).not.toContain("legalwork_task_get (1 tool, none shown)");
     expect(initialSystem).toContain("legalwork_task_*");
