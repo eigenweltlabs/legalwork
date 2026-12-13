@@ -4,7 +4,7 @@ import { signOutBackOffice } from "./back-office/sync.js";
 import { withSignOutSync } from "./signout-sync.js";
 import { scheduleBackOfficeSync, cancelScheduledBackOfficeSync } from "./back-office/sync.js";
 import { syncProjectRecords } from "./back-office/project-records.js";
-import { prepareFormLinks } from "./back-office/native-links.js";
+import { taskFormLinks } from "./back-office/task-links.js";
 import { registerBackOfficeRoutes } from "./back-office/routes.js";
 import { registerAppRoutes } from "./apps/routes.js";
 import { registerAppDataRoutes } from "./apps/data-routes.js";
@@ -4415,11 +4415,10 @@ function createRoutes(
     // An agent filing from a session names it; that link stays on this machine.
     const input = parseTaskCreate(body, workspace.id);
     if (input.projectId) await resolveWorkspace(config, input.projectId);
-    const links = await prepareFormLinks(config, body.backOfficeLinks, "task", input.projectId ?? "");
+    const links = await taskFormLinks(config, body.backOfficeLinks, store.scope);
     const capture = input.id && store.getTask(input.id) ? undefined : await beginTaskObservation(config, ctx, actor.userId);
-    const task = store.createTask(input, actor, undefined, links?.write);
+    const task = store.createTask(input, actor, undefined, links);
     await capture?.(task, "Created task");
-    links?.committed();
     tasksChanged();
     return jsonResponse({ ok: true, task }, 201);
   });

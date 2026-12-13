@@ -7,13 +7,12 @@ export async function nativeRows(
   store: BackOfficeStore,
   scope: string,
   actor: BackOfficeActor,
-  kind: "task" | "deadline",
   archived: boolean,
   projectId: string | null,
 ) {
   const sources = await nativeSources(config);
   const edges = new Map<string, string[]>();
-  for (const edge of visibleNativeLinks(store, { scope, actor }, sources, { kind })) {
+  for (const edge of visibleNativeLinks(store, { scope, actor }, sources, { kind: "deadline" })) {
     const key = JSON.stringify([edge.projectKey, edge.sourceId]);
     edges.set(key, [...(edges.get(key) ?? []), edge.recordId]);
   }
@@ -29,14 +28,14 @@ export async function nativeRows(
     values: BackOfficeRecord["values"],
     calculated = false,
   ) {
-    const source = JSON.stringify([kind === "task" ? "" : workspaceId, id]);
+    const source = JSON.stringify([workspaceId, id]);
     records.push({
       sourceId: id,
       workspaceId,
       calculated,
       record: {
-        id: kind + source,
-        objectId: kind === "task" ? "@tasks" : "@deadlines",
+        id: "deadline" + source,
+        objectId: "@deadlines",
         revision,
         ownerId: "",
         members: [],
@@ -50,58 +49,28 @@ export async function nativeRows(
       },
     });
   }
-  if (kind === "task") {
-    let cursor;
-    do {
-      const page = sources.tasks.listTasks(
-        { limit: 200, cursor, ...(projectId ? { projectId } : {}), ...(archived ? { deleted: "only" } : {}) },
-        sources.org,
-      );
-      for (const task of page.tasks)
-        if (sources.taskVisible(task))
-          row(
-            task.id,
-            task.projectId ?? "",
-            Date.parse(task.updatedAt),
-            task.createdAt,
-            task.updatedAt,
-            task.deletedAt,
-            {
-              name: task.title,
-              description: task.description,
-              status: task.status,
-              priority: String(task.priority),
-              assignee: task.assigneeUserId,
-              due: task.dueDate,
-              tags: task.tags,
-            },
-          );
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor);
-  } else {
-    for (const w of sources.calendarProjects) {
-      if (projectId && projectId !== w.id) continue;
-      for (const item of sources.calendars.list(w.id, archived))
-        if (item.kind === "deadline" && Boolean(item.deletedAt) === archived)
-          row(
-            item.id,
-            w.id,
-            item.revision,
-            item.createdAt,
-            item.updatedAt,
-            item.deletedAt,
-            {
-              name: item.title,
-              description: item.description,
-              status: item.status,
-              due: item.start,
-              zone: item.timeZone,
-              assignee: item.assigneeUserId,
-              reminders: item.reminders.map(String),
-            },
-            item.provenance.kind === "calculated",
-          );
-    }
+  for (const w of sources.calendarProjects) {
+    if (projectId && projectId !== w.id) continue;
+    for (const item of sources.calendars.list(w.id, archived))
+      if (item.kind === "deadline" && Boolean(item.deletedAt) === archived)
+        row(
+          item.id,
+          w.id,
+          item.revision,
+          item.createdAt,
+          item.updatedAt,
+          item.deletedAt,
+          {
+            name: item.title,
+            description: item.description,
+            status: item.status,
+            due: item.start,
+            zone: item.timeZone,
+            assignee: item.assigneeUserId,
+            reminders: item.reminders.map(String),
+          },
+          item.provenance.kind === "calculated",
+        );
   }
   return {
     records,

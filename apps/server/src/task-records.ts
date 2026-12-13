@@ -64,13 +64,14 @@ async function syncTaskRecordsNow(config: ServerConfig, complete: boolean): Prom
   const rejoined = store.rejoinHeld(whole);
   const adopted = store.adoptLocalTasks();
   const migrated = await store.migrateFirm(whole);
+  const linked = store.migrateLinks();
   await store.forgetVanished();
   store.noteTextConflicts(store.records.takeTextConflicts(scope));
   for (const { before, task } of store.takeArrivals()) {
     const arrival = arrivalNotification(before, task, me);
     if (arrival) noteArrival(store, task, arrival, arrival === "assigned" ? task.updatedAt : "");
   }
-  if (rejoined || adopted || migrated) scheduleBackOfficeSync(config);
+  if (rejoined || adopted || migrated || linked) scheduleBackOfficeSync(config);
   let error: string | null = null;
   try {
     const client = await firmClient(config);

@@ -1,4 +1,3 @@
-import { scheduleTaskSync } from "../task-records.js";
 import { scheduleProjectSync } from "../project-sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { BackOfficeSyncRounds } from "./sync-rounds.js";
@@ -43,26 +42,12 @@ export async function nativeSources(config: ServerConfig, source?: Pick<Source, 
     calendarStore(config),
     projectSyncStore(config),
   ]);
-  const visibleProjects = new Map(config.workspaces.map((w) => [w.id, w]));
-  const taskVisible = (task: { projectId?: string | null; sync: { orgId: string | null } }) => {
-    if (task.sync.orgId && task.sync.orgId !== org) return false;
-    if (!task.projectId) return true;
-    if (!visibleProjects.has(task.projectId)) return false;
-    const project = projects.linkByWorkspace(task.projectId);
-    return (
-      !project ||
-      (project.role === "owner" && project.orgId === org) ||
-      (project.orgId === org && project.state === "active" && project.settings.scope.tasks)
-    );
-  };
   const calendarProjects = (
     await Promise.all(config.workspaces.filter(w => !source || (source.kind === "deadline" && w.id === source.projectKey)).map(async (w) => ((await calendarVisible(config, w)) ? w : null)))
   ).filter((w) => w !== null);
+  // A task's links are its record's fields (task-links.ts); this table keeps only deadlines' now.
   const allowed = (s: Source) => {
-    if (s.kind === "task") {
-      const task = tasks.getTask(s.sourceId);
-      return !s.projectKey && task && !task.deletedAt && taskVisible(task);
-    }
+    if (s.kind === "task") return false;
     if (!calendarProjects.some((w) => w.id === s.projectKey)) return false;
     const project = projects.linkByWorkspace(s.projectKey);
     if (project && project.orgId !== org) return false;
@@ -74,14 +59,15 @@ export async function nativeSources(config: ServerConfig, source?: Pick<Source, 
       throw error;
     }
   };
-  return { org, tasks, calendars, projects, calendarProjects, taskVisible, allowed };
+  return { org, tasks, calendars, projects, calendarProjects, allowed };
 }
 function targetAccess(store: BackOfficeStore, { scope, actor }: Access) {
   store.requireAccount(scope, actor);
   const objects = new Set(
     store
       .model(scope)
-      .objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id))
+      // A deadline links to what it did before tasks were records: not to tasks.
+      .objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id) && o.id !== "tasks")
       .map((o) => o.id),
   );
   const results = new Map<string, boolean>();
@@ -163,7 +149,7 @@ export const linkChangesSchema = z.object({
 
 // The native store calls write inside its own SQLite transaction, so both the item
 // and its links roll back if a selected record or its permissions have changed.
-export async function prepareFormLinks(config: ServerConfig, raw: unknown, kind: Source["kind"], project: string) {
+export async function prepareFormLinks(config: ServerConfig, raw: unknown, kind: "deadline", project: string) {
   if (raw === undefined) return;
   const changes = linkChangesSchema.parse(raw);
   const access = await backOfficeAccess(config);
@@ -171,11 +157,10 @@ export async function prepareFormLinks(config: ServerConfig, raw: unknown, kind:
   store.checkIntegrity();
   if (changes.directoryId !== await backOfficeDirectoryIdentity(config, access.scope, store) || changes.userId !== access.actor.userId)
     throw new ApiError(409, "native_link_account", "The account changed.");
-  const projectKey = kind === "deadline" ? project : "";
+  const projectKey = project;
   const sources = await nativeSources(config, { kind, projectKey });
   store.model(access.scope); // Finish any lazy schema upgrade before entering the native store transaction.
-  const canLink = kind === "task" ? sources.taskVisible({ projectId: project || null, sync: { orgId: null } })
-    : sources.calendarProjects.some(w => w.id === project) && (sources.projects.linkByWorkspace(project)?.orgId ?? sources.org) === sources.org;
+  const canLink = sources.calendarProjects.some(w => w.id === project) && (sources.projects.linkByWorkspace(project)?.orgId ?? sources.org) === sources.org;
   if (!canLink) throw new ApiError(404, "native_link_missing", "This record is unavailable.");
   return {
     write: (db: SqliteHandle, sourceId: string) => writeLinkChanges(db, store, access, { kind, sourceId, projectKey }, changes.add, changes.remove),
@@ -204,17 +189,9 @@ export async function syncNativeLinks(
       (p) => p.orgId === scope && p.confirmed && p.state === "active" && p.settings.scope.calendar !== false,
     );
   const projectsByWorkspace = new Map(sharedProjects.map((p) => [p.workspaceId, p.projectId]));
+  // Only deadlines' links go this way; a task's are fields of its record.
   function wireProject(e: Source) {
-    if (!sources.allowed(e)) return undefined;
-    if (e.kind === "deadline") return projectsByWorkspace.get(e.projectKey);
-    const task = sources.tasks.getTask(e.sourceId);
-    // The firm has the task's record only once its create went through.
-    if (task?.sync.orgId !== scope || !sources.tasks.atFirm(task.id)) return undefined;
-    if (task.projectId) {
-      const project = sources.projects.linkByWorkspace(task.projectId);
-      if (!project || project.orgId !== scope || !project.confirmed || project.state !== "active" || !project.settings.scope.tasks) return undefined;
-    }
-    return "";
+    return sources.allowed(e) ? projectsByWorkspace.get(e.projectKey) : undefined;
   }
   // Promote links only after both their native source and their CRM record were shared.
   // A disconnected author's work cannot be published by a different signed-in firm.
@@ -240,7 +217,7 @@ export async function syncNativeLinks(
     });
   const queueKey = JSON.stringify([config.configPath, account]);
   const pending = store.db
-    .all(`SELECT rowid AS ordinal,* FROM ${table} WHERE account=? AND stamp IS NOT NULL ORDER BY (rowid <= ?), rowid`, [account, lastAttempt.get(queueKey) ?? 0])
+    .all(`SELECT rowid AS ordinal,* FROM ${table} WHERE account=? AND kind='deadline' AND stamp IS NOT NULL ORDER BY (rowid <= ?), rowid`, [account, lastAttempt.get(queueKey) ?? 0])
     .map(row => ({ ...storedSchema.parse(row), ordinal: Number(row.ordinal) }));
   const changes = pending
     .flatMap((e) => {
@@ -270,8 +247,8 @@ export async function syncNativeLinks(
   const incoming = new Map<string, Remote>();
   for (const row of result.states ?? result.links.map(link => ({ ...link, present: true, generation: null }))) {
     const project = sharedProjects.find((p) => p.projectId === row.projectKey);
-    if (row.kind === "deadline" && !project) continue;
-    const local = { ...row, projectKey: project?.workspaceId ?? "" };
+    if (row.kind === "task" || !project) continue;
+    const local = { ...row, projectKey: project.workspaceId };
     incoming.set(key(local), local);
   }
   if (!incoming.size && !result.accepted.length && !store.db.get(`SELECT 1 FROM ${table} WHERE account=? LIMIT 1`,[account])) return false;
@@ -280,7 +257,8 @@ export async function syncNativeLinks(
     for (const stamp of result.accepted)
       store.db.run(`UPDATE ${table} SET stamp=NULL WHERE account=? AND stamp=?`, [account, stamp]);
     const ownRemovals = new Set(changes.filter(change => !change.present && change.stamp && result.accepted.includes(change.stamp)).map(change => change.stamp));
-    for (const row of store.db.all(`SELECT * FROM ${table} WHERE account=?`, [account])) {
+    // The old task links stay as they are (never dropped in this release).
+    for (const row of store.db.all(`SELECT * FROM ${table} WHERE account=? AND kind='deadline'`, [account])) {
       const existing = storedSchema.parse(row);
       const remote = incoming.get(key(existing));
       if (existing.stamp) {
@@ -300,10 +278,7 @@ export async function syncNativeLinks(
         ON CONFLICT(account,kind,sourceId,projectKey,recordId) DO UPDATE SET present=excluded.present,stamp=NULL,generation=excluded.generation`,
         [account, ...identity(e), Number(e.present), e.generation]);
       changed = true;
-      if (e.present && !sources.allowed(e)) {
-        if (e.kind === "task") scheduleTaskSync(config);
-        else scheduleProjectSync(config);
-      }
+      if (e.present && !sources.allowed(e)) scheduleProjectSync(config);
     }
     if (changes.length === 200 && result.accepted.length) scheduleNativeLinkSync(config, store, scope, actor);
     return changed;

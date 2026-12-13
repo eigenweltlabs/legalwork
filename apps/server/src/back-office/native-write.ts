@@ -1,9 +1,5 @@
-import { beginTaskObservation } from "../time-capture/activity-workday.js";
 import { z } from "zod";
 import { ApiError } from "../errors.js";
-import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
-import { parseTaskCreate, parseTaskPatch, taskActorOf } from "../tasks-api.js";
-import { scheduleTaskSync } from "../task-records.js";
 import { scheduleProjectSync } from "../project-sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import type { ServerConfig } from "../types.js";
@@ -24,15 +20,6 @@ const mutation = z.object({
   expected: z.record(z.string(), scalar).default({}),
   reason: z.string().trim().optional(),
 });
-const taskFields: Record<string, string> = {
-  name: "title",
-  description: "description",
-  due: "dueDate",
-  status: "status",
-  priority: "priority",
-  assignee: "assigneeUserId",
-  tags: "tags",
-};
 const calendarFields: Record<string, string> = {
   name: "title",
   description: "description",
@@ -47,15 +34,11 @@ function patchFor(fields: z.infer<typeof mutation>["fields"], mapping: Record<st
   for (const [id, value] of Object.entries(fields)) {
     if (!Object.hasOwn(mapping, id)) throw new ApiError(400, "native_field", "This field is read-only.");
     patch[mapping[id]] =
-      id === "priority"
-        ? z.enum(["0", "1", "2", "3", "4"]).transform(Number).parse(value)
-        : id === "reminders"
-          ? z.array(z.string().regex(/^\d+$/).transform(Number)).parse(value ?? [])
-          : id === "tags"
-            ? (value ?? [])
-            : id === "description"
-              ? (value ?? "")
-              : value;
+      id === "reminders"
+        ? z.array(z.string().regex(/^\d+$/).transform(Number)).parse(value ?? [])
+        : id === "description"
+          ? (value ?? "")
+          : value;
   }
   return patch;
 }
@@ -80,13 +63,10 @@ export async function writeNative(
   store: BackOfficeStore,
   scope: string,
   actor: BackOfficeActor,
-  kind: "task" | "deadline",
   raw: unknown,
-  hostObservation = false,
 ) {
   const input = mutation.parse(raw),
     sources = await nativeSources(config);
-  const connection = await readEigenweltConnection(config);
   if (
     input.directoryId !== (await backOfficeDirectoryIdentity(config, scope, store)) ||
     input.userId !== actor.userId
@@ -94,54 +74,6 @@ export async function writeNative(
     throw new ApiError(409, "native_account", "The account changed.");
   store.requireAccount(scope, actor);
   const unavailable = () => new ApiError(404, "native_missing", "This record is unavailable.");
-  if (kind === "task") {
-    const author = taskActorOf(connection);
-    const before = sources.tasks.getTask(input.id);
-    const capture = hostObservation && !actor.agentId && (input.action === "create" || input.action === "edit")
-      ? await beginTaskObservation(config, { actor: { type: "host" } }, author.userId) : undefined;
-    if (input.action === "create") {
-      if (input.workspaceId && !sources.taskVisible({ projectId: input.workspaceId, sync: { orgId: null } }))
-        throw unavailable();
-      const previous = sources.tasks.getTask(input.id);
-      if (
-        previous &&
-        (!sources.taskVisible(previous) ||
-          previous.deletedAt ||
-          previous.createdByUserId !== author.userId ||
-          (previous.projectId ?? "") !== input.workspaceId ||
-          previous.title !== input.fields.name)
-      )
-        throw unavailable();
-      const fields = patchFor(input.fields, taskFields);
-      const status =
-        fields.status === undefined ? undefined : parseTaskPatch({ status: fields.status }).status;
-      const created = sources.tasks.createTask(
-        parseTaskCreate({ ...fields, id: input.id, projectId: input.workspaceId || null }),
-        author,
-      );
-      if (!previous && status && status !== created.status)
-        sources.tasks.patchTask(created.id, { status }, author);
-    } else {
-      const current = sources.tasks.getTask(input.id);
-      if (!current || !sources.taskVisible(current) || (current.projectId ?? "") !== input.workspaceId)
-        throw unavailable();
-      if (input.action === "archive") sources.tasks.deleteTask(input.id);
-      if (input.action === "restore") sources.tasks.restoreTask(input.id);
-      if (input.action === "edit") {
-        if (current.deletedAt) throw unavailable();
-        const patch = patchFor(input.fields, taskFields);
-        checkFields(current, patch, patchFor(input.expected, taskFields));
-        if (!unchanged(current, patch)) sources.tasks.patchTask(input.id, parseTaskPatch(patch), author);
-      }
-    }
-    const changed = capture && sources.tasks.getTask(input.id);
-    if (capture && changed && (!before || changed.updatedAt !== before.updatedAt)) {
-      await capture(changed, changed.status === "done" && before?.status !== "done" ? "Completed task" : before ? "Updated task" : "Created task");
-    }
-    announceSyncChange(config, "tasks");
-    scheduleTaskSync(config);
-    return { id: input.id };
-  }
   if (!sources.calendarProjects.some((w) => w.id === input.workspaceId)) throw unavailable();
   let id = input.id;
   if (input.action === "create") {

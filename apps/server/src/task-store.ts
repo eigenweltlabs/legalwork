@@ -4,7 +4,8 @@ import { existsSync, mkdirSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { backOfficeContentSharing, BackOfficeModelSchema, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
+import { taskLinkValues } from "./back-office/task-links.js";
+import { BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BackOfficeModelSchema, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
 import { backOfficePrincipalKey } from "./back-office/principal.js";
 import { BackOfficeStore, backOfficeStoreAt } from "./back-office/store.js";
 import { timeMemberContactId, timeMemberUserId } from "./back-office/time-member-identity.js";
@@ -397,6 +398,8 @@ const SCHEMA = [
     state TEXT NOT NULL,
     PRIMARY KEY (item_id, kind)
   )`,
+  // Which tasks' links of the old link table went into their link fields, per directory (migrateLinks).
+  "CREATE TABLE IF NOT EXISTS task_link_migration (scope TEXT NOT NULL, task_id TEXT NOT NULL, PRIMARY KEY (scope, task_id))",
 ];
 
 /** The one flag the store keeps about the account: a sign-out happened, and no sign-in since. */
@@ -627,6 +630,7 @@ export class TaskStore {
     const store = new TaskStore(records, filesDir);
     openStores.set(records, store);
     await store.migrateLocal();
+    store.migrateLinks();
     // The first cut kept one link per task, the agent's filing session, in
     // task_session_links. Carry those over as "created" links, dated to the
     // task, then let the old table go.
@@ -1133,7 +1137,7 @@ export class TaskStore {
   private saveTask(
     id: string,
     values: Record<string, BackOfficeValue>,
-    options: { now: number; archived?: boolean; createdAt?: number },
+    options: { now: number; archived?: boolean; createdAt?: number; revision?: number; expectedValues?: Record<string, BackOfficeValue> },
   ): BackOfficeRecord {
     const existing = this.findRecord(id);
     const next = { id, objectId: "tasks", ownerId: existing?.ownerId ?? this.directory.actor.userId, values: { ...existing?.values, ...values } };
@@ -1142,8 +1146,9 @@ export class TaskStore {
       : existing ? this.assigneeOf(existing) : null;
     const sharing = this.sharingFor(next, assignee, existing);
     const saved = this.records.saveRecord(this.scope, this.directory.actor, {
-      id, objectId: "tasks", revision: existing?.revision ?? 0, values,
+      id, objectId: "tasks", revision: options.revision ?? existing?.revision ?? 0, values,
       ...(existing ? {} : { create: true }),
+      ...(options.expectedValues ? { expectedValues: options.expectedValues } : {}),
       ...(options.archived === undefined ? {} : { archived: options.archived }),
     }, undefined, undefined, {
       now: new Date(options.now).toISOString(),
@@ -1191,7 +1196,8 @@ export class TaskStore {
     this.db.run("INSERT OR IGNORE INTO task_parts_outbox (scope, task_id, kind, part_id, created_at) VALUES (?, ?, ?, ?, ?)", [scope, taskId, kind, partId, now]);
   }
 
-  createTask(input: TaskCreate, actor: TaskActor, now: number = Date.now(), writeLinks?: (db: SqliteHandle, id: string) => void): Task {
+  /** `links`: the values of its link fields (taskLinkValues). */
+  createTask(input: TaskCreate, actor: TaskActor, now: number = Date.now(), links: Record<string, BackOfficeValue> = {}): Task {
     const title = checkedTitle(input.title);
     const description = checkedDescription(input.description ?? "");
     const id = input.id?.trim().toLowerCase() || randomUUID();
@@ -1211,6 +1217,7 @@ export class TaskStore {
         project,
         tags,
         origin: ORIGIN_LABEL.desktop,
+        ...links,
       }, { now });
       this.db.run(
         "INSERT INTO task_record_details (task_id, created_by) VALUES (?, ?) ON CONFLICT(task_id) DO UPDATE SET created_by = excluded.created_by",
@@ -1223,7 +1230,6 @@ export class TaskStore {
         );
       }
       this.acknowledgeDue(id, { status: "open", dueDate: input.dueDate ?? null, deletedAt: null }, now);
-      writeLinks?.(this.db, id);
       return this.requireTask(id);
     });
   }
@@ -1267,6 +1273,92 @@ export class TaskStore {
       if (patch.dueDate !== undefined || patch.status !== undefined) this.acknowledgeDue(id, updated, now);
       return updated;
     });
+  }
+
+  /** Link the task to these records and unlink it from those (its link fields, taskLinkValues). */
+  linkRecords(id: string, add: string[], remove: string[], now: number = Date.now()): Task {
+    return this.transaction(() => {
+      const values = taskLinkValues(this.records, this.scope, this.directory.actor, this.requireRecord(id).values, add, remove);
+      if (Object.keys(values).length) this.saveTask(id, values, { now });
+      return this.requireTask(id);
+    });
+  }
+
+  /**
+   * A task record written in Back Office (its record routes, the agent's Back Office save) as
+   * the Tasks screen writes one: sharing derived, the screen's defaults and checks, its
+   * creator, the due reminder noted. What only the Tasks screen or the firm write is refused.
+   */
+  saveRecord(
+    input: { id: string; create?: boolean; revision: number; values: Record<string, BackOfficeValue>; expectedValues?: Record<string, BackOfficeValue>; archived?: boolean },
+    actor: TaskActor,
+    now: number = Date.now(),
+  ): BackOfficeRecord {
+    const object = this.records.model(this.scope).objects.find((item) => item.id === "tasks");
+    const refused = Object.keys(input.values).filter((id) => BACK_OFFICE_TASK_SCREEN_FIELDS.includes(id));
+    if (refused.length) {
+      const labels = refused.map((id) => object?.fields.find((field) => field.id === id)?.label ?? id).join(", ");
+      throw new ApiError(400, "back_office_task_record", `${labels}: written by Tasks and your firm, not changed here.`);
+    }
+    return this.transaction(() => {
+      const id = input.id.toLowerCase();
+      const existing = this.findRecord(id);
+      if (!existing && !input.create) throw new ApiError(404, "back_office_record", "The record is unavailable.");
+      const values = { ...input.values };
+      if (values.name !== undefined) values.name = checkedTitle(text(values.name));
+      if (values.description !== undefined) values.description = checkedDescription(text(values.description));
+      if (Array.isArray(values.tags)) values.tags = normalizeTaskTags(values.tags.filter((tag): tag is string => typeof tag === "string"));
+      if (typeof values.assignee === "string" && !timeMemberUserId(this.scope, this.records.raw(this.scope, values.assignee)))
+        throw new ApiError(400, "task_assignee", "Choose a member of your firm as the assignee.");
+      if (Object.hasOwn(values, "project")) {
+        if (existing && values.project !== (existing.values.project ?? null)) this.refuseLeavingFirm(existing, values.project ?? null);
+        this.db.run("DELETE FROM task_projects WHERE task_id = ?", [id]);
+      }
+      const saved = this.saveTask(id, existing ? values : {
+        description: "", status: STATUS_LABEL.open, priority: PRIORITY_LABEL[2], dueDate: null, assignee: null, project: null, tags: [],
+        origin: ORIGIN_LABEL.desktop, ...values,
+      }, { now, revision: input.revision, ...(input.archived === undefined ? {} : { archived: input.archived }), ...(input.expectedValues ? { expectedValues: input.expectedValues } : {}) });
+      if (!existing) this.db.run("UPDATE task_record_details SET created_by = ? WHERE task_id = ?", [actor.userId, id]);
+      const task = this.requireTask(id);
+      if (!existing || values.dueDate !== undefined || values.status !== undefined || input.archived === false) this.acknowledgeDue(id, task, now);
+      return saved;
+    });
+  }
+
+  /**
+   * Once per task: its links of the old link table (native_directory_links) go into its link
+   * fields. In a firm's directory only the links made here and not sent yet (the firm carries
+   * over its own); a link to a record of a type without a link field stays behind.
+   */
+  migrateLinks(now: number = Date.now()): number {
+    const principal = this.records.connectedPrincipalKey();
+    const own = this.scope === "local" ? "l.account = 'local' AND (l.stamp IS NULL OR l.stamp = ? OR l.stamp = ?)" : "l.account = ? AND l.stamp IS NOT NULL";
+    const params = this.scope === "local" ? [principal, principal && `shared:${principal}`] : [principal];
+    const rows = this.db.all(
+      `SELECT l.sourceId, l.recordId, l.present FROM native_directory_links l JOIN bo_records r ON r.scope = ? AND r.id = l.sourceId AND r.object_id = 'tasks'
+       WHERE l.kind = 'task' AND ${own} AND NOT EXISTS (SELECT 1 FROM task_link_migration m WHERE m.scope = ? AND m.task_id = l.sourceId)`,
+      [this.scope, ...params, this.scope],
+    );
+    const byTask = new Map<string, { add: string[]; remove: string[] }>();
+    for (const row of rows) {
+      const links = byTask.get(text(row.sourceId)) ?? { add: [], remove: [] };
+      (row.present === 1 ? links.add : links.remove).push(text(row.recordId));
+      byTask.set(text(row.sourceId), links);
+    }
+    for (const [taskId, links] of byTask) {
+      this.transaction(() => {
+        const record = this.requireRecord(taskId);
+        const values = taskLinkValues(this.records, this.scope, this.directory.actor, record.values, links.add, links.remove, false);
+        try {
+          if (Object.keys(values).length) this.saveTask(taskId, values, { now });
+        } catch (error) {
+          // A task this member may only view keeps its links where they were.
+          if (!(error instanceof ApiError && error.status === 403)) throw error;
+        }
+        this.db.run("INSERT OR IGNORE INTO task_link_migration (scope, task_id) VALUES (?, ?)", [this.scope, taskId]);
+      });
+    }
+    return byTask.size;
   }
 
   /**
