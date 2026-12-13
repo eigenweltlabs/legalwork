@@ -655,12 +655,12 @@ export function defaultBackOfficeModel(templateVersion = BACK_OFFICE_TEMPLATE): 
       ]),
       // Template 9: every project is a record (docs/back-office.md, "Project records"). The
       // unprotected fields give the built-in project templates' details a home; firms may change them.
-      object("projects", "Project", "Projects", "folder", [
+      ...(templateVersion < 9 ? [] : [object("projects", "Project", "Projects", "folder", [
         relation("matters", "Matters", "matters", true),
         relation("clients", "Clients", "clients", true),
         selection("projectType", "Project type", ["Legal Matter", "Internal Project", "Contract & Deal", "Research & Analysis"]),
         ...PROJECT_DETAIL_FIELDS.map(([id, label, type, target]) => field(id, label, type, { protected: false, ...(target ? { target, multiple: true } : {}) })),
-      ]),
+      ])]),
       ...contentObjects(templateVersion),
       object("projectLinks", "Project link", "Project links", "folder", [
         field("projectId", "Project ID", "text", { required: true }),
@@ -741,6 +741,21 @@ export function defaultBackOfficeModel(templateVersion = BACK_OFFICE_TEMPLATE): 
   };
 }
 
+/** The built-in types templates 9 and later brought, by the template that brought each. */
+export const BACK_OFFICE_BUILT_IN_SINCE: Readonly<Record<string, number>> = { projects: 9, tasks: 10, calendarEntries: 11, notes: 12, reviews: 12, reviewRuns: 12 };
+/**
+ * A type the firm made under the id of a built-in type a later template brings: the first such
+ * type up to `upTo`, and the template it holds back (upgradeBackOfficeModel stops before it).
+ */
+export function backOfficeModelBlock(model: Pick<BackOfficeModel, "templateVersion" | "objects">, upTo = BACK_OFFICE_TEMPLATE) {
+  const blocking = model.objects.map(object => ({ object, since: own(BACK_OFFICE_BUILT_IN_SINCE, object.id) ?? 0 }))
+    .filter(({ since }) => since > model.templateVersion && since <= upTo).sort((a, b) => a.since - b.since)[0];
+  return blocking ? { objectId: blocking.object.id, label: blocking.object.label, plural: blocking.object.plural, templateVersion: blocking.since } : null;
+}
+/** The model's built-in type of this id: there, not archived, and not a firm's own type made before its template. */
+export const builtInBackOfficeObject = (model: Pick<BackOfficeModel, "templateVersion" | "objects">, objectId: string) =>
+  model.templateVersion >= (own(BACK_OFFICE_BUILT_IN_SINCE, objectId) ?? 0) ? model.objects.find(object => object.id === objectId && !object.archived) : undefined;
+
 export function assertModelChange(
   previous: BackOfficeModel,
   candidate: BackOfficeModel,
@@ -748,6 +763,11 @@ export function assertModelChange(
   const ids = candidate.objects.map((object) => object.id);
   if (new Set(ids).size !== ids.length)
     throw new Error("Object IDs must be unique.");
+  // A new type may not take the id of a built-in type: that arrives only with an upgrade to its template.
+  const upgrade = candidate.templateVersion > previous.templateVersion;
+  const reserved = defaultBackOfficeModel().objects.find(core => ids.includes(core.id) && !previous.objects.some(object => object.id === core.id)
+    && !(upgrade && candidate.templateVersion >= (own(BACK_OFFICE_BUILT_IN_SINCE, core.id) ?? 0)));
+  if (reserved) throw new Error(`LegalWork keeps the ID “${reserved.id}” for its own ${reserved.plural}. Choose another ID for this object.`);
   for (const original of previous.objects.filter(
     (object) => object.protected,
   )) {
@@ -1055,8 +1075,8 @@ export function createProjectsChanged(previous: BackOfficeModel, candidate: Back
  * Matter, no entries and following its matter, so its people see it. Null: off, no
  * `projects` type, or the type needs values this cannot give.
  */
-export function backOfficeMatterProject(model: Pick<BackOfficeModel, "objects">, matter: Pick<BackOfficeRecord, "id" | "objectId" | "values">, id: string) {
-  const projects = model.objects.find(object => object.id === "projects" && !object.archived);
+export function backOfficeMatterProject(model: Pick<BackOfficeModel, "templateVersion" | "objects">, matter: Pick<BackOfficeRecord, "id" | "objectId" | "values">, id: string) {
+  const projects = builtInBackOfficeObject(model, "projects");
   if (matter.objectId !== "matters" || !model.objects.find(object => object.id === "matters")?.createProjects || !projects) return null;
   const type = projects.fields.find(field => field.id === "projectType");
   const values: Record<string, BackOfficeValue> = { ...defaultBackOfficeValues(projects), name: typeof matter.values.name === "string" ? matter.values.name : "",
@@ -1078,9 +1098,9 @@ export function backOfficeMatterProject(model: Pick<BackOfficeModel, "objects">,
  * and restored with it when archived since the matter was. The caller checks that whoever
  * changes the matter may edit the project. Null: nothing to change.
  */
-export function backOfficeMatterProjectUpdate(model: Pick<BackOfficeModel, "objects">, before: Pick<BackOfficeRecord, "values" | "archivedAt">,
+export function backOfficeMatterProjectUpdate(model: Pick<BackOfficeModel, "templateVersion" | "objects">, before: Pick<BackOfficeRecord, "values" | "archivedAt">,
   after: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "archivedAt" | "ownerId">, project: BackOfficeRecord, opened: boolean) {
-  const made = backOfficeMatterProject(model, after, project.id), projects = model.objects.find(object => object.id === "projects");
+  const made = backOfficeMatterProject(model, after, project.id), projects = builtInBackOfficeObject(model, "projects");
   if (!made || !projects || opened || project.objectId !== "projects") return null;
   const name = (record: Pick<BackOfficeRecord, "values">) => typeof record.values.name === "string" ? record.values.name : "";
   const follows = name(project) === name(before);
@@ -1349,8 +1369,11 @@ export type BackOfficeContainerPage = z.infer<typeof BackOfficeContainerPageSche
 /** Add new shipped definitions by stable ID while preserving firm extensions and labels. */
 export function upgradeBackOfficeModel(
   current: BackOfficeModel,
-  baseline = defaultBackOfficeModel(),
+  shipped = defaultBackOfficeModel(),
 ): BackOfficeModel {
+  // A firm's own type under the id of a built-in type is never taken for it: the upgrade stops before that template.
+  const block = backOfficeModelBlock(current, shipped.templateVersion);
+  const baseline = block ? defaultBackOfficeModel(block.templateVersion - 1) : shipped;
   // A model at the template already that lacks a protected field of a project content type
   // (made before that field shipped with the same template) gets it all the same.
   const lacksContentField = baseline.objects.some(core => Object.hasOwn(PROJECT_CONTENT, core.id) &&
