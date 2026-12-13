@@ -29,6 +29,8 @@ export class ContainersUnsupported extends Error {}
  * Every page of one protocol 2 read, `held` as this computer holds it, the queued `changes`
  * on the first. Records go to `inbox` with their container; the answer is applied in one
  * transaction once the firm has no more (receive), so nothing disappears in between.
+ * `cursor` is the firm's cursor this computer last applied; `behind`: the firm has not reached
+ * it (restored, or another copy): everything was read from the start, and the round rebases.
  */
 export async function pullContainers(
   config: ServerConfig,
@@ -39,9 +41,9 @@ export async function pullContainers(
   inbox: SyncInbox,
   translate: (record: BackOfficeRecord) => void,
   signal?: AbortSignal,
-): Promise<{ snapshot: BackOfficeSnapshot; containers: BackOfficeContainerUpdate; changed: boolean; nativeLinks: boolean }> {
-  const reset = new Set<string>(), removed = new Map<string, string>(), full = !held.length;
-  let accepted: string[] = [], conflicts: BackOfficeSnapshot["conflicts"] = [], changed = false;
+): Promise<{ snapshot: BackOfficeSnapshot; containers: BackOfficeContainerUpdate; changed: boolean; nativeLinks: boolean; behind: boolean }> {
+  const reset = new Set<string>(), removed = new Map<string, string>();
+  let accepted: string[] = [], conflicts: BackOfficeSnapshot["conflicts"] = [], changed = false, behind = false, full = !held.length;
   for (let first = true; ; first = false) {
     let raw: unknown;
     for (let attempts = 0; ; attempts++) {
@@ -49,7 +51,7 @@ export async function pullContainers(
       const client = { ...requireIntakeClient(await requireBackOfficePrincipal(config, principal)), signal };
       try {
         raw = await intakeRequest(client, "POST", "/api/back-office", {
-          protocol: BACK_OFFICE_CONTAINER_PROTOCOL, orderedListFields: true, readOnlyFieldPreviews: true, held, changes: first ? changes : [],
+          protocol: BACK_OFFICE_CONTAINER_PROTOCOL, orderedListFields: true, readOnlyFieldPreviews: true, cursor, held, changes: first ? changes : [],
         });
         break;
       } catch (error) {
@@ -61,6 +63,13 @@ export async function pullContainers(
     await requireBackOfficePrincipal(config, principal);
     const page = BackOfficeContainerPageSchema.parse(raw);
     if (first) ({ accepted, conflicts } = page);
+    // Read from the start: what was staged before is from another copy of the firm's data.
+    if (page.behind) {
+      inbox.drop([], true);
+      removed.clear();
+      behind = full = true;
+    }
+    cursor = page.cursor;
     for (const update of page.updates) {
       if (update.reset) {
         reset.add(update.container);
@@ -86,6 +95,7 @@ export async function pullContainers(
       containers: { held, reset, removed: new Set(removed.keys()), full },
       changed,
       nativeLinks: page.nativeLinks === true,
+      behind,
     };
   }
 }

@@ -182,6 +182,11 @@ function recordObjectOf(data: unknown) {
   const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
   return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data).objectId : undefined;
 }
+/** A queued record change's model revision; none for any other change. */
+function recordSchemaRevision(data: unknown) {
+  const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
+  return change.kind === "record" ? change.schemaRevision : 0;
+}
 
 /** Who sees a record, and a type's rule, are a person's to change (in the record's Share, the type's Settings), never the agent's or an app's. */
 export function refuseAgentAccessChange(actor: BackOfficeActor) {
@@ -548,6 +553,7 @@ export class BackOfficeStore {
     changedFields?: string[],
     changedMetadata: BackOfficeChange["changedMetadata"] = [],
     base?: BackOfficeRecord,
+    schemaRevision = this.model(scope).revision,
   ) {
     if (scope === "local") return;
     if (kind === "record" && revision > 0) {
@@ -565,7 +571,7 @@ export class BackOfficeStore {
       id: randomUUID(),
       kind,
       baseRevision: revision,
-      schemaRevision: this.model(scope).revision,
+      schemaRevision,
       data,
       changedFields,
       changedMetadata,
@@ -1271,7 +1277,8 @@ export class BackOfficeStore {
       const values = Object.fromEntries(Object.entries(record.values).filter(([field]) => !without.includes(field)));
       // The copy kept here already holds this computer's unsent edits; they go with it.
       this.db.run("DELETE FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.id')=? AND json_extract(data,'$.authorKey')=?", [scope, id, backOfficeAuthorKey(actor)]);
-      rebase.held[id] = this.enqueue(scope, actor, "record", 0, { ...record, values, revision: 1, schemaRevision: serverModel.revision }, Object.keys(values)) ?? null;
+      // Of the firm's model as it is now: one kept here may be newer, and goes back first.
+      rebase.held[id] = this.enqueue(scope, actor, "record", 0, { ...record, values, revision: 1, schemaRevision: serverModel.revision }, Object.keys(values), [], undefined, serverModel.revision) ?? null;
       if (without.length) rebase.links[id] = without;
       ready.delete(id);
     };
@@ -1344,6 +1351,8 @@ export class BackOfficeStore {
             continue;
           }
         }
+        // Sent before a rebase put the firm model back: it waits for that model (firstSyncBatch), unrefused.
+        if (row && rebase && recordSchemaRevision(row.data) > snapshot.model.revision) continue;
         if (row && this.settledByFirm(row.data, inbox, snapshot)) {
           this.db.run("DELETE FROM bo_outbox" + where, params);
           dropped.add(conflict.id);
@@ -1381,13 +1390,14 @@ export class BackOfficeStore {
         revoked = true;
         this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, id]);
       }
-      const changedIds: string[] = [];
+      const changedIds: string[] = [], withdrawn = new Set<string>();
       for (const record of inbox ? inbox.records() : snapshot.records) {
         const previous = this.raw(scope, record.id);
         if (rebase && record.id in rebase.held) {
           // The server has it again (put back from here or by a colleague): a queued copy is not needed.
           const op = rebase.held[record.id];
           if (op) this.db.run("DELETE FROM bo_outbox WHERE scope=? AND id=? AND json_extract(data,'$.authorKey')=?", [scope, op, backOfficeAuthorKey(actor)]);
+          if (op) withdrawn.add(op);
           delete rebase.held[record.id];
           // It went without links to records sent after it: they follow now, as an edit.
           const links = rebase.links[record.id]?.filter(field => previous && previous.values[field] !== undefined && record.values[field] === undefined);
@@ -1396,17 +1406,21 @@ export class BackOfficeStore {
             this.enqueue(scope, actor, "record", record.revision, { ...record, values: { ...record.values, ...Object.fromEntries(links.map(field => [field, previous.values[field]])) }, revision: record.revision + 1 }, links, [], record);
           }
         }
-        if (rebase && !incremental && previous && previous.revision > record.revision && previous.objectId === record.objectId) {
+        // Written there after this computer's copy (put back by another computer): the server's is taken.
+        if (rebase && !incremental && previous && previous.revision > record.revision && previous.objectId === record.objectId && !(record.updatedAt > previous.updatedAt)) {
           // The server went back to an older version: this computer's newer one stays and goes back.
+          // Put back with the same values: the server's copy is taken.
           const fields = Object.keys(previous.values).filter(id => JSON.stringify(previous.values[id]) !== JSON.stringify(record.values[id]));
-          if (actor.edit && fields.length && !pending.some(entry => entry.change.kind === "record" && BackOfficeRecordSchema.parse(entry.change.data).id === record.id))
-            this.enqueue(scope, actor, "record", record.revision, { ...previous, revision: record.revision + 1 }, fields, [], record);
-          continue;
+          if (fields.length || previous.archivedAt !== record.archivedAt) {
+            if (actor.edit && fields.length && !pending.some(entry => entry.change.kind === "record" && BackOfficeRecordSchema.parse(entry.change.data).id === record.id))
+              this.enqueue(scope, actor, "record", record.revision, { ...previous, revision: record.revision + 1 }, fields, [], record);
+            continue;
+          }
         }
         let projected = record;
         const object = snapshot.model.objects.find(object => object.id === record.objectId);
         for (const queued of pending) {
-          if (queued.change.kind !== "record" || queued.error || !object) continue;
+          if (queued.change.kind !== "record" || queued.error || !object || withdrawn.has(queued.change.id)) continue;
           const draft = BackOfficeRecordSchema.parse(queued.change.data);
           if (draft.id !== record.id) continue;
           const authored = new Set(queued.change.changedFields ?? []);

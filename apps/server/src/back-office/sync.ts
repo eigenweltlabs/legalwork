@@ -204,6 +204,9 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
             pulled ||= containers.changed;
             const { snapshot } = containers;
             if (!containers.changed && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields) break;
+            // From before what this computer holds (a restored backup, another copy): as under protocol 1,
+            // nothing it lacks is deleted here, and newer versions go back to it.
+            if (containers.behind) store.startRebase(scope);
             const replicaId = store.receive(scope, snapshot, actor, undefined, false, inbox, containers.containers);
             if (replicaId) actor = { ...actor, replicaId };
             accepted ||= snapshot.accepted.length > 0;

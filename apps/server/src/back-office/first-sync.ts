@@ -170,11 +170,14 @@ export function assignLocalRecords(store: BackOfficeStore, scope: string, actor:
 
 // Hold dependent operations in order, but keep syncing unrelated records.
 export function firstSyncBatch(store: BackOfficeStore, scope: string, actor: BackOfficeActor) {
-  const first = store.pending(scope, 100, actor);
-  if (!first.some(entry => entry.error)) return first.map(entry => entry.change);
+  const rebase = store.rebaseState(scope), model = store.model(scope);
+  let first = store.pending(scope, rebase ? 0 : 100, actor);
+  // A rebase puts the firm model back first; a record of a newer model than the one here waits for it.
+  if (rebase) first = [...first.filter(entry => entry.change.id === rebase.modelOp),
+    ...first.filter(entry => entry.change.id !== rebase.modelOp && !(entry.change.kind === "record" && entry.change.schemaRevision > model.revision))];
+  if (!first.some(entry => entry.error)) return first.slice(0, 100).map(entry => entry.change);
   const blocked = new Set<string>(), result = [];
-  const model = store.model(scope);
-  for (const { change, error } of store.pending(scope, 0, actor)) {
+  for (const { change, error } of rebase ? first : store.pending(scope, 0, actor)) {
     if (change.kind !== "record") {
       if (error || blocked.size) break;
     } else {
