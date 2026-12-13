@@ -184,7 +184,7 @@ An item that had signed history before this change keeps its signed entries. Its
 
 You can erase a task or a calendar entry that you own and that nobody else sees. Open it in Back Office, choose the options button at the foot of its panel, then **Erase permanently**. LegalWork asks once more. **Erase permanently** deletes its content, its earlier versions, its notes and its files, on this computer and, for an item of your firm, at your firm. This cannot be undone.
 
-What stays is an archived entry named **Erased** in its project, and a record of who erased it and when. A change to the item that another computer had not sent yet is not sent any more.
+What stays is an archived entry named **Erased** in its project, and a record of who erased it and when. An erased item stays erased: it cannot be changed, restored or made again, on this computer or any other. A change to the item that another computer had not sent yet is not sent any more.
 
 Erase is not offered for:
 
@@ -192,7 +192,8 @@ Erase is not offered for:
 - a task that came in through Intake,
 - a project: use **Remove project**, or **Leave project** if it is shared with you,
 - records with signed history, such as clients, matters and time entries: archive them instead,
-- notes and Tabular Reviews: these cannot be erased yet.
+- notes and Tabular Reviews: these cannot be erased yet,
+- items from before this update: they keep their signed history and cannot be erased. This also applies to an item whose file was added before the item itself was saved, and, in your firm's directory, to an item you changed on this computer: the signed history on this computer holds its content.
 
 The assistant cannot erase items. In your firm's directory, erasing needs a firm server that supports it; an older one answers **Erase needs a newer firm server.**
 
