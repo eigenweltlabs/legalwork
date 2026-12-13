@@ -27,6 +27,7 @@ export const DATA_TABLES = [
   "back_office_revision_pending",
   "back_office_revision_state_nonces",
   "back_office_revision_streams",
+  "back_office_time_states",
   "calendar_feeds",
   "calendar_reminder_deliveries",
   "calendar_reminders",

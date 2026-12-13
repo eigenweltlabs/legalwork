@@ -726,6 +726,12 @@ export const backOfficeRecordVersions = pgTable("back_office_record_versions", {
 }, t => [primaryKey({ columns: [t.orgId, t.recordId, t.version] }),
   foreignKey({ columns: [t.orgId, t.recordId], foreignColumns: [backOfficeRecords.orgId, backOfficeRecords.id] }).onDelete("cascade"),
   ...rowSecurityPolicies("back_office_record_versions")]).enableRLS();
+/** A record's billing state, once in hidden keys of its JSON, and the firm's last invoice number (migrations/0015). */
+export const backOfficeTimeStates = pgTable("back_office_time_states", {
+  orgId: text("org_id").notNull(), id: uuid("id").notNull(), kind: text("kind").notNull(), recordId: uuid("record_id"),
+  workerId: text("worker_id"), matterId: text("matter_id"), projectId: text("project_id"), serviceDate: date("service_date", { mode: "string" }),
+  status: text("status"), number: bigint("number", { mode: "number" }), data: jsonb("data").notNull(), revision: integer("revision").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.id] }), ...rowSecurityPolicies("back_office_time_states")]).enableRLS();
 
 export const nativeRecordLinks = pgTable("native_record_links", {
   present: boolean("present").notNull().default(true), generation: uuid("generation"),
