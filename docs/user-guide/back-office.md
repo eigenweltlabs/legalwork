@@ -10,9 +10,13 @@ In a project workspace, choose **+ > Back Office** to open the full directory in
 
 Open **More > Tasks** or **More > Deadlines** for the same records used by Tasks and Calendar. Open **Tasks** in the sidebar for the task list, sessions, files and workflow actions. In **Calendar**, choose **Deadlines** to switch to the table. Project tables show that project's records.
 
-Click a cell or open the name to edit in the sidebar. A task's status, priority, assignee, due date, tags and description update the original task. Deadlines use their project's calendar, reminders and history. Moving a calculated deadline asks for an override reason. Under **Data model**, both schemas are locked.
+**Tasks** works like any other table: table, board and calendar views, filters, saved views and the record panel, including fields your firm added. Editing a task here is the same as editing it in Tasks. **Create** adds a task, and archiving moves it to the trash in Tasks. Counts, origin and intake details are filled in by Tasks and your firm, so you cannot change them here. A task's sharing follows its project or its assignee, so a task has no **Share** button. Choose **Open task** in a task's panel to open it in Tasks. Views you saved on the Tasks table before are carried over.
 
-In **Linked records**, search for a matter, client, person or other Back Office record, including custom record types. You can also open a Back Office record and use **Tasks and deadlines** to link or unlink from that side. Sharing a link requires both records to be available to that colleague. Native table views you save are personal to this device and account.
+A task's **Matters**, **Clients**, **People** and **Organisations** columns are its linked records. Your firm can add more link fields to Tasks under **Data model**.
+
+Click a cell or open the name of a deadline to edit it in the sidebar. Deadlines use their project's calendar, reminders and history. Moving a calculated deadline asks for an override reason. Under **Data model**, the Deadlines schema is locked.
+
+In a deadline's **Linked records**, search for a matter, client, person or other Back Office record, including custom record types. You can also open a Back Office record and use **Tasks and deadlines** to link or unlink tasks and deadlines from that side. Tasks can only be linked to records of a type that has a link field on Tasks. Sharing a link requires both records to be available to that colleague. Deadline table views you save are personal to this device and account.
 
 Matters use a briefcase icon, Clients a group, People a person and Organisations a building. The same symbols identify these record types in Project Home, project filters, field configuration and creation dialogs. Custom record types use a database icon.
 
