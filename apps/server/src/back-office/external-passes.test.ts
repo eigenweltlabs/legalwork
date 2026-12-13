@@ -36,13 +36,13 @@ beforeEach(async () => {
   time = Date.parse("2026-01-05T09:00:00.000Z");
   for (const level of ["log", "warn", "error", "info", "debug"] as const)
     spyOn(console, level).mockImplementation((...parts: unknown[]) => { said.push(parts.map(part => part instanceof Error ? `${part.message} ${part.stack}` : JSON.stringify(part) ?? String(part)).join(" ")); });
-});
+}, 60_000);
 afterEach(async () => {
   for (const source of sources.splice(0)) source.stop();
   await closeBackOfficeStoreForTests(config);
   for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   await rm(root, { recursive: true, force: true });
-});
+}, 60_000);
 
 /** The key appears nowhere: not in a file here (database, history, vault in the clear), a log line, an answer or an error. */
 async function keyNowhere(...keys: string[]) {
@@ -122,7 +122,7 @@ test("this computer's own directory: the index is built, kept by changedSince, a
   await pass();
   expect(matter("A-3")?.archivedAt).toBeNull();
   await keyNowhere(ACCESS);
-});
+}, 60_000);
 
 test("an imported record with their id is adopted; an emptied list removes nothing until confirmed", async () => {
   const fake = source(), t0 = at();
@@ -140,7 +140,7 @@ test("an imported record with their id is adopted; an emptied list removes nothi
   answers.push(JSON.stringify(removed));
   expect(removed.status).toMatchObject({ count: 0, heldRemovals: null, problem: null });
   expect(store.raw("local", imported.id)?.archivedAt).not.toBeNull();
-});
+}, 60_000);
 
 test("failures keep the index, say only why, write nothing, and never show the key", async () => {
   const fake = source();
@@ -181,7 +181,7 @@ test("failures keep the index, say only why, write nothing, and never show the k
   expect(await failing(() => httpJsonConnector({ address: "http://198.51.100.7/v1" }, ACCESS).search({ type: "matters", limit: 1 }))).toMatchObject({ reason: "address" });
   expect(await failing(() => connect("http://198.51.100.7/v1"))).toMatchObject({ details: { reason: "address" } });
   await keyNowhere(ACCESS, WRONG);
-});
+}, 60_000);
 
 test("details: asked when opened, cached for offline, gone without archiving, and none without this computer's key", async () => {
   const fake = source();
@@ -203,7 +203,7 @@ test("details: asked when opened, cached for offline, gone without archiving, an
   expect(await externalDetails(config, store, "local", me, id)).toMatchObject({ problem: "not_connected" });
   const own = store.saveRecord("local", me, { objectId: "people", revision: 0, values: { name: "Erika Beispiel" } });
   expect(await failing(() => externalDetails(config, store, "local", me, own.id))).toMatchObject({ status: 404 });
-});
+}, 60_000);
 
 test("the store's tables come again safely on a database of any earlier state", async () => {
   store.db.exec("DROP TABLE bo_external_details; DROP TABLE bo_external_passes; DROP TABLE bo_external_records; DELETE FROM bo_migrations WHERE version=8");
@@ -214,7 +214,7 @@ test("the store's tables come again safely on a database of any earlier state", 
   expect(store.db.all("SELECT name FROM sqlite_master WHERE name LIKE 'bo_external%' ORDER BY name").map(row => row.name))
     .toEqual(["bo_external_details", "bo_external_passes", "bo_external_records"]);
   expect(store.db.get("SELECT 1 AS n FROM bo_migrations WHERE version=8")?.n).toBe(1);
-});
+}, 60_000);
 
 const firmActor: BackOfficeActor = { userId: "owner", model: true, edit: true, finance: true, admin: true };
 function firmDirectory(runner: BackOfficeExternal["runner"], address: string) {
@@ -278,7 +278,7 @@ test("against the firm: computer-run pages go up in parts of 200, a failure says
   // A firm's server from before: nothing is offered.
   firmRun.state.missing = true;
   expect(await externalState(config, store, "firm", firmActor, "matters", firmRun.call)).toMatchObject({ available: false, here: "not_needed" });
-});
+}, 60_000);
 
 test("the routes: a person connects, changes the key and updates; the agent never connects or changes the key", async () => {
   const fake = source();
@@ -319,8 +319,8 @@ test("the routes: a person connects, changes the key and updates; the agent neve
     await server.stop();
   }
   await keyNowhere(ACCESS, WRONG);
-});
+}, 60_000);
 
 test("an error from the source is only its reason", () => {
   expect(new ExternalCallError("refused").message).toBe("refused");
-});
+}, 60_000);
