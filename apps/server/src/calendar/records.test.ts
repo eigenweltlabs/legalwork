@@ -93,6 +93,14 @@ describe("calendar entries: the firm's directory", () => {
     } finally { warn.mockRestore(); }
   });
 
+  test("a computer without a model of its own gets none from moving its entries into the firm", async () => {
+    const { computer, sync } = await calendarFirm();
+    const calendar = await sync(await computer("user_anna"));
+    expect(calendar.scope).toBe(FIRM_ORG);
+    expect(calendar.adoptLocal()).toBe(0);
+    expect(calendar.records.db.get("SELECT 1 FROM bo_models WHERE scope = 'local'")).toBeUndefined();
+  });
+
   test("with the project's calendar switch off an entry stays its creator's", async () => {
     const { firm, computer, sync } = await calendarFirm();
     const anna = await computer("user_anna", { calendar: false }), ben = await computer("user_ben");

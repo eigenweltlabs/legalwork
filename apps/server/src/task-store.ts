@@ -1709,7 +1709,8 @@ export class TaskStore {
    */
   adoptLocalTasks(now: number = Date.now()): number {
     // Only LegalWork's own tasks: never a user's type under its id (its move to a new id failed).
-    if (this.scope === "local" || !builtInBackOfficeObject(this.records.model("local"), "tasks")) return 0;
+    // Without a model of its own this computer has no such type, and reading one would make it.
+    if (this.scope === "local" || (this.db.get("SELECT 1 FROM bo_models WHERE scope = 'local'") && !builtInBackOfficeObject(this.records.model("local"), "tasks"))) return 0;
     const ids = this.db.all(
       `SELECT r.id FROM bo_records r LEFT JOIN task_record_details d ON d.task_id = r.id
        WHERE r.scope = 'local' AND r.object_id = 'tasks' AND COALESCE(d.kept_local, 0) = 0

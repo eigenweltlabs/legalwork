@@ -315,6 +315,15 @@ describe("task records: where tasks live", () => {
       expect(tasks.records.raw("local", mine.id)).toMatchObject({ objectId: "tasks", values: mine.values });
     } finally { warn.mockRestore(); }
   });
+
+  test("a computer without a model of its own gets none from moving its tasks into the firm", async () => {
+    const { computer, sync } = await firm();
+    const anna = await computer(ANNA.userId, "Anna");
+    const tasks = await sync(anna);
+    expect(tasks.scope).toBe(FIRM_ORG);
+    expect(tasks.adoptLocalTasks()).toBe(0);
+    expect(tasks.records.db.get("SELECT 1 FROM bo_models WHERE scope = 'local'")).toBeUndefined();
+  });
 });
 
 describe("task records: tasks of the old task sync", () => {
