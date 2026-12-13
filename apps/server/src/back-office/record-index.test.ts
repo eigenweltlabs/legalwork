@@ -6,7 +6,7 @@ import { openSqlite } from "../runtime-db.js";
 import { BackOfficeStore } from "./store.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { RECORD_INDEX_VERSION, rebuildRecordIndex } from "./record-index.js";
-import { BackOfficeModelSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSnapshot } from "./schema.js";
+import { BackOfficeModelSchema, BackOfficeRecordSchema, backOfficeRecordContainer, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSnapshot } from "./schema.js";
 
 const owner: BackOfficeActor = { userId: "owner", model: true, edit: true, finance: true };
 const stores: BackOfficeStore[] = [];
@@ -128,6 +128,13 @@ test("records and models applied from sync are indexed, and removed ones leave i
   store.receive("firm", snapshot(retyped, [client], 4), owner);
   expect(fresh(store, "firm").index.map(row => row.record_id)).toEqual([client.id]);
   expect(rows(store, "firm").access.map(row => row.record_id)).toEqual([client.id]);
+
+  // A project's record is in its own container, as the firm's index has it; the rest in the core.
+  const project = firmRecord(retyped, "projects", { name: "Project", matters: [] }, { id: crypto.randomUUID().toUpperCase() });
+  store.receive("firm", snapshot(retyped, [client, project], 5), owner);
+  expect(Object.fromEntries(fresh(store, "firm").index.map(row => [row.record_id, row.container])))
+    .toEqual({ [client.id]: "core", [project.id]: backOfficeRecordContainer(project) });
+  expect(backOfficeRecordContainer(project)).toBe(`project:${project.id.toLowerCase()}`);
 });
 
 test("a store from before the index is indexed when it opens", async () => {

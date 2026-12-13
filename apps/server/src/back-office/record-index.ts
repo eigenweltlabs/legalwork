@@ -5,10 +5,10 @@
 // as every record or model write, found through the journal's captured
 // changes, and rebuilt from the JSON when its version changes.
 import type { SqliteHandle } from "../runtime-db.js";
-import { BackOfficeAccessKindSchema, BackOfficeAccessRoleSchema } from "./schema.js";
+import { BackOfficeAccessKindSchema, BackOfficeAccessRoleSchema, BackOfficeRecordSchema, backOfficeRecordContainer } from "./schema.js";
 
 /** Raise to rebuild every device's index once, when what it derives changes. */
-export const RECORD_INDEX_VERSION = 2;
+export const RECORD_INDEX_VERSION = 3;
 const values = (options: readonly string[]) => options.map(option => `'${option}'`).join(",");
 export const RECORD_INDEX_TABLES = `
 CREATE TABLE IF NOT EXISTS bo_record_index (scope TEXT NOT NULL, record_id TEXT NOT NULL, object_id TEXT NOT NULL, owner_id TEXT, container TEXT NOT NULL,
@@ -43,6 +43,14 @@ function indexRecords(db: SqliteHandle, scope: string | null, ids: string[] | nu
   db.run(`INSERT INTO bo_record_index SELECT scope,id,object_id,json_extract(data,'$.ownerId'),'core',
     json_extract(data,'$.createdAt'),json_extract(data,'$.updatedAt'),json_extract(data,'$.archivedAt'),
     coalesce(json_extract(data,'$.sharing.follows'),0) FROM bo_records WHERE ${chosen("")}`, params);
+  // The container, as the firm's index has it (backOfficeRecordContainer): a type whose records
+  // are not all in the core (as an empty record of it says) is read record by record.
+  const placed = db.all(`SELECT DISTINCT object_id FROM bo_records WHERE ${chosen("")}`, params).map(row => String(row.object_id))
+    .filter(objectId => backOfficeRecordContainer({ id: "00000000-0000-0000-0000-000000000000", objectId, values: {}, ownerId: "-" }) !== "core");
+  for (const row of placed.length ? db.all(`SELECT scope,data FROM bo_records WHERE object_id IN (SELECT value FROM json_each(?3)) AND ${chosen("")}`, [...params, JSON.stringify(placed)]) : []) {
+    const record = BackOfficeRecordSchema.parse(JSON.parse(String(row.data)));
+    db.run("UPDATE bo_record_index SET container=? WHERE scope=? AND record_id=?", [backOfficeRecordContainer(record), String(row.scope), record.id]);
+  }
   db.run(`WITH links AS MATERIALIZED (SELECT m.scope,json_extract(o.value,'$.id') AS object_id,json_extract(f.value,'$.id') AS field_id
       FROM bo_models m, json_each(m.data,'$.objects') o, json_each(o.value,'$.fields') f
       WHERE json_extract(f.value,'$.type')='relation' AND (?1 IS NULL OR m.scope=?1))
