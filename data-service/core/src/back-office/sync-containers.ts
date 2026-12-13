@@ -5,13 +5,20 @@
 // (as directorySnapshotRecords serves them), and the ids to remove: records the
 // caller could read at that position or since, and cannot now (access-changes.ts).
 //
-// A position is opaque to the computer. Complete: `1.<index epoch>.<model digest>.<seq>`,
+// A position is opaque to the computer. Complete: `2.<index epoch>.<model digest>.<mark>.<seq>`,
 // where `seq` is the firm's one cursor (back_office_models.cursor, one write order per
 // firm): the computer holds the container as it was then. A record comes again once its
 // `sync_seq` (its write, or a change of who reads it) passes that. While a read takes
-// several pages: `1.<epoch>.<digest>.<since>.<f|i>.<seq>.<record id>`: read from nothing
+// several pages: `2.<epoch>.<digest>.<mark>.<since>.<f|i>.<seq>.<record id>`: read from nothing
 // (f) or from `since` (i), done up to that row. Another epoch (a rebuilt index), digest
 // (the fields served for that kind of container) or format reads the container again.
+// `mark` names the newest entry of the firm's signed history at that read (`<sequence>~<event
+// id>`, `0` before any): every Back Office write seals its entries in its own transaction, and
+// event ids are random. A position whose entry this firm lacks or holds as another event, or
+// whose seq (or the request's `cursor`) is past the firm's cursor, in any epoch, is from data
+// this firm does not have (restored to an older copy, also one that has been written to since,
+// or another copy answers): the answer says `behind` and reads every container from the start.
+// With a cursor per container, the seq is judged by its own container's; the mark stays the firm's.
 
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -41,7 +48,7 @@ import { accessRecords, recordsById } from "./sync-page.ts";
 
 const PAGE = 512;
 const REMOVALS = 4096;
-const FORMAT = "1";
+const FORMAT = "2";
 const MIN_ID = "00000000-0000-0000-0000-000000000000";
 const MAX_ID = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 /** A row's place in the firm's write order. */
@@ -96,7 +103,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     // What the computer holds, and where: a position from another epoch, model or format is read again.
     const seqOf = (text: string | undefined) => (text && /^\d{1,15}$/.test(text) && Number(text) <= latest ? Number(text) : null);
     const placeOf = (position: string, container: string): Place | null => {
-      const [format, at, kind, since, mode, seq, after, ...rest] = position.split(".");
+      const [format, at, kind, , since, mode, seq, after, ...rest] = position.split(".");
       if (format !== FORMAT || at !== epoch || kind !== digest(container) || rest.length) return null;
       const from = seqOf(since);
       if (from === null) return null;
@@ -104,8 +111,19 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
       const to = seqOf(seq);
       return (mode === "f" || mode === "i") && to !== null && after && uuid.test(after) ? { since: from, fresh: mode === "f", bound: { seq: to, after } } : null;
     };
+    // The newest entry of the signed history, and those the positions name.
+    const markOf = (row: Record<string, unknown> | undefined) => row ? `${Number(row.sequence)}~${String(row.event_id).replaceAll("-", "").slice(0, 12)}` : "0";
+    const [newest] = (await tx.execute(sql`SELECT sequence, event_id FROM back_office_revision_entries WHERE org_id = ${org} ORDER BY sequence DESC LIMIT 1`)).rows;
+    const mark = markOf(newest);
+    const positions = input.held.map(group => group.position.split(".")).filter(([format]) => format === FORMAT);
+    const named = [...new Set(positions.map(([, , , at]) => at?.split("~")[0]).filter((text): text is string => !!text && /^\d{1,15}$/.test(text)))].map(Number);
+    const entries = new Set(named.length ? (await tx.execute(sql`SELECT sequence, event_id FROM back_office_revision_entries
+      WHERE org_id = ${org} AND sequence = ANY(${sql.param(named)}::bigint[])`)).rows.map(markOf) : []);
+    const ahead = ([, , , at, since, , seq]: string[]) => (at !== "0" && !entries.has(at ?? "")) ||
+      [since, seq].some(text => text !== undefined && /^\d{1,15}$/.test(text) && Number(text) > latest);
+    const behind = (input.cursor ?? 0) > latest || positions.some(ahead);
     const held = new Map<string, Place | null>();
-    for (const group of input.held) for (const container of group.containers) held.set(container, placeOf(group.position, container));
+    if (!behind) for (const group of input.held) for (const container of group.containers) held.set(container, placeOf(group.position, container));
 
     // The containers the caller may hold: the core, and each project whose record they read. Since the
     // core's position only projects whose record changed (or who reads it) can have come or gone.
@@ -195,7 +213,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     const filterReadable = await serve(await recordsById(tx, org, filterIds));
     const groups = new Map<string, string[]>();
     for (const [container, place] of places) {
-      const at = [FORMAT, epoch, digest(container), ...(boundary
+      const at = [FORMAT, epoch, digest(container), mark, ...(boundary
         ? [place.since, place.fresh ? "f" : "i", place.bound.seq, place.bound.after]
         : [latest])].join(".");
       groups.set(at, [...(groups.get(at) ?? []), container]);
@@ -209,6 +227,8 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
       held: [...groups].map(([position, containers]) => ({ position, containers })),
       updates: [...updates.values()].filter(item => item.reset || item.records.length || item.removed.length),
       more: boundary !== null,
+      cursor: latest,
+      behind,
       accepted: [],
       conflicts: [],
     };

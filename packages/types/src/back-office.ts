@@ -973,11 +973,15 @@ const BackOfficeHeldSchema = z.array(z.object({
   position: BackOfficePositionSchema,
   containers: z.array(BackOfficeContainerSchema).min(1).max(50000),
 })).max(1000);
-/** Protocol 2: what this computer holds, by position (a container held nowhere is read from the start), and its queued changes. */
+/**
+ * Protocol 2: what this computer holds, by position (a container held nowhere is read from the start), and its queued changes.
+ * `cursor`: the firm's cursor of the newest answer it applied, by either protocol (0 or absent: none).
+ */
 export const BackOfficeContainerSyncSchema = z.object({
   protocol: z.literal(BACK_OFFICE_CONTAINER_PROTOCOL),
   orderedListFields: z.literal(true).optional(),
   readOnlyFieldPreviews: z.literal(true).optional(),
+  cursor: z.number().int().nonnegative().optional(),
   held: BackOfficeHeldSchema,
   changes: z.array(BackOfficeChangeSchema).max(100),
 });
@@ -985,7 +989,11 @@ export const BackOfficeContainerSyncSchema = z.object({
  * The answer: `held` names every container the caller may hold now, at its new position (any
  * other is dropped whole); `updates` what to apply, per container: `reset` (drop what is held
  * of it first), the records changed since its position that the caller may read, and `removed`,
- * the ids to delete. `more`: ask again with the new positions.
+ * the ids to delete. `more`: ask again with the new positions. `cursor`: the firm's cursor as of this
+ * read, as protocol 1 serves it. `behind`: the request's `cursor` or a position held names a point this
+ * firm has not reached (its data went back, or another copy answers): every container is read from the
+ * start, and the computer keeps what this copy lacks and puts it back, as protocol 1 does for a whole
+ * listing from before its cursor. A reset without it keeps the same data (a model change, the index rebuilt).
  */
 export const BackOfficeContainerPageSchema = z.object({
   protocol: z.literal(BACK_OFFICE_CONTAINER_PROTOCOL),
@@ -1001,6 +1009,8 @@ export const BackOfficeContainerPageSchema = z.object({
     removed: z.array(z.string().uuid()),
   })),
   more: z.boolean(),
+  cursor: z.number().int().nonnegative(),
+  behind: z.boolean(),
   accepted: z.array(z.string().uuid()).default([]),
   conflicts: z.array(z.object({ id: z.string().uuid(), message: z.string() })).default([]),
 });
