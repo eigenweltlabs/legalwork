@@ -16,6 +16,7 @@ import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
 import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-office/matter-projects";
+import { memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
 import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
 import { pollOnce, resetPollingForTest, startPolling } from "../eigenwelt/poll";
@@ -2070,26 +2071,195 @@ describe("Back Office access at the firm", () => {
       expect((await call("POST", "/api/back-office", thirdToken, { protocol: 3, held: [], changes: [] })).status).toBe(400);
     });
 
-    it("moves a task between project containers: a reader of the one it left is told of its removal, a reader of both keeps it (migrations/0011)", async () => {
+    it("derives a task's sharing from its project and assignee: who gains it gets it at the next round, who loses it is told", async () => {
       const [adminToken, memberToken, thirdToken] = await withThird();
-      const tasks = defaultBackOfficeModel(10).objects.filter((object) => object.id === "tasks");
-      if (!model.objects.some((object) => object.id === "tasks"))
-        expect((await sync(adminToken, [modelChange({ ...model, templateVersion: 10, objects: [...model.objects, ...tasks] })])).conflicts).toEqual([]);
-      const open = await saved(memberToken, create("projects", { name: "Offen" }, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }));
-      const closed = await saved(memberToken, create("projects", { name: "Geschlossen" }, { access: "members", sharing: { entries: [{ kind: "user", id: admin, role: "view" }], follows: false } }));
-      const task = await saved(memberToken, create("tasks", { name: "Frist", project: open.id, status: "Open", priority: "No priority", origin: "Desktop" }, { sharing: { entries: [], follows: true } }));
-      const [reader, both] = [computer(thirdToken), computer(adminToken)];
-      for (const device of [reader, both]) {
-        await device.pull();
-        expect(device.ids()).toContain(task.id);
-      }
+      const scope = { documents: false, notes: true, tasks: true, recordings: false, metadata: true };
+      /** A project at the firm (its owner the member) with its record. */
+      const project = async (name: string, access: "org" | "members", options: { tasks?: boolean; members?: { userId: string; role: string }[] } = {}) => {
+        const id = randomUUID();
+        await json(await call("POST", "/api/projects", memberToken, { id, name, scope: { ...scope, tasks: options.tasks ?? true }, access, members: options.members ?? [] }), 201);
+        return saved(memberToken, create("projects", { name }, { id, access: "members", sharing: { entries: [], follows: false } }));
+      };
+      const open = await project("Offen", "org");
+      const closed = await project("Geschlossen", "members", { members: [{ userId: admin, role: "viewer" }] });
+      const own = await project("Eigen", "org", { tasks: false });
       resetIntakeRateLimits();
-      await saved(memberToken, edit(task, { values: { project: closed.id } }));
-      const pulled = await reader.pull();
-      expect(pulled.removed).toEqual([task.id]);
+      // Without a project a task goes to what the type's rule gives (here: its creator) and its assignee.
+      expect((await sync(adminToken, [modelChange(withRule("tasks", { newRecords: "creator" }))])).conflicts).toEqual([]);
+      const contact = (userId: string) => saved(memberToken, create("people", { name: userId }, { id: memberContactId(orgId, userId), sourceId: memberSource(userId) }));
+      const [thirdContact, adminContact] = [await contact(third), await contact(admin)];
+      const values = { status: "Open", priority: "No priority", origin: "Desktop" };
+      const latest = async (id: string) => {
+        const found = (await sync(memberToken)).records.find((row) => row.id === id);
+        if (!found) throw new Error("The task is its owner's.");
+        return found;
+      };
+      // What a computer sends for its sharing is ignored.
+      let task = await saved(memberToken, create("tasks", { name: "Frist", assignee: thirdContact.id, ...values }, { sharing: { entries: [{ kind: "firm", role: "manage" }], follows: true } }));
+      expect(task.sharing).toEqual({ entries: [{ kind: "user", id: third, role: "edit" }], follows: false });
+      expect(await served(thirdToken)).toContain(task.id);
+      expect(await served(adminToken)).not.toContain(task.id);
+      // The assignee, with edit only, hands it on: their entry goes to the new assignee.
+      expect((await one(thirdToken, edit(task, { values: { assignee: adminContact.id } }))).conflict).toBeNull();
+      task = await latest(task.id);
+      expect(task.sharing).toEqual({ entries: [{ kind: "user", id: admin, role: "edit" }], follows: false });
+      expect(await served(thirdToken)).not.toContain(task.id);
+      resetIntakeRateLimits();
+      // Moved (by the admin, with edit) into a project the firm reads: it follows the project and reaches a second member's computer at its next round.
+      const [reader, both] = [computer(thirdToken), computer(adminToken)];
+      for (const device of [reader, both]) await device.pull();
+      expect(reader.ids()).not.toContain(task.id);
+      task = await saved(adminToken, edit(task, { values: { project: open.id } }));
+      expect(task.sharing).toEqual({ entries: [], follows: true });
+      await reader.pull();
+      expect(reader.records.get(task.id)?.container).toBe(`project:${open.id}`);
+      await both.pull();
+      // Into a project the writer cannot read: refused. Into one the second member does not read: it leaves their computer, the admin's keeps it.
+      expect((await one(thirdToken, edit(task, { values: { project: closed.id } }))).conflict).toMatch(/accessible related record/);
+      task = await saved(memberToken, edit(task, { values: { project: closed.id } }));
+      expect((await reader.pull()).removed).toEqual([task.id]);
       expect(reader.ids()).not.toContain(task.id);
       expect((await both.pull()).removed).toEqual([]);
       expect(both.records.get(task.id)?.container).toBe(`project:${closed.id}`);
+      resetIntakeRateLimits();
+      // Into a project that keeps its tasks to itself: its owner's alone. Out of every project: the rule and the assignee again.
+      task = await saved(memberToken, edit(task, { values: { project: own.id } }));
+      expect(task.sharing).toEqual({ entries: [], follows: false });
+      expect(await served(adminToken)).not.toContain(task.id);
+      task = await saved(memberToken, edit(task, { values: { project: null } }));
+      expect(task.sharing).toEqual({ entries: [{ kind: "user", id: admin, role: "edit" }], follows: false });
+      // The firm-only fields stay the firm's, on a new task too; any member creates tasks.
+      expect((await one(memberToken, edit(task, { values: { noteCount: 5 } }))).conflict).toMatch(/Only the firm writes a task's noteCount/);
+      expect((await one(thirdToken, create("tasks", { name: "Neu", intakeEndpointId: inbox, ...values }))).conflict).toMatch(/intakeEndpointId/);
+      expect((await saved(thirdToken, create("tasks", { name: "Neu", ...values }))).ownerId).toBe(third);
+    });
+
+    describe("the tasks of intake_tasks as records (template 10)", () => {
+      const walled = randomUUID();
+      const scope = { documents: false, notes: true, tasks: true, recordings: false, metadata: true };
+      const owner = <T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[] = []) =>
+        ownerTransaction(async (client) => (await client.query<T>(text, values)).rows);
+      /** The firm before template 10: no backfill has run. */
+      const before = () => owner("DELETE FROM back_office_backfills WHERE org_id = $1", [orgId]);
+      const records = async (objectId: string) => new Map((await owner<{ id: string; data: BackOfficeRecord }>(
+        "SELECT id, data FROM back_office_records WHERE org_id = $1 AND object_id = $2", [orgId, objectId])).map((row) => [row.id, row.data]));
+      const task = (values: { [key: string]: unknown }) => {
+        const row = { id: randomUUID(), endpoint_id: null, origin: "desktop", created_by_user_id: member, title: "Aufgabe", description: "", status: "open", priority: 2, tags: [],
+          due_date: null, due_date_day: null, assignee_user_id: null, assignment_note: null, workflow_hub_item_id: null, workflow_version: null, cloud_run_id: null,
+          deleted_at: null, project_id: null, withdrawn_at: null, created_at: "2026-01-02T03:04:05Z", ...values };
+        return owner(`INSERT INTO intake_tasks (id, org_id, endpoint_id, origin, created_by_user_id, title, description, status, priority, tags, due_date, due_date_day,
+          assignee_user_id, assignment_note, workflow_hub_item_id, workflow_version, cloud_run_id, deleted_at, project_id, withdrawn_at, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $21)`,
+        [row.id, orgId, row.endpoint_id, row.origin, row.created_by_user_id, row.title, row.description, row.status, row.priority, JSON.stringify(row.tags), row.due_date,
+          row.due_date_day, row.assignee_user_id, row.assignment_note, row.workflow_hub_item_id, row.workflow_version, row.cloud_run_id, row.deleted_at, row.project_id,
+          row.withdrawn_at, row.created_at]).then(() => row.id);
+      };
+      const connect = async (desktopVisibility: "everyone" | "assignee_and_admins") => {
+        plane.directory = { ...directory(), firm: { ...directory().firm, desktopVisibility },
+          users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }],
+          members: [...directory().members, { userId: third, role: "org:member" }],
+          taskSources: [...directory().taskSources, { endpointId: walled, name: "Vertraulich", visibility: "assignee_and_admins", initialStatus: "open", maxAttachmentBytes: 25_000_000, maxSubmissionBytes: 30_000_000 }] };
+        await ensureConnected();
+        await pollOnce();
+        const tokens = await Promise.all([token(admin), token(member), token(third)]);
+        await sync(tokens[1]);
+        return tokens;
+      };
+
+      it("moves each task into a signed record once: values, owner, sharing by origin, archive, parked projects, long descriptions, links and counts", async () => {
+        const [, memberToken] = await connect("assignee_and_admins");
+        // What the tasks link to, and a project at the firm with its record; another whose record comes later.
+        const [matter, client, person, company] = [await saved(memberToken, create("matters", { name: "Akte" })), await saved(memberToken, create("clients", { name: "Mandantin" })),
+          await saved(memberToken, create("people", { name: "Zeugin" })), await saved(memberToken, create("companies", { name: "Gegnerin" }))];
+        const placed = randomUUID(), later = randomUUID();
+        for (const id of [placed, later]) await json(await call("POST", "/api/projects", memberToken, { id, name: "Akte", scope, access: "org" }), 201);
+        const placedRecord = await saved(memberToken, create("projects", { name: "Akte" }, { id: placed, access: "members", sharing: { entries: [], follows: false } }));
+        resetIntakeRateLimits();
+        const long = "Sachverhalt. ".repeat(2000);
+        const desktop = await task({ title: "Frist prüfen", description: long, status: "in_progress", priority: 1, tags: ["eilig"], due_date_day: "2026-02-03", assignee_user_id: third });
+        const everyone = await task({ origin: "intake", endpoint_id: inbox, created_by_user_id: null, title: "Anfrage", assignee_user_id: member, assignment_note: "Arbeitsrecht",
+          workflow_hub_item_id: randomUUID(), workflow_version: 3, cloud_run_id: "run-1" });
+        const confidential = await task({ origin: "intake", endpoint_id: walled, created_by_user_id: null, title: "Vertraulich", assignee_user_id: third });
+        const withdrawn = await task({ withdrawn_at: "2026-01-03T00:00:00Z" });
+        const trashed = await task({ deleted_at: "2026-01-04T00:00:00Z" });
+        const inProject = await task({ project_id: placed });
+        const parked = await task({ project_id: later });
+        for (const target of [matter, client, person, company, placedRecord])
+          await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id) VALUES ($1, 'task', $2, '', $3)", [orgId, desktop, target.id]);
+        await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id, present) VALUES ($1, 'task', $2, '', $3, false)", [orgId, everyone, matter.id]);
+        for (const body of ["Erste", "Zweite"])
+          await owner("INSERT INTO intake_task_notes (id, org_id, task_id, author_user_id, body) VALUES ($1, $2, $3, $4, $5)", [randomUUID(), orgId, desktop, member, body]);
+        await owner("INSERT INTO intake_attachments (id, task_id, filename, content_type, size, sha256, bytes) VALUES ($1, $2, 'anlage.pdf', 'application/pdf', 1, 'x', '\\x00')", [randomUUID(), desktop]);
+        const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        await before();
+        await sync(memberToken);
+        expect(warned.mock.calls.map((call) => String(call[0]))).toEqual(["Back Office: 1 task link(s) to records of other types were not carried into task records."]);
+        warned.mockRestore();
+        // The type's rule for new tasks comes from the firm's desktop visibility.
+        expect(model.objects.find((object) => object.id === "tasks")?.accessRule).toEqual({ newRecords: "creator" });
+        let tasks = await records("tasks");
+        expect([...tasks.keys()].sort()).toEqual([desktop, everyone, confidential, trashed, inProject].sort());
+        const people = await records("people");
+        const contactOf = (userId: string) => [...people.values()].find((row) => row.sourceId === memberSource(userId));
+        expect(contactOf(third)).toMatchObject({ id: memberContactId(orgId, third), values: { name: "Tim Third", email: "tim@firm.test", active: true }, ownerId: third });
+        expect(contactOf(member)?.id).toBe(memberContactId(orgId, member));
+        expect(tasks.get(desktop)).toMatchObject({
+          ownerId: member, revision: 1, archivedAt: null,
+          values: { name: "Frist prüfen", description: long.slice(0, 16000), status: "In progress", priority: "Urgent", dueDate: "2026-02-03T00:00:00", tags: ["eilig"], origin: "Desktop",
+            assignee: memberContactId(orgId, third), matters: [matter.id], clients: [client.id], people: [person.id], companies: [company.id], noteCount: 2, attachmentCount: 2 },
+          // Without a project: its creator, the assignee, and the rule (creator): nobody else.
+          sharing: { entries: [{ kind: "user", id: third, role: "edit" }], follows: false },
+        });
+        const full = await owner<{ size: string }>("SELECT size FROM intake_attachments WHERE task_id = $1 AND filename = 'Description (full).md'", [desktop]);
+        expect(full.map((row) => Number(row.size))).toEqual([Buffer.byteLength(long)]);
+        expect(tasks.get(everyone)).toMatchObject({ ownerId: "firm:intake", values: { origin: "Intake", intakeEndpointId: inbox, intakeEndpointName: "Mandate inbox",
+          assignmentNote: "Arbeitsrecht", workflowVersion: 3, cloudRunId: "run-1", assignee: memberContactId(orgId, member), noteCount: 0, attachmentCount: 0 },
+          sharing: { entries: [{ kind: "firm", role: "edit" }, { kind: "user", id: member, role: "edit" }], follows: false } });
+        expect(tasks.get(everyone)?.values).not.toHaveProperty("matters");
+        expect(tasks.get(confidential)?.sharing).toEqual({ entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: third, role: "edit" }], follows: false });
+        expect(tasks.get(trashed)?.archivedAt).toBe("2026-01-04T00:00:00.000Z");
+        expect(tasks.get(inProject)).toMatchObject({ values: { project: placed }, sharing: { entries: [], follows: true } });
+        expect(tasks.has(withdrawn)).toBe(false);
+
+        // Again, guarded or not: nothing changes.
+        const written = JSON.stringify([...tasks.values()]);
+        await sync(memberToken);
+        await before();
+        await sync(memberToken);
+        expect(JSON.stringify([...(await records("tasks")).values()])).toBe(written);
+        expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1", [orgId])).toEqual([{ name: "tasks" }]);
+        resetIntakeRateLimits();
+
+        // The parked task comes with its project's record.
+        await saved(memberToken, create("projects", { name: "Akte" }, { id: later, access: "members", sharing: { entries: [], follows: false } }));
+        tasks = await records("tasks");
+        expect(tasks.get(parked)).toMatchObject({ values: { project: later }, sharing: { entries: [], follows: true } });
+        // An interrupted backfill (records written, no guard) goes on with what is left.
+        const left = await task({ title: "Übrig" });
+        await before();
+        await sync(memberToken);
+        tasks = await records("tasks");
+        expect(tasks.get(left)?.values.name).toBe("Übrig");
+        expect(JSON.stringify([...tasks.values()].filter((row) => row.id !== left && row.id !== parked))).toBe(written);
+      });
+
+      it("moves a firm's thousands of tasks in one transaction, in batches", async () => {
+        const [, memberToken] = await connect("everyone");
+        const count = 3000;
+        await owner(`INSERT INTO intake_tasks (id, org_id, origin, created_by_user_id, title, description, assignee_user_id)
+          SELECT gen_random_uuid(), $1, 'desktop', $2, 'Aufgabe ' || n, repeat('Text ', 50), (ARRAY[$2, $3, $4])[1 + n % 3] FROM generate_series(1, $5) n`, [orgId, member, admin, third, count]);
+        await owner(`INSERT INTO intake_task_notes (id, org_id, task_id, author_user_id, body) SELECT gen_random_uuid(), $1, id, $2, 'Notiz' FROM intake_tasks WHERE org_id = $1`, [orgId, member]);
+        await before();
+        // The first page of a paged sync: the backfill and one page, not a whole protocol 1 answer.
+        const started = performance.now();
+        await served(memberToken);
+        const ms = Math.round(performance.now() - started);
+        const tasks = await records("tasks");
+        expect(tasks.size).toBe(count);
+        expect([...tasks.values()].every((row) => row.values.noteCount === 1)).toBe(true);
+        process.stdout.write(`TASK_BACKFILL ${JSON.stringify({ tasks: count, ms, batches: Math.ceil(count / 500) })}\n`);
+      }, 300_000);
     });
 
     it("names the core in the poke of a project record's change: the containers a computer may come to hold are found from the core", async () => {
