@@ -124,7 +124,7 @@ export class CalendarStore {
     const store = CalendarStore.over(tasks ?? await TaskStore.open(path, join(dirname(path), "task-attachments")));
     openStores.set(store.records, store);
     // An erased entry (docs/back-office.md, "Erase"): what Calendar keeps of it goes in the erase's transaction; at a start, what an earlier one left.
-    store.records.onErase((_scope, id) => store.forgetErased(id));
+    store.records.onErase((scope, id) => store.forgetErased(id, scope));
     for (const row of store.db.all("SELECT e.id FROM bo_erasures e JOIN calendar_items c ON c.id = e.id")) store.forgetErased(String(row.id));
     store.migrateOld();
     store.migrateLinks();
@@ -662,7 +662,7 @@ export class CalendarStore {
     if (this.scope === "local" || (this.db.get("SELECT 1 FROM bo_models WHERE scope = 'local'") && !builtInBackOfficeObject(this.records.model("local"), OBJECT))) return 0;
     const ids = this.db.all(`SELECT r.id FROM bo_records r WHERE r.scope = 'local' AND r.object_id = ?
       AND NOT EXISTS (SELECT 1 FROM calendar_kept_local k WHERE k.item_id = r.id) AND NOT EXISTS (SELECT 1 FROM calendar_firm_copies c WHERE c.item_id = r.id)
-      AND NOT EXISTS (SELECT 1 FROM bo_records f WHERE f.scope = ? AND f.id = r.id) ORDER BY json_extract(r.data, '$.createdAt'), r.id`, [OBJECT, this.scope]);
+      AND NOT EXISTS (SELECT 1 FROM bo_erasures e WHERE e.id = r.id) AND NOT EXISTS (SELECT 1 FROM bo_records f WHERE f.scope = ? AND f.id = r.id) ORDER BY json_extract(r.data, '$.createdAt'), r.id`, [OBJECT, this.scope]);
     let moved = 0;
     for (const row of ids) {
       const local = this.records.raw("local", String(row.id));
@@ -672,6 +672,8 @@ export class CalendarStore {
   }
   /** A `local` entry becomes a new record of the firm's directory, same id, once its project's record is there. */
   private moveIntoFirm(local: BackOfficeRecord): boolean {
+    // Nothing of an erased entry moves between directories.
+    if (this.records.erasedAnywhere(local.id)) return false;
     const projectId = this.workspaceOf(local), recordId = projectId && this.tasks.recordOfWorkspace(projectId);
     if (!projectId || !recordId || this.records.raw(this.scope, recordId)?.objectId !== "projects") return false;
     const item = this.itemOf("local", local, projectId);
@@ -698,6 +700,15 @@ export class CalendarStore {
       const id = String(row.item_id), local = this.records.raw("local", id);
       if (local?.objectId !== OBJECT) {
         this.db.run("DELETE FROM calendar_firm_copies WHERE item_id = ?", [id]);
+        continue;
+      }
+      // Erased meanwhile (by its owner, on any computer): the copy kept here goes.
+      if (this.records.erasedAnywhere(id)) {
+        this.transaction(() => {
+          this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+          this.forgetErased(id);
+        });
+        done += 1;
         continue;
       }
       const changed = Number(row.taken_revision) < 0 || local.revision > Number(row.taken_revision);
@@ -742,7 +753,7 @@ export class CalendarStore {
       this.transaction(() => {
         for (const record of records) {
           const projectId = this.workspaceOf(record);
-          if (this.records.raw("local", record.id) || !projectId) continue;
+          if (this.records.raw("local", record.id) || !projectId || this.records.erasedAnywhere(record.id)) continue;
           const mine = this.mine(scope, record.id), item = mine ?? this.itemOf(scope, record, projectId);
           if (!item) continue;
           const queued = this.db.all("SELECT json_extract(data, '$.baseRevision') AS base FROM bo_outbox WHERE scope = ? AND json_extract(data, '$.kind') = 'record' AND json_extract(data, '$.data.id') = ? ORDER BY seq", [scope, record.id]);
@@ -876,7 +887,9 @@ export class CalendarStore {
   }
   enqueueReminder(key: string, data: unknown) { this.enqueueReminders([{ key, data }]); }
   /** An erased entry (docs/back-office.md, "Erase"): what this computer keeps beside its record goes, its rows of the old calendar tables too. */
-  forgetErased(id: string) {
+  forgetErased(id: string, scope = "local") {
+    // Erased at the firm: a copy of it kept here goes too.
+    if (scope !== "local" && this.db.get("SELECT 1 FROM calendar_firm_copies WHERE item_id = ?", [id])) this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
     for (const table of ["calendar_history", "calendar_conflicts", "calendar_projects", "calendar_sessions", "calendar_firm_copies", "calendar_record_conflicts", "calendar_kept_local"])
       this.db.run(`DELETE FROM ${table} WHERE item_id = ?`, [id]);
     this.db.run("DELETE FROM calendar_items WHERE id = ?", [id]);

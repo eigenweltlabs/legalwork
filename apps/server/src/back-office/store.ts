@@ -1248,6 +1248,10 @@ export class BackOfficeStore {
   isErased(scope: string, id: string) {
     return Boolean(this.db.get("SELECT 1 FROM bo_erasures WHERE scope=? AND id=?", [scope, id]));
   }
+  /** Whether a record was erased in any directory on this computer: nothing of it moves between directories (TaskStore, CalendarStore). */
+  erasedAnywhere(id: string) {
+    return Boolean(this.db.get("SELECT 1 FROM bo_erasures WHERE id=?", [id]));
+  }
   /** What other stores keep of an erased record, removed in the erase's transaction (TaskStore, CalendarStore). */
   onErase(hook: (scope: string, id: string) => void) { this.eraseHooks.push(hook); }
   private eraseHooks: ((scope: string, id: string) => void)[] = [];

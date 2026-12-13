@@ -1726,7 +1726,7 @@ export class TaskStore {
     const ids = this.db.all(
       `SELECT r.id FROM bo_records r LEFT JOIN task_record_details d ON d.task_id = r.id
        WHERE r.scope = 'local' AND r.object_id = 'tasks' AND COALESCE(d.kept_local, 0) = 0
-         AND NOT EXISTS (SELECT 1 FROM task_firm_copies c WHERE c.task_id = r.id)
+         AND NOT EXISTS (SELECT 1 FROM task_firm_copies c WHERE c.task_id = r.id) AND NOT EXISTS (SELECT 1 FROM bo_erasures e WHERE e.id = r.id)
          AND NOT EXISTS (SELECT 1 FROM bo_records f WHERE f.scope = ? AND f.id = r.id) ORDER BY json_extract(r.data, '$.createdAt'), r.id`,
       [this.scope],
     ).map((row) => text(row.id));
@@ -1767,6 +1767,8 @@ export class TaskStore {
    */
   private moveIntoFirm(local: BackOfficeRecord, now: number, parts: boolean): boolean {
     const id = local.id;
+    // Nothing of an erased item moves between directories.
+    if (this.records.erasedAnywhere(id)) return false;
     const project = this.firmProjectOf(local);
     // In a project: its record first, so the task is shared as the project says.
     if (project === undefined) return false;
@@ -1816,7 +1818,7 @@ export class TaskStore {
     try {
       this.transaction(() => {
         for (const record of records) {
-          if (this.findRecord(record.id)) continue;
+          if (this.findRecord(record.id) || this.records.erasedAnywhere(record.id)) continue;
           const queued = this.db.all(
             "SELECT json_extract(data, '$.baseRevision') AS base FROM bo_outbox WHERE scope = ? AND json_extract(data, '$.kind') = 'record' AND json_extract(data, '$.data.id') = ? ORDER BY seq",
             [scope, record.id],
@@ -1874,6 +1876,7 @@ export class TaskStore {
     let held = 0;
     for (const row of rows) {
       const id = text(row.id);
+      if (this.records.erasedAnywhere(id)) continue;
       const ops = this.oldOps(id);
       await this.migrateRow(row, "local");
       const record = this.findRecord(id);
@@ -1929,6 +1932,12 @@ export class TaskStore {
       const local = this.records.raw("local", id);
       if (local?.objectId !== "tasks") {
         this.db.run("DELETE FROM task_firm_copies WHERE task_id = ?", [id]);
+        continue;
+      }
+      // Erased meanwhile (by its owner, on any computer): the copy kept here goes, with what waited for it.
+      if (this.records.erasedAnywhere(id)) {
+        this.forgetKeptCopy(id);
+        done += 1;
         continue;
       }
       const taken = Number(row.taken_revision);
@@ -2287,6 +2296,14 @@ export class TaskStore {
     const tables = ["task_notes", "task_attachments", "task_notifications", "task_record_details", "task_projects", "task_text_conflicts", "task_parts_outbox", "task_sessions"];
     if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")) tables.push("tasks");
     for (const id of ids) for (const table of tables) this.db.run(`DELETE FROM ${table} WHERE ${table === "tasks" ? "id" : "task_id"} = ?`, [id]);
+  }
+  /** A firm's task kept here whose record was erased: the copy and what this computer keeps of it go (its files at the next sweepErased). */
+  private forgetKeptCopy(id: string) {
+    this.transaction(() => {
+      this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+      this.db.run("DELETE FROM task_firm_copies WHERE task_id = ?", [id]);
+      this.forgetErasedRows([id]);
+    });
   }
   /** The attachment files of erased tasks, after the erase; at a start, also what an interrupted erase left. */
   async sweepErased(): Promise<void> {

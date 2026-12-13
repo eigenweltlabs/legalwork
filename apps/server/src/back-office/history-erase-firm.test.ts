@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { scheduleOrgPolicySync } from "../org-policy.js";
 import { ensureProjectId } from "../project-store.js";
 import { PROJECT_SYNC_SCHEMA } from "../project-sync-store.js";
 import { syncCalendarRecords } from "../calendar/records.js";
@@ -33,11 +34,16 @@ async function firmWithProject() {
     db.run("INSERT OR REPLACE INTO project_links (workspace_id, project_id, org_id, origin, role, settings_json, confirmed, state, created_at, updated_at) VALUES (?, ?, ?, 'remote', 'member', ?, 1, 'active', 0, 0)",
       [WS, project, FIRM_ORG, JSON.stringify({ scope: { calendar: true } })]);
   };
-  const anna = await made.computer(ANNA.userId, "Anna", { before: link });
-  const path = join(anna.root, "Akte");
-  await mkdir(path);
-  await ensureProjectId(path, project);
-  anna.config.workspaces.push({ id: WS, name: "Akte", path, preset: "starter", workspaceType: "local" });
+  /** A member's computer with the project as workspace `akte`; `signedIn: false`: not signed in to the firm yet. */
+  const computer = async (userId: string, signedIn = true) => {
+    const made_ = await made.computer(userId, userId, { before: link, signedIn });
+    const path = join(made_.root, "Akte");
+    await mkdir(path);
+    await ensureProjectId(path, project);
+    made_.config.workspaces.push({ id: WS, name: "Akte", path, preset: "starter", workspaceType: "local" });
+    return made_;
+  };
+  const anna = await computer(ANNA.userId);
   // The firm's erase route: the record's tombstone.
   const answer = made.firm.answer.bind(made.firm);
   made.firm.answer = async (url, init, userId) => {
@@ -55,7 +61,7 @@ async function firmWithProject() {
     await made.sync(computer);
     await syncCalendarRecords(computer.config, { complete: true });
   };
-  return { ...made, anna, sync };
+  return { ...made, anna, computer, sync };
 }
 
 /** Every row of every table of this computer's runtime database, as one text. */
@@ -96,4 +102,58 @@ test("a task with a note and an attachment and a large calendar entry, changed h
   await sync(anna);
   expect(everything(store.db)).not.toMatch(/Quokka|quokka/);
   expect(store.isErased(FIRM_ORG, task.id) && store.isErased(FIRM_ORG, entry.id)).toBe(true);
+});
+
+test("nothing of an erased item moves between directories when sync pauses and resumes", async () => {
+  const { firm, anna, computer, signIn, sync } = await firmWithProject();
+  await sync(anna);
+  const tasks = await taskStore(anna.config), calendar = await calendarStore(anna.config), store = await backOfficeStore(anna.config);
+  const task = tasks.createTask({ title: "Mango task" }, ANNA);
+  tasks.patchTask(task.id, { note: "Mango note" }, ANNA);
+  const entry = calendar.create(WS, { title: "Mango deadline", start: "2026-10-01" });
+  // Kept here while paused, untouched, then erased on another computer.
+  const kept = tasks.createTask({ title: "Mango kept" }, ANNA);
+  const keptEntry = calendar.create(WS, { title: "Mango kept deadline", start: "2026-10-02" });
+  await sync(anna);
+  const { actor } = await backOfficeAccess(anna.config, true);
+  for (const id of [task.id, entry.id]) await eraseRecord(anna.config, store, FIRM_ORG, actor, id);
+
+  // The firm pauses sync: this computer keeps the firm's items, but not the erased ones.
+  firm.allowSync(false);
+  await scheduleOrgPolicySync(anna.config, { force: true });
+  await sync(anna);
+  for (const id of [task.id, entry.id]) expect(store.raw("local", id)).toBeNull();
+  expect(store.raw("local", kept.id)?.values.name).toBe("Mango kept");
+  expect(store.raw("local", keptEntry.id)?.values.name).toBe("Mango kept deadline");
+  for (const id of [kept.id, keptEntry.id]) {
+    const current = firm.records.get(id);
+    if (current) firm.records.set(id, { ...backOfficeErasedRecord(current, new Date().toISOString()), erased: true });
+  }
+  firm.cursor += 1;
+
+  // Sync resumes: the erased items stay erased, the untouched kept copies of items erased meanwhile go, and sync works.
+  firm.allowSync(true);
+  await scheduleOrgPolicySync(anna.config, { force: true });
+  await sync(anna);
+  await sync(anna);
+  for (const id of [task.id, entry.id, kept.id, keptEntry.id]) {
+    expect(store.raw("local", id)).toBeNull();
+    expect(store.raw(FIRM_ORG, id)?.values.name).toBe("Erased");
+  }
+  expect(store.syncState(FIRM_ORG, (await backOfficeAccess(anna.config, true)).actor).error).toBeNull();
+  expect(everything(store.db)).not.toMatch(/Mango/);
+
+  // The other way: an item erased on this computer before it joined the firm never goes there.
+  const ben = await computer("user_ben", false);
+  const benTasks = await taskStore(ben.config), benCalendar = await calendarStore(ben.config), benStore = await backOfficeStore(ben.config);
+  const mine = benTasks.createTask({ title: "Papaya task" }, { userId: null, name: null, email: null });
+  const mineEntry = benCalendar.create(WS, { title: "Papaya deadline", start: "2026-10-03" });
+  for (const id of [mine.id, mineEntry.id]) benStore.erase("local", { userId: "local", model: true, edit: true, finance: true }, id);
+  await signIn(ben);
+  await sync(ben);
+  await sync(ben);
+  for (const id of [mine.id, mineEntry.id]) {
+    expect(firm.records.has(id)).toBe(false);
+    expect(benStore.raw(FIRM_ORG, id)).toBeNull();
+  }
 });
