@@ -35,7 +35,8 @@ import { applyTriage, collectCloudCalendarReminders, deleteAttachmentsOfEndpoint
 import { putAttachment } from "@teameigenweltlabs/data-service-core/tasks/attachment-storage";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
-const storage = vi.hoisted(() => ({ on: false, objects: new Map<string, Buffer>() }));
+// Its links go to a fixture's server (runFixture), at `base`.
+const storage = vi.hoisted(() => ({ on: false, objects: new Map<string, Buffer>(), base: "" }));
 vi.mock("@teameigenweltlabs/data-service-core/storage/object-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@teameigenweltlabs/data-service-core/storage/object-store")>();
   const memory = {
@@ -43,6 +44,8 @@ vi.mock("@teameigenweltlabs/data-service-core/storage/object-store", async (impo
     get: async (key: string) => storage.objects.get(key) ?? null,
     size: async (key: string) => storage.objects.get(key)?.byteLength ?? null,
     remove: async (keys: string[]) => { for (const key of keys) storage.objects.delete(key); },
+    uploadLink: async (key: string) => `${storage.base}/__fixture/objects/${encodeURIComponent(key)}`,
+    downloadLink: async (key: string) => `${storage.base}/__fixture/objects/${encodeURIComponent(key)}`,
   };
   return { ...actual, objectStore: () => (storage.on ? memory : actual.objectStore()) };
 });
@@ -2732,6 +2735,16 @@ describe("Back Office access at the firm", () => {
           }
         });
 
+        it("brings an entry, a 1 MB iCal as its file, to a project's readers, takes it with the switch, brings it back, and answers a concurrent change as a conflict (apps/server calendar store, calendar-sharing.fixture.ts)", async () => {
+          storage.on = true;
+          try {
+            await connect("everyone");
+            await runFixture("./calendar-sharing.fixture.ts");
+          } finally {
+            storage.on = false;
+          }
+        }, 300_000);
+
         it("derives an entry's sharing from its project's calendar switch, takes its links alone, wants the iCal with what it holds, answers a stale change as a conflict, and serves feeds and reminders from the records", async () => {
           const [adminToken, memberToken] = await connect("everyone");
           const placed = await project(memberToken);
@@ -2855,6 +2868,15 @@ describe("Back Office access at the firm", () => {
             res.end();
             return;
           }
+          // The object storage's links (storage.base): what a computer uploads and downloads.
+          if (req.url?.startsWith("/__fixture/objects/")) {
+            const key = decodeURIComponent(req.url.slice(19));
+            if (req.method === "PUT") storage.objects.set(key, Buffer.concat(chunks));
+            const bytes = storage.objects.get(key);
+            res.writeHead(bytes ? 200 : 404);
+            res.end(req.method === "GET" ? bytes : undefined);
+            return;
+          }
           if (req.url === "/__fixture/memory") {
             res.end(JSON.stringify(process.memoryUsage()));
             return;
@@ -2877,6 +2899,7 @@ describe("Back Office access at the firm", () => {
       const address = served.address();
       try {
         if (!address || typeof address === "string") throw new Error("not listening");
+        storage.base = `http://127.0.0.1:${address.port}`;
         // A fixture of LegalWork's (apps/server/src/back-office) by name, or this service's own by relative path.
         const fixture = fileURLToPath(new URL(file.startsWith("./") ? file : `../../../../apps/server/src/back-office/${file}`, import.meta.url));
         const child = spawn(process.env.BUN ?? "bun", [fixture], { cwd: fileURLToPath(new URL("../../../../apps/server", import.meta.url)), stdio: ["pipe", "inherit", "inherit"] });
