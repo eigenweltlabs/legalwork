@@ -20,18 +20,17 @@ import {
   dmsBlobs, dmsChunks, dmsFolderMembers, hubItems, intakeTasks, orgPolicies, orgStorageConnections, projectFolders, projectItems, projectMembers, projects,
 } from "./db/schema.ts";
 import { dropObjects } from "./storage/object-store.ts";
-import { putAttachment, listAttachments } from "./tasks/attachment-storage.ts";
+import { deleteAttachmentsOfEndpoint as deleteEndpointAttachments, putAttachment, listAttachments } from "./tasks/attachment-storage.ts";
 import { serializeTasks, taskQuery, type IntakeTaskWire } from "./tasks/wire.ts";
 import { eraseOrgProjectFiles } from "./projects/storage.ts";
 import { openSecretForMove } from "./secrets/moving.ts";
-import { settleIntakeTask, withTaskRecords } from "./back-office/task-records.ts";
+import { settleIntakeCounts, settleIntakeTask, withTaskRecords } from "./back-office/task-records.ts";
 
 export { isMoveKey, moveKeyDigest } from "./secrets/moving.ts";
 
 export { enforcedOrgPolicy, getOrgPolicy as orgPolicy, getOrgPolicyRevision as policyRevision } from "./org-policy/service.ts";
 export { processObjectDeletions } from "./storage/object-deletions.ts";
 export { collectCloudCalendarReminders } from "./calendar/service.ts";
-export { deleteAttachmentsOfEndpoint } from "./tasks/attachment-storage.ts";
 export type { IntakeTaskWire } from "./tasks/wire.ts";
 
 // --- Tasks intake files ----------------------------------------------------------
@@ -121,6 +120,15 @@ export async function taskForRetriage(
   if (!row) return null;
   const [{ id, title, description }] = await withTaskRecords(orgId, [row]);
   return { id, title, description, attachmentFilenames: (await listAttachments(id)).map((file) => file.filename) };
+}
+
+/**
+ * Removes the attachments of every task an endpoint received, just before the endpoint is
+ * deleted (its cascade would leave their objects in storage); the records of those tasks
+ * get their `attachmentCount` again.
+ */
+export async function deleteAttachmentsOfEndpoint(endpointId: string): Promise<void> {
+  for (const { orgId, taskId } of await deleteEndpointAttachments(endpointId)) await settleIntakeCounts(orgId, taskId);
 }
 
 /** Records a fresh triage on a task (and its record) and answers the task as the API shows it. */

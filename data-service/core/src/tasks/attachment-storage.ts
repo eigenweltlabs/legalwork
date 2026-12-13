@@ -133,7 +133,10 @@ export async function deleteAttachmentsOfTasks(taskIds: string[]): Promise<void>
  * before the endpoint is deleted: its cascade would drop these rows too, but
  * leave their objects in storage behind.
  */
-export async function deleteAttachmentsOfEndpoint(endpointId: string): Promise<void> {
-  const tasks = db.select({ id: intakeTasks.id }).from(intakeTasks).where(eq(intakeTasks.endpointId, endpointId));
-  await dropObjects(await db.delete(intakeAttachments).where(inArray(intakeAttachments.taskId, tasks)).returning(DROPPED));
+export async function deleteAttachmentsOfEndpoint(endpointId: string): Promise<{ orgId: string; taskId: string }[]> {
+  const tasks = await db.select({ orgId: intakeTasks.orgId, taskId: intakeTasks.id }).from(intakeTasks).where(eq(intakeTasks.endpointId, endpointId));
+  const dropped = await db.delete(intakeAttachments).where(inArray(intakeAttachments.taskId, tasks.map(task => task.taskId)))
+    .returning({ ...DROPPED, taskId: intakeAttachments.taskId });
+  await dropObjects(dropped);
+  return tasks.filter(task => dropped.some(row => row.taskId === task.taskId));
 }

@@ -30,7 +30,7 @@ import { resetTokens } from "../auth/data-tokens";
 import { resetUpdatesForTest } from "../updates/updater-api";
 import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
 import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http/errors";
-import { applyTriage, eraseHostedCopy, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
+import { applyTriage, deleteAttachmentsOfEndpoint, eraseHostedCopy, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
 import { putAttachment } from "@teameigenweltlabs/data-service-core/tasks/attachment-storage";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
@@ -2442,6 +2442,10 @@ describe("Back Office access at the firm", () => {
           expect((await tim.pull()).removed).toEqual([closed]);
           await max.pull();
           expect(max.records.get(closed)?.record).toEqual(triaged);
+          // The address goes, its tasks' files before it: the record's count follows, as Intake's write.
+          await withServiceDatabase("test", () => deleteAttachmentsOfEndpoint(walled));
+          expect((await records("tasks")).get(closed)).toMatchObject({ revision: 4, values: { attachmentCount: 0 } });
+          expect((await records("tasks")).get(open)?.values.attachmentCount).toBe(1);
           // Before the backfill ran, a filed task is a row the backfill moves.
           await before();
           plane.handover = [handover(inbox, "Später", null)];

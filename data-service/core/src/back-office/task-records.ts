@@ -399,6 +399,14 @@ export async function settleIntakeTask(orgId: string, taskId: string, change?: (
   });
 }
 
+/** Writes the counts of the task record `taskId` again as Intake (`tasks.intake`): its files went without a member. */
+export async function settleIntakeCounts(orgId: string, taskId: string) {
+  await db.transaction(tx => withBackOfficeRevisions({ orgId, userId: INTAKE_OWNER }, "tasks.intake", async () => {
+    await tx.execute(sql`SELECT set_config('app.back_office_actor', ${JSON.stringify(INTAKE_ACTOR)}, true)`);
+    await writeTask(tx, orgId, taskId, await taskCounts(tx, orgId, taskId));
+  }, tx));
+}
+
 /**
  * Once the firm's model has tasks they travel as records: LegalWork's old task sync is answered
  * `426 update_required` (a LegalWork before records keeps its changes queued and tries again).
