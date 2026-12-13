@@ -1,6 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
+import { beforeConnectionRecords, writeOldConnection } from "../../../../../back-office/folder-connections.ts";
 import { db } from "../../../../../db/client.ts";
 import { folderFor, VIEWER } from "../../../../../dms/access.ts";
 import { projectFolders } from "../../../../../db/schema.ts";
@@ -21,7 +22,10 @@ const PutSchema = z.discriminatedUnion("kind", [
 
 type Params = { id: string; connectionId: string };
 
-/** Share a folder with the project, or change where it is in the list (editors; a Legal storage folder they may open). */
+/**
+ * Share a folder with the project, or change where it is in the list (editors; a Legal storage folder they may open).
+ * Once connections are records, the caller's write of its record (back-office/folder-connections.ts).
+ */
 export const PUT = memberRoute<Params>("write", async (caller, req, params) => {
   const project = await projectFor(caller, parseOrThrow(UuidSchema, params.id, "project id"), "editor");
   const id = parseOrThrow(UuidSchema, params.connectionId, "folder connection id");
@@ -34,19 +38,29 @@ export const PUT = memberRoute<Params>("write", async (caller, req, params) => {
     folderId: input.kind === "legal-storage" ? input.folderId : null, remote: input.kind === "cloud" ? input.remote : null,
     updatedAt: new Date(), deletedAt: null,
   };
-  const [row] = await db.insert(projectFolders).values({ projectId: project.id, id, orgId: caller.orgId, addedBy: caller.userId, ...values })
-    .onConflictDoUpdate({ target: [projectFolders.projectId, projectFolders.id], set: values }).returning();
-  await touchProject(project.id);
-  return { folder: toConnection(row) };
+  const before = await beforeConnectionRecords(caller.orgId, async () => {
+    const [row] = await db.insert(projectFolders).values({ projectId: project.id, id, orgId: caller.orgId, addedBy: caller.userId, ...values })
+      .onConflictDoUpdate({ target: [projectFolders.projectId, projectFolders.id], set: values }).returning();
+    await touchProject(project.id);
+    return { folder: toConnection(row) };
+  });
+  return before ?? { folder: await writeOldConnection(caller, project.id, id.toLowerCase(), {
+    name: values.name, project: project.id, kind: input.kind === "cloud" ? "Cloud storage" : "Legal storage", position: input.position,
+    ...(input.kind === "cloud" ? { remote: JSON.stringify(input.remote) } : { legalStorageFolder: input.folderId.toLowerCase() }), shared: true, connectionId: id.toLowerCase(),
+  }) };
 });
 
-/** Stop sharing a folder with the project (editors). Gone already is fine. */
+/** Stop sharing a folder with the project (editors). Gone already is fine. Once connections are records, its record is archived. */
 export const DELETE = memberRoute<Params>("write", async (caller, _req, params) => {
   const project = await projectFor(caller, parseOrThrow(UuidSchema, params.id, "project id"), "editor");
   const id = parseOrThrow(UuidSchema, params.connectionId, "folder connection id");
-  const now = new Date();
-  const gone = await db.update(projectFolders).set({ deletedAt: now, updatedAt: now })
-    .where(and(eq(projectFolders.projectId, project.id), eq(projectFolders.id, id), isNull(projectFolders.deletedAt))).returning({ id: projectFolders.id });
-  if (gone.length > 0) await touchProject(project.id);
+  const before = await beforeConnectionRecords(caller.orgId, async () => {
+    const now = new Date();
+    const gone = await db.update(projectFolders).set({ deletedAt: now, updatedAt: now })
+      .where(and(eq(projectFolders.projectId, project.id), eq(projectFolders.id, id), isNull(projectFolders.deletedAt))).returning({ id: projectFolders.id });
+    if (gone.length > 0) await touchProject(project.id);
+    return { ok: true };
+  });
+  if (!before) await writeOldConnection(caller, project.id, id.toLowerCase(), null);
   return { ok: true };
 });
