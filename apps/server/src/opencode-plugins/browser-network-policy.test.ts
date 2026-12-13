@@ -25,7 +25,7 @@ test("browser tools use fresh effective chat policy, including native tools and 
     await runtime.start(LegalWorkSandbox);
     const before = (tool: string, args: Record<string, unknown> = {}, sessionID = "calling-chat") => nativeToolBefore(runtime, tool, args, sessionID);
     const tools = ["browser.tabs.open", "browser.evaluate", "browser.files.upload", "browser.network.get", "browser_navigate", "browser_eval", "browser_snapshot", "browser_click", "browser_fill", "browser_screenshot",
-      "legalwork_browser_open_url", "legalwork_browser_batch", "legalwork_browser_downloads", "legalwork_browser_set_proxy", "legalwork_browser_clear_proxy", "legalwork_browser_passwords", "legalwork_browser_fill_password", "mcp_browser_navigate"];
+      "legalwork_browser_open_url", "legalwork_browser_batch", "legalwork_browser_downloads", "legalwork_browser_set_proxy", "legalwork_browser_clear_proxy", "legalwork_browser_passwords", "legalwork_browser_fill_password", "mcp_browser_navigate", "chrome_browser_click", "chrome.browser_snapshot"];
     const browserUi = ["browser.open_url", "browser.set_proxy"];
     for (const enabled of [true, false]) {
       for (const networkMode of ["allow", "approve", "block"]) {

@@ -24,7 +24,7 @@ const props: ExtensionsViewProps = {
   skillTools: { importedPackages: async () => [], removeImportedPackage: async () => {}, revealSkillsFolder: noop },
   mcpView: <McpView busy={false} selectedWorkspaceRoot="/test" isRemoteWorkspace={false} mcpServers={[]} mcpStatus={null} mcpStatuses={{}} mcpConnectingName={null} selectedMcp={null} setSelectedMcp={noop} quickConnect={[]} connectMcp={noop} authorizeMcp={noop} logoutMcpAuth={noop} removeMcp={noop} />,
 };
-function render(connection?: string, overrides: Partial<ExtensionsViewProps> = {}, packages: ImportedPlugin[] = [], firm = false) {
+function render(connection?: string, overrides: Partial<ExtensionsViewProps> = {}, packages: ImportedPlugin[] = [], firm = false, platform = createDefaultPlatform()) {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   cache.setQueryData(["settings", "connector-accounts", client.baseUrl], { configured: true, requiresSignIn: false, connectors: [{ id: "gmail", connections: [{ id: "personal", needsReconnect: true }] }] });
   const storage = { ...storageInputSchema.parse({ name: "Matter documents", config: { kind: "webdav", endpoint: "https://example.invalid/files" } }), id: "first", updatedAt: 1, configuredSecrets: [], ...(firm ? { team: { orgId: "firm", version: 1, installed: true } } : {}) };
@@ -33,7 +33,7 @@ function render(connection?: string, overrides: Partial<ExtensionsViewProps> = {
   cache.setQueryData(["browser-passwords", client.baseUrl], { items: [{ id: "beck-personal", label: "Beck personal", origin: "https://beck-online.beck.de", username: "test", websites: [{ providerId: "beck-online", url: "https://beck-online.beck.de/Home", name: "beck-online" }] }] });
   cache.setQueryData(["integration-packages", client.baseUrl, "test"], packages);
   cache.setQueryData(["firm-hub"], { items: [] });
-  const html = renderToStaticMarkup(<MemoryRouter initialEntries={[`/settings/extensions${connection ? `?connection=${encodeURIComponent(connection)}` : ""}`]}><QueryClientProvider client={cache}><PlatformProvider value={createDefaultPlatform()}><ExtensionsView {...props} {...overrides} /></PlatformProvider></QueryClientProvider></MemoryRouter>);
+  const html = renderToStaticMarkup(<MemoryRouter initialEntries={[`/settings/extensions${connection ? `?connection=${encodeURIComponent(connection)}` : ""}`]}><QueryClientProvider client={cache}><PlatformProvider value={platform}><ExtensionsView {...props} {...overrides} /></PlatformProvider></QueryClientProvider></MemoryRouter>);
   cache.clear(); return html;
 }
 
@@ -208,6 +208,22 @@ test("GitHub is a built-in connector using its official endpoint and registered 
   expect(github?.requiresOauthClient).toBeUndefined();
   expect(detail).toContain("public and private repositories");
   expect(detail).toContain("Connect");
+});
+
+test("Chrome explains extension access and requires the local desktop for installation", () => {
+  const overrides = { mcpView: <McpView {...props.mcpView.props} quickConnect={MCP_QUICK_CONNECT} /> };
+  const detail = render("service:chrome", overrides).split("<article")[1];
+  expect(detail).toContain("Google Chrome</h1>");
+  expect(detail).toContain("Playwright Extension");
+  expect(detail).toContain("including cookies");
+  expect(detail).toContain("local LegalWork server");
+  expect(detail).not.toContain("Open Playwright Extension in Chrome Web Store");
+  const local = createLegalworkServerClient({ baseUrl: "http://127.0.0.1:9001", hostToken: "test-host" });
+  const desktop = render("service:chrome", { ...overrides, client: local }, [], false, { ...createDefaultPlatform(), platform: "desktop" }).split("<article")[1];
+  expect(desktop).toContain("Open Playwright Extension in Chrome Web Store");
+  expect(desktop).not.toContain("local LegalWork server");
+  expect(MCP_QUICK_CONNECT.find(entry => entry.serverName === "chrome")?.setupUrl)
+    .toBe("https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm");
 });
 
 test("catalog categories place storage and Eigenwelt tools correctly and omit the retired Google bundle", () => {

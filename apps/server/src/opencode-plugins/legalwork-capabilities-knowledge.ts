@@ -70,6 +70,7 @@ Here is how to carry out work in LegalWork:
 - It uses realtime voice interaction and can call the same app actions available to the assistant.
 
 ## Built-In Browser
+- Use the built-in browser by default. Only use the Google Chrome connector when the user explicitly selects it or asks for their Chrome profile. Use the chrome MCP tools for that task. Have the user approve the connection and handle sign-ins or site challenges directly in Chrome. Never switch profiles to get past a site restriction.
 - The built-in browser lets the agent navigate, click, type, and inspect web pages.
 - Use the native browser namespace and current tab IDs/element refs for navigation, interaction, diagnostics and profiling. LegalWork's browser extensions add complete large-file transfers, paged snapshots, project downloads and background screenshot saving. Every tab remains bound to its owning chat and project.
 

@@ -2031,6 +2031,12 @@ const desktopCommandHandlers = {
       }
       return ["npx", "-y", "legalwork-ui-mcp"];
   },
+  "getChromeMcpCommand": async () => {
+    const resources = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "../resources");
+    const entry = path.join(resources, "chrome-mcp", "index.cjs");
+    await stat(entry);
+    return ["node", entry];
+  },
   "getActaportMcpCommand": async (event, ...args) => {
       // The worker's PATH already contains LegalWork's bundled Node runtime.
       return ["node", await prepareActaportMcpRuntime()];

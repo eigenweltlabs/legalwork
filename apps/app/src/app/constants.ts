@@ -32,6 +32,8 @@ export type McpDirectoryInfo = {
   url?: string;
   type?: "remote" | "local";
   command?: string[];
+  /** A bundled connector that runs only on the local desktop server. */
+  desktopCommand?: "getChromeMcpCommand";
   cwd?: string;
   environment?: Record<string, string>;
   timeout?: number;
@@ -208,6 +210,17 @@ export const MCP_QUICK_CONNECT: McpDirectoryInfo[] = [
     oauth: true,
     oauthConfig: { clientId: githubMcpOAuth.clientId, scope: githubMcpOAuth.scope },
     get setupNote() { return t("mcp.quick_connect_github_note"); },
+  },
+  {
+    name: "Google Chrome",
+    serverName: "chrome",
+    get description() { return t("mcp.chrome_description"); },
+    type: "local",
+    kind: "mcp",
+    desktopCommand: "getChromeMcpCommand",
+    timeout: 90000,
+    get setupNote() { return t("mcp.chrome_setup"); },
+    setupUrl: "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm",
   },
   // Law-firm document, eDiscovery, contract, and legal-research connectors.
   // Endpoints verified against live vendor docs (mid-2026). Entries marked

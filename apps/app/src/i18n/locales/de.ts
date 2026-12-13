@@ -4819,6 +4819,10 @@ const de = {
   "mcp.quick_connect_everlaw_desc":
     "Fragen Sie die Everlaw-eDiscovery-Projekte der Kanzlei nach Dokumenten, Bindern und Bates-Metadaten ab. US-Endpunkt, die Organisationsadministration aktiviert OAuth.",
   "mcp.quick_connect_everlaw_title": "Everlaw",
+  "mcp.chrome_description": "Nutzen Sie Ihre Chrome-Tabs, Anmeldungen und Erweiterungen über die Playwright Extension von Microsoft.",
+  "mcp.chrome_setup": "Installieren Sie die Playwright Extension in Ihrem Arbeitsprofil und wählen Sie „Verbinden“. Wählen Sie im Chat Google Chrome aus. Bestätigen Sie beim ersten Zugriff die Verbindung in Chrome und wählen Sie die Tabs aus. Die Erweiterung hat weitreichenden Zugriff auf das Profil einschließlich der Cookies. Trennen Sie die Verbindung anschließend in Chrome.",
+  "mcp.chrome_install": "Playwright Extension im Chrome Web Store öffnen",
+  "mcp.chrome_local_only": "Verwenden Sie die Desktop-App mit ihrem lokalen LegalWork-Server, um Chrome zu verbinden.",
   "mcp.quick_connect_github_desc":
     "Greifen Sie über den offiziellen GitHub-MCP-Server auf Repositorys, Issues und Pull Requests zu.",
   "mcp.quick_connect_github_note":

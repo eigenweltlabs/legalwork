@@ -433,6 +433,7 @@ export type DesktopCommandMap = {
   appBuildInfo: { args: []; result: AppBuildInfo };
   getUiControlBridgeInfo: { args: []; result: UiControlBridgeInfo | null };
   getLegalworkUiMcpCommand: { args: []; result: string[] };
+  getChromeMcpCommand: { args: []; result: string[] };
   getActaportMcpCommand: { args: []; result: string[] };
   getActaportMcpEnvironment: { args: []; result: Record<string, string> };
   actaportStatus: { args: []; result: ActaportConnectionStatus };

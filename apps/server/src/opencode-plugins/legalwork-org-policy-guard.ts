@@ -30,7 +30,7 @@ function required(guard: Guard, name: string, resources: readonly string[]) {
   return effect;
 }
 function blockedConnector(guard: Guard, tool: string) {
-  return guard.blockedMcpServers.find(server => tool.startsWith(server + "_"));
+  return guard.blockedMcpServers.find(server => tool.startsWith(server + "_") || tool.startsWith(server + "."));
 }
 function refusal(orgName: string | null, what: string): Error {
   return new Error((orgName ?? "Your organization") + " does not allow " + what + " on this computer. This is your organization's policy: do not try another way; tell the user what you could not do.");

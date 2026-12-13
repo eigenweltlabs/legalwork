@@ -122,6 +122,18 @@ For a new Microsoft connection, open **App library > Integrations**, use **Commu
 
 Connecting a calendar service lets the assistant use that service's available tools. It does not automatically import those events into LegalWork's project Calendar. Connecting a drive does not establish mail access. Check the individual connector's status and granted permissions.
 
+## Google Chrome
+
+Use **Google Chrome** when a task needs a tab, sign-in or extension in your existing work profile. The built-in browser stays separate and remains the default. Chrome extensions run in Chrome. LegalWork cannot operate an extension's toolbar popup or install Chrome extensions in the built-in browser.
+
+1. In the desktop app, open **App library > [Integrations](legalwork://app/settings/extensions)**. Search for **Google Chrome** and open its detail page. This requires the local LegalWork server, Google Chrome on the same computer and permission to add connectors.
+2. Choose **Open Playwright Extension in Chrome Web Store**. If the link opens in another browser, copy the [store link](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm) into Chrome. Install Microsoft's **Playwright Extension** in a dedicated work profile. Review its permissions carefully. The extension has broad access to that profile, including cookies. Use only a profile approved for the work.
+3. Return to LegalWork and choose **Connect**. This makes the connector available across your projects. A ready connector can still need approval in Chrome.
+4. Open the website in Chrome. In the chat tool picker choose **Integrations > Google Chrome** and ask “Summarize the page in the tab I share.” On first use, check that the request in Chrome is from LegalWork, select only the tabs you want to share and approve. The assistant can read and interact with those pages and open new tabs. Handle logins and verification yourself. If the site refuses automated access, stop and follow its rules.
+5. When finished, open **Playwright Extension** in Chrome and disconnect LegalWork. Other chats using the connector may share the connection while it is active. To remove the connector, open **App library > Integrations > Installed > Google Chrome**, choose the trash icon and confirm. Manage the extension separately in Chrome.
+
+If no approval page appears, check that the extension is enabled in the intended Chrome profile and allowed by your organization. If several profiles have the extension, verify the profile before approving. If a request times out, dismiss the old prompt and start again. The connector does not use passwords saved for the built-in browser. Use the built-in browser for project file transfers.
+
 ## Browser and Computer Use
 
 You can browse websites while a connected project drive is unavailable. Reconnect that drive before downloading into its project folder. For local projects, the browser can also open files in the connected document folder and local project support folder. A separately connected server does not grant access to files on your computer.

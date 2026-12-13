@@ -89,7 +89,7 @@ test("Assistant browser work is isolated, model-pinned and cannot bring tabs to 
     await runtime.hook("tool", "execute.before", event);
     return event.input;
   };
-  for (const tool of ["browser.tabs.open", "browser_tabs_open", "browser.snapshot", "legalwork_browser_open_url", "mcp_browser_click", "legalwork_webfetch", "legalwork_websearch", "webfetch", "websearch"])
+  for (const tool of ["browser.tabs.open", "browser_tabs_open", "browser.snapshot", "legalwork_browser_open_url", "mcp_browser_click", "chrome.browser_snapshot", "chrome_browser_click", "legalwork_webfetch", "legalwork_websearch", "webfetch", "websearch"])
     await expect(before("coordinator", tool)).rejects.toThrow("Delegate browser work");
   await expect(before("research", "browser.navigate")).rejects.toThrow("Delegate browser work");
   await expect(before("coordinator", "legalwork_ui_execute_action", { actionId: "browser.open_url" })).rejects.toThrow("Delegate browser work");

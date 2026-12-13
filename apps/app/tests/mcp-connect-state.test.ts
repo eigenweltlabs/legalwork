@@ -90,6 +90,7 @@ const openComputerUseConfig = {
 Object.assign(browserWindow, {
   __LEGALWORK_ELECTRON__: {
     invokeDesktop: async (command: string, ...args: unknown[]) => {
+      if (command === "getChromeMcpCommand") return ["node", "/test resources/chrome-mcp/index.cjs"];
       if (command === "getActaportMcpCommand") return ["node", "/tmp/bundled-actaport/index.mjs"];
       if (command === "getActaportMcpEnvironment") return { ACTAPORT_CONNECTION_FILE: "/tmp/actaport-connection.json", ACTAPORT_ALLOW_WRITES: "0", ACTAPORT_TOOLSETS: "" };
       if (command === "readOpencodeConfig") return { path: "/tmp/opencode.json", exists: configExists, content: config };
@@ -107,7 +108,7 @@ Object.assign(browserWindow, {
   },
 });
 
-function makeStore(selectedServer = false, fileFallback = false, routeConnection = false) {
+function makeStore(selectedServer = false, fileFallback = false, routeConnection = false, baseUrl = "http://127.0.0.1:9001") {
   const legalworkServer = createLegalworkServerStore({
     startupPreference: () => "local",
     documentVisible: () => true,
@@ -125,7 +126,7 @@ function makeStore(selectedServer = false, fileFallback = false, routeConnection
     getSnapshot: () => ({
       ...localServerSnapshot,
       legalworkServerStatus: "connected",
-      legalworkServerClient: createLegalworkServerClient({ baseUrl: "http://127.0.0.1:9001", token: "test-token" }),
+      legalworkServerClient: createLegalworkServerClient({ baseUrl, token: "test-token" }),
     }),
   };
   return createConnectionsStore({
@@ -191,6 +192,7 @@ describe("connection store success reporting", () => {
             await remoteSaveWait;
             if (saveError || engineSaveError) return Response.json({ code: "runtime_unavailable", message: saveError || engineSaveError }, { status: 500 });
           }
+          if (status.chrome) return Response.json({ items: [{ name: "chrome", config: { type: "local", command: ["node", "/test resources/chrome-mcp/index.cjs"] }, source: "config.local" }] });
           if (status.actaport) return Response.json({ items: [{ name: "actaport", config: { type: "local", command: ["node", "/tmp/bundled-actaport/index.mjs"] }, source: "config.local" }] });
           if (status["open-computer-use"]) return Response.json({ items: [{ name: "open-computer-use", config: { type: "local", ...openComputerUseConfig }, source: "config.local" }] });
           serverListReads += 1;
@@ -491,6 +493,25 @@ describe("connection store success reporting", () => {
     expect(store.getSnapshot().mcpAuthModalOpen).toBe(false);
     expect(store.getSnapshot().mcpConnectingName).toBeNull();
     expect(connectedEvents()).toHaveLength(0);
+  });
+
+  test("Chrome saves the desktop command without a profile or credentials and never targets a remote server", async () => {
+    const chrome = MCP_QUICK_CONNECT.find(item => item.serverName === "chrome");
+    if (!chrome) throw new Error("Missing Chrome connector");
+    const remote = makeStore(true, false, true, "https://server.example.org");
+    expect(await remote.connectMcp(chrome)).toBe(false);
+    expect(remote.getSnapshot().mcpStatus).toContain("local LegalWork server");
+    expect(serverAdds).toHaveLength(0);
+    remote.dispose();
+
+    status = { chrome: { status: "connected" } };
+    const store = makeStore();
+    expect(await store.connectMcp(chrome)).toBe(true);
+    expect(serverAdds).toEqual([{ name: "chrome", config: {
+      type: "local", enabled: true, timeout: 90000, command: ["node", "/test resources/chrome-mcp/index.cjs"],
+    } }]);
+    expect(store.getSnapshot().mcpAuthModalOpen).toBe(false);
+    store.dispose();
   });
 
   test("Actaport resolves its bundled command and saves only the private connection reference", async () => {

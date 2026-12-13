@@ -25,7 +25,7 @@ import { toSessionTransportDirectory } from "../../../app/lib/session-scope";
 import {
   validateMcpServerName,
 } from "../../../app/mcp";
-import { buildLegalworkWorkspaceBaseUrl } from "../../../app/lib/legalwork-server";
+import { buildLegalworkWorkspaceBaseUrl, isLoopbackLegalworkServerUrl } from "../../../app/lib/legalwork-server";
 import type {
   Client,
   McpServerEntry,
@@ -294,7 +294,7 @@ export function createConnectionsStore(options: {
     return { next, nextStatuses, engineSync };
   };
 
-  const resolveDesktopCommand = async (commandName: "getLegalworkUiMcpCommand" | "getActaportMcpCommand", fallbackOnError = true) => {
+  const resolveDesktopCommand = async (commandName: "getLegalworkUiMcpCommand" | "getActaportMcpCommand" | "getChromeMcpCommand", fallbackOnError = true) => {
     try {
       const command = await window.__LEGALWORK_ELECTRON__?.invokeDesktop?.(commandName);
       if (Array.isArray(command) && command.every((part) => typeof part === "string") && command.length > 0) {
@@ -450,6 +450,11 @@ export function createConnectionsStore(options: {
     const { legalworkClient, legalworkWorkspaceId, hasLegalworkTarget, canUseLegalworkServer } =
       await resolveWritableLegalworkTarget();
 
+    if (entry.desktopCommand && (!isDesktopRuntime() || !legalworkClient || !isLoopbackLegalworkServerUrl(legalworkClient.baseUrl))) {
+      setStateField("mcpStatus", t("mcp.chrome_local_only"));
+      return false;
+    }
+
     if (isRemoteWorkspace && !canUseLegalworkServer) {
       setStateField("mcpStatus", t("connections.mcp_readonly"));
       finishPerf(options.developerMode(), "mcp.connect", "blocked", startedAt, {
@@ -556,10 +561,13 @@ export function createConnectionsStore(options: {
 
       let openComputerUseEnvironment: Record<string, string> | undefined;
       if (entryType === "local") {
-        if (!entry.command?.length && !entry.configured?.command) {
+        if (entry.desktopCommand && !entry.existingConfig) {
+          const command = await resolveDesktopCommand(entry.desktopCommand, false);
+          if (!command) throw new Error(t("mcp.missing_command"));
+          mcpEntryConfig.command = command;
+        } else if (!entry.command?.length && !entry.configured?.command) {
           throw new Error(t("mcp.missing_command"));
-        }
-        if (extensionResource(entry.extensionManifest, "mcp")?.localCommandRef === "legalwork.openComputerUseMcp") {
+        } else if (extensionResource(entry.extensionManifest, "mcp")?.localCommandRef === "legalwork.openComputerUseMcp") {
           const config = await window.__LEGALWORK_ELECTRON__?.invokeDesktop?.("getOpenComputerUseMcpConfig");
           if (!config) throw new Error(t("open_computer_use.local_only"));
           mcpEntryConfig["command"] = config.command;

@@ -101,6 +101,8 @@
   },
   "devDependencies": {
     "@legalwork/types": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "@playwright/mcp": "0.0.86",
     "@ricky0123/vad-web": "0.0.30",
     "@types/ws": "^8.18.1",
     "cmake-js": "7.4.0",

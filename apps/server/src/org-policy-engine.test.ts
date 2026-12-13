@@ -300,6 +300,7 @@ describe("the guard plugin", () => {
     expect(await call("shell", "rm -rf /")).toBe("deny");
     expect(await call("shell", "ls", "deny")).toBe("deny");
     expect(await call("crm_search", "*")).toBe("deny");
+    expect(await call("crm.browser_snapshot", "*")).toBe("deny");
     await expect(runtime.hook("tool", "execute.before", { tool: "crm_search" })).rejects.toThrow('the connector "crm"');
     await expect(runtime.hook("session", "model.request", { model: { providerID: "custom" } })).rejects.toThrow('the AI provider "custom"');
     await runtime.hook("session", "model.request", { model: { providerID: "eigenwelt", id: "allowed" } });

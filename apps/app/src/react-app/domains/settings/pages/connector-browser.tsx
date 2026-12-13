@@ -6,7 +6,7 @@ import { connectorDefinitions, connectorIsConnected } from "@legalwork/types/con
 import { legalResearchProviders, type ResearchProvider } from "@legalwork/types/legal-research";
 import type { StorageConnection, StorageKind, StorageOAuthProvider } from "@legalwork/types/file-storage";
 import type { FirmHubItem } from "@legalwork/types/firm-hub";
-import type { LegalworkBrowserPassword } from "@/app/lib/legalwork-server";
+import { isLoopbackLegalworkServerUrl, type LegalworkBrowserPassword } from "@/app/lib/legalwork-server";
 import type { ImportedPlugin } from "@/app/lib/extension-imports";
 import { isBuiltInLegalWorkExtension, type McpDirectoryInfo } from "@/app/constants";
 import { getMcpIdentityKey } from "@/app/mcp";
@@ -234,6 +234,7 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
     const entry = mcp.quickConnect.find(value => value.id === id);
     return Boolean(entry && mcp.builtInExtensionDisabled?.(entry)) || storageForbidden && connectorDefinitions.some(value => value.id === id && value.kind === "files");
   };
+  const localDesktop = platform.platform === "desktop" && client && isLoopbackLegalworkServerUrl(client.baseUrl);
   const disabled = (item: Item) => props.busy || item.target.kind === "native" && nativeIsBlocked(item.target.id) || item.target.kind === "storage" && (storageForbidden || !workspaceId || !client) || item.target.kind === "research" && (!client?.canApprove || !workspaceId) || item.target.kind === "service" && (mcp.builtInExtensionDisabled?.(item.target.entry) || connectorsForbidden && !isBuiltInLegalWorkExtension(item.target.entry));
   const openStorage = async (editor: StorageEditor) => { if (!storageForbidden && await orgPolicyAllows("storage.allowPersonal")) setStorageEditor(editor); };
   const openCustomService = (item: Item) => {
@@ -246,6 +247,10 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
   };
   const manage = (item: Item) => {
     if (disabled(item)) return;
+    if (item.target.kind === "service" && item.target.entry.desktopCommand && !item.installed && item.id !== selectedId) {
+      select(item.id);
+      return;
+    }
     const target = item.target;
     if (target.kind === "storage") {
       if (target.connection?.team) {
@@ -296,6 +301,9 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
     <Button variant="ghost" size="icon-sm" disabled={disabled(item)} aria-label={t(item.installed ? "catalog.manage_named" : "catalog.add_named", { name: item.name })} onClick={() => { if (item.installed) select(item.id); else manage(item); }}>{item.installed ? <MoreHorizontal className="size-4" /> : <Plus className="size-4" />}</Button>
   </div>;
   const target = selected?.target;
+  const desktopEntry = target?.kind === "service" && target.entry.desktopCommand ? target.entry : undefined;
+  const needsDesktop = Boolean(desktopEntry && !selected?.installed && !localDesktop);
+  const installUrl = localDesktop && desktopEntry?.setupUrl;
   const nativeId = target?.kind === "native" ? target.id : undefined;
   const nativeConfig = (id: string) => nativeIsBlocked(id) ? <p className="text-sm text-muted-foreground">{t("mcp.builtins_blocked")}</p> : <ConnectorConfig key={id} id={id} legalworkServerClient={client} presentation="dialog" onExtensionConnectionChange={() => { void cache.invalidateQueries({ queryKey: ["settings", "connector-accounts"] }); void cache.invalidateQueries({ queryKey: ["storage-connections"] }); }} />;
   const teamConfig = (item: FirmHubItem) => client ? <FirmConnectorRow inline item={item} client={client} statuses={mcp.mcpStatuses} busy={props.busy} onChanged={refresh} onSignIn={(name, url) => { const entry = mcp.mcpServers.find(value => value.name === name); if (entry) mcp.authorizeMcp(entry); else void mcp.connectMcp({ name, serverName: name, description: item.description, type: "remote", url, oauth: true }); }} /> : null;
@@ -315,7 +323,7 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
               <div className="[&>span]:size-16 [&_img]:size-10 [&_svg]:size-8 [&>span]:text-2xl">{selected.icon}</div>
               <div className="flex flex-wrap items-center gap-2">
                 {canRemove(selected) ? <Button variant="ghost" size="icon-sm" aria-label={t("catalog.remove_named", { name: selected.name })} disabled={props.busy} onClick={() => setRemove(selected)}><Trash2 className="size-4" /></Button> : null}
-                {target?.kind !== "team" && !selected.team ? <Button disabled={disabled(selected)} onClick={() => manage(selected)}>{selected.installed ? <Settings2 className="size-4" /> : <Plus className="size-4" />}{t(selected.installed ? "catalog.manage" : target?.kind === "research" ? "research.set_up" : "catalog.connect")}</Button> : null}
+                {target?.kind !== "team" && !selected.team ? <Button disabled={disabled(selected) || needsDesktop} onClick={() => manage(selected)}>{selected.installed ? <Settings2 className="size-4" /> : <Plus className="size-4" />}{t(selected.installed ? "catalog.manage" : target?.kind === "research" ? "research.set_up" : "catalog.connect")}</Button> : null}
               </div>
             </div>
             <div><div className="flex flex-wrap items-center gap-3"><h1 className="break-words text-2xl font-semibold tracking-tight">{selected.name}</h1>{selected.installed ? <ConnectorOwnership team={Boolean(selected.team)} /> : null}</div><p className="mt-2 text-sm text-muted-foreground">{selected.description}</p><ConnectionTags target={selected.target} count={connectionCount(selected)} showEmpty={!loading} /></div>
@@ -328,6 +336,9 @@ export function ConnectorBrowser(props: ExtensionsViewProps) {
 
           {target?.kind === "service" && mcp.builtInExtensionDisabled?.(target.entry) ? <p className="text-sm text-muted-foreground">{t("mcp.builtins_blocked")}</p> : null}
 
+          {needsDesktop ? <p className="text-sm text-muted-foreground">{t("mcp.chrome_local_only")}</p> : null}
+          {installUrl ?
+            <Button variant="outline" onClick={() => platform.openLink(installUrl)}>{t("mcp.chrome_install")}<ArrowUpRight className="size-3.5" /></Button> : null}
           {target?.kind === "service" && target.entry.setupNote ? <p className="text-sm leading-6 text-muted-foreground">{target.entry.setupNote}</p> : null}
           {target?.kind === "service" && target.entry.learnMoreUrl ? <Button variant="link" className="px-0" onClick={() => void platform.openLink(target.entry.learnMoreUrl!)}>{t("catalog.website")}<ArrowUpRight className="size-3.5" /></Button> : null}
           {target?.kind === "research" ? <div className="space-y-4"><Button variant="link" className="px-0" onClick={() => { const url = target.provider?.researchUrl ?? target.connection?.websites[0]?.url; if (url) void platform.openLink(url); }}>{t("catalog.website")}<ArrowUpRight className="size-3.5" /></Button>{target.connection ? <Button className="ml-3" variant="outline" disabled={!client?.canApprove} onClick={() => setResearchEditor({ provider: target.provider, ...(target.provider ? {} : { template: target.connection }) })}><Plus className="size-4" />{t("catalog.add_another_login")}</Button> : null}</div> : null}

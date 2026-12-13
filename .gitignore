@@ -19,6 +19,7 @@ _worktrees/
 # Desktop sidecars
 apps/desktop/resources/sidecars/
 apps/desktop/resources/actaport-mcp/
+apps/desktop/resources/chrome-mcp/
 apps/desktop/server/
 
 # Browser JavaScript is compiled from the pinned TypeScript sources.
