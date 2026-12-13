@@ -34,7 +34,7 @@ test("tasks come with template 10, calendar entries with 11, both visible types"
   }
   expect(object("tasks").fields.find(field => field.id === "name")?.label).toBe("Title");
   validateBackOfficeValues(object("tasks"), { name: "Draft the reply", status: "Open", priority: "Urgent", dueDate: "2026-12-20T09:00:00.000Z", tags: ["court"], origin: "Desktop" });
-  validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", kind: "deadline", status: "active", start: "2026-12-20T09:00:00", day: "2026-12-20", verified: false, provenance: "manual", reminders: ["60"] });
+  validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", kind: "Deadline", status: "Active", start: "2026-12-20T09:00:00", day: "2026-12-20", verified: false, provenance: "Manual", reminders: ["60"] });
   for (const start of ["2026-12-20", "2026-12-20T09:00:00Z", "2026-12-20T09:00:00+01:00"]) validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", start, end: start });
   expect(() => validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", start: "next Monday" })).toThrow("Start");
   expect(() => validateBackOfficeValues(object("calendarEntries"), { name: "Hearing", end: "2026-13-40" })).toThrow("End");

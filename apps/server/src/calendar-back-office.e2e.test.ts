@@ -39,7 +39,9 @@ test("deadlines in Back Office are the calendarEntries records: written through 
     const deadline = await item(await request(calendar, { title: "Klageerwiderung", start: "2026-12-20", backOfficeLinks: { ...guard, add: [matter.id, person.id], remove: [] } }));
     const store = await calendarStore(config);
     const entry = () => store.records.raw("local", deadline.id);
-    expect(entry()?.values).toMatchObject({ matters: [matter.id], people: [person.id], day: "2026-12-20" });
+    // The record holds the options as users read them: the calendar's own values are its store's.
+    expect(entry()?.values).toMatchObject({ matters: [matter.id], people: [person.id], day: "2026-12-20", kind: "Deadline", status: "Active", provenance: "Manual" });
+    expect(deadline).toMatchObject({ kind: "deadline", status: "active", provenance: { kind: "manual" } });
     const links = async () => z.object({ ids: z.array(z.string()) }).parse(await json(await request(`/back-office/native-links?${new URLSearchParams({ kind: "deadline", projectKey: workspace, sourceId: deadline.id, ...guard })}`))).ids.sort();
     expect(await links()).toEqual([matter.id, person.id].sort());
     // A change of its links alone goes whatever its revision; one with fields at an old revision is refused.
@@ -65,13 +67,14 @@ test("deadlines in Back Office are the calendarEntries records: written through 
     expect(summary(String(moved.values.ical))).toBe("Frist Erwiderung");
     expect(store.get(workspace, deadline.id)).toMatchObject({ title: "Frist Erwiderung", start: "2027-01-08", reminders: [60] });
     // A colleague's older change of another field still goes; of the same field it is refused.
-    const old = await save({ id: deadline.id, objectId: "calendarEntries", revision: before.revision, values: { status: "completed" }, expectedValues: { status: "active" } });
-    expect(old.values.status).toBe("completed");
+    const old = await save({ id: deadline.id, objectId: "calendarEntries", revision: before.revision, values: { status: "Completed" }, expectedValues: { status: "Active" } });
+    expect(old.values.status).toBe("Completed");
+    expect(store.get(workspace, deadline.id).status).toBe("completed");
     expect(await codeOf(await request("/back-office/records", { id: deadline.id, objectId: "calendarEntries", revision: before.revision, values: { name: "Mine" }, expectedValues: { name: "Klageerwiderung" } })))
       .toBe("back_office_conflict");
 
     // What the Calendar writes, a new entry, sharing, batches and CSV import are refused.
-    for (const values of [{ day: "2027-02-01" }, { kind: "event" }, { ical: "BEGIN:VCALENDAR" }, { project: null }, { calculation: "{}" }])
+    for (const values of [{ day: "2027-02-01" }, { kind: "Event" }, { ical: "BEGIN:VCALENDAR" }, { project: null }, { calculation: "{}" }])
       expect(await codeOf(await request("/back-office/records", { id: deadline.id, objectId: "calendarEntries", revision: old.revision, values })), JSON.stringify(values)).toBe("back_office_calendar_record");
     expect(await codeOf(await request("/back-office/records", { id: crypto.randomUUID(), create: true, objectId: "calendarEntries", revision: 0, values: { name: "Neu" } }))).toBe("back_office_calendar_record");
     expect(await codeOf(await request("/back-office/records", { id: deadline.id, objectId: "calendarEntries", revision: old.revision, values: { assignee: person.id } }))).toBe("task_assignee");

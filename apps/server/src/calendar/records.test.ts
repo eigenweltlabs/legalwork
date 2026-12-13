@@ -170,8 +170,8 @@ describe("calendar entries of the old calendar tables", () => {
     // The firm's backfill made records of what it had (same ids).
     const record = (id: string, name: string) => {
       const entry = { ...item(id, name), sessionIds: [] };
-      firm.write(id, "calendarEntries", { name, kind: "deadline", status: "active", start: entry.start, day: entry.start, timeZone: entry.timeZone, verified: false,
-        project, reminders: ["1440"], provenance: "manual", uid: entry.uid, ical: entry.ical });
+      firm.write(id, "calendarEntries", { name, kind: "Deadline", status: "Active", start: entry.start, day: entry.start, timeZone: entry.timeZone, verified: false,
+        project, reminders: ["1440"], provenance: "Manual", uid: entry.uid, ical: entry.ical });
     };
     record(CLEAN, "Abgeglichen");
     record(DIRTY, "An der Kanzlei geändert");

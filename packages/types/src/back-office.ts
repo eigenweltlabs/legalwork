@@ -356,10 +356,11 @@ const FIXED_OPTIONS: Readonly<Record<string, Readonly<Record<string, readonly st
     priority: ["No priority", "Urgent", "High", "Medium", "Low"],
     origin: ["Desktop", "Intake"],
   },
+  // The calendar's own values (event, deadline, …; active, …; manual, …) in this order, as users read them.
   calendarEntries: {
-    kind: ["event", "deadline", "journal", "freebusy"],
-    status: ["active", "completed", "cancelled"],
-    provenance: ["manual", "imported", "calculated"],
+    kind: ["Event", "Deadline", "Journal", "Free/busy"],
+    status: ["Active", "Completed", "Cancelled"],
+    provenance: ["Manual", "Imported", "Calculated"],
   },
 };
 /** A table's entry for a type or field id (never one the prototype has: ids like `constructor` are valid). */

@@ -42,6 +42,15 @@ type Values = Record<string, BackOfficeValue>;
 const PATCHED: Record<string, string> = { name: "title", description: "description", status: "status", start: "start", end: "end",
   timeZone: "timeZone", reminders: "reminders", tasks: "taskIds", assignee: "assigneeUserId" };
 const OBJECT = "calendarEntries";
+/** The record's options for the calendar's own kind, status and provenance (`FIXED_OPTIONS`), in one place. */
+const LABELS: { kind: Record<CalendarItem["kind"], string>; status: Record<CalendarItem["status"], string>; provenance: Record<CalendarItem["provenance"]["kind"], string> } = {
+  kind: { event: "Event", deadline: "Deadline", journal: "Journal", freebusy: "Free/busy" },
+  status: { active: "Active", completed: "Completed", cancelled: "Cancelled" },
+  provenance: { manual: "Manual", imported: "Imported", calculated: "Calculated" },
+};
+/** The calendar's value of a record's option (an unknown one stays as it is, for the entry's schema to refuse). */
+const unlabel = (field: keyof typeof LABELS, value: BackOfficeValue | undefined): BackOfficeValue | undefined =>
+  Object.entries(LABELS[field]).find(([, text]) => text === value)?.[0] ?? value;
 /** The longest text a record value holds: a longer iCal goes as the `icalFile` file, a longer description is cut (the iCal holds it whole). */
 const TEXT_MAX = 16_000;
 // LOCAL_TASK_DIRECTORY's actor (task-store.ts loads this module, so its constants are not read here at load).
@@ -164,15 +173,15 @@ export class CalendarStore {
     const contact = string("assignee");
     const sessions = text(this.db.get("SELECT session_ids FROM calendar_sessions WHERE item_id = ?", [record.id])?.session_ids);
     return CalendarItemSchema.parse({
-      id: record.id, uid: string("uid") ?? `${record.id}@legalwork`, projectId, kind: string("kind") ?? "event",
+      id: record.id, uid: string("uid") ?? `${record.id}@legalwork`, projectId, kind: unlabel("kind", string("kind")) ?? "event",
       title: string("name") ?? "", description: string("description") ?? "", start: string("start"), end: string("end"),
-      timeZone: string("timeZone") ?? "Europe/Berlin", status: string("status") ?? "active", verified: values.verified === true,
+      timeZone: string("timeZone") ?? "Europe/Berlin", status: unlabel("status", string("status")) ?? "active", verified: values.verified === true,
       assigneeUserId: contact ? timeMemberUserId(scope, this.records.raw(scope, contact)) ?? null : null,
       taskIds: Array.isArray(values.tasks) ? values.tasks.filter(id => typeof id === "string") : [],
       attachmentPaths: (string("attachmentPaths") ?? "").split("\n").filter(Boolean), sessionIds: sessions ? JSON.parse(sessions) : [],
       reminders: Array.isArray(values.reminders) ? values.reminders.map(Number) : [],
-      provenance: values.provenance === "calculated" && calculation ? { kind: "calculated", calculation: JSON.parse(calculation) }
-        : values.provenance === "imported" ? { kind: "imported", source } : { kind: "manual", source, reason: string("overrideReason") ?? "" },
+      provenance: unlabel("provenance", values.provenance) === "calculated" && calculation ? { kind: "calculated", calculation: JSON.parse(calculation) }
+        : unlabel("provenance", values.provenance) === "imported" ? { kind: "imported", source } : { kind: "manual", source, reason: string("overrideReason") ?? "" },
       ical, revision: record.revision, createdAt: record.createdAt, updatedAt: record.updatedAt, deletedAt: record.archivedAt,
     });
   }
@@ -321,14 +330,14 @@ export class CalendarStore {
     const actor = this.actorOf(scope), provenance = item.provenance;
     const kept = new Set((Array.isArray(existing?.values.tasks) ? existing.values.tasks : []).filter(id => typeof id === "string"));
     const all: Record<string, BackOfficeValue> = {
-      name: item.title, description: item.description.slice(0, TEXT_MAX), kind: item.kind, status: item.status,
+      name: item.title, description: item.description.slice(0, TEXT_MAX), kind: LABELS.kind[item.kind], status: LABELS.status[item.status],
       start: item.start, end: item.end, day: startDay(item), timeZone: item.timeZone, verified: item.verified,
       assignee: item.assigneeUserId ? this.memberContact(scope, item.assigneeUserId) : null,
       project: this.placeIn(scope, item.id, item.projectId),
       // Only links to tasks of the directory: a relation holds nothing else.
       tasks: item.taskIds.filter(id => kept.has(id) || (this.records.raw(scope, id)?.objectId === "tasks" && !this.records.raw(scope, id)?.archivedAt)),
       reminders: item.reminders.map(String), attachmentPaths: item.attachmentPaths.join("\n") || null,
-      provenance: provenance.kind, provenanceSource: provenance.kind === "calculated" ? null : provenance.source || null,
+      provenance: LABELS.provenance[provenance.kind], provenanceSource: provenance.kind === "calculated" ? null : provenance.source || null,
       overrideReason: provenance.kind === "manual" ? provenance.reason || null : null,
       calculation: provenance.kind === "calculated" ? JSON.stringify(provenance.calculation) : null,
       uid: item.uid, ...this.icalValues(scope, item, existing), ...more,
@@ -449,7 +458,7 @@ export class CalendarStore {
         const contact = text(value), userId = contact ? timeMemberUserId(this.scope, this.records.raw(this.scope, contact)) : null;
         if (contact && !userId) throw new ApiError(400, "task_assignee", "Choose a member of your firm as the assignee.");
         patch.assigneeUserId = userId ?? null;
-      } else patch[PATCHED[key]] = key === "description" ? value ?? "" : value;
+      } else patch[PATCHED[key]] = key === "description" ? value ?? "" : key === "status" ? unlabel("status", value) : value;
     }
     if (current.provenance.kind === "calculated" && (patch.start !== undefined || patch.timeZone !== undefined))
       throw new ApiError(400, "back_office_calendar_record", "A calculated deadline's date is changed in the Calendar, with the reason for the change.");

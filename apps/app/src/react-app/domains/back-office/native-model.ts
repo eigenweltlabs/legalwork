@@ -41,7 +41,7 @@ export function formerTaskViews(stored: string | null): BackOfficeView[] {
  */
 export function formerDeadlineViews(stored: string | null): BackOfficeView[] {
   return formerViews(stored, "calendarEntries", { due: "day", zone: "timeZone" }, {
-    status: new Map(([["active", "calendar.active"], ["completed", "calendar.completed"], ["cancelled", "calendar.cancelled"]] as const)
+    status: new Map(([["Active", "calendar.active"], ["Completed", "calendar.completed"], ["Cancelled", "calendar.cancelled"]] as const)
       .flatMap(([id, key]) => LANGUAGES.map(language => [t(key, language), id] as const))),
   });
 }

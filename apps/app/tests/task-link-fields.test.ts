@@ -38,7 +38,7 @@ test("a view of the former Deadlines table carries its filters over in the calen
     filters: { assignee: "member:owner", status: "Erledigt" },
     filterCriteria: { mode: "all", conditions: [{ fieldId: "status", operator: "is", values: ["Cancelled"] }, { fieldId: "linked", operator: "not_empty", values: [] }] },
     sortField: "due", groupField: "status", dateField: "due" }]));
-  expect(view).toMatchObject({ id, objectId: "calendarEntries", columns: ["name", "day", "timeZone"], widths: { day: 120 }, filters: { status: "completed" }, sortField: "day", groupField: "status", dateField: "day",
-    filterCriteria: { mode: "all", conditions: [{ fieldId: "status", operator: "is", values: ["cancelled"] }] } });
+  expect(view).toMatchObject({ id, objectId: "calendarEntries", columns: ["name", "day", "timeZone"], widths: { day: 120 }, filters: { status: "Completed" }, sortField: "day", groupField: "status", dateField: "day",
+    filterCriteria: { mode: "all", conditions: [{ fieldId: "status", operator: "is", values: ["Cancelled"] }] } });
   expect(formerDeadlineViews("[{}]")).toEqual([]);
 });
