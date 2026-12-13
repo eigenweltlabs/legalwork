@@ -1,3 +1,4 @@
+import { answerRecordQuery } from "./back-office-query";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import type { CreateProjectInput } from "../../src/react-app/domains/workspace/create-project-modal";
@@ -65,7 +66,9 @@ const client = {
   },
   backOffice: async (path: string, options?: { body?: unknown }) => {
     if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"),
-      records: store.records("local", actor), views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+      views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    const answer = answerRecordQuery(store, "local", actor, path, options?.body);
+    if (answer) return answer;
     if (path === "/projects") return { projects: [] };
     if (path === "/records" && options?.body) { recordWrites++; return { record: store.saveRecord("local", actor, options.body) }; }
     throw new Error(`Unexpected request ${path}`);
@@ -97,6 +100,8 @@ async function type(label: string, value: string) {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set; assert.ok(setter); setter.call(element, value);
     element.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
+  // Searches go to the record query once typing stops, and their answer comes after.
+  for (const ms of [300, 20]) await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 }
 async function enter(label: string, modifier?: "metaKey" | "ctrlKey") {
   await act(async () => input(label).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...(modifier ? { [modifier]: true } : {}) })));

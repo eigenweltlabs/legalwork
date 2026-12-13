@@ -7,12 +7,12 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { t } from "@/i18n";
 import { onSyncPoke } from "../../kernel/sync-events";
-import { useProjectBackOffice } from "../workspace/project-record-field";
+import { ProjectRecordScope, useProjectBackOffice } from "../workspace/project-record-field";
 import { linkRecords } from "./api";
 import { CellEditor } from "./cell-editor";
 import { nativeModel, stringIds, type NativeKind } from "./native-model";
 import { BackOfficeTheme } from "./twenty-controls";
-import { RecordCreationProvider } from "./record-creation-context";
+import { useLinkedRecords } from "./native-table";
 
 type Changes = BackOfficeLinkChanges | undefined;
 type Props = {
@@ -55,10 +55,12 @@ export function NativeRecordLinks({ client, kind, sourceId, workspace = "", disa
       onDraftChange?.(undefined);
   }, [directoryId, userId, draft, onDraftChange]);
 
-  const names = useMemo(() => new Map(state?.records.map(record => [record.id, String(record.values.name ?? "")])), [state?.records]);
-  if (!state || !directoryId || !userId) return null;
   const base = links.isError ? [] : links.data ?? [];
-  const selected = draft?.directoryId === directoryId && draft.userId === userId ? applyChanges(base, draft) : base;
+  const selected = draft && draft.directoryId === directoryId && draft.userId === userId ? applyChanges(base, draft) : base;
+  // The linked records' names, by id.
+  const linked = useLinkedRecords(client, state, selected).data;
+  const names = useMemo(() => new Map(linked?.map(record => [record.id, String(record.values.name ?? "")])), [linked]);
+  if (!state || !directory.source || !directoryId || !userId) return null;
   const field = nativeModel(kind).fields.find(f => f.id === "linked")!;
   const canEdit = !disabled && state.permissions.edit && (!sourceId || links.isSuccess);
   return <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
@@ -68,8 +70,8 @@ export function NativeRecordLinks({ client, kind, sourceId, workspace = "", disa
         <Link2 className="size-3.5 text-muted-foreground" />{t("native.link_records")}
       </PopoverTrigger>
       <PopoverContent align="start" className="max-h-[var(--available-height)] w-80 max-w-[var(--available-width)] overflow-auto p-1">
-        <BackOfficeTheme><RecordCreationProvider client={client} state={state}>
-          <CellEditor field={field} value={selected} records={state.records} onCancel={() => setOpen(false)} onSave={async (value, previous = selected) => {
+        <BackOfficeTheme><ProjectRecordScope client={client} source={directory.source}>
+          <CellEditor field={field} value={selected} records={linked ?? []} onCancel={() => setOpen(false)} onSave={async (value, previous = selected) => {
             const next = stringIds(value);
             const add = next.filter(id => !previous.includes(id)), remove = previous.filter(id => !next.includes(id));
             if (!add.length && !remove.length) return;
@@ -86,7 +88,7 @@ export function NativeRecordLinks({ client, kind, sourceId, workspace = "", disa
               void cache.invalidateQueries({ queryKey: ["native-directory", client.baseUrl] });
             }
           }} />
-        </RecordCreationProvider></BackOfficeTheme>
+        </ProjectRecordScope></BackOfficeTheme>
       </PopoverContent>
     </Popover>}
     {selected.filter(id => names.has(id)).map(id => <span key={id} className="max-w-full truncate rounded-md bg-muted px-2 py-1" title={names.get(id)}>{names.get(id)}</span>)}

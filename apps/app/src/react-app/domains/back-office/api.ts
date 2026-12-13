@@ -101,6 +101,8 @@ export async function applySavedRecord(cache: QueryClient, baseUrl: string, stat
     if (!previous || previous.directoryId !== state.directoryId || previous.permissions.userId !== state.permissions.userId ||
         previous.permissions.principalKey !== state.permissions.principalKey || previous.permissions.replicaId !== state.permissions.replicaId) return previous;
     const field = localCopy ? "localRows" : "records";
+    // A directory without its records: those are in the record pages.
+    if (!(field in previous) && field === "records") return previous;
     const list = previous[field] ?? [];
     const latest = list.find(row => row.id === record.id);
     if (latest && latest.revision > record.revision) return previous;

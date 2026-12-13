@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
-import type { BackOfficeState } from "../back-office/api";
+import type { BackOfficeDirectory } from "../back-office/api";
 import { ObjectIcon } from "../back-office/object-icon";
 import { projectReferenceObjects } from "./project-record-field";
 import { projectFieldLabel } from "./project-defaults-store";
@@ -13,7 +13,7 @@ import { changeProjectFieldType, parseProjectOptions } from "./project-field-edi
 import { ProjectReferenceFilterEditor } from "./project-reference-filter-editor";
 
 export function ProjectFieldEditor({ field, state, disabled = false, autoFocus, action, onChange }: {
-  field: ProjectField; state?: BackOfficeState; disabled?: boolean;
+  field: ProjectField; state?: BackOfficeDirectory; disabled?: boolean;
   autoFocus?: boolean; action?: ReactNode; onChange: (field: ProjectField) => void;
 }) {
   const id = useId(), objects = projectReferenceObjects(state);
@@ -69,7 +69,7 @@ export function ProjectFieldEditor({ field, state, disabled = false, autoFocus, 
           if (clear) toast.info(t("projects.value_overwrite_notice", { name: label }));
           onChange({ ...field, multiple: checked === true, value: clear ? null : field.value });
         }} />{t("projects.reference.multiple")}</label>
-        <ProjectReferenceFilterEditor object={object} records={state?.records ?? []} value={field.filters} onChange={filters => onChange({ ...field, filters })} />
+        <ProjectReferenceFilterEditor object={object} value={field.filters} onChange={filters => onChange({ ...field, filters })} />
       </div>
     </details>}
   </div>;

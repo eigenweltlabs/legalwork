@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { ChevronDown, Plus, X } from "lucide-react";
 import { Popover } from "twenty-ui/primitives/surfaces";
-import type { BackOfficeField, BackOfficeObject, BackOfficeRecord } from "@legalwork/types/back-office";
-import { matchesProjectReferenceFilters, projectReferenceFilterError, projectReferenceFilterFields, projectReferenceFiltersSchema, projectReferenceOperators, type ProjectReferenceCondition, type ProjectReferenceFilters } from "@legalwork/types/workspace";
+import type { BackOfficeField, BackOfficeObject } from "@legalwork/types/back-office";
+import { projectReferenceFilterError, projectReferenceFilterFields, projectReferenceFiltersSchema, projectReferenceOperators, type ProjectReferenceCondition, type ProjectReferenceFilters } from "@legalwork/types/workspace";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { currentLocale, t } from "@/i18n";
 import { BackOfficeTheme, DirectoryEditorPopup } from "../back-office/twenty-controls";
 import { CellEditor } from "../back-office/cell-editor";
+import { pageRecords, useRecordPages, useRecordSource, useRecordsById } from "../back-office/record-pages";
 
 function operatorLabel(operator: ProjectReferenceCondition["operator"], field?: BackOfficeField) {
   const multiple = field?.type === "multiselect" || field?.type === "relation" && field.multiple;
@@ -21,17 +22,18 @@ function operatorLabel(operator: ProjectReferenceCondition["operator"], field?: 
   }[operator];
 }
 
-export function ProjectReferenceFilterEditor({ object, records, value, onChange }: {
+export function ProjectReferenceFilterEditor({ object, value, onChange }: {
   object?: BackOfficeObject;
-  records: BackOfficeRecord[];
   value?: ProjectReferenceFilters | null;
   onChange: (value: ProjectReferenceFilters) => void;
 }) {
   const filters: ProjectReferenceFilters = value ?? { mode: "all", conditions: [] };
   const fields = object ? projectReferenceFilterFields(object) : [];
-  const available = object ? records.filter(record => record.objectId === object.id && !record.archivedAt) : [];
   const complete = object && projectReferenceFiltersSchema.safeParse(filters).success && !projectReferenceFilterError(object, filters);
-  const matching = complete ? available.filter(record => matchesProjectReferenceFilters(record, object, filters)).length : 0;
+  // Counted by the record query: every record of the type, and those the rules allow.
+  const source = useRecordSource(), counting = Boolean(complete && filters.conditions.length);
+  const available = useRecordPages(source, { objectId: object?.id ?? "", limit: 1 }, counting).total;
+  const matching = useRecordPages(source, { objectId: object?.id ?? "", filterCriteria: filters, limit: 1 }, counting).total;
   const replace = (index: number, condition: ProjectReferenceCondition) => onChange({ ...filters, conditions: filters.conditions.map((previous, i) => i === index ? condition : previous) });
   return <div className="space-y-3 border-t border-border pt-3">
     <div className="flex items-center justify-between gap-2">
@@ -46,19 +48,18 @@ export function ProjectReferenceFilterEditor({ object, records, value, onChange 
           <SelectContent><SelectItem value="all">{t("projects.reference.all_rules")}</SelectItem><SelectItem value="any">{t("projects.reference.any_rule")}</SelectItem></SelectContent>
         </Select>
       </div>}
-      {filters.conditions.map((condition, index) => <ConditionEditor key={`${index}:${condition.fieldId}:${condition.operator}`} fields={fields} condition={condition} records={records} onChange={condition => replace(index, condition)} onRemove={() => onChange({ ...filters, conditions: filters.conditions.filter((_, i) => i !== index) })} />)}
+      {filters.conditions.map((condition, index) => <ConditionEditor key={`${index}:${condition.fieldId}:${condition.operator}`} fields={fields} condition={condition} onChange={condition => replace(index, condition)} onRemove={() => onChange({ ...filters, conditions: filters.conditions.filter((_, i) => i !== index) })} />)}
       <div className="space-y-1 border-t border-border pt-3 text-xs">
-        <p role="status">{complete ? t("projects.reference.matching_count", { count: matching, total: available.length }) : t(object ? "projects.reference.complete_rule" : "projects.reference.unavailable_object")}</p>
+        <p role="status">{complete ? t("projects.reference.matching_count", { count: matching, total: available }) : t(object ? "projects.reference.complete_rule" : "projects.reference.unavailable_object")}</p>
         <p className="text-muted-foreground">{t("projects.reference.filters_hint")}</p>
       </div>
     </>}
   </div>;
 }
 
-function ConditionEditor({ fields, condition, records, onChange, onRemove }: {
+function ConditionEditor({ fields, condition, onChange, onRemove }: {
   fields: BackOfficeField[];
   condition: ProjectReferenceCondition;
-  records: BackOfficeRecord[];
   onChange: (value: ProjectReferenceCondition) => void;
   onRemove: () => void;
 }) {
@@ -66,6 +67,8 @@ function ConditionEditor({ fields, condition, records, onChange, onRemove }: {
   const field = fields.find(field => field.id === condition.fieldId);
   const operators = field ? projectReferenceOperators(field) : [];
   const noValue = condition.operator === "empty" || condition.operator === "not_empty";
+  // The chosen records' names, by id.
+  const records = pageRecords(useRecordsById(useRecordSource(), field?.type === "relation" ? field.target : undefined, condition.values.filter(value => typeof value === "string")).data);
   const labels = condition.values.map(value => field?.type === "relation"
     ? String(records.find(record => record.id === value && record.objectId === field.target)?.values.name ?? t("projects.reference.unavailable"))
     : typeof value === "boolean" ? t(value ? "projects.reference.filter_true" : "projects.reference.filter_false") : String(value));

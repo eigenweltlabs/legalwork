@@ -45,7 +45,7 @@ export const AppDirectorySchema = z.object({
 export type AppDirectory = z.infer<typeof AppDirectorySchema>;
 
 const RecordReplySchema = z.object({ record: BackOfficeRecordSchema });
-const RecordsReplySchema = z.object({ records: z.array(BackOfficeRecordSchema) });
+const QueryPageSchema = z.object({ records: z.array(BackOfficeRecordSchema), nextCursor: z.string().nullable() });
 const RecordPageSchema = z.object({ rows: z.array(z.object({ record: BackOfficeRecordSchema })) });
 const FieldConflictSchema = z.object({ record: BackOfficeRecordSchema, fields: z.array(z.string()) });
 
@@ -164,7 +164,27 @@ export function createAppBridge(host: AppBridgeHost) {
       case "db.list": {
         const params = AppBridgeParams["db.list"].parse(request.params);
         requireScope("read", params.objectId);
-        return reply(RecordsReplySchema, await client.backOffice(`/records/${encodeURIComponent(params.objectId)}?archived=${params.archived}`, { app: app.id }));
+        // The type through the record query, a page at a time (the server holds the app to what it may read).
+        const list = async () => {
+          const records: z.infer<typeof BackOfficeRecordSchema>[] = [];
+          let cursor: string | null = null;
+          do {
+            const page: z.infer<typeof QueryPageSchema> = reply(QueryPageSchema, await client.backOffice("/query", { method: "POST", app: app.id,
+              body: { objectId: params.objectId, archived: params.archived, limit: 200, cursor } }).catch((error: unknown) => {
+              // A type the reader may not read at all (billing without finance rights) has no records for them.
+              if (error instanceof LegalworkServerError && error.code === "back_office_object_unavailable") return { records: [], nextCursor: null };
+              throw error;
+            }));
+            records.push(...page.records);
+            cursor = page.nextCursor;
+          } while (cursor);
+          return records;
+        };
+        // A model change between two pages: read the type again from its first page, once.
+        return { records: await list().catch((error: unknown) => {
+          if (error instanceof LegalworkServerError && error.code === "back_office_query_cursor") return list();
+          throw error;
+        }) };
       }
       case "db.get": {
         const params = AppBridgeParams["db.get"].parse(request.params);

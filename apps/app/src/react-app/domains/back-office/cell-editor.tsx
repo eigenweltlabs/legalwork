@@ -8,7 +8,7 @@ import { cellInputText, parseCellInput } from "./cell-input";
 import { FileCellEditor } from "./record-files";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { keepPreviousData, useQueries } from "@tanstack/react-query";
-import { queryRecords, recordsPrefix, useDebounced, useRecordSource, useRecordsById, type RecordSource } from "./record-pages";
+import { linkRecord, queryRecords, recordsPrefix, useDebounced, useRecordSource, useRecordsById, type RecordSource } from "./record-pages";
 import { toast } from "@/components/ui/sonner";
 import { Plus, X } from "lucide-react";
 import { DatePicker } from "twenty-ui/components/input";
@@ -24,9 +24,10 @@ import { DirectorySelect } from "./twenty-controls";
 import { LocalCreationScope, useRecordCreation } from "./record-creation-context";
 import { creatableRecordObject, relationPickerOptions } from "./record-creation-values";
 import { useRestrictedLinks } from "./record-values";
+import { matterQueryTerm } from "../workspace/matter-picker-options";
 import { RecordCreateForm } from "./record-create-form";
 import { displayBackOfficeObject, backOfficeOptionLabel } from "./labels";
-import type { ProjectReferenceFilters } from "@legalwork/types/workspace";
+import { matchesProjectReferenceFilters, type ProjectReferenceFilters } from "@legalwork/types/workspace";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
 
@@ -64,16 +65,21 @@ function QueriedChoices({ source, ...props }: CellEditorProps & { source: Record
   const types = props.field.target === allRecordsTarget
     ? model.objects.filter(object => !object.archived && !isInternalBackOfficeObject(object.id) && (permissions.finance || !BILLING_OBJECTS.includes(object.id)) && (!type || object.id === type)).map(object => object.id)
     : [props.field.target ?? ""];
+  // A project's selectable records: only those its field's rules allow (checked here again, as the project does).
+  const rules = props.creationFilters?.conditions.length ? props.creationFilters : null;
+  // A project's matter picker matches each word across name, clients and reference (matterPickerOptions).
+  const matterSearch = props.field.target === "matters" && Boolean(props.projectScope);
   const choices = useQueries({ queries: types.map(objectId => {
-    const input = { objectId, query: searched, limit: types.length > 1 ? 10 : 50 };
+    const input = { objectId, query: matterSearch ? matterQueryTerm(searched) : searched, limit: types.length > 1 ? 10 : 50, ...rules ? { filterCriteria: rules } : {} };
     return { queryKey: [...recordsPrefix(source), "choices", input], queryFn: ({ signal }: { signal: AbortSignal }) => queryRecords(source, input, signal), placeholderData: keepPreviousData };
   }) });
   const selected = Array.isArray(props.value) ? props.value.filter(item => typeof item === "string") : typeof props.value === "string" ? [props.value] : [];
   const chosen = useRecordsById(source, types.length === 1 ? types[0] : undefined, selected);
-  const found = choices.flatMap(choice => choice.data?.records ?? []);
+  const object = rules ? model.objects.find(item => item.id === types[0]) : undefined;
+  const found = choices.flatMap(choice => choice.data?.records ?? []).filter(record => !object || matchesProjectReferenceFilters(record, object, rules));
   // Searching shows what the search found; otherwise the chosen ones come first (known by id, also beyond the first page).
   const records = searched ? found : [...new Map([...chosen.data?.records ?? props.records.filter(record => selected.includes(record.id)), ...found].map(record => [record.id, record])).values()];
-  return <EditorBody {...props} records={records} onQuery={setSearch} onTargetType={setType} searching={choices.some(choice => choice.isFetching)} />;
+  return <EditorBody {...props} records={records} matchWords={matterSearch} linked={choices.flatMap(choice => choice.data?.links.map(linkRecord) ?? [])} onQuery={setSearch} onTargetType={setType} searching={choices.some(choice => choice.isFetching)} />;
 }
 
 function EditorBody({
@@ -92,11 +98,17 @@ function EditorBody({
   onQuery,
   onTargetType,
   searching,
+  linked,
+  matchWords,
 }: CellEditorProps & {
   /** By query: the search text and type go to the query, and `records` are already what it found. */
   onQuery?: (query: string) => void;
   onTargetType?: (type: string) => void;
   searching?: boolean;
+  /** By query: the records the choices link to (a matter's clients), by title. */
+  linked?: BackOfficeRecord[];
+  /** By query too: the found records are still matched word by word. */
+  matchWords?: boolean;
 }) {
   const locale = useLocale();
   const duration = isTimeDurationField(record?.objectId, field.id);
@@ -154,7 +166,7 @@ function EditorBody({
   if (field.type === "relation") {
     const available = [...new Map([...created.filter(item => item.replica === creation?.state.permissions.replicaId).map(item => item.record), ...records].map(item => [item.id, item])).values()]
       .filter(item => (polymorphic ? !item.objectId.startsWith("@") && !isInternalBackOfficeObject(item.objectId) && (!targetType || item.objectId === targetType) : item.objectId === field.target) && !item.archivedAt && (!allowedRelationIds || allowedRelationIds.includes(item.id)));
-    options = relationPickerOptions(available, onQuery ? "" : query, field.target === "matters" ? projectScope : undefined, creation?.state.records)
+    options = relationPickerOptions(available, onQuery && !matchWords ? "" : query, field.target === "matters" ? projectScope : undefined, linked ?? creation?.state.records)
       .map(({ record, subtitle }) => ({ id: record.id, label: String(record.values.name ?? ""), subtitle:polymorphic ? creation?.state.model.objects.find(o=>o.id===record.objectId)?.label : subtitle }))
       .sort((a, b) => {
         const left = selected.indexOf(a.id), right = selected.indexOf(b.id);

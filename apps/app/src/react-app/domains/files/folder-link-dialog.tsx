@@ -9,8 +9,9 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { matterPickerOptions } from "../workspace/matter-picker-options";
+import { matterPickerOptions, matterQueryTerm } from "../workspace/matter-picker-options";
 import { useProjectBackOffice } from "../workspace/project-record-field";
+import { useDebounced, useRecordPages, useRecordsById } from "../back-office/record-pages";
 
 /** Names the Back Office client, or the matter, a folder belongs to: one of them, so choosing one replaces the other. */
 export function FolderLinkDialog(props: {
@@ -21,17 +22,18 @@ export function FolderLinkDialog(props: {
   const [query, setQuery] = useState("");
   // The folder's link of this kind; one of the other kind is replaced by the one chosen here.
   const current = props.current?.objectId === props.kind ? props.current : undefined;
-  const replaced = props.current && !current ? (directory.data?.records ?? []).find((item) => item.id === props.current?.recordId) : undefined;
+  const replaced = useRecordsById(directory.source, props.current?.objectId, props.current && !current ? [props.current.recordId] : []).data?.records[0];
   const clientsOnly = props.kind === "clients";
-  const [selected, setSelected] = useState(current?.recordId ?? null);
+  const [selected, setSelected] = useState(current?.recordId ?? null), [picked, setPicked] = useState<BackOfficeRecord>();
+  const pick = (item: BackOfficeRecord) => { setSelected(item.id); setPicked(item); };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const records = directory.data?.records ?? [];
-  const words = query.trim().toLocaleLowerCase();
-  const clients = clientsOnly ? records.filter((record) => record.objectId === "clients" && !record.archivedAt && String(record.values.name ?? "").toLocaleLowerCase().includes(words))
-    .sort((left, right) => String(left.values.name).localeCompare(String(right.values.name))).slice(0, 50) : [];
-  const matters = clientsOnly ? [] : matterPickerOptions(records, query, []).slice(0, 50);
-  const record = records.find((item) => item.id === selected);
+  // The first page of clients or matters, searched as you type (a matter's clients come with it, by title).
+  const searched = useDebounced(query.trim());
+  const found = useRecordPages(directory.source, { objectId: props.kind, query: clientsOnly ? searched : matterQueryTerm(searched) });
+  const clients = clientsOnly ? found.rows : [];
+  const matters = clientsOnly ? [] : matterPickerOptions(found.rows, searched, [], found.linked);
+  const record = picked;
   const save = async (next: BackOfficeRecord | null) => {
     const directoryId = directory.data?.directoryId;
     if (next && !directoryId) return;
@@ -60,11 +62,11 @@ export function FolderLinkDialog(props: {
         <InputGroupInput autoFocus aria-label={t(clientsOnly ? "files.link_client_search" : "files.link_matter_search")} placeholder={t(clientsOnly ? "files.link_client_search" : "files.link_matter_search")} value={query} onChange={(event) => setQuery(event.target.value)} />
       </InputGroup>
       <div role="listbox" aria-label={t(clientsOnly ? "files.link_client_search" : "files.link_matter_search")} className="max-h-72 min-h-40 overflow-y-auto rounded-xl border border-border p-1">
-        {directory.isPending ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
+        {directory.isPending || found.pending ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
           : !directory.data?.directoryId ? <p className="p-3 text-sm text-muted-foreground">{t("folders.place_no_back_office")}</p> : <>
-            {clients.map((item) => <Row key={item.id} icon={<UserRound className="size-4" />} name={String(item.values.name ?? "")} selected={selected === item.id} onSelect={() => setSelected(item.id)} />)}
+            {clients.map((item) => <Row key={item.id} icon={<UserRound className="size-4" />} name={String(item.values.name ?? "")} selected={selected === item.id} onSelect={() => pick(item)} />)}
             {matters.map(({ record: item, clientNames, reference }) => <Row key={item.id} icon={<Building2 className="size-4" />} name={String(item.values.name ?? "")}
-              detail={[reference, clientNames.join(", ")].filter(Boolean).join(" · ")} selected={selected === item.id} onSelect={() => setSelected(item.id)} />)}
+              detail={[reference, clientNames.join(", ")].filter(Boolean).join(" · ")} selected={selected === item.id} onSelect={() => pick(item)} />)}
             {!clients.length && !matters.length && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_no_matches")}</p>}
           </>}
       </div>

@@ -4,6 +4,7 @@ import { Window } from "happy-dom";
 import type { FolderLink } from "@legalwork/types/file-storage";
 import { BackOfficeStore } from "../../server/src/back-office/store";
 import { openSqlite } from "../../server/src/runtime-db";
+import { answerRecordQuery } from "./fixtures/back-office-query";
 
 const window = new Window({ url: "http://localhost" });
 window.document.write("<!doctype html><html><head></head><body></body></html>");
@@ -26,8 +27,10 @@ const lease = store.saveRecord("local", actor, { objectId: "matters", revision: 
 const saved: (FolderLink | null)[] = [];
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
-  backOffice: async (path: string) => {
-    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"), records: store.records("local", actor), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+  backOffice: async (path: string, options?: { body?: unknown }) => {
+    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    const answer = answerRecordQuery(store, "local", actor, path, options?.body);
+    if (answer) return answer;
     throw new Error(`Unexpected Back Office request ${path}`);
   },
   setStorageFolderLink: async (_workspaceId: string, _storageId: string, _path: string, link: FolderLink | null) => { saved.push(link); return { ok: true }; },
@@ -41,7 +44,8 @@ async function open(kind: FolderLink["objectId"], current?: FolderLink) {
   await act(async () => view.render(<QueryClientProvider client={new QueryClient()}>
     <FolderLinkDialog client={client} workspaceId="workspace" root={root} path="Akten" name="Akten" kind={kind} current={current} onClose={() => {}} onSaved={() => {}} />
   </QueryClientProvider>));
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  // The directory, then its records by query.
+  for (let step = 0; step < 3; step++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
   const options = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')];
   const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === label);
   return { options, button, text: document.body.textContent ?? "", close: () => act(async () => view.unmount()) };

@@ -16,8 +16,7 @@ import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
 import { toast } from "@/components/ui/sonner";
 import { onSyncPoke } from "../../kernel/sync-events";
-import { useProjectBackOffice } from "../workspace/project-record-field";
-import { RecordCreationProvider } from "./record-creation-context";
+import { ProjectRecordScope, useProjectBackOffice } from "../workspace/project-record-field";
 import { BackOfficeTheme, DirectoryDialog, DirectorySelect } from "./twenty-controls";
 import { linkRecords } from "./api";
 import type { BackOfficeDirectory } from "./api";
@@ -35,8 +34,6 @@ import "./back-office.css";
 
 type Client = LegalworkServerClient;
 const linkedPage = z.object({ rows: z.array(z.object({ record: BackOfficeRecordSchema })) });
-/** The directory; `records` where it is loaded whole (outside Back Office), else linked names are read by id. */
-type NativeDirectory = BackOfficeDirectory & { records?: BackOfficeRecord[] };
 const linkedKey = (client: Client, state: BackOfficeDirectory) => [
   "native-directory",
   client.baseUrl,
@@ -44,6 +41,17 @@ const linkedKey = (client: Client, state: BackOfficeDirectory) => [
   state.permissions.userId,
   state.permissions.replicaId,
 ];
+/** Records of any type by id (what tasks and deadlines link to), a hundred at a time. */
+export function useLinkedRecords(client: Client, state: BackOfficeDirectory | undefined, ids: readonly string[]) {
+  const linkedIds = [...new Set(ids)].sort();
+  return useQuery({
+    queryKey: ["native-directory", client.baseUrl, state?.directoryId, state?.permissions.userId, state?.permissions.replicaId, "names", linkedIds],
+    enabled: Boolean(state) && linkedIds.length > 0,
+    meta: { liveBackOffice: true },
+    queryFn: async () => (await Promise.all(Array.from({ length: Math.ceil(linkedIds.length / 100) }, (_, index) =>
+      client.backOffice(`/record-page?ids=${linkedIds.slice(index * 100, index * 100 + 100).join(",")}`).then(page => linkedPage.parse(page).rows.map(row => row.record))))).flat(),
+  });
+}
 export function useNativeRows(
   client: Client,
   state: BackOfficeDirectory,
@@ -96,7 +104,7 @@ export function NativeWorkspace({
   children?: ReactNode;
 }) {
   const directory = useProjectBackOffice(client);
-  if (!directory.data)
+  if (!directory.data || !directory.source)
     return (
       <div className="bo-loading" role="status">
         {directory.error?.message ?? t("native.loading")} {children}
@@ -104,7 +112,7 @@ export function NativeWorkspace({
     );
   return (
     <BackOfficeTheme>
-      <RecordCreationProvider client={client} state={directory.data}>
+      <ProjectRecordScope client={client} source={directory.source}>
         <NativeTable
           key={JSON.stringify([
             client.baseUrl,
@@ -120,7 +128,7 @@ export function NativeWorkspace({
         >
           {children}
         </NativeTable>
-      </RecordCreationProvider>
+      </ProjectRecordScope>
     </BackOfficeTheme>
   );
 }
@@ -190,7 +198,7 @@ export function NativeTable({
   children,
 }: {
   client: Client;
-  state: NativeDirectory;
+  state: BackOfficeDirectory;
   kind: NativeKind;
   project?: string;
   children?: ReactNode;
@@ -275,16 +283,9 @@ export function NativeTable({
     sourceId: undefined,
     values: { name: m.label },
   }));
-  // What the rows link to, by id (any type), a hundred at a time.
-  const linkedIds = state.records ? [] : [...new Set(displayed.flatMap(record => stringIds(record.values.linked)))].sort();
-  const linked = useQuery({
-    queryKey: [...linkedKey(client, state), "names", linkedIds],
-    enabled: linkedIds.length > 0,
-    meta: { liveBackOffice: true },
-    queryFn: async () => (await Promise.all(Array.from({ length: Math.ceil(linkedIds.length / 100) }, (_, index) =>
-      client.backOffice(`/record-page?ids=${linkedIds.slice(index * 100, index * 100 + 100).join(",")}`).then(page => linkedPage.parse(page).rows.map(row => row.record))))).flat(),
-  });
-  const records = [...displayed, ...members, ...state.records ?? linked.data ?? []];
+  // What the rows link to, by id (any type).
+  const linked = useLinkedRecords(client, state, displayed.flatMap(record => stringIds(record.values.linked)));
+  const records = [...displayed, ...members, ...linked.data ?? []];
   const selected = displayed.find((r) => r.id === detail),
     selectedRow = rows.find((r) => r.record.id === detail);
   const post = (body: Record<string, unknown>) =>

@@ -8,18 +8,23 @@ import { displayBackOfficeObject } from "../back-office/labels";
 import { RestrictedChip } from "../back-office/record-values";
 import { projectMatterIds, relatedRecords } from "./project-connections";
 import { useProjectBackOffice } from "./project-record-field";
+import { pageRecords, useRecord, useRecordsById } from "../back-office/record-pages";
 
 /** The project's matters with a few of their own fields, read-only: such details live on the matter. */
 export function ProjectMatterClients({ client, fields, projectId }: { client: LegalworkServerClient; fields: ProjectField[]; projectId?: string }) {
-  const { data, error } = useProjectBackOffice(client);
+  const { data, error, source } = useProjectBackOffice(client);
   const navigate = useNavigate();
-  if (error && fields.some(field => field.type === "backoffice")) return <p role="alert" className="mt-2 text-xs text-destructive">{t("projects.connections.unavailable")}</p>;
-  const records = data?.records ?? [];
-  const record = records.find(record => record.id === projectId && record.objectId === "projects");
+  // The project's record, then its matters by id: their clients come with them, by title.
+  const project = useRecord(source, projectId ?? null, "projects").data;
+  const record = project?.records.find(record => record.id === projectId && record.objectId === "projects");
   const matterIds = projectMatterIds(fields, record, data?.directoryId);
+  const matterPage = useRecordsById(source, "matters", matterIds).data;
+  if (error && fields.some(field => field.type === "backoffice")) return <p role="alert" className="mt-2 text-xs text-destructive">{t("projects.connections.unavailable")}</p>;
+  const records = pageRecords(matterPage);
   const matters = relatedRecords(matterIds, records, "matters");
   // Matters and clients this user cannot read still show, as Restricted.
-  const restricted = (value: unknown) => (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string" && Boolean(data?.restricted?.includes(id)));
+  const unreadable = new Set([...project?.restricted ?? [], ...matterPage?.restricted ?? []]);
+  const restricted = (value: unknown) => (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string" && unreadable.has(id));
   const hiddenMatters = restricted(matterIds);
   const object = data?.model.objects.find(object => object.id === "matters");
   const fileNumber = object && displayBackOfficeObject(object).fields.find(field => field.id === "fileNumber");

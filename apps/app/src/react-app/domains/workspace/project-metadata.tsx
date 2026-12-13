@@ -1,8 +1,7 @@
-import { RecordCreationProvider } from "../back-office/record-creation-context";
 import { projectFieldsSchema, projectReferenceFiltersSchema } from "@legalwork/types/workspace";
 import { useRef, useState, type ReactNode } from "react";
 import type { ProjectDetails, ProjectField } from "@legalwork/types/workspace";
-import { useProjectBackOffice } from "./project-record-field";
+import { ProjectRecordScope, useProjectBackOffice } from "./project-record-field";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -55,7 +54,7 @@ export function ProjectMetadata(props: {
     }
   };
   return (
-    <RecordCreationProvider client={props.client} state={directory.data}><form
+    <ProjectRecordScope client={props.client} source={directory.source}><form
       className="mt-4 space-y-4"
       onKeyDown={event => {
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
@@ -137,6 +136,6 @@ export function ProjectMetadata(props: {
           {busy ? t("projects.saving") : t("projects.save")}
         </Button>
       </div>
-    </form></RecordCreationProvider>
+    </form></ProjectRecordScope>
   );
 }

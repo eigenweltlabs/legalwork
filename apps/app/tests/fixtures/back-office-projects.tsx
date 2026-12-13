@@ -42,7 +42,7 @@ const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   openRecordProject: async ({ projectId }: { projectId: string }) => { opened.push(projectId); workspaces.set(projectId, "ws_opened"); return { items: [], activeId: "ws_opened" }; },
   backOffice: async (path: string, options?: { body?: unknown }) => {
-    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"), records: store.records("local", actor), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
     if (path.startsWith("/linked-projects/")) {
       const id = path.slice("/linked-projects/".length), record = store.raw("local", id);
       const projects = record?.objectId === "projects" ? [record] : store.records("local", actor, "projects").filter(project => Array.isArray(project.values.matters) && project.values.matters.includes(id));

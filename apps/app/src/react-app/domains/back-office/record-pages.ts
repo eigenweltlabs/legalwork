@@ -4,7 +4,7 @@
 // invalidations (a save, a sync, sharing, apps) refresh them, and the names of linked records
 // come from whatever pages are loaded (useLoadedRecords).
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
+import { infiniteQueryOptions, keepPreviousData, queryOptions, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { z, BackOfficeRecordSchema, type BackOfficeRecord } from "@legalwork/types/back-office";
 import { BackOfficeRecordPageSchema, type BackOfficeRecordPage, type BackOfficeRecordQueryInput } from "@legalwork/types/back-office-query";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -57,6 +57,8 @@ export function useRecordPages(source: RecordSource | undefined, input: RecordQu
   const last = pages.at(-1);
   return {
     rows: useMemo(() => pages.flatMap(page => page.records), [query.data]),
+    /** The records the rows link to, by title (linkRecord). */
+    linked: useMemo(() => pages.flatMap(page => page.links.map(linkRecord)), [query.data]),
     total: last?.total ?? 0, groups: last?.groups, sums: last?.sums,
     pending: query.isPending && Boolean(source) && enabled, error: query.error, fetchingMore: query.isFetchingNextPage, hasMore: query.hasNextPage,
     fetching: query.isFetching,
@@ -66,15 +68,16 @@ export function useRecordPages(source: RecordSource | undefined, input: RecordQu
 }
 
 /** These records of a type (with their links), the first 1000. */
-export function useRecordsById(source: RecordSource | undefined, objectId: string | undefined, ids: readonly string[], archived = false) {
+export function recordsByIdOptions(source: RecordSource | undefined, objectId: string | undefined, ids: readonly string[], archived = false) {
   const wanted = [...new Set(ids)].filter(id => z.string().uuid().safeParse(id).success).sort().slice(0, 1000);
-  return useQuery({
+  return queryOptions({
     queryKey: [...recordsPrefix(source ?? unused), "ids", { objectId, ids: wanted, archived }],
     enabled: Boolean(source && objectId && wanted.length),
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) => allRecordPages(source ?? unused, { objectId: objectId ?? "", ids: wanted, archived, limit: 200 }, Infinity, signal),
   });
 }
+export const useRecordsById = (...args: Parameters<typeof recordsByIdOptions>) => useQuery(recordsByIdOptions(...args));
 
 /** Every page of a query put together (at most `most` records): an export, a calendar's range. */
 export async function allRecordPages(source: RecordSource, input: RecordQueryInput, most = Infinity, signal?: AbortSignal): Promise<BackOfficeRecordPage> {
@@ -144,10 +147,12 @@ export function patchRecordPages(cache: QueryClient, baseUrl: string, record: Ba
 }
 
 /** A record as a link names it: enough to show and open it, never to edit it. */
-const linkRecord = (link: BackOfficeRecordPage["links"][number]): BackOfficeRecord => ({
+export const linkRecord = (link: BackOfficeRecordPage["links"][number]): BackOfficeRecord => ({
   id: link.id, objectId: link.objectId, values: { name: link.title }, revision: 0, schemaRevision: 0, ownerId: "", members: [], access: "org",
   createdAt: "", updatedAt: "", archivedAt: link.archived ? "archived" : null, sourceId: undefined,
 });
+/** A page's records and, by title, the records they link to. */
+export const pageRecords = (page: BackOfficeRecordPage | undefined) => page ? [...page.records, ...page.links.map(linkRecord)] : [];
 /** What the loaded pages hold: their records, the records they link to (by title) and the ids the reader may not read. */
 export function loadedRecords(cache: QueryClient, source: RecordSource) {
   const rows = new Map<string, BackOfficeRecord>(), links = new Map<string, BackOfficeRecord>(), restricted = new Set<string>();

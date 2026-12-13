@@ -1,3 +1,4 @@
+import { answerRecordQuery } from "./back-office-query";
 import assert from "node:assert/strict";
 import type { ReactNode } from "react";
 import { Window } from "happy-dom";
@@ -36,7 +37,9 @@ const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   backOffice: async (path: string, options?: { body?: unknown }) => {
     if (path.startsWith("?")) return { scope: "local", directoryId: "local:field-fixture", model: store.model("local"),
-      records: store.records("local", actor), views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+      views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    const answer = answerRecordQuery(store, "local", actor, path, options?.body);
+    if (answer) return answer;
     if (path === "/projects") return { projects: [] };
     if (path === "/records" && options?.body) { recordWrites++; return { record: store.saveRecord("local", actor, options.body) }; }
     throw new Error(`Unexpected request ${path}`);

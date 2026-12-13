@@ -6,6 +6,7 @@ import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
 import type { StorageRoot } from "@legalwork/types/file-storage";
 import { FolderKindIcon, driveOf, useFolderPicker, type PickedFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
+import { useRecordsById } from "../back-office/record-pages";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
@@ -86,9 +87,10 @@ export function CreateProjectModal(props: {
   const filled = useRef<Record<string, string[]>>({});
   const records = chosen[0]?.records;
   const recordsKey = JSON.stringify(records ?? {});
+  const matterPage = useRecordsById(directory.source, "matters", records?.matter ? [records.matter.recordId] : []);
   useEffect(() => {
     const directoryId = (records?.matter ?? records?.client)?.directoryId;
-    const matter = records?.matter ? directory.data?.records.find((record) => record.id === records.matter?.recordId) : undefined;
+    const matter = records?.matter ? matterPage.data?.records.find((record) => record.id === records.matter?.recordId) : undefined;
     const matterClients = matter?.values.clients;
     const wanted = {
       matters: records?.matter ? [records.matter.recordId] : [],
@@ -116,7 +118,7 @@ export function CreateProjectModal(props: {
       return { ...field, value: { directoryId, recordIds } };
     });
     if (changed) setEditedFields(projectFieldsSchema.parse(next));
-  }, [recordsKey, directory.data, selectedTemplate]);
+  }, [recordsKey, matterPage.data, selectedTemplate]);
   const setValue = (id: string, value: ProjectField["value"]) => {
     delete filled.current[id];
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
@@ -188,7 +190,7 @@ export function CreateProjectModal(props: {
               <Button type="button" variant="ghost" size="sm" className="text-xs text-muted-foreground" disabled={props.submitting || !catalog.ready} onClick={() => setCustomizing(true)}><Settings2 className="size-3.5" />{t("projects.customize_connections")}</Button>
             </div>
             {props.open && quickFields.length > 0 && <div className="flex flex-wrap items-start gap-2">
-              {quickFields.map(field => <ProjectCreationRecordPicker key={`${templateId}:${field.id}`} client={props.client} state={directory.data}
+              {quickFields.map(field => <ProjectCreationRecordPicker key={`${templateId}:${field.id}`} client={props.client} source={directory.source}
                 field={field} disabled={props.submitting || !catalog.ready} onCreatingChange={onCreatingChange}
                 onChange={value => setValue(field.id, value)} />)}
             </div>}

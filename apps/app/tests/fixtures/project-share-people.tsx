@@ -1,3 +1,4 @@
+import { answerRecordQuery } from "./back-office-query";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
@@ -57,7 +58,7 @@ const client = {
   projectFolderConnections: async () => ({ layout: 2 as const, folders: [] }),
   storageRoots: async () => ({ roots: [] }),
   backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
-    if (path.startsWith("?")) return { scope: "firm", directoryId: "firm:fixture", model: store.model("firm"), records: store.records("firm", actor), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: true, cursor: 0, pending: 0, error: null } };
+    if (path.startsWith("?")) return { scope: "firm", directoryId: "firm:fixture", model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: true, cursor: 0, pending: 0, error: null } };
     if (path === `/records/${project.id}/sharing`) {
       if (options?.method === "PUT") {
         const body = Object(options.body), current = store.raw("firm", project.id);
@@ -66,6 +67,8 @@ const client = {
       }
       return recordSharing(store, "firm", actor, project.id);
     }
+    const answer = answerRecordQuery(store, "firm", actor, path, options?.body);
+    if (answer) return answer;
     throw new Error(`Unexpected request ${path}`);
   },
 };

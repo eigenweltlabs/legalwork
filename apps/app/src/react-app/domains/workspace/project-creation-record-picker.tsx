@@ -6,26 +6,25 @@ import { Button } from "@/components/ui/button";
 import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { t } from "@/i18n";
-import { RecordCreationProvider } from "../back-office/record-creation-context";
 import { RecordCreateForm } from "../back-office/record-create-form";
 import { creatableRecordObject } from "../back-office/record-creation-values";
 import { displayBackOfficeObject } from "../back-office/labels";
 import { BackOfficeTheme } from "../back-office/twenty-controls";
 import { ObjectIcon } from "../back-office/object-icon";
-import { projectReferenceObjects } from "./project-record-field";
-import type { BackOfficeState } from "../back-office/api";
+import { ProjectRecordScope, projectReferenceObjects } from "./project-record-field";
+import { pageRecords, useDebounced, useRecordPages, useRecordsById, type RecordSource } from "../back-office/record-pages";
 import { projectQuickActionLabel } from "./project-connections";
-import { matterPickerOptions, recentMatterIds, rememberMatter } from "./matter-picker-options";
+import { matterPickerOptions, matterQueryTerm, recentMatterIds, rememberMatter } from "./matter-picker-options";
 
-export function ProjectCreationRecordPicker({ client, state, field, disabled, onChange, onCreatingChange }: {
+export function ProjectCreationRecordPicker({ client, source, field, disabled, onChange, onCreatingChange }: {
   client: LegalworkServerClient | null;
-  state?: BackOfficeState;
+  source?: RecordSource;
   field: Extract<ProjectField, { type: "backoffice" }>;
   disabled: boolean;
   onChange: (value: ProjectRecordReference | null) => void;
   onCreatingChange: (fieldId: string, creating: boolean) => void;
 }) {
-  const data = state;
+  const data = source?.directory;
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [creating, setCreating] = useState(false);
   const [recent, setRecent] = useState<{ scope: string; ids: string[] }>({ scope: "", ids: [] });
   const scope = JSON.stringify([client?.baseUrl, data?.directoryId, data?.permissions.userId, data?.permissions.principalKey, data?.permissions.replicaId]);
@@ -35,25 +34,28 @@ export function ProjectCreationRecordPicker({ client, state, field, disabled, on
   }, [field.id, open, creating, onCreatingChange]);
   const object = projectReferenceObjects(data).find(object => object.id === field.objectId);
   const creatable = creatableRecordObject(data, field.objectId);
-  const records = data?.records.filter(record => record.objectId === field.objectId && !record.archivedAt) ?? [];
   const selected = field.value?.recordIds ?? [];
   const currentDirectory = field.value === null || field.value.directoryId === data?.directoryId;
   const isMatter = field.objectId === "matters";
+  // The first page of the type, searched as you type (and only what the field's rules allow); the chosen and recent ones by id.
+  const searched = useDebounced(query.trim()), rules = field.filters?.conditions.length ? field.filters : null;
+  const found = useRecordPages(open ? source : undefined, { objectId: field.objectId, query: isMatter ? matterQueryTerm(searched) : searched, ...rules ? { filterCriteria: rules } : {} });
+  const chosen = pageRecords(useRecordsById(currentDirectory ? source : undefined, field.objectId, selected).data);
+  const recentPage = useRecordsById(open && isMatter && !searched ? source : undefined, "matters", recent.scope === scope ? recent.ids : []).data;
+  const records = [...new Map([...searched ? [] : recentPage?.records ?? [], ...found.rows].map(record => [record.id, record])).values()];
   const label = object?.label ?? field.label;
   const searchLabel = isMatter ? t("projects.matters.search") : t("back_office.create.search", { name: object?.plural ?? field.label });
-  const options = isMatter ? matterPickerOptions(data?.records ?? [], query, recent.scope === scope ? recent.ids : [])
-    : records.filter(record => String(record.values.name).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
-      .sort((a, b) => String(a.values.name).localeCompare(String(b.values.name)))
-      .map(record => ({ record, clientNames: [], reference: "" }));
+  const options = isMatter ? matterPickerOptions(records, searched, recent.scope === scope ? recent.ids : [], [...found.linked, ...pageRecords(recentPage)])
+    : records.map(record => ({ record, clientNames: [], reference: "" }));
   const matches = object ? options.filter(({ record }) => matchesProjectReferenceFilters(record, object, field.filters)) : [];
   const setSelection = (ids: string[]) => {
     if (data?.directoryId) onChange(ids.length ? { directoryId: data.directoryId, recordIds: ids } : null);
   };
-  return <RecordCreationProvider client={client} state={data}>
+  return <ProjectRecordScope client={client} source={source}>
     <div className={selected.length ? "w-full space-y-2" : "space-y-2"}>
       <div className="flex flex-wrap items-center gap-1.5">
         {selected.map(id => {
-          const name = currentDirectory ? records.find(record => record.id === id)?.values.name : undefined;
+          const name = currentDirectory ? [...chosen, ...records].find(record => record.id === id)?.values.name : undefined;
           return <span key={id} className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/30 py-1 pl-2 text-xs">
             <ObjectIcon id={field.objectId} className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">{String(name ?? t("projects.reference.unavailable"))}</span>
@@ -102,5 +104,5 @@ export function ProjectCreationRecordPicker({ client, state, field, disabled, on
         </Popover>
       </div>
     </div>
-  </RecordCreationProvider>;
+  </ProjectRecordScope>;
 }
