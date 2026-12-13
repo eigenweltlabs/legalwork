@@ -78,6 +78,7 @@ export function firmOnlyChanges(objectId: string, fields: readonly string[], val
 /**
  * The project's switch for a type's records: "share tasks", "share calendar" (on unless switched off),
  * "notes", "reviews" (also an earlier run's; on only when set, as toScope reads them for older computers).
+ * Folder connections have none: each is shared by its own `shared` (backOfficeContentSharing).
  */
 const SWITCH: Readonly<Record<string, ReturnType<typeof sql>>> = {
   tasks: sql`coalesce((${projects.scope}->>'tasks')::boolean, false)`,
@@ -85,11 +86,13 @@ const SWITCH: Readonly<Record<string, ReturnType<typeof sql>>> = {
   notes: sql`${projects.scope}->'notes' = 'true'::jsonb`,
   reviews: sql`${projects.scope}->'reviews' = 'true'::jsonb`,
   reviewRuns: sql`${projects.scope}->'reviews' = 'true'::jsonb`,
+  folderConnections: sql`true`,
 };
 /** A project's content type whose sharing the firm re-derives when the project's switch changes, and the signed action. */
-export type ProjectContentType = "tasks" | "calendarEntries" | "notes" | "reviews" | "reviewRuns";
+export type ProjectContentType = "tasks" | "calendarEntries" | "notes" | "reviews" | "reviewRuns" | "folderConnections";
 const SHARING_ACTION: Readonly<Record<ProjectContentType, string>> = {
   tasks: "tasks.sharing", calendarEntries: "calendar.sharing", notes: "notes.sharing", reviews: "reviews.sharing", reviewRuns: "reviews.sharing",
+  folderConnections: "folderConnections.sharing",
 };
 /** Of these projects, those at the firm, not stopped, that share their records of `objectId` (the project's switch). */
 export async function sharedProjects(tx: Tx, orgId: string, ids: string[], objectId = "tasks") {
@@ -251,7 +254,7 @@ const hasTasks = (model: BackOfficeModel) => builtInBackOfficeObject(model, "tas
 
 /** The `back_office_backfills` row a type's records wait for, by type: a type without one (yet) waits for none. */
 const BACKFILLS: Readonly<Partial<Record<ProjectContentType, string>>> = {
-  tasks: "tasks", calendarEntries: "calendarEntries", notes: "projectItems", reviews: "projectItems", reviewRuns: "projectItems",
+  tasks: "tasks", calendarEntries: "calendarEntries", notes: "projectItems", reviews: "projectItems", reviewRuns: "projectItems", folderConnections: "folderConnections",
 };
 
 /**
@@ -259,7 +262,7 @@ const BACKFILLS: Readonly<Partial<Record<ProjectContentType, string>>> = {
  * not been moved into records yet (no `back_office_backfills` row of that name): readers apply the directory first.
  */
 export async function backfillPending(tx: Pick<Tx, "select">, orgId: string, model: BackOfficeModel, only?: ProjectContentType) {
-  const types = only ? [only] : ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns"] as const;
+  const types = only ? [only] : ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"] as const;
   const names = [...new Set(types.filter(id => builtInBackOfficeObject(model, id)).flatMap(id => BACKFILLS[id] ?? []))];
   return names.length > 0 && (await tx.select({ name: backOfficeBackfills.name }).from(backOfficeBackfills)
     .where(and(eq(backOfficeBackfills.orgId, orgId), inArray(backOfficeBackfills.name, names)))).length < names.length;
@@ -524,9 +527,9 @@ export async function shareProjectTasks(caller: DataCaller, projectId: string, o
   return true;
 }
 
-/** shareProjectTasks for a project's notes ("notes"), Tabular Reviews and their earlier runs ("reviews"). */
+/** shareProjectTasks for a project's notes ("notes"), Tabular Reviews and their earlier runs ("reviews"), and its folder connections (each its own `shared`). */
 export async function shareProjectItems(caller: DataCaller, projectId: string) {
-  const types: ProjectContentType[] = ["notes", "reviews", "reviewRuns"];
+  const types: ProjectContentType[] = ["notes", "reviews", "reviewRuns", "folderConnections"];
   for (const type of types) await shareProjectTasks(caller, projectId, type);
 }
 

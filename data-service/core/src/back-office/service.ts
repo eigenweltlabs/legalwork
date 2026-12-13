@@ -67,14 +67,16 @@ import { matterProjectId } from "./matter-projects.ts";
 import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
 import { backfillCalendar } from "./calendar-records.ts";
 import { backfillProjectItems } from "./project-item-records.ts";
+import { backfillFolderConnections, firmConnectionValues } from "./folder-connections.ts";
 import { nextFileSeq } from "../projects/storage.ts";
+import { touchProject } from "../projects/wire.ts";
 import { BACKFILL, backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithoutReader } from "./task-records.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 import { currentMemberRole } from "../host/index.ts";
 
-/** A project's items (template 12): written from the files on a computer, placed and shared with their project. */
-const PROJECT_ITEMS: readonly string[] = ["notes", "reviews", "reviewRuns"];
+/** A project's items (template 12) and folder connections (13): written by its screens, placed and shared with their project. */
+const PROJECT_ITEMS: readonly string[] = ["notes", "reviews", "reviewRuns", "folderConnections"];
 const STALE = "The record changed on another device. Review both changes.";
 
 export async function directoryActor(
@@ -131,15 +133,16 @@ export async function syncDirectory(caller: DataCaller, raw: unknown) {
   return applyDirectory(caller, input);
 }
 
-export async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>) {
-  const applied = await applyDirectoryOnce(caller, input);
+/** Applies the changes as `action` in the signed history (an old folder route's write: `folderConnections.legacy`). */
+export async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>, action = "sync.apply") {
+  const applied = await applyDirectoryOnce(caller, input, action);
   // The batches done are kept; the changes stay with the computer, which sends them again.
-  if (!applied) throw new IntakeError(409, "conflict", "The firm is still moving its tasks, calendar, notes and Tabular Reviews into Back Office. LegalWork tries again shortly.");
+  if (!applied) throw new IntakeError(409, "conflict", "The firm is still moving its tasks, calendar, notes, Tabular Reviews and folder connections into Back Office. LegalWork tries again shortly.");
   return applied;
 }
 
-async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>) {
-  return withBackOfficeRevisions(caller, "sync.apply", async (tx) => {
+async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>, action: string) {
+  return withBackOfficeRevisions(caller, action, async (tx) => {
     const actor = await directoryActor(caller);
     await tx
       .insert(backOfficeModels)
@@ -164,7 +167,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
       cursor = root.cursor;
     // Once the model has tasks: the tasks of intake_tasks become records (task-records.ts); then, with
     // calendar entries, the entries of project_calendars (calendar-records.ts), then with notes the rows of
-    // project_items (project-item-records.ts), in the time left.
+    // project_items (project-item-records.ts), then with folder connections the rows of project_folders
+    // (folder-connections.ts), in the time left.
     const until = Date.now() + BACKFILL.ms;
     const tasks = await backfillTasks(tx, caller.orgId, model, cursor + 1, undefined, until);
     model = tasks.model;
@@ -173,6 +177,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
     if (calendar?.records.length) cursor++;
     const items = !calendar || calendar.unfinished ? null : await backfillProjectItems(tx, caller.orgId, model, cursor + 1, caller.userId, undefined, until);
     if (items?.records.length) cursor++;
+    const folders = !items || items.unfinished ? null : await backfillFolderConnections(tx, caller.orgId, model, cursor + 1, undefined, until);
+    if (folders?.records.length) cursor++;
     const full = !input.page || previousModel !== model || input.changes.some(change => change.kind === "model");
     let records;
     if (full) {
@@ -213,7 +219,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
       if (next !== view) cursor++;
       return next;
     });
-    if (tasks.unfinished || calendar?.unfinished || items?.unfinished) {
+    if (tasks.unfinished || calendar?.unfinished || items?.unfinished || folders?.unfinished) {
       await tx.update(backOfficeModels).set({ model, views, revision: model.revision, cursor }).where(eq(backOfficeModels.orgId, caller.orgId));
       await access.finish(model, cursor);
       return null;
@@ -367,7 +373,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             (object) => object.id === candidate.objectId && !object.archived,
           );
           const role = existing ? directoryRole(existing, records, actor, model) : null;
-          // A project's note, Tabular Review or earlier run (template 12).
+          // A project's note, Tabular Review, earlier run (template 12) or folder connection (13).
           const item = object !== undefined && PROJECT_ITEMS.includes(object.id);
           // A create under the id of one the caller cannot read is told what any stale create is: not whose it is.
           if (item && existing && !role && change.baseRevision === 0) throw new IntakeError(409, "conflict", STALE);
@@ -500,6 +506,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
               }
             values[key] = value;
           }
+          // A connection's folder as the firm takes it: one the writer may open, under its own name, or one of this firm's cloud storages.
+          if (object.id === "folderConnections" && !candidate.archivedAt) Object.assign(values, await firmConnectionValues(caller, values));
           try {
             validateBackOfficeValues(object, values);
           } catch (error) {
@@ -514,7 +522,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           if (item) {
             const lower = (value: unknown) => typeof value === "string" ? value.toLowerCase() : value;
             if (existing && lower(existing.values.project) !== lower(values.project))
-              throw new IntakeError(409, "conflict", "A note, Tabular Review or earlier run stays in its project.");
+              throw new IntakeError(409, "conflict", `${object.id === "folderConnections" ? "A folder connection" : "A note, Tabular Review or earlier run"} stays in its project.`);
             const shape = backOfficeItemShapeError({ id: candidate.id, objectId: object.id, values, archivedAt: candidate.archivedAt });
             if (shape) throw new IntakeError(409, "conflict", shape);
             if (existing && object.id === "reviewRuns" && canonicalBackOfficeAudit(values) !== canonicalBackOfficeAudit(existing.values))
@@ -592,7 +600,10 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           // A new project's record: the tasks of intake_tasks that waited for it become records.
           if (!existing && record.objectId === "projects") records.push(...(await backfillTasks(tx, caller.orgId, model, cursor + 1, { projectId: record.id })).records,
             ...(await backfillCalendar(tx, caller.orgId, model, cursor + 1, caller.userId, { projectId: record.id })).records,
-            ...(await backfillProjectItems(tx, caller.orgId, model, cursor + 1, caller.userId, { projectId: record.id })).records);
+            ...(await backfillProjectItems(tx, caller.orgId, model, cursor + 1, caller.userId, { projectId: record.id })).records,
+            ...(await backfillFolderConnections(tx, caller.orgId, model, cursor + 1, { projectId: record.id })).records);
+          // A connection changed: machines of LegalWork versions before records read the project's folders again (as the old route did).
+          if (record.objectId === "folderConnections") await touchProject(String(record.values.project));
           // A calendar entry's attachments changed: its project's file list is read again (as the old calendar sync did).
           const paths = (item?: BackOfficeRecord) => item && !item.archivedAt ? item.values.attachmentPaths ?? null : null;
           const placed = record.objectId === "calendarEntries" && typeof record.values.project === "string" && /^[0-9a-f-]{36}$/i.test(record.values.project) ? record.values.project.toLowerCase() : null;
