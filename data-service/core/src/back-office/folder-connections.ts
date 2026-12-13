@@ -153,13 +153,22 @@ function oldConnection(record: BackOfficeRecord) {
 }
 
 /**
+ * Whether a project's connections are records: the firm's model has the type, the move ran, and the
+ * project has its record (its rows moved with it). Until then `project_folders` is the project's truth.
+ */
+async function connectionsMoved(tx: Tx, orgId: string, projectId: string) {
+  return Boolean(await taskRecordModel(tx, orgId, OBJECT)) && (await tx.select({ id: backOfficeRecords.id }).from(backOfficeRecords)
+    .where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.objectId, "projects"), eq(backOfficeRecords.id, projectId))).limit(1)).length > 0;
+}
+
+/**
  * The connections a project shares with its people, in the old folder routes' shape and order, once
- * the firm's connections are records (its model has the type and the move ran): the shared ones, not
- * archived. Null before: `project_folders` applies.
+ * its connections are records (connectionsMoved): the shared ones, not archived. Null before:
+ * `project_folders` applies.
  */
 export async function oldProjectConnections(orgId: string, projectId: string) {
   return db.transaction(async tx => {
-    if (!(await taskRecordModel(tx, orgId, OBJECT))) return null;
+    if (!(await connectionsMoved(tx, orgId, projectId))) return null;
     const ids = (await tx.select({ id: backOfficeRecordIndex.recordId }).from(backOfficeRecordIndex).where(and(eq(backOfficeRecordIndex.orgId, orgId),
       eq(backOfficeRecordIndex.objectId, OBJECT), eq(backOfficeRecordIndex.container, `project:${projectId.toLowerCase()}`)))).map(row => row.id);
     return (await recordsById(tx, orgId, ids)).filter(record => record.objectId === OBJECT && !record.archivedAt && record.values.shared === true)
@@ -168,14 +177,14 @@ export async function oldProjectConnections(orgId: string, projectId: string) {
 }
 
 /**
- * Runs `table` (an old folder route's write of `project_folders`) and answers its result, unless the
- * firm's connections are records (null): under the firm's revision lock, so the move either ran
- * before, or runs after and finds the row.
+ * Runs `table` (an old folder route's write of the project's `project_folders`) and answers its result,
+ * unless the project's connections are records (null; connectionsMoved): under the firm's revision lock,
+ * which the move and a project record's write hold too, so they either ran before, or run after and find the row.
  */
-export async function beforeConnectionRecords<T>(orgId: string, table: () => Promise<T>) {
+export async function beforeConnectionRecords<T>(orgId: string, projectId: string, table: () => Promise<T>) {
   return db.transaction(async tx => {
     await lockBackOfficeRevisions(tx, orgId);
-    return await taskRecordModel(tx, orgId, OBJECT) ? null : table();
+    return await connectionsMoved(tx, orgId, projectId) ? null : table();
   });
 }
 

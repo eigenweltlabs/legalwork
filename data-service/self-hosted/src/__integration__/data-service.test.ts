@@ -3263,6 +3263,86 @@ describe("Back Office access at the firm", () => {
           expect([...(await records("folderConnections")).keys()]).toEqual([made.id]);
         });
 
+        describe("a project without its Back Office record (old desktops only)", () => {
+          /** A project the member made from an old desktop: at the firm, without a record; the admin edits it, the third views it. */
+          const bare = async (bearer: string) => {
+            const id = randomUUID();
+            await json(await call("POST", "/api/projects", bearer, { id, name: "Akte", scope, access: "members", layout: 2,
+              members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] }), 201);
+            return id;
+          };
+          const tableRows = async (projectId: string) => owner<{ id: string; position: number; name: string; deleted: boolean }>(
+            "SELECT id, position, name, deleted_at IS NOT NULL AS deleted FROM project_folders WHERE project_id = $1 ORDER BY id", [projectId]);
+          const ofProject = async (projectId: string) => [...(await records("folderConnections")).values()].filter((record) => record.values.project === projectId);
+
+          it("keeps the old folder routes on the table until the project's record comes; then its rows, also those written meanwhile and a removed one, move once and the routes use the records", async () => {
+            const [adminToken, memberToken, thirdToken] = await connect("everyone");
+            expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 AND name = 'folderConnections'", [orgId])).toHaveLength(1);
+            const placed = await bare(memberToken), storage = await dms(memberToken, "Akte Müller");
+            resetIntakeRateLimits();
+            const [main, drive, extra] = [randomUUID(), randomUUID(), randomUUID()];
+            // Two members' old desktops: put, rename, reorder and remove, answered from the table as before.
+            expect(await json(await put(memberToken, placed, main, { kind: "legal-storage", position: 0, name: "Akte", folderId: storage })))
+              .toMatchObject({ folder: { id: main, name: "Akte Müller", folderId: storage, addedByUserId: member } });
+            expect(await json(await put(adminToken, placed, drive, { kind: "cloud", position: 1, name: "Acme", remote })))
+              .toMatchObject({ folder: { id: drive, name: "Acme", remote, addedByUserId: admin } });
+            await json(await put(adminToken, placed, drive, { kind: "cloud", position: 0, name: "Acme (neu)", remote }));
+            await json(await put(memberToken, placed, main, { kind: "legal-storage", position: 1, folderId: storage }));
+            expect((await put(thirdToken, placed, extra, { kind: "cloud", position: 2, name: "Acme", remote })).status).toBe(403);
+            await json(await call("DELETE", `/api/projects/${placed}/folders/${main}`, adminToken));
+            await json(await put(memberToken, placed, extra, { kind: "cloud", position: 1, name: "Zweiter", remote }));
+            resetIntakeRateLimits();
+            const listing = await listed(thirdToken, placed);
+            expect(listing.folders.map((folder) => [folder.id, folder.position, folder.name])).toEqual([[drive, 0, "Acme (neu)"], [extra, 1, "Zweiter"]]);
+            expect((await tableRows(placed)).map((row) => [row.id, row.deleted])).toEqual([[main, true], [drive, false], [extra, false]].sort((a, b) => String(a[0]) < String(b[0]) ? -1 : 1));
+            expect(await ofProject(placed)).toEqual([]);
+            // A newer computer's sync meanwhile moves nothing of it.
+            await sync(memberToken);
+            expect(await ofProject(placed)).toEqual([]);
+            expect(JSON.stringify(await listed(thirdToken, placed))).toBe(JSON.stringify(listing));
+
+            // Its record comes: the rows move once, the removed one archived; the listing stays as it was, but for who added a
+            // connection, now its record's owner, the project's owner (an old desktop does not read it).
+            const unattributed = (answer: { folders: { [key: string]: unknown }[] }) => JSON.stringify(answer.folders.map(({ addedByUserId, ...folder }) => folder));
+            await saved(memberToken, create("projects", { name: "Akte" }, { id: placed, access: "members", sharing: { entries: [], follows: false } }));
+            const moved = await ofProject(placed);
+            expect(moved.map((record) => [record.values.connectionId, record.archivedAt !== null, record.sharing?.follows]).sort())
+              .toEqual([[drive, false, true], [extra, false, true], [main, true, true]].sort());
+            expect(unattributed(await listed(thirdToken, placed))).toBe(unattributed(listing));
+            await sync(memberToken);
+            expect(await ofProject(placed)).toHaveLength(3);
+            // From now on the routes write the records; the table stays as it was.
+            const before = JSON.stringify(await tableRows(placed));
+            await json(await put(memberToken, placed, main, { kind: "legal-storage", position: 2, folderId: storage }));
+            await json(await call("DELETE", `/api/projects/${placed}/folders/${drive}`, adminToken));
+            expect((await listed(thirdToken, placed)).folders.map((folder) => folder.id)).toEqual([extra, main]);
+            expect(JSON.stringify(await tableRows(placed))).toBe(before);
+            expect(await history(memberToken, projectItemRecordId(placed, "folder", main))).toEqual(["folderConnections.legacy", "folderConnections.backfill"]);
+          });
+
+          it("does not lose an old desktop's write that waits on the firm's lock while the project's record comes", async () => {
+            const [, memberToken] = await connect("everyone");
+            const placed = await bare(memberToken), connection = randomUUID();
+            resetIntakeRateLimits();
+            const waiting = async (count: number) => {
+              while (Number((await owner<{ count: string }>("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"))[0].count) < count);
+            };
+            let write: Promise<Response> | undefined, record: Promise<unknown> | undefined;
+            // The firm's revision lock held: the write queues first, the record's sync after it.
+            await ownerTransaction(async (client) => {
+              await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`LegalWork.BackOffice.Revision.v1:${orgId}`]);
+              write = put(memberToken, placed, connection, { kind: "cloud", position: 0, name: "Acme", remote });
+              await waiting(1);
+              record = saved(memberToken, create("projects", { name: "Akte" }, { id: placed, access: "members", sharing: { entries: [], follows: false } }));
+              await waiting(2);
+            });
+            await json(await (write ?? Promise.reject(new Error("no write"))));
+            await record;
+            expect((await ofProject(placed)).map((item) => [item.values.connectionId, item.archivedAt])).toEqual([[connection, null]]);
+            expect((await listed(memberToken, placed)).folders.map((folder) => folder.id)).toEqual([connection]);
+          });
+        });
+
         describe("the rows of project_folders as records", () => {
           it("moves each row once into a signed record: values, id, owner, a removed one archived, sharing by its project; skips what cannot be one and leaves a computer's record", async () => {
             const [, memberToken] = await connect("everyone");

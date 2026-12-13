@@ -619,6 +619,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             await tx.insert(backOfficeRecords).values({ orgId: caller.orgId, id: automatic.id, objectId: automatic.objectId, data: automatic,
               revision: automatic.revision, seq: cursor + 1 }).onConflictDoNothing();
             records.push(automatic);
+            // Its folders move with it, should the project be at the firm already (the old folder routes then use the records).
+            records.push(...(await backfillFolderConnections(tx, caller.orgId, model, cursor + 1, { projectId: automatic.id })).records);
           }
           // Until someone opens it (a project here), it follows its matter's name and archive (backOfficeMatterProjectUpdate),
           // as a change of whoever changed the matter, unless the batch changes it too.

@@ -38,7 +38,7 @@ export const PUT = memberRoute<Params>("write", async (caller, req, params) => {
     folderId: input.kind === "legal-storage" ? input.folderId : null, remote: input.kind === "cloud" ? input.remote : null,
     updatedAt: new Date(), deletedAt: null,
   };
-  const before = await beforeConnectionRecords(caller.orgId, async () => {
+  const before = await beforeConnectionRecords(caller.orgId, project.id, async () => {
     const [row] = await db.insert(projectFolders).values({ projectId: project.id, id, orgId: caller.orgId, addedBy: caller.userId, ...values })
       .onConflictDoUpdate({ target: [projectFolders.projectId, projectFolders.id], set: values }).returning();
     await touchProject(project.id);
@@ -54,7 +54,7 @@ export const PUT = memberRoute<Params>("write", async (caller, req, params) => {
 export const DELETE = memberRoute<Params>("write", async (caller, _req, params) => {
   const project = await projectFor(caller, parseOrThrow(UuidSchema, params.id, "project id"), "editor");
   const id = parseOrThrow(UuidSchema, params.connectionId, "folder connection id");
-  const before = await beforeConnectionRecords(caller.orgId, async () => {
+  const before = await beforeConnectionRecords(caller.orgId, project.id, async () => {
     const now = new Date();
     const gone = await db.update(projectFolders).set({ deletedAt: now, updatedAt: now })
       .where(and(eq(projectFolders.projectId, project.id), eq(projectFolders.id, id), isNull(projectFolders.deletedAt))).returning({ id: projectFolders.id });
