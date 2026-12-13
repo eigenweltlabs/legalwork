@@ -102,7 +102,10 @@ project scoped again, `access` org|members with `memberIds`, exactly as on
   name, folder_id uuid null, remote jsonb null, added_by, updated_at, deleted_at)`:
   the connections the owner shares with the project. Folders on someone's
   computer never go to the firm. `GET/PUT /api/projects/:id/folders`
-  (PUT replaces the list; editor).
+  (PUT replaces the list; editor). From template 13 the firm keeps them as
+  Back Office records (`folderConnections`, docs/back-office.md, "Folder
+  connections") once a project has its record; these routes then answer from
+  the records.
 - `project_items(project_id, kind 'note'|'review', key text, body text, seq bigint,
   updated_by, updated_at, deleted_at)`, pk `(project_id, kind, key)`. Notes are
   Markdown, keyed by their file name (`<title>-<8hex>.md`); reviews keyed by
@@ -110,6 +113,9 @@ project scoped again, `access` org|members with `memberIds`, exactly as on
   `GET /api/projects/:id/items?since=<seq>` → `{ items, seq }` (deleted ones as
   tombstones). `PUT /api/projects/:id/items` `{ kind, key, body, ifSeq? }` →
   409 `{ item }` when `ifSeq` is stale. `DELETE ...items?kind&key&ifSeq`.
+  Replaced from template 12: notes and reviews are Back Office records, and
+  these routes answer `409 update_required` ("Update LegalWork to keep syncing
+  notes and Tabular Reviews."); the firm moved their rows once (`projectItems`).
 
 Project file sync (`project_files`) stays only for projects made before this
 change (legacy layout).
