@@ -42,6 +42,8 @@ Your firm can have a project made with every new matter. Open **Data model**, ch
 
 A new matter then gets a project of the same name, linked to the matter. At first it is only an entry in **Projects**, with no folder and no files. Everyone who can see the matter sees the project and can choose **Open project** to set it up on their computer. Whoever opens it first creates it for the firm; colleagues who open it later get the same project. Without a firm account, or with sync turned off, it is set up on your computer only. The project belongs to whoever created the matter. They can make it theirs alone in **Share** by turning off that the project follows its matters.
 
+Until someone opens the project or renames it, it takes the matter's name whenever the matter is renamed, so a matter created as "Untitled" and named afterwards gives its project that name. When you archive a matter nobody has worked on, its project is archived with it, and restoring the matter restores the project. A project someone has opened or changed keeps its name and stays when its matter is archived.
+
 When a project that follows its matters gets another matter, LegalWork asks **Add another matter?** first: that matter's people get the project too. Choose **Add matter** or **Cancel**.
 
 To give every project another field, such as a court case number, open **Data model**, choose **Projects** and add the field. It appears in **Project details** of every project. The fields LegalWork needs (Name, Matters, Clients and Project type) are locked, like those of Matters and Clients.
