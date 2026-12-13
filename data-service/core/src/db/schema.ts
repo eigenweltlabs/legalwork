@@ -277,9 +277,8 @@ export const intakeAttachments = pgTable(
   "intake_attachments",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    taskId: uuid("task_id")
-      .notNull()
-      .references(() => intakeTasks.id, { onDelete: "cascade" }),
+    // The task: its intake_tasks row or, for one filed as a record only, its record (migrations/0011).
+    taskId: uuid("task_id").notNull(),
     filename: text("filename").notNull(),
     contentType: text("content_type").notNull(),
     size: bigint("size", { mode: "number" }).notNull(),
@@ -303,9 +302,8 @@ export const intakeTaskNotes = pgTable(
     orgId: text("org_id")
       .notNull()
       ,
-    taskId: uuid("task_id")
-      .notNull()
-      .references(() => intakeTasks.id, { onDelete: "cascade" }),
+    // As intake_attachments.task_id (migrations/0011).
+    taskId: uuid("task_id").notNull(),
     // The authenticated caller who wrote it, or on whose behalf an agent did.
     authorUserId: text("author_user_id").notNull(),
     source: intakeNoteSource("source").notNull().default("member"),
@@ -702,6 +700,15 @@ export const backOfficeAccessChanges = pgTable("back_office_access_changes", {
   orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), seq: bigint("seq", { mode: "number" }).notNull(), readers: jsonb("readers").notNull(),
 }, t => [primaryKey({ columns: [t.orgId, t.recordId, t.seq] }), indexedRecord(t), index("back_office_access_changes_seq").on(t.orgId, t.seq),
   ...rowSecurityPolicies("back_office_access_changes")]).enableRLS();
+/** The container a record left, at the write that moved it (migrations/0011, sync-containers.ts). */
+export const backOfficeContainerMoves = pgTable("back_office_container_moves", {
+  orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), seq: bigint("seq", { mode: "number" }).notNull(), fromContainer: text("from_container").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.recordId, t.seq] }), indexedRecord(t), index("back_office_container_moves_from").on(t.orgId, t.fromContainer, t.seq),
+  ...rowSecurityPolicies("back_office_container_moves")]).enableRLS();
+/** A backfill that has run for a firm, by name (migrations/0011). */
+export const backOfficeBackfills = pgTable("back_office_backfills", {
+  orgId: text("org_id").notNull(), name: text("name").notNull(), doneAt: timestamp("done_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.orgId, t.name] }), ...rowSecurityPolicies("back_office_backfills")]).enableRLS();
 
 export const nativeRecordLinks = pgTable("native_record_links", {
   present: boolean("present").notNull().default(true), generation: uuid("generation"),

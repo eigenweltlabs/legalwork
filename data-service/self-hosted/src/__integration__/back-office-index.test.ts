@@ -153,7 +153,7 @@ it("indexes a firm's records from before the index once, and keeps it to the fir
 
 it("finds a matter's projects: template 9 project records link to their matters", async () => {
   await asFirm(firm, async (client) => {
-    const model = defaultBackOfficeModel();
+    const model = defaultBackOfficeModel(9);
     expect(model.templateVersion).toBe(9);
     await setModel(client, model);
     const matter = await write(client, record("matters", { name: "Matter" })), other = await write(client, record("matters", { name: "Other" }));
@@ -167,5 +167,32 @@ it("finds a matter's projects: template 9 project records link to their matters"
     const index = (await fresh(client)).index;
     expect(index.find((row) => row.record_id === project.id)?.container).toBe(`project:${project.id}`);
     for (const stored of [project, matter]) expect(index.find((row) => row.record_id === stored.id)?.container).toBe(backOfficeRecordContainer({ ...stored, values: {} }));
+  });
+});
+
+it("places a task in its project's container, without one in the core, and keeps the container a move left (migrations/0011)", async () => {
+  await asFirm(firm, async (client) => {
+    await setModel(client, defaultBackOfficeModel(11));
+    const a = randomUUID(), b = randomUUID();
+    const container = async (id: string) => (await fresh(client)).index.find((row) => row.record_id === id)?.container;
+    const moves = async (id: string) => (await client.query("SELECT from_container, seq::int FROM back_office_container_moves WHERE org_id = $1 AND record_id = $2 ORDER BY seq", [firm, id])).rows;
+    const loose = await write(client, record("tasks", { name: "Ohne Projekt" }));
+    const entry = await write(client, record("calendarEntries", { name: "Termin", project: a.toUpperCase() }));
+    expect([await container(loose.id), await container(entry.id)]).toEqual(["core", `project:${a}`]);
+    for (const stored of [loose, entry]) expect(await container(stored.id)).toBe(backOfficeRecordContainer(stored));
+    expect(await moves(loose.id)).toEqual([]);
+
+    // Into a project, to another, and out again: each write keeps the container it left, at its seq.
+    let task = loose;
+    for (const [seq, project] of [[2, a], [3, b], [4, null]] as const) {
+      task = { ...task, revision: seq, values: { ...task.values, project } };
+      await client.query("UPDATE back_office_records SET data = $3, revision = $4::int, seq = $4::bigint WHERE org_id = $1 AND id = $2", [firm, task.id, task, seq]);
+      expect(await container(task.id)).toBe(backOfficeRecordContainer(task));
+    }
+    expect(await moves(task.id)).toEqual([{ from_container: "core", seq: 2 }, { from_container: `project:${a}`, seq: 3 }, { from_container: `project:${b}`, seq: 4 }]);
+    // A write that keeps the container, and a rebuilt index, keep nothing more.
+    await client.query("UPDATE back_office_records SET data = data || '{\"revision\":5}', seq = 5 WHERE org_id = $1 AND id = $2", [firm, task.id]);
+    await client.query("SELECT back_office_index_records($1, NULL)", [firm]);
+    expect(await moves(task.id)).toHaveLength(3);
   });
 });

@@ -62,6 +62,7 @@ type Place = { since: number; fresh: boolean; bound: Bound };
 const RowSchema = z.object({ id: z.string(), container: z.string(), seq: z.coerce.number(), sync_seq: z.coerce.number(), data: z.unknown() });
 type Row = z.infer<typeof RowSchema> & { record: BackOfficeRecord };
 const ChangeSchema = z.object({ record_id: z.string(), seq: z.coerce.number(), readers: BackOfficeReadersSchema });
+const MoveSchema = RowSchema.extend({ left: z.string(), since: z.coerce.number() });
 const kindOf = (container: string) => container.split(":")[0];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -69,8 +70,10 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 function digests(model: BackOfficeModel, accessKey: string | null) {
   const kinds = new Map<string, unknown[]>();
   for (const object of model.objects) {
-    const kind = kindOf(backOfficeRecordContainer({ id: MIN_ID, objectId: object.id, values: {}, ownerId: "-" }));
-    kinds.set(kind, [...(kinds.get(kind) ?? []), [object.id, object.fields.map(field => [field.id, field.type, field.visibility ?? "normal"])]]);
+    // A project's content is in the core without a project: its type is served for both kinds.
+    const placed = new Set([null, MIN_ID].map(project => kindOf(backOfficeRecordContainer({ id: MIN_ID, objectId: object.id, values: project ? { project } : {}, ownerId: "-" }))));
+    for (const kind of placed)
+      kinds.set(kind, [...(kinds.get(kind) ?? []), [object.id, object.fields.map(field => [field.id, field.type, field.visibility ?? "normal"])]]);
   }
   return (container: string) => createHash("sha256").update(canonicalBackOfficeAudit(
     z.json().parse([accessKey, kinds.get(kindOf(container)) ?? []]))).digest("hex").slice(0, 8);
@@ -199,6 +202,29 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
       if (!boundary) break;
       for (const [container, place] of places) if (later(boundary, place.bound)) places.set(container, { ...place, bound: boundary });
       if (stopped) break;
+    }
+
+    // Records that left a container the computer holds since its position (a task moved to another
+    // project, into one or out of one): removed there, unless the caller holds and reads them where
+    // they are now, and only if the caller could read them at that position or since.
+    const left = boundary ? [] : [...places].filter(([, place]) => !place.fresh);
+    if (left.length) {
+      const moved = (await tx.execute(sql`SELECT DISTINCT b.container AS left, b.since, r.id, i.container, r.seq, i.sync_seq, r.data
+        FROM unnest(${sql.param(left.map(([container]) => container))}::text[], ${sql.param(left.map(([, place]) => place.since))}::bigint[]) AS b(container, since)
+        JOIN back_office_container_moves m ON m.org_id = ${org} AND m.from_container = b.container AND m.seq > b.since AND m.seq <= ${latest}
+        JOIN back_office_record_index i ON i.org_id = m.org_id AND i.record_id = m.record_id
+        JOIN back_office_records r ON r.org_id = i.org_id AND r.id = i.record_id`)).rows
+        .map(row => { const parsed = MoveSchema.parse(row); return { ...parsed, record: parseDirectoryRecord(parsed.data) }; });
+      const served = await serve(moved.map(row => row.record));
+      const changes = moved.length ? (await tx.execute(sql`SELECT record_id, seq, readers FROM back_office_access_changes WHERE org_id = ${org}
+        AND record_id = ANY(${sql.param(moved.map(row => row.id))}::uuid[]) AND seq > ${Math.min(...moved.map(row => row.since))}`)).rows.map(row => ChangeSchema.parse(row)) : [];
+      for (const row of moved) {
+        const visible = served.has(row.id);
+        if (visible && listed.has(row.container)) continue;
+        const could = visible || changes.some(change => change.record_id === row.id && change.seq > row.since && readsRecord(change.readers, caller.userId));
+        const removals = update(row.left).removed;
+        if (could && !removals.includes(row.id)) removals.push(row.id);
+      }
     }
 
     // The records this computer just sent, as the firm keeps them.
