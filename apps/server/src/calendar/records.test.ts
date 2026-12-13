@@ -11,6 +11,8 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { backOfficeTestConfig } from "../back-office/config.test-support.js";
 import { closeBackOfficeStoreForTests } from "../back-office/store.js";
+import { writeOwnTypeDirectory } from "../back-office/own-type-move.test-support.js";
+import type { BackOfficeRecord } from "../back-office/schema.js";
 import { fakeFirm, FIRM_ORG, type Computer } from "../task-records.test-support.js";
 import { itemCalendar } from "./ical.js";
 import { syncCalendarRecords } from "./records.js";
@@ -192,6 +194,18 @@ describe("calendar entries of the old calendar tables", () => {
     // The old tables are as they were.
     expect(calendar.records.db.get("SELECT COUNT(1) AS n FROM calendar_items")?.n).toBe(4);
     expect(calendar.records.db.get("SELECT COUNT(1) AS n FROM calendar_conflicts")?.n).toBe(1);
+  });
+
+  test("this computer's own type under the id calendarEntries at 10 gets a new ID first: the old entries become LegalWork's, nothing goes into the user's type", async () => {
+    const { computer } = await calendarFirm();
+    const own: BackOfficeRecord[] = [];
+    const anna = await computer("user_anna", { before: db => { oldTables(db); own.push(writeOwnTypeDirectory(db, 10, "calendarEntries")); } });
+    const calendar = await calendarStore(anna.config), db = calendar.records.db;
+    const [move] = calendar.records.objectMoves("local"), [mine] = own;
+    expect(move?.fromId).toBe("calendarEntries");
+    expect(calendar.list(WS).map(entry => entry.id).sort()).toEqual([NEVER, CLEAN, DIRTY, KEPT].sort());
+    expect(db.all("SELECT id FROM bo_records WHERE scope = 'local' AND object_id = ?", [move?.toId ?? ""])).toEqual([{ id: mine.id }]);
+    expect(calendar.records.raw("local", mine.id)?.values).toEqual(mine.values);
   });
 
   test("an interrupted or repeated migration adds nothing", async () => {

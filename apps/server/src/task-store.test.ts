@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { ApiError } from "./errors.js";
 import { TaskStore, type TaskActor } from "./task-store.js";
+import { writeOwnTypeDirectory } from "./back-office/own-type-move.test-support.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -389,6 +390,19 @@ describe("task-store: tasks of the old tables become records", () => {
     expect(task.description).toHaveLength(16_000);
     expect(task.attachments.map((attachment) => [attachment.filename, attachment.size])).toEqual([["Description (full).md", 20_000]]);
     expect(new TextDecoder().decode((await store.readAttachment(LONG, task.attachments[0]!.id))!)).toBe("x".repeat(20_000));
+  });
+
+  test("the user's own tasks type gets a new ID first: the old rows become LegalWork's tasks, the user's record stays theirs", async () => {
+    const dir = await oldDatabase();
+    const db = new Database(join(dir, "runtime.sqlite"));
+    const mine = writeOwnTypeDirectory(db, 9, "tasks");
+    db.close();
+    const store = await open(dir);
+    const [move] = store.records.objectMoves("local");
+    expect(move?.fromId).toBe("tasks");
+    expect(store.records.raw("local", mine.id)).toMatchObject({ objectId: move?.toId, values: mine.values });
+    expect(store.records.raw("local", OPEN)?.objectId).toBe("tasks");
+    expect(store.listTasks({ deleted: "include" }).tasks.map((row) => row.id).sort()).toEqual([OPEN, LONG, TRASHED].sort());
   });
 
   test("a second run, or one after an interruption, adds nothing", async () => {

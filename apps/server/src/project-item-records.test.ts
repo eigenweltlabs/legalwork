@@ -10,7 +10,8 @@ import type { SavedReview } from "@legalwork/types/reviews";
 
 import { backOfficeAccess } from "./back-office/access.js";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
-import { BackOfficeFilesSchema, BackOfficeModelSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, defaultBackOfficeModel, projectItemRecordId, withBackOfficeSharing, type BackOfficeSharing } from "./back-office/schema.js";
+import { BackOfficeFilesSchema, BackOfficeModelSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, defaultBackOfficeModel, projectItemRecordId, withBackOfficeSharing, type BackOfficeRecord, type BackOfficeSharing } from "./back-office/schema.js";
+import { writeOwnTypeDirectory } from "./back-office/own-type-move.test-support.js";
 import { backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { cancelScheduledBackOfficeSync, signOutBackOffice } from "./back-office/sync.js";
 import { scheduleOrgPolicySync } from "./org-policy.js";
@@ -57,8 +58,8 @@ async function itemsFirm(sharing?: BackOfficeSharing) {
     db.run("INSERT OR REPLACE INTO project_links (workspace_id, project_id, org_id, origin, role, settings_json, confirmed, state, created_at, updated_at) VALUES (?, ?, ?, 'remote', 'member', ?, 1, 'active', 0, 0)",
       [WS, project, FIRM_ORG, settings(scope)]);
   };
-  const computer = async (userId: string, name = userId, options: { signedIn?: boolean } = {}): Promise<Desk> => {
-    const desk = await made.computer(userId, name, { ...options, before: (db) => link(db, { notes: true, reviews: true }) });
+  const computer = async (userId: string, name = userId, options: { signedIn?: boolean; before?: (db: Database) => void } = {}): Promise<Desk> => {
+    const desk = await made.computer(userId, name, { ...options, before: (db) => { link(db, { notes: true, reviews: true }); options.before?.(db); } });
     const path = join(desk.root, "Akte");
     await mkdir(path);
     await ensureProjectId(path, project);
@@ -357,6 +358,19 @@ describe("project items: notes", () => {
     expect(records.raw("local", projectItemRecordId(project, "review", `${REVIEW}.json`))?.values).toMatchObject({ name: "Prüfung", status: "Draft", columnCount: 0 });
     expect(records.pending("local", 0)).toEqual([]);
     expect(itemSyncReport(solo.config, WS).pending).toBe(0);
+  });
+
+  test("this computer's own type under the id notes at 11 gets a new ID first: the pass mirrors the notes as LegalWork's and leaves the user's records alone", async () => {
+    const { project, computer, pass } = await itemsFirm();
+    const own: BackOfficeRecord[] = [];
+    const solo = await computer(ANNA, "Anna", { signedIn: false, before: (db) => { own.push(writeOwnTypeDirectory(db, 11, "notes", { project })); } });
+    const records = await backOfficeStore(solo.config), [mine] = own, [move] = records.objectMoves("local");
+    records.saveRecord("local", { userId: "local", model: true, edit: true, finance: true, admin: true }, { id: project, objectId: "projects", create: true, revision: 0, values: { name: "Akte" } });
+    await writeNote(solo, "Nur hier.\n");
+    await pass(solo);
+    expect(records.raw("local", noteId(project))).toMatchObject({ objectId: "notes", values: { body: "Nur hier.\n", project } });
+    expect(records.raw("local", mine.id)).toMatchObject({ objectId: move?.toId, values: mine.values });
+    expect(records.db.all("SELECT id FROM bo_records WHERE scope = 'local' AND object_id = ?", [move?.toId ?? ""])).toEqual([{ id: mine.id }]);
   });
 });
 

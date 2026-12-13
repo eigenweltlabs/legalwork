@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { BackOfficeObjectSchema, defaultBackOfficeModel } from "./back-office/schema.js";
+import { BackOfficeObjectSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
+import { writeOwnTypeDirectory } from "./back-office/own-type-move.test-support.js";
 import { signOutBackOffice } from "./back-office/sync.js";
 import { recordDownloadAttachment, requireIntakeClient } from "./eigenwelt-intake.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
@@ -273,6 +274,20 @@ describe("task records: where tasks live", () => {
     expect(tasks.createTask({ title: "Hier" }, ANNA).sync.orgId).toBeNull();
     expect(await taskSyncStatus(anna.config)).toMatchObject({ paused: "blocked", blockedBy: "To-dos" });
     expect((await taskSyncStatus(anna.config)).error).toContain("“To-dos”");
+  });
+
+  test("this computer's own type under the id tasks is not moved into the firm with its tasks: it gets a new ID and stays here", async () => {
+    const { computer, sync, firm: platform } = await firm();
+    const own: BackOfficeRecord[] = [];
+    const anna = await computer(ANNA.userId, "Anna", { before: (db) => { own.push(writeOwnTypeDirectory(db, 9, "tasks")); } });
+    const [mine] = own;
+    await sync(anna);
+    const tasks = await sync(anna);
+    expect(tasks.scope).toBe(FIRM_ORG);
+    expect(platform.records.get(mine.id)).toBeUndefined();
+    expect(platform.records.size).toBeGreaterThan(0);
+    const [move] = tasks.records.objectMoves("local");
+    expect(tasks.records.raw("local", mine.id)).toMatchObject({ objectId: move?.toId, values: mine.values });
   });
 });
 
