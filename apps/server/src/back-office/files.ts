@@ -116,13 +116,17 @@ export async function cacheFile(
   store: BackOfficeStore,
   scope: string,
   actor: BackOfficeActor,
+  objectId?: string,
 ) {
-  cacheFileIn(dirname(runtimeDbPath(config)), file, bytes, store, scope, actor);
+  cacheFileIn(dirname(runtimeDbPath(config)), file, bytes, store, scope, actor, objectId);
 }
-/** cacheFile at once, for a caller whose writes are synchronous (a calendar entry's iCal file). `root`: the runtime database's folder. */
-export function cacheFileIn(root: string, file: BackOfficeFile, bytes: Uint8Array, store: BackOfficeStore, scope: string, actor: BackOfficeActor) {
+/**
+ * cacheFile at once, for a caller whose writes are synchronous (a calendar entry's iCal file). `root`: the runtime database's folder.
+ * `objectId`: the type of a record not saved yet (BackOfficeStore.prepareFileManifest).
+ */
+export function cacheFileIn(root: string, file: BackOfficeFile, bytes: Uint8Array, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId?: string) {
   verifyFile(file, bytes);
-  const { keyId, key } = store.prepareFileManifest(scope, actor, file);
+  const { keyId, key } = store.prepareFileManifest(scope, actor, file, objectId);
   const path = encryptedFileIn(root, file, scope, keyId);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const nonce = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, nonce);
@@ -212,7 +216,7 @@ export async function attachFile(
       contentTypes[name.split(".").at(-1)?.toLowerCase() ?? ""] ??
       "application/octet-stream",
   });
-  await cacheFile(config, file, bytes, store, scope, actor);
+  await cacheFile(config, file, bytes, store, scope, actor, objectId);
   fileField(store, scope, actor, recordId, fieldId, true, objectId);
   return file;
 }

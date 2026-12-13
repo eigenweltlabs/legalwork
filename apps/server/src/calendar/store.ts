@@ -324,14 +324,13 @@ export class CalendarStore {
     const bytes = new TextEncoder().encode(item.ical);
     const file: BackOfficeFile = { id: randomUUID(), recordId: item.id, fieldId: "icalFile", name: "calendar.ics", size: bytes.byteLength,
       sha256: createHash("sha256").update(bytes).digest("hex"), contentType: "text/plain" };
-    cacheFileIn(this.root, file, bytes, this.records, scope, this.actorOf(scope));
+    cacheFileIn(this.root, file, bytes, this.records, scope, this.actorOf(scope), OBJECT);
     this.icals.set(file.id, item.ical);
     return { ical: null, icalFile: [file] };
   }
   /** Write an entry's record in `scope`: what differs from `existing`, its sharing derived as the firm derives it. `more`: fields no entry holds (its links, the firm's own). */
   private save(scope: string, item: CalendarItem, existing: BackOfficeRecord | null, more: Values = {}): BackOfficeRecord {
     const actor = this.actorOf(scope), provenance = item.provenance;
-    const fileAfter = scope === "local" && !existing && item.ical.length > TEXT_MAX;
     const kept = new Set((Array.isArray(existing?.values.tasks) ? existing.values.tasks : []).filter(id => typeof id === "string"));
     const all: Record<string, BackOfficeValue> = {
       name: item.title, description: item.description.slice(0, TEXT_MAX), kind: LABELS.kind[item.kind], status: LABELS.status[item.status],
@@ -344,9 +343,7 @@ export class CalendarStore {
       provenance: LABELS.provenance[provenance.kind], provenanceSource: provenance.kind === "calculated" ? null : provenance.source || null,
       overrideReason: provenance.kind === "manual" ? provenance.reason || null : null,
       calculation: provenance.kind === "calculated" ? JSON.stringify(provenance.calculation) : null,
-      // In this computer's directory a new entry's iCal file follows its record: written first, the file would be signed
-      // before the record leaves the signed history, and the entry could not be erased (docs/back-office.md, "Erase").
-      uid: item.uid, ...(!fileAfter ? this.icalValues(scope, item, existing) : { ical: null, icalFile: null }), ...more,
+      uid: item.uid, ...this.icalValues(scope, item, existing), ...more,
     };
     const values = existing ? Object.fromEntries(Object.entries(all).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(existing.values[key] ?? null))) : all;
     const archived = Boolean(item.deletedAt);
@@ -364,11 +361,9 @@ export class CalendarStore {
       id: item.id, objectId: OBJECT, revision: existing?.revision ?? 0, values, ...(existing ? {} : { create: true }),
       ...(archived !== Boolean(existing?.archivedAt) ? { archived } : {}),
     }, undefined, undefined, { now: item.updatedAt, createdAt: item.createdAt, ...(sharing ? { sharing } : {}) });
-    const placed = !fileAfter ? saved : this.records.saveRecord(scope, actor,
-      { id: item.id, objectId: OBJECT, revision: saved.revision, values: this.icalValues(scope, item, saved) }, undefined, undefined, { now: item.updatedAt });
     this.db.run("INSERT INTO calendar_sessions (item_id, session_ids) VALUES (?, ?) ON CONFLICT(item_id) DO UPDATE SET session_ids = excluded.session_ids",
       [item.id, JSON.stringify(item.sessionIds)]);
-    return placed;
+    return saved;
   }
   private write(item: CalendarItem, expected?: number, links?: LinkChanges, more: Values = {}): CalendarItem {
     CalendarItemSchema.parse(item);
@@ -880,7 +875,6 @@ export class CalendarStore {
     this.db.run("DELETE FROM calendar_subscriptions WHERE account = ? AND scope = ?", [account, workspaceId ?? ""]);
   }
   enqueueReminder(key: string, data: unknown) { this.enqueueReminders([{ key, data }]); }
-  /** One write for a whole claim, and none for a reminder that is already queued unchanged. */
   /** An erased entry (docs/back-office.md, "Erase"): what this computer keeps beside its record goes, its rows of the old calendar tables too. */
   forgetErased(id: string) {
     for (const table of ["calendar_history", "calendar_conflicts", "calendar_projects", "calendar_sessions", "calendar_firm_copies", "calendar_record_conflicts", "calendar_kept_local"])
@@ -888,6 +882,7 @@ export class CalendarStore {
     this.db.run("DELETE FROM calendar_items WHERE id = ?", [id]);
     this.db.run("DELETE FROM calendar_reminders WHERE json_extract(data, '$.itemId') = ?", [id]);
   }
+  /** One write for a whole claim, and none for a reminder that is already queued unchanged. */
   enqueueReminders(reminders: { key: string; data: unknown }[]) {
     if (!reminders.length) return;
     // One statement for all of them: preparing a statement per reminder cost more than writing it.

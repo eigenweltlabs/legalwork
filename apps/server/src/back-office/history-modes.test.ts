@@ -64,7 +64,7 @@ test("a database made before migration 6 verifies its signed history unchanged a
     "bo_history_releases_guard_DELETE", "bo_history_releases_guard_INSERT", "bo_history_releases_guard_UPDATE",
     "bo_outbox_history_capture_DELETE", "bo_outbox_history_capture_INSERT", "bo_outbox_history_capture_UPDATE", "bo_outbox_history_record_UPDATE",
     "bo_outbox_releases_guard_DELETE", "bo_outbox_releases_guard_INSERT", "bo_outbox_releases_guard_UPDATE",
-    "bo_records_erased_guard_INSERT", "bo_records_erased_guard_UPDATE",
+    "bo_records_erased_guard_INSERT", "bo_records_erased_guard_UPDATE", "bo_records_history_ahead_INSERT",
     "bo_records_history_capture_DELETE", "bo_records_history_capture_INSERT", "bo_records_history_capture_UPDATE"]);
   for (const name of Object.keys(old)) if (name in now) expect(now[name]).toBe(old[name]);
 
@@ -124,6 +124,8 @@ test("signed types are captured as before: the same pending rows for every signe
   const person = (name: string) => JSON.stringify({ id: PERSON, objectId: "people", values: { name } });
   const file = (name: string, recordId: string) => JSON.stringify({ id: "33333333-3333-4333-8333-333333333333", recordId, name });
   const statements = [
+    // A file ahead of its record, as the files go first.
+    `INSERT INTO bo_files VALUES('local','55555555-5555-4555-8555-555555555555','${file("ahead.pdf", PERSON).replace("33333333-3333-4333-8333-333333333333", "55555555-5555-4555-8555-555555555555")}')`,
     `INSERT INTO bo_records VALUES('local','${PERSON}','people','${person("A")}')`,
     `UPDATE bo_records SET data='${person("B")}' WHERE id='${PERSON}'`,
     `UPDATE bo_records SET data='${person("B")}' WHERE id='${PERSON}'`,
@@ -141,7 +143,7 @@ test("signed types are captured as before: the same pending rows for every signe
     `DELETE FROM bo_records`,
   ];
   const expected = await pendingRows(captures(old, "_journal_capture_"), statements);
-  expect(expected.length).toBe(17);
+  expect(expected.length).toBe(20);
   expect(await pendingRows(captures(now, "_history_capture_"), statements)).toEqual(expected);
 });
 
@@ -194,22 +196,64 @@ test("a forged release row fails verification, and a signed type is never releas
   raw.close();
 });
 
-test("a new plain record is released at its insert: no signed entry, its files leave with it, versions only", async () => {
+test("a new plain record is released at its insert, or ahead of it by its first file: no signed entry, versions only", async () => {
   const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
   stores.push(store);
   store.model("local");
+  const fileOf = (recordId: string, name: string) => BackOfficeFileSchema.parse({ id: randomUUID(), recordId, fieldId: "attachments", name, contentType: "application/pdf", size: 3, sha256: "a".repeat(64) });
   const signed = actions(store, "local").length;
-  const id = randomUUID();
-  // A file uploaded ahead of its record is signed, then leaves with the record.
-  const file = BackOfficeFileSchema.parse({ id: randomUUID(), recordId: id, fieldId: "attachments", name: "Synthetic.pdf", contentType: "application/pdf", size: 3, sha256: "a".repeat(64) });
-  store.prepareFileManifest("local", owner, file);
+  // The files go first: given the record's type, a plain one's leave the signed history ahead of it.
+  const id = randomUUID(), file = fileOf(id, "Synthetic-ahead.pdf");
+  store.prepareFileManifest("local", owner, file, "tasks");
+  store.prepareFileManifest("local", owner, fileOf(id, "Synthetic-ahead-2.pdf"), "tasks");
   store.saveRecord("local", owner, { id, create: true, objectId: "tasks", revision: 0, values: { name: "Synthetic" } });
-  expect(actions(store, "local").slice(signed)).toEqual([`file:${file.id}:file.prepare`, `file:${file.id}:history.release`]);
+  expect(actions(store, "local").slice(signed)).toEqual([]);
   expect(store.versions("local", id)).toHaveLength(1);
   expect(store.db.get("SELECT 1 FROM bo_record_index WHERE record_id=?", [id])).toBeTruthy();
-  // Its file's name stays in the signed history: the record is not erased.
-  expect(store.eraseRefusal("local", owner, store.raw("local", id) as BackOfficeRecord, false)?.code).toBe("back_office_erase_signed");
+  expect(store.eraseRefusal("local", owner, store.raw("local", id) as BackOfficeRecord, false)).toBeNull();
+  // A signed type's file ahead is signed as before (the capture test above), and a signed record never comes under a released id.
+  const person = randomUUID();
+  store.prepareFileManifest("local", owner, fileOf(person, "Synthetic-signed.pdf"), "people");
+  expect(actions(store, "local").slice(signed)).toEqual([expect.stringMatching(/^file:.*:file\.prepare$/)]);
+  expect(() => store.saveRecord("local", owner, { id, objectId: "people", revision: 0, values: { name: "Synthetic" } })).toThrow();
+  const other = randomUUID();
+  store.prepareFileManifest("local", owner, fileOf(other, "Synthetic-other.pdf"), "tasks");
+  expect(() => store.saveRecord("local", owner, { id: other, create: true, objectId: "people", revision: 0, values: { name: "Synthetic" } })).toThrow("A record cannot change its history mode.");
+  // A caller that does not know the type: the file is signed, then leaves with the record by its entry; the record is not erased.
+  const late = randomUUID(), untyped = fileOf(late, "Synthetic-untyped.pdf");
+  store.prepareFileManifest("local", owner, untyped);
+  store.saveRecord("local", owner, { id: late, create: true, objectId: "tasks", revision: 0, values: { name: "Synthetic" } });
+  expect(actions(store, "local").slice(signed + 1)).toEqual([`file:${untyped.id}:file.prepare`, `file:${untyped.id}:history.release`]);
+  expect(store.eraseRefusal("local", owner, store.raw("local", late) as BackOfficeRecord, false)?.code).toBe("back_office_erase_signed");
+  // A file whose record never comes: its row and its release row stay; nothing signed names it.
+  expect(JSON.stringify(store.journal.evidence("local").entries.map(entry => entry.payload))).not.toMatch(/Synthetic-ahead|Synthetic-other/);
   expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
+
+test("a release ahead written by hand does not hide signed content", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  store.model("local");
+  const forge = (id: string, bypass = false) => {
+    const guard = String(store.db.get("SELECT sql FROM sqlite_master WHERE name='bo_history_releases_guard_INSERT'")?.sql);
+    if (bypass) store.db.exec("DROP TRIGGER bo_history_releases_guard_INSERT");
+    store.db.run("INSERT INTO bo_journal_context VALUES(1,'{}','forged')");
+    try { store.db.run("INSERT INTO bo_history_releases(scope,id,ahead) VALUES('local',?,1)", [id]); } finally {
+      store.db.run("DELETE FROM bo_journal_context");
+      if (bypass) store.db.exec(guard);
+    }
+  };
+  // For a signed type's record yet to come: its insert aborts.
+  const coming = randomUUID();
+  forge(coming);
+  expect(() => store.saveRecord("local", owner, { id: coming, create: true, objectId: "people", revision: 0, values: { name: "Synthetic" } })).toThrow("A record cannot change its history mode.");
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+  // For an id whose file is signed: refused, and past the guard the next check finds it.
+  const id = randomUUID();
+  store.prepareFileManifest("local", owner, BackOfficeFileSchema.parse({ id: randomUUID(), recordId: id, fieldId: "attachments", name: "Synthetic.pdf", contentType: "application/pdf", size: 3, sha256: "a".repeat(64) }));
+  expect(() => forge(id)).toThrow("Only a record not here yet is released ahead of it");
+  forge(id, true);
+  expect(() => store.checkIntegrity()).toThrow(/differs? from/);
 });
 
 test("erase in this computer's directory leaves a tombstone, one signed entry without content and only its version", async () => {

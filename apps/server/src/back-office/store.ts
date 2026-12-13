@@ -530,8 +530,9 @@ export class BackOfficeStore {
         throw new Error("The attachment key is missing or changed. Preserve the data before recovery.");
     }
   }
-  prepareFileManifest(scope: string, actor: BackOfficeActor, file: BackOfficeFile) {
-    this.model(scope);
+  /** `objectId`: the type of the file's record, for a record not saved yet (its files go first). Of a plain type, the record leaves the signed history ahead of them. */
+  prepareFileManifest(scope: string, actor: BackOfficeActor, file: BackOfficeFile, objectId?: string) {
+    const model = this.model(scope);
     return this.transaction(() => {
       this.requireAccount(scope, actor);
       const previous = this.fileManifest(scope, file.id);
@@ -545,6 +546,10 @@ export class BackOfficeStore {
       const keyId = randomUUID(), key = this.journal.storage.createFileKey(keyId);
       this.fileCleanupNeeded = true;
       const manifest = { ...file, keyId, keyHash: createHash("sha256").update(key).digest("hex"), ready: false };
+      if (objectId && backOfficeHistoryMode(model, objectId) !== "signed" && !this.raw(scope, file.recordId))
+        // Not when a file of it is signed already: that one would leave without its entry.
+        this.db.run(`INSERT INTO bo_history_releases(scope,id,ahead) SELECT ?1,?2,1 WHERE NOT EXISTS(SELECT 1 FROM bo_history_releases WHERE scope=?1 AND id=?2)
+          AND NOT EXISTS(SELECT 1 FROM bo_files WHERE scope=?1 AND json_extract(data,'$.recordId')=?2)`, [scope, file.recordId]);
       this.db.run("INSERT INTO bo_files VALUES(?,?,?)", [scope, file.id, JSON.stringify(manifest)]);
       return { ...manifest, key };
     }, { actor, action: "file.prepare" });

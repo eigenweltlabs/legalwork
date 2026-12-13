@@ -112,7 +112,7 @@ const pending = "INSERT INTO bo_journal_pending(scope,kind,target,before_data,af
  * back_office_erasures: an erased record stays erased).
  */
 const HISTORY_TABLES = `
-CREATE TABLE IF NOT EXISTS bo_history_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(scope,id));
+CREATE TABLE IF NOT EXISTS bo_history_releases (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL, ahead INTEGER NOT NULL DEFAULT 0, UNIQUE(scope,id));
 CREATE TABLE IF NOT EXISTS bo_history_changed (scope TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_record_versions (scope TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, recorded_at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id,version));
 CREATE TABLE IF NOT EXISTS bo_erasures (scope TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(scope,id));
@@ -142,7 +142,8 @@ const erasedAs = (row: string) => `EXISTS(SELECT 1 FROM bo_erasures e WHERE e.sc
  * history at its next write: one `history.release` entry (before: the row as signed) for it, one for each of
  * its files and of its queued changes, and their release rows; a new one at its insert. A queued change of a released
  * record, or of one not there yet whose type is plain, is never signed (bo_outbox_releases from its insert); it cannot
- * move to another record or kind. Released it stays, also when its type comes back
+ * move to another record or kind. A file ahead of its record of a plain type writes the record's release row first
+ * (`ahead`, BackOfficeStore.prepareFileManifest): it is never signed, and a signed record cannot come into being under that id. Released it stays, also when its type comes back
  * signed (a firm's older model): it writes plain versions (none for `none` types) and only an access change is
  * signed (a `directory` entry). A file's change is decided by the record it belonged to, and it cannot move to
  * another record. A release row is never changed, and deleted only once its record is gone. An erased record
@@ -162,6 +163,9 @@ function historyTriggers() {
         AND NOT EXISTS(SELECT 1 FROM bo_history_releases h WHERE h.scope=${side}.scope AND h.id=json_extract(${side}.data,'$.recordId')); END;`;
   });
   return `
+CREATE TRIGGER IF NOT EXISTS bo_records_history_ahead_INSERT BEFORE INSERT ON bo_records
+  WHEN EXISTS(SELECT 1 FROM bo_history_releases h WHERE h.scope=NEW.scope AND h.id=NEW.id AND h.ahead=1)
+  BEGIN ${audited} SELECT RAISE(ABORT,'A record cannot change its history mode.') WHERE ${historyMode("NEW")} IS NULL; END;
 CREATE TRIGGER IF NOT EXISTS bo_records_history_capture_INSERT AFTER INSERT ON bo_records
   BEGIN ${pending} SELECT NEW.scope,'record',NEW.id,NULL,NEW.data,actor,action,${revision("NEW")} FROM bo_journal_context WHERE id=1 AND NOT ${plain("NEW")};
     ${release("INSERT")}
@@ -185,7 +189,9 @@ CREATE TRIGGER IF NOT EXISTS bo_files_history_record_UPDATE BEFORE UPDATE ON bo_
   BEGIN ${audited} SELECT RAISE(ABORT,'An attachment stays with its record.'); END;
 CREATE TRIGGER IF NOT EXISTS bo_history_releases_guard_INSERT BEFORE INSERT ON bo_history_releases
   BEGIN ${audited}
-    SELECT RAISE(ABORT,'Only a record of a type without signed history leaves it') WHERE NOT EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=NEW.scope AND r.id=NEW.id AND ${historyMode("r")} IS NOT NULL); END;
+    SELECT RAISE(ABORT,'Only a record of a type without signed history leaves it') WHERE NEW.ahead IS NOT 1 AND NOT EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=NEW.scope AND r.id=NEW.id AND ${historyMode("r")} IS NOT NULL);
+    SELECT RAISE(ABORT,'Only a record not here yet is released ahead of it') WHERE NEW.ahead IS 1 AND (EXISTS(SELECT 1 FROM bo_records r WHERE r.scope=NEW.scope AND r.id=NEW.id)
+      OR EXISTS(SELECT 1 FROM bo_files f WHERE f.scope=NEW.scope AND json_extract(f.data,'$.recordId')=NEW.id)); END;
 CREATE TRIGGER IF NOT EXISTS bo_history_releases_guard_UPDATE BEFORE UPDATE ON bo_history_releases
   BEGIN SELECT RAISE(ABORT,'Back Office history releases are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS bo_history_releases_guard_DELETE BEFORE DELETE ON bo_history_releases
