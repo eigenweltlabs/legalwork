@@ -410,6 +410,14 @@ const FIXED_OPTIONS: Readonly<Record<string, Readonly<Record<string, readonly st
 function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
+/** A Tabular Review's stored status and its option in FIXED_OPTIONS.reviews.status. */
+const REVIEW_STATUS: Readonly<Record<string, string>> = {
+  draft: "Draft", running: "Running", complete: "Complete", needs_review: "Needs review", cancelled: "Cancelled", interrupted: "Interrupted",
+};
+/** The option a review's stored status is shown as; an unknown status stays as it is. */
+export const backOfficeReviewStatusLabel = (status: string) => own(REVIEW_STATUS, status) ?? status;
+/** The stored status an option names; an unknown option stays as it is. */
+export const backOfficeReviewStatusOf = (label: string) => Object.entries(REVIEW_STATUS).find(([, text]) => text === label)?.[0] ?? label;
 const fixed = (objectId: string, id: string, label: string) => selection(id, label, [...FIXED_OPTIONS[objectId][id]]);
 /** Text fields with a lower limit than every text value's. */
 const TEXT_LIMITS: Readonly<Record<string, Readonly<Record<string, number>>>> = {

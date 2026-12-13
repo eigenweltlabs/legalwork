@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import {
-  BACK_OFFICE_PLACED_TYPES, BACK_OFFICE_TEMPLATE, PROJECT_ITEM_NAMESPACE, backOfficeItemShapeError, projectItemRecordId, BackOfficeModelSchema, BackOfficeRecordSchema, assertModelChange, backOfficeContentSharing,
+  BACK_OFFICE_PLACED_TYPES, BACK_OFFICE_TEMPLATE, PROJECT_ITEM_NAMESPACE, backOfficeItemShapeError, backOfficeReviewStatusLabel, backOfficeReviewStatusOf, projectItemRecordId, BackOfficeModelSchema, BackOfficeRecordSchema, assertModelChange, backOfficeContentSharing,
   backOfficeFirmOnlyFields, backOfficeIcalMissing, backOfficeRecordContainer, backOfficeRecordLinks, backOfficeRecordRole, backOfficeSharingFromProject,
   defaultBackOfficeModel, isInternalBackOfficeObject, upgradeBackOfficeModel, validateBackOfficeValues, withBackOfficeSharing,
   type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing,
@@ -149,4 +149,10 @@ test("a project item's id is LegalWork's: the same vectors as its contract gives
   const item = { id: run, objectId: "reviewRuns", values: { name: "Review", project, itemKey: vectors[3][1], review: vectors[2][2], runFile: [] }, archivedAt: null };
   expect(backOfficeItemShapeError(item)).toContain("exactly one");
   expect(backOfficeItemShapeError({ ...item, values: { ...item.values, review: crypto.randomUUID() } })).toContain("its Tabular Review");
+});
+
+test("a Tabular Review's stored status and its readable option, both ways; an unknown one stays as it is", () => {
+  expect(["draft", "needs_review", "interrupted"].map(backOfficeReviewStatusLabel)).toEqual(["Draft", "Needs review", "Interrupted"]);
+  expect(["Draft", "Needs review", "Interrupted"].map(backOfficeReviewStatusOf)).toEqual(["draft", "needs_review", "interrupted"]);
+  expect([backOfficeReviewStatusLabel("paused"), backOfficeReviewStatusOf("Paused"), backOfficeReviewStatusLabel("constructor")]).toEqual(["paused", "Paused", "constructor"]);
 });
