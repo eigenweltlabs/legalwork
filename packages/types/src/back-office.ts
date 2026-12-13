@@ -1752,6 +1752,8 @@ export function readableBackOfficeHistory(options: {
   actor: BackOfficeActor;
   target: BackOfficeHistoryTarget;
   projectIds: ReadonlySet<string>;
+  /** Whether the actor reads the record `id` now through what it follows (its project…): its versions that follow too are readable. */
+  followedNow?: (id: string) => boolean;
 }): BackOfficeHistoryItem[] {
   const { actor, target } = options;
   const currentRecords = new Map(
@@ -1765,7 +1767,8 @@ export function readableBackOfficeHistory(options: {
     records: ReadonlyMap<string, HistoryRecord>,
     visited = new Set<string>(),
   ): boolean => {
-    if (visited.has(record.id) || !visibleBackOfficeRecord(record, actor))
+    if (visited.has(record.id) || !(visibleBackOfficeRecord(record, actor) ||
+      (backOfficeSharing(record).follows && options.followedNow?.(record.id))))
       return false;
     visited.add(record.id);
     if (

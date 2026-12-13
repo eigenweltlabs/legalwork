@@ -577,3 +577,18 @@ test("export verification rejects changed displays, removed proofs and falsely u
     ),
   ).toThrow("marked as redacted");
 });
+
+test("who reads a record through what it follows reads its history; who cannot read it does not", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"));
+  stores.push(store);
+  store.receive("firm", { protocol: 1, model: defaultBackOfficeModel(), records: [], views: [], cursor: 1, accepted: [], conflicts: [] }, owner);
+  const ada: BackOfficeActor = { ...reviewer, userId: "ada" }, tim: BackOfficeActor = { ...reviewer, userId: "tim" };
+  const matter = store.saveRecord("firm", owner, { objectId: "matters", revision: 0, values: { name: "Akte" },
+    sharing: { entries: [{ kind: "user", id: ada.userId, role: "view" }], follows: false } });
+  const project = store.saveRecord("firm", owner, { objectId: "projects", revision: 0, values: { name: "Projekt", matters: [matter.id] },
+    sharing: { entries: [], follows: true } });
+  const actions = (actor: BackOfficeActor) => localBackOfficeHistoryPage(store, "firm", actor, { type: "record", id: project.id }).items.map((item) => item.action);
+  expect(actions(owner).length).toBeGreaterThan(0);
+  expect(actions(ada)).toEqual(actions(owner));
+  expect(() => actions(tim)).toThrow("unavailable");
+});

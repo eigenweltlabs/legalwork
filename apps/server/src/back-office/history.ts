@@ -96,6 +96,10 @@ function localHistory(
         actor,
         target,
         projectIds,
+        followedNow: (id) => {
+          const record = store.raw(scope, id);
+          return Boolean(record && store.canRead(scope, record, actor, model));
+        },
       });
       store.db.exec("COMMIT");
       return { ...evidence, items };
