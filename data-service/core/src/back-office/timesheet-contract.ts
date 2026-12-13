@@ -39,7 +39,7 @@ export type TimesheetApprovalCommand = z.infer<typeof TimesheetApprovalCommandSc
  * The part of the timesheet an answer holds (query `from`, `to`: service dates, both included;
  * `workerIds`, `matterIds`, `groupIds`, `proposalDigests`: comma-separated): the entries in it, and the
  * invoices issued in it for those matters. With `groupIds` or `proposalDigests`, only the entries of
- * these bookings and those under these digests the caller works or wrote, on any date. Without one, all, as always. A firm
+ * these bookings or under these digests, whoever's, on any date. Without one, all, as always. A firm
  * that honours it names it in the answer (`window`). As LegalWork's (packages/types timesheet.ts).
  */
 export const TimesheetWindowSchema = z.strictObject({

@@ -108,7 +108,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function windowRows(caller: DataCaller, window: TimesheetWindow, command?: TimesheetApprovalCommand) {
   const dates = [...window.from ? [sql`t.service_date >= ${window.from}::date`] : [], ...window.to ? [sql`t.service_date <= ${window.to}::date`] : []];
   const matters = window.matterIds ? [sql`t.matter_id = ANY(${sql.param(window.matterIds)}::text[])`] : [];
-  // Bookings by request id or suggestion digest (back_office_time_states_group, _proposal); whose they must be, inWindow decides.
+  // Bookings by request id or suggestion digest (back_office_time_states_group, _proposal).
   const booked = [...window.groupIds ? [sql`t.data #>> '{timesheet,entry,groupId}' = ANY(${sql.param(window.groupIds)}::text[])`] : [],
     ...window.proposalDigests ? [sql`t.data #>> '{timesheet,entry,proposalDigest}' = ANY(${sql.param(window.proposalDigests)}::text[])`] : []];
   const wanted = [
@@ -557,9 +557,9 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
 
     // A window keeps the entries in it and the invoices issued in it for its matters (TimesheetWindowSchema).
     const inDates = (date: string) => !window || (!window.from || date >= window.from) && (!window.to || date <= window.to);
-    // The one rule of a window of bookings: an entry of these bookings, or under one of these digests that the caller works or wrote.
-    const booked = (entry: TimeEntry) => !!entry.groupId && !!window?.groupIds?.includes(entry.groupId) || !!entry.proposalDigest &&
-      (entry.workerId === caller.userId || entry.authorId === caller.userId) && !!window?.proposalDigests?.includes(entry.proposalDigest);
+    // A window of bookings: an entry the caller may see of these bookings or under these digests, whoever wrote it, for whichever worker.
+    const booked = (entry: TimeEntry) => !!entry.groupId && !!window?.groupIds?.includes(entry.groupId) ||
+      !!entry.proposalDigest && !!window?.proposalDigests?.includes(entry.proposalDigest);
     const inWindow = (entry: TimeEntry) => !window || inDates(entry.date) && (!window.workerIds || window.workerIds.includes(entry.workerId)) &&
       (!window.matterIds || window.matterIds.includes(entry.matterId)) && (!(window.groupIds || window.proposalDigests) || booked(entry));
     const invoiceInWindow = (record: StoredRecord, invoice: TimeInvoice) => !window || inDates(invoice.issuedAt.slice(0, 10)) &&
