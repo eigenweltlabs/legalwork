@@ -1928,6 +1928,8 @@ describe("Back Office access at the firm", () => {
         }
         await sheet(adminToken, "?from=März", undefined, 400);
         await sheet(adminToken, "?workerIds=", undefined, 400);
+        // A window that ends before it starts.
+        await sheet(adminToken, "?from=2026-03-05&to=2026-03-01", undefined, 400);
       };
       await windows();
 
@@ -2039,10 +2041,18 @@ describe("Back Office access at the firm", () => {
       const now = (id: string) => current.find((entry) => entry.id === id) ?? moving;
       await sheet(memberToken, "", { type: "update", id: moving.id, revision: now(moving.id).revision, entry: draft(b, "Auf A, dann B") });
       await sheet(memberToken, "", { type: "update", id: staying.id, revision: now(staying.id).revision, entry: draft(b, "Immer auf B, bearbeitet") });
-      // A version without its time state: its project is unknown.
+      // A write that leaves the time state (its revision past the state's): the project stays the state's.
       const unknown = await record(b, "Ohne Stand");
       await signed("test.unknown", sql`UPDATE back_office_records SET revision = revision + 1, data = jsonb_set(jsonb_set(data, '{revision}', to_jsonb(revision + 1)),
         '{values,name}', '"Ohne signierten Stand"') WHERE org_id = ${orgId} AND id = ${unknown.id}`);
+      // Signed states that disagree at one revision (the project changed, the revision not): that version's project is unknown.
+      const c = randomUUID();
+      const made = await call("POST", "/api/projects", adminToken, { id: c, name: "Projekt C", scope, access: "org", members: [] });
+      expect(made.status, await made.clone().text()).toBe(201);
+      const disputed = await record(b, "Strittig");
+      await signed("test.disputed", sql`UPDATE back_office_time_states SET project_id = ${c} WHERE org_id = ${orgId} AND id = ${disputed.id}`);
+      const later = (await sheet(memberToken)).entries.find((entry) => entry.id === disputed.id) ?? disputed;
+      await sheet(memberToken, "", { type: "update", id: disputed.id, revision: later.revision, entry: draft(b, "Strittig, bearbeitet") });
 
       type Side = { revision: number; values: { name?: string } } | null;
       type Item = { eventId: string; before: Side; after: Side };
@@ -2083,11 +2093,155 @@ describe("Back Office access at the firm", () => {
       expect(kept.items).toHaveLength(await records(staying.id));
       expect(kept.items.slice(0, -1).every((item) => item.before !== null && item.after !== null)).toBe(true);
 
-      // The version without its time state is shown to nobody; the ones before it are.
+      // The version past its time state is read under the state's project (B): shown.
       const unknowns = await history(memberToken, unknown.id);
-      expect(unknowns.revisions).toEqual([1]);
-      expect(unknowns.items[0]).toMatchObject({ before: expect.objectContaining({ revision: 1 }), after: null });
+      expect(unknowns.revisions).toEqual([1, 2]);
+      expect(unknowns.items[0]).toMatchObject({ before: expect.objectContaining({ revision: 1 }), after: expect.objectContaining({ revision: 2 }) });
+      // The disputed version is shown to nobody; the one after it, under its own state, is.
+      const disputes = await history(memberToken, disputed.id);
+      expect(disputes.revisions).toEqual([2]);
+      expect(disputes.items).toEqual([expect.objectContaining({ before: null, after: expect.objectContaining({ revision: 2 }) })]);
+
+      // "Apply to existing" on time entries: each record's revision goes past its state's; its new version is shown, under its project then.
+      await sync(adminToken);
+      const object = model.objects.find((item) => item.id === "timeEntries");
+      if (!object) throw new Error("The model has no time entries.");
+      resetIntakeRateLimits();
+      const applied = await call("POST", "/api/back-office/access-rule", adminToken, { objectId: "timeEntries", rule: object.accessRule ?? { newRecords: "everyone" }, apply: true });
+      expect(applied.status, await applied.clone().text()).toBe(200);
+      expect(await owner("SELECT r.revision AS record, t.revision AS state FROM back_office_records r JOIN back_office_time_states t ON t.org_id = r.org_id AND t.id = r.id WHERE r.org_id = $1 AND r.id = $2",
+        [orgId, staying.id])).toEqual([{ record: 4, state: 3 }]);
+      const shared = await history(memberToken, staying.id);
+      expect(shared.revisions).toEqual([1, 2, 3, 4]);
+      expect(shared.items[0]).toMatchObject({ before: expect.objectContaining({ revision: 3 }), after: expect.objectContaining({ revision: 4 }) });
+      expect(shared.items.slice(1)).toEqual(kept.items);
+      // The moved entry's new version is under B (shown); its versions under A stay hidden.
+      expect((await history(memberToken, moving.id)).revisions).toEqual([3, 4]);
     }, 300_000);
+
+    describe("invoice numbers as the timesheet always counted them", () => {
+      /** The old timesheet's reading of one invoice's number (1eb474c0b, timesheet.ts issueInvoice). */
+      const before = (value: unknown) => {
+        const text = (typeof value === "string" ? value : "").trim();
+        if (!/^\d+$/.test(text)) return "ignored";
+        const number = Number(text);
+        return !Number.isSafeInteger(number) || number < 1 ? "invalid" : number;
+      };
+      const odd: unknown[] = ["50", " 50", "50 ", "\t50", "50\n", "\n90\n", "\r\n7\r\n", "\u00a050\u00a0", "\u2003\u20286\ufeff", "\u180e5", "\u200b5",
+        "007", "0", "000", "1", "123456789012345", "1234567890123456", "12345678901234567", String(Number.MAX_SAFE_INTEGER), "9007199254740992", "9007199254740993",
+        "99999999999999999999999", "", " ", "+5", "-5", "5.0", "5,0", "1e3", "0x10", "\u0661\u0662", "\uff11\uff12", "5 5", 50, null, true, ["5"]];
+
+      it("reads each odd number as the old timesheet did (back_office_invoice_number)", async () => {
+        const rows = await owner<{ value: string | null }>(`SELECT back_office_invoice_number(jsonb_build_object('values', jsonb_build_object('invoiceNumber', v)))::text AS value
+          FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS a(v, i) ORDER BY i`, [JSON.stringify(odd)]);
+        const now = rows.map(({ value }) => value === null ? "ignored" : BigInt(value) < 1n || BigInt(value) > BigInt(Number.MAX_SAFE_INTEGER) ? "invalid" : Number(value));
+        expect(now).toEqual(odd.map(before));
+      });
+
+      it("refuses to issue while numbers are shared, out of range or used up, as before, and counts every way an invoice is written", async () => {
+        await ensureConnected();
+        await pollOnce();
+        const adminToken = await token(admin);
+        await sync(adminToken);
+        const client = await saved(adminToken, create("clients", { name: "Mandantin Nummern" }));
+        const matter = await saved(adminToken, create("matters", { name: "Akte Nummern", clients: [client.id] }));
+        await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2026-01-01", currency: "EUR", hourlyRate: 300 } });
+        let day = 0;
+        const issue = async () => {
+          const date = `2026-05-${String(++day).padStart(2, "0")}`;
+          const created = await sheet(adminToken, "", { type: "create", requestId: randomUUID(), entry: { date, matterId: matter.id, clientId: client.id, activity: "TEL",
+            narrative: `Nummer ${date}`, workedMinutes: 10, billableMinutes: 10, billable: true } });
+          const entry = created.entries.find((item) => item.date === date);
+          if (!entry) throw new Error("The entry is not served to its writer.");
+          resetIntakeRateLimits();
+          const response = await call("POST", "/api/back-office/timesheet", adminToken, { type: "createInvoice", requestId: randomUUID(), invoice: {
+            matterId: matter.id, clientId: client.id, period: { from: date, to: date }, entries: [{ id: entry.id, revision: entry.revision }],
+            adjustmentVersions: [], wording: [], pricing: { mode: "hourly" } } });
+          const body = await response.json();
+          return response.status === 200 ? Math.max(...body.invoices.map((item: { number: number }) => item.number)) : `${response.status} ${body.message}`;
+        };
+        const reconcile = "409 Reconcile duplicate or invalid numeric invoice numbers before issuing.", exhausted = "409 The invoice sequence is exhausted.";
+        // As an older desktop writes them: any record of `invoices`.
+        const manual = async (invoiceNumber: string) => saved(adminToken, create("invoices", { name: `Manuell ${invoiceNumber}`, invoiceNumber }));
+        const remove = (id: string) => withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.remove", async (tx) => {
+          await tx.execute(sql`DELETE FROM back_office_records WHERE org_id = ${orgId} AND id = ${id}`);
+        }));
+
+        expect(await issue()).toBe(1);
+        // Two with one number (record sync, protocol 1): stored, and issuing waits until they differ.
+        const fifty = await manual("50"), other = await manual("50");
+        expect(await issue()).toBe(reconcile);
+        await saved(adminToken, edit(other, { values: { invoiceNumber: "51" } }));
+        expect(await issue()).toBe(52);
+        // One with a number the firm issued; one with 0; one past the safe integers.
+        for (const value of ["52", "0", "9007199254740992"]) {
+          const invoice = await manual(value);
+          expect(await issue()).toBe(reconcile);
+          await remove(invoice.id);
+        }
+        // Spaces and line ends as JavaScript trims them; the highest number at the edge of the safe integers.
+        await manual("90\n");
+        expect(await issue()).toBe(91);
+        const top = await manual(` ${Number.MAX_SAFE_INTEGER}\u00a0`);
+        expect(await issue()).toBe(exhausted);
+        await remove(top.id);
+        // A number below the firm's last one, not issued: the next is after the last.
+        await manual("60");
+        expect(await issue()).toBe(92);
+        // Archived or not, deleted or renamed, as the trigger keeps them: the counts are those of the records.
+        await saved(adminToken, edit(fifty, { values: { invoiceNumber: "x" } }));
+        const counted = await owner<{ number: string; invoices: number }>("SELECT number::text, invoices FROM back_office_invoice_numbers WHERE org_id = $1 ORDER BY number", [orgId]);
+        const recount = await owner<{ number: string; invoices: number }>(`SELECT n::text AS number, count(*)::int AS invoices FROM (SELECT back_office_invoice_number(data) AS n FROM back_office_records
+          WHERE org_id = $1 AND object_id = 'invoices') s WHERE n IS NOT NULL GROUP BY n ORDER BY n`, [orgId]);
+        expect(counted).toEqual(recount);
+        expect(counted.map((row) => row.number)).toEqual(["1", "51", "52", "60", "90", "91", "92"]);
+      }, 300_000);
+
+      it("moves a firm with two issued invoices under one number as it is, and refuses to issue until they differ", async () => {
+        await ensureConnected();
+        await pollOnce();
+        const adminToken = await token(admin);
+        await sync(adminToken);
+        const client = await saved(adminToken, create("clients", { name: "Mandantin Doppelt" }));
+        const matter = await saved(adminToken, create("matters", { name: "Akte Doppelt", clients: [client.id] }));
+        await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2026-01-01", currency: "EUR", hourlyRate: 300 } });
+        const issue = async (date: string, status = 200) => {
+          const created = await sheet(adminToken, "", { type: "create", requestId: randomUUID(), entry: { date, matterId: matter.id, clientId: client.id, activity: "TEL",
+            narrative: `Doppelt ${date}`, workedMinutes: 10, billableMinutes: 10, billable: true } });
+          const entry = created.entries.find((item) => item.date === date);
+          if (!entry) throw new Error("The entry is not served to its writer.");
+          resetIntakeRateLimits();
+          const response = await call("POST", "/api/back-office/timesheet", adminToken, { type: "createInvoice", requestId: randomUUID(), invoice: {
+            matterId: matter.id, clientId: client.id, period: { from: date, to: date }, entries: [{ id: entry.id, revision: entry.revision }],
+            adjustmentVersions: [], wording: [], pricing: { mode: "hourly" } } });
+          expect(response.status, await response.clone().text()).toBe(status);
+          return response.json();
+        };
+        await issue("2026-06-01");
+        const [, second] = (await issue("2026-06-02")).invoices.sort((x: { number: number }, y: { number: number }) => x.number - y.number);
+        // The layout before this migration, both issued as number 1 (as a firm may have them), no sequence row.
+        await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.legacy", async (tx) => {
+          await tx.execute(sql`UPDATE back_office_records r SET data = r.data || t.data FROM back_office_time_states t WHERE r.org_id = ${orgId} AND t.org_id = r.org_id AND t.id = r.id`);
+          await tx.execute(sql`DELETE FROM back_office_time_states WHERE org_id = ${orgId}`);
+          await tx.execute(sql`UPDATE back_office_records SET data = jsonb_set(jsonb_set(jsonb_set(data, '{issuedInvoice,number}', '1'), '{values,invoiceNumber}', '"1"'),
+            '{values,name}', '"Invoice 1"') WHERE org_id = ${orgId} AND id = ${second.id}`);
+        }));
+        const full = await sheet(adminToken);
+        expect(full.invoices.map((item) => item.number)).toEqual([1, 1]);
+        // The move completes: every record moved, nothing renumbered, one of the two holds number 1 in the index.
+        await sync(adminToken);
+        expect(await keyed()).toBe(0);
+        expect(await sheet(adminToken)).toEqual(full);
+        expect((await owner<{ number: string | null }>("SELECT number::text FROM back_office_time_states WHERE org_id = $1 AND kind = 'invoice' ORDER BY number", [orgId]))
+          .map((row) => row.number)).toEqual(["1", null]);
+        expect((await issue("2026-06-03", 409)).message).toBe("Reconcile duplicate or invalid numeric invoice numbers before issuing.");
+        // Told apart (here in the record, as a reconciliation would), issuing goes on after the highest.
+        await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.reconcile", async (tx) => {
+          await tx.execute(sql`UPDATE back_office_records SET data = jsonb_set(data, '{values,invoiceNumber}', '"2"') WHERE org_id = ${orgId} AND id = ${second.id}`);
+        }));
+        expect(Math.max(...(await issue("2026-06-04")).invoices.map((item: { number: number }) => item.number))).toBe(3);
+      }, 300_000);
+    });
   });
 
   describe("by container (protocol 2)", () => {
