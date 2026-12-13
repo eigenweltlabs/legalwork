@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { z, BackOfficeContainerPageSchema, BackOfficeSnapshotSchema, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { z, BackOfficeContainerPageSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
@@ -2068,6 +2068,28 @@ describe("Back Office access at the firm", () => {
       expect(await ahead({ cursor: page.cursor })).toBe(false);
       // An older firm server: protocol 2 is a bad request there (checked here by what protocol 1 refuses).
       expect((await call("POST", "/api/back-office", thirdToken, { protocol: 3, held: [], changes: [] })).status).toBe(400);
+    });
+
+    it("moves a task between project containers: a reader of the one it left is told of its removal, a reader of both keeps it (migrations/0011)", async () => {
+      const [adminToken, memberToken, thirdToken] = await withThird();
+      const tasks = defaultBackOfficeModel(10).objects.filter((object) => object.id === "tasks");
+      if (!model.objects.some((object) => object.id === "tasks"))
+        expect((await sync(adminToken, [modelChange({ ...model, templateVersion: 10, objects: [...model.objects, ...tasks] })])).conflicts).toEqual([]);
+      const open = await saved(memberToken, create("projects", { name: "Offen" }, { sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } }));
+      const closed = await saved(memberToken, create("projects", { name: "Geschlossen" }, { access: "members", sharing: { entries: [{ kind: "user", id: admin, role: "view" }], follows: false } }));
+      const task = await saved(memberToken, create("tasks", { name: "Frist", project: open.id, status: "Open", priority: "No priority", origin: "Desktop" }, { sharing: { entries: [], follows: true } }));
+      const [reader, both] = [computer(thirdToken), computer(adminToken)];
+      for (const device of [reader, both]) {
+        await device.pull();
+        expect(device.ids()).toContain(task.id);
+      }
+      resetIntakeRateLimits();
+      await saved(memberToken, edit(task, { values: { project: closed.id } }));
+      const pulled = await reader.pull();
+      expect(pulled.removed).toEqual([task.id]);
+      expect(reader.ids()).not.toContain(task.id);
+      expect((await both.pull()).removed).toEqual([]);
+      expect(both.records.get(task.id)?.container).toBe(`project:${closed.id}`);
     });
 
     it("names the core in the poke of a project record's change: the containers a computer may come to hold are found from the core", async () => {
