@@ -1,17 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import {
   BackOfficeModelSchema,
   backOfficeProjectAllowed,
+  BackOfficeRecordVersionSchema,
   BackOfficeViewSchema,
   pageBackOfficeHistory,
   readableBackOfficeHistory,
+  readableBackOfficeVersions,
+  BackOfficeStoredRecordSchema,
+  type BackOfficeHistoryEntry,
+  type BackOfficeHistoryItem,
   type BackOfficeHistoryTarget,
 } from "../contract/index.ts";
 import {
   backOfficeModels,
   backOfficeRecords,
+  backOfficeRecordVersions,
   orgPolicies,
 } from "../db/schema.ts";
 import { directoryActor } from "./service.ts";
@@ -31,7 +37,8 @@ import { type DataCaller } from "../host/contract.ts";
 export async function platformBackOfficeHistory(
   caller: DataCaller,
   target: BackOfficeHistoryTarget,
-  options: { limit: number; cursor: string | null; export: boolean; orderedListFields?: boolean },
+  /** `plainVersions`: a record's plain versions too, and each item's `source` (BackOfficeVersionedHistoryPageSchema). */
+  options: { limit: number; cursor: string | null; export: boolean; orderedListFields?: boolean; plainVersions?: boolean },
 ) {
   await directoryActor(caller);
   return withBackOfficeRevisions(caller, "history.initialize", async (tx) => {
@@ -142,9 +149,27 @@ export async function platformBackOfficeHistory(
           evidence.entries.length -
           items.filter((item) => item.payload !== null).length,
       });
+    // A released record's plain versions came after all its signed entries (migrations/0014).
+    const versions = options.plainVersions && target.type === "record"
+      ? (await tx.select().from(backOfficeRecordVersions).where(and(eq(backOfficeRecordVersions.orgId, caller.orgId), eq(backOfficeRecordVersions.recordId, target.id)))
+        .orderBy(asc(backOfficeRecordVersions.version))).map(row => BackOfficeRecordVersionSchema.parse({ ...row, recordedAt: row.recordedAt.toISOString() }))
+      : [];
+    // The records the versions' relations name, now.
+    const named = versions.flatMap(version => Object.values(BackOfficeStoredRecordSchema.safeParse(version.data).data?.values ?? {}).flat())
+      .flatMap(value => (typeof value === "string" && z.string().uuid().safeParse(value).success ? [value] : []));
+    const related = named.length ? await readRecords(named) : [];
+    const signed: BackOfficeHistoryEntry[] = items.map(item => ({ ...item, source: "signed" }));
+    const shown: readonly (BackOfficeHistoryItem | BackOfficeHistoryEntry)[] = options.plainVersions ? [
+      ...readableBackOfficeVersions({
+        versions, model, records: [...records, ...related], actor,
+        supportsField: options.orderedListFields === false ? supportsLegacyField : undefined,
+        followedNow: (id) => reading.some((record) => record.id === id && canReadDirectoryRecord(record, reading, actor, model)),
+      }),
+      ...signed,
+    ] : items;
     try {
       return {
-        ...pageBackOfficeHistory(items, options.limit, options.cursor),
+        ...pageBackOfficeHistory(shown, options.limit, options.cursor),
         heads,
         source: "platform",
         independentlyAcknowledged: false,
