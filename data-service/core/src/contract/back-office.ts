@@ -428,6 +428,8 @@ function contentObjects(templateVersion: number) {
     relation("project", "Project", "projects"),
     relation("matters", "Matters", "matters", true),
     relation("clients", "Clients", "clients", true),
+    relation("people", "People", "people", true),
+    relation("companies", "Organisations", "companies", true),
   ];
   return [
     ...(templateVersion < 10 ? [] : [object("tasks", "Task", "Tasks", "check", [
