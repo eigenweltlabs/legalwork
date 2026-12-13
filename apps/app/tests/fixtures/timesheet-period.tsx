@@ -93,10 +93,10 @@ const directory: BackOfficeDirectory = {
 
 type Answer = { window?: TimesheetWindow; entries: number };
 /** old: a server without windows; refuse-*: a firm that refuses those windows; fail-bookings: the bookings read fails once. */
-type Mode = "old" | "windowed" | "refuse-bookings" | "refuse-periods" | "fail-bookings";
+type Mode = "old" | "windowed" | "refuse-bookings" | "refuse-periods" | "fail-bookings" | "fail-periods";
 async function run(mode: Mode) {
   const windows = mode !== "old";
-  let failures = mode === "fail-bookings" ? 1 : 0;
+  let failures = mode.startsWith("fail-") ? 1 : 0;
   let state = structuredClone(whole);
   // Each run opens the default workspace layout: Entries in front of Invoices.
   localStorage.clear();
@@ -126,7 +126,7 @@ async function run(mode: Mode) {
       const bookingsRead = Boolean(asked?.groupIds || asked?.proposalDigests);
       if ((mode === "refuse-bookings" && bookingsRead) || (mode === "refuse-periods" && asked))
         throw new LegalworkServerError(400, "intake_invalid_request", "Unrecognized key groupIds");
-      if (bookingsRead && failures-- > 0) throw new LegalworkServerError(503, "back_office_unavailable", "The firm's server is not reachable.");
+      if ((mode === "fail-bookings" ? bookingsRead : mode === "fail-periods" && asked?.from) && failures-- > 0) throw new LegalworkServerError(503, "back_office_unavailable", "The firm's server is not reachable.");
       // The computer's windowed read answers what the whole read answers for the window (timesheet-window.test.ts).
       const answer = windows && asked ? timesheetInWindow(state, asked) : state;
       if (holdPeriods && asked?.from) await new Promise(() => {});
@@ -171,9 +171,9 @@ async function run(mode: Mode) {
   });
   const ready = () => entriesPane()?.querySelector(".bo-time-summary") && !entriesPane()?.querySelector(".bo-loading") &&
     shownProposals().length > 0 && view().values.includes("Draft still open");
-  if (mode === "fail-bookings") {
-    const failed = () => entriesPane()?.querySelector<HTMLElement>('[role="alert"]');
-    await until(failed, "a failed bookings read is shown in the entries");
+  if (mode.startsWith("fail-")) {
+    const failed = () => (mode === "fail-bookings" ? entriesPane() : document)?.querySelector<HTMLElement>('[role="alert"]');
+    await until(failed, "a failed read is shown with its retry");
     assert.match(failed()?.textContent ?? "", /not reachable.*Try again/);
     await act(async () => failed()?.querySelector("button")?.click());
   }
@@ -233,7 +233,7 @@ const bookingsAnswer = windowed.daily.find(answer => answer.window?.groupIds);
 assert.equal(bookingsAnswer?.entries, 6, "the entries of the proposals and drafts booked on other dates");
 assert.ok(windowed.daily.every(answer => answer.entries <= 6), "no daily answer holds more than its period or its bookings");
 // A firm that refuses a window is read whole for that part; a failed read is retried; each shows what the whole read shows.
-for (const mode of ["refuse-bookings", "refuse-periods", "fail-bookings"] as const) {
+for (const mode of ["refuse-bookings", "refuse-periods", "fail-bookings", "fail-periods"] as const) {
   const result = await run(mode);
   assert.deepEqual(result.week, old.week, mode + ": the week shows the same");
   assert.deepEqual(result.booked, old.booked, mode + ": after a booking both show the same");
