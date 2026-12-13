@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { defaultBackOfficeModel, type BackOfficeObject } from "../contract/index.ts";
 import type { intakeTasks } from "../db/schema.ts";
-import { backfilledTask, firmOnlyChanges, fullDescriptionId, INTAKE_OWNER, memberContact, triageFields, type BackfillContext } from "./task-records.ts";
+import { backfilledTask, firmOnlyChanges, fullDescriptionId, INTAKE_OWNER, memberContact, taskRowValues, triageFields, type BackfillContext } from "./task-records.ts";
 import { memberContactId, verifiedTimekeeper } from "./timesheet-storage.ts";
 
 const model = defaultBackOfficeModel(10);
@@ -74,6 +74,19 @@ describe("tasks as records at the firm", () => {
     expect(record.values).toMatchObject({ name: "Task", description: "x".repeat(16000), tags: ["a".repeat(200)] });
     expect(fullDescriptionId(record.id)).toBe(fullDescriptionId(record.id));
     expect(backfilledTask(row({ title: "t".repeat(600) }), context()).values.name).toBe("t".repeat(500));
+  });
+
+  it("reads a task record back as its row, as backfilling maps the row: what the record changed, and a cut description whole while unchanged", () => {
+    const task = row({ description: "x".repeat(20000), assignmentNote: "Arbeitsrecht", workflowHubItemId: randomUUID(), workflowVersion: 2, projectId: randomUUID(),
+      deletedAt: new Date("2026-03-01T00:00:00.000Z"), lastLocalRunAt: new Date("2026-02-01T08:00:00.000Z") });
+    const record = backfilledTask(task, context({ project: task.projectId }));
+    const fields = ["description", "status", "priority", "tags", "dueDate", "dueDateDay", "assignmentNote", "workflowHubItemId", "workflowVersion", "cloudRunId", "lastLocalRunAt",
+      "updatedAt", "deletedAt", "projectId"] as const;
+    expect(taskRowValues(record, task, { userId: "lawyer", name: "Lea" })).toEqual({ ...Object.fromEntries(fields.map(field => [field, task[field]])),
+      title: "Frist prüfen", assigneeUserId: "lawyer", assigneeName: "Lea" });
+    const edited = { ...record, values: { ...record.values, description: "kurz", status: "Done", priority: "Low", dueDate: "2026-04-05T10:00:00.000Z", project: null } };
+    expect(taskRowValues(edited, task, null)).toMatchObject({ description: "kurz", status: "done", priority: 4, dueDate: new Date("2026-04-05T10:00:00.000Z"), dueDateDay: null,
+      projectId: null, assigneeUserId: null });
   });
 
   it("makes a member's contact time tracking recognizes", () => {

@@ -1346,11 +1346,11 @@ export function backOfficeProjectContext(
 }
 
 /**
- * Storage junctions are managed through relationship controls, not record tables. Tasks and
- * calendar entries stay hidden until the versions that ship them (templates 10 and 11).
+ * Storage junctions are managed through relationship controls, not record tables. Calendar
+ * entries stay hidden until the version that ships them (template 11).
  */
 export function isInternalBackOfficeObject(id: string) {
-  return id === "projectLinks" || id === "tasks" || id === "calendarEntries";
+  return id === "projectLinks" || id === "calendarEntries";
 }
 
 export function validateBackOfficeView(

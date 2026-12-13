@@ -8,6 +8,7 @@ import { calendarReminders, projectCalendarHistory, projectCalendars, projectMem
 import { dropProjectFiles, nextFileSeq } from "../../../projects/storage.ts";
 import { requireRole } from "../../../projects/access.ts";
 import { changeProjectSharing } from "../../../projects/record-sharing.ts";
+import { shareProjectTasks } from "../../../back-office/task-records.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, replaceMembers, requestedMembers } from "../../../projects/sharing.ts";
 import {
   assertProjectSharing,
@@ -189,9 +190,11 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
     }
     // Files may have come into view unchanged: machines list everything again.
     if (JSON.stringify(before) !== JSON.stringify(scope)) await nextFileSeq(db, project.id, 1, true);
-    if (before.tasks && !scope.tasks) await withdrawProjectTasks(project.id);
+    // Its tasks follow the switch: task records get their sharing derived again (task-records.ts), old rows are withdrawn.
+    const records = body.scope !== undefined && await shareProjectTasks(caller, project.id);
+    if (!records && before.tasks && !scope.tasks) await withdrawProjectTasks(project.id);
     // Whoever gained or lost the project gets its tasks in their next pull.
-    if (settings) await touchProject(project.id, { withTasks: true });
+    if (settings) await touchProject(project.id, { withTasks: !records });
 
     const updated = await loadVisibleProject(caller, project.id);
     return intakeJson({
@@ -205,8 +208,8 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
 
 /**
  * The owner stops syncing the project. Its documents and tasks leave the
- * platform, and every other machine that kept a copy drops it on its next
- * pull (`hidden`). The owner's own machine keeps everything, as a local
+ * platform (task records stay, their owner's alone), and every other machine
+ * that kept a copy drops it on its next pull (`hidden`). The owner's own machine keeps everything, as a local
  * project. Already stopped is fine: a retried request must not fail.
  */
 async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
@@ -230,7 +233,7 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
         await tx.delete(projectMembers).where(eq(projectMembers.projectId, project.id));
       }, true));
       await dropProjectFiles(project.id);
-      await withdrawProjectTasks(project.id);
+      if (!(await shareProjectTasks(caller, project.id))) await withdrawProjectTasks(project.id);
       await db.delete(projectCalendars).where(eq(projectCalendars.projectId, project.id));
       await db.delete(projectCalendarHistory).where(eq(projectCalendarHistory.projectId, project.id));
       await db.delete(calendarReminders).where(eq(calendarReminders.projectId, project.id));

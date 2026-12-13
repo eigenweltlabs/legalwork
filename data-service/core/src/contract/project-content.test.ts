@@ -27,7 +27,7 @@ test("tasks come with template 10, calendar entries with 11, hidden until then",
   expect(ids(BACK_OFFICE_TEMPLATE)).toEqual(["tasks"]);
   expect(ids(10)).toEqual(["tasks"]);
   expect(ids(11)).toEqual(["tasks", "calendarEntries"]);
-  expect(isInternalBackOfficeObject("tasks") && isInternalBackOfficeObject("calendarEntries")).toBe(true);
+  expect([isInternalBackOfficeObject("tasks"), isInternalBackOfficeObject("calendarEntries")]).toEqual([false, true]);
   for (const version of [10, 11]) {
     const next = upgradeBackOfficeModel(defaultBackOfficeModel(version - 1), defaultBackOfficeModel(version));
     expect(BackOfficeModelSchema.parse(next)).toEqual(next);

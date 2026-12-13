@@ -39,10 +39,19 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
   return db.transaction(async (tx) => {
     if (input.changes.length) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"LegalWork.NativeLinks:" + caller.orgId},0))`);
     const actor = await directoryActor(caller);
+    const [definition] = await tx
+      .select()
+      .from(backOfficeModels)
+      .where(eq(backOfficeModels.orgId, caller.orgId));
+    const model = definition ? BackOfficeModelSchema.parse(definition.model) : { objects: [] };
+    // Once the model has tasks a task's links are its record's fields: task rows are neither served nor taken (a change of them stays queued).
+    const kinds = model.objects.some((o) => o.id === "tasks" && !o.archived) ? ["deadline"] : ["task", "deadline"];
     const stored = z
       .array(state)
-      .parse(await tx.select().from(nativeRecordLinks).where(eq(nativeRecordLinks.orgId, caller.orgId)));
-    const candidates = [...stored, ...input.changes];
+      .parse(await tx.select().from(nativeRecordLinks).where(eq(nativeRecordLinks.orgId, caller.orgId)))
+      .filter((row) => kinds.includes(row.kind));
+    const changes = input.changes.filter((change) => kinds.includes(change.kind));
+    const candidates = [...stored, ...changes];
     if (!candidates.length) return input.generations ? { links: [], accepted: [], states: [] } : { links: [], accepted: [] };
     const sources = new Set<string>();
     const tasks = [...new Set(candidates.filter((e) => e.kind === "task").map((e) => e.sourceId))];
@@ -72,11 +81,6 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
         );
       for (const row of rows) sources.add("deadline:" + row.project + ":" + row.id);
     }
-    const [definition] = await tx
-      .select()
-      .from(backOfficeModels)
-      .where(eq(backOfficeModels.orgId, caller.orgId));
-    const model = definition ? BackOfficeModelSchema.parse(definition.model) : { objects: [] };
     const objects = new Set(model.objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id)).map((o) => o.id));
     const getRecords = async (ids: string[]) =>
       ids.length
@@ -103,7 +107,7 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
     const links = new Map(stored.filter(allowed).map((row) => [key(row), row]));
     const accepted: string[] = [];
     let changed = false;
-    for (const change of input.changes) {
+    for (const change of changes) {
       if (!actor.edit || !allowed(change)) continue;
       const row = edge.parse(change);
       const hash = createHash("sha256")

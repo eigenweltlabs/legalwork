@@ -4,7 +4,7 @@
 // once, when the firm's model has the `tasks` type (template 10). The old rows,
 // their notes and attachments stay as they are; notes and attachments keep their ids.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, asc, count, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import {
   BackOfficeModelSchema,
@@ -12,7 +12,9 @@ import {
   backOfficeContentSharing,
   backOfficeFirmOnlyFields,
   backOfficeNewSharing,
+  backOfficeSharing,
   canonicalBackOfficeAudit,
+  sameBackOfficeSharing,
   validateBackOfficeValues,
   withBackOfficeSharing,
   z,
@@ -28,6 +30,8 @@ import { db, type Tx } from "../db/client.ts";
 import {
   backOfficeBackfills,
   backOfficeModels,
+  backOfficeOperations,
+  backOfficeRecordIndex,
   backOfficeRecords,
   dataDirMembers,
   dataDirTaskSettings,
@@ -41,10 +45,13 @@ import {
 import { countAttachments, putAttachmentInRow } from "../tasks/attachment-storage.ts";
 import { taskDueDateWire } from "../tasks/dates.ts";
 import { toPriority } from "../tasks/schemas.ts";
+import type { TaskColumnRow } from "../tasks/wire.ts";
 import { IntakeError } from "../http/errors.ts";
+import type { DataCaller } from "../host/contract.ts";
 import { mayChangeAccess, trackAccess } from "./access-changes.ts";
+import { directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
 import { lockBackOfficeRevisions, withBackOfficeRevisions } from "./revision-history.ts";
-import { recordsById } from "./sync-page.ts";
+import { accessRecords, recordsById } from "./sync-page.ts";
 import { memberContactId, memberSource, verifiedTimekeeper } from "./timesheet-storage.ts";
 
 /** The owner of a task Intake filed without a member (LegalWork reads `firm:` owners as no creator). */
@@ -372,4 +379,160 @@ export async function settleIntakeTask(orgId: string, taskId: string, change?: (
 export async function refuseOldTaskSync(orgId: string) {
   const [root] = await db.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
   if (root && hasTasks(BackOfficeModelSchema.parse(root.model))) throw new IntakeError(426, "update_required", "Update LegalWork to keep syncing tasks.");
+}
+
+/**
+ * The firm's model once its tasks are records (it has tasks and the backfill ran): readers then
+ * read the task records. Null before: `intake_tasks` is the truth, as it always was.
+ */
+export async function taskRecordModel(tx: Tx, orgId: string) {
+  const [root] = await tx.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
+  const model = root && BackOfficeModelSchema.parse(root.model);
+  return model && hasTasks(model) && !(await backfillPending(tx, orgId, model)) ? model : null;
+}
+
+/** The ids of the task records in a project (its container); null while the firm's tasks are not records. */
+export async function projectTaskIds(tx: Tx, orgId: string, projectId: string) {
+  if (!(await taskRecordModel(tx, orgId))) return null;
+  return (await tx.select({ id: backOfficeRecordIndex.recordId }).from(backOfficeRecordIndex).where(and(eq(backOfficeRecordIndex.orgId, orgId),
+    eq(backOfficeRecordIndex.objectId, "tasks"), eq(backOfficeRecordIndex.container, `project:${projectId.toLowerCase()}`)))).map(row => row.id);
+}
+
+/**
+ * One batch of a project's task records after `after` (by id): each gets its sharing derived again
+ * (in a project it depends on the project's switch alone) and is written when that changed, as
+ * the transaction's signed change, with the readers it changes tracked. Answers the last id, or
+ * null when no batch follows.
+ */
+async function shareTaskBatch(tx: Tx, caller: DataCaller, projectId: string, after: string) {
+  const [root] = await tx.select().from(backOfficeModels).where(eq(backOfficeModels.orgId, caller.orgId)).for("update");
+  const model = root && BackOfficeModelSchema.parse(root.model);
+  const object = model?.objects.find(item => item.id === "tasks" && !item.archived);
+  if (!model || !object) return null;
+  const ids = (await tx.select({ id: backOfficeRecordIndex.recordId }).from(backOfficeRecordIndex).where(and(eq(backOfficeRecordIndex.orgId, caller.orgId),
+    eq(backOfficeRecordIndex.objectId, "tasks"), eq(backOfficeRecordIndex.container, `project:${projectId.toLowerCase()}`), gt(backOfficeRecordIndex.recordId, after)))
+    .orderBy(asc(backOfficeRecordIndex.recordId)).limit(BATCH)).map(row => row.id);
+  if (!ids.length) return null;
+  const shared = (await sharedProjects(tx, caller.orgId, [projectId])).size > 0;
+  const updatedAt = new Date().toISOString(), seq = root.cursor + 1;
+  const changed = (await recordsById(tx, caller.orgId, ids)).flatMap(record => {
+    const sharing = backOfficeContentSharing(object, record, shared, null);
+    return sameBackOfficeSharing(sharing, backOfficeSharing(record)) ? []
+      : [withBackOfficeSharing(BackOfficeRecordSchema.parse({ ...record, revision: record.revision + 1, updatedAt }), sharing)];
+  });
+  if (changed.length) {
+    const access = trackAccess(tx, caller.orgId);
+    await access.note(model, changed);
+    for (const record of changed)
+      await tx.update(backOfficeRecords).set({ data: record, revision: record.revision, seq }).where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, record.id)));
+    // Protocol 1 reads the directory again, as after any change of who reads what.
+    await tx.insert(backOfficeOperations).values({ orgId: caller.orgId, id: randomUUID(), userId: caller.userId, hash: "tasks.sharing", result: { cursor: seq, reauthorize: true } });
+    await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, caller.orgId));
+    await access.finish(model, seq);
+  }
+  return ids.length < BATCH ? null : ids[ids.length - 1];
+}
+
+/**
+ * A project's "share tasks" switch changed, or it was stopped, deleted or restored: the sharing
+ * of its task records is derived again (they follow it only while it is at the firm, not stopped,
+ * and shares its tasks; else they are their owner's), as the caller's signed change
+ * (`tasks.sharing`), so protocol 2 brings them to who gained them and removes them from who lost
+ * them. In batches of 500 by id, one transaction each: the firm's revision lock is held for one
+ * batch at a time. A task already right is left alone, so a request tried again finishes what a
+ * failed one left. False when the firm's tasks are not records yet (the old rows apply).
+ */
+export async function shareProjectTasks(caller: DataCaller, projectId: string) {
+  if (!(await db.transaction(tx => taskRecordModel(tx, caller.orgId)))) return false;
+  for (let after: string | null = "00000000-0000-0000-0000-000000000000"; after !== null;) {
+    const from: string = after;
+    after = await withBackOfficeRevisions(caller, "tasks.sharing", tx => shareTaskBatch(tx, caller, projectId, from));
+  }
+  return true;
+}
+
+const STATUSES = ["open", "in_progress", "done", "cancelled"] as const;
+const text = (value: BackOfficeValue | undefined) => typeof value === "string" ? value : null;
+const date = (value: BackOfficeValue | undefined) => typeof value === "string" ? new Date(value) : null;
+/** A task's due date as the row keeps it: a day (also LegalWork's floating midnight), or an instant. */
+function dueOf(value: BackOfficeValue | undefined) {
+  const day = typeof value === "string" ? /^(\d{4}-\d{2}-\d{2})(T00:00:00)?$/.exec(value)?.[1] : undefined;
+  return { dueDateDay: day ?? null, dueDate: day ? null : date(value) };
+}
+
+/** What a task record says of the fields an `intake_tasks` row has, as backfilledTask maps them the other way. */
+export function taskRowValues(record: BackOfficeRecord, row: Pick<TaskColumnRow, "description">, assignee: { userId: string; name: string | null } | null) {
+  const { values } = record;
+  const description = text(values.description) ?? "";
+  return {
+    title: text(values.name) ?? "",
+    // Cut for the record (backfill): whole as long as the record has not changed it.
+    description: row.description.slice(0, TEXT_MAX) === description ? row.description : description,
+    status: STATUSES.find(status => STATUS[status] === values.status) ?? "open",
+    priority: Math.max(0, PRIORITY.findIndex(label => label === values.priority)),
+    tags: Array.isArray(values.tags) ? values.tags.filter(tag => typeof tag === "string") : [],
+    ...dueOf(values.dueDate),
+    assigneeUserId: assignee?.userId ?? null,
+    assigneeName: assignee?.name ?? null,
+    assignmentNote: text(values.assignmentNote),
+    workflowHubItemId: text(values.workflowHubItemId),
+    workflowVersion: typeof values.workflowVersion === "number" ? values.workflowVersion : null,
+    cloudRunId: text(values.cloudRunId),
+    lastLocalRunAt: date(values.lastLocalRunAt),
+    updatedAt: new Date(record.updatedAt),
+    deletedAt: record.archivedAt ? new Date(record.archivedAt) : null,
+    projectId: text(values.project),
+  };
+}
+
+/** The users (with their names) of these member contacts, by contact id. */
+async function contactUsers(tx: Tx, orgId: string, contactIds: string[]) {
+  const users = new Map((await recordsById(tx, orgId, contactIds)).flatMap(contact => {
+    const userId = verifiedTimekeeper(orgId, contact);
+    return userId ? [[contact.id, userId]] : [];
+  }));
+  const names = new Map(users.size ? (await tx.select().from(dataDirUsers).where(inArray(dataDirUsers.userId, [...users.values()]))).map(user => [user.userId, user.name]) : []);
+  return new Map([...users].map(([contactId, userId]) => [contactId, { userId, name: names.get(userId) ?? null }]));
+}
+
+/**
+ * Task rows as the tasks are, once the firm's tasks are records (taskRecordModel): what members,
+ * Back Office or triage changed in a record replaces the row's; the row keeps what only it has
+ * (submission, creator, address). Rows unchanged before that, and for a task without a record.
+ */
+export async function withTaskRecords<T extends TaskColumnRow>(orgId: string, rows: T[]): Promise<T[]> {
+  if (!rows.length) return rows;
+  return db.transaction(async tx => {
+    if (!(await taskRecordModel(tx, orgId))) return rows;
+    const records = new Map((await recordsById(tx, orgId, rows.map(row => row.id))).filter(record => record.objectId === "tasks").map(record => [record.id, record]));
+    const assignees = await contactUsers(tx, orgId, [...records.values()].flatMap(record => text(record.values.assignee) ?? []));
+    return rows.map(row => {
+      const record = records.get(row.id);
+      const assignee = text(record?.values.assignee);
+      return record ? { ...row, ...taskRowValues(record, row, assignee ? assignees.get(assignee) ?? null : null) } : row;
+    });
+  });
+}
+
+/**
+ * The task records with a due date, not archived, that `caller` reads as the firm serves them
+ * (in `projectId` when given), with their project and assignee; null while the firm's tasks
+ * are not records.
+ */
+export async function dueTaskRecords(caller: { orgId: string; userId: string }, projectId?: string) {
+  return db.transaction(async tx => {
+    const model = await taskRecordModel(tx, caller.orgId);
+    if (!model) return null;
+    const rows = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords).where(and(eq(backOfficeRecords.orgId, caller.orgId),
+      eq(backOfficeRecords.objectId, "tasks"), sql`${backOfficeRecords.data}->>'archivedAt' IS NULL AND ${backOfficeRecords.data}->'values' ? 'dueDate'`,
+      projectId ? sql`lower(${backOfficeRecords.data}->'values'->>'project') = ${projectId.toLowerCase()}` : undefined));
+    const candidates = rows.map(row => parseDirectoryRecord(row.data));
+    const readable = directorySnapshotRecords(model, candidates, { userId: caller.userId, model: true, edit: true, finance: true }, new Set(),
+      await accessRecords(tx, caller.orgId, model, candidates));
+    const assignees = await contactUsers(tx, caller.orgId, readable.flatMap(record => text(record.values.assignee) ?? []));
+    return readable.map(record => {
+      const assignee = text(record.values.assignee);
+      return { record, ...taskRowValues(record, { description: "" }, assignee ? assignees.get(assignee) ?? null : null) };
+    });
+  });
 }

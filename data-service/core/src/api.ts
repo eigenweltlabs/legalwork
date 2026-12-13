@@ -24,7 +24,7 @@ import { putAttachment, listAttachments } from "./tasks/attachment-storage.ts";
 import { serializeTasks, taskQuery, type IntakeTaskWire } from "./tasks/wire.ts";
 import { eraseOrgProjectFiles } from "./projects/storage.ts";
 import { openSecretForMove } from "./secrets/moving.ts";
-import { settleIntakeTask } from "./back-office/task-records.ts";
+import { settleIntakeTask, withTaskRecords } from "./back-office/task-records.ts";
 
 export { isMoveKey, moveKeyDigest } from "./secrets/moving.ts";
 
@@ -92,7 +92,7 @@ export async function fileMissingAttachments(taskId: string, files: readonly Int
   return filed;
 }
 
-/** The task each submission became, by submission id. */
+/** The task each submission became, by submission id (the row links them; its record has its id). */
 export async function taskIdsOfSubmissions(orgId: string, submissionIds: readonly string[]): Promise<Map<string, string>> {
   if (submissionIds.length === 0) return new Map();
   const rows = await db
@@ -102,27 +102,25 @@ export async function taskIdsOfSubmissions(orgId: string, submissionIds: readonl
   return new Map(rows.flatMap((row) => (row.submissionId ? [[row.submissionId, row.id] as const] : [])));
 }
 
-/** The task one submission became, as the task API shows it, for the submission archive. */
+/** The task one submission became, as the task API shows it (from its record, once tasks are records), for the submission archive. */
 export async function taskOfSubmission(orgId: string, submissionId: string): Promise<IntakeTaskWire | null> {
   const rows = await taskQuery()
     .where(and(eq(intakeTasks.orgId, orgId), eq(intakeTasks.submissionId, submissionId)))
     .limit(1);
-  return (await serializeTasks(rows))[0] ?? null;
+  return (await serializeTasks(await withTaskRecords(orgId, rows)))[0] ?? null;
 }
 
-/** What re-running triage on a submission's task reads. */
+/** What re-running triage on a submission's task reads (its title and description from its record, once tasks are records). */
 export async function taskForRetriage(
   orgId: string,
   submissionId: string,
 ): Promise<{ id: string; title: string; description: string; attachmentFilenames: string[] } | null> {
-  const [task] = await db
-    .select({ id: intakeTasks.id, title: intakeTasks.title, description: intakeTasks.description })
-    .from(intakeTasks)
+  const [row] = await taskQuery()
     .where(and(eq(intakeTasks.orgId, orgId), eq(intakeTasks.submissionId, submissionId)))
     .limit(1);
-  if (!task) return null;
-  const attachments = await listAttachments(task.id);
-  return { ...task, attachmentFilenames: attachments.map((file) => file.filename) };
+  if (!row) return null;
+  const [{ id, title, description }] = await withTaskRecords(orgId, [row]);
+  return { id, title, description, attachmentFilenames: (await listAttachments(id)).map((file) => file.filename) };
 }
 
 /** Records a fresh triage on a task (and its record) and answers the task as the API shows it. */
@@ -142,7 +140,7 @@ export async function applyTriage(
     })
     .where(and(eq(intakeTasks.id, taskId), eq(intakeTasks.orgId, orgId))));
   const rows = await taskQuery().where(and(eq(intakeTasks.id, taskId), eq(intakeTasks.orgId, orgId))).limit(1);
-  return (await serializeTasks(rows))[0] ?? null;
+  return (await serializeTasks(await withTaskRecords(orgId, rows)))[0] ?? null;
 }
 
 // --- Workflows intake may pick ------------------------------------------------------
@@ -329,11 +327,16 @@ export async function recordCalendarFeedLinks(orgId: string, feeds: readonly { h
  * the objects behind them through the deletion queue. The transaction names
  * the firm, which is what lets the Back Office triggers accept the deletes
  * (erase_moved_firm_back_office); the signed revision stream stays without its content key.
+ * Tasks' notes and attachments are deleted by name: since 0011 they hang on a row or a record.
  */
 export async function eraseHostedCopy(orgId: string): Promise<void> {
   await withServiceDatabase("data-service/erase-hosted-copy", async () => await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT set_config('app.erase_moved_firm', ${orgId}, true)`);
+    // A task's attachments (their objects through the deletion queue) and notes, of its row or its record: nothing cascades to them (0011).
+    await tx.execute(sql`DELETE FROM intake_attachments WHERE task_id IN (SELECT id FROM intake_tasks WHERE org_id = ${orgId}
+      UNION ALL SELECT id FROM back_office_records WHERE org_id = ${orgId})`);
     for (const table of [
+      "intake_task_notes",
       "native_link_receipts", "native_record_links", "back_office_files", "back_office_operations",
       "back_office_records", "back_office_models",
       "intake_tasks", "desktop_settings", "hub_items", "org_storage_connections", "org_policies",
