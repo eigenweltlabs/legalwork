@@ -883,6 +883,36 @@ export function backOfficeMatterProject(model: Pick<BackOfficeModel, "objects">,
   const sharing: BackOfficeSharing = { entries: [], follows: true };
   return { id, objectId: "projects", values, sharing };
 }
+/**
+ * What a change of a matter (`before` to `after`) does to its automatic project, the
+ * record under the matter's derived id, while `createProjects` is on: nothing once the
+ * project is `opened` (a project at the firm; in `local`, on this computer). Until then
+ * it takes the matter's new name while it has the one the matter had; and while it is
+ * as backOfficeMatterProject makes it (its name the matter's) it is archived with its matter,
+ * and restored with it when archived since the matter was. The caller checks that whoever
+ * changes the matter may edit the project. Null: nothing to change.
+ */
+export function backOfficeMatterProjectUpdate(model: Pick<BackOfficeModel, "objects">, before: Pick<BackOfficeRecord, "values" | "archivedAt">,
+  after: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "archivedAt" | "ownerId">, project: BackOfficeRecord, opened: boolean) {
+  const made = backOfficeMatterProject(model, after, project.id), projects = model.objects.find(object => object.id === "projects");
+  if (!made || !projects || opened || project.objectId !== "projects") return null;
+  const name = (record: Pick<BackOfficeRecord, "values">) => typeof record.values.name === "string" ? record.values.name : "";
+  const follows = name(project) === name(before);
+  const values: Record<string, BackOfficeValue> = follows && name(after) !== name(before) ? { name: name(after) } : {};
+  const { name: _project, ...kept } = project.values, { name: _made, ...fresh } = made.values;
+  const untouched = follows && project.ownerId === after.ownerId && !project.sourceId && canonicalBackOfficeAudit(kept) === canonicalBackOfficeAudit(fresh) &&
+    sameBackOfficeSharing(backOfficeSharing(project), made.sharing);
+  const since = before.archivedAt;
+  const archived = !since && after.archivedAt && untouched && !project.archivedAt ? true
+    : since && !after.archivedAt && untouched && project.archivedAt && project.archivedAt >= since ? false : undefined;
+  if (!Object.keys(values).length && archived === undefined) return null;
+  try {
+    validateBackOfficeValues(projects, { ...project.values, ...values });
+  } catch {
+    return null;
+  }
+  return { values, ...(archived === undefined ? {} : { archived }) };
+}
 /** Whether a model change changes a type's rule (firm admins only). */
 export function accessRulesChanged(previous: BackOfficeModel, candidate: BackOfficeModel) {
   return candidate.objects.some(object => {

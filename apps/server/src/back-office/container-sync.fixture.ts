@@ -309,10 +309,29 @@ async function run() {
   requests = await check("protocol 1 beside 2", all);
   assert.deepEqual(only(requests.get(third)).slice(0, 2).map(request => [request.protocol, request.changes, request.status]), [[2, 1, 400], [1, 1, 200]]);
   assert.equal(tim.store.raw(scope, named.id)?.values.name, "Neu (Max)");
+  // Its project, unopened, took the matter's new name at the firm.
+  assert.equal(tim.store.raw(scope, matterProjectId(named.id))?.values.name, "Neu (Max)");
   assert.equal(max.store.raw(scope, client.id)?.revision, mine.revision + 1);
   older.delete(third);
   Date.now = () => clock() + 75 * 60 * 60_000;
   await check("and back to 2", all);
+  // The matter archived and restored on the member's computer: its project goes and comes back with it, at the firm.
+  const automatic = matterProjectId(named.id);
+  const matterNow = () => current(named.id);
+  max.store.saveRecord(scope, await actorOf(max), { id: named.id, objectId: "matters", revision: matterNow().revision, values: {}, archived: true });
+  await check("archived with its matter", all);
+  assert.ok(tim.store.raw(scope, automatic)?.archivedAt);
+  max.store.saveRecord(scope, await actorOf(max), { id: named.id, objectId: "matters", revision: matterNow().revision, values: {}, archived: false });
+  await check("restored with its matter", all);
+  assert.equal(tim.store.raw(scope, automatic)?.archivedAt, null);
+  // Renamed by hand on the third's computer: the matter's next name stays the matter's.
+  const renamed = tim.store.raw(scope, automatic);
+  assert.ok(renamed);
+  tim.store.saveRecord(scope, await actorOf(tim), { id: automatic, objectId: "projects", revision: renamed.revision, values: { name: "Neu (Tim)" } });
+  await check("its project renamed by hand", all);
+  max.store.saveRecord(scope, await actorOf(max), { id: named.id, objectId: "matters", revision: matterNow().revision, values: { name: "Neu (wieder Max)" } });
+  await check("the matter renamed again", all);
+  assert.equal(max.store.raw(scope, automatic)?.values.name, "Neu (Tim)");
 
   // The firm set back to an earlier state, and then a new, empty copy of its data: the desktops keep
   // everything (records made since, a newer model, a waiting change) and put it back, each once.

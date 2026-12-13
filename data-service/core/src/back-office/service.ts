@@ -22,6 +22,7 @@ import {
   accessRulesChanged,
   createProjectsChanged,
   backOfficeMatterProject,
+  backOfficeMatterProjectUpdate,
   backOfficeAccessRule,
   backOfficeNewSharing,
   backOfficeMayLink,
@@ -528,15 +529,31 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
           if (index < 0) records.push(record);
           else records[index] = record;
           // A new matter gets its project with it (matter-projects.ts), unless that record is here or on its way.
+          const inBatch = (id: string) => input.changes.some((other) => other.kind === "record" && z.object({ id: z.string() }).safeParse(other.data).data?.id === id);
           const project = existing ? null : backOfficeMatterProject(model, record, matterProjectId(record.id));
-          if (project && !records.some((item) => item.id === project.id) &&
-              !input.changes.some((other) => other.kind === "record" && z.object({ id: z.string() }).safeParse(other.data).data?.id === project.id) &&
+          if (project && !records.some((item) => item.id === project.id) && !inBatch(project.id) &&
               !(await recordsById(tx, caller.orgId, [project.id])).length) {
             const automatic = withBackOfficeSharing(BackOfficeRecordSchema.parse({ ...project, revision: 1, schemaRevision: model.revision,
               access: "members", members: [], ownerId: record.ownerId, createdAt: now, updatedAt: now, archivedAt: null }), project.sharing);
             await tx.insert(backOfficeRecords).values({ orgId: caller.orgId, id: automatic.id, objectId: automatic.objectId, data: automatic,
               revision: automatic.revision, seq: cursor + 1 }).onConflictDoNothing();
             records.push(automatic);
+          }
+          // Until someone opens it (a project here), it follows its matter's name and archive (backOfficeMatterProjectUpdate),
+          // as a change of whoever changed the matter, unless the batch changes it too.
+          const automaticId = existing && record.objectId === "matters" ? matterProjectId(record.id) : null;
+          const automatic = automaticId && !inBatch(automaticId) ? records.find((item) => item.id === automaticId) ?? (await recordsById(tx, caller.orgId, [automaticId]))[0] : undefined;
+          const opened = async (id: string) => (await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.orgId, caller.orgId), eq(projects.id, id))).limit(1)).length > 0;
+          const update = existing && automatic && backOfficeRoleAllows(directoryRole(automatic, records, actor, model), "edit") &&
+            backOfficeMatterProjectUpdate(model, existing, record, automatic, await opened(automatic.id));
+          if (automatic && update) {
+            const next = BackOfficeRecordSchema.parse({ ...automatic, values: { ...automatic.values, ...update.values }, revision: automatic.revision + 1,
+              schemaRevision: model.revision, updatedAt: now, archivedAt: update.archived === undefined ? automatic.archivedAt : update.archived ? record.archivedAt : null });
+            await tx.update(backOfficeRecords).set({ data: next, revision: next.revision, seq: cursor + 1 })
+              .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, next.id)));
+            const at = records.findIndex((item) => item.id === next.id);
+            if (at < 0) records.push(next);
+            else records[at] = next;
           }
         } else {
           requirePermission(

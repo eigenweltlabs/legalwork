@@ -1665,7 +1665,10 @@ describe("Back Office access at the firm", () => {
     // Who reads the matter reads the project and may edit it; who cannot never sees it.
     expect(await served(thirdToken)).toContain(project.id);
     expect(await served(adminToken)).not.toContain(project.id);
-    await saved(thirdToken, edit(project, { values: { name: "Von Tim" } }));
+    // It took the matter's new name.
+    const renamed = (await projectsOf(first.id))[0];
+    expect(renamed.values.name).toBe("Meyer ./. Schulz u. a.");
+    await saved(thirdToken, edit(renamed, { values: { name: "Von Tim" } }));
     // Its owner turning following off makes it theirs alone, and on again the matter's.
     let current = (await projectsOf(first.id))[0];
     current = await saved(memberToken, edit(current, { sharing: { entries: [], follows: false } }, ["sharing"]));
@@ -1694,6 +1697,84 @@ describe("Back Office access at the firm", () => {
     for (const response of both) expect(response.status, await response.clone().text()).toBeLessThan(300);
     expect((await Promise.all(both.map((response) => response.json()))).map((body) => body.project.id)).toEqual([twice, twice]);
     expect((await (await call("GET", `/api/projects/${twice}`, memberToken)).json()).project).toMatchObject({ ownerUserId: member, role: "owner" });
+  });
+
+  it("names a matter's project as the matter and archives and restores it with the matter until someone opens or changes it", async () => {
+    plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }],
+      members: [...directory().members, { userId: third, role: "org:member" }] };
+    await ensureConnected();
+    await pollOnce();
+    const [adminToken, memberToken, thirdToken] = await Promise.all([token(admin), token(member), token(third)]);
+    await sync(memberToken);
+    const switched = (on: boolean) => ({ ...model, objects: model.objects.map((object) => object.id === "matters" ? { ...object, createProjects: on } : object) });
+    expect((await sync(adminToken, [modelChange(switched(true))])).conflicts).toEqual([]);
+    resetIntakeRateLimits();
+    const team: Sharing = { entries: [{ kind: "user", id: third, role: "edit" }], follows: false };
+    const matter = () => saved(memberToken, create("matters", { name: "Untitled" }, { access: "members", sharing: team }));
+    const current = async (id: string) => {
+      const found = (await sync(memberToken)).records.find((row) => row.id === id);
+      if (!found) throw new Error(`${id} is not served`);
+      return found;
+    };
+    const change = async (bearer: string, id: string, values: Record["values"], archivedAt?: string | null) => {
+      resetIntakeRateLimits();
+      return saved(bearer, edit(await current(id), archivedAt === undefined ? { values } : { values, archivedAt }, archivedAt === undefined ? [] : ["archive"]));
+    };
+    const project = (id: string) => current(matterProjectId(id));
+    const at = () => new Date().toISOString();
+
+    // Created as "Untitled" (the app's Create), then named, by its owner or a colleague: the project takes each name.
+    const first = await matter();
+    expect((await project(first.id)).values.name).toBe("Untitled");
+    await change(memberToken, first.id, { name: "Meyer ./. Schulz" });
+    expect((await project(first.id)).values.name).toBe("Meyer ./. Schulz");
+    await change(thirdToken, first.id, { name: "Meyer ./. Schulz u. a." });
+    expect((await project(first.id)).values.name).toBe("Meyer ./. Schulz u. a.");
+    // Archived with its matter, and restored with it.
+    await change(memberToken, first.id, {}, at());
+    expect((await project(first.id)).archivedAt).toBe((await current(first.id)).archivedAt);
+    await change(memberToken, first.id, {}, null);
+    expect((await project(first.id)).archivedAt).toBeNull();
+
+    // Renamed by hand: it keeps its name, and stays when its matter is archived.
+    const named = await matter();
+    await change(memberToken, matterProjectId(named.id), { name: "Eigener Name" });
+    await change(memberToken, named.id, { name: "Akte" });
+    expect((await project(named.id)).values.name).toBe("Eigener Name");
+    await change(memberToken, named.id, {}, at());
+    expect((await project(named.id)).archivedAt).toBeNull();
+
+    // Opened (a project at the firm now): it keeps its name and stays.
+    const opened = await matter();
+    resetIntakeRateLimits();
+    const scope = { documents: false, notes: true, tasks: true, recordings: false, metadata: true, reviews: true, calendar: true };
+    expect((await call("POST", "/api/projects", thirdToken, { id: matterProjectId(opened.id), name: "Untitled", scope, access: "members", memberIds: [], layout: 2 })).status).toBe(201);
+    await change(memberToken, opened.id, { name: "Geöffnet" });
+    expect((await project(opened.id)).values.name).toBe("Untitled");
+    await change(memberToken, opened.id, {}, at());
+    expect((await project(opened.id)).archivedAt).toBeNull();
+
+    // Archived by hand before its matter: it stays archived when the matter is restored.
+    const before = await matter();
+    await change(memberToken, matterProjectId(before.id), {}, "2020-01-01T00:00:00.000Z");
+    await change(memberToken, before.id, {}, at());
+    await change(memberToken, before.id, {}, null);
+    expect((await project(before.id)).archivedAt).toBe("2020-01-01T00:00:00.000Z");
+
+    // Its following turned off by its owner: the colleague renaming the matter may not edit it, so it keeps its name.
+    const closed = await matter();
+    resetIntakeRateLimits();
+    await saved(memberToken, edit(await project(closed.id), { sharing: { entries: [], follows: false } }, ["sharing"]));
+    await change(thirdToken, closed.id, { name: "Von Tim" });
+    expect((await project(closed.id)).values.name).toBe("Untitled");
+
+    // Switched off: nothing follows.
+    const off = await matter();
+    resetIntakeRateLimits();
+    expect((await sync(adminToken, [modelChange(switched(false))])).conflicts).toEqual([]);
+    await change(memberToken, off.id, { name: "Aus" });
+    await change(memberToken, off.id, {}, at());
+    expect(await project(off.id)).toMatchObject({ archivedAt: null, values: { name: "Untitled" } });
   });
 
   it("keeps the named owner of a record put back by a colleague (a restored firm) as its manager; the sender owns it", async () => {
