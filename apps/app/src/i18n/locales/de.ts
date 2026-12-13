@@ -9161,6 +9161,8 @@ const de = {
   "tasks.sync_status_error": "Abgleich fehlgeschlagen: {error}",
   "tasks.sync_unavailable": "Der Abgleich ist vorübergehend nicht verfügbar.",
   "tasks.sync_unavailable_detail": "Ihre Aufgaben und Änderungen sind auf diesem Gerät sicher und werden abgeglichen, sobald die Verbindung wieder da ist.",
+  "tasks.paused_server_update": "Der Server Ihrer Kanzlei braucht ein Update, bevor Aufgaben geteilt werden können. Bis dahin bleiben Ihre Aufgaben auf diesem Computer.",
+  "tasks.paused_unavailable": "Aufgaben mit Ihrer Kanzlei zu teilen ist gerade nicht möglich. Ihre Aufgaben bleiben auf diesem Computer.",
   "tasks.field_sync": "Abgleich",
   "tasks.due_overdue": "Überfällig",
   "tasks.due_today": "Heute fällig",

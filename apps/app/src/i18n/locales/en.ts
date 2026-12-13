@@ -8814,6 +8814,8 @@ export default {
   "tasks.sync_status_error": "Sync failed: {error}",
   "tasks.sync_unavailable": "Sync is temporarily unavailable.",
   "tasks.sync_unavailable_detail": "Your tasks and changes are safe on this device and will sync when the connection returns.",
+  "tasks.paused_server_update": "Your firm's server needs an update before tasks can be shared. Until then your tasks stay on this computer.",
+  "tasks.paused_unavailable": "Sharing tasks with your firm is not available at the moment. Your tasks stay on this computer.",
   "tasks.field_sync": "Sync",
   "tasks.due_overdue": "Overdue",
   "tasks.due_today": "Due today",
