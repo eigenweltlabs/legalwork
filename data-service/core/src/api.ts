@@ -180,7 +180,11 @@ export async function removeMemberFromFirmData(orgId: string, userId: string): P
     );
 }
 
-/** What goes with a firm that leaves: storage settings, policies, project documents, notes and reviews, Legal storage's contents. */
+/**
+ * What goes with a firm that leaves: storage settings, policies, project documents, the notes and reviews of the
+ * old item sync, Legal storage's contents. Not Back Office: since template 12 a project's notes and reviews are its
+ * records and record files, which this does not erase (CHANGELOG, "a firm that leaves").
+ */
 export async function eraseFirmData(orgId: string): Promise<void> {
   await db.delete(orgStorageConnections).where(eq(orgStorageConnections.orgId, orgId));
   // With its history and encrypted secrets (cascade).
