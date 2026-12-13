@@ -5,8 +5,7 @@ import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
 import { requireBackOfficePrincipal } from "./accounts.js";
 import type { backOfficeAccess } from "./access.js";
-import { TimesheetStateSchema, type TimesheetWindow } from "./timesheet-schema.js";
-import { timesheetWindowQuery } from "./timesheet-data.js";
+import { TimesheetStateSchema, timesheetWindowQuery, type TimesheetWindow } from "./timesheet-schema.js";
 
 type Access = Awaited<ReturnType<typeof backOfficeAccess>>;
 

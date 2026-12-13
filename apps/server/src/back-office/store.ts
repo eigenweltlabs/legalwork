@@ -95,6 +95,7 @@ CREATE INDEX IF NOT EXISTS bo_timesheets_kind_date ON bo_timesheets(scope,json_e
 CREATE INDEX IF NOT EXISTS bo_timesheets_invoice_number ON bo_timesheets(scope,json_extract(data,'$.value.number')) WHERE json_extract(data,'$.kind')='invoice';
 CREATE INDEX IF NOT EXISTS bo_timesheets_suggestion ON bo_timesheets(scope,json_extract(data,'$.value.authorId'),json_extract(data,'$.value.proposalDigest'));
 CREATE INDEX IF NOT EXISTS bo_timesheets_delegated ON bo_timesheets(scope,json_extract(data,'$.value.authorId')) WHERE json_extract(data,'$.kind')='entry' AND json_extract(data,'$.value.authorId')<>json_extract(data,'$.value.workerId');
+CREATE INDEX IF NOT EXISTS bo_timesheets_group ON bo_timesheets(scope,json_extract(data,'$.value.groupId')) WHERE json_extract(data,'$.kind')='entry';
 INSERT OR IGNORE INTO bo_migrations VALUES(7,datetime('now'));
 CREATE TABLE IF NOT EXISTS bo_views (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, error TEXT);

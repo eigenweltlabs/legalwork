@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import type { TimeDraft, TimesheetCommand, TimesheetState, TimesheetWindow, TimeEntry } from "@legalwork/types/timesheet";
+import { timesheetInWindow as cut, timesheetWindowQuery, type TimeDraft, type TimesheetCommand, type TimesheetWindow, type TimeEntry } from "@legalwork/types/timesheet";
 import { openSqlite, type SqlValue } from "../runtime-db.js";
 import { BackOfficeStore } from "./store.js";
 import { commandTimesheet } from "./timesheet.js";
 import { prepareInvoice } from "./timesheet-invoice.test-support.js";
-import { readTimesheet, timesheetWindow, timesheetWindowQuery, writeTimeDocument } from "./timesheet-data.js";
+import { readTimesheet, timesheetWindow, writeTimeDocument } from "./timesheet-data.js";
 import type { BackOfficeActor } from "./schema.js";
 
 const owner = { userId: "alice", edit: true, finance: true, model: true },
@@ -36,16 +36,6 @@ async function fixture(reviewerId?: string) {
     run(actor, { type: "create", requestId: randomUUID(), entry: draft(date, extra), workerIds })
       .entries.filter(entry => entry.date === date).at(-1)!;
   return { store, create, run, record, client, client2, matter, matter2 };
-}
-
-/** What the whole timesheet answers, cut to a window as the windowed read must answer it. */
-function cut(state: TimesheetState, window: TimesheetWindow) {
-  const inside = (e: Pick<TimeEntry, "date" | "workerId" | "matterId">) => (!window.from || e.date >= window.from) &&
-    (!window.to || e.date <= window.to) && (!window.workerIds || window.workerIds.includes(e.workerId)) &&
-    (!window.matterIds || window.matterIds.includes(e.matterId));
-  const entries = state.entries.filter(inside), ids = new Set(entries.map(entry => entry.id));
-  return { ...state, entries, delegatedEntries: state.delegatedEntries?.filter(inside),
-    adjustments: state.adjustments?.filter(adjustment => ids.has(adjustment.entryId)) };
 }
 
 test("a windowed read answers what the whole read answers for its entries, edges, time zones and archived records included", async () => {
@@ -105,7 +95,8 @@ test("a timesheet without entries reads the same with and without a window", asy
   for (const actor of [owner, ben]) {
     const whole = readTimesheet(store, "local", actor, people);
     expect(whole.entries).toEqual([]);
-    expect(readTimesheet(store, "local", actor, people, [], false, undefined, { from: "2026-03-01", to: "2026-03-31" })).toEqual(whole);
+    const window = { from: "2026-03-01", to: "2026-03-31" };
+    expect(readTimesheet(store, "local", actor, people, [], false, undefined, window)).toEqual({ ...whole, window });
   }
 });
 
@@ -138,6 +129,43 @@ test("a windowed read parses only its own entries and searches indexes", async (
   // The two entries of the week and the firm policy: nothing of the other 300 days.
   expect(week.rows).toBe(3);
   for (const { sql, params } of week.statements) {
+    const plan = store.db.all("EXPLAIN QUERY PLAN " + sql, params).map(row => String(row.detail));
+    expect(plan.some(detail => /^SCAN (bo_timesheets|t)\b/.test(detail)), plan.join(" | ")).toBe(false);
+  }
+});
+
+test("a read of bookings answers their entries on any date, from the group and suggestion indexes", async () => {
+  const { store, run, record, client, matter } = await fixture();
+  const entry = (date: string): TimeDraft => ({ date, clientId: client.id, matterId: matter.id, activity: "RES",
+    narrative: "Booked " + date, workedMinutes: 17, billable: true, billableMinutes: 20 });
+  // A suggestion of 10 March booked on 5 March, a booking for two people, and 200 entries that are not asked for.
+  const proposal = randomUUID(), digest = "a".repeat(64), group = randomUUID();
+  run(owner, { type: "create", requestId: proposal, source: "suggestion", proposalDigest: digest, entry: entry("2026-03-05") });
+  run(owner, { type: "create", requestId: group, entry: entry("2026-04-01"), workerIds: [owner.userId, ben.userId] });
+  for (let day = 1; day <= 200; day++) record(owner, new Date(Date.UTC(2025, 0, day)).toISOString().slice(0, 10));
+  const windows: TimesheetWindow[] = [
+    { groupIds: [proposal, group, randomUUID()] },
+    { proposalDigests: [digest, "b".repeat(64)] },
+    { groupIds: [group], proposalDigests: [digest] },
+    { groupIds: [group], workerIds: [ben.userId] },
+  ];
+  for (const actor of [owner, ben]) for (const window of windows)
+    expect(readTimesheet(store, "local", actor, people, [], false, undefined, window)).toEqual(cut(readTimesheet(store, "local", actor, people), window));
+  const reads: { sql: string; params: SqlValue[]; rows: number }[] = [];
+  const all = store.db.all;
+  store.db.all = (sql, params = []) => {
+    const rows = all(sql, params);
+    if (sql.includes("bo_timesheets")) reads.push({ sql, params, rows: rows.length });
+    return rows;
+  };
+  const booked = readTimesheet(store, "local", owner, people, [], false, undefined, windows[2]);
+  store.db.all = all;
+  expect(booked.entries.map(item => [item.date, item.groupId])).toEqual(expect.arrayContaining([["2026-03-05", proposal], ["2026-04-01", group]]));
+  expect(booked.entries).toHaveLength(2);
+  expect(booked.delegatedEntries?.map(item => item.workerId)).toEqual([ben.userId]);
+  // The three booked entries (the one for another person again, as booked for others) and the firm policy.
+  expect(reads.reduce((sum, item) => sum + item.rows, 0)).toBe(5);
+  for (const { sql, params } of reads) {
     const plan = store.db.all("EXPLAIN QUERY PLAN " + sql, params).map(row => String(row.detail));
     expect(plan.some(detail => /^SCAN (bo_timesheets|t)\b/.test(detail)), plan.join(" | ")).toBe(false);
   }
@@ -183,7 +211,7 @@ test("local invoice numbers stay unique and follow the highest issued or recorde
 });
 
 test("window parameters are written and read as the firm takes them", () => {
-  const window = { from: "2026-03-01", to: "2026-03-31", workerIds: ["alice", "ben"], matterIds: ["m1"] };
+  const window = { from: "2026-03-01", to: "2026-03-31", workerIds: ["alice", "ben"], matterIds: ["m1"], groupIds: ["g1", "g2"], proposalDigests: ["c".repeat(64)] };
   const query = timesheetWindowQuery(window);
   expect(query.get("workerIds")).toBe("alice,ben");
   expect(timesheetWindow(query)).toEqual(window);
