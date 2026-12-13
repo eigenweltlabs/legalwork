@@ -12,8 +12,15 @@ import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import {
   BACK_OFFICE_FIRM_ONLY_FIELDS,
   BackOfficeChangeSchema,
+  BackOfficeFilesSchema,
   BackOfficeRecordSchema,
+  backOfficeItemShapeError,
+  backOfficeRecordLinks,
+  backOfficeRecordRole,
+  backOfficeRoleAllows,
+  canonicalBackOfficeAudit,
   defaultBackOfficeModel,
+  withBackOfficeSharing,
   type BackOfficeModel,
   type BackOfficeRecord,
   type BackOfficeValue,
@@ -33,6 +40,8 @@ export const FIRM_ORG = "org_kanzlei";
 
 type Note = { id: string; body: string; source: "member" | "agent"; authorUserId: string; authorName: string | null; authorEmail: null; createdAt: string };
 type Attachment = { id: string; filename: string; contentType: string; size: number; bytes: Uint8Array };
+/** A project's notes, Tabular Reviews and earlier runs: their sharing is the firm's to derive (design D of step 8). */
+const PROJECT_ITEMS = ["notes", "reviews", "reviewRuns"];
 
 export class FakeFirm {
   model: BackOfficeModel = defaultBackOfficeModel();
@@ -42,7 +51,11 @@ export class FakeFirm {
   readonly submissions = new Map<string, unknown>();
   /** Record files (an entry's iCal file) by id, uploaded through the record file routes. */
   readonly files = new Map<string, Uint8Array>();
+  /** Record files read, by id. */
+  readonly fileReads: string[] = [];
   readonly members: { userId: string; name: string; email: null; role: string }[] = [];
+  /** The projects' switches for their notes and reviews (`projects.scope` at the firm); a project without an entry shares neither. */
+  readonly projectScopes = new Map<string, { notes: boolean; reviews: boolean }>();
   /** Requests to the record part routes, as `METHOD path`. */
   readonly partRequests: string[] = [];
   cursor = 1;
@@ -104,13 +117,51 @@ export class FakeFirm {
     return files.find((item) => item.id === file.id)!;
   }
 
+  /** A member's role on a record, as the firm decides it (a project's items follow their project). */
+  private role(record: BackOfficeRecord, userId: string) {
+    return backOfficeRecordRole(record, { userId, model: false, edit: true, finance: false }, this.model, {
+      record: (id) => this.records.get(id),
+      linking: (objectId, fieldId, id) => [...this.records.values()].filter((other) => backOfficeRecordLinks(other, objectId, fieldId, id)),
+    });
+  }
+
+  /** Whether a project shares its items of `objectId`: the switch, on a project the firm has. */
+  private itemsShared(projectId: unknown, objectId: string) {
+    const project = typeof projectId === "string" ? this.records.get(projectId) : undefined;
+    const scope = typeof projectId === "string" ? this.projectScopes.get(projectId) : undefined;
+    return Boolean(project && !project.archivedAt && (objectId === "notes" ? scope?.notes : scope?.reviews));
+  }
+
+  /** A project's switches changed: its items' sharing is derived again, each a new revision. */
+  shareProject(projectId: string, scope: { notes: boolean; reviews: boolean }) {
+    this.projectScopes.set(projectId, scope);
+    for (const record of [...this.records.values()]) {
+      if (!PROJECT_ITEMS.includes(record.objectId) || record.values.project !== projectId) continue;
+      this.write(record.id, record.objectId, {}, withBackOfficeSharing(record, { entries: [], follows: this.itemsShared(projectId, record.objectId) }));
+    }
+  }
+
+  /** Why the firm refuses a change of a project's item (null: it takes it); the firm's own messages come with its package. */
+  private itemRefusal(change: BackOfficeRecord, current: BackOfficeRecord | undefined, userId: string): string | null {
+    // A change sends what it changes: the record it makes is checked.
+    const record = { ...change, values: { ...current?.values, ...change.values } };
+    const shape = backOfficeItemShapeError(record);
+    if (shape) return shape;
+    if (current && current.values.project !== record.values.project) return "An item stays in its project.";
+    const project = this.records.get(String(record.values.project));
+    if (!project || !backOfficeRoleAllows(this.role(current ?? project, userId), "edit")) return "This project is shared with you to view only.";
+    if (record.objectId === "reviewRuns" && current && canonicalBackOfficeAudit(current.values) !== canonicalBackOfficeAudit(record.values)) return "An earlier run is kept as it was made.";
+    return null;
+  }
+
   /** As the firm decides it, simply: a record not following its project and shared with nobody is its owner's. */
   private visible(record: BackOfficeRecord, userId: string) {
+    if (PROJECT_ITEMS.includes(record.objectId)) return this.role(record, userId) !== null;
     const sharing = record.sharing;
     return !sharing || sharing.follows || record.ownerId === userId || sharing.entries.some((entry) => entry.kind !== "user" || entry.id === userId);
   }
 
-  private takeChanges(changes: unknown[]) {
+  private takeChanges(changes: unknown[], userId: string) {
     const accepted: string[] = [], conflicts: { id: string; message: string }[] = [];
     for (const raw of changes) {
       const change = BackOfficeChangeSchema.parse(raw);
@@ -118,19 +169,27 @@ export class FakeFirm {
         accepted.push(change.id);
         continue;
       }
-      const record = BackOfficeRecordSchema.parse(change.data);
-      const current = this.records.get(record.id);
+      const parsed = BackOfficeRecordSchema.parse(change.data);
+      const current = this.records.get(parsed.id);
       if ((current?.revision ?? 0) !== change.baseRevision) {
         conflicts.push({ id: change.id, message: "The record changed on another device." });
         continue;
       }
       // As the real firm: only it writes the firm-only fields (a new task's are empty).
-      const firmOnly = (BACK_OFFICE_FIRM_ONLY_FIELDS[record.objectId] ?? []).find((id) => (current ? change.changedFields?.includes(id) : true) &&
-        (record.values[id] ?? null) !== (current?.values[id] ?? null));
+      const firmOnly = (BACK_OFFICE_FIRM_ONLY_FIELDS[parsed.objectId] ?? []).find((id) => (current ? change.changedFields?.includes(id) : true) &&
+        (parsed.values[id] ?? null) !== (current?.values[id] ?? null));
       if (firmOnly) {
         conflicts.push({ id: change.id, message: `Only the firm writes a task's ${firmOnly}. Send the change without them.` });
         continue;
       }
+      const item = PROJECT_ITEMS.includes(parsed.objectId);
+      const refusal = item ? this.itemRefusal(parsed, current, userId) : null;
+      if (refusal) {
+        conflicts.push({ id: change.id, message: refusal });
+        continue;
+      }
+      // Its sharing is derived, whatever was sent.
+      const record = item ? withBackOfficeSharing(parsed, { entries: [], follows: this.itemsShared(current?.values.project ?? parsed.values.project, parsed.objectId) }) : parsed;
       this.write(record.id, record.objectId, record.values, { ...record, values: record.values });
       accepted.push(change.id);
     }
@@ -146,14 +205,17 @@ export class FakeFirm {
     if (path === "/api/back-office") {
       const body = JSON.parse(String(init?.body));
       if (body.protocol === 2) return Response.json({ code: "invalid_request", message: "Protocol 1 only." }, { status: 400 });
-      const { accepted, conflicts } = this.takeChanges(body.changes ?? []);
+      const { accepted, conflicts } = this.takeChanges(body.changes ?? [], userId);
       return Response.json({ protocol: 1, model: this.model, records: [...this.records.values()].filter((record) => this.visible(record, userId)), views: [], cursor: this.cursor, accepted, conflicts });
     }
     if (path === "/api/back-office/files") {
-      const body = z.object({ action: z.string(), id: z.string().optional(), file: z.object({ id: z.string() }).optional() }).parse(JSON.parse(String(init?.body)));
+      const body = z.object({ action: z.string(), id: z.string().optional(), recordId: z.string().optional(), file: z.object({ id: z.string() }).optional() }).parse(JSON.parse(String(init?.body)));
       const id = body.file?.id ?? body.id ?? "";
       if (body.action === "prepare") return Response.json({ uploaded: this.files.has(id), url: `${FIRM_URL}/files/${id}` });
-      if (body.action === "download") return this.files.has(id) ? Response.json({ url: `${FIRM_URL}/files/${id}` }) : Response.json({ code: "not_found" }, { status: 404 });
+      // A file is read by who reads its record, and only one the record holds.
+      const record = this.records.get(body.recordId ?? "");
+      const held = record && this.visible(record, userId) && Object.values(record.values).some((value) => BackOfficeFilesSchema.safeParse(value).data?.some((file) => file.id === id));
+      if (body.action === "download") return this.files.has(id) && held ? Response.json({ url: `${FIRM_URL}/files/${id}` }) : Response.json({ code: "not_found" }, { status: 404 });
       return Response.json({});
     }
     const file = path.match(/^\/files\/([^/]+)$/);
@@ -161,7 +223,10 @@ export class FakeFirm {
       this.files.set(file[1], new Uint8Array(await new Response(init?.body ?? null).arrayBuffer()));
       return new Response(null, { status: 200 });
     }
-    if (file) return new Response(this.files.get(file[1])?.slice() ?? null, { status: this.files.has(file[1]) ? 200 : 404 });
+    if (file) {
+      this.fileReads.push(file[1]);
+      return new Response(this.files.get(file[1])?.slice() ?? null, { status: this.files.has(file[1]) ? 200 : 404 });
+    }
     const part = path.match(/^\/api\/back-office\/records\/([^/]+)\/(notes|attachments|intake)(?:\/([^/]+))?$/);
     if (!part) return new Response(null, { status: 404 });
     this.partRequests.push(`${method} ${path}`);
