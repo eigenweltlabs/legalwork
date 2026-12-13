@@ -44,6 +44,7 @@ import {
   type BackOfficeActor,
   type BackOfficeModel,
   type BackOfficeRecord,
+  type BackOfficeSharing,
 } from "../contract/index.ts";
 import { accessRecords, readSyncPage, recordsById } from "./sync-page.ts";
 import { syncProjection, supportsLegacyField, viewUsesOrderedLists } from "./sync-compatibility.ts";
@@ -63,6 +64,7 @@ import { matterProjectId } from "./matter-projects.ts";
 import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
+import { currentMemberRole } from "../host/index.ts";
 
 export async function directoryActor(
   caller: DataCaller,
@@ -131,6 +133,12 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
       .where(eq(backOfficeModels.orgId, caller.orgId))
       .for("update");
     const previousModel = BackOfficeModelSchema.parse(root.model);
+    const members = new Map<string, Promise<string | null>>();
+    const memberOf = async (userId: string) => {
+      const role = members.get(userId) ?? currentMemberRole(caller.orgId, userId);
+      members.set(userId, role);
+      return (await role) !== null;
+    };
     // Who reads what before this batch, where it may change (access-changes.ts).
     const access = trackAccess(tx, caller.orgId);
     let model = upgradeBackOfficeModel(previousModel),
@@ -346,8 +354,15 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
           // of those replaces the entries; a new record of theirs at the default gets its type's rule.
           const legacyChange = existing && (existing.access !== candidate.access ||
             JSON.stringify(existing.members) !== JSON.stringify(candidate.members));
-          const sharing = candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
+          const sent = candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
             : candidate.access === "org" && !candidate.members.length ? backOfficeNewSharing(object) : backOfficeSharing(candidate));
+          // A new record naming another member as its owner (put back after a restore): the sender owns it,
+          // the named member manages it. Time entries keep their own owner rule (the timekeeper's).
+          const named = !existing && candidate.ownerId !== actor.userId && object.id !== "timeEntries" && sent &&
+            !sent.entries.some(entry => entry.kind === "user" && entry.id === candidate.ownerId && entry.role === "manage") &&
+            await memberOf(candidate.ownerId);
+          const manages: BackOfficeSharing["entries"][number] = { kind: "user", id: candidate.ownerId, role: "manage" };
+          const sharing = named && sent ? { ...sent, entries: [...sent.entries.filter(entry => !(entry.kind === "user" && entry.id === candidate.ownerId)), manages] } : sent;
           const sharingChanged = Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
           if (sharingChanged)
             requirePermission(backOfficeMayShare(role, caller.orgRole === "org:admin"), "Only people who manage this record, or firm administrators, may change its sharing.");

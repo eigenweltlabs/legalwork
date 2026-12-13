@@ -1696,6 +1696,41 @@ describe("Back Office access at the firm", () => {
     expect((await (await call("GET", `/api/projects/${twice}`, memberToken)).json()).project).toMatchObject({ ownerUserId: member, role: "owner" });
   });
 
+  it("keeps the named owner of a record put back by a colleague (a restored firm) as its manager; the sender owns it", async () => {
+    plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }],
+      members: [...directory().members, { userId: third, role: "org:member" }] };
+    await ensureConnected();
+    await pollOnce();
+    const [memberToken, thirdToken] = await Promise.all([token(member), token(third)]);
+    await sync(memberToken);
+    resetIntakeRateLimits();
+    // The member's matter, shared with the third to edit, as the third's computer still holds it.
+    const shared = await saved(thirdToken, create("matters", { name: "Zurück" }, { access: "members", members: [third],
+      sharing: { entries: [{ kind: "user", id: third, role: "edit" }], follows: false } }));
+    expect(shared).toMatchObject({ ownerId: third, access: "members", members: [third, member],
+      sharing: { entries: [{ kind: "user", id: third, role: "edit" }, { kind: "user", id: member, role: "manage" }], follows: false } });
+    expect(await served(memberToken)).toContain(shared.id);
+    const mine = (await sync(memberToken)).records.find((row) => row.id === shared.id);
+    if (!mine) throw new Error("The named owner reads it.");
+    expect((await saved(memberToken, edit(mine, { sharing: { entries: [{ kind: "user", id: third, role: "view" }, { kind: "user", id: member, role: "manage" }], follows: false } }, ["sharing"])))
+      .sharing?.entries).toEqual([{ kind: "user", id: third, role: "view" }, { kind: "user", id: member, role: "manage" }]);
+    // Named already as manager: left as sent.
+    const managed = await saved(thirdToken, create("clients", { name: "Verwaltet" }, { access: "members", sharing: { entries: [{ kind: "user", id: member, role: "manage" }], follows: false } }));
+    expect(managed.sharing?.entries).toEqual([{ kind: "user", id: member, role: "manage" }]);
+    // A private record of the member's is only on the member's computer: put back by them, it is theirs as before.
+    const own = await saved(memberToken, create("clients", { name: "Privat" }, { access: "members", sharing: { entries: [], follows: false } }));
+    expect(own).toMatchObject({ ownerId: member, access: "members", members: [], sharing: { entries: [], follows: false } });
+    expect(await served(thirdToken)).not.toContain(own.id);
+    resetIntakeRateLimits();
+    // Naming someone who is not a member of the firm: a plain record of the sender's.
+    const stranger = await saved(thirdToken, create("clients", { name: "Fremd" }, { ownerId: "user_gone", access: "members", sharing: { entries: [], follows: false } }));
+    expect(stranger).toMatchObject({ ownerId: third, access: "members", members: [], sharing: { entries: [], follows: false } });
+    // An ordinary create (an older desktop naming itself, no sharing) is unchanged.
+    const { sharing: _none, ...older } = create("clients", { name: "Älter" }, { ownerId: third }).data;
+    expect(await saved(thirdToken, { ...create("clients", {}), data: older })).toMatchObject({ ownerId: third, access: "org", members: [],
+      sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } });
+  });
+
   describe("by container (protocol 2)", () => {
     type Pulled = { records: number; removed: string[]; resets: string[]; accepted: string[]; conflicts: { id: string; message: string }[]; pages: number };
     /** A computer on protocol 2: what it holds, by container, and where. */
