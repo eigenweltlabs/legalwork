@@ -1236,6 +1236,9 @@ export class BackOfficeStore {
    */
   eraseRefusal(scope: string, actor: BackOfficeActor, record: BackOfficeRecord, projectShared: boolean): ApiError | null {
     const model = this.model(scope);
+    // Erased stays erased; in a firm's directory the firm says so.
+    if (scope === "local" && this.journal.holdsSigned(scope, [{ kind: "directory", id: `erase:${record.id}` }]))
+      return new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
     if (backOfficeHistoryMode(model, record.objectId) === "signed")
       return new ApiError(409, "back_office_erase", "Only a private record without signed history can be erased.");
     if (record.objectId === "projects")

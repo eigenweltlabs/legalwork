@@ -203,6 +203,7 @@ test("erase in this computer's directory leaves a tombstone, one signed entry wi
   expect(store.eraseRefusal("local", owner, task, false)).toBeNull();
   expect(store.eraseRefusal("local", { ...owner, userId: "someone" }, task, false)?.status).toBe(403);
   const erased = store.erase("local", owner, task.id);
+  expect(store.eraseRefusal("local", owner, store.raw("local", task.id) ?? task, false)?.message).toBe(BACK_OFFICE_ERASED);
   expect(erased).toMatchObject({ values: { name: "Erased" }, revision: task.revision + 2 });
   expect(erased.archivedAt).toBeTruthy();
   expect(store.versions("local", task.id).map(version => version.data)).toEqual([JSON.parse(String(store.db.get("SELECT data FROM bo_records WHERE id=?", [task.id])?.data))]);
