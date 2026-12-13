@@ -676,6 +676,7 @@ export const backOfficeRecordIndex = pgTable("back_office_record_index", {
   // The last change a computer fetches the record for: its write or a change of who may read it (migrations/0009).
   syncSeq: bigint("sync_seq", { mode: "number" }).notNull().default(0),
 }, t => [primaryKey({ columns: [t.orgId, t.recordId] }), indexedRecord(t), index("back_office_record_index_object").on(t.orgId, t.objectId),
+  index("back_office_record_index_object_record").on(t.orgId, t.objectId, t.recordId),
   index("back_office_record_index_owner").on(t.orgId, t.ownerId), index("back_office_record_index_container").on(t.orgId, t.container),
   index("back_office_record_index_sync").on(t.orgId, t.syncSeq, t.recordId), index("back_office_record_index_container_sync").on(t.orgId, t.container, t.syncSeq, t.recordId),
   ...rowSecurityPolicies("back_office_record_index")]).enableRLS();

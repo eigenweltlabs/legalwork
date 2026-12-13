@@ -72,7 +72,7 @@ export type GeneratedDirectory = { model: BackOfficeModel; records: BackOfficeRe
  * A directory of every type the query is asked for: shared with the firm, only with their owner,
  * with one person (to view or edit), with a group (nobody), following; archived ones; links to
  * records others may not read and (unless `firm`) to records that are not there. `firm`: what a
- * firm accepts from its members (links only to records the writer reads, no files, no time entries,
+ * firm accepts from its members (links only to active records the writer reads, no files, no time entries,
  * every owner's records sent by them).
  */
 export function generateDirectory(random: Random, base: BackOfficeModel, options: { firm?: boolean; users?: readonly string[]; scale?: number } = {}): GeneratedDirectory {
@@ -91,7 +91,7 @@ export function generateDirectory(random: Random, base: BackOfficeModel, options
   };
   /** Targets the record's owner reads (at the firm the writer must), or anything (and, on a computer, missing records). */
   const target = (objectId: string, owner: string) => {
-    const candidates = records.filter(record => record.objectId === objectId && (!options.firm || record.ownerId === owner || record.sharing?.entries.some(entry => entry.kind === "firm")));
+    const candidates = records.filter(record => record.objectId === objectId && (!options.firm || !record.archivedAt && (record.ownerId === owner || record.sharing?.entries.some(entry => entry.kind === "firm"))));
     return !options.firm && random() < 0.08 ? uuid(random) : candidates.length ? pick(random, candidates).id : undefined;
   };
   const add = (objectId: string, count: number, values: (owner: string) => Record<string, BackOfficeValue | undefined>) => {
@@ -114,8 +114,8 @@ export function generateDirectory(random: Random, base: BackOfficeModel, options
   add("clients", 15, owner => ({ name: name(), company: maybe(() => target("companies", owner)), person: maybe(() => target("people", owner)), clientNumber: maybe(() => pick(random, ["10", "9", "K-1"])) }));
   add("matters", 40, owner => ({
     name: name(), fileNumber: maybe(() => pick(random, ["2024/10", "2024/9", "A 1"])), clients: maybe(() => ids("clients", owner)),
-    status: maybe(() => pick(random, ["Open", "Closed", "Pending"])), leadLawyer: maybe(() => target("people", owner)), openedOn: maybe(() => pick(random, DATES)),
-    claimValue: maybe(() => ({ amountMinor: pick(random, [-500, 0, 125, 150, 1000]), currency: pick(random, ["EUR", "USD"]) })), tags: maybe(() => some(random, ["Kartell", "Arbeit", "IT"])),
+    status: maybe(() => pick(random, ["Intake", "Active", "Closed"])), leadLawyer: maybe(() => target("people", owner)), openedOn: maybe(() => pick(random, DATES)),
+    claimValue: maybe(() => ({ amountMinor: pick(random, [-500, 0, 125, 150, 1000]), currency: pick(random, ["EUR", "USD"]) })), tags: options.firm ? undefined : maybe(() => some(random, ["Kartell", "Arbeit", "IT"])),
   }));
   add("projects", 10, owner => ({ name: name(), matters: maybe(() => ids("matters", owner)), clients: maybe(() => ids("clients", owner)) }));
   if (!options.firm) add("timeEntries", 25, owner => ({ name: name(), matter: maybe(() => target("matters", owner)), recordedMinutes: maybe(() => pick(random, [15, 30, 90])),

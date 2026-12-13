@@ -163,6 +163,18 @@ export const BackOfficeValueSchema = z.union([
   }),
   z.null(),
 ]);
+/** An amount as LegalWork's table shows and sorts it (packages/types back-office-money.ts; the firm keeps hundredths). */
+type Money = { amountMinor: number; exactAmount?: { amountMinor: number; minorUnitScale: number } };
+export function backOfficeMajorAmount(value: Money): number {
+  return value.exactAmount ? value.exactAmount.amountMinor / value.exactAmount.minorUnitScale : value.amountMinor / 100;
+}
+export function compareBackOfficeMoney(left: Money, right: Money): number {
+  const leftScale = left.exactAmount?.minorUnitScale ?? 100, rightScale = right.exactAmount?.minorUnitScale ?? 100;
+  const leftMinor = left.exactAmount?.amountMinor ?? left.amountMinor, rightMinor = right.exactAmount?.amountMinor ?? right.amountMinor;
+  if (leftScale === rightScale) return leftMinor - rightMinor;
+  const difference = BigInt(leftMinor) * BigInt(rightScale) - BigInt(rightMinor) * BigInt(leftScale);
+  return difference < 0n ? -1 : Number(difference > 0n);
+}
 export const BackOfficeStoredRecordSchema = z.object({
   id: z.string().uuid(),
   objectId: identifier,

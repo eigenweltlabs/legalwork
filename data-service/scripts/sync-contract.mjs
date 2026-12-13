@@ -27,6 +27,7 @@ const COPIES = {
   "timesheet.ts": "back-office/timesheet-schema.ts",
   "timesheet-invoice-draft.ts": "back-office/timesheet-invoice-draft.ts",
   "project-reference-filters.ts": "contract/project-reference-filters.ts",
+  "back-office-query.ts": "contract/back-office-query.ts",
 };
 
 /** packages/types file → the data service's own side of it. */

@@ -2095,7 +2095,8 @@ describe("Back Office access at the firm", () => {
       }
     });
 
-    it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
+    /** A fixture of apps/server run against the data service over HTTP, as LegalWork reaches it, with records and directory sync on for all three. */
+    const runFixture = async (file: string, settings: { [key: string]: unknown } = {}) => {
       const tokens = await withThird();
       const browser = await token(admin, { via: "browser" });
       const { revision } = await json<{ revision: number }>(await call("GET", "/api/org-policy", browser));
@@ -2151,13 +2152,21 @@ describe("Back Office access at the firm", () => {
       const address = served.address();
       try {
         if (!address || typeof address === "string") throw new Error("not listening");
-        const fixture = fileURLToPath(new URL("../../../../apps/server/src/back-office/container-sync.fixture.ts", import.meta.url));
+        const fixture = fileURLToPath(new URL(`../../../../apps/server/src/back-office/${file}`, import.meta.url));
         const child = spawn(process.env.BUN ?? "bun", [fixture], { cwd: fileURLToPath(new URL("../../../../apps/server", import.meta.url)), stdio: ["pipe", "inherit", "inherit"] });
-        child.stdin.end(JSON.stringify({ url: `http://127.0.0.1:${address.port}`, orgId, admin, member, third, tokens: Object.fromEntries(everyone.map((user, index) => [user, tokens[index]])) }));
+        child.stdin.end(JSON.stringify({ url: `http://127.0.0.1:${address.port}`, orgId, admin, member, third, tokens: Object.fromEntries(everyone.map((user, index) => [user, tokens[index]])), ...settings }));
         expect(await new Promise((resolve) => child.on("exit", resolve))).toBe(0);
       } finally {
         await new Promise((resolve) => served.close(resolve));
       }
+    };
+
+    it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
+      await runFixture("container-sync.fixture.ts");
+    }, 600_000);
+
+    it("answers the record query, page by page, as LegalWork's table shows what the firm serves each member (apps/server record-query.fixture.ts)", async () => {
+      await runFixture("record-query.fixture.ts", { seeds: 4 });
     }, 600_000);
   });
 });
