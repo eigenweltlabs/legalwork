@@ -121,7 +121,7 @@ const PUT_BACK_TRIES = 3;
 type Rebase = z.infer<typeof RebaseSchema>;
 const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
 /** A project's content: their stores move them between directories. */
-export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns"];
+export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"];
 /** Who writes these records is the record's to decide (a project's sharing; a project's content: any member), not the directory edit role. */
 const MEMBER_WRITTEN = ["projects", ...PROJECT_CONTENT_TYPES];
 export const BACK_OFFICE_REBASE_NOTICE = "Your firm's server holds another copy of the directory. What it lacks is kept on this computer and put back.";

@@ -7,7 +7,7 @@ export * from "./back-office-money.js";
 export { z } from "zod";
 
 export const BACK_OFFICE_PROTOCOL = 1;
-export const BACK_OFFICE_TEMPLATE = 12;
+export const BACK_OFFICE_TEMPLATE = 13;
 export const DEFAULT_INTERNAL_PERSON_TYPES = ["Partner", "Counsel", "Associate", "Assistant", "Operations", "Freelancer", "Other team member"];
 const identifier = z
   .string()
@@ -364,6 +364,8 @@ const FIXED_OPTIONS: Readonly<Record<string, Readonly<Record<string, readonly st
   },
   // A Tabular Review's status (draft, running, complete, needs_review, cancelled, interrupted), as users read it.
   reviews: { status: ["Draft", "Running", "Complete", "Needs review", "Cancelled", "Interrupted"] },
+  // Where a project's shared folder is: in the firm's Legal storage or in a cloud storage.
+  folderConnections: { kind: ["Legal storage", "Cloud storage"] },
 };
 /** A table's entry for a type or field id (never one the prototype has: ids like `constructor` are valid). */
 function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
@@ -384,6 +386,7 @@ const TEXT_LIMITS: Readonly<Record<string, Readonly<Record<string, number>>>> = 
   notes: { name: 255, body: 16_000, itemKey: 255 },
   reviews: { name: 180 },
   reviewRuns: { name: 180 },
+  folderConnections: { name: 255 },
 };
 /** Text fields holding a calendar value (a day, a time with its offset, or a floating local time). */
 const CALENDAR_VALUES: Readonly<Record<string, readonly string[]>> = { calendarEntries: ["start", "end"] };
@@ -414,7 +417,10 @@ export const backOfficeTaskLinkFields = (object: Pick<BackOfficeObject, "fields"
 /** Whether a change of a calendar entry changes what its iCal holds without the iCal. */
 export const backOfficeIcalMissing = (objectId: string, fields: readonly string[]) =>
   objectId === "calendarEntries" && fields.some(id => BACK_OFFICE_ICAL_FIELDS.includes(id)) && !fields.some(id => id === "ical" || id === "icalFile");
-/** Template 10: tasks; 11: calendar entries; 12: notes, Tabular Reviews and their earlier runs. All are a project's content (backOfficeRecordContainer). */
+/**
+ * Template 10: tasks; 11: calendar entries; 12: notes, Tabular Reviews and their earlier runs; 13: folder connections.
+ * All are a project's content (backOfficeRecordContainer).
+ */
 function contentObjects(templateVersion: number) {
   const links = () => [
     relation("assignee", "Assignee", "people"),
@@ -492,11 +498,23 @@ function contentObjects(templateVersion: number) {
         field("itemKey", "Key"),
       ]),
     ]),
+    // A folder the project shares with its people, by reference (backOfficeItemShapeError): never a folder on one computer.
+    ...(templateVersion < 13 ? [] : [object("folderConnections", "Folder connection", "Folder connections", "folder", [
+      relation("project", "Project", "projects"),
+      fixed("folderConnections", "kind", "Kind"),
+      field("position", "Position", "number"),
+      // The Legal storage folder's id, or the cloud folder as JSON.
+      field("legalStorageFolder", "Legal storage folder"),
+      field("remote", "Cloud folder"),
+      // Off: its owner's alone, on all their computers.
+      field("shared", "Shared with the project's people", "boolean"),
+      field("connectionId", "Connection ID"),
+    ])]),
   ];
 }
 /** A project item type's built-in fields: written by its screens, never in Back Office (firm-added fields are). */
-export const BACK_OFFICE_ITEM_SCREEN_FIELDS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(contentObjects(12)
-  .filter(object => ["notes", "reviews", "reviewRuns"].includes(object.id)).map(object => [object.id, object.fields.map(field => field.id)]));
+export const BACK_OFFICE_ITEM_SCREEN_FIELDS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(contentObjects(13)
+  .filter(object => ["notes", "reviews", "reviewRuns", "folderConnections"].includes(object.id)).map(object => [object.id, object.fields.map(field => field.id)]));
 /**
  * A project item's body and what is read from it: a refused change where both sides changed one keeps the
  * firm's value (field-merge.ts), so the computer merges the files instead.
@@ -716,7 +734,9 @@ export function defaultBackOfficeModel(templateVersion = BACK_OFFICE_TEMPLATE): 
 }
 
 /** The built-in types templates 9 and later brought, by the template that brought each. */
-export const BACK_OFFICE_BUILT_IN_SINCE: Readonly<Record<string, number>> = { projects: 9, tasks: 10, calendarEntries: 11, notes: 12, reviews: 12, reviewRuns: 12 };
+export const BACK_OFFICE_BUILT_IN_SINCE: Readonly<Record<string, number>> = {
+  projects: 9, tasks: 10, calendarEntries: 11, notes: 12, reviews: 12, reviewRuns: 12, folderConnections: 13,
+};
 /**
  * A type the firm made under the id of a built-in type a later template brings: the first such
  * type up to `upTo`, and the template it holds back (upgradeBackOfficeModel stops before it).
@@ -1189,7 +1209,9 @@ export type BackOfficeSnapshot = z.infer<typeof BackOfficeSnapshotSchema>;
 /** Sync by container (docs/back-office.md, "Containers and protocol 2"), beside protocol 1, which stays as it is. */
 export const BACK_OFFICE_CONTAINER_PROTOCOL = 2;
 /** Types whose records are a project's content, by the field naming their project. */
-const PROJECT_CONTENT: Readonly<Record<string, string>> = { tasks: "project", calendarEntries: "project", notes: "project", reviews: "project", reviewRuns: "project" };
+const PROJECT_CONTENT: Readonly<Record<string, string>> = {
+  tasks: "project", calendarEntries: "project", notes: "project", reviews: "project", reviewRuns: "project", folderConnections: "project",
+};
 /** Types whose records are personal items (none yet). */
 const PERSONAL: readonly string[] = [];
 /** Types whose records are not all in the core: their container is read record by record. */
@@ -1215,6 +1237,7 @@ export function backOfficeRecordContainer(record: Pick<BackOfficeRecord, "id" | 
  * assignee (`assigneeUserId`) with `edit`; for an existing record without a project (`before`,
  * with its assignee then), its entries kept and only the assignee's swapped. The callers give
  * the switch and the user ids; a share with the assignee at `edit` made by hand goes with them.
+ * A folder connection follows its project only while it is shared itself (`shared`).
  */
 export function backOfficeContentSharing(
   object: Pick<BackOfficeObject, "id" | "accessRule">,
@@ -1223,7 +1246,8 @@ export function backOfficeContentSharing(
   assigneeUserId: string | null,
   before?: { record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId" | "access" | "members" | "sharing">; assigneeUserId: string | null },
 ): BackOfficeSharing {
-  if (backOfficeRecordContainer(record) !== "core") return { entries: [], follows: projectShared };
+  if (backOfficeRecordContainer(record) !== "core")
+    return { entries: [], follows: projectShared && (record.objectId !== "folderConnections" || record.values.shared === true) };
   const kept = before && backOfficeRecordContainer(before.record) === "core"
     ? backOfficeSharing(before.record).entries.filter(entry => !(entry.kind === "user" && entry.id === before.assigneeUserId && entry.role === "edit"))
     : backOfficeNewSharing(object).entries;
@@ -1235,11 +1259,11 @@ export function backOfficeContentSharing(
 /** Whether a record's sharing comes from its project (a task or calendar entry in one): not changed by hand. */
 export const backOfficeSharingFromProject = (record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId">) =>
   own(PROJECT_CONTENT, record.objectId) !== undefined && backOfficeRecordContainer(record) !== "core";
-/** A project item's kind in its record id. */
-export type BackOfficeItemKind = "note" | "review" | "run";
+/** A project item's kind in its record id (a folder connection's: "folder"). */
+export type BackOfficeItemKind = "note" | "review" | "run" | "folder";
 const ITEM_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** Project item types: the kind in their ids, their keys (a note's file name, a review's path under reviews/) and their body. */
-const PROJECT_ITEMS: Readonly<Record<string, { kind: BackOfficeItemKind; key: RegExp; body: readonly string[]; noun: string }>> = {
+const PROJECT_ITEMS: Readonly<Record<string, { kind: Exclude<BackOfficeItemKind, "folder">; key: RegExp; body: readonly string[]; noun: string }>> = {
   notes: { kind: "note", key: /^(?!\.)[^/\\\x00-\x1f\x7f]{1,252}\.md$/, body: ["body", "bodyFile"], noun: "A note" },
   reviews: { kind: "review", key: new RegExp(`^${ITEM_UUID}\\.json$`), body: ["reviewFile"], noun: "A Tabular Review" },
   reviewRuns: { kind: "run", key: new RegExp(`^history/${ITEM_UUID}-${ITEM_UUID}\\.json$`), body: ["runFile"], noun: "An earlier run" },
@@ -1290,8 +1314,23 @@ export function noteTitleOf(fileName: string) {
   return fileName.replace(/\.md$/i, "").replace(/-[a-f0-9]{8}(?=( \([^)]*\))*$)/i, "");
 }
 const bodySet = (value: BackOfficeValue | undefined) => typeof value === "string" || (Array.isArray(value) && value.length > 0);
-/** Why a project item record is not as it must be (null: it is, or it is no project item). */
+/** A folder connection's field naming its folder, by its kind; the other kind's field stays empty. */
+const CONNECTION_FOLDER: Readonly<Record<string, "legalStorageFolder" | "remote">> = { "Legal storage": "legalStorageFolder", "Cloud storage": "remote" };
+/** Why a folder connection record is not as it must be (its id from its project and `connectionId`, a UUID). */
+function connectionShapeError(record: Pick<BackOfficeRecord, "id" | "values">): string | null {
+  const { project, connectionId, kind, position } = record.values;
+  if (typeof project !== "string" || !containerUuid.test(project.toLowerCase())) return "A folder connection belongs to a project.";
+  if (typeof connectionId !== "string" || !containerUuid.test(connectionId.toLowerCase())) return "A folder connection has no valid connection ID.";
+  if (record.id.toLowerCase() !== projectItemRecordId(project, "folder", connectionId)) return "A folder connection's id does not match its project and connection ID.";
+  const folder = typeof kind === "string" ? own(CONNECTION_FOLDER, kind) : undefined;
+  const value = folder && record.values[folder], other = record.values[folder === "remote" ? "legalStorageFolder" : "remote"];
+  if (!folder || typeof value !== "string" || (folder === "legalStorageFolder" && !containerUuid.test(value.toLowerCase())) || (other !== undefined && other !== null))
+    return "A folder connection names one folder, in Legal storage or in a cloud storage.";
+  return typeof position === "number" && Number.isInteger(position) && position >= 0 ? null : "A folder connection has its place in its project's list.";
+}
+/** Why a project item record (a folder connection too) is not as it must be (null: it is, or it is no project item). */
 export function backOfficeItemShapeError(record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "archivedAt">): string | null {
+  if (record.objectId === "folderConnections") return connectionShapeError(record);
   const item = own(PROJECT_ITEMS, record.objectId);
   if (!item) return null;
   const { project, itemKey } = record.values;
@@ -1492,8 +1531,8 @@ export function backOfficeProjectContext(
 
 /** Storage junctions are managed through relationship controls, not record tables. */
 export function isInternalBackOfficeObject(id: string) {
-  // A project's notes, Tabular Reviews and their runs are records, not shown yet.
-  return ["projectLinks", "notes", "reviews", "reviewRuns"].includes(id);
+  // A project's notes, Tabular Reviews and their runs are records, not shown yet; its folder connections are never shown.
+  return ["projectLinks", "notes", "reviews", "reviewRuns", "folderConnections"].includes(id);
 }
 
 export function validateBackOfficeView(

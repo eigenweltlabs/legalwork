@@ -23,7 +23,7 @@ const actor = (userId: string): BackOfficeActor => ({ userId, model: false, edit
 
 test("tasks come with template 10, calendar entries with 11, both visible types", () => {
   const ids = (version: number) => defaultBackOfficeModel(version).objects.map(item => item.id).filter(id => id === "tasks" || id === "calendarEntries");
-  expect(BACK_OFFICE_TEMPLATE).toBe(12);
+  expect(BACK_OFFICE_TEMPLATE).toBe(13);
   expect(ids(9)).toEqual([]);
   expect(ids(BACK_OFFICE_TEMPLATE)).toEqual(["tasks", "calendarEntries"]);
   expect(ids(10)).toEqual(["tasks"]);
@@ -46,7 +46,7 @@ test("tasks come with template 10, calendar entries with 11, both visible types"
 
 test("a task or calendar entry is in its project's container, without one in the core", () => {
   const project = crypto.randomUUID();
-  expect(BACK_OFFICE_PLACED_TYPES).toEqual(["projects", "tasks", "calendarEntries", "notes", "reviews", "reviewRuns"]);
+  expect(BACK_OFFICE_PLACED_TYPES).toEqual(["projects", "tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"]);
   for (const objectId of ["tasks", "calendarEntries"]) {
     expect(backOfficeRecordContainer(record(objectId, { name: "In it", project: project.toUpperCase() }))).toBe(`project:${project}`);
     expect(backOfficeRecordContainer(record(objectId, { name: "Without" }))).toBe("core");
@@ -139,13 +139,13 @@ test("template 12 adds notes, Tabular Reviews and their runs as internal project
   // A firm's own field on tasks stays; the new types come.
   const eleven = defaultBackOfficeModel(11);
   const mine = { ...eleven, objects: eleven.objects.map(item => item.id !== "tasks" ? item : { ...item, fields: [...item.fields, BackOfficeFieldSchema.parse({ id: "billable", label: "Billable", type: "boolean" })] }) };
-  const twelve = upgradeBackOfficeModel(mine);
+  const twelve = upgradeBackOfficeModel(mine, defaultBackOfficeModel(12));
   expect(twelve.templateVersion).toBe(12);
   expect(object("tasks", twelve).fields.some(field => field.id === "billable")).toBe(true);
   expect(() => assertModelChange(mine, twelve)).not.toThrow();
   // At 12, a firm-added field of a note stays, and an upgrade leaves the model as it is.
   const extended = { ...twelve, objects: twelve.objects.map(item => item.id !== "notes" ? item : { ...item, fields: [...item.fields, BackOfficeFieldSchema.parse({ id: "billable", label: "Billable", type: "boolean" })] }) };
-  expect(upgradeBackOfficeModel(extended)).toBe(extended);
+  expect(upgradeBackOfficeModel(extended, defaultBackOfficeModel(12))).toBe(extended);
   expect(BACK_OFFICE_ITEM_SCREEN_FIELDS.notes).toEqual(["name", "body", "bodyFile", "project", "itemKey"]);
   expect(BACK_OFFICE_BODY_FIELDS.notes).toEqual(["body", "bodyFile"]);
   expect(BACK_OFFICE_PLUMBING_FIELDS.reviews).toEqual(["reviewFile", "itemKey"]);
@@ -208,4 +208,41 @@ test("a project item's shape: its project, key and id, and exactly one body unle
   expect(backOfficeItemShapeError(item("reviewRuns", runKey, "run", { runFile: file, review: projectItemRecordId(project, "review", `${review}.json`) }))).toBeNull();
   expect(backOfficeItemShapeError(item("reviewRuns", runKey, "run", { runFile: file, review: crypto.randomUUID() }))).toContain("Tabular Review");
   expect(backOfficeItemShapeError(record("tasks", { name: "Task" }))).toBeNull();
+});
+
+test("a folder connection (template 13): internal, in its project, its id from its connection ID, its folder by its kind, shared only when it says so", () => {
+  const project = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+  // Computed with node's SHA-1 (uuidV5 below); the firm's contract must give the same.
+  const vectors: [string, string][] = [["3e4c1f62-9d3a-4b8e-8f1a-2c7d5e6b9a01", "6f97dccb-6e2a-5e88-b3e2-48ae824e9eef"], ["7A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D", "56ffb12b-5cc1-5e69-b3cd-0fbb9f9d126e"]];
+  for (const [connection, id] of vectors) {
+    expect(projectItemRecordId(project, "folder", connection)).toBe(id);
+    expect(uuidV5(`${project.toLowerCase()}\nfolder\n${connection.toLowerCase()}`, PROJECT_ITEM_NAMESPACE)).toBe(id);
+  }
+  expect(defaultBackOfficeModel(12).objects.some(item => item.id === "folderConnections")).toBe(false);
+  const connections = object("folderConnections", defaultBackOfficeModel());
+  expect(connections.fields.map(field => field.id)).toEqual(["name", "project", "kind", "position", "legalStorageFolder", "remote", "shared", "connectionId"]);
+  expect(connections.fields.find(field => field.id === "kind")?.options).toEqual(["Legal storage", "Cloud storage"]);
+  expect(isInternalBackOfficeObject("folderConnections")).toBe(true);
+  const connectionId = vectors[0][0], folder = crypto.randomUUID();
+  const values = { name: "Akte", project, kind: "Legal storage", position: 0, legalStorageFolder: folder, shared: true, connectionId };
+  const item = { id: vectors[0][1], objectId: "folderConnections", values, archivedAt: null };
+  expect(backOfficeItemShapeError(item)).toBeNull();
+  expect(backOfficeItemShapeError({ ...item, values: { ...values, kind: "Cloud storage", legalStorageFolder: null, remote: "{}" } })).toBeNull();
+  const shape = (change: BackOfficeRecord["values"], id = item.id) => backOfficeItemShapeError({ ...item, id, values: { ...values, ...change } });
+  expect(shape({ project: "Akte" })).toBe("A folder connection belongs to a project.");
+  expect(shape({ connectionId: "main" })).toBe("A folder connection has no valid connection ID.");
+  expect(shape({}, crypto.randomUUID())).toBe("A folder connection's id does not match its project and connection ID.");
+  const wrongs: BackOfficeRecord["values"][] = [{ kind: "Local" }, { kind: null }, { legalStorageFolder: "Akte" }, { remote: "{}" }, { kind: "Cloud storage" }];
+  for (const wrong of wrongs)
+    expect(shape(wrong)).toBe("A folder connection names one folder, in Legal storage or in a cloud storage.");
+  for (const position of [-1, 1.5, null]) expect(shape({ position })).toBe("A folder connection has its place in its project's list.");
+  validateBackOfficeValues(connections, values);
+  expect(() => validateBackOfficeValues(connections, { ...values, kind: "Local" })).toThrow("Kind");
+  // It follows its project only while it is shared; off, its owner's alone.
+  const record = (shared: boolean) => BackOfficeRecordSchema.parse({ id: item.id, objectId: "folderConnections", values: { ...values, shared }, revision: 1, schemaRevision: 1,
+    ownerId: "anna", access: "members", members: [], archivedAt: null, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() });
+  expect(backOfficeContentSharing(connections, record(true), true, null)).toEqual({ entries: [], follows: true });
+  expect(backOfficeContentSharing(connections, record(false), true, null)).toEqual({ entries: [], follows: false });
+  expect(backOfficeContentSharing(connections, record(true), false, null)).toEqual({ entries: [], follows: false });
+  expect([backOfficeRecordContainer(record(true)), backOfficeSharingFromProject(record(false))]).toEqual([`project:${project.toLowerCase()}`, true]);
 });

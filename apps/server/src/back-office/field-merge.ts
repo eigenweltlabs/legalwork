@@ -6,7 +6,7 @@ import { mergeText } from "../text-merge.js";
 import { BACK_OFFICE_BODY_FIELDS, canonicalBackOfficeAudit, type BackOfficeChange, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 
 /** Types whose refused changes merge field by field. */
-const FIELD_MERGED = ["tasks", ...Object.keys(BACK_OFFICE_BODY_FIELDS)];
+const FIELD_MERGED = ["tasks", "folderConnections", ...Object.keys(BACK_OFFICE_BODY_FIELDS)];
 /** Their fields merged as text where both sides changed them. */
 const MERGED_TEXT = ["name", "description"];
 

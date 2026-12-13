@@ -61,8 +61,10 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
  * whole read it is detached: its file stays and no longer syncs.
  */
 
-const OBJECT: Record<BackOfficeItemKind, string> = { note: "notes", review: "reviews", run: "reviewRuns" };
-const FILE_FIELD: Record<BackOfficeItemKind, string> = { note: "bodyFile", review: "reviewFile", run: "runFile" };
+/** A note, review or run: a folder connection is no file here. */
+type ItemKind = Exclude<BackOfficeItemKind, "folder">;
+const OBJECT: Record<ItemKind, string> = { note: "notes", review: "reviews", run: "reviewRuns" };
+const FILE_FIELD: Record<ItemKind, string> = { note: "bodyFile", review: "reviewFile", run: "runFile" };
 const ITEM_TYPES = Object.values(OBJECT);
 /** A note's text up to this many characters is the record's `body`, a longer one its `bodyFile`. */
 const NOTE_TEXT_MAX = 16_000;
@@ -102,12 +104,12 @@ const stale = () => new ApiError(409, "storage_conflict", "The item changed. It 
 const missing = () => new ApiError(404, "storage_not_found", "The item was not found.");
 const tooLarge = () => new ApiError(413, "project_item_too_large", "too large");
 
-function locate(path: string): { kind: BackOfficeItemKind; key: string } {
+function locate(path: string): { kind: ItemKind; key: string } {
   if (path.startsWith(`${REVIEW_SYNC_PREFIX}/history/`)) return { kind: "run", key: path.slice(REVIEW_SYNC_PREFIX.length + 1) };
   if (path.startsWith(`${REVIEW_SYNC_PREFIX}/`)) return { kind: "review", key: path.slice(REVIEW_SYNC_PREFIX.length + 1) };
   return { kind: "note", key: path.normalize("NFC") };
 }
-const kindOf = (objectId: string): BackOfficeItemKind | null => objectId === "notes" ? "note" : objectId === "reviews" ? "review" : objectId === "reviewRuns" ? "run" : null;
+const kindOf = (objectId: string): ItemKind | null => objectId === "notes" ? "note" : objectId === "reviews" ? "review" : objectId === "reviewRuns" ? "run" : null;
 
 type ReviewPaths = Awaited<ReturnType<typeof reviewDocumentPaths>>;
 /** When a review written here last went to the record (the 2-minute cadence of a running one). */
@@ -145,7 +147,7 @@ class ProjectItems {
     const row = this.db.get("SELECT * FROM project_item_records WHERE scope = ? AND record_id = ?", [this.scope, id]);
     return row ? RowSchema.parse(row) : null;
   }
-  private update(id: string, kind: BackOfficeItemKind, key: string, change: RowChange) {
+  private update(id: string, kind: ItemKind, key: string, change: RowChange) {
     this.db.run("INSERT INTO project_item_records (scope, record_id, project_id, kind, item_key) VALUES (?, ?, ?, ?, ?) ON CONFLICT(scope, record_id) DO NOTHING",
       [this.scope, id, this.projectId, kind, key]);
     const fields = Object.entries(change);
@@ -160,7 +162,7 @@ class ProjectItems {
     const record = this.records.raw(this.scope, id);
     return record && ITEM_TYPES.includes(record.objectId) && record.values.project === this.projectId && this.records.role(this.scope, record, this.actor) !== null ? record : null;
   }
-  private pathOf(kind: BackOfficeItemKind, key: string, id: string) {
+  private pathOf(kind: ItemKind, key: string, id: string) {
     return kind === "note" ? this.names.get(id) ?? key : `${REVIEW_SYNC_PREFIX}/${key}`;
   }
   /** Detached notes, by name key: their files stay and are not compared. */
@@ -170,7 +172,7 @@ class ProjectItems {
 
   // --- Bodies --------------------------------------------------------------
 
-  private bodyFile(record: BackOfficeRecord, kind: BackOfficeItemKind): BackOfficeFile | null {
+  private bodyFile(record: BackOfficeRecord, kind: ItemKind): BackOfficeFile | null {
     return BackOfficeFilesSchema.safeParse(record.values[FILE_FIELD[kind]]).data?.[0] ?? null;
   }
   /** A record's body as this computer has it (a review's documents where they are here); null without one. A file not here yet comes down. */
@@ -238,7 +240,7 @@ class ProjectItems {
   }
 
   /** The values of an item's record for `text` (its body here): what differs from `existing`. */
-  private values(kind: BackOfficeItemKind, key: string, id: string, text: string, existing: BackOfficeRecord | null): { values: Record<string, BackOfficeValue>; here: string } {
+  private values(kind: ItemKind, key: string, id: string, text: string, existing: BackOfficeRecord | null): { values: Record<string, BackOfficeValue>; here: string } {
     const file = (bytes: Buffer, contentType: BackOfficeFile["contentType"], name: string, here: string): BackOfficeValue => {
       if (existing && this.bodyFile(existing, kind)?.sha256 === sha256(bytes)) return existing.values[FILE_FIELD[kind]] ?? null;
       const made: BackOfficeFile = { id: randomUUID(), recordId: id, fieldId: FILE_FIELD[kind], name, size: bytes.byteLength, sha256: sha256(bytes), contentType };
@@ -271,7 +273,7 @@ class ProjectItems {
   }
 
   /** The record's sharing, derived from the project's switch as the firm derives it (the firm decides). */
-  private save(id: string, kind: BackOfficeItemKind, existing: BackOfficeRecord | null, values: Record<string, BackOfficeValue>, archived?: boolean): BackOfficeRecord {
+  private save(id: string, kind: ItemKind, existing: BackOfficeRecord | null, values: Record<string, BackOfficeValue>, archived?: boolean): BackOfficeRecord {
     const objectId = OBJECT[kind];
     const object = this.scope === "local" ? undefined : builtInBackOfficeObject(this.records.model(this.scope), objectId);
     const next = { id, objectId, ownerId: existing?.ownerId ?? this.actor.userId, values: { ...existing?.values, ...values } };
@@ -283,7 +285,7 @@ class ProjectItems {
   }
 
   /** A write went to the record: confirmed at once in this computer's own directory (it has no queue), else once the firm has it. */
-  private written(id: string, kind: BackOfficeItemKind, key: string, saved: BackOfficeRecord, written: { sha256: string | null; here: string | null; archive: boolean }) {
+  private written(id: string, kind: ItemKind, key: string, saved: BackOfficeRecord, written: { sha256: string | null; here: string | null; archive: boolean }) {
     this.update(id, kind, key, this.scope === "local"
       ? { written_sha256: null, written_archive: 0, ...this.confirmation(saved, written.here) }
       : { written_sha256: written.sha256, written_archive: written.archive ? 1 : 0 });
@@ -291,7 +293,7 @@ class ProjectItems {
   }
 
   /** Who may change the item: its record's role, or for a new one the project's. A note refused is kept beside (403); a review waits (409). */
-  private requireEdit(kind: BackOfficeItemKind, record: BackOfficeRecord | null) {
+  private requireEdit(kind: ItemKind, record: BackOfficeRecord | null) {
     const target = record ?? this.records.raw(this.scope, this.projectId);
     if (backOfficeRoleAllows(target && this.records.role(this.scope, target, this.actor), "edit")) return;
     throw kind === "note" ? new ApiError(403, "back_office_forbidden", "This project is shared with you to view only.") : stale();
@@ -459,7 +461,7 @@ function seedFromOldSync(records: BackOfficeStore, store: ProjectSyncStore, scop
     const notes = store.fileBase(projectId), reviews = store.reviewBase(projectId);
     const toNotes = store.fileBase(baseKey(scope, projectId)), toReviews = store.reviewBase(baseKey(scope, projectId));
     const there = { notes: toNotes.entries(), reviews: toReviews.entries() };
-    const row = (kind: BackOfficeItemKind, key: string, sha: string, body: string | null) => records.db.run(
+    const row = (kind: ItemKind, key: string, sha: string, body: string | null) => records.db.run(
       `INSERT INTO project_item_records (scope, record_id, project_id, kind, item_key, confirmed_sha256, confirmed_body) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(scope, record_id) DO NOTHING`, [scope, projectItemRecordId(projectId, kind, key), projectId, kind, key, sha, body]);
     for (const [key, entry] of notes.entries()) {
