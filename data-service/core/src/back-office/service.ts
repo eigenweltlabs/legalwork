@@ -29,6 +29,7 @@ import {
   backOfficeRelationIds,
   backOfficeMayShare,
   backOfficeIcalMissing,
+  backOfficeItemShapeError,
   backOfficeRoleAllows,
   backOfficeSharing,
   canonicalBackOfficeAudit,
@@ -70,6 +71,10 @@ import { BACKFILL, backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithou
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 import { currentMemberRole } from "../host/index.ts";
+
+/** A project's items (template 12): written from the files on a computer, placed and shared with their project. */
+const PROJECT_ITEMS: readonly string[] = ["notes", "reviews", "reviewRuns"];
+const STALE = "The record changed on another device. Review both changes.";
 
 export async function directoryActor(
   caller: DataCaller,
@@ -358,6 +363,10 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             (object) => object.id === candidate.objectId && !object.archived,
           );
           const role = existing ? directoryRole(existing, records, actor, model) : null;
+          // A project's note, Tabular Review or earlier run (template 12).
+          const item = object !== undefined && PROJECT_ITEMS.includes(object.id);
+          // A create under the id of one the caller cannot read is told what any stale create is: not whose it is.
+          if (item && existing && !role && change.baseRevision === 0) throw new IntakeError(409, "conflict", STALE);
           if (
             !object ||
             (existing &&
@@ -370,13 +379,17 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
               "The record is unavailable.",
             );
           if ((existing?.revision ?? 0) !== change.baseRevision)
-            throw new IntakeError(
-              409,
-              "conflict",
-              "The record changed on another device. Review both changes.",
-            );
-          // A task's or calendar entry's sharing is the firm's to derive from its values (below): what was sent is ignored.
-          const derived = object.id === "tasks" || object.id === "calendarEntries";
+            throw new IntakeError(409, "conflict", STALE);
+          // Written by whoever may edit its project's record, any member (as a task is).
+          if (item) {
+            const projectId = (existing ?? candidate).values.project;
+            const [project] = typeof projectId === "string" ? await recordsById(tx, caller.orgId, [projectId]) : [];
+            const projectRole = project?.objectId === "projects" ? directoryRole(project, [project, ...await accessRecords(tx, caller.orgId, model, [project])], actor, model) : null;
+            if (project && !projectRole) throw new IntakeError(400, "invalid_request", "Choose an accessible related record.");
+            if (projectRole) requirePermission(backOfficeRoleAllows(projectRole, "edit"), "This project is shared with you to view only.");
+          }
+          // A task's, calendar entry's or project item's sharing is the firm's to derive from its values (below): what was sent is ignored.
+          const derived = item || object.id === "tasks" || object.id === "calendarEntries";
           // The entries when sent. Older versions send `access` and `members` only: a change
           // of those replaces the entries; a new record of theirs at the default gets its type's rule.
           const legacyChange = existing && (existing.access !== candidate.access ||
@@ -493,6 +506,15 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
                 ? error.message
                 : "Check the record values.",
             );
+          }
+          if (item) {
+            const lower = (value: unknown) => typeof value === "string" ? value.toLowerCase() : value;
+            if (existing && lower(existing.values.project) !== lower(values.project))
+              throw new IntakeError(409, "conflict", "A note, Tabular Review or earlier run stays in its project.");
+            const shape = backOfficeItemShapeError({ id: candidate.id, objectId: object.id, values, archivedAt: candidate.archivedAt });
+            if (shape) throw new IntakeError(409, "conflict", shape);
+            if (existing && object.id === "reviewRuns" && canonicalBackOfficeAudit(values) !== canonicalBackOfficeAudit(existing.values))
+              throw new IntakeError(409, "conflict", "An earlier run is written once: only its archive changes.");
           }
           // An Intake task belongs to no one: in a project that keeps its tasks to itself no one would read it.
           if (derived && existing && existing.values.project !== values.project && await intakeWithoutReader(tx, caller.orgId, { ownerId: existing.ownerId, values }))

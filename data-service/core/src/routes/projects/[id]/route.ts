@@ -8,7 +8,7 @@ import { calendarReminders, projectCalendarHistory, projectCalendars, projectMem
 import { dropProjectFiles, nextFileSeq } from "../../../projects/storage.ts";
 import { requireRole } from "../../../projects/access.ts";
 import { changeProjectSharing } from "../../../projects/record-sharing.ts";
-import { shareProjectTasks } from "../../../back-office/task-records.ts";
+import { shareProjectItems, shareProjectTasks } from "../../../back-office/task-records.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, replaceMembers, requestedMembers } from "../../../projects/sharing.ts";
 import {
   assertProjectSharing,
@@ -192,8 +192,11 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
     if (JSON.stringify(before) !== JSON.stringify(scope)) await nextFileSeq(db, project.id, 1, true);
     // Its tasks follow the switch: task records get their sharing derived again (task-records.ts), old rows are withdrawn.
     const records = body.scope !== undefined && await shareProjectTasks(caller, project.id);
-    // Its calendar entries follow "share calendar" the same way, once they are records.
-    if (body.scope !== undefined) await shareProjectTasks(caller, project.id, "calendarEntries");
+    // Its calendar entries follow "share calendar" the same way, once they are records; its notes and reviews their switches.
+    if (body.scope !== undefined) {
+      await shareProjectTasks(caller, project.id, "calendarEntries");
+      await shareProjectItems(caller, project.id);
+    }
     if (!records && before.tasks && !scope.tasks) await withdrawProjectTasks(project.id);
     // Whoever gained or lost the project gets its tasks in their next pull.
     if (settings) await touchProject(project.id, { withTasks: !records });
@@ -237,6 +240,7 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
       await dropProjectFiles(project.id);
       if (!(await shareProjectTasks(caller, project.id))) await withdrawProjectTasks(project.id);
       await shareProjectTasks(caller, project.id, "calendarEntries");
+      await shareProjectItems(caller, project.id);
       await db.delete(projectCalendars).where(eq(projectCalendars.projectId, project.id));
       await db.delete(projectCalendarHistory).where(eq(projectCalendarHistory.projectId, project.id));
       await db.delete(calendarReminders).where(eq(calendarReminders.projectId, project.id));

@@ -74,10 +74,21 @@ export function firmOnlyChanges(objectId: string, fields: readonly string[], val
   return backOfficeFirmOnlyFields(objectId, fields).filter(id => canonicalBackOfficeAudit(values[id] ?? null) !== canonicalBackOfficeAudit(existing?.[id] ?? null));
 }
 
-/** The project's switch for a type's records: "share tasks", "share calendar" (on unless switched off). */
+/**
+ * The project's switch for a type's records: "share tasks", "share calendar" (on unless switched off),
+ * "notes", "reviews" (also an earlier run's; on only when set, as toScope reads them for older computers).
+ */
 const SWITCH: Readonly<Record<string, ReturnType<typeof sql>>> = {
   tasks: sql`coalesce((${projects.scope}->>'tasks')::boolean, false)`,
   calendarEntries: sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`,
+  notes: sql`${projects.scope}->'notes' = 'true'::jsonb`,
+  reviews: sql`${projects.scope}->'reviews' = 'true'::jsonb`,
+  reviewRuns: sql`${projects.scope}->'reviews' = 'true'::jsonb`,
+};
+/** A project's content type whose sharing the firm re-derives when the project's switch changes, and the signed action. */
+export type ProjectContentType = "tasks" | "calendarEntries" | "notes" | "reviews" | "reviewRuns";
+const SHARING_ACTION: Readonly<Record<ProjectContentType, string>> = {
+  tasks: "tasks.sharing", calendarEntries: "calendar.sharing", notes: "notes.sharing", reviews: "reviews.sharing", reviewRuns: "reviews.sharing",
 };
 /** Of these projects, those at the firm, not stopped, that share their records of `objectId` (the project's switch). */
 export async function sharedProjects(tx: Tx, orgId: string, ids: string[], objectId = "tasks") {
@@ -237,12 +248,16 @@ export async function asBackfill<T>(tx: Tx, run: () => Promise<T>, action = "tas
 
 const hasTasks = (model: BackOfficeModel) => model.objects.some(object => object.id === "tasks" && !object.archived);
 
+/** The `back_office_backfills` row a type's records wait for, by type: a type without one (yet) waits for none. */
+const BACKFILLS: Readonly<Partial<Record<ProjectContentType, string>>> = { tasks: "tasks", calendarEntries: "calendarEntries" };
+
 /**
  * Whether the firm's model has tasks or calendar entries (`only`: that type) whose old rows have
  * not been moved into records yet (no `back_office_backfills` row of that name): readers apply the directory first.
  */
-export async function backfillPending(tx: Pick<Tx, "select">, orgId: string, model: BackOfficeModel, only?: "tasks" | "calendarEntries") {
-  const names = (only ? [only] : ["tasks", "calendarEntries"]).filter(name => model.objects.some(object => object.id === name && !object.archived));
+export async function backfillPending(tx: Pick<Tx, "select">, orgId: string, model: BackOfficeModel, only?: ProjectContentType) {
+  const types = only ? [only] : ["tasks", "calendarEntries"] as const;
+  const names = [...new Set(types.filter(id => model.objects.some(object => object.id === id && !object.archived)).flatMap(id => BACKFILLS[id] ?? []))];
   return names.length > 0 && (await tx.select({ name: backOfficeBackfills.name }).from(backOfficeBackfills)
     .where(and(eq(backOfficeBackfills.orgId, orgId), inArray(backOfficeBackfills.name, names)))).length < names.length;
 }
@@ -433,7 +448,7 @@ export async function refuseOldTaskSync(orgId: string) {
  * its backfill ran): readers then read the records. Null before: `intake_tasks` (`project_calendars`)
  * is the truth, as it always was.
  */
-export async function taskRecordModel(tx: Tx, orgId: string, objectId: "tasks" | "calendarEntries" = "tasks") {
+export async function taskRecordModel(tx: Tx, orgId: string, objectId: ProjectContentType = "tasks") {
   const [root] = await tx.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
   const model = root && BackOfficeModelSchema.parse(root.model);
   return model && model.objects.some(object => object.id === objectId && !object.archived) && !(await backfillPending(tx, orgId, model, objectId)) ? model : null;
@@ -486,23 +501,30 @@ async function shareTaskBatch(tx: Tx, caller: DataCaller, projectId: string, aft
 }
 
 /**
- * A project's "share tasks" switch changed (`objectId` calendarEntries: "share calendar"), or it
- * was stopped, deleted or restored: the sharing of its task (calendar entry) records is derived
- * again (they follow it only while it is at the firm, not stopped, and shares them; else they
- * are their owner's), as the caller's signed change (`tasks.sharing`, `calendar.sharing`), so
+ * A project's "share tasks" switch changed (`objectId` calendarEntries: "share calendar"; notes: "notes";
+ * reviews and reviewRuns: "reviews"), or it was stopped, deleted or restored: the sharing of its task
+ * (calendar entry, note, review, run) records is derived again (they follow it only while it is at the
+ * firm, not stopped, and shares them; else they are their owner's), as the caller's signed change
+ * (`tasks.sharing`, `calendar.sharing`, `notes.sharing`, `reviews.sharing`), so
  * protocol 2 brings them to who gained them and removes them from who lost them. In batches of
  * 500 by id, one transaction each: the firm's revision lock is held for one batch at a time. A
  * record already right is left alone, so a request tried again finishes what a failed one left.
  * False when the firm's tasks (entries) are not records yet (the old rows apply).
  */
-export async function shareProjectTasks(caller: DataCaller, projectId: string, objectId: "tasks" | "calendarEntries" = "tasks") {
+export async function shareProjectTasks(caller: DataCaller, projectId: string, objectId: ProjectContentType = "tasks") {
   if (!(await db.transaction(tx => taskRecordModel(tx, caller.orgId, objectId)))) return false;
-  const action = objectId === "tasks" ? "tasks.sharing" : "calendar.sharing";
+  const action = SHARING_ACTION[objectId];
   for (let after: string | null = "00000000-0000-0000-0000-000000000000"; after !== null;) {
     const from: string = after;
     after = await withBackOfficeRevisions(caller, action, tx => shareTaskBatch(tx, caller, projectId, from, objectId, action));
   }
   return true;
+}
+
+/** shareProjectTasks for a project's notes ("notes"), Tabular Reviews and their earlier runs ("reviews"). */
+export async function shareProjectItems(caller: DataCaller, projectId: string) {
+  const types: ProjectContentType[] = ["notes", "reviews", "reviewRuns"];
+  for (const type of types) await shareProjectTasks(caller, projectId, type);
 }
 
 const STATUSES = ["open", "in_progress", "done", "cancelled"] as const;

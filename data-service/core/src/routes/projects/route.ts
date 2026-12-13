@@ -6,7 +6,7 @@ import { db } from "../../db/client.ts";
 import { projectMembers, projects } from "../../db/schema.ts";
 import { projectVisible } from "../../projects/access.ts";
 import { changeProjectSharing, recordFirst, withRecordSharing } from "../../projects/record-sharing.ts";
-import { shareProjectTasks } from "../../back-office/task-records.ts";
+import { shareProjectItems, shareProjectTasks } from "../../back-office/task-records.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../projects/sharing.ts";
 import {
   assertProjectSharing,
@@ -189,9 +189,10 @@ async function POSTWithDatabase(req: Request) {
       if (members.length > 0) await tx.insert(projectMembers).values(members.map((member) => ({ projectId: body.id, ...member })));
     }));
 
-    // Task and calendar entry records naming it follow it now if it shares them (task-records.ts).
+    // Task, calendar entry, note and review records naming it follow it now if it shares them (task-records.ts).
     await shareProjectTasks(caller, body.id);
     await shareProjectTasks(caller, body.id, "calendarEntries");
+    await shareProjectItems(caller, body.id);
     const created = await loadVisibleProject(caller, body.id);
     if (created === null) throw new IntakeError(404, "not_found", "no such project");
     return intakeJson({ project: (await serializeProjects([created], caller))[0] }, existing ? 200 : 201);
