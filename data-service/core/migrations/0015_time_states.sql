@@ -5,7 +5,7 @@
 -- * kind `entry`: a time entry's `timesheet` (worker, matter, project, date, status in columns);
 --   `invoice`: an issued invoice's `issuedInvoice` and `invoiceCreateDigest` (number, matter,
 --   date); `policy`: a billing rule's `timePolicy`; `sequence`: the firm's last invoice number
---   (one row, no record). `data` holds the former keys verbatim, so a record's JSON with them
+--   (one row, no record; numeric, as JavaScript read the old sequence record: NaN and Infinity too). `data` holds the former keys verbatim, so a record's JSON with them
 --   is what the firm read before. A row of a record has the record's id.
 -- * Signed: back_office_time_state_capture() is 0000's back_office_revision_capture() word for
 --   word, with entity type `timesheet`; 0011's commit guard on the pending revision covers it.
@@ -14,7 +14,7 @@
 --   firm already had under one number move as they are.
 -- * back_office_invoice_numbers counts the firm's invoices by number, as the timesheet has read
 --   them since it numbered invoices (back_office_invoice_number(): a string `invoiceNumber`,
---   JavaScript's trim, then digits only), kept by a trigger on back_office_records over every
+--   JavaScript's trim, then digits only; out of range as 0), kept by a trigger on back_office_records over every
 --   write: issuing reads whether a number is shared or out of range, and the highest, there.
 -- * The rows are moved by the firm's code (back-office/time-states.ts, backfill `timeStates`),
 --   in signed batches; until a record is moved its keys are read as before.
@@ -36,7 +36,7 @@ CREATE TABLE public.back_office_time_states (
     project_id text,
     service_date date,
     status text,
-    number bigint,
+    number numeric,
     data jsonb NOT NULL,
     revision integer NOT NULL,
     PRIMARY KEY (org_id, id),
@@ -90,14 +90,17 @@ GRANT EXECUTE ON FUNCTION public.back_office_time_state_capture() TO legalwork_s
 
 -- An invoice's number as the timesheet counts it: its `invoiceNumber` when a string, trimmed of
 -- what JavaScript's String.prototype.trim removes (white space and line terminators), when
--- then only ASCII digits; else none.
+-- then only ASCII digits; else none. A number JavaScript does not read as a whole number from 1 to
+-- the largest safe integer (0, past it, or longer than 16 digits without leading zeros) is 0: one
+-- invalid number of bounded size, whatever its length.
 CREATE FUNCTION public.back_office_invoice_number(data jsonb) RETURNS numeric
     LANGUAGE sql IMMUTABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-  SELECT CASE WHEN t ~ '^[0-9]+$' THEN t::numeric END FROM (SELECT btrim(
+  SELECT CASE WHEN t !~ '^[0-9]+$' THEN NULL WHEN length(d) NOT BETWEEN 1 AND 16 THEN 0 WHEN d::numeric > 9007199254740991 THEN 0 ELSE d::numeric END
+  FROM (SELECT t, ltrim(t, '0') AS d FROM (SELECT btrim(
     CASE WHEN jsonb_typeof(data->'values'->'invoiceNumber') = 'string' THEN data->'values'->>'invoiceNumber' ELSE '' END,
-    U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') AS t) s
+    U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') AS t) s) n
 $$;
 
 -- The firm's invoices by number (back_office_invoice_number), how many have it.

@@ -26,20 +26,19 @@ export async function putTimeState(tx: Tx, orgId: string, state: TimeState) {
     .onConflictDoUpdate({ target: [backOfficeTimeStates.orgId, backOfficeTimeStates.id], set });
 }
 
-const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 /**
- * The firm's invoice sequence row, once: the old sequence record's number (the firm wrote it, a safe
- * whole number; anything else ends the sequence, as it did), and its invoices counted by number into
+ * The firm's invoice sequence row, once: the old sequence record's number read as the timesheet read
+ * it (`Number(number ?? 0)`, NaN and Infinity kept), and its invoices counted by number into
  * back_office_invoice_numbers (the only read of all invoices; its trigger keeps them from then on).
  */
 async function seedInvoiceSequence(tx: Tx, orgId: string) {
-  const made = await tx.execute(sql`INSERT INTO back_office_time_states (org_id, id, kind, number, data, revision)
-    SELECT ${orgId}, ${SEQUENCE_ID}, 'sequence', COALESCE((SELECT CASE WHEN r.data #> '{values,number}' IS NULL OR jsonb_typeof(r.data #> '{values,number}') = 'null' THEN 0
-        WHEN jsonb_typeof(r.data #> '{values,number}') = 'number' AND (r.data #>> '{values,number}')::numeric BETWEEN 0 AND ${MAX_SAFE}
-          AND (r.data #>> '{values,number}')::numeric = trunc((r.data #>> '{values,number}')::numeric) THEN (r.data #>> '{values,number}')::bigint
-        ELSE ${MAX_SAFE} END FROM back_office_records r WHERE r.org_id = ${orgId} AND r.id = ${SEQUENCE_ID}), 0), '{}'::jsonb, 0
-    WHERE NOT EXISTS (SELECT 1 FROM back_office_time_states t WHERE t.org_id = ${orgId} AND t.id = ${SEQUENCE_ID}) ON CONFLICT DO NOTHING RETURNING id`);
-  if (!made.rows.length) return;
+  const sequence = and(eq(backOfficeTimeStates.orgId, orgId), eq(backOfficeTimeStates.id, SEQUENCE_ID));
+  if ((await tx.select({ id: backOfficeTimeStates.id }).from(backOfficeTimeStates).where(sequence)).length) return;
+  const [old] = (await tx.execute(sql`SELECT data #> '{values,number}' AS number FROM back_office_records
+    WHERE org_id = ${orgId} AND id = ${SEQUENCE_ID}`)).rows;
+  const made = await tx.insert(backOfficeTimeStates).values({ orgId, id: SEQUENCE_ID, kind: "sequence",
+    number: Number(old?.number ?? 0), data: {}, revision: 0 }).onConflictDoNothing().returning({ id: backOfficeTimeStates.id });
+  if (!made.length) return;
   await tx.execute(sql`DELETE FROM back_office_invoice_numbers WHERE org_id = ${orgId}`);
   await tx.execute(sql`INSERT INTO back_office_invoice_numbers (org_id, number, invoices)
     SELECT ${orgId}, n.number, count(*) FROM (SELECT back_office_invoice_number(r.data) AS number FROM back_office_records r
@@ -48,24 +47,22 @@ async function seedInvoiceSequence(tx: Tx, orgId: string) {
 
 /**
  * The next invoice number under the sequence row's lock, refused as the timesheet always refused it:
- * `reconcile` while two of the firm's invoices share a number or one is below 1 or past the safe
- * integers, `exhausted` past them; else the higher of the sequence and the firm's highest number, plus
- * one. Index reads of back_office_invoice_numbers, not of the invoices.
+ * `reconcile` while two of the firm's invoices share a number or one is invalid (0 in
+ * back_office_invoice_numbers), `exhausted` when the higher of the sequence and the firm's highest
+ * number, plus one, is no safe integer; else that. Index reads of back_office_invoice_numbers.
  */
 export async function nextInvoiceNumber(tx: Tx, orgId: string): Promise<number | "reconcile" | "exhausted"> {
   await seedInvoiceSequence(tx, orgId);
-  const [row] = z.array(z.object({ reconcile: z.boolean(), next: z.coerce.number().nullable() })).parse((await tx.execute(sql`SELECT
-      n.shared OR n.invalid AS reconcile, CASE WHEN s.next <= ${MAX_SAFE} THEN s.next::bigint END AS next
-    FROM (SELECT EXISTS (SELECT 1 FROM back_office_invoice_numbers WHERE org_id = ${orgId} AND invoices > 1) AS shared,
-        COALESCE(min(number) < 1 OR max(number) > ${MAX_SAFE}, false) AS invalid, max(number) AS high
-      FROM back_office_invoice_numbers WHERE org_id = ${orgId}) n
-    CROSS JOIN LATERAL (SELECT GREATEST(t.number::numeric, COALESCE(n.high, 0)) + 1 AS next FROM back_office_time_states t
-      WHERE t.org_id = ${orgId} AND t.id = ${SEQUENCE_ID}) s`)).rows);
+  const [row] = z.array(z.object({ reconcile: z.boolean(), high: z.string().nullable(), last: z.string() })).parse((await tx.execute(sql`SELECT
+      EXISTS (SELECT 1 FROM back_office_invoice_numbers WHERE org_id = ${orgId} AND (invoices > 1 OR number < 1)) AS reconcile,
+      (SELECT max(number)::text FROM back_office_invoice_numbers WHERE org_id = ${orgId}) AS high,
+      t.number::text AS last FROM back_office_time_states t WHERE t.org_id = ${orgId} AND t.id = ${SEQUENCE_ID}`)).rows);
   if (row.reconcile) return "reconcile";
-  if (row.next === null) return "exhausted";
-  await tx.update(backOfficeTimeStates).set({ number: row.next, revision: sql`${backOfficeTimeStates.revision} + 1` })
+  const number = Math.max(Number(row.last) + 1, row.high === null ? -Infinity : Number(row.high) + 1);
+  if (!Number.isSafeInteger(number)) return "exhausted";
+  await tx.update(backOfficeTimeStates).set({ number, revision: sql`${backOfficeTimeStates.revision} + 1` })
     .where(and(eq(backOfficeTimeStates.orgId, orgId), eq(backOfficeTimeStates.id, SEQUENCE_ID)));
-  return row.next;
+  return number;
 }
 
 /**
