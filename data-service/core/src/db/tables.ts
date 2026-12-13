@@ -15,6 +15,7 @@ export const DATA_TABLES = [
   "back_office_files",
   "back_office_history_releases",
   "back_office_index_state",
+  "back_office_invoice_numbers",
   "back_office_models",
   "back_office_operations",
   "back_office_record_access",

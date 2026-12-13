@@ -16,6 +16,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgEnum,
   pgTable,
   pgView,
@@ -732,6 +733,11 @@ export const backOfficeTimeStates = pgTable("back_office_time_states", {
   workerId: text("worker_id"), matterId: text("matter_id"), projectId: text("project_id"), serviceDate: date("service_date", { mode: "string" }),
   status: text("status"), number: bigint("number", { mode: "number" }), data: jsonb("data").notNull(), revision: integer("revision").notNull(),
 }, t => [primaryKey({ columns: [t.orgId, t.id] }), ...rowSecurityPolicies("back_office_time_states")]).enableRLS();
+
+/** The firm's invoices by number, as the timesheet counts them (migrations/0015, back_office_invoice_number). */
+export const backOfficeInvoiceNumbers = pgTable("back_office_invoice_numbers", {
+  orgId: text("org_id").notNull(), number: numeric("number").notNull(), invoices: integer("invoices").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.number] }), ...rowSecurityPolicies("back_office_invoice_numbers")]).enableRLS();
 
 export const nativeRecordLinks = pgTable("native_record_links", {
   present: boolean("present").notNull().default(true), generation: uuid("generation"),

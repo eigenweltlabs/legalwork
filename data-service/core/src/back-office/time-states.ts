@@ -26,34 +26,46 @@ export async function putTimeState(tx: Tx, orgId: string, state: TimeState) {
     .onConflictDoUpdate({ target: [backOfficeTimeStates.orgId, backOfficeTimeStates.id], set });
 }
 
+const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 /**
- * The firm's invoice number row, once: the highest of its numeric invoice numbers (whole digits,
- * up to 15) and of the old sequence record (the only scan of all invoices; issueInvoice did it at
- * every invoice).
+ * The firm's invoice sequence row, once: the old sequence record's number (the firm wrote it, a safe
+ * whole number; anything else ends the sequence, as it did), and its invoices counted by number into
+ * back_office_invoice_numbers (the only read of all invoices; its trigger keeps them from then on).
  */
 async function seedInvoiceSequence(tx: Tx, orgId: string) {
-  await tx.execute(sql`INSERT INTO back_office_time_states (org_id, id, kind, number, data, revision)
-    SELECT ${orgId}, ${SEQUENCE_ID}, 'sequence', GREATEST(
-      (SELECT max(trim(r.data->'values'->>'invoiceNumber')::bigint) FROM back_office_records r WHERE r.org_id = ${orgId} AND r.object_id = 'invoices'
-        AND jsonb_typeof(r.data->'values'->'invoiceNumber') = 'string' AND trim(r.data->'values'->>'invoiceNumber') ~ '^[0-9]{1,15}$'),
-      (SELECT floor((r.data->'values'->>'number')::numeric)::bigint FROM back_office_records r WHERE r.org_id = ${orgId} AND r.id = ${SEQUENCE_ID}
-        AND jsonb_typeof(r.data->'values'->'number') = 'number' AND (r.data->'values'->>'number')::numeric < 1e15), 0), '{}'::jsonb, 0
-    WHERE NOT EXISTS (SELECT 1 FROM back_office_time_states t WHERE t.org_id = ${orgId} AND t.id = ${SEQUENCE_ID}) ON CONFLICT DO NOTHING`);
+  const made = await tx.execute(sql`INSERT INTO back_office_time_states (org_id, id, kind, number, data, revision)
+    SELECT ${orgId}, ${SEQUENCE_ID}, 'sequence', COALESCE((SELECT CASE WHEN r.data #> '{values,number}' IS NULL OR jsonb_typeof(r.data #> '{values,number}') = 'null' THEN 0
+        WHEN jsonb_typeof(r.data #> '{values,number}') = 'number' AND (r.data #>> '{values,number}')::numeric BETWEEN 0 AND ${MAX_SAFE}
+          AND (r.data #>> '{values,number}')::numeric = trunc((r.data #>> '{values,number}')::numeric) THEN (r.data #>> '{values,number}')::bigint
+        ELSE ${MAX_SAFE} END FROM back_office_records r WHERE r.org_id = ${orgId} AND r.id = ${SEQUENCE_ID}), 0), '{}'::jsonb, 0
+    WHERE NOT EXISTS (SELECT 1 FROM back_office_time_states t WHERE t.org_id = ${orgId} AND t.id = ${SEQUENCE_ID}) ON CONFLICT DO NOTHING RETURNING id`);
+  if (!made.rows.length) return;
+  await tx.execute(sql`DELETE FROM back_office_invoice_numbers WHERE org_id = ${orgId}`);
+  await tx.execute(sql`INSERT INTO back_office_invoice_numbers (org_id, number, invoices)
+    SELECT ${orgId}, n.number, count(*) FROM (SELECT back_office_invoice_number(r.data) AS number FROM back_office_records r
+      WHERE r.org_id = ${orgId} AND r.object_id = 'invoices') n WHERE n.number IS NOT NULL GROUP BY n.number`);
 }
 
-/** The next invoice number, taken under the sequence row's lock; the unique index keeps issued numbers apart. */
-export async function nextInvoiceNumber(tx: Tx, orgId: string) {
+/**
+ * The next invoice number under the sequence row's lock, refused as the timesheet always refused it:
+ * `reconcile` while two of the firm's invoices share a number or one is below 1 or past the safe
+ * integers, `exhausted` past them; else the higher of the sequence and the firm's highest number, plus
+ * one. Index reads of back_office_invoice_numbers, not of the invoices.
+ */
+export async function nextInvoiceNumber(tx: Tx, orgId: string): Promise<number | "reconcile" | "exhausted"> {
   await seedInvoiceSequence(tx, orgId);
-  const [row] = await tx.update(backOfficeTimeStates).set({ number: sql`${backOfficeTimeStates.number} + 1`, revision: sql`${backOfficeTimeStates.revision} + 1` })
-    .where(and(eq(backOfficeTimeStates.orgId, orgId), eq(backOfficeTimeStates.id, SEQUENCE_ID))).returning({ number: backOfficeTimeStates.number });
-  return z.number().int().positive().safe().parse(row.number);
-}
-
-/** An invoice record written as any record (older LegalWork) with a higher numeric number: the sequence follows it. */
-export async function raiseInvoiceSequence(tx: Tx, orgId: string, value: unknown) {
-  const number = typeof value === "string" && /^\d{1,15}$/.test(value.trim()) ? Number(value.trim()) : 0;
-  if (number > 0) await tx.update(backOfficeTimeStates).set({ number, revision: sql`${backOfficeTimeStates.revision} + 1` })
-    .where(and(eq(backOfficeTimeStates.orgId, orgId), eq(backOfficeTimeStates.id, SEQUENCE_ID), sql`${backOfficeTimeStates.number} < ${number}`));
+  const [row] = z.array(z.object({ reconcile: z.boolean(), next: z.coerce.number().nullable() })).parse((await tx.execute(sql`SELECT
+      n.shared OR n.invalid AS reconcile, CASE WHEN s.next <= ${MAX_SAFE} THEN s.next::bigint END AS next
+    FROM (SELECT EXISTS (SELECT 1 FROM back_office_invoice_numbers WHERE org_id = ${orgId} AND invoices > 1) AS shared,
+        COALESCE(min(number) < 1 OR max(number) > ${MAX_SAFE}, false) AS invalid, max(number) AS high
+      FROM back_office_invoice_numbers WHERE org_id = ${orgId}) n
+    CROSS JOIN LATERAL (SELECT GREATEST(t.number::numeric, COALESCE(n.high, 0)) + 1 AS next FROM back_office_time_states t
+      WHERE t.org_id = ${orgId} AND t.id = ${SEQUENCE_ID}) s`)).rows);
+  if (row.reconcile) return "reconcile";
+  if (row.next === null) return "exhausted";
+  await tx.update(backOfficeTimeStates).set({ number: row.next, revision: sql`${backOfficeTimeStates.revision} + 1` })
+    .where(and(eq(backOfficeTimeStates.orgId, orgId), eq(backOfficeTimeStates.id, SEQUENCE_ID)));
+  return row.next;
 }
 
 /**
@@ -92,10 +104,14 @@ export async function backfillTimeStates(tx: Tx, orgId: string, until = Infinity
             CASE WHEN k.kind = 'entry' THEN ${text("{timesheet,entry,projectId}")} END,
             CASE k.kind WHEN 'entry' THEN (${text("{timesheet,entry,date}")})::date WHEN 'invoice' THEN left(${text("{issuedInvoice,issuedAt}")}, 10)::date END,
             CASE k.kind WHEN 'entry' THEN ${text("{timesheet,entry,status}")} WHEN 'invoice' THEN 'issued' END,
-            CASE WHEN k.kind = 'invoice' AND jsonb_typeof(m.data #> '{issuedInvoice,number}') = 'number' THEN (m.data #>> '{issuedInvoice,number}')::bigint END,
+            -- An issued invoice's number for the unique index only when no other row has it: invoices that share one move as they are.
+            CASE WHEN n.number IS NOT NULL AND row_number() OVER (PARTITION BY n.number ORDER BY m.id) = 1 AND NOT EXISTS (SELECT 1 FROM back_office_time_states x
+              WHERE x.org_id = ${orgId} AND x.kind = 'invoice' AND x.number = n.number) THEN n.number END,
             (SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(m.data) e WHERE e.key IN ('timesheet', 'issuedInvoice', 'invoiceCreateDigest', 'timePolicy')),
             m.revision
           FROM m CROSS JOIN LATERAL (SELECT CASE m.object_id WHEN 'timeEntries' THEN 'entry' WHEN 'invoices' THEN 'invoice' ELSE 'policy' END AS kind) k
+          CROSS JOIN LATERAL (SELECT CASE WHEN k.kind = 'invoice' AND jsonb_typeof(m.data #> '{issuedInvoice,number}') = 'number'
+            AND (m.data #>> '{issuedInvoice,number}') ~ '^[0-9]{1,18}$' THEN (m.data #>> '{issuedInvoice,number}')::bigint END AS number) n
           RETURNING id)
       UPDATE back_office_records r SET data = r.data - 'timesheet' - 'issuedInvoice' - 'invoiceCreateDigest' - 'timePolicy'
         FROM s WHERE r.org_id = ${orgId} AND r.id = s.id RETURNING r.id`);

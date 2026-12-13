@@ -72,7 +72,7 @@ import { backfillFolderConnections, firmConnectionValues } from "./folder-connec
 import { nextFileSeq } from "../projects/storage.ts";
 import { touchProject } from "../projects/wire.ts";
 import { BACKFILL, backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithoutReader } from "./task-records.ts";
-import { backfillTimeStates, raiseInvoiceSequence, timeStateOf } from "./time-states.ts";
+import { backfillTimeStates, timeStateOf } from "./time-states.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 import { currentMemberRole } from "../host/index.ts";
@@ -595,8 +595,6 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
               target: [backOfficeRecords.orgId, backOfficeRecords.id],
               set: { data: record, revision: record.revision, seq: cursor + 1 },
             });
-          // An invoice an older LegalWork numbered: the firm's next number comes after it.
-          if (record.objectId === "invoices") await raiseInvoiceSequence(tx, caller.orgId, record.values.invoiceNumber);
           const index = records.findIndex((item) => item.id === record.id);
           if (index < 0) records.push(record);
           else records[index] = record;

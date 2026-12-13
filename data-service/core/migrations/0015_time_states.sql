@@ -9,15 +9,22 @@
 --   is what the firm read before. A row of a record has the record's id.
 -- * Signed: back_office_time_state_capture() is 0000's back_office_revision_capture() word for
 --   word, with entity type `timesheet`; 0011's commit guard on the pending revision covers it.
--- * Issued invoice numbers are unique per firm (back_office_time_states_number).
+-- * Numbers the firm issues are unique per firm (back_office_time_states_number); a move
+--   gives an issued invoice its number there only when no other row has it, so invoices a
+--   firm already had under one number move as they are.
+-- * back_office_invoice_numbers counts the firm's invoices by number, as the timesheet has read
+--   them since it numbered invoices (back_office_invoice_number(): a string `invoiceNumber`,
+--   JavaScript's trim, then digits only), kept by a trigger on back_office_records over every
+--   write: issuing reads whether a number is shared or out of range, and the highest, there.
 -- * The rows are moved by the firm's code (back-office/time-states.ts, backfill `timeStates`),
 --   in signed batches; until a record is moved its keys are read as before.
 --
 -- Going back: code before this migration reads only the keys and does not know the signed
 -- `timesheet` entries: once any row was written here it finds the firm's projection changed
 -- and stops its Back Office. Do not run older code then. To remove the change before that:
--- drop the trigger back_office_time_state_capture, the function
--- back_office_time_state_capture() and the table back_office_time_states.
+-- drop the triggers back_office_time_state_capture and back_office_invoice_numbers, the functions
+-- back_office_time_state_capture(), back_office_invoice_numbered() and back_office_invoice_number(jsonb),
+-- and the tables back_office_time_states and back_office_invoice_numbers.
 
 CREATE TABLE public.back_office_time_states (
     org_id text NOT NULL REFERENCES public.data_dir_firms(org_id) ON DELETE CASCADE,
@@ -81,6 +88,60 @@ REVOKE ALL ON FUNCTION public.back_office_time_state_capture() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.back_office_time_state_capture() TO legalwork_tenant;
 GRANT EXECUTE ON FUNCTION public.back_office_time_state_capture() TO legalwork_service;
 
+-- An invoice's number as the timesheet counts it: its `invoiceNumber` when a string, trimmed of
+-- what JavaScript's String.prototype.trim removes (white space and line terminators), when
+-- then only ASCII digits; else none.
+CREATE FUNCTION public.back_office_invoice_number(data jsonb) RETURNS numeric
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT CASE WHEN t ~ '^[0-9]+$' THEN t::numeric END FROM (SELECT btrim(
+    CASE WHEN jsonb_typeof(data->'values'->'invoiceNumber') = 'string' THEN data->'values'->>'invoiceNumber' ELSE '' END,
+    U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') AS t) s
+$$;
+
+-- The firm's invoices by number (back_office_invoice_number), how many have it.
+CREATE TABLE public.back_office_invoice_numbers (
+    org_id text NOT NULL REFERENCES public.data_dir_firms(org_id) ON DELETE CASCADE,
+    number numeric NOT NULL,
+    invoices integer NOT NULL CHECK (invoices > 0),
+    PRIMARY KEY (org_id, number)
+);
+CREATE INDEX back_office_invoice_numbers_shared ON public.back_office_invoice_numbers USING btree (org_id) WHERE invoices > 1;
+
+CREATE FUNCTION public.back_office_invoice_numbered() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE previous_number numeric; next_number numeric;
+BEGIN
+  IF TG_OP <> 'INSERT' AND OLD.object_id = 'invoices' THEN previous_number := public.back_office_invoice_number(OLD.data); END IF;
+  IF TG_OP <> 'DELETE' AND NEW.object_id = 'invoices' THEN next_number := public.back_office_invoice_number(NEW.data); END IF;
+  IF previous_number IS NOT DISTINCT FROM next_number THEN RETURN NULL; END IF;
+  IF previous_number IS NOT NULL THEN
+    DELETE FROM public.back_office_invoice_numbers WHERE org_id = OLD.org_id AND number = previous_number AND invoices = 1;
+    IF NOT FOUND THEN
+      UPDATE public.back_office_invoice_numbers SET invoices = invoices - 1 WHERE org_id = OLD.org_id AND number = previous_number;
+    END IF;
+  END IF;
+  IF next_number IS NOT NULL THEN
+    INSERT INTO public.back_office_invoice_numbers (org_id, number, invoices) VALUES (NEW.org_id, next_number, 1)
+      ON CONFLICT (org_id, number) DO UPDATE SET invoices = public.back_office_invoice_numbers.invoices + 1;
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER back_office_invoice_numbers AFTER INSERT OR DELETE OR UPDATE ON public.back_office_records FOR EACH ROW EXECUTE FUNCTION public.back_office_invoice_numbered();
+
+-- A firm's numbers from before this migration: counted once, under its revision lock, when its
+-- invoice sequence is made (back-office/time-states.ts); until then nothing reads them.
+
+REVOKE ALL ON FUNCTION public.back_office_invoice_number(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.back_office_invoice_number(jsonb) TO legalwork_tenant;
+GRANT EXECUTE ON FUNCTION public.back_office_invoice_number(jsonb) TO legalwork_service;
+REVOKE ALL ON FUNCTION public.back_office_invoice_numbered() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.back_office_invoice_numbered() TO legalwork_tenant;
+GRANT EXECUTE ON FUNCTION public.back_office_invoice_numbered() TO legalwork_service;
+
 -- --- Row security and grants, as for every firm-data table ---
 
 ALTER TABLE public.back_office_time_states ENABLE ROW LEVEL SECURITY;
@@ -89,3 +150,10 @@ CREATE POLICY service_access ON public.back_office_time_states TO legalwork_serv
 CREATE POLICY tenant_isolation ON public.back_office_time_states TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.back_office_time_states TO legalwork_tenant;
 GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.back_office_time_states TO legalwork_service;
+
+ALTER TABLE public.back_office_invoice_numbers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ONLY public.back_office_invoice_numbers FORCE ROW LEVEL SECURITY;
+CREATE POLICY service_access ON public.back_office_invoice_numbers TO legalwork_service USING (true) WITH CHECK (true);
+CREATE POLICY tenant_isolation ON public.back_office_invoice_numbers TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.back_office_invoice_numbers TO legalwork_tenant;
+GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.back_office_invoice_numbers TO legalwork_service;

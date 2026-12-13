@@ -384,6 +384,8 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       const { input, snapshot, totalMinor, currency } = draft;
       // The firm's next number, from its sequence row (time-states.ts), not from a scan of every invoice.
       const number = await nextInvoiceNumber(tx, caller.orgId);
+      if (number === "reconcile") fail("Reconcile duplicate or invalid numeric invoice numbers before issuing.", 409);
+      if (number === "exhausted") fail("The invoice sequence is exhausted.", 409);
       const issuedAt = new Date().toISOString();
       const invoice = TimeInvoiceSchema.parse({
         id, recordOnly: true,
