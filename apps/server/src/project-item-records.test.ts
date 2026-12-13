@@ -10,10 +10,12 @@ import type { SavedReview } from "@legalwork/types/reviews";
 
 import { backOfficeAccess } from "./back-office/access.js";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
-import { BackOfficeFilesSchema, BackOfficeModelSchema, BackOfficeRecordSchema, defaultBackOfficeModel, projectItemRecordId, withBackOfficeSharing, type BackOfficeSharing } from "./back-office/schema.js";
+import { BackOfficeFilesSchema, BackOfficeModelSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, defaultBackOfficeModel, projectItemRecordId, withBackOfficeSharing, type BackOfficeSharing } from "./back-office/schema.js";
 import { backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { cancelScheduledBackOfficeSync, signOutBackOffice } from "./back-office/sync.js";
 import { scheduleOrgPolicySync } from "./org-policy.js";
+import { projectSyncStatus } from "./project-sync.js";
+import type { WorkspaceInfo } from "./types.js";
 import { ITEM_NAME_TAKEN, ITEM_NOT_SHARED, itemSyncReport, syncProjectItemRecords, unsentItemChanges } from "./project-item-records.js";
 import { ensureProjectId, updateProjectFolders } from "./project-store.js";
 import { PROJECT_SYNC_SCHEMA, projectSyncStore } from "./project-sync-store.js";
@@ -197,6 +199,7 @@ describe("project items: notes", () => {
     // Ben's copy of the shared note stays, marked, and is no longer compared.
     expect(await readNote(ben)).toBe("Eins.\nZwei.\n");
     expect(itemSyncReport(ben.config, WS).skipped).toContainEqual({ path: NOTE, reason: "failed", detail: ITEM_NOT_SHARED });
+    expect((await projectSyncStatus(ben.config, workspaceOf(ben))).skipped).toContainEqual({ path: NOTE, reason: "not_shared" });
     await writeNote(ben, "Eins.\nZwei.\nDrei von Ben.\n");
     await writeNote(anna, "Eins von Anna.\nZwei.\n");
     await sync(ben, anna, ben);
@@ -333,6 +336,7 @@ describe("project items: notes", () => {
     expect(firm.records.get(noteId(project, "Idee-ee006b31.md"))?.values.body).toBe("Annas Idee.\n");
     expect(await readNote(ben, "Idee-ee006b31.md")).toBe("Bens Idee.\n");
     expect(itemSyncReport(ben.config, WS).skipped).toContainEqual({ path: "Idee-ee006b31.md", reason: "failed", detail: ITEM_NAME_TAKEN });
+    expect((await projectSyncStatus(ben.config, workspaceOf(ben))).skipped).toContainEqual({ path: "Idee-ee006b31.md", reason: "name_taken" });
     expect((await backOfficeStore(ben.config)).pending(FIRM_ORG, 0)).toEqual([]);
     // Renamed, it is shared.
     await rm(notePath(ben, "Idee-ee006b31.md"));
@@ -494,10 +498,33 @@ describe("project items: the move from the old item sync (design E4)", () => {
     expect(records.raw("local", noteId(project))?.values.body).toBe("Bleibt hier.\n");
     expect(records.pending(FIRM_ORG, 0)).toEqual([]);
     expect(firm.records.has(noteId(project))).toBe(false);
+    expect(await projectSyncStatus(ben.config, workspaceOf(ben))).toMatchObject({ notesPaused: "server_update", notesBlockedBy: null });
+  });
+
+  test("a firm with a type of its own under the id notes keeps notes here, and the project says which type", async () => {
+    const { firm, project, computer, pass, round } = await itemsFirm();
+    const eleven = defaultBackOfficeModel(11);
+    firm.model = { ...eleven, objects: [...eleven.objects, BackOfficeObjectSchema.parse({ id: "notes", label: "Memo", plural: "Memos",
+      fields: [{ id: "name", label: "Name", type: "text", required: true, protected: true }] })] };
+    const ben = await computer(BEN, "Ben");
+    await round(ben);
+    const records = await backOfficeStore(ben.config);
+    records.saveRecord("local", LOCAL, { id: project, objectId: "projects", create: true, revision: 0, values: { name: "Akte" } });
+    await writeNote(ben, "Bleibt hier.\n");
+    await pass(ben);
+    expect(records.raw("local", noteId(project))?.values.body).toBe("Bleibt hier.\n");
+    expect(records.pending(FIRM_ORG, 0)).toEqual([]);
+    expect(await projectSyncStatus(ben.config, workspaceOf(ben))).toMatchObject({ notesPaused: "blocked", notesBlockedBy: "Memos" });
   });
 });
 
 const LOCAL = { userId: "local", model: true, edit: true, finance: true, admin: true };
+/** The computer's project, as the app names it. */
+function workspaceOf(desk: { config: { workspaces: WorkspaceInfo[] } }): WorkspaceInfo {
+  const workspace = desk.config.workspaces.find((entry) => entry.id === WS);
+  if (!workspace) throw new Error("no project");
+  return workspace;
+}
 /** A text field the firm (and, for the copy here, this computer) added to notes. */
 function withReference<T extends { objects: { id: string; fields: unknown[] }[] }>(model: T): T {
   return { ...model, objects: model.objects.map((object) => object.id === "notes" ? { ...object, fields: [...object.fields, { id: "fileReference", label: "File reference", type: "text" }] } : object) };

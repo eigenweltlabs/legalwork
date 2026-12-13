@@ -270,7 +270,8 @@ export type ProjectSyncConflict = {
 
 export type ProjectSyncSkipped = {
   path: string;
-  reason: "too_large" | "name_clash" | "failed";
+  /** A layout 2 project's notes and reviews: `item_too_large` (over 10 MB), `not_shared` (not shared with this user any more), `name_taken` (a colleague's note has the name). */
+  reason: "too_large" | "name_clash" | "failed" | "item_too_large" | "not_shared" | "name_taken";
 };
 
 export type ProjectSyncStatus = {
@@ -293,6 +294,13 @@ export type ProjectSyncStatus = {
   pendingChanges: number;
   conflicts: ProjectSyncConflict[];
   skipped: ProjectSyncSkipped[];
+  /**
+   * A layout 2 project's notes and Tabular Reviews stay on this computer while
+   * signed in: the firm's server has no notes yet (`server_update`), or a type
+   * of the firm's own holds them back (`blocked`, by `notesBlockedBy`).
+   */
+  notesPaused: "server_update" | "blocked" | null;
+  notesBlockedBy: string | null;
   /** Files deleted here that sync holds back until the user decides. */
   pausedDeletions: number;
   /** A member's copy that is a folder they brought themselves: leaving keeps it as their own project. */

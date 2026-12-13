@@ -135,9 +135,10 @@ type ProjectFolder = {
 
 Layout 2 projects have **no content folder** (`contentPath` unset). The home
 `<Projects>/<ws_id>` is only the engine's folder: `.opencode/`, `.legalwork/`,
-and `Notes/` (notes live here now, synced to the firm as `project_items`).
-Tabular Reviews stay in `.opencode/legalwork/reviews/` and sync as
-`project_items`. Projects without `layout: 2` keep working as before (legacy):
+and `Notes/` (notes live here now). Tabular Reviews stay in
+`.opencode/legalwork/reviews/`. Both sync as Back Office records (`notes`,
+`reviews`, `reviewRuns`; docs/back-office.md, "Notes and Tabular Reviews"),
+no longer as `project_items`. Projects without `layout: 2` keep working as before (legacy):
 their content folder shows as their main folder, read-only in shape. They
 move to layout 2 as §9 describes.
 

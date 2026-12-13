@@ -658,7 +658,7 @@ const previewSyncStatus = (workspaceId: string): ProjectSyncStatus => ({
   workspaceId, connected: true, mode: "synced", role: "member", viewerUserId: "user_synthetic_ben", ownerUserId: "user_synthetic_anna",
   settings: { access: "members", memberIds: ["user_synthetic_ben"], scope: { documents: false, notes: false, tasks: true, recordings: false, metadata: true, reviews: true } },
   fileSharingDisabledReason: "cloud_folder", state: "synced", lastSyncAt: new Date(now).toISOString(), error: null,
-  pendingChanges: 0, conflicts: [], skipped: [], pausedDeletions: 0, ownFolder: false, offer: null,
+  pendingChanges: 0, conflicts: [], skipped: [], notesPaused: null, notesBlockedBy: null, pausedDeletions: 0, ownFolder: false, offer: null,
 });
 const fixtureClient: LegalworkServerClient = {
   ...createLegalworkServerClient({ baseUrl: "https://legalwork-preview.invalid", token: "visual-fixture" }),

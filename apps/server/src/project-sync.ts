@@ -16,6 +16,7 @@ import type {
   ProjectSyncOverview,
   ProjectSyncScope,
   ProjectSyncSettings,
+  ProjectSyncSkipped,
   ProjectSyncState,
   ProjectSyncStatus,
 } from "@legalwork/types/workspace";
@@ -26,7 +27,8 @@ import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
 import { stopMirrors } from "./legal-storage/mirrors.js";
 import { connectionsChanged, layoutTwo, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
-import { itemSyncReport, scheduleProjectItemSync, syncProjectItemRecords, unsentItemChanges } from "./project-item-records.js";
+import { ITEM_NAME_TAKEN, ITEM_NOT_SHARED, itemSyncReport, scheduleProjectItemSync, syncProjectItemRecords, unsentItemChanges } from "./project-item-records.js";
+import { taskStore } from "./task-store.js";
 import { driveReference, findSharedProjectFolder, joinProjectRemote, markSharedFolder, shareProjectFolders, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
@@ -1609,6 +1611,8 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
       pendingChanges: 0,
       conflicts: [],
       skipped: [],
+      notesPaused: null,
+      notesBlockedBy: null,
       pausedDeletions: 0,
       ownFolder: false,
       offer: offer ? { projectId: offer.projectId, name: offer.name, ownerUserId: offer.ownerUserId } : null,
@@ -1618,8 +1622,12 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
   const held = await syncHeld(config);
   const conflicts = store.conflicts(link.projectId);
   const available = await folderAvailable(workspaceContentPath(workspace));
-  // A layout 2 project's notes and reviews: what the last pass of their records left (project-item-records.ts).
-  const items = await layoutTwo(workspace) !== null ? itemSyncReport(config, workspace.id) : { pending: 0, skipped: [] };
+  // A layout 2 project's notes and reviews: what the last pass of their records left (project-item-records.ts), and whether the firm can take them.
+  const layout = await layoutTwo(workspace) !== null;
+  const items = layout ? itemSyncReport(config, workspace.id) : { pending: 0, skipped: [] };
+  const tasks = layout && orgId !== null ? await taskStore(config) : null;
+  const notesBlock = tasks && orgId !== null ? tasks.firmBlock(orgId, "notes") : null;
+  const notesPaused = !tasks || orgId === null ? null : notesBlock ? "blocked" : tasks.firmModel(orgId, "notes") === "without-tasks" ? "server_update" : null;
   // A copy held back no longer syncs, so no round reports on it: count what it is held for.
   const pendingChanges =
     link.state === "revoked"
@@ -1639,7 +1647,10 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
     error: held ? null : link.lastError ?? round?.error ?? null,
     pendingChanges,
     conflicts,
-    skipped: [...link.report?.skipped ?? [], ...items.skipped.map(({ path, reason }) => ({ path, reason }))],
+    skipped: [...link.report?.skipped ?? [], ...items.skipped.map(({ path, reason, detail }): ProjectSyncSkipped => ({ path,
+      reason: reason === "too_large" ? "item_too_large" : detail === ITEM_NOT_SHARED ? "not_shared" : detail === ITEM_NAME_TAKEN ? "name_taken" : reason }))],
+    notesPaused,
+    notesBlockedBy: notesBlock?.plural ?? null,
     pausedDeletions: link.report?.heldDeletions ?? 0,
     ownFolder: link.origin === "local" && link.role === "member",
     offer: null,

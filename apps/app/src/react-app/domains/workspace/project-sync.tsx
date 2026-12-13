@@ -122,6 +122,9 @@ const SKIPPED_LABELS: Record<ProjectSyncSkipped["reason"], (path: string) => str
   too_large: (path) => t("project_sync.skipped_too_large", { path }),
   name_clash: (path) => t("project_sync.skipped_name_clash", { path }),
   failed: (path) => t("project_sync.skipped_failed", { path }),
+  item_too_large: (path) => t("project_sync.skipped_item_too_large", { path }),
+  not_shared: (path) => t("project_sync.skipped_not_shared", { path }),
+  name_taken: (path) => t("project_sync.skipped_name_taken", { path }),
 };
 
 function memberName(member: LegalworkTaskMember): string {
@@ -355,6 +358,14 @@ export function ProjectSyncNotice(props: {
         {choice(t("project_sync.remove_copy"), () => void resolve({ action: "remove", force: true }))}
       </>}>
         {t("project_sync.revoked", { count: data.pendingChanges })}
+      </NoticeRow>,
+    );
+  }
+  // Signed in, and the notes and Tabular Reviews stay here: the firm's server can't take them yet.
+  if (data.notesPaused) {
+    notices.push(
+      <NoticeRow key="notes-paused" className={NOTICE_ROW} icon={<CloudOff />} tone="quiet" title={t("project_sync.notes_paused_title")}>
+        {data.notesPaused === "blocked" ? t("project_sync.notes_paused_blocked", { object: data.notesBlockedBy ?? "" }) : t("project_sync.notes_paused_server_update")}
       </NoticeRow>,
     );
   }
