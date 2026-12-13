@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { openSqlite } from "../runtime-db.js";
 import { BackOfficeStore } from "./store.js";
 import { BackOfficeFieldSchema, BackOfficeRecordSchema, BackOfficeViewSchema, defaultBackOfficeModel, upgradeBackOfficeModel, upgradeBackOfficeRecord } from "./schema.js";
+import { everyRecord } from "./record-query.test-support.js";
 
 const actor = { userId: "owner", edit: true, model: true, finance: true };
 
@@ -23,12 +24,12 @@ test("client preview upgrade retires redundant type and view settings while reta
     const next = store.model("local");
     expect(next.templateVersion).toBe(9);
     expect(next.objects.find(object => object.id === "clients")?.fields.some(field => field.id === "clientType")).toBe(false);
-    expect(store.records("local", actor)[0].values).toEqual({ name: "Client", company, firmReference: "F-42" });
-    expect(store.records("local", actor)[0].revision).toBe(2);
+    expect(everyRecord(store, "local", actor)[0].values).toEqual({ name: "Client", company, firmReference: "F-42" });
+    expect(everyRecord(store, "local", actor)[0].revision).toBe(2);
     expect(store.views("local")[0]).toMatchObject({ columns: ["name", "company"], filters: { firmReference: "F-42" }, widths: { name: 240 }, sortField: "name", groupField: null, type: "table" });
     expect(store.journal.evidence("local").entries.some(entry => entry.payload.entityId === client.id && JSON.stringify(entry.payload.before).includes('"clientType":"Organisation"'))).toBe(true);
     expect(store.model("local").revision).toBe(next.revision);
-    expect(store.records("local", actor)[0].revision).toBe(2);
+    expect(everyRecord(store, "local", actor)[0].revision).toBe(2);
   } finally { store.close(); }
 });
 

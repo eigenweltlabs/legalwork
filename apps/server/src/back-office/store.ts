@@ -615,20 +615,17 @@ export class BackOfficeStore {
   canRead(scope: string, record: BackOfficeRecord, actor: BackOfficeActor, model?: BackOfficeModel) {
     return this.role(scope, record, actor, model) !== null;
   }
+  /** Every readable record of one type: for tests and contained internal reads; screens read pages (record-query.ts). */
   records(
     scope: string,
     actor: BackOfficeActor,
-    objectId?: string,
+    objectId: string,
     archived = false,
   ): BackOfficeRecord[] {
     this.requireAccount(scope, actor);
     const model = this.model(scope);
     return this.db
-      .all(
-        "SELECT data FROM bo_records WHERE scope=?" +
-          (objectId ? " AND object_id=?" : ""),
-        objectId ? [scope, objectId] : [scope],
-      )
+      .all("SELECT data FROM bo_records WHERE scope=? AND object_id=?", [scope, objectId])
       .flatMap((row) => {
         if (typeof row.data !== "string") return [];
         const record = BackOfficeRecordSchema.parse(JSON.parse(row.data));

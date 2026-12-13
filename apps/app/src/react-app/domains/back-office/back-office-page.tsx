@@ -46,7 +46,7 @@ import {
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { onSyncPoke } from "@/react-app/kernel/sync-events";
 import { calendarClientScope } from "../calendar/calendar-cache";
-import { applySavedRecord, backOfficeReadFailure, BackOfficeStateSchema, loadBackOfficeDirectory, writeBackOfficeRecord, type BackOfficeDirectory, ModelPreviewSchema } from "./api";
+import { applySavedRecord, backOfficeReadFailure, BackOfficeDirectorySchema, loadBackOfficeDirectory, writeBackOfficeRecord, type BackOfficeDirectory, ModelPreviewSchema } from "./api";
 import { allRecordPages, recordsPrefix, RecordSourceContext, useLoadedRecords, useRecord, useRecordPages, type RecordSource } from "./record-pages";
 import { RecordPageEnd } from "./record-views";
 import { ObjectIcon, primaryObjectIcons } from "./object-icon";
@@ -245,7 +245,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const archivedLocal = useQuery({
     queryKey: [...key, "archive", selected, data?.scope, data?.permissions.principalKey, data?.permissions.replicaId, data?.permissions.finance, data?.permissions.model],
     enabled: archived && team && Boolean(object && (data?.firstSync?.unassigned || data?.firstSync?.waiting)),
-    queryFn: async () => BackOfficeStateSchema.pick({ directoryId: true, localRows: true, localChoices: true })
+    queryFn: async () => BackOfficeDirectorySchema.pick({ directoryId: true, localRows: true, localChoices: true })
       .parse(await client.backOffice(`?manifest=1&schema=1&archivedObject=${encodeURIComponent(selected)}&pendingLocalObject=${encodeURIComponent(selected)}`)),
   });
   // Names of linked records: what the loaded pages hold (record-pages.ts).
@@ -366,7 +366,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
         return result.view;
       } catch (reason) {
         if (!(reason instanceof LegalworkServerError) || reason.code !== "back_office_view_conflict" || !base || attempt >= 3) throw reason;
-        const state = BackOfficeStateSchema.pick({ directoryId: true, permissions: true, views: true }).parse(await client.backOffice("?schema=1"));
+        const state = BackOfficeDirectorySchema.pick({ directoryId: true, permissions: true, views: true }).parse(await client.backOffice("?schema=1"));
         if (!data || state.directoryId !== data.directoryId || state.permissions.userId !== data.permissions.userId ||
             state.permissions.principalKey !== data.permissions.principalKey || !state.permissions.edit)
           throw new Error(t("back_office.write.account_unavailable"));

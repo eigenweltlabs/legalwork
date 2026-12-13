@@ -15,6 +15,7 @@ import { backOfficeAccess } from "./access.js";
 import { backOfficePlatform, cancelScheduledBackOfficeSync, signOutBackOffice, syncBackOffice } from "./sync.js";
 import { backOfficePrincipalKey } from "./principal.js";
 import { platformBackOfficeHistory } from "./history.js";
+import { everyRecord } from "./record-query.test-support.js";
 
 const fixtures: { root: string; config: ServerConfig }[] = [];
 const fetchSpies: ReturnType<typeof spyOn<typeof globalThis, "fetch">>[] = [];
@@ -134,7 +135,7 @@ test("sign-out prunes managed data without requiring another sync or touching lo
   expect(store.raw("firm", original.id)).toBeNull();
   expect(store.journal.storage.key(oldHead.streamId)).toBeNull();
   expect((await backOfficeAccess(config)).scope).toBe("local");
-  expect(store.records("local", { userId: "local", model: true, edit: true, finance: true })[0].values.name).toBe("Local work");
+  expect(everyRecord(store, "local", { userId: "local", model: true, edit: true, finance: true })[0].values.name).toBe("Local work");
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
 
@@ -258,7 +259,7 @@ test("a late sync response from the previous principal cannot restore records or
   expect(pending.some(entry => entry.change.id === operation)).toBe(true);
   const current = await backOfficeAccess(config, true);
   expect(store.pending("firm", 100, current.actor)).toHaveLength(1);
-  expect(store.records("firm", current.actor)[0].values.name).toBe("Bob draft");
+  expect(everyRecord(store, "firm", current.actor)[0].values.name).toBe("Bob draft");
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
 
@@ -287,7 +288,7 @@ test("a late response cannot restore a cache after the same principal reconnects
   await syncBackOffice(config);
   const current = (await backOfficeAccess(config, true)).actor;
   expect(store.raw("firm", original.id)).toBeNull();
-  expect(store.records("firm", current).map(record => record.values.name)).toEqual(["New connection draft"]);
+  expect(everyRecord(store, "firm", current).map(record => record.values.name)).toEqual(["New connection draft"]);
   const pending = store.pending("firm", 100, current);
   expect(pending).toHaveLength(1);
   expect(pending[0].error).toBeNull();
@@ -368,7 +369,7 @@ test("a late unauthorized history response does not erase a newly connected acco
   };
   await expect(platformBackOfficeHistory(config, store, "firm", { type: "model", id: "model" }, { limit: 10, cursor: null, export: false }, alice.principalKey)).rejects.toBeDefined();
   const bob = (await backOfficeAccess(config, true)).actor;
-  expect(store.records("firm", bob)[0].values.name).toBe("Bob retained");
+  expect(everyRecord(store, "firm", bob)[0].values.name).toBe("Bob retained");
   expect(store.pending("firm", 100, bob)).toHaveLength(1);
 });
 
@@ -384,7 +385,7 @@ test("the Back Office sign-out step cannot clear a new principal after waiting f
   };
   expect(await signOutBackOffice(config, { force: true, apply: true })).toBe(0);
   const bob = (await backOfficeAccess(config, true)).actor;
-  expect(store.records("firm", bob)[0].values.name).toBe("Bob retained");
+  expect(everyRecord(store, "firm", bob)[0].values.name).toBe("Bob retained");
   expect(store.pending("firm", 100, bob)).toHaveLength(1);
 });
 

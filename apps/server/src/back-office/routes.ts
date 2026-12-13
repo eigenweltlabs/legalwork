@@ -18,12 +18,12 @@ import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { attachFile, attachedFile, historicalFile, fileFromHistory, fileField } from "./files.js";
 import { loadAttachedFile } from "./file-sync.js";
 import { BACK_OFFICE_FILE_LIMIT, accessRulesChanged, withKnownAccessRules, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, backOfficeRoleAllows, isInternalBackOfficeObject } from "./schema.js";
-import { restrictedLinks, accessRuleState, firmAccessRule, firmMembers, modelWithAccessRule, recordSharing } from "./sharing.js";
+import { accessRuleState, firmAccessRule, firmMembers, modelWithAccessRule, recordSharing } from "./sharing.js";
 import {
   readableBackOfficeRecord,
   type BackOfficeRecord,
 } from "./schema.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   backOfficePlatform,
   syncBackOffice,
@@ -64,7 +64,7 @@ import { appRefused, requestAppGrant, type AppGrant } from "../apps/access.js";
  * the object against what the app asks for in its app.json; every other
  * route refuses a call made in an app's name.
  */
-const APP_ROUTES = new Set(["GET ", "GET /record-page", "GET /records/:object", "POST /query", "POST /records"]);
+const APP_ROUTES = new Set(["GET ", "GET /record-page", "POST /query", "POST /records"]);
 /** What an app may ask the record query: a type it may read, page by page; no search, filter or sort (they read linked names). */
 const AppQuerySchema = BackOfficeRecordQuerySchema.pick({ objectId: true, archived: true, limit: true, cursor: true }).strict();
 
@@ -72,10 +72,6 @@ const AppQuerySchema = BackOfficeRecordQuerySchema.pick({ objectId: true, archiv
 /** Projects records are made, archived and restored with their projects, never on their own (docs/back-office.md, "Project records"). */
 const projectRecordRefused = () => new ApiError(400, "back_office_project_record",
   "A project's record is created with its project (Projects > Create project) and removed with it. Here you can change its fields.");
-
-function recordDigest(record: BackOfficeRecord) {
-  return createHash("sha256").update(JSON.stringify(record)).digest("hex");
-}
 
 export function registerBackOfficeRoutes(options: {
   routes: Route[];
@@ -230,18 +226,8 @@ export function registerBackOfficeRoutes(options: {
     const localObject = access.app ? null : ctx.url.searchParams.get("pendingLocalObject");
     const local = localObject && (!archivedObject || archivedObject === localObject) && metadata.firstSync && (metadata.firstSync.unassigned || metadata.firstSync.waiting)
       ? localDirectoryRows(store, scope, actor, localObject, Boolean(archivedObject)) : {};
-    if (ctx.url.searchParams.get("schema") === "1") return { ...metadata, ...local };
-    // An app reads records object by object, never the whole directory.
-    if (access.app) throw appRefused("Apps read the records of one object at a time.");
-    // The whole directory, for the app's screens as they load it today: goes away at the end of
-    // step 6, when they read POST /query (docs/back-office.md, "Record query").
-    const records = store.records(scope, actor, archivedObject, Boolean(archivedObject));
-    const restricted = restrictedLinks(store, scope, actor, records);
-    if (ctx.url.searchParams.get("manifest") !== "1") return { ...metadata, ...local, restricted, records };
-    const index = records.map(record => [record.id, recordDigest(record)]);
-    const identity = JSON.stringify([archivedObject, metadata.directoryId, actor.userId, actor.principalKey, actor.replicaId, actor.finance, actor.model]);
-    const version = createHash("sha256").update(identity).update(JSON.stringify(index)).digest("hex");
-    return { ...metadata, version, ...local, restricted, index: ctx.url.searchParams.get("known") === version ? null : index };
+    // The directory without its records: those are read by POST /query and /record-page?ids= (docs/back-office.md, "Record query").
+    return { ...metadata, ...local };
   });
   route("POST", "/dashboard-query", async (ctx, store, { scope, actor }) => {
     const query = BackOfficeQueryPageSchema.parse(await input(ctx));
@@ -273,8 +259,7 @@ export function registerBackOfficeRoutes(options: {
     const page = queryBackOfficeRecords(store, scope, actor, query.data);
     return { ...page, links: page.links.filter(link => app.reads(link.objectId)) };
   }, true);
-  // The app's manifest load and the apps' library read whole types here: both go away at the end
-  // of step 6, for POST /query (the apps' library keeps /records/:object until it has a query).
+  // Records by id, at most 100: linked names, and an app's record by id.
   route("GET", "/record-page", async (ctx, store, {scope, actor, app}) => {
     const ids = z.array(z.string().uuid()).min(1).max(100).parse(ctx.url.searchParams.get("ids")?.split(","));
     const directoryId = await directoryIdentity(options.config, scope, store);
@@ -288,14 +273,9 @@ export function registerBackOfficeRoutes(options: {
       if (app && !app.reads(record.objectId)) return [];
       if (Boolean(record.archivedAt) !== Boolean(archivedObject) || (archivedObject && record.objectId !== archivedObject)) return [];
       const visible = readableBackOfficeRecord(record, object, actor);
-      return [{ record: visible, digest: recordDigest(visible) }];
+      return [{ record: visible }];
     });
     return { directoryId, permissions: actor, rows };
-  });
-  route("GET", "/records/:object", async (ctx, store, { scope, actor, app }) => {
-    app?.requireRead(ctx.params.object ?? "");
-    const records = store.records(scope, actor, ctx.params.object, ctx.url.searchParams.get("archived") === "true");
-    return { records, restricted: restrictedLinks(store, scope, actor, records) };
   });
   route(
     "POST",

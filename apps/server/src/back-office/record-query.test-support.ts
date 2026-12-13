@@ -26,6 +26,8 @@ import {
   type BackOfficeSharing,
   type BackOfficeValue,
 } from "./schema.js";
+import type { BackOfficeActor } from "./schema.js";
+import type { BackOfficeStore } from "./store.js";
 
 export type Random = () => number;
 /** A seeded generator (mulberry32). */
@@ -222,4 +224,9 @@ export async function allPages(input: BackOfficeRecordQueryInput, ask: (input: B
     if (++pages > 1000) throw new Error("Too many pages.");
   } while (cursor);
   return { ids, total, groups, sums };
+}
+
+/** Every record this reader may read, type by type (store.records reads one type: no code reads a whole directory at once). */
+export function everyRecord(store: Pick<BackOfficeStore, "model" | "records">, scope: string, actor: BackOfficeActor, archived = false) {
+  return store.model(scope).objects.flatMap(object => store.records(scope, actor, object.id, archived));
 }

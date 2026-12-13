@@ -6,6 +6,7 @@ import { queryDirectoryRecords } from "./dashboard-query.js";
 import { BackOfficeStore } from "./store.js";
 import { matterProjectId } from "./matter-projects.js";
 import { backOfficeMayLink, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing } from "./schema.js";
+import { everyRecord } from "./record-query.test-support.js";
 
 const member = (userId: string, admin = false): BackOfficeActor => ({ userId, model: true, edit: true, finance: true, admin });
 const owner = member("owner"), ada = member("ada"), tim = member("tim"), admin = member("admin", true);
@@ -25,7 +26,7 @@ const record = (objectId: string, values: BackOfficeRecord["values"], sharing: B
   id: crypto.randomUUID(), objectId, values, sourceId: null, revision: 1, schemaRevision: 1, ownerId: owner.userId, createdAt: at, updatedAt: at, archivedAt: null,
   sharing, access: sharing.entries.some(entry => entry.kind === "firm") ? "org" : "members",
   members: sharing.entries.flatMap(entry => entry.kind === "user" ? [entry.id] : []) });
-const readable = (store: BackOfficeStore, actor: BackOfficeActor) => store.records("firm", actor).map(row => row.id).sort();
+const readable = (store: BackOfficeStore, actor: BackOfficeActor) => everyRecord(store, "firm", actor).map(row => row.id).sort();
 const withRule = (model: BackOfficeModel, objectId: string, accessRule: BackOfficeModel["objects"][number]["accessRule"]): BackOfficeModel =>
   ({ ...model, objects: model.objects.map(object => object.id === objectId ? { ...object, accessRule } : object) });
 
@@ -276,9 +277,9 @@ test("a link to a record the reader cannot see stays: named Restricted, kept on 
   const other = record("clients", { name: "Andere" }, { entries: [], follows: false });
   const matter = record("matters", { name: "Akte", clients: [closed.id] });
   const store = await firm([closed, open, other, matter]);
-  const tims = store.records("firm", tim);
+  const tims = everyRecord(store, "firm", tim);
   expect(restrictedLinks(store, "firm", tim, tims)).toEqual([closed.id]);
-  expect(restrictedLinks(store, "firm", owner, store.records("firm", owner))).toEqual([]);
+  expect(restrictedLinks(store, "firm", owner, everyRecord(store, "firm", owner))).toEqual([]);
   // The agent's query counts it, without its name.
   const query = queryDirectoryRecords(store.model("firm"), tim, objectId => store.records("firm", tim, objectId),
     { source: "backOffice", directoryId: "firm", objectId: "matters", fields: ["name", "clients"], limit: 10 }, false, id => !store.canRead("firm", store.raw("firm", id)!, tim));

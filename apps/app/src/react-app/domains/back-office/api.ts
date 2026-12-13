@@ -9,13 +9,13 @@ import {
 } from "@legalwork/types/back-office";
 import { t } from "@/i18n";
 import { patchRecordPages } from "./record-pages";
-export const BackOfficeStateSchema = z.object({
+/** The directory without its records: model, views, permissions, sync (records: record-pages.ts). */
+export const BackOfficeDirectorySchema = z.object({
   scope: z.string().default("local"),
   directoryId: z.string().optional(),
   captureProfileId: z.string().optional(),
   orderedListFields: z.boolean().optional(),
   model: BackOfficeModelSchema,
-  records: z.array(BackOfficeRecordSchema),
   views: z.array(BackOfficeViewSchema),
   permissions: z.object({
     userId: z.string(),
@@ -37,25 +37,10 @@ export const BackOfficeStateSchema = z.object({
     error: z.string().nullable(),
   }),
 });
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const recordIndex = z.array(z.tuple([z.string().uuid(), digest]));
-const manifestSchema = BackOfficeStateSchema.omit({ records: true }).extend({
-  version: digest, index: recordIndex.nullable(),
-});
-const pageSchema = z.object({
-  directoryId: z.string(), permissions: BackOfficeStateSchema.shape.permissions,
-  rows: z.array(z.object({ record: BackOfficeRecordSchema, digest })),
-});
-export type BackOfficeState = z.infer<typeof BackOfficeStateSchema> & {
-  transfer?: { version: string; index: z.infer<typeof recordIndex> };
-};
-/** The directory without its records: model, views, permissions, sync (records: record-pages.ts). */
-export const BackOfficeDirectorySchema = BackOfficeStateSchema.omit({ records: true });
 export type BackOfficeDirectory = z.infer<typeof BackOfficeDirectorySchema>;
-export const isWholeDirectory = (directory: BackOfficeDirectory | BackOfficeState): directory is BackOfficeState => "records" in directory;
 /** `pendingLocalObject`: also this computer's records of that type not at the firm yet (first sync). */
 export async function loadBackOfficeDirectory(client: Pick<LegalworkServerClient, "backOffice">, pendingLocalObject?: string) {
-  // `manifest`: the sync runs in the background, as for the manifest read, instead of before the answer.
+  // `manifest`: the sync runs in the background instead of before the answer.
   return BackOfficeDirectorySchema.parse(await client.backOffice(`?manifest=1&schema=1${pendingLocalObject ? "&pendingLocalObject=" + encodeURIComponent(pendingLocalObject) : ""}`));
 }
 
@@ -97,80 +82,17 @@ export async function applySavedRecord(cache: QueryClient, baseUrl: string, stat
   const filter = { queryKey: ["back-office", baseUrl, "auto"], predicate: (query: { queryKey: readonly unknown[] }) => query.queryKey.length <= 4 };
   await cache.cancelQueries(filter);
   if (!localCopy) patchRecordPages(cache, baseUrl, record);
-  cache.setQueriesData<BackOfficeState>(filter, previous => {
+  // This computer's own rows not at the firm yet (first sync) are in the directory; the firm's are in the record pages.
+  if (localCopy) cache.setQueriesData<BackOfficeDirectory>(filter, previous => {
     if (!previous || previous.directoryId !== state.directoryId || previous.permissions.userId !== state.permissions.userId ||
         previous.permissions.principalKey !== state.permissions.principalKey || previous.permissions.replicaId !== state.permissions.replicaId) return previous;
-    const field = localCopy ? "localRows" : "records";
-    // A directory without its records: those are in the record pages.
-    if (!(field in previous) && field === "records") return previous;
-    const list = previous[field] ?? [];
-    const latest = list.find(row => row.id === record.id);
+    const latest = previous.localRows?.find(row => row.id === record.id);
     if (latest && latest.revision > record.revision) return previous;
-    const rows = list.filter(row => row.id !== record.id);
-    const transfer = previous.transfer && !localCopy ? { version: "", index: previous.transfer.index.filter(([id]) => id !== record.id) } : previous.transfer;
-    return { ...previous, transfer, [field]: record.archivedAt ? rows : [...rows, record], ...(localCopy && previous.localChoices ? { localChoices: [...previous.localChoices.filter(row => row.id !== record.id), ...(record.archivedAt ? [] : [record])] } : {}) };
+    const rows = (previous.localRows ?? []).filter(row => row.id !== record.id);
+    return { ...previous, localRows: record.archivedAt ? rows : [...rows, record],
+      ...(previous.localChoices ? { localChoices: [...previous.localChoices.filter(row => row.id !== record.id), ...(record.archivedAt ? [] : [record])] } : {}) };
   });
   return { read: cache.invalidateQueries({ queryKey: ["back-office", baseUrl] }, { cancelRefetch: false }) };
-}
-
-/** Publish the new directory only after every changed page matches its manifest. */
-export async function loadBackOfficeState(client: Pick<LegalworkServerClient, "backOffice">, previous?: BackOfficeState, signal?: AbortSignal, archivedObject?: string, pendingLocalObject?: string): Promise<BackOfficeState> {
-  const scopeQuery = archivedObject ? "&archivedObject=" + encodeURIComponent(archivedObject) : "";
-  const localQuery = pendingLocalObject ? "&pendingLocalObject=" + encodeURIComponent(pendingLocalObject) : "";
-  const manifest = (known: string) => client.backOffice(`?manifest=1&known=${known}${scopeQuery}${localQuery}`);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    signal?.throwIfAborted();
-    const known = previous?.transfer?.version ?? "";
-    const response = await manifest(known);
-    if (response && typeof response === "object" && "records" in response) {
-      const state = BackOfficeStateSchema.parse(response);
-      if (!archivedObject) return state;
-      const archived = await client.backOffice(`/records/${encodeURIComponent(archivedObject)}?archived=true`, { team: state.scope !== "local" });
-      return { ...state, ...BackOfficeStateSchema.pick({records:true}).parse(archived) };
-    }
-    const { version, index, ...metadata } = manifestSchema.parse(response);
-    if (index === null) {
-      if (previous?.transfer?.version === version) return { ...metadata, records: previous.records, transfer: previous.transfer };
-      previous = undefined;
-      continue;
-    }
-    const sameDirectory = previous?.directoryId === metadata.directoryId
-      && previous?.permissions.userId === metadata.permissions.userId
-      && previous?.permissions.principalKey === metadata.permissions.principalKey
-      && previous?.permissions.replicaId === metadata.permissions.replicaId;
-    const oldHashes = new Map(sameDirectory ? previous?.transfer?.index : []);
-    const oldRecords = new Map((sameDirectory ? previous?.records ?? [] : []).map(row => [row.id, row]));
-    const next = new Map<string, z.infer<typeof BackOfficeRecordSchema>>();
-    const needed = index.filter(([id, hash]) => {
-      const old = oldRecords.get(id);
-      if (!old || oldHashes.get(id) !== hash) return true;
-      next.set(id, old);
-      return false;
-    });
-    for (let offset = 0; offset < needed.length; offset += 100) {
-      signal?.throwIfAborted();
-      const batch = needed.slice(offset, offset + 100);
-      const page = pageSchema.parse(await client.backOffice(`/record-page?ids=${batch.map(([id]) => id).join(",")}${scopeQuery}`));
-      if (page.directoryId !== metadata.directoryId || JSON.stringify(page.permissions) !== JSON.stringify(metadata.permissions)) break;
-      const expected = new Map(batch);
-      for (const { record, digest } of page.rows) {
-        if (expected.get(record.id) === digest) next.set(record.id, record);
-      }
-      if (batch.some(([id]) => !next.has(id))) break;
-    }
-    if (next.size !== index.length) continue;
-    if (needed.length) {
-      signal?.throwIfAborted();
-      const confirmed = manifestSchema.parse(await manifest(version));
-      if (confirmed.version !== version || confirmed.index !== null) continue;
-      const { index: _index, version: _version, ...currentMetadata } = confirmed;
-      return { ...currentMetadata, records: index.map(([id]) => next.get(id)!), transfer: { version, index } };
-    }
-    return { ...metadata, records: index.map(([id]) => next.get(id)!), transfer: { version, index } };
-  }
-  // Heavy write traffic can invalidate both paged reads. Fetch one coherent
-  // snapshot without asking the person editing to reload.
-  return BackOfficeStateSchema.parse(await client.backOffice(`?snapshot=1${scopeQuery}${localQuery}`));
 }
 
 export const ModelPreviewSchema = z.object({

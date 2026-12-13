@@ -11,6 +11,7 @@ import { writeNative } from "./native-write.js";
 import { calculateDeadline } from "../calendar/deadline-rules.js";
 import { ANONYMOUS_ACTOR } from "../task-store.js";
 import { runtimeDbPath } from "../runtime-db.js";
+import { everyRecord } from "./record-query.test-support.js";
 
 test("native tables edit original records, preserve deadline receipts and resolve links from either side", async () => {
   const root = await mkdtemp(join(tmpdir(), "legalwork-native-records-"));
@@ -109,7 +110,7 @@ test("native tables edit original records, preserve deadline receipts and resolv
     await write("deadline", create);
     await write("deadline", create);
     expect(sources.calendars.list("project").filter((r) => r.id === newId)).toHaveLength(1);
-    expect(store.records("local", access.actor).map((r) => r.id)).toEqual([target.id]);
+    expect(everyRecord(store, "local", access.actor).map((r) => r.id)).toEqual([target.id]);
   } finally {
     await closeBackOfficeStoreForTests(config);
     await rm(root, { force: true, recursive: true });

@@ -14,6 +14,7 @@ import {
 } from "./schema.js";
 import { applyImport, parseCsv, previewImport } from "./import.js";
 import { mergePublishModel } from "./publish-model.js";
+import { everyRecord } from "./record-query.test-support.js";
 
 const owner: BackOfficeActor = {
   userId: "owner",
@@ -204,7 +205,7 @@ test("sync keeps read-only field previews apart from edits and removes restricte
     ],
   });
   store.receive("firm", snapshot([record]), team);
-  expect(store.records("firm", team)[0].fieldPreviews).toEqual(record.fieldPreviews);
+  expect(everyRecord(store, "firm", team)[0].fieldPreviews).toEqual(record.fieldPreviews);
   expect(() => store.saveRecord("firm", team, {
     id: record.id, objectId: record.objectId, revision: record.revision, values: { upcoming: "Attempted edit" },
   })).toThrow("Unknown field upcoming");
@@ -223,7 +224,7 @@ describe("Back Office records and protected model", () => {
     const model = store.model("local");
     add(store, "people", "Mara");
     expect(store.model("local")).toEqual(model);
-    expect(store.records("local", owner).length).toBe(1);
+    expect(everyRecord(store, "local", owner).length).toBe(1);
   });
   test("a project can link to several matters and each matter to several projects", async () => {
     const store = await database(),
@@ -367,7 +368,7 @@ describe("Back Office records and protected model", () => {
         values: { name: "Private matter" },
       });
     add(store, "timeEntries", "Work", { matter: matter.id });
-    expect(store.records("local", member)).toEqual([]);
+    expect(everyRecord(store, "local", member)).toEqual([]);
   });
   test("archive and restore keep identity and audit the operation", async () => {
     const store = await database(),
@@ -377,7 +378,7 @@ describe("Back Office records and protected model", () => {
       values: {},
       archived: true,
     });
-    expect(store.records("local", owner)).toEqual([]);
+    expect(everyRecord(store, "local", owner)).toEqual([]);
     const restored = store.saveRecord("local", owner, {
       ...archived,
       values: {},
@@ -408,7 +409,7 @@ describe("Back Office imports and synchronization", () => {
     );
     expect(plan.valid).toBe(false);
     expect(() => applyImport(store, "local", owner, plan.planId)).toThrow();
-    expect(store.records("local", owner)).toEqual([]);
+    expect(everyRecord(store, "local", owner)).toEqual([]);
   });
   test("matching names warn but matching source IDs update", async () => {
     const store = await database(),
@@ -429,7 +430,7 @@ describe("Back Office imports and synchronization", () => {
     const imported = applyImport(store, "local", owner, plan.planId);
     expect(imported[0].id).toBe(record.id);
     expect(imported[0].sourceId).toBe("42");
-    expect(store.records("local", owner)).toHaveLength(1);
+    expect(everyRecord(store, "local", owner)).toHaveLength(1);
   });
   test("a row is checked against the type's names and links an accessible active record by id", async () => {
     const store = await database(), client = add(store, "clients", "Client");
@@ -465,7 +466,7 @@ describe("Back Office imports and synchronization", () => {
     store.receive("firm", snapshot([record], [id]), owner);
     store.receive("firm", snapshot([record], [id]), owner);
     expect(store.pending("firm")).toEqual([]);
-    expect(store.records("firm", owner)).toHaveLength(1);
+    expect(everyRecord(store, "firm", owner)).toHaveLength(1);
   });
   test("an access revocation removes the live replica and retains a queued draft", async () => {
     const store = await database();
@@ -486,7 +487,7 @@ describe("Back Office imports and synchronization", () => {
       values: { name: "Local edit" },
     });
     store.receive("firm", snapshot([]), owner);
-    expect(store.records("firm", owner)).toEqual([]);
+    expect(everyRecord(store, "firm", owner)).toEqual([]);
     expect(store.pending("firm")).toHaveLength(1);
   });
 });
@@ -558,7 +559,7 @@ describe("Back Office compatibility, previews and isolation", () => {
     const accepted = store.pending("firm").map((entry) => entry.change.id);
     store.receive("firm", snapshot(records.slice(0, 100), accepted), owner);
     expect(store.syncState("firm").pending).toBe(1);
-    expect(store.records("firm", owner)).toHaveLength(101);
+    expect(everyRecord(store, "firm", owner)).toHaveLength(101);
   });
   test("server permission rejection clears the team replica and blocks queued writes", async () => {
     const store = await database();
@@ -569,7 +570,7 @@ describe("Back Office compatibility, previews and isolation", () => {
       values: { name: "Queued" },
     });
     store.suspendTeam("firm", "Access revoked");
-    expect(store.records("firm", owner)).toEqual([]);
+    expect(everyRecord(store, "firm", owner)).toEqual([]);
     expect(store.pending("firm")[0].error).toBe("Access revoked");
     expect(store.syncState("firm").enabled).toBe(false);
   });
@@ -594,12 +595,12 @@ describe("Back Office compatibility, previews and isolation", () => {
     });
     expect(
       backOfficeProjectContext(
-        store.records("local", owner),
+        everyRecord(store, "local", owner),
         "project-a",
       ).clients.map((record) => record.id),
     ).toEqual([client.id]);
     expect(
-      backOfficeProjectContext(store.records("local", owner), "unlinked")
+      backOfficeProjectContext(everyRecord(store, "local", owner), "unlinked")
         .matters,
     ).toEqual([]);
   });
@@ -652,7 +653,7 @@ describe("Back Office compatibility, previews and isolation", () => {
     );
     expect(plan.valid).toBe(false);
     expect(() => applyImport(store, "local", owner, plan.planId)).toThrow();
-    expect(store.records("local", owner)).toEqual([]);
+    expect(everyRecord(store, "local", owner)).toEqual([]);
   });
 });
 
@@ -692,7 +693,7 @@ test("conflict review combines queued field edits and discarding leaves unrelate
   store.discardQueued("firm", operation);
   expect(store.pending("firm")).toHaveLength(1);
   expect(
-    store.records("firm", owner).map((record) => record.values.name),
+    everyRecord(store, "firm", owner).map((record) => record.values.name),
   ).toEqual(["Other draft"]);
 });
 
@@ -745,7 +746,7 @@ test("preview template migration removes provider fields while preserving import
       .find((object) => object.id === "companies")
       ?.fields.some((field) => field.id === "firmReference"),
   ).toBe(true);
-  const migrated = store.records("local", owner)[0];
+  const migrated = everyRecord(store, "local", owner)[0];
   expect(migrated.sourceId).toBe("legacy-42");
   expect(migrated.values).toEqual({
     name: "Legacy company",

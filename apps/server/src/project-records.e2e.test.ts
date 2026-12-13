@@ -42,7 +42,7 @@ test("a matter lists its projects, a project's record is only edited in Back Off
     expect(linkedSchema.parse(await json(await request(`/back-office/linked-projects/${details.projectId}`))).projects.map(project => project.workspaceId)).toEqual([created.activeId]);
 
     // In Back Office a project's record is edited, never created, archived or restored on its own.
-    const record = BackOfficeRecordSchema.parse(z.object({ records: z.array(z.unknown()) }).parse(await json(await request("/back-office/records/projects"))).records[0]);
+    const record = BackOfficeRecordSchema.parse(z.object({ records: z.array(z.unknown()) }).parse(await json(await request("/back-office/query", { objectId: "projects" }))).records[0]);
     for (const body of [
       { objectId: "projects", revision: 0, values: { name: "Without a project" } },
       { id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Without a project" } },
@@ -72,7 +72,7 @@ test("a matter lists its projects, a project's record is only edited in Back Off
     // Fields filled in when creating (projectFields) keep the chosen template's project type.
     const filled = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Mahnung", templateId: "legal_matter", projectFields: [] })));
     const filledId = z.object({ projectId: z.string() }).parse(await json(await request(`/workspace/${filled.activeId}/project`))).projectId;
-    const projects = z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/records/projects"))).records;
+    const projects = z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/query", { objectId: "projects" }))).records;
     expect(projects.find(row => row.id === filledId)?.values.projectType).toBe("Legal Matter");
   } finally {
     await plugin?.close(); await server.stop();
@@ -90,7 +90,7 @@ test("with the switch on, a new matter gets one project record; Open project set
   const request = (path: string, body?: unknown, method = body === undefined ? "GET" : "POST") => fetch(`${url}${path}`, { method, headers: { authorization: "Bearer owner", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const json = async (response: Response) => { expect(response.status, await response.clone().text()).toBeLessThan(300); return response.json(); };
   const save = async (body: Record<string, unknown>) => BackOfficeRecordSchema.parse(z.object({ record: z.unknown() }).parse(await json(await request("/back-office/records", body))).record);
-  const projects = async () => z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/records/projects"))).records;
+  const projects = async () => z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/query", { objectId: "projects" }))).records;
   const work = z.object({ kind: z.enum(["task", "deadline"]), title: z.string(), date: z.string().nullable(), workspaceId: z.string(), project: z.string() });
   const linked = z.object({ projects: z.array(z.object({ id: z.string(), name: z.string(), workspaceId: z.string().nullable(), canOpen: z.boolean() })), work: z.array(work).optional() });
   try {

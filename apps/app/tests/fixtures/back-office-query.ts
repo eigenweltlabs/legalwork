@@ -9,7 +9,7 @@ export function answerRecordQuery(store: BackOfficeStore, scope: string, actor: 
   if (path === "/query") return queryBackOfficeRecords(store, scope, actor, body);
   if (path.startsWith("/record-page?ids=")) {
     const ids = new URLSearchParams(path.slice("/record-page?".length)).get("ids")?.split(",") ?? [];
-    return { directoryId: scope, permissions: actor, rows: readableRecordsById(store, scope, actor, ids).map(record => ({ record, digest: "0".repeat(64) })) };
+    return { directoryId: scope, permissions: actor, rows: readableRecordsById(store, scope, actor, ids).map(record => ({ record })) };
   }
   return undefined;
 }

@@ -293,17 +293,14 @@ test("what an app may do is decided by its app.json on the server, call by call:
 
       // --- Back Office through an app ---------------------------------------------------------
       const backOffice = async (path, app, method = "GET", body) => answer(await call("/back-office" + path + (path.includes("?") ? "&" : "?") + "scope=local&app=" + app, method, body, true));
-      // The model, one record, the records of an object, saving a record. Nothing else answers an app.
+      // The directory without its records, records by id, the record query, saving a record. Nothing else answers an app.
       assert.equal((await backOffice("?schema=1", "plain-app")).status, 200);
-      refused(await backOffice("", "planner-app"), 403, "app_scope");
+      assert.equal((await backOffice("", "planner-app")).json.records, undefined);
       refused(await backOffice("/history/record/" + matter.id, "planner-app"), 403, "app_scope");
       refused(await backOffice("/model", "planner-app", "PUT", {}), 403, "app_scope");
-      refused(await backOffice("/records/matters", "no-such-app"), 400, "app_unknown");
-      // Reading: only the objects app.json lists.
-      assert.deepEqual((await backOffice("/records/matters", "planner-app")).json.records.map((record) => record.id), [matter.id]);
-      refused(await backOffice("/records/matters", "plain-app"), 403, "app_scope");
-      refused(await backOffice("/records/matters", "people-app"), 403, "app_scope");
-      // The record query reads the same, page by page: of the types app.json lists, without search, filters or sorting
+      refused(await backOffice("/query", "no-such-app", "POST", { objectId: "matters" }), 400, "app_unknown");
+      assert.equal((await backOffice("/records/matters", "planner-app")).status, 404);
+      // Reading: the record query, page by page, of the types app.json lists, without search, filters or sorting
       // (they read linked records' names), and links only to records of types the app may read.
       const client = (await answer(await save({ objectId: "clients", revision: 0, values: { name: "Weber GmbH" } }))).json.record;
       assert.equal((await answer(await save({ id: matter.id, objectId: "matters", revision: matter.revision, values: { clients: [client.id] } }))).status, 200);
@@ -324,7 +321,7 @@ test("what an app may do is decided by its app.json on the server, call by call:
       assert.equal(person.status, 200, JSON.stringify(person.json));
       refused(await answer(await save({ id: matter.id, objectId: "people", revision: matter.revision, values: { name: "Taken over" } }, "people-app")), 403, "app_scope");
       refused(await answer(await save({ objectId: "people", revision: 0, values: { name: "Private" }, privateDraft: true }, "people-app")), 403, "app_scope");
-      assert.equal((await backOffice("/records/matters", "planner-app")).json.records[0].values.name, "Alpha lease dispute");
+      assert.equal((await backOffice("/query", "planner-app", "POST", { objectId: "matters" })).json.records[0].values.name, "Alpha lease dispute");
 
       // --- A computer that only reads ---------------------------------------------------------
       config.readOnly = true;

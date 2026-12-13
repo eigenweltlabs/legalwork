@@ -35,7 +35,7 @@ let modelWrites = 0;
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   backOffice: async (path: string, options?: { body?: unknown }) => {
-    if (path.startsWith("?")) return { scope: "local", directoryId: "local:translations", orderedListFields: true, model, records: store.records("local", actor), views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    if (path.startsWith("?")) return { scope: "local", directoryId: "local:translations", orderedListFields: true, model, views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
     if (path === "/projects") return { projects: [] };
     const answer = answerRecordQuery(store, "local", actor, path, options?.body);
     if (answer) return answer;

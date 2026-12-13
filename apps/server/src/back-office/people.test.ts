@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { BackOfficeStore } from "./store.js";
 import { openSqlite } from "../runtime-db.js";
 import { BackOfficeRecordSchema, defaultBackOfficeModel } from "./schema.js";
+import { everyRecord } from "./record-query.test-support.js";
 const stores: BackOfficeStore[] = [];
 afterEach(() => { for (const store of stores.splice(0)) store.close(); });
 const actor = { userId: "owner", model: true, edit: true, finance: true };
@@ -27,7 +28,7 @@ test("the preview upgrade enables Active without assigning a guessed person type
     store.db.run("INSERT INTO bo_records VALUES(?,?,?,?)", ["local", person.id, person.objectId, JSON.stringify(person)]);
   }, { action: "fixture.people-v5" });
   expect(store.model("local").templateVersion).toBe(9);
-  expect(store.records("local", actor)[0]).toMatchObject({ id: person.id, revision: 2, values: { name: "Existing person", email: "person@example.test", active: true } });
-  expect(store.records("local", actor)[0].values.personType).toBeUndefined();
+  expect(everyRecord(store, "local", actor)[0]).toMatchObject({ id: person.id, revision: 2, values: { name: "Existing person", email: "person@example.test", active: true } });
+  expect(everyRecord(store, "local", actor)[0].values.personType).toBeUndefined();
   expect(store.model("local").revision).toBe(2);
 });

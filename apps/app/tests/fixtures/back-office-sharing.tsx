@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
 import { answerRecordQuery } from "./back-office-query";
-import { accessRuleState, modelWithAccessRule, recordSharing, restrictedLinks } from "../../../server/src/back-office/sharing";
+import { accessRuleState, modelWithAccessRule, recordSharing } from "../../../server/src/back-office/sharing";
 import { memoryBackOfficeAuditStorage } from "../../../server/src/back-office/audit-storage";
 import { openSqlite } from "../../../server/src/runtime-db";
 import { defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing } from "@legalwork/types/back-office";
@@ -27,7 +27,8 @@ const { BackOfficePage } = await import("../../src/react-app/domains/back-office
 const { AccessRuleSettings } = await import("../../src/react-app/domains/back-office/access-rule-settings");
 const { CellEditor } = await import("../../src/react-app/domains/back-office/cell-editor");
 const { RecordCreationProvider } = await import("../../src/react-app/domains/back-office/record-creation-context");
-const { BackOfficeStateSchema } = await import("../../src/react-app/domains/back-office/api");
+const { BackOfficeDirectorySchema } = await import("../../src/react-app/domains/back-office/api");
+const { BackOfficeRecordPageSchema } = await import("@legalwork/types/back-office-query");
 const { setLocale } = await import("../../src/i18n");
 setLocale("en");
 
@@ -54,7 +55,7 @@ const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
     const body = options?.body === undefined ? {} : Object(options.body);
-    if (path.startsWith("?")) return { scope, directoryId: `${scope}:fixture`, model: store.model("firm"), records: store.records("firm", actor), restricted: restrictedLinks(store, "firm", actor, store.records("firm", actor)), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
+    if (path.startsWith("?")) return { scope, directoryId: `${scope}:fixture`, model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
     if (path === "/members") return { members: [{ userId: "anna", name: "Anna", email: "anna@kanzlei.test", role: "org:admin" }, { userId: "ben", name: "Ben", email: null, role: "org:member" }, { userId: "cleo", name: "Cleo", email: null, role: "org:member" }] };
     if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
     if (path.startsWith("/native-linked/")) return { links: [] };
@@ -175,11 +176,14 @@ try {
   assert.ok(chip && chip.tagName !== "BUTTON" && chip.getAttribute("role") !== "button", "It can't be opened");
   assert.ok([...document.querySelectorAll(".bo-record-chip")].filter(item => item.textContent === "Restricted").length >= 2, "The table shows it too");
   // Its picker keeps it chosen and lets Anna remove it, and offers no record she can't read.
-  const state = BackOfficeStateSchema.parse(await client.backOffice("?"));
+  // The directory, the Restricted link the matter's page names, and the clients Anna may read: by query.
+  const matterPage = BackOfficeRecordPageSchema.parse(await client.backOffice("/query", { body: { objectId: "matters", ids: [named.id] } }));
+  const readable = BackOfficeRecordPageSchema.parse(await client.backOffice("/query", { body: { objectId: "clients" } }));
+  const state = { ...BackOfficeDirectorySchema.parse(await client.backOffice("?")), restricted: matterPage.restricted };
   const clientsField = state.model.objects.find(object => object.id === "matters")?.fields.find(field => field.id === "clients");
   assert.ok(clientsField);
   const removed: unknown[] = [];
-  await render(<RecordCreationProvider client={client} state={state}><CellEditor field={clientsField} record={named} value={[closed.id]} records={state.records}
+  await render(<RecordCreationProvider client={client} state={state}><CellEditor field={clientsField} record={named} value={[closed.id]} records={readable.records}
     onSave={async next => { removed.push(next); }} onCancel={() => {}} /></RecordCreationProvider>);
   const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
   assert.equal(options.filter(option => option.textContent?.includes("Restricted")).length, 1);
