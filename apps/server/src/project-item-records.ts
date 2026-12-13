@@ -34,6 +34,7 @@ import { layoutTwo, reviewDocumentPaths } from "./project-connections.js";
 import { fileKey, hashFile, syncExcluded, syncProjectFiles, type FileBaseStore, type FileSyncSkip, type LocalEntry } from "./project-file-sync.js";
 import { pendingReviewChanges, REVIEW_SYNC_PREFIX, syncProjectReviews, type ReviewBaseStore } from "./project-review-sync.js";
 import { projectSyncStore, type ProjectSyncStore } from "./project-sync-store.js";
+import { noteProjectItemsSynced } from "./project-sync.js";
 import { reviewRunActive } from "./reviews/service.js";
 import { SavedReviewSchema } from "./reviews/schema.js";
 import { runtimeDbPath } from "./runtime-db.js";
@@ -662,6 +663,7 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
   for (const conflict of files.conflicts) store.addConflict(projectId, conflict.path, conflict.copyPath);
   if (scope !== "local") dropMirrors(items, store, whole, received);
   const rows = items.rows();
+  const before = JSON.stringify(reports.get(reportKey(config, workspace.id)) ?? null);
   reports.set(reportKey(config, workspace.id), {
     pending: files.pending + reviews.pending + rows.filter(row => row.written_sha256 !== null || row.written_archive).length,
     skipped: [
@@ -670,6 +672,8 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
       ...rows.flatMap((row): FileSyncSkip[] => row.state === "detached" ? [{ path: row.kind === "note" ? items.names.get(row.record_id) ?? row.item_key : `${REVIEW_SYNC_PREFIX}/${row.item_key}`, reason: "failed", detail: row.detail ?? ITEM_NOT_SHARED }] : []),
     ],
   });
+  const changedHere = files.downloaded + files.removedLocal + files.conflicts.length + reviews.downloaded + reviews.removedLocal > 0;
+  if (changedHere || before !== JSON.stringify(reports.get(reportKey(config, workspace.id)))) noteProjectItemsSynced(config, workspace.id, changedHere);
   return items.wrote;
 }
 

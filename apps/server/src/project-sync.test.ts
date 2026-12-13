@@ -1,4 +1,5 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
+import { z } from "zod";
 import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -27,12 +28,12 @@ import * as legalStorageClient from "./legal-storage/client.js";
 import * as legalStorageMirrors from "./legal-storage/mirrors.js";
 import * as cloudConnections from "./file-storage/cloud-connections.js";
 import { buildLegalworkRuntimeSettings } from "./legalwork-runtime-config.js";
-import { addConnection, chooseConnectionFolder, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, setConnectionShared, settleProjects } from "./project-connections.js";
+import { addConnection, chooseConnectionFolder, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, reviewDocumentPaths, setConnectionShared, settleProjects } from "./project-connections.js";
 import { syncExcluded } from "./project-file-sync.js";
 import { ensureProjectId, readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
 import * as eigenweltProjects from "./eigenwelt-projects.js";
 import * as orgPolicy from "./org-policy.js";
-import { projectItemsStorage } from "./project-items-storage.js";
+import * as itemRecords from "./project-item-records.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { syncProjectRecord } from "./back-office/project-records.js";
@@ -43,6 +44,7 @@ import {
   noteProjectFoldersChanged,
   noteProjectFolderMoved,
   noteProjectRenamed,
+  projectFolderChanged,
   projectSyncOverview,
   projectSyncStatus,
   recordProject,
@@ -97,8 +99,7 @@ function fakeFirm() {
     deleted: boolean;
     personalizationAt: string | null;
     files: Map<string, { path: string; bytes: Buffer }>;
-    /** Layout 2: notes and reviews by `kind:key`, and the folder connections it shares. */
-    items: Map<string, { kind: "note" | "review"; key: string; body: string }>;
+    /** Layout 2: the folder connections it shares. */
     connections: Map<string, RemoteProjectConnection>;
   };
   const projects = new Map<string, Stored>();
@@ -139,7 +140,6 @@ function fakeFirm() {
         deleted: false,
         personalizationAt: input.personalizationPrompt === undefined ? null : now,
         files: projects.get(input.id)?.files ?? new Map(),
-        items: projects.get(input.id)?.items ?? new Map(),
         connections: projects.get(input.id)?.connections ?? new Map(),
       };
       projects.set(input.id, stored);
@@ -185,47 +185,6 @@ function fakeFirm() {
       stored.deleted = true;
       stored.files.clear();
       stored.record = { ...stored.record, updatedAt: tick() };
-    },
-    items: (client, projectId): StorageAdapter => {
-      const items = () => lookup(client, projectId).items;
-      const pathOf = (item: { kind: "note" | "review"; key: string }) => item.kind === "review" ? `.legalwork/reviews/${item.key}` : item.key;
-      const locate = (path: string) => path.startsWith(".legalwork/reviews/") ? { kind: "review" as const, key: path.slice(".legalwork/reviews/".length) } : { kind: "note" as const, key: path };
-      const find = (path: string) => [...items().values()].find((item) => pathOf(item).toLowerCase() === path.toLowerCase());
-      const put = (path: string, body: string, condition: { version?: string; createOnly?: boolean }) => {
-        const current = find(path);
-        checkCondition(current ? { size: current.body.length, version: version(Buffer.from(current.body)) } : null, condition);
-        const { kind, key } = locate(path);
-        items().set(`${kind}:${key}`, { kind, key, body });
-        lookup(client, projectId).record.updatedAt = tick();
-      };
-      return {
-        list: async () => ({ entries: [] }),
-        listFiles: async (prefix) => ({
-          entries: [...items().values()].filter((item) => !prefix || pathOf(item).startsWith(`${prefix}/`)).map((item) => ({
-            ...entry(pathOf(item), "file", item.body.length, null),
-            version: version(Buffer.from(item.body)),
-          })),
-        }),
-        stat: async () => null,
-        read: async () => {
-          throw new Error("not used");
-        },
-        download: async (path, destination) => {
-          const item = find(path);
-          if (!item || destination === undefined) throw new ApiError(404, "intake_not_found", "no such item");
-          await writeFile(destination, item.body, { flag: "wx" });
-          return { size: item.body.length, version: version(Buffer.from(item.body)), sha256: version(Buffer.from(item.body)) };
-        },
-        write: async (path, data, _contentType, condition) => put(path, data.toString("utf8"), condition),
-        upload: async (path, source, _contentType, condition) => put(path, await readFile(source, "utf8"), condition),
-        mkdir: async () => {},
-        deleteFile: async (path, condition) => {
-          const item = find(path);
-          if (!item) return;
-          if (condition?.version && condition.version !== version(Buffer.from(item.body))) conflict();
-          items().delete(`${item.kind}:${item.key}`);
-        },
-      };
     },
     connections: {
       list: async (client, projectId) => [...lookup(client, projectId).connections.values()],
@@ -2312,45 +2271,25 @@ describe("projects with folder connections (layout 2)", () => {
     await expect(addConnection(owner.config, legacy, { kind: "local", path: other })).rejects.toThrow("can't be changed here");
   });
 
-  test("notes and reviews go to colleagues as items, edits come back and merge, and the project's own folder stays on this computer", async () => {
+  test("a colleague's copy arrives as a layout 2 project, and the project's own folder stays on this computer", async () => {
     const { platform, projects } = fakeFirm();
     const owner = await machine("user_anna", "Anna");
     const member = await machine("user_ben", "Ben");
     const akte = await layoutTwoProject(owner.config, "Akte");
     await write(akte, "contract.txt", "Only on Anna's computer");
-    const note = join("Notes", "Termin-ee006b29.md");
-    await writeNote(join(akte.path, note), "# Termin\n\nDer Mandant kommt am Montag um zehn Uhr.\n");
-    const reviews = new ReviewStore(akte.path);
-    const review = await reviews.create({
-      id: "5c0ffee0-1111-4222-8333-944445555777", name: "Prüfung", sessionId: "ses_anna", revision: 0, createdAt: 1, updatedAt: 1,
-      settings: { mode: "llm", jev: null, llm: { providerId: "firm", model: "chat" } }, columns: [], documents: [], cells: [], status: "draft", runId: null, error: null,
-    });
     await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
     await runProjectSync(owner.config, { platform });
     await runProjectSync(member.config, { platform });
 
+    // Its notes and reviews are Back Office records (project-item-records.test.ts): nothing of them goes through the project's storage.
     const [stored] = projects.values();
     expect(stored.record).toMatchObject({ scope: { documents: false, notes: true, reviews: true } });
-    expect([...stored.items.keys()].sort()).toEqual([`note:Termin-ee006b29.md`, `review:${review.id}.json`]);
     expect(stored.files.size).toBe(0);
     const [copy] = projectsOf(member.config);
     expect(await readProjectDetails(copy.path)).toMatchObject({ layout: 2, folders: [] });
-    expect(await readFile(join(copy.path, note), "utf8")).toBe("# Termin\n\nDer Mandant kommt am Montag um zehn Uhr.\n");
-    expect(await new ReviewStore(copy.path).read(review.id)).toMatchObject({ name: "Prüfung", sessionId: null });
     expect(await read(copy, "contract.txt")).toBeNull();
-
-    await writeNote(join(akte.path, note), "# Termin\n\nDer Mandant kommt am Dienstag um zehn Uhr.\n");
-    await writeNote(join(copy.path, note), "# Termin\n\nDer Mandant kommt am Montag um zehn Uhr.\n\nVollmacht mitbringen.\n");
-    await runProjectSync(owner.config, { platform });
-    await runProjectSync(member.config, { platform });
-    await runProjectSync(owner.config, { platform });
-    const both = "# Termin\n\nDer Mandant kommt am Dienstag um zehn Uhr.\n\nVollmacht mitbringen.\n";
-    expect(await readFile(join(akte.path, note), "utf8")).toBe(both);
-    expect(await readFile(join(copy.path, note), "utf8")).toBe(both);
-    expect((await projectSyncStatus(member.config, copy)).conflicts).toEqual([]);
     expect((await projectSyncStatus(owner.config, akte)).state).toBe("synced");
   });
-
   test("shared connections reach colleagues, mirrored where they may open them; the Share dialog hears who can't", async () => {
     const { platform } = fakeFirm();
     const legal = fakeLegalStorage();
@@ -2516,31 +2455,6 @@ describe("projects with folder connections (layout 2)", () => {
     expect([...legal.folders.values()].filter((folder) => folder.name.startsWith("Mandant"))).toHaveLength(1);
   });
 
-  test("notes and reviews are read in change order, then only what changed since: a later deletion drops an earlier entry", async () => {
-    const at = new Date().toISOString();
-    const review = "5c0ffee0-1111-4222-8333-944445555777.json";
-    const asked: number[] = [];
-    const listed = spyOn(eigenweltProjects, "listRemoteProjectItems").mockImplementation(async (_client, _projectId, since = 0) => {
-      asked.push(since);
-      return since === 0 ? { seq: 4, reset: false, items: [
-        { kind: "note", key: "A-ee006b29.md", body: "# A", sha256: null, seq: 1, updatedAt: at, deletedAt: null },
-        { kind: "note", key: "B-ee006b30.md", body: "# B", sha256: null, seq: 2, updatedAt: at, deletedAt: null },
-        { kind: "note", key: "A-ee006b29.md", body: null, sha256: null, seq: 3, updatedAt: at, deletedAt: at },
-        { kind: "review", key: review, body: "{}", sha256: null, seq: 4, updatedAt: at, deletedAt: null },
-      ] } : { seq: 5, reset: false, items: [{ kind: "note", key: "B-ee006b30.md", body: null, sha256: null, seq: 5, updatedAt: at, deletedAt: at }] };
-    });
-    cleanups.push(async () => { listed.mockRestore(); });
-    let kept: ReturnType<NonNullable<Parameters<typeof projectItemsStorage>[2]>["read"]> = null;
-    const index = { read: () => kept, save: (seq: number, items: NonNullable<typeof kept>["items"]) => { kept = { seq, items }; }, clear: () => { kept = null; } };
-    const client = { platformURL: "https://platform.test", platformToken: "tok_user_anna" }, projectId = crypto.randomUUID();
-    expect((await projectItemsStorage(client, projectId, index).listFiles?.(""))?.entries.map((entry) => entry.path)).toEqual(["B-ee006b30.md", `.legalwork/reviews/${review}`]);
-    const next = projectItemsStorage(client, projectId, index);
-    expect((await next.listFiles?.(""))?.entries.map((entry) => entry.path)).toEqual([`.legalwork/reviews/${review}`]);
-    // A body this round did not bring is read when needed.
-    expect((await next.read(`.legalwork/reviews/${review}`)).data.toString()).toBe("{}");
-    expect(asked).toEqual([0, 4, 0]);
-  });
-
   test("files saved before the main Legal storage folder is ready move into it; a failed first round says why", async () => {
     const legal = fakeLegalStorage();
     const owner = await machine("user_anna", "Anna");
@@ -2567,28 +2481,65 @@ describe("projects with folder connections (layout 2)", () => {
     expect(await stat(join(akte.path, "files")).catch(() => null)).toBeNull();
   });
 
-  test("a project is at the firm from the start, private: its notes go up as items, colleagues don't see it, and it isn't called shared", async () => {
+  test("a layout 2 project's notes and reviews changed on disk start a pass of their records, not a round; its recordings still start a round", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await layoutTwoProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    const passes = spyOn(itemRecords, "scheduleProjectItemSync").mockImplementation(() => undefined);
+    const rounds = spyOn(globalThis, "setTimeout");
+    cleanups.push(async () => { passes.mockRestore(); rounds.mockRestore(); });
+    const roundsFor = (delay: number) => rounds.mock.calls.filter(([, ms]) => ms === delay).length;
+
+    projectFolderChanged(owner.config, akte.id, join("Notes", "Termin-ee006b29.md"));
+    projectFolderChanged(owner.config, akte.id, ".opencode/legalwork/reviews/5c0ffee0.json");
+    expect(passes).toHaveBeenCalledTimes(2);
+    expect(roundsFor(450)).toBe(0);
+    projectFolderChanged(owner.config, akte.id, join("recordings", "Termin.m4a"));
+    expect(passes).toHaveBeenCalledTimes(2);
+    expect(roundsFor(450)).toBe(1);
+    // The system could not say what changed: both.
+    projectFolderChanged(owner.config, akte.id, null);
+    expect(passes).toHaveBeenCalledTimes(3);
+    expect(roundsFor(450)).toBe(2);
+  });
+
+  test("the timer passes over every layout 2 project's notes and reviews each tick, even while it leaves the firm's rounds alone", async () => {
+    const owner = await machine("user_anna", "Anna");
+    const passes = spyOn(itemRecords, "syncProjectItemRecords").mockResolvedValue(undefined);
+    // The timer's own tick, called here: it is set an hour apart, so it never fires by itself.
+    const interval = spyOn(globalThis, "setInterval");
+    const stopTimer = startProjectSyncTimer(owner.config, 3_600_000, 3_600_000);
+    const tick = interval.mock.calls.find(([, ms]) => ms === 3_600_000)?.[0];
+    cleanups.push(async () => { stopTimer(); interval.mockRestore(); passes.mockRestore(); setProjectSyncPoked(owner.config, false); });
+    setProjectSyncPoked(owner.config, true);
+    if (typeof tick !== "function") throw new Error("no timer");
+    tick();
+    tick();
+    expect(passes).toHaveBeenCalledTimes(2);
+    expect(passes.mock.calls[0]?.[0]).toBe(owner.config);
+  });
+
+  test("a project is at the firm from the start, private: colleagues don't see it, and it isn't called shared", async () => {
     const { platform, projects } = fakeFirm();
     const owner = await machine("user_anna", "Anna");
     const member = await machine("user_ben", "Ben");
     const akte = await layoutTwoProject(owner.config, "Akte");
-    await writeNote(join(akte.path, "Notes", "Idee-ee006b31.md"), "# Idee\n");
     await runProjectSync(owner.config, { platform });
     await runProjectSync(member.config, { platform });
     const [stored] = projects.values();
     expect(stored.record).toMatchObject({ name: "Akte", access: "members", memberIds: [], ownerUserId: owner.userId });
-    expect([...stored.items.keys()]).toEqual(["note:Idee-ee006b31.md"]);
     expect(projectsOf(member.config)).toEqual([]);
     expect((await projectSyncOverview(owner.config)).shared).toEqual({ [akte.id]: false });
 
-    // Sharing it changes only who sees it: the same record reaches Ben, with its note.
+    // Sharing it changes only who sees it: the same record reaches Ben.
     await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
     await runProjectSync(owner.config, { platform });
     await runProjectSync(member.config, { platform });
     expect(projects.size).toBe(1);
     expect((await projectSyncOverview(owner.config)).shared).toEqual({ [akte.id]: true });
-    const [copy] = projectsOf(member.config);
-    expect(await readFile(join(copy.path, "Notes", "Idee-ee006b31.md"), "utf8")).toBe("# Idee\n");
+    expect(projectsOf(member.config).map((workspace) => workspace.name)).toEqual(["Akte"]);
   });
 
   test("a connected storage folder stays online: nothing is copied here, the agent reaches it through the connection, and it copies into Legal storage", async () => {
@@ -2636,62 +2587,33 @@ describe("projects with folder connections (layout 2)", () => {
   });
 
   test("a review's documents travel by folder connection: made on one computer, it opens them on another whose mirrors are elsewhere", async () => {
-    const { platform, projects } = fakeFirm();
+    const { platform } = fakeFirm();
     const legal = fakeLegalStorage();
     const owner = await machine("user_anna", "Anna");
     const member = await machine("user_ben", "Ben");
     legal.signIn(owner.config, owner.userId);
     legal.signIn(member.config, member.userId);
-    // The firm's items API, in memory, under the real items adapter (which translates the documents).
-    const at = new Date().toISOString();
-    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-    const itemsOf = (projectId: string) => projects.get(projectId)?.items ?? new Map();
-    const spies = [
-      spyOn(eigenweltProjects, "listRemoteProjectItems").mockImplementation(async (_client, projectId) => ({ seq: 1, reset: false,
-        items: [...itemsOf(projectId).values()].map((item) => ({ ...item, sha256: sha(item.body), seq: 1, updatedAt: at, deletedAt: null })) })),
-      spyOn(eigenweltProjects, "putRemoteProjectItem").mockImplementation(async (_client, projectId, item) => {
-        const current = itemsOf(projectId).get(`${item.kind}:${item.key}`);
-        if ((current ? sha(current.body) : null) !== item.ifSha256) throw new ApiError(409, "conflict", "the item changed meanwhile");
-        itemsOf(projectId).set(`${item.kind}:${item.key}`, { kind: item.kind, key: item.key, body: item.body });
-      }),
-    ];
-    cleanups.push(async () => { for (const spy of spies) spy.mockRestore(); });
-    const firm = { ...platform, items: projectItemsStorage };
 
     const akte = await layoutTwoProject(owner.config, "Akte", inLegalStorage("Akte"));
     const [main] = (await readProjectDetails(akte.path)).folders ?? [];
     legal.folders.get(main.folderId ?? "")?.members.set(member.userId, "editor");
     const acme = legal.addFolder({ name: "Acme", ownerUserId: owner.userId, members: { [member.userId]: "editor" } });
     await addConnection(owner.config, registered(owner.config, akte.id), { kind: "legal-storage", folderId: acme });
-    const document = (id: string, path: string) => ({ id, path, name: path.split("/").at(-1) ?? path, sourceHash: null, status: "pending" as const, completedPages: 0, pageCount: 0, error: null });
-    const reviews = new ReviewStore(akte.path);
-    const review = await reviews.create({
-      id: "5c0ffee0-1111-4222-8333-944445555888", name: "Prüfung", sessionId: "ses_anna", revision: 0, createdAt: 1, updatedAt: 1,
-      settings: { mode: "llm", jev: null, llm: { providerId: "firm", model: "chat" } }, columns: [],
-      documents: [document("doc-1", "Vertrag.pdf"), document("doc-2", join(legal.mirrorPath(owner.config, acme), "Brief.pdf")), document("doc-3", "/elsewhere/Notiz.pdf")],
-      cells: [], status: "draft", runId: null, error: null,
-    });
     await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId] }));
-    await runProjectSync(owner.config, { platform: firm });
-    await runProjectSync(member.config, { platform: firm });
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
 
-    // At the firm by connection; on Ben's computer where his mirrors are.
-    const [stored] = projects.values();
+    // A review's record carries its documents by connection (project-item-records.ts): on Ben's computer where his mirrors are.
+    const paths = (...documents: string[]) => JSON.stringify({ documents: documents.map((path) => ({ path })) });
+    const listed = (json: string) => z.object({ documents: z.array(z.object({ path: z.string() })) }).parse(JSON.parse(json)).documents.map((entry: { path: string }) => entry.path);
+    const atFirm = (await reviewDocumentPaths(owner.config, registered(owner.config, akte.id))).toFirm(paths("Vertrag.pdf", join(legal.mirrorPath(owner.config, acme), "Brief.pdf"), "/elsewhere/Notiz.pdf"));
     const acmeConnection = (await readProjectDetails(akte.path)).folders?.[1].id;
-    expect(JSON.parse(stored.items.get(`review:${review.id}.json`)?.body ?? "{}").documents.map((entry: { path: string }) => entry.path))
-      .toEqual([`lw-folder:${main.id}/Vertrag.pdf`, `lw-folder:${acmeConnection}/Brief.pdf`, "/elsewhere/Notiz.pdf"]);
+    expect(listed(atFirm)).toEqual([`lw-folder:${main.id}/Vertrag.pdf`, `lw-folder:${acmeConnection}/Brief.pdf`, "/elsewhere/Notiz.pdf"]);
     const [copy] = projectsOf(member.config);
-    const arrived = await new ReviewStore(copy.path).read(review.id);
-    expect(arrived.documents.map((entry) => entry.path)).toEqual(["Vertrag.pdf", join(legal.mirrorPath(member.config, acme), "Brief.pdf"), "/elsewhere/Notiz.pdf"]);
+    expect(listed((await reviewDocumentPaths(member.config, registered(member.config, copy.id))).fromFirm(atFirm)))
+      .toEqual(["Vertrag.pdf", join(legal.mirrorPath(member.config, acme), "Brief.pdf"), "/elsewhere/Notiz.pdf"]);
     expect(legal.mirrorPath(member.config, acme)).not.toBe(legal.mirrorPath(owner.config, acme));
-
-    // Ben's change comes back, and Anna's paths stay hers.
-    await new ReviewStore(copy.path).update(review.id, (current) => { current.name = "Prüfung (Ben)"; });
-    await runProjectSync(member.config, { platform: firm });
-    await runProjectSync(owner.config, { platform: firm });
-    expect(await reviews.read(review.id)).toMatchObject({ name: "Prüfung (Ben)", documents: [{ path: "Vertrag.pdf" }, { path: join(legal.mirrorPath(owner.config, acme), "Brief.pdf") }, { path: "/elsewhere/Notiz.pdf" }] });
   });
-
   test("a folder in a sync app goes to colleagues as where it is, unless switched off, and each opens it in their own; the owner chooses what else goes", async () => {
     const { platform, projects } = fakeFirm();
     const owner = await machine("user_anna", "Anna");
@@ -2714,12 +2636,10 @@ describe("projects with folder connections (layout 2)", () => {
     // One in Nextcloud goes with the project from the start, as where it is; one only on this computer can't.
     expect([acme.shared, unterlagen.shared]).toEqual([true, false]);
     await expect(setConnectionShared(owner.config, registered(owner.config, akte.id), unterlagen.id, true)).rejects.toMatchObject({ code: "project_folder_local" });
-    await writeNote(join(akte.path, "Notes", "Idee-ee006b31.md"), "# Idee\n");
     await saveProjectSyncSettings(owner.config, registered(owner.config, akte.id), settings({ memberIds: [member.userId], scope: { ...ALL, notes: false, tasks: false } }));
     await runProjectSync(owner.config, { platform });
     const [stored] = projects.values();
     expect(stored.record.scope).toMatchObject({ documents: false, recordings: false, notes: false, tasks: false, reviews: true, metadata: true });
-    expect(stored.items.size).toBe(0);
     expect([...stored.connections.values()]).toMatchObject([{ id: acme.id, kind: "cloud", name: "Acme",
       remote: { connectionId: "legalwork:shared-folder", connectionName: "Nextcloud", folder: { path: "Mandate/Acme" } } }]);
     // On Anna's computer it stays her own folder, marked for her colleagues' computers.

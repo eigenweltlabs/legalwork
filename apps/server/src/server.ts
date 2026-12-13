@@ -354,6 +354,7 @@ import {
   stopProjectSync,
 } from "./project-sync.js";
 import { projectSyncSettingsSchema } from "./project-sync-store.js";
+import { syncProjectItemRecords } from "./project-item-records.js";
 import {
   connectedTaskOrgId,
   parseTaskCreate,
@@ -3424,6 +3425,8 @@ function createRoutes(
     if (body.disconnect === true) {
       return withSignOutSync(config, async () => {
         const force = body.force === true;
+        // A layout 2 project's notes and reviews changed here go into the firm's records first: the queue then goes up with the rest.
+        if (!force) await syncProjectItemRecords(config, { beforeSignOut: true }); lap("notes and reviews");
         // Every check first, then anything leaves: synced project copies go
         // only once the tasks may go too.
         const directoryPending = await signOutBackOffice(config, { force, apply: false }); lap("back office check");

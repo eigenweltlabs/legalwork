@@ -33,6 +33,7 @@ import { acknowledgeFirmDataset, newFirmDataset } from "../firm-dataset.js";
 import type { ServerConfig } from "../types.js";
 import { syncTaskRecords } from "../task-records.js";
 import { syncCalendarRecords } from "../calendar/records.js";
+import { syncProjectItemRecords } from "../project-item-records.js";
 import { BackOfficeSyncRounds } from "./sync-rounds.js";
 import { connectedBackOfficePrincipal, requireBackOfficePrincipal } from "./accounts.js";
 import { backOfficeAuthorKey, backOfficeDirectoryKey, backOfficePrincipalKey } from "./principal.js";
@@ -248,6 +249,8 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
       void syncTaskRecords(config, { complete: !more }).catch(error => console.warn("[tasks] Task sync failed", error instanceof Error ? error.message : "unknown error"));
       // Calendar entries: the same, without parts (calendar/records.ts).
       void syncCalendarRecords(config, { complete: !more }).catch(error => console.warn("[calendar] Calendar sync failed", error instanceof Error ? error.message : "unknown error"));
+      // A layout 2 project's notes and Tabular Reviews: the same, with their files (project-item-records.ts).
+      void syncProjectItemRecords(config, { complete: !more }).catch(error => console.warn("[project-items] Notes and reviews sync failed", error instanceof Error ? error.message : "unknown error"));
       const after = store.syncState(scope, actor);
       if (accepted || staged || pulled || before.cursor !== after.cursor || before.pending !== after.pending ||
           listFieldsBefore !== store.supportsOrderedListFields(scope) || before.enabled !== after.enabled || before.error !== after.error || replicaBefore !== store.replicaId(scope))
