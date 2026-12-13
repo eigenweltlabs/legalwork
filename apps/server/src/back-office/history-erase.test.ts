@@ -232,3 +232,22 @@ test("F: an erased task or entry takes nothing more, and nothing of it stays, al
   const icals: unknown = Reflect.get(calendar, "icals");
   expect(icals instanceof Map && JSON.stringify([...icals.values()])).not.toMatch(/kiwi/);
 });
+
+test("G: an erase stopped inside its transaction changes nothing; a finished one leaves no text in the database file", async () => {
+  const root = await directory();
+  const path = join(root, "runtime.sqlite");
+  const nobody = { userId: null, name: null, email: null };
+  const tasks = await TaskStore.open(path, join(root, "task-attachments"));
+  stores.push(tasks.records);
+  const store = tasks.records;
+  const made = tasks.createTask({ title: "Synthetic zebra title", description: "Synthetic zebra text" }, nobody);
+  for (const step of [1, 2, 3]) tasks.patchTask(made.id, { title: `Synthetic zebra title ${step}` }, nobody);
+  let stop = true;
+  store.onErase(() => { if (stop) throw new Error("Stopped"); });
+  expect(() => store.erase("local", owner, made.id)).toThrow("Stopped");
+  expect([store.isErased("local", made.id), store.raw("local", made.id)?.values.name]).toEqual([false, "Synthetic zebra title 3"]);
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+  stop = false;
+  store.erase("local", owner, made.id);
+  expect((await readFile(path)).includes("Synthetic zebra")).toBe(false);
+});
