@@ -8,7 +8,7 @@ export * from "./back-office-filters.ts";
 export { z } from "zod";
 
 export const BACK_OFFICE_PROTOCOL = 1;
-export const BACK_OFFICE_TEMPLATE = 11;
+export const BACK_OFFICE_TEMPLATE = 12;
 export const DEFAULT_INTERNAL_PERSON_TYPES = ["Partner", "Counsel", "Associate", "Assistant", "Operations", "Freelancer", "Other team member"];
 const identifier = z
   .string()
@@ -403,6 +403,8 @@ const FIXED_OPTIONS: Readonly<Record<string, Readonly<Record<string, readonly st
     status: ["Active", "Completed", "Cancelled"],
     provenance: ["Manual", "Imported", "Calculated"],
   },
+  // A Tabular Review's status (draft, running, complete, needs_review, cancelled, interrupted), as users read it.
+  reviews: { status: ["Draft", "Running", "Complete", "Needs review", "Cancelled", "Interrupted"] },
 };
 /** A table's entry for a type or field id (never one the prototype has: ids like `constructor` are valid). */
 function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
@@ -410,7 +412,12 @@ function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined 
 }
 const fixed = (objectId: string, id: string, label: string) => selection(id, label, [...FIXED_OPTIONS[objectId][id]]);
 /** Text fields with a lower limit than every text value's. */
-const TEXT_LIMITS: Readonly<Record<string, Readonly<Record<string, number>>>> = { tasks: { name: 500 } };
+const TEXT_LIMITS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  tasks: { name: 500 },
+  notes: { name: 255, body: 16_000, itemKey: 255 },
+  reviews: { name: 180 },
+  reviewRuns: { name: 180 },
+};
 /** Text fields holding a calendar value (a day, a time with its offset, or a floating local time). */
 const CALENDAR_VALUES: Readonly<Record<string, readonly string[]>> = { calendarEntries: ["start", "end"] };
 /** Task fields only the firm writes: the intake details and the counts of notes and attachments. */
@@ -425,7 +432,7 @@ export const backOfficeFirmOnlyFields = (objectId: string, fields: readonly stri
 /** Whether a change of a calendar entry changes what its iCal holds without the iCal. */
 export const backOfficeIcalMissing = (objectId: string, fields: readonly string[]) =>
   objectId === "calendarEntries" && fields.some(id => BACK_OFFICE_ICAL_FIELDS.includes(id)) && !fields.some(id => id === "ical" || id === "icalFile");
-/** Template 10: tasks; 11: calendar entries. Both are a project's content (backOfficeRecordContainer). */
+/** Template 10: tasks; 11: calendar entries; 12: notes, Tabular Reviews and their earlier runs. All are a project's content (backOfficeRecordContainer). */
 function contentObjects(templateVersion: number) {
   const links = () => [
     relation("assignee", "Assignee", "people"),
@@ -478,8 +485,51 @@ function contentObjects(templateVersion: number) {
       field("ical", "iCal"),
       field("icalFile", "iCal file", "file"),
     ], "Title")]),
+    // A project's items: written by their screens from the files on a computer (bodies: BACK_OFFICE_BODY_FIELDS).
+    ...(templateVersion < 12 ? [] : [
+      object("notes", "Note", "Notes", "note", [
+        // The text up to 16,000 characters, else as a file: exactly one is set (backOfficeItemShapeError).
+        field("body", "Text"),
+        field("bodyFile", "Text (long note)", "file"),
+        relation("project", "Project", "projects"),
+        field("itemKey", "File name"),
+      ], "Title"),
+      object("reviews", "Tabular Review", "Tabular Reviews", "table", [
+        fixed("reviews", "status", "Status"),
+        field("documentCount", "Documents", "number"),
+        field("columnCount", "Questions", "number"),
+        relation("project", "Project", "projects"),
+        // The review's JSON as the firm keeps it, gzipped.
+        field("reviewFile", "Review data", "file"),
+        field("itemKey", "Key"),
+      ]),
+      object("reviewRuns", "Earlier run", "Earlier runs", "history", [
+        relation("review", "Tabular Review", "reviews"),
+        relation("project", "Project", "projects"),
+        field("runFile", "Run data", "file"),
+        field("itemKey", "Key"),
+      ]),
+    ]),
   ];
 }
+/** A project item type's built-in fields: written by its screens, never in Back Office (firm-added fields are). */
+export const BACK_OFFICE_ITEM_SCREEN_FIELDS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(contentObjects(12)
+  .filter(object => ["notes", "reviews", "reviewRuns"].includes(object.id)).map(object => [object.id, object.fields.map(field => field.id)]));
+/**
+ * A project item's body and what is read from it: a refused change where both sides changed one keeps the
+ * firm's value (field-merge.ts), so the computer merges the files instead.
+ */
+export const BACK_OFFICE_BODY_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  notes: ["body", "bodyFile"],
+  reviews: ["reviewFile", "name", "status", "documentCount", "columnCount"],
+  reviewRuns: ["runFile"],
+};
+/** Fields for sync, the API and the agent only: never offered in Back Office's tables, choosers, panels or exports. */
+export const BACK_OFFICE_PLUMBING_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  calendarEntries: ["ical", "icalFile", "uid", "attachmentPaths", "calculation"],
+  notes: ["bodyFile", "itemKey"],
+  reviews: ["reviewFile", "itemKey"],
+};
 /** The project templates' standard details (packages/types/src/project-templates.ts), by their ids there. */
 const PROJECT_DETAIL_FIELDS: [string, string, BackOfficeField["type"], string?][] = [
   ["matter_number", "Matter reference", "text"],
@@ -1123,7 +1173,7 @@ export const BackOfficeContainerSchema = z.union([
   z.string().regex(/^user:.{1,200}$/),
 ]);
 /** Types whose records are a project's content, by the field naming their project. */
-const PROJECT_CONTENT: Readonly<Record<string, string>> = { tasks: "project", calendarEntries: "project" };
+const PROJECT_CONTENT: Readonly<Record<string, string>> = { tasks: "project", calendarEntries: "project", notes: "project", reviews: "project", reviewRuns: "project" };
 /** Types whose records are personal items (none yet). */
 const PERSONAL: readonly string[] = [];
 /** Types whose records are not all in the core: their container is read record by record. */
@@ -1169,6 +1219,74 @@ export function backOfficeContentSharing(
 /** Whether a record's sharing comes from its project (a task or calendar entry in one): not changed by hand. */
 export const backOfficeSharingFromProject = (record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId">) =>
   own(PROJECT_CONTENT, record.objectId) !== undefined && backOfficeRecordContainer(record) !== "core";
+/** A project item's kind in its record id. */
+export type BackOfficeItemKind = "note" | "review" | "run";
+const ITEM_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+/** Project item types: the kind in their ids, their keys (a note's file name, a review's path under reviews/) and their body. */
+const PROJECT_ITEMS: Readonly<Record<string, { kind: BackOfficeItemKind; key: RegExp; body: readonly string[]; noun: string }>> = {
+  notes: { kind: "note", key: /^(?!\.)[^/\\\x00-\x1f\x7f]{1,252}\.md$/, body: ["body", "bodyFile"], noun: "A note" },
+  reviews: { kind: "review", key: new RegExp(`^${ITEM_UUID}\\.json$`), body: ["reviewFile"], noun: "A Tabular Review" },
+  reviewRuns: { kind: "run", key: new RegExp(`^history/${ITEM_UUID}-${ITEM_UUID}\\.json$`), body: ["runFile"], noun: "An earlier run" },
+};
+/** The namespace of project item record ids: the same at the firm (data-service contract). */
+export const PROJECT_ITEM_NAMESPACE = "3b0c6f0e-4f1d-4c8a-9a63-5d2e7b1f4c90";
+/** SHA-1, for UUID v5 only: the contract runs in browsers too. */
+function sha1(bytes: Uint8Array): Uint8Array {
+  const padded = new Uint8Array(((bytes.length + 72) >> 6) << 6);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(bytes.length / 0x20000000));
+  view.setUint32(padded.length - 4, bytes.length * 8);
+  const h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0], w = new Uint32Array(80);
+  const rotate = (x: number, n: number) => (x << n) | (x >>> (32 - n));
+  for (let block = 0; block < padded.length; block += 64) {
+    for (let i = 0; i < 80; i++) w[i] = i < 16 ? view.getUint32(block + i * 4) : rotate(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    let [a, b, c, d, e] = h;
+    for (let i = 0; i < 80; i++) {
+      const f = i < 20 ? (b & c) | (~b & d) : i < 40 || i >= 60 ? b ^ c ^ d : (b & c) | (b & d) | (c & d);
+      const k = [0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6][Math.floor(i / 20)];
+      [e, d, c, b, a] = [d, c, rotate(b, 30), a, (rotate(a, 5) + f + e + k + w[i]) >>> 0];
+    }
+    [a, b, c, d, e].forEach((value, i) => (h[i] = (h[i] + value) >>> 0));
+  }
+  const out = new DataView(new ArrayBuffer(20));
+  h.forEach((value, i) => out.setUint32(i * 4, value));
+  return new Uint8Array(out.buffer);
+}
+/** RFC 9562 UUID version 5 of `name` in `namespace`. */
+function uuidV5(name: string, namespace: string): string {
+  const space = (namespace.replaceAll("-", "").match(/../g) ?? []).map(byte => parseInt(byte, 16));
+  const hash = sha1(new Uint8Array([...space, ...new TextEncoder().encode(name)]));
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = [...hash.subarray(0, 16)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+/**
+ * The record id of a project's item (a note by its file name, a review or a run by its key): the same on
+ * every computer and at the firm, so their copies meet as one record. The key's case does not count.
+ */
+export const projectItemRecordId = (projectId: string, kind: BackOfficeItemKind, key: string) =>
+  uuidV5(`${projectId.toLowerCase()}\n${kind}\n${key.normalize("NFC").toLowerCase()}`, PROJECT_ITEM_NAMESPACE);
+/** A note's title: its file name without its file id, also on a sync conflict copy (`Hallo-ee006b29 (Anna, …).md`). */
+export function noteTitleOf(fileName: string) {
+  return fileName.replace(/\.md$/i, "").replace(/-[a-f0-9]{8}(?=( \([^)]*\))*$)/i, "");
+}
+const bodySet = (value: BackOfficeValue | undefined) => typeof value === "string" || (Array.isArray(value) && value.length > 0);
+/** Why a project item record is not as it must be (null: it is, or it is no project item). */
+export function backOfficeItemShapeError(record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "archivedAt">): string | null {
+  const item = own(PROJECT_ITEMS, record.objectId);
+  if (!item) return null;
+  const { project, itemKey } = record.values;
+  if (typeof project !== "string" || !containerUuid.test(project.toLowerCase())) return `${item.noun} belongs to a project.`;
+  if (typeof itemKey !== "string" || itemKey !== itemKey.normalize("NFC") || !item.key.test(itemKey)) return `${item.noun} has no valid key.`;
+  if (record.id.toLowerCase() !== projectItemRecordId(project, item.kind, itemKey)) return `${item.noun}'s id does not match its project and key.`;
+  if (item.kind === "run" && record.values.review !== projectItemRecordId(project, "review", `${itemKey.slice(8, 44)}.json`))
+    return `${item.noun} belongs to its Tabular Review.`;
+  const bodies = item.body.filter(id => bodySet(record.values[id])).length;
+  return bodies === 1 || (record.archivedAt && bodies === 0) ? null : `${item.noun} keeps its content in exactly one field.`;
+}
 /** Where a computer is in a container: opaque, as the firm gave it. */
 const BackOfficePositionSchema = z.string().min(1).max(200);
 /** Containers at one position. */
@@ -1355,7 +1473,8 @@ export function backOfficeProjectContext(
 
 /** Storage junctions are managed through relationship controls, not record tables. */
 export function isInternalBackOfficeObject(id: string) {
-  return id === "projectLinks";
+  // A project's notes, Tabular Reviews and their runs are records, not shown yet.
+  return ["projectLinks", "notes", "reviews", "reviewRuns"].includes(id);
 }
 
 export function validateBackOfficeView(

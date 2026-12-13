@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
 import {
-  BACK_OFFICE_PLACED_TYPES, BACK_OFFICE_TEMPLATE, BackOfficeModelSchema, BackOfficeRecordSchema, assertModelChange, backOfficeContentSharing,
+  BACK_OFFICE_PLACED_TYPES, BACK_OFFICE_TEMPLATE, PROJECT_ITEM_NAMESPACE, backOfficeItemShapeError, projectItemRecordId, BackOfficeModelSchema, BackOfficeRecordSchema, assertModelChange, backOfficeContentSharing,
   backOfficeFirmOnlyFields, backOfficeIcalMissing, backOfficeRecordContainer, backOfficeRecordLinks, backOfficeRecordRole, backOfficeSharingFromProject,
   defaultBackOfficeModel, isInternalBackOfficeObject, upgradeBackOfficeModel, validateBackOfficeValues, withBackOfficeSharing,
   type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing,
 } from "./back-office.ts";
+import { uuidV5 } from "../back-office/matter-projects.ts";
 
 // The same cases as LegalWork's apps/server/src/back-office/project-content.test.ts.
 // Tasks (template 10) and calendar entries (11, shipped by a later version): a project's content.
@@ -22,7 +23,7 @@ const actor = (userId: string): BackOfficeActor => ({ userId, model: false, edit
 
 test("tasks come with template 10, calendar entries with 11", () => {
   const ids = (version: number) => defaultBackOfficeModel(version).objects.map(item => item.id).filter(id => id === "tasks" || id === "calendarEntries");
-  expect(BACK_OFFICE_TEMPLATE).toBe(11);
+  expect(BACK_OFFICE_TEMPLATE).toBe(12);
   expect(ids(9)).toEqual([]);
   expect(ids(BACK_OFFICE_TEMPLATE)).toEqual(["tasks", "calendarEntries"]);
   expect(ids(10)).toEqual(["tasks"]);
@@ -43,7 +44,7 @@ test("tasks come with template 10, calendar entries with 11", () => {
 
 test("a task or calendar entry is in its project's container, without one in the core", () => {
   const project = crypto.randomUUID();
-  expect(BACK_OFFICE_PLACED_TYPES).toEqual(["projects", "tasks", "calendarEntries"]);
+  expect(BACK_OFFICE_PLACED_TYPES).toEqual(["projects", "tasks", "calendarEntries", "notes", "reviews", "reviewRuns"]);
   for (const objectId of ["tasks", "calendarEntries"]) {
     expect(backOfficeRecordContainer(record(objectId, { name: "In it", project: project.toUpperCase() }))).toBe(`project:${project}`);
     expect(backOfficeRecordContainer(record(objectId, { name: "Without" }))).toBe("core");
@@ -126,4 +127,26 @@ test("firm-only and iCal-backed fields are named for the functions that refuse t
   expect(backOfficeIcalMissing("calendarEntries", ["start", "icalFile"])).toBe(false);
   expect(backOfficeIcalMissing("calendarEntries", ["verified", "project"])).toBe(false);
   expect(backOfficeIcalMissing("tasks", ["name"])).toBe(false);
+});
+
+test("a project item's id is LegalWork's: the same vectors as its contract gives, a UUID v5 by node's SHA-1", () => {
+  const project = "0F8FAD5B-D9CB-469F-A165-70867728950E", review = "3e4c1f62-9d3a-4b8e-8f1a-2c7d5e6b9a01";
+  // Computed with LegalWork's packages/types/src/back-office.ts (fba4538c7).
+  const vectors: [Parameters<typeof projectItemRecordId>[1], string, string][] = [
+    ["note", "Brief-1a2b3c4d.md", "a0c0d92d-35c0-5d47-a923-bcbe33b6cb8c"],
+    ["note", "G\u00e4ste.md", "b1bb8b55-f3c6-588d-8e26-ffeaf054cf6e"],
+    ["review", `${review}.json`, "57e902a4-00b6-5f8f-aa59-7dcbc7f736d6"],
+    ["run", `history/${review}-7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d.json`, "00d1c392-4f05-5470-b94b-d97678ab6eff"],
+    ["note", `${"Notiz ".repeat(40)}.md`, "b152c1f9-2488-548a-9e69-b57acbc169a0"],
+  ];
+  for (const [kind, key, id] of vectors) {
+    expect(projectItemRecordId(project, kind, key)).toBe(id);
+    expect(uuidV5(`${project.toLowerCase()}\n${kind}\n${key.toLowerCase()}`, PROJECT_ITEM_NAMESPACE)).toBe(id);
+  }
+  // Decomposed, upper case: the same item.
+  expect(projectItemRecordId(project.toLowerCase(), "note", "GA\u0308STE.md")).toBe("b1bb8b55-f3c6-588d-8e26-ffeaf054cf6e");
+  const run = projectItemRecordId(project, "run", vectors[3][1]);
+  const item = { id: run, objectId: "reviewRuns", values: { name: "Review", project, itemKey: vectors[3][1], review: vectors[2][2], runFile: [] }, archivedAt: null };
+  expect(backOfficeItemShapeError(item)).toContain("exactly one");
+  expect(backOfficeItemShapeError({ ...item, values: { ...item.values, review: crypto.randomUUID() } })).toContain("its Tabular Review");
 });
