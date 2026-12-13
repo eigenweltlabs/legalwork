@@ -5,11 +5,14 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import pg from "pg";
 import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, TestRunner, vi } from "vitest";
 import { sql } from "drizzle-orm";
 import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
@@ -3911,15 +3914,30 @@ describe("Back Office access at the firm", () => {
       });
       await new Promise<void>((resolve) => served.listen(0, "127.0.0.1", resolve));
       const address = served.address();
+      // The user's own home stays out of the computer's reach: macOS may hold a read of a sync app's settings there
+      // (cloud-folder.ts) until its privacy prompt is answered, and that read keeps the fixture from ending.
+      const home = await mkdtemp(join(tmpdir(), "legalwork-fixture-home-"));
       try {
         if (!address || typeof address === "string") throw new Error("not listening");
         storage.base = `http://127.0.0.1:${address.port}`;
         // A fixture of LegalWork's (apps/server/src/back-office) by name, or this service's own by relative path.
         const fixture = fileURLToPath(new URL(file.startsWith("./") ? file : `../../../../apps/server/src/back-office/${file}`, import.meta.url));
-        const child = spawn(process.env.BUN ?? "bun", [fixture], { cwd: fileURLToPath(new URL("../../../../apps/server", import.meta.url)), stdio: ["pipe", "inherit", "inherit"] });
-        child.stdin.end(JSON.stringify({ url: `http://127.0.0.1:${address.port}`, orgId, admin, member, third, tokens: Object.fromEntries(everyone.map((user, index) => [user, tokens[index]])), ...settings }));
-        expect(await new Promise((resolve) => child.on("exit", resolve))).toBe(0);
+        const child = spawn(process.env.BUN ?? "bun", [fixture], { cwd: fileURLToPath(new URL("../../../../apps/server", import.meta.url)),
+          env: { ...process.env, LEGALWORK_PLUGIN_DISCOVERY_HOME: home }, stdio: ["pipe", "inherit", "inherit"] });
+        const exited = new Promise((resolve) => child.on("exit", resolve));
+        // A fixture that does not end fails its test before vitest gives up on it: the test's own resets still run before the next test.
+        let timer: NodeJS.Timeout | undefined;
+        const ceiling = new Promise((resolve) => { timer = setTimeout(resolve, (TestRunner.getCurrentTest()?.timeout ?? 30_000) - 15_000, "still running"); });
+        try {
+          child.stdin.end(JSON.stringify({ url: `http://127.0.0.1:${address.port}`, orgId, admin, member, third, tokens: Object.fromEntries(everyone.map((user, index) => [user, tokens[index]])), ...settings }));
+          expect(await Promise.race([exited, ceiling])).toBe(0);
+        } finally {
+          clearTimeout(timer);
+          child.kill("SIGKILL");
+          await exited;
+        }
       } finally {
+        await rm(home, { recursive: true, force: true });
         await new Promise((resolve) => served.close(resolve));
       }
     };
