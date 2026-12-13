@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
-import { backOfficeTaskLinkFields, z, type BackOfficeField } from "@legalwork/types/back-office";
+import { backOfficeTaskLinkFields, builtInBackOfficeObject, z, type BackOfficeField } from "@legalwork/types/back-office";
 import type { BackOfficeLinkChanges, LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -34,7 +34,7 @@ export function NativeRecordLinks({ client, kind, sourceId, workspace = "", disa
   const directoryId = state?.directoryId, userId = state?.permissions.userId;
   // A task or deadline links to the types of its link fields (Matters, Clients, People, Organisations, those the firm added).
   // Deadlines link in a directory whose model has calendar entries: not yet at a firm whose server lacks them.
-  const linking = state?.model.objects.find(o => o.id === (kind === "task" ? "tasks" : "calendarEntries") && !o.archived);
+  const linking = state && builtInBackOfficeObject(state.model, kind === "task" ? "tasks" : "calendarEntries");
   const cache = useQueryClient();
   const [open, setOpen] = useState(false);
   const projectKey = kind === "task" ? "" : workspace;

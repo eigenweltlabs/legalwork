@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "twenty-ui/primitives/input";
 import { Popover } from "twenty-ui/primitives/surfaces";
-import { BackOfficeRecordSchema, z, type BackOfficeRecord, type BackOfficeValue } from "@legalwork/types/back-office";
+import { BackOfficeRecordSchema, builtInBackOfficeObject, z, type BackOfficeRecord, type BackOfficeValue } from "@legalwork/types/back-office";
 import type { ProjectField } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
@@ -29,7 +29,7 @@ export function ProjectRecordValues({ client, projectId, fields, className }: {
   const page = useRecord(directory.source, projectId ?? null, "projects").data;
   const [edit, setEdit] = useState<string | null>(null);
   const [error, setError] = useState<{ field: string; message: string } | null>(null);
-  const object = state?.model.objects.find(object => object.id === "projects" && !object.archived);
+  const object = state && builtInBackOfficeObject(state.model, "projects");
   const record = page?.records.find(record => record.id === projectId && record.objectId === "projects"), records = pageRecords(page);
   const shown = projectRecordFields(object, record, fields, state?.permissions.finance ?? false);
   if (!state || !object || !record || !shown.length) return null;

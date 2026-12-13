@@ -9,7 +9,7 @@ import { renderEventDraft } from "../calendar-event-drafts/ics.js";
 import { CalendarCreateSchema, CalendarItemSchema, CalendarPatchSchema, DeadlineCalculationSchema } from "./schema.js";
 import { cacheFileIn, cachedFileIn } from "../back-office/files.js";
 import { taskLinkValues } from "../back-office/task-links.js";
-import { BACK_OFFICE_CALENDAR_SCREEN_FIELDS, BackOfficeChangeSchema, BackOfficeFilesSchema, BackOfficeRecordSchema, backOfficeContentSharing, type BackOfficeActor, type BackOfficeFile, type BackOfficeRecord, type BackOfficeValue } from "../back-office/schema.js";
+import { BACK_OFFICE_CALENDAR_SCREEN_FIELDS, BackOfficeChangeSchema, BackOfficeFilesSchema, BackOfficeRecordSchema, backOfficeContentSharing, builtInBackOfficeObject, type BackOfficeActor, type BackOfficeFile, type BackOfficeRecord, type BackOfficeValue } from "../back-office/schema.js";
 import { BackOfficeStore } from "../back-office/store.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
 import { timeMemberUserId } from "../back-office/time-member-identity.js";
@@ -345,7 +345,7 @@ export class CalendarStore {
     const values = existing ? Object.fromEntries(Object.entries(all).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(existing.values[key] ?? null))) : all;
     const archived = Boolean(item.deletedAt);
     const next = { id: item.id, objectId: OBJECT, ownerId: existing?.ownerId ?? actor.userId, values: { ...existing?.values, ...values } };
-    const object = scope === "local" ? undefined : this.records.model(scope).objects.find(entry => entry.id === OBJECT);
+    const object = scope === "local" ? undefined : builtInBackOfficeObject(this.records.model(scope), OBJECT);
     const project = text(next.values.project);
     const assigneeOf = (record: Pick<BackOfficeRecord, "values">) => {
       const contact = text(record.values.assignee);
@@ -438,7 +438,7 @@ export class CalendarStore {
    */
   saveRecord(input: { id: string; create?: boolean; revision: number; values: Values; expectedValues?: Values; archived?: boolean }): BackOfficeRecord {
     if (input.create) throw new ApiError(400, "back_office_calendar_record", "Create deadlines and events in a project's Calendar.");
-    const fields = this.records.model(this.scope).objects.find(item => item.id === OBJECT)?.fields ?? [];
+    const fields = builtInBackOfficeObject(this.records.model(this.scope), OBJECT)?.fields ?? [];
     const refused = Object.keys(input.values).filter(key => BACK_OFFICE_CALENDAR_SCREEN_FIELDS.includes(key));
     if (refused.length)
       throw new ApiError(400, "back_office_calendar_record", `${refused.map(key => fields.find(field => field.id === key)?.label ?? key).join(", ")}: written by the Calendar, not changed here.`);

@@ -5,7 +5,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { taskLinkValues } from "./back-office/task-links.js";
-import { BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BackOfficeModelSchema, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
+import { BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BACK_OFFICE_BUILT_IN_SINCE, BackOfficeModelSchema, backOfficeModelBlock, builtInBackOfficeObject, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
 import { backOfficePrincipalKey } from "./back-office/principal.js";
 import { BackOfficeStore, backOfficeStoreAt } from "./back-office/store.js";
 import { timeMemberContactId, timeMemberUserId } from "./back-office/time-member-identity.js";
@@ -660,12 +660,23 @@ export class TaskStore {
     return this.directory.actor;
   }
 
-  /** This computer's copy of the firm's model: none yet, without the type (`tasks`, or calendar entries), or with it. */
+  /** This computer's copy of the firm's model: none yet, without the built-in type (`tasks`, or calendar entries, notes), or with it. */
   firmModel(orgId: string, objectId = "tasks"): "none" | "without-tasks" | "tasks" {
+    const model = this.firmCopy(orgId);
+    return model === undefined ? "none" : model && builtInBackOfficeObject(model, objectId) ? "tasks" : "without-tasks";
+  }
+
+  /** The firm's own type that holds back the built-in type `objectId` (backOfficeModelBlock), if one does. */
+  firmBlock(orgId: string, objectId = "tasks") {
+    const model = this.firmCopy(orgId);
+    return model ? backOfficeModelBlock(model, BACK_OFFICE_BUILT_IN_SINCE[objectId]) : null;
+  }
+
+  private firmCopy(orgId: string) {
     const row = this.db.get("SELECT data FROM bo_models WHERE scope = ?", [orgId]);
-    if (typeof row?.data !== "string") return "none";
+    if (typeof row?.data !== "string") return undefined;
     const model = BackOfficeModelSchema.safeParse(JSON.parse(row.data));
-    return model.success && model.data.objects.some((object) => object.id === objectId) ? "tasks" : "without-tasks";
+    return model.success ? model.data : null;
   }
 
   /** Read and write tasks in `directory` from now on (task-records.ts decides which). */
@@ -1134,7 +1145,7 @@ export class TaskStore {
   /** Who a task is shared with, derived as the firm derives it (backOfficeContentSharing); the firm's copy decides. */
   private sharingFor(next: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId">, assigneeUserId: string | null, existing: BackOfficeRecord | null): BackOfficeSharing | undefined {
     if (this.scope === "local") return undefined;
-    const object = this.records.model(this.scope).objects.find((item) => item.id === "tasks");
+    const object = builtInBackOfficeObject(this.records.model(this.scope), "tasks");
     if (!object) return undefined;
     const project = typeof next.values.project === "string" ? next.values.project : null;
     const known = project ? this.projectShared(project) : false;
@@ -1318,7 +1329,7 @@ export class TaskStore {
     actor: TaskActor,
     now: number = Date.now(),
   ): BackOfficeRecord {
-    const object = this.records.model(this.scope).objects.find((item) => item.id === "tasks");
+    const object = builtInBackOfficeObject(this.records.model(this.scope), "tasks");
     const refused = Object.keys(input.values).filter((id) => BACK_OFFICE_TASK_SCREEN_FIELDS.includes(id));
     if (refused.length) {
       const labels = refused.map((id) => object?.fields.find((field) => field.id === id)?.label ?? id).join(", ");

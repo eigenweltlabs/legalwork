@@ -15,6 +15,7 @@ import {
   backOfficeContentSharing,
   backOfficeReviewStatusLabel,
   backOfficeRoleAllows,
+  builtInBackOfficeObject,
   noteTitleOf,
   projectItemRecordId,
   type BackOfficeActor,
@@ -271,7 +272,7 @@ class ProjectItems {
   /** The record's sharing, derived from the project's switch as the firm derives it (the firm decides). */
   private save(id: string, kind: BackOfficeItemKind, existing: BackOfficeRecord | null, values: Record<string, BackOfficeValue>, archived?: boolean): BackOfficeRecord {
     const objectId = OBJECT[kind];
-    const object = this.scope === "local" ? undefined : this.records.model(this.scope).objects.find(item => item.id === objectId);
+    const object = this.scope === "local" ? undefined : builtInBackOfficeObject(this.records.model(this.scope), objectId);
     const next = { id, objectId, ownerId: existing?.ownerId ?? this.actor.userId, values: { ...existing?.values, ...values } };
     const sharing = object && backOfficeContentSharing(object, next, this.shared[kind === "note" ? "note" : "review"] ?? existing?.sharing?.follows === true, null);
     this.wrote = true;

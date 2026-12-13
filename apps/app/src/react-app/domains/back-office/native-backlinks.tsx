@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBackOfficeNavigate } from "./back-office-navigation";
-import { backOfficeTaskLinkFields, z } from "@legalwork/types/back-office";
+import { backOfficeTaskLinkFields, builtInBackOfficeObject, z } from "@legalwork/types/back-office";
 import { Button, Input } from "twenty-ui/primitives/input";
 import { ListItem } from "twenty-ui/primitives/navigation";
 import { Plus, X } from "lucide-react";
@@ -32,7 +32,7 @@ export function NativeBacklinks({
   objectId: string;
 }) {
   // A task or deadline links to a record of this type only through a link field for it.
-  const linkable = (type: string) => backOfficeTaskLinkFields(state.model.objects.find((o) => o.id === type && !o.archived)).some((f) => f.target === objectId);
+  const linkable = (type: string) => backOfficeTaskLinkFields(builtInBackOfficeObject(state.model, type)).some((f) => f.target === objectId);
   const taskLinkable = linkable("tasks"), deadlineLinkable = linkable("calendarEntries");
   const [open, setOpen] = useState(false),
     [kind, setKind] = useState<NativeKind>(taskLinkable ? "task" : "deadline"),

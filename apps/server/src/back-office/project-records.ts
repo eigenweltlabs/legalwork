@@ -22,7 +22,7 @@ import { calendarStore } from "../calendar/store.js";
 import { calendarVisible } from "../calendar/service.js";
 import { connectedTaskOrgId } from "../tasks-api.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
-import { backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeAccessRole, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
+import { backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, builtInBackOfficeObject, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeAccessRole, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 
 const PROJECTS = "projects";
 /** The `projectType` option of each built-in project template. */
@@ -101,7 +101,7 @@ function withValue(field: ProjectField, value: ProjectValue): ProjectField {
 async function projectDirectory(config: ServerConfig): Promise<Directory | null> {
   const { scope, actor } = await backOfficeAccess(config);
   const store = await backOfficeStore(config);
-  const object = store.model(scope).objects.find(object => object.id === PROJECTS && !object.archived);
+  const object = builtInBackOfficeObject(store.model(scope), PROJECTS);
   // A firm whose data service predates template 9 has no project records yet.
   return object ? { scope, actor, store, object, directoryId: await backOfficeDirectoryIdentity(config, scope, store) } : null;
 }
@@ -305,7 +305,7 @@ export async function archiveProjectRecord(config: ServerConfig, workspace: Work
  * as this actor may read them.
  */
 export function linkedProjects(store: BackOfficeStore, scope: string, actor: BackOfficeActor, targetId: string, field: "matters" | "clients" = "matters"): BackOfficeRecord[] {
-  const object = store.model(scope).objects.find(object => object.id === PROJECTS);
+  const object = builtInBackOfficeObject(store.model(scope), PROJECTS);
   if (!object) return [];
   return store.db.all(`SELECT r.record_id FROM bo_record_relations r JOIN bo_record_index i ON i.scope=r.scope AND i.record_id=r.record_id
     WHERE r.scope=? AND r.target_id=? AND r.field_id=? AND i.object_id=? AND i.archived_at IS NULL ORDER BY r.record_id`, [scope, targetId, field, PROJECTS])

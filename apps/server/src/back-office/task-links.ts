@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ApiError } from "../errors.js";
 import type { ServerConfig } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
-import { backOfficeTaskLinkFields as taskLinkFields, type BackOfficeActor, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
+import { backOfficeTaskLinkFields as taskLinkFields, builtInBackOfficeObject, type BackOfficeActor, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
 
 // The links of a task or calendar entry (docs/back-office.md, "Tasks and calendar entries") are its link fields (backOfficeTaskLinkFields).
@@ -14,7 +14,7 @@ export const linkChangesSchema = z.object({
 /** The types whose records link this way, with the name the refusal gives them. */
 const LINKING: Record<string, string> = { tasks: "Tasks", calendarEntries: "Deadlines" };
 
-const linkingObject = (store: BackOfficeStore, scope: string, objectId: string) => store.model(scope).objects.find(object => object.id === objectId && !object.archived);
+const linkingObject = (store: BackOfficeStore, scope: string, objectId: string) => builtInBackOfficeObject(store.model(scope), objectId);
 const ids = (value: BackOfficeValue | undefined) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
 
 function readable(store: BackOfficeStore, scope: string, actor: BackOfficeActor, id: string) {
