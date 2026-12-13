@@ -85,6 +85,16 @@ test("any member writes tasks, and their refused changes merge too", async () =>
   expect(() => store.saveRecord("firm", member, { objectId: "companies", revision: 0, values: { name: "Not mine to add" } })).toThrow("permission");
 });
 
+test("any member saves a project record, and restricting the cache keeps its change sendable", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  store.receive("firm", snapshot([], 1), member);
+  const project = store.saveRecord("firm", member, { id: crypto.randomUUID(), objectId: "projects", revision: 0, create: true, values: { name: "Meier ./. Schulz" } });
+  store.restrictTeamAccess("firm", member);
+  expect(store.pending("firm", 100, member).map(entry => [entry.error, BackOfficeRecordSchema.parse(entry.change.data).id])).toEqual([[null, project.id]]);
+  expect(store.raw("firm", project.id)?.values.name).toBe("Meier ./. Schulz");
+});
+
 test("other types still rebase a change as a whole", async () => {
   const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
   stores.push(store);
