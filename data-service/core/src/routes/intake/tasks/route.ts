@@ -1,13 +1,14 @@
 import { TaskDueDateSchema } from "../../../tasks/dates.ts";
-import { and, eq, gt, inArray, isNotNull, isNull, not, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "../../../db/client.ts";
-import { dataDirSubmissions, dataDirTaskSources, intakeTasks } from "../../../db/schema.ts";
+import { dataDirTaskSources, intakeTasks } from "../../../db/schema.ts";
 import { loadVisibleProject, toScope } from "../../../projects/wire.ts";
 import { withTenantRequest, resolveIntakeCaller, loadOrgMembers } from "../../../host/index.ts";
+import { refuseOldTaskSync } from "../../../back-office/task-records.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../http/errors.ts";
-import { cursorPredicate, loadTaskNotes, loadVisibleTask, serializeTasks, SortOrderSchema, TASK_PAGE_DEFAULT, TASK_PAGE_MAX, TaskSortSchema, taskOrderBy, taskQuery, visibilityPredicate, type IntakeTaskWire } from "../../../tasks/wire.ts";
+import { cursorPredicate, loadSubmissions, loadTaskNotes, loadVisibleTask, serializeTasks, SortOrderSchema, TASK_PAGE_DEFAULT, TASK_PAGE_MAX, TaskSortSchema, taskOrderBy, taskQuery, visibilityPredicate, type IntakeTaskWire } from "../../../tasks/wire.ts";
 import { DEFAULT_PRIORITY, PrioritySchema, TaskStatusSchema } from "../../../tasks/schemas.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../http/request.ts";
 
@@ -31,25 +32,6 @@ const QuerySchema = z.object({
   include: z.string().max(100).nullable(),
 });
 
-/** The submission half of `GET /tasks/:id`, for every task of a page at once. */
-async function loadSubmissions(orgId: string, ids: string[]) {
-  if (ids.length === 0) return new Map<string, unknown>();
-  const rows = await db
-    .select({
-      id: dataDirSubmissions.id,
-      channel: dataDirSubmissions.channel,
-      senderEmail: dataDirSubmissions.senderEmail,
-      authResults: dataDirSubmissions.authResults,
-      rawPayload: dataDirSubmissions.rawPayload,
-      decision: dataDirSubmissions.permissionDecision,
-      reason: dataDirSubmissions.permissionReason,
-      receivedAt: dataDirSubmissions.receivedAt,
-    })
-    .from(dataDirSubmissions)
-    .where(and(eq(dataDirSubmissions.orgId, orgId), inArray(dataDirSubmissions.id, ids)));
-  return new Map(rows.map((row) => [row.id, { ...row, receivedAt: row.receivedAt.toISOString() }]));
-}
-
 /**
  * The firm's tasks, ALWAYS visibility-filtered.
  *
@@ -66,6 +48,7 @@ async function GETWithDatabase(req: Request) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    await refuseOldTaskSync(caller.orgId);
     const params = new URL(req.url).searchParams;
     const query = parseOrThrow(
       QuerySchema,
@@ -196,6 +179,7 @@ async function POSTWithDatabase(req: Request) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await refuseOldTaskSync(caller.orgId);
     const body = parseOrThrow(CreateSchema, await readIntakeJson(req), "task");
 
     let revive = false;

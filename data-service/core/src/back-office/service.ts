@@ -555,7 +555,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           if (index < 0) records.push(record);
           else records[index] = record;
           // A new project's record: the tasks of intake_tasks that waited for it become records.
-          if (!existing && record.objectId === "projects") records.push(...(await backfillTasks(tx, caller.orgId, model, cursor + 1, record.id)).records);
+          if (!existing && record.objectId === "projects") records.push(...(await backfillTasks(tx, caller.orgId, model, cursor + 1, { projectId: record.id })).records);
           // A new matter gets its project with it (matter-projects.ts), unless that record is here or on its way.
           const inBatch = (id: string) => input.changes.some((other) => other.kind === "record" && z.object({ id: z.string() }).safeParse(other.data).data?.id === id);
           const project = existing ? null : backOfficeMatterProject(model, record, matterProjectId(record.id));

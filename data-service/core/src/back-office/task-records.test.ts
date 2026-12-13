@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { defaultBackOfficeModel, type BackOfficeObject } from "../contract/index.ts";
 import type { intakeTasks } from "../db/schema.ts";
-import { backfilledTask, firmOnlyChanges, fullDescriptionId, INTAKE_OWNER, memberContact, type BackfillContext } from "./task-records.ts";
+import { backfilledTask, firmOnlyChanges, fullDescriptionId, INTAKE_OWNER, memberContact, triageFields, type BackfillContext } from "./task-records.ts";
 import { memberContactId, verifiedTimekeeper } from "./timesheet-storage.ts";
 
 const model = defaultBackOfficeModel(10);
@@ -58,6 +58,15 @@ describe("tasks as records at the firm", () => {
     const project = randomUUID();
     expect(backfilledTask(row({ projectId: project }), context({ project, projectShared: true })).sharing).toEqual({ entries: [], follows: true });
     expect(backfilledTask(intake, context({ project, projectShared: false, endpoint: { name: null, visibility: "everyone" } })).sharing).toEqual({ entries: [], follows: false });
+  });
+
+  it("takes what triage decided into the record's values as backfilling does, and removes what it no longer says", () => {
+    const triaged = row({ assignmentNote: "n".repeat(20000), workflowHubItemId: randomUUID(), workflowVersion: 3 });
+    expect(triageFields(triaged, memberContactId("org", "lawyer"))).toEqual({ assignee: memberContactId("org", "lawyer"), assignmentNote: "n".repeat(16000),
+      workflowHubItemId: triaged.workflowHubItemId, workflowVersion: 3 });
+    expect(triageFields(row({ assignmentNote: "" }), null)).toEqual({ assignee: null, assignmentNote: null, workflowHubItemId: null, workflowVersion: null });
+    const filed = backfilledTask(triaged, context({ assignee: { contactId: memberContactId("org", "lawyer"), userId: "lawyer" } })).values;
+    for (const [field, value] of Object.entries(triageFields(triaged, memberContactId("org", "lawyer")))) expect(filed[field], field).toEqual(value);
   });
 
   it("cuts what a record cannot hold", () => {

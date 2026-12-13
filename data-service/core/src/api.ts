@@ -5,7 +5,7 @@
 // the platform where a firm's data is first and use the
 // handover queue, the directory feed or the workflow mirror instead.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./db/client.ts";
 import { withServiceDatabase, withTenantDatabase } from "./db/context.ts";
@@ -24,6 +24,7 @@ import { putAttachment, listAttachments } from "./tasks/attachment-storage.ts";
 import { serializeTasks, taskQuery, type IntakeTaskWire } from "./tasks/wire.ts";
 import { eraseOrgProjectFiles } from "./projects/storage.ts";
 import { openSecretForMove } from "./secrets/moving.ts";
+import { settleIntakeTask } from "./back-office/task-records.ts";
 
 export { isMoveKey, moveKeyDigest } from "./secrets/moving.ts";
 
@@ -55,13 +56,18 @@ export type IntakeTaskInput = {
 
 export type IntakeTaskFile = { filename: string; contentType: string; bytes: Buffer };
 
-/** Files a task and then its attachments; answers the task's id. */
+/**
+ * Files a task and then its attachments; answers the task's id. Once the firm's tasks are
+ * records, the task's record is written with its row, and its counts after the files.
+ */
 export async function fileIntakeTask(input: IntakeTaskInput, files: readonly IntakeTaskFile[]): Promise<string> {
-  const [task] = await db.insert(intakeTasks).values(input).returning({ id: intakeTasks.id });
+  const id = input.id ?? randomUUID();
+  await settleIntakeTask(input.orgId, id, () => db.insert(intakeTasks).values({ ...input, id }));
   for (const file of files) {
-    await putAttachment({ taskId: task.id, filename: file.filename, contentType: file.contentType, bytes: file.bytes });
+    await putAttachment({ taskId: id, filename: file.filename, contentType: file.contentType, bytes: file.bytes });
   }
-  return task.id;
+  if (files.length) await settleIntakeTask(input.orgId, id);
+  return id;
 }
 
 /**
@@ -80,6 +86,9 @@ export async function fileMissingAttachments(taskId: string, files: readonly Int
     await putAttachment({ taskId, filename: file.filename, contentType: file.contentType, bytes: file.bytes });
     filed += 1;
   }
+  // Its record too, when an earlier try stopped before it was complete.
+  const [task] = await db.select({ orgId: intakeTasks.orgId }).from(intakeTasks).where(eq(intakeTasks.id, taskId));
+  if (task) await settleIntakeTask(task.orgId, taskId);
   return filed;
 }
 
@@ -116,13 +125,13 @@ export async function taskForRetriage(
   return { ...task, attachmentFilenames: attachments.map((file) => file.filename) };
 }
 
-/** Records a fresh triage on a task and answers the task as the API shows it. */
+/** Records a fresh triage on a task (and its record) and answers the task as the API shows it. */
 export async function applyTriage(
   orgId: string,
   taskId: string,
   assignment: { assigneeUserId: string | null; note: string; workflowHubItemId: string | null; workflowVersion: number | null },
 ): Promise<IntakeTaskWire | null> {
-  await db
+  await settleIntakeTask(orgId, taskId, () => db
     .update(intakeTasks)
     .set({
       assigneeUserId: assignment.assigneeUserId,
@@ -131,7 +140,7 @@ export async function applyTriage(
       workflowVersion: assignment.workflowVersion,
       updatedAt: new Date(),
     })
-    .where(and(eq(intakeTasks.id, taskId), eq(intakeTasks.orgId, orgId)));
+    .where(and(eq(intakeTasks.id, taskId), eq(intakeTasks.orgId, orgId))));
   const rows = await taskQuery().where(and(eq(intakeTasks.id, taskId), eq(intakeTasks.orgId, orgId))).limit(1);
   return (await serializeTasks(rows))[0] ?? null;
 }

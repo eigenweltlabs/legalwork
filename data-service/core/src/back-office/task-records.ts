@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, count, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import {
+  BackOfficeModelSchema,
   BackOfficeRecordSchema,
   backOfficeContentSharing,
   backOfficeFirmOnlyFields,
@@ -16,15 +17,17 @@ import {
   withBackOfficeSharing,
   z,
   type BackOfficeAccessRule,
+  type BackOfficeAuditActor,
   type BackOfficeModel,
   type BackOfficeObject,
   type BackOfficeRecord,
   type BackOfficeSharing,
   type BackOfficeValue,
 } from "../contract/index.ts";
-import type { Tx } from "../db/client.ts";
+import { db, type Tx } from "../db/client.ts";
 import {
   backOfficeBackfills,
+  backOfficeModels,
   backOfficeRecords,
   dataDirMembers,
   dataDirTaskSettings,
@@ -38,6 +41,9 @@ import {
 import { countAttachments, putAttachmentInRow } from "../tasks/attachment-storage.ts";
 import { taskDueDateWire } from "../tasks/dates.ts";
 import { toPriority } from "../tasks/schemas.ts";
+import { IntakeError } from "../http/errors.ts";
+import { mayChangeAccess, trackAccess } from "./access-changes.ts";
+import { lockBackOfficeRevisions, withBackOfficeRevisions } from "./revision-history.ts";
 import { recordsById } from "./sync-page.ts";
 import { memberContactId, memberSource, verifiedTimekeeper } from "./timesheet-storage.ts";
 
@@ -161,6 +167,17 @@ export function memberContact(orgId: string, people: BackOfficeObject, schemaRev
     revision: 1, schemaRevision, ownerId: user.userId, createdAt: now, updatedAt: now, archivedAt: null }), backOfficeNewSharing(people));
 }
 
+/** Member contacts of these users (ids by user), and those made where missing: none when the model has no people. */
+async function memberContacts(tx: Tx, orgId: string, model: BackOfficeModel, userIds: string[], now: string) {
+  const people = model.objects.find(item => item.id === "people" && !item.archived);
+  const contacts = new Map(people ? [...new Set(userIds)].map(userId => [userId, memberContactId(orgId, userId)]) : []);
+  const present = new Set((await recordsById(tx, orgId, contacts.values())).map(record => record.id));
+  const missing = [...contacts].filter(([, id]) => !present.has(id)).map(([userId]) => userId);
+  const users = missing.length ? await tx.select().from(dataDirUsers).where(inArray(dataDirUsers.userId, missing)) : [];
+  const made = people ? missing.map(userId => memberContact(orgId, people, model.revision, users.find(user => user.userId === userId) ?? { userId, name: null, email: null }, now)) : [];
+  return { contacts, made };
+}
+
 /** The id of the attachment a long description is kept whole in: the one LegalWork's migration gives it. */
 export function fullDescriptionId(taskId: string) {
   const hex = createHash("sha256").update(JSON.stringify(["task-description", taskId])).digest("hex");
@@ -178,29 +195,32 @@ async function asBackfill<T>(tx: Tx, run: () => Promise<T>) {
   return result;
 }
 
+const hasTasks = (model: BackOfficeModel) => model.objects.some(object => object.id === "tasks" && !object.archived);
+
 /** Whether the firm's model has tasks and its tasks have not been moved into records yet: readers apply the directory first. */
 export async function backfillPending(tx: Pick<Tx, "select">, orgId: string, model: BackOfficeModel) {
-  return model.objects.some(object => object.id === "tasks" && !object.archived) && !(await tx.select({ name: backOfficeBackfills.name }).from(backOfficeBackfills)
+  return hasTasks(model) && !(await tx.select({ name: backOfficeBackfills.name }).from(backOfficeBackfills)
     .where(and(eq(backOfficeBackfills.orgId, orgId), eq(backOfficeBackfills.name, "tasks")))).length;
 }
 
 /**
  * The tasks of `intake_tasks` as task records (same ids), written at `seq`: withdrawn ones
  * skipped, trashed ones archived, a record already there skipped, a task whose project has
- * no record yet left for when it has one (call again with `projectId` then). In batches by
- * id, in the caller's transaction. Without `projectId` it runs once per firm: the guard row
+ * no record yet left for when it has one (call again with `only.projectId` then; `only.taskId`:
+ * that task alone, as Intake files it). In batches by id, in the caller's transaction.
+ * Without `only` it runs once per firm: the guard row
  * `back_office_backfills` (`tasks`) is written at the end, and the type's rule for new
  * records is set from the firm's `desktop_visibility` first. Past `until` (a time) it stops
  * after the batch, unfinished: the next call carries on. Answers the model (changed when
  * the rule was set), the records written (tasks and new member contacts) and whether
  * tasks are left.
  */
-export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeModel, seq: number, projectId?: string, until = Infinity) {
+export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeModel, seq: number, only?: { projectId: string } | { taskId: string }, until = Infinity) {
   const none = { model, records: [], unfinished: false };
   const found = model.objects.find(object => object.id === "tasks" && !object.archived);
   if (!found) return none;
   let object = found;
-  if (!projectId) {
+  if (!only) {
     if (!(await backfillPending(tx, orgId, model))) return none;
     if (!object.accessRule) {
       const [settings] = await tx.select({ visibility: dataDirTaskSettings.desktopVisibility }).from(dataDirTaskSettings).where(eq(dataDirTaskSettings.orgId, orgId));
@@ -209,12 +229,11 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
       model = { ...model, revision: model.revision + 1, objects: model.objects.map(item => item === found ? object : item) };
     }
   }
-  const people = model.objects.find(item => item.id === "people" && !item.archived);
   const admins = (await tx.select({ userId: dataDirMembers.userId }).from(dataDirMembers)
     .where(and(eq(dataDirMembers.orgId, orgId), eq(dataDirMembers.role, "org:admin"))).orderBy(asc(dataDirMembers.userId))).map(row => row.userId);
   const written: BackOfficeRecord[] = [];
   let unmapped = 0, unfinished = false;
-  await asBackfill(tx, async () => {
+  const run = async () => {
     for (let after = "00000000-0000-0000-0000-000000000000"; ;) {
       if (Date.now() > until) {
         unfinished = true;
@@ -222,7 +241,8 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
       }
       const rows = await tx.select({ task: intakeTasks, endpointName: dataDirTaskSources.name, visibility: dataDirTaskSources.visibility }).from(intakeTasks)
         .leftJoin(dataDirTaskSources, eq(dataDirTaskSources.endpointId, intakeTasks.endpointId))
-        .where(and(eq(intakeTasks.orgId, orgId), isNull(intakeTasks.withdrawnAt), gt(intakeTasks.id, after), projectId ? eq(intakeTasks.projectId, projectId) : undefined,
+        .where(and(eq(intakeTasks.orgId, orgId), isNull(intakeTasks.withdrawnAt), gt(intakeTasks.id, after), only && "projectId" in only ? eq(intakeTasks.projectId, only.projectId) : undefined,
+          only && "taskId" in only ? eq(intakeTasks.id, only.taskId) : undefined,
           sql`NOT EXISTS (SELECT 1 FROM back_office_records r WHERE r.org_id = ${orgId} AND r.id = ${intakeTasks.id})`))
         .orderBy(asc(intakeTasks.id)).limit(BATCH);
       if (!rows.length) break;
@@ -236,13 +256,7 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
       const ids = tasks.map(row => row.task.id);
       const shared = await sharedProjects(tx, orgId, [...placed]);
       const now = new Date().toISOString();
-      // Assignees' contacts, made where missing.
-      const assignees = [...new Set(tasks.flatMap(row => row.task.assigneeUserId ?? []))];
-      const contacts = new Map(people ? assignees.map(userId => [userId, memberContactId(orgId, userId)]) : []);
-      const present = new Set((await recordsById(tx, orgId, contacts.values())).map(record => record.id));
-      const missing = assignees.filter(userId => contacts.has(userId) && !present.has(memberContactId(orgId, userId)));
-      const users = missing.length ? await tx.select().from(dataDirUsers).where(inArray(dataDirUsers.userId, missing)) : [];
-      const made = people ? missing.map(userId => memberContact(orgId, people, model.revision, users.find(user => user.userId === userId) ?? { userId, name: null, email: null }, now)) : [];
+      const { contacts, made } = await memberContacts(tx, orgId, model, tasks.flatMap(row => row.task.assigneeUserId ?? []), now);
       const notes = new Map((await tx.select({ taskId: intakeTaskNotes.taskId, count: count() }).from(intakeTaskNotes)
         .where(and(eq(intakeTaskNotes.orgId, orgId), inArray(intakeTaskNotes.taskId, ids))).groupBy(intakeTaskNotes.taskId)).map(row => [row.taskId, row.count]));
       const links = await tx.select({ taskId: nativeRecordLinks.sourceId, id: nativeRecordLinks.recordId, objectId: backOfficeRecords.objectId }).from(nativeRecordLinks)
@@ -270,9 +284,92 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
         .onConflictDoNothing();
       written.push(...batch);
     }
-  });
+  };
+  // Intake's own filing (settleIntakeTask) is signed as Intake; any other run as the backfill.
+  await (only && "taskId" in only ? run() : asBackfill(tx, run));
   // Counted, never named: a link to a record of a type no link field takes stays in native_record_links.
   if (unmapped) console.warn(`Back Office: ${unmapped} task link(s) to records of other types were not carried into task records.`);
-  if (!projectId && !unfinished) await tx.insert(backOfficeBackfills).values({ orgId, name: "tasks" }).onConflictDoNothing();
+  if (!only && !unfinished) await tx.insert(backOfficeBackfills).values({ orgId, name: "tasks" }).onConflictDoNothing();
   return { model, records: written, unfinished };
+}
+
+/** A task's counts as the firm has them: its notes and attachments. */
+export async function taskCounts(tx: Tx, orgId: string, taskId: string) {
+  const [notes] = await tx.select({ count: count() }).from(intakeTaskNotes).where(and(eq(intakeTaskNotes.orgId, orgId), eq(intakeTaskNotes.taskId, taskId)));
+  return { noteCount: notes.count, attachmentCount: (await countAttachments([taskId])).get(taskId) ?? 0 };
+}
+
+/**
+ * Writes `values` over the task record `taskId` as the firm (null removes one), with `made` (new
+ * member contacts) beside it and its sharing derived again: a new revision at the model's next
+ * cursor, with the readers it changes tracked. Nothing when the values are so already. In a
+ * signed transaction (withBackOfficeRevisions), as whoever that names.
+ */
+export async function writeTask(tx: Tx, orgId: string, taskId: string, values: Record<string, BackOfficeValue | null>, made: BackOfficeRecord[] = []) {
+  const [root] = await tx.select().from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId)).for("update");
+  if (!root) return;
+  const model = BackOfficeModelSchema.parse(root.model);
+  const object = model.objects.find(item => item.id === "tasks" && !item.archived);
+  const [existing] = await recordsById(tx, orgId, [taskId]);
+  if (!object || existing?.objectId !== "tasks") return;
+  const next = Object.fromEntries(Object.entries({ ...existing.values, ...values }).filter((entry): entry is [string, BackOfficeValue] => entry[1] !== null));
+  if (canonicalBackOfficeAudit(next) === canonicalBackOfficeAudit(existing.values)) return;
+  validateBackOfficeValues(object, next);
+  const seq = root.cursor + 1;
+  if (made.length) await tx.insert(backOfficeRecords).values(made.map(record => ({ orgId, id: record.id, objectId: record.objectId, data: record, revision: record.revision, seq })))
+    .onConflictDoNothing();
+  const parsed = BackOfficeRecordSchema.parse({ ...existing, values: next, revision: existing.revision + 1, updatedAt: new Date().toISOString() });
+  const record = withBackOfficeSharing(parsed, await firmTaskSharing(tx, orgId, object, parsed, existing));
+  const access = trackAccess(tx, orgId);
+  if (mayChangeAccess(model, existing, record)) await access.note(model, [record]);
+  await tx.update(backOfficeRecords).set({ data: record, revision: record.revision, seq }).where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.id, taskId)));
+  await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, orgId));
+  await access.finish(model, seq);
+}
+
+/** What triage decides of a task, from its row, as its record's values (null: none); `assignee` the assignee's contact. */
+export const triageFields = (row: Pick<IntakeTask, "assignmentNote" | "workflowHubItemId" | "workflowVersion">, assignee: string | null) => ({
+  assignee, assignmentNote: row.assignmentNote?.slice(0, TEXT_MAX) || null, workflowHubItemId: row.workflowHubItemId, workflowVersion: row.workflowVersion,
+});
+
+/** Who Intake's own writes are signed by: the firm's Intake, never a member or their computer. */
+const INTAKE_ACTOR: BackOfficeAuditActor = { id: INTAKE_OWNER, name: "Intake", kind: "system", identitySource: "platform", deviceId: null, agentId: null };
+
+/**
+ * Intake filed or triaged the task `taskId` (`change`, run first, writes its intake_tasks row).
+ * Once the firm's model has tasks and its tasks are records (the backfill ran), the record follows
+ * as Intake's signed write (`tasks.intake`): made from the row when missing (as the backfill makes
+ * it: its address's rule, the assignee, the intake fields), else the assignee, the triage fields
+ * and the counts taken from the row. All under the firm's revision lock, taken first: a backfill
+ * either ran before and the record is written here, or runs after and finds the row.
+ */
+export async function settleIntakeTask(orgId: string, taskId: string, change?: () => Promise<unknown>) {
+  await db.transaction(async tx => {
+    await lockBackOfficeRevisions(tx, orgId);
+    await change?.();
+    const [root] = await tx.select({ model: backOfficeModels.model, cursor: backOfficeModels.cursor }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
+    const model = root && BackOfficeModelSchema.parse(root.model);
+    if (!model || !hasTasks(model) || await backfillPending(tx, orgId, model)) return;
+    await withBackOfficeRevisions({ orgId, userId: INTAKE_OWNER }, "tasks.intake", async () => {
+      await tx.execute(sql`SELECT set_config('app.back_office_actor', ${JSON.stringify(INTAKE_ACTOR)}, true)`);
+      const [row] = await tx.select().from(intakeTasks).where(and(eq(intakeTasks.orgId, orgId), eq(intakeTasks.id, taskId), isNull(intakeTasks.withdrawnAt)));
+      if (!row) return;
+      if (!(await recordsById(tx, orgId, [taskId])).length) {
+        if ((await backfillTasks(tx, orgId, model, root.cursor + 1, { taskId })).records.length)
+          await tx.update(backOfficeModels).set({ cursor: root.cursor + 1 }).where(eq(backOfficeModels.orgId, orgId));
+        return;
+      }
+      const { contacts, made } = await memberContacts(tx, orgId, model, row.assigneeUserId ? [row.assigneeUserId] : [], new Date().toISOString());
+      await writeTask(tx, orgId, taskId, { ...triageFields(row, (row.assigneeUserId && contacts.get(row.assigneeUserId)) || null), ...await taskCounts(tx, orgId, taskId) }, made);
+    }, tx);
+  });
+}
+
+/**
+ * Once the firm's model has tasks they travel as records: LegalWork's old task sync is answered
+ * `426 update_required` (a LegalWork before records keeps its changes queued and tries again).
+ */
+export async function refuseOldTaskSync(orgId: string) {
+  const [root] = await db.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
+  if (root && hasTasks(BackOfficeModelSchema.parse(root.model))) throw new IntakeError(426, "update_required", "Update LegalWork to keep syncing tasks.");
 }
