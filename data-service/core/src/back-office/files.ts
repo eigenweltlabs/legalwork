@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import {
+  BACK_OFFICE_ERASED,
   BackOfficeFileSchema,
   BackOfficeFilesSchema,
   BackOfficeModelSchema,
@@ -17,7 +18,7 @@ import { objectStore } from "../storage/object-store.ts";
 import { discardUntrackedObject } from "../storage/object-deletions.ts";
 import { directoryActor } from "./service.ts";
 import { canReadDirectoryRecord, directoryProjectIds } from "./permissions.ts";
-import { accessRecords, recordsById } from "./sync-page.ts";
+import { accessRecords, erasedRecord, recordsById } from "./sync-page.ts";
 import { withBackOfficeRevisions } from "./revision-history.ts";
 import { platformBackOfficeHistory } from "./history.ts";
 import { IntakeError } from "../http/errors.ts";
@@ -43,9 +44,9 @@ export async function authorizeFile(
   const model = root
     ? upgradeBackOfficeModel(BackOfficeModelSchema.parse(root.model))
     : defaultBackOfficeModel();
-  const { record, records } = await db.transaction(async (tx) => {
+  const { record, records, erased } = await db.transaction(async (tx) => {
     const [record] = await recordsById(tx, caller.orgId, [recordId]);
-    return { record, records: record ? [record, ...await accessRecords(tx, caller.orgId, model, [record])] : [] };
+    return { record, records: record ? [record, ...await accessRecords(tx, caller.orgId, model, [record])] : [], erased: write && await erasedRecord(tx, caller.orgId, record) };
   });
   const object = model.objects.find(
     (item) => item.id === objectId && !item.archived,
@@ -70,6 +71,7 @@ export async function authorizeFile(
       record.ownerId !== actor.userId)
   )
     throw new IntakeError(404, "not_found", "The attachment is unavailable.");
+  if (erased) throw new IntakeError(409, "conflict", BACK_OFFICE_ERASED);
   if (write && (!actor.edit || record?.archivedAt))
     throw new IntakeError(
       403,

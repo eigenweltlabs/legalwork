@@ -30,6 +30,7 @@ import {
   backOfficeMayShare,
   backOfficeIcalMissing,
   backOfficeItemShapeError,
+  BACK_OFFICE_ERASED,
   backOfficeRoleAllows,
   backOfficeSharing,
   canonicalBackOfficeAudit,
@@ -49,7 +50,7 @@ import {
   type BackOfficeRecord,
   type BackOfficeSharing,
 } from "../contract/index.ts";
-import { accessRecords, readSyncPage, recordsById } from "./sync-page.ts";
+import { accessRecords, erasedRecord, readSyncPage, recordsById } from "./sync-page.ts";
 import { syncProjection, supportsLegacyField, viewUsesOrderedLists } from "./sync-compatibility.ts";
 import { attributeToAgent, withBackOfficeRevisions } from "./revision-history.ts";
 import {
@@ -339,6 +340,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             "Billing access is required for this object.",
           );
           const existing = records.find((record) => record.id === candidate.id);
+          if (await erasedRecord(tx, caller.orgId, existing)) throw new IntakeError(409, "conflict", BACK_OFFICE_ERASED);
           if (isInternalBillingObject(candidate.objectId) || (existing && isInternalBillingObject(existing.objectId)))
             throw new IntakeError(403, "forbidden", "Use billing settings to change timesheet rules.");
           if (existing?.objectId === "invoices") {
@@ -523,7 +525,10 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             const lower = (value: unknown) => typeof value === "string" ? value.toLowerCase() : value;
             if (existing && lower(existing.values.project) !== lower(values.project))
               throw new IntakeError(409, "conflict", `${object.id === "folderConnections" ? "A folder connection" : "A note, Tabular Review or earlier run"} stays in its project.`);
-            const shape = backOfficeItemShapeError({ id: candidate.id, objectId: object.id, values, archivedAt: candidate.archivedAt });
+            // Only an erased item has no key: a new one is checked as one not archived.
+            const shape = backOfficeItemShapeError({ id: candidate.id, objectId: object.id, values, archivedAt: candidate.archivedAt })
+              ?? (!existing && (object.id === "folderConnections" ? values.remote == null && values.legalStorageFolder == null : values.itemKey == null)
+                ? backOfficeItemShapeError({ id: candidate.id, objectId: object.id, values, archivedAt: null }) : null);
             if (shape) throw new IntakeError(409, "conflict", shape);
             if (existing && object.id === "reviewRuns" && canonicalBackOfficeAudit(values) !== canonicalBackOfficeAudit(existing.values))
               throw new IntakeError(409, "conflict", "An earlier run is written once: only its archive changes.");
@@ -680,6 +685,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
         if (error instanceof IntakeError || error instanceof z.ZodError)
           conflicts.push({ id: change.id, message: error.message });
         else throw error;
+        // An erased record stays erased: what depends on it is refused alike, the rest goes on.
+        if (error.message === BACK_OFFICE_ERASED) continue;
         // Later changes may depend on this one, so keep the remaining batch queued.
         break;
       }

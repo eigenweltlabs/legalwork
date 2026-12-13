@@ -25,16 +25,19 @@
 --   plain type, never changed, and deleted only once its record is gone or its
 --   firm is erased (back_office_history_release_guard). A record cannot change
 --   its history mode.
+-- * An erased record (back-office/erase.ts) has its row in back_office_erasures, append-only;
+--   back_office_erased_record_guard() leaves such a record unchanged by any later update.
 --
 -- Going back: code before this migration verifies a firm only while it has no
 -- release row; once a record is released it fails the firm's projection. Do not
 -- run older code once any row was released. To remove the change before that:
 -- drop the triggers back_office_history_capture on back_office_records and
 -- back_office_files, create 0000's back_office_revision_capture triggers on both
--- again, drop the trigger back_office_history_release_guard, the functions
--- back_office_history_capture(), back_office_history_release_guard() and
--- back_office_history_mode(text, text), and the tables
--- back_office_record_versions and back_office_history_releases.
+-- again, drop the triggers back_office_history_release_guard, back_office_erasure_guard and
+-- back_office_erased_record_guard, the functions back_office_history_capture(),
+-- back_office_history_release_guard(), back_office_erasure_guard(),
+-- back_office_erased_record_guard() and back_office_history_mode(text, text), and the tables
+-- back_office_record_versions, back_office_erasures and back_office_history_releases.
 
 CREATE TABLE public.back_office_history_releases (
     org_id text NOT NULL REFERENCES public.data_dir_firms(org_id) ON DELETE CASCADE,
@@ -52,6 +55,14 @@ CREATE TABLE public.back_office_record_versions (
     data jsonb NOT NULL,
     PRIMARY KEY (org_id, record_id, version),
     FOREIGN KEY (org_id, record_id) REFERENCES public.back_office_records(org_id, id) ON DELETE CASCADE
+);
+
+-- A record its owner erased (back-office/erase.ts): written with its `erase:<id>` entry, kept while the
+-- firm is, also when the record goes, so that no later write or create brings the record back.
+CREATE TABLE public.back_office_erasures (
+    org_id text NOT NULL REFERENCES public.data_dir_firms(org_id) ON DELETE CASCADE,
+    record_id uuid NOT NULL,
+    PRIMARY KEY (org_id, record_id)
 );
 
 -- The list is BACK_OFFICE_HISTORY's, the templates BACK_OFFICE_BUILT_IN_SINCE's (contract/back-office.ts): change both together.
@@ -170,12 +181,46 @@ CREATE FUNCTION public.back_office_history_release_guard() RETURNS trigger
 END $$;
 CREATE TRIGGER back_office_history_release_guard BEFORE INSERT OR DELETE OR UPDATE ON public.back_office_history_releases FOR EACH ROW EXECUTE FUNCTION public.back_office_history_release_guard();
 
+CREATE FUNCTION public.back_office_erasure_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$ BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF current_setting('app.back_office_org',true) IS DISTINCT FROM NEW.org_id
+      OR nullif(current_setting('app.back_office_actor',true),'') IS NULL THEN
+      RAISE EXCEPTION 'Back Office changes require an audited transaction';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'DELETE' AND (NOT EXISTS (SELECT 1 FROM public.data_dir_firms WHERE org_id = OLD.org_id) OR public.firm_data_erasable(OLD.org_id)) THEN RETURN OLD; END IF;
+  RAISE EXCEPTION 'Back Office erasures are append-only';
+END $$;
+CREATE TRIGGER back_office_erasure_guard BEFORE INSERT OR DELETE OR UPDATE ON public.back_office_erasures FOR EACH ROW EXECUTE FUNCTION public.back_office_erasure_guard();
+
+-- An erased record stays as erased: a write to it changes nothing (the routes refuse it before,
+-- with "This item was erased."). Only an archived row is looked up: every tombstone is archived.
+CREATE FUNCTION public.back_office_erased_record_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$ BEGIN
+  IF EXISTS (SELECT 1 FROM public.back_office_erasures WHERE org_id = OLD.org_id AND record_id = OLD.id) THEN RETURN NULL; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER back_office_erased_record_guard BEFORE UPDATE ON public.back_office_records FOR EACH ROW
+  WHEN (OLD.data->>'archivedAt' IS NOT NULL) EXECUTE FUNCTION public.back_office_erased_record_guard();
+
 REVOKE ALL ON FUNCTION public.back_office_history_mode(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.back_office_history_mode(text, text) TO legalwork_tenant;
 GRANT EXECUTE ON FUNCTION public.back_office_history_mode(text, text) TO legalwork_service;
 REVOKE ALL ON FUNCTION public.back_office_history_capture() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.back_office_history_capture() TO legalwork_tenant;
 GRANT EXECUTE ON FUNCTION public.back_office_history_capture() TO legalwork_service;
+REVOKE ALL ON FUNCTION public.back_office_erasure_guard() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.back_office_erasure_guard() TO legalwork_tenant;
+GRANT EXECUTE ON FUNCTION public.back_office_erasure_guard() TO legalwork_service;
+REVOKE ALL ON FUNCTION public.back_office_erased_record_guard() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.back_office_erased_record_guard() TO legalwork_tenant;
+GRANT EXECUTE ON FUNCTION public.back_office_erased_record_guard() TO legalwork_service;
 REVOKE ALL ON FUNCTION public.back_office_history_release_guard() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.back_office_history_release_guard() TO legalwork_tenant;
 GRANT EXECUTE ON FUNCTION public.back_office_history_release_guard() TO legalwork_service;
@@ -195,3 +240,10 @@ CREATE POLICY service_access ON public.back_office_record_versions TO legalwork_
 CREATE POLICY tenant_isolation ON public.back_office_record_versions TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
 GRANT SELECT,INSERT,DELETE ON TABLE public.back_office_record_versions TO legalwork_tenant;
 GRANT SELECT,INSERT,DELETE ON TABLE public.back_office_record_versions TO legalwork_service;
+
+ALTER TABLE public.back_office_erasures ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ONLY public.back_office_erasures FORCE ROW LEVEL SECURITY;
+CREATE POLICY service_access ON public.back_office_erasures TO legalwork_service USING (true) WITH CHECK (true);
+CREATE POLICY tenant_isolation ON public.back_office_erasures TO legalwork_tenant USING ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))) WITH CHECK ((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)));
+GRANT SELECT,INSERT,DELETE ON TABLE public.back_office_erasures TO legalwork_tenant;
+GRANT SELECT,INSERT,DELETE ON TABLE public.back_office_erasures TO legalwork_service;

@@ -9,7 +9,7 @@
 
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { BackOfficeModelSchema, backOfficeRoleAllows, builtInBackOfficeObject } from "../contract/index.ts";
+import { BACK_OFFICE_ERASED, BackOfficeModelSchema, backOfficeRoleAllows, builtInBackOfficeObject } from "../contract/index.ts";
 import { db } from "../db/client.ts";
 import { backOfficeModels, dataDirTaskSources, intakeTaskNotes, intakeTasks } from "../db/schema.ts";
 import { resolveIntakeCaller } from "../host/index.ts";
@@ -22,7 +22,7 @@ import { loadSubmissions, loadTaskNotes } from "../tasks/wire.ts";
 import { directoryRole } from "./permissions.ts";
 import { withBackOfficeRevisions } from "./revision-history.ts";
 import { directoryActor } from "./service.ts";
-import { accessRecords, recordsById } from "./sync-page.ts";
+import { accessRecords, erasedRecord, recordsById } from "./sync-page.ts";
 import { taskCounts, writeTask } from "./task-records.ts";
 
 type Params = { params: Promise<{ id: string; attachmentId?: string }> };
@@ -53,9 +53,10 @@ async function taskOf(req: Request, { params }: Params, write: boolean) {
     const model = BackOfficeModelSchema.parse(root.model);
     if (!builtInBackOfficeObject(model, "tasks")) return null;
     const role = directoryRole(record, [record, ...(await accessRecords(tx, caller.orgId, model, [record]))], actor, model);
-    return role && { record, role };
+    return role && { record, role, erased: write && await erasedRecord(tx, caller.orgId, record) };
   });
   if (!found) throw new IntakeError(404, "not_found", "no such task");
+  if (found.erased) throw new IntakeError(409, "conflict", BACK_OFFICE_ERASED);
   if (write && !backOfficeRoleAllows(found.role, "edit")) throw new IntakeError(403, "forbidden", "This task is shared with you to view only.");
   return { caller, task: found.record, attachmentId };
 }

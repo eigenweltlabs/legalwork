@@ -207,7 +207,7 @@ const ORG_COLUMN_TABLES = new Set<string>([
   "projects", "calendar_feeds", "hub_items", "hub_secrets", "org_storage_connections", "org_policies",
   "org_policy_revisions", "org_policy_secrets", "desktop_settings", "intake_tasks", "intake_task_notes",
   "back_office_models", "back_office_records", "native_record_links", "native_link_receipts",
-  "back_office_operations", "back_office_audit", "back_office_files", "back_office_history_releases", "back_office_record_versions", "data_dir_submissions",
+  "back_office_operations", "back_office_audit", "back_office_files", "back_office_history_releases", "back_office_erasures", "back_office_record_versions", "data_dir_submissions",
   "dms_folders", "dms_folder_members", "dms_files", "dms_revisions", "dms_chunks", "dms_blobs", "dms_audit", "project_folders", "project_items",
 ]);
 /** Where rows keep the object-store keys of their bytes. */
@@ -350,7 +350,7 @@ export async function eraseHostedCopy(orgId: string): Promise<void> {
     for (const table of [
       "intake_task_notes",
       "native_link_receipts", "native_record_links", "back_office_files", "back_office_operations", "back_office_record_versions",
-      "back_office_records", "back_office_history_releases", "back_office_models",
+      "back_office_records", "back_office_history_releases", "back_office_erasures", "back_office_models",
       "intake_tasks", "desktop_settings", "hub_items", "org_storage_connections", "org_policies",
       // Legal storage, with what is in it (cascade); its history, revisions and chunks only in this transaction.
       "dms_folders", "dms_blobs", "dms_chunks", "dms_audit",

@@ -16,7 +16,7 @@ import {
   type BackOfficeSyncRecord,
 } from "../contract/index.ts";
 import { db, type Tx } from "../db/client.ts";
-import { backOfficeModels, backOfficeRecords } from "../db/schema.ts";
+import { backOfficeErasures, backOfficeModels, backOfficeRecords } from "../db/schema.ts";
 import { directoryProjectIds, directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
 import { verifyDirectoryRead } from "./revision-history.ts";
 import { syncProjection, type BackOfficeSyncCapabilities } from "./sync-compatibility.ts";
@@ -26,6 +26,13 @@ import { type DataCaller } from "../host/contract.ts";
 const pageSize = 512;
 const isId = (id: unknown): id is string =>
   typeof id === "string" && z.string().uuid().safeParse(id).success;
+
+/** Whether its owner erased the record (back-office/erase.ts): one key lookup, made only for an archived record. */
+export async function erasedRecord(tx: Tx, org: string, record: { id: string; archivedAt: string | null } | undefined) {
+  if (!record?.archivedAt) return false;
+  return (await tx.select({ id: backOfficeErasures.recordId }).from(backOfficeErasures)
+    .where(and(eq(backOfficeErasures.orgId, org), eq(backOfficeErasures.recordId, record.id))).limit(1)).length > 0;
+}
 
 export async function recordsById(tx: Tx, org: string, ids: Iterable<string>) {
   const unique = [...new Set(ids)].filter(isId);

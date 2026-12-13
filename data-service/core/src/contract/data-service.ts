@@ -319,6 +319,7 @@ export const DATA_EXPORT_TABLES = [
   "back_office_audit",
   "back_office_files",
   "back_office_history_releases",
+  "back_office_erasures",
   "back_office_record_versions",
 ] as const;
 export type DataExportTable = (typeof DATA_EXPORT_TABLES)[number];

@@ -714,6 +714,10 @@ export const backOfficeBackfills = pgTable("back_office_backfills", {
 export const backOfficeHistoryReleases = pgTable("back_office_history_releases", {
   orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(),
 }, t => [primaryKey({ columns: [t.orgId, t.recordId] }), ...rowSecurityPolicies("back_office_history_releases")]).enableRLS();
+/** A record its owner erased (migrations/0014): kept while the firm is, so that nothing brings it back. */
+export const backOfficeErasures = pgTable("back_office_erasures", {
+  orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.recordId] }), ...rowSecurityPolicies("back_office_erasures")]).enableRLS();
 /** A released record's plain versions, each insert and update (migrations/0014). */
 export const backOfficeRecordVersions = pgTable("back_office_record_versions", {
   orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), version: integer("version").notNull(),
