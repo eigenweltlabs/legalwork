@@ -36,7 +36,7 @@ const scope = settings.orgId;
 const root = await mkdtemp(join(tmpdir(), "legalwork-bo-containers-"));
 
 // What the desktops send to /api/back-office, and what they get.
-type Sent = { user: string; protocol: number; held: number; changes: number; status: number; full: boolean; records: number; removed: string[]; resets: string[] };
+type Sent = { user: string; protocol: number; bytes: number; held: number; changes: number; status: number; full: boolean; records: number; removed: string[]; resets: string[] };
 const sent: Sent[] = [];
 const older = new Set<string>();
 const userOf = (authorization: string | null) => Object.entries(settings.tokens).find(([, token]) => authorization === `Bearer ${token}`)?.[0] ?? "";
@@ -51,7 +51,7 @@ globalThis.fetch = Object.assign(async (target: Parameters<typeof fetch>[0], ini
   const answer: unknown = response.ok ? await response.clone().json() : null;
   const page = BackOfficeContainerPageSchema.safeParse(answer), listing = BackOfficeSnapshotSchema.safeParse(answer);
   sent.push({
-    user, protocol: body.protocol, held: body.held?.flatMap(group => group.containers).length ?? 0, changes: body.changes.length, status: response.status,
+    user, protocol: body.protocol, bytes: Buffer.byteLength(init.body), held: body.held?.flatMap(group => group.containers).length ?? 0, changes: body.changes.length, status: response.status,
     // A read of the whole directory: protocol 1 from nothing, or protocol 2 reading the core from the start.
     full: body.protocol === 1 ? body.page?.access === null || !body.page : page.success && page.data.updates.some(update => update.container === "core" && update.reset),
     records: page.success ? page.data.updates.reduce((sum, update) => sum + update.records.length, 0) : listing.success ? listing.data.records.length : 0,
@@ -309,6 +309,19 @@ async function run() {
   Date.now = () => clock() + 75 * 60 * 60_000;
   await check("and back to 2", all);
 
+  // Thousands of project containers (a matter import with automatic projects): every request stays
+  // within the firm's 2 MiB, a sync with nothing new is one request.
+  for (let index = 0; index < 3000; index += 100)
+    await send(member, Array.from({ length: 100 }, (_, offset) => create(member, model, "matters", { name: `Import ${index + offset}` })));
+  requests = await check("thousands of projects", all);
+  for (const each of all) {
+    assert.ok((each.store.heldContainers(scope, await actorOf(each))?.flatMap(group => group.containers).length ?? 0) > 3000);
+    assert.ok(only(requests.get(each.user)).every(request => request.bytes < 2 * 1024 * 1024));
+    assert.equal((await sync(each)).length, 1);
+  }
+  const largest = Math.max(...sent.map(request => request.bytes));
+  assert.ok(largest > 100_000, "the containers held go with every request");
+
   // Pokes: containers this computer does not hold ask nothing; the core it holds does.
   const quiet = async (device: Device, containers: string[]) => {
     const from = sent.length;
@@ -321,7 +334,7 @@ async function run() {
   assert.equal(await quiet(ada, [digest(`project:${randomUUID()}`), digest(`project:${project}`)]), 0);
   assert.ok(await quiet(tim, [digest(`project:${project}`)]) > 0, "a container the third holds asks");
   assert.ok(await quiet(ada, ["core"]) > 0, "the core asks");
-  console.log("BACK_OFFICE_CONTAINERS_OK", JSON.stringify({ steps: steps.length, requests: sent.length }));
+  console.log("BACK_OFFICE_CONTAINERS_OK", JSON.stringify({ steps: steps.length, requests: sent.length, largest }));
 }
 
 try {
