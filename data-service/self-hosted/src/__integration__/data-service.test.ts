@@ -2927,6 +2927,106 @@ describe("Back Office access at the firm", () => {
           }
         });
 
+        it("erases with a record all the firm holds of its content: a task's notes, attachments, row, links and feed items, an entry's old calendar rows and reminders, a note's old item row, a review with its runs, a connection's row and folder; refuses a project and an Intake task", async () => {
+          storage.on = true;
+          try {
+            const [, memberToken] = await connect("everyone");
+            const placed = await project(memberToken);
+            const matter = await saved(memberToken, create("matters", { name: "Akte" }));
+            resetIntakeRateLimits();
+            // Nothing of the project is shared: each record is its owner's alone.
+            await json(await call("PATCH", `/api/projects/${placed}`, memberToken, { scope: { ...scope, notes: false, reviews: false, tasks: false, calendar: false } }));
+            const secret = `Geheim-${randomUUID()}`, bytes = Buffer.from(secret);
+            const objectKey = (id: string) => `intake/${orgId}/${id}`;
+
+            // A task with a row of the old task sync, its notes, an attachment in storage and one in its row, a native link and a cached feed item.
+            const todo = await saved(memberToken, create("tasks", { name: secret, description: secret, project: placed, matters: [matter.id], status: "Open", priority: "No priority", origin: "Desktop" }));
+            await task({ id: todo.id, title: secret, description: secret, project_id: placed });
+            await owner("INSERT INTO intake_task_notes (org_id, task_id, author_user_id, body) VALUES ($1, $2, $3, $4)", [orgId, todo.id, member, secret]);
+            const attachment = randomUUID();
+            storage.objects.set(objectKey(attachment), bytes);
+            await owner("INSERT INTO intake_attachments (id, task_id, filename, content_type, size, sha256, object_key) VALUES ($1, $2, $3, 'text/plain', 1, 'x', $4)", [attachment, todo.id, `${secret}.txt`, objectKey(attachment)]);
+            await owner("INSERT INTO intake_attachments (id, task_id, filename, content_type, size, sha256, bytes) VALUES ($1, $2, 'alt.txt', 'text/plain', 1, 'x', $3)", [randomUUID(), todo.id, bytes]);
+            await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id) VALUES ($1, 'task', $2, '', $3)", [orgId, todo.id, matter.id]);
+            const kept = randomUUID(), feed = randomUUID();
+            await owner("INSERT INTO calendar_feeds (hash, org_id, user_id, snapshot) VALUES ($1, $2, $3, $4)", [feed, orgId, member,
+              JSON.stringify({ scope: "all", entries: [{ projectId: null, name: "Privat", items: [{ id: todo.id, title: secret }, { id: kept, title: "Bleibt" }] }] })]);
+
+            // A calendar entry with its rows of the old calendar sync and a reminder.
+            const today = new Date().toISOString().slice(0, 10), uid = `${randomUUID()}@legalwork`;
+            const ics = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:${uid}\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:${today.replaceAll("-", "")}\r\nSUMMARY:${secret}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+            const entry = await saved(memberToken, create("calendarEntries", { name: secret, kind: "Deadline", status: "Active", start: today, day: today, timeZone: "Europe/Berlin",
+              verified: true, reminders: ["1440"], provenance: "Manual", uid, ical: ics, project: placed, attachmentPaths: "Akte/brief.pdf" }));
+            const old = JSON.stringify({ id: entry.id, title: secret });
+            await owner("INSERT INTO project_calendars (project_id, id, uid, revision, operation_hash, data) VALUES ($1, $2, $3, 1, 'x', $4)", [placed, entry.id, uid, old]);
+            await owner("INSERT INTO project_calendar_history (project_id, id, revision, data) VALUES ($1, $2, 1, $3)", [placed, entry.id, old]);
+            await owner("INSERT INTO calendar_reminders (key, project_id, item_id, data, due_at) VALUES ($1, $2, $3, $4, now())", [`${placed}:${entry.id}`, placed, entry.id, old]);
+
+            // A note in its file with its row of the old item sync; a review with an earlier run, each in its file and old row.
+            const key = "Brief-9f8e7d6c.md", noteId = projectItemRecordId(placed, "note", key);
+            const noteFile = await upload(memberToken, "notes", noteId, "bodyFile", key, "text/markdown", bytes);
+            const made = await saved(memberToken, note(placed, key, { name: secret, bodyFile: [noteFile] }));
+            const review = randomUUID(), reviewKey = `${review}.json`, reviewId = projectItemRecordId(placed, "review", reviewKey);
+            const reviewFile = await upload(memberToken, "reviews", reviewId, "reviewFile", "review.json.gz", "application/octet-stream", gzipSync(bytes));
+            const reviewed = await saved(memberToken, create("reviews", { name: secret, status: "Draft", documentCount: 1, columnCount: 1, project: placed, itemKey: reviewKey, reviewFile: [reviewFile] }, { id: reviewId }));
+            const runKey = `history/${review}-${randomUUID()}.json`, runId = projectItemRecordId(placed, "run", runKey);
+            const runFile = await upload(memberToken, "reviewRuns", runId, "runFile", "review.json.gz", "application/octet-stream", gzipSync(bytes));
+            const run = await saved(memberToken, create("reviewRuns", { name: secret, project: placed, itemKey: runKey, review: reviewId, runFile: [runFile] }, { id: runId }));
+            for (const [kind, itemKey] of [["note", key], ["review", reviewKey], ["review", runKey]])
+              await owner("INSERT INTO project_items (project_id, org_id, kind, key, body, seq, updated_by) VALUES ($1, $2, $3, $4, $5, 1, $6)", [placed, orgId, kind, itemKey, secret, member]);
+
+            // A connection to a cloud folder, with its row of the old folder routes.
+            const connectionId = randomUUID(), remote = JSON.stringify({ id: randomUUID(), connectionId: "conn-1", connectionName: "SharePoint",
+              connectionFingerprint: "f".repeat(64), folder: { path: `/Clients/${secret}`, name: secret } });
+            const folder = await saved(memberToken, create("folderConnections", { name: secret, project: placed, position: 0, shared: false, connectionId, kind: "Cloud storage", remote },
+              { id: projectItemRecordId(placed, "folder", connectionId) }));
+            await owner(`INSERT INTO project_folders (project_id, id, org_id, position, kind, name, remote, added_by) VALUES ($1, $2, $3, 0, 'cloud', $4, $5, $6)`,
+              [placed, connectionId, orgId, secret, remote, member]);
+            const keys = (await owner<{ key: string }>("SELECT object_key AS key FROM back_office_files WHERE org_id = $1 AND record_id = ANY ($2)", [orgId, [noteId, reviewId, runId]])).map((row) => row.key);
+            expect(keys).toHaveLength(3);
+            resetIntakeRateLimits();
+
+            const erase = (target: string) => call("POST", `/api/back-office/records/${target}/erase`, memberToken);
+            // A project is more than its record; an Intake task's submission stays with the firm.
+            expect(await json(await erase(placed), 409)).toMatchObject({ message: "A project is not erased as a record. Remove the project with Remove project, or choose Leave project." });
+            const submission = randomUUID(), filed = await saved(memberToken, create("tasks", { name: "Eingang", project: placed, status: "Open", priority: "No priority", origin: "Desktop" }));
+            await owner(`INSERT INTO data_dir_submissions (id, org_id, channel, raw_payload, permission_decision, permission_reason, received_at) VALUES ($1, $2, 'email', '{}', 'allowed', '', now())`, [submission, orgId]);
+            await task({ id: filed.id });
+            await owner("UPDATE intake_tasks SET submission_id = $1 WHERE id = $2", [submission, filed.id]);
+            expect(await json(await erase(filed.id), 409)).toMatchObject({ message: "A task that came in through Intake cannot be erased." });
+
+            for (const target of [todo, entry, made, reviewed, folder]) await json(await erase(target.id));
+            // Each record a tombstone, the review's run too, each with its signed erase entry; their versions but the last gone.
+            const erased = [todo.id, entry.id, made.id, reviewed.id, run.id, folder.id];
+            const stored = new Map((await owner<{ id: string; data: BackOfficeRecord }>("SELECT id, data FROM back_office_records WHERE org_id = $1 AND id = ANY ($2)", [orgId, erased])).map((row) => [row.id, row.data]));
+            for (const id of erased) {
+              expect(stored.get(id)).toMatchObject({ values: { name: "Erased" }, archivedAt: expect.any(String) });
+              expect(await owner("SELECT 1 FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityKey' = $2",
+                [orgId, backOfficeAuditEntityKey(orgId, "directory", `erase:${id}`)])).toHaveLength(1);
+            }
+            expect(stored.get(folder.id)?.values).toEqual({ name: "Erased", project: placed, position: 0, connectionId, kind: "Cloud storage", remote: "" });
+            expect(await owner("SELECT record_id FROM back_office_record_versions WHERE org_id = $1 AND record_id = ANY ($2) GROUP BY record_id HAVING count(*) > 1", [orgId, erased])).toEqual([]);
+            // Their files and attachments in storage go through the deletion queue; the task's relation to its matter is gone.
+            expect((await owner<{ key: string }>("SELECT object_key AS key FROM object_deletions WHERE object_key = ANY ($1)", [[...keys, objectKey(attachment)]])).map((row) => row.key).sort())
+              .toEqual([...keys, objectKey(attachment)].sort());
+            expect(await owner("SELECT 1 FROM back_office_record_relations WHERE org_id = $1 AND record_id = $2 AND target_id = $3", [orgId, todo.id, matter.id])).toEqual([]);
+            // The cached feed keeps the owner's other items.
+            expect((await owner<{ snapshot: { entries: { items: { id: string }[] }[] } }>("SELECT snapshot FROM calendar_feeds WHERE hash = $1", [feed]))[0].snapshot.entries[0].items.map((item) => item.id)).toEqual([kept]);
+            // Nothing at the firm holds the content any more, outside the sealed signed history.
+            for (const table of ["back_office_records", "back_office_record_versions", "back_office_record_index", "back_office_record_relations", "back_office_files", "intake_tasks",
+              "intake_task_notes", "intake_attachments", "native_record_links", "project_items", "project_calendars", "project_calendar_history", "calendar_reminders", "calendar_feeds",
+              "project_folders", "back_office_revision_pending"])
+              expect(await owner(`SELECT 1 FROM ${table} t WHERE to_jsonb(t)::text LIKE $1`, [`%${secret}%`]), table).toEqual([]);
+            // Bytes kept in an attachment's row too.
+            expect(await owner("SELECT 1 FROM intake_attachments WHERE task_id = $1", [todo.id])).toEqual([]);
+            // The rest of the project stays: the matter, the Intake task, the project.
+            expect((await records("tasks")).get(filed.id)?.values.name).toBe("Eingang");
+            expect((await records("projects")).get(placed)?.archivedAt).toBeNull();
+          } finally {
+            storage.on = false;
+          }
+        });
+
         it("refuses a note that does not fit: no project, one not readable, its body, key or id, a change of project, and a create under another's id as any stale create", async () => {
           const [adminToken, memberToken] = await connect("everyone");
           const [placed, other] = [await project(memberToken), await project(memberToken)];

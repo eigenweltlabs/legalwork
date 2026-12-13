@@ -787,9 +787,10 @@ export const BACK_OFFICE_HISTORY = {
   folderConnections: "versions", reviewRuns: "none",
 } as const;
 export type BackOfficeHistoryMode = "signed" | "versions" | "none";
-/** The history mode of a type in this model: its entry in BACK_OFFICE_HISTORY when it is the model's built-in type, else `signed`. */
+/** The history mode of a type in this model: its entry in BACK_OFFICE_HISTORY when the model is at its template and has it (archived too: then it is the built-in type), else `signed`. */
 export const backOfficeHistoryMode = (model: Pick<BackOfficeModel, "templateVersion" | "objects">, objectId: string): BackOfficeHistoryMode =>
-  (builtInBackOfficeObject(model, objectId) && own<BackOfficeHistoryMode>(BACK_OFFICE_HISTORY, objectId)) || "signed";
+  (model.templateVersion >= (own(BACK_OFFICE_BUILT_IN_SINCE, objectId) ?? 0) && model.objects.some(object => object.id === objectId)
+    && own<BackOfficeHistoryMode>(BACK_OFFICE_HISTORY, objectId)) || "signed";
 /** The signed actions of history modes: a record's release from signed history, a released record's access change, an erase. */
 export const BACK_OFFICE_HISTORY_ACTIONS = { release: "history.release", access: "access.change", erase: "record.erase" } as const;
 /**
@@ -809,12 +810,14 @@ export function backOfficePrivateRecord(record: Pick<BackOfficeRecord, "id" | "o
 /** The values an erased record keeps: where it is and what names it (a project item's key), nothing of its content. */
 const ERASE_KEEPS: Readonly<Record<string, readonly string[]>> = {
   tasks: ["project"], calendarEntries: ["project"], notes: ["project", "itemKey"], reviews: ["project", "itemKey"],
-  reviewRuns: ["project", "itemKey", "review"], folderConnections: ["project", "kind", "connectionId", "legalStorageFolder", "remote"],
+  reviewRuns: ["project", "itemKey", "review"], folderConnections: ["project", "kind", "connectionId", "position", "legalStorageFolder"],
 };
 /** An erased record: its content gone, named "Erased", archived (`at`), as every copy keeps it. */
 export function backOfficeErasedRecord<T extends Pick<BackOfficeRecord, "objectId" | "values" | "revision" | "updatedAt" | "archivedAt">>(record: T, at: string): T {
   const kept = Object.entries(record.values).filter(([id]) => own(ERASE_KEEPS, record.objectId)?.includes(id));
-  return { ...record, values: { ...Object.fromEntries(kept), name: "Erased" }, revision: record.revision + 1, updatedAt: at, archivedAt: at };
+  // A cloud folder's place is content: an empty one keeps the connection's shape. A Legal storage folder is the firm's.
+  const remote = record.objectId === "folderConnections" && typeof record.values.remote === "string" ? { remote: "" } : {};
+  return { ...record, values: { ...Object.fromEntries(kept), ...remote, name: "Erased" }, revision: record.revision + 1, updatedAt: at, archivedAt: at };
 }
 
 export function assertModelChange(

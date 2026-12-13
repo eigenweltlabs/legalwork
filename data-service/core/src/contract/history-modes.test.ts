@@ -30,6 +30,9 @@ test("a type's history mode is its list entry only as the model's built-in type"
     const held: BackOfficeModel = { ...defaultBackOfficeModel(BACK_OFFICE_BUILT_IN_SINCE[id] - 1), objects: [...defaultBackOfficeModel(BACK_OFFICE_BUILT_IN_SINCE[id] - 1).objects, own] };
     expect(backOfficeHistoryMode(held, id)).toBe("signed");
   }
+  // Archived (a stored model only: a model change cannot archive a protected type), it is still the built-in type.
+  const archived: BackOfficeModel = { ...model, objects: model.objects.map(object => object.id in BACK_OFFICE_HISTORY ? { ...object, archived: true } : object) };
+  for (const [id, mode] of Object.entries(BACK_OFFICE_HISTORY)) expect(backOfficeHistoryMode(archived, id)).toBe(mode);
   for (const id of ["matters", "clients", "people", "companies", "projectLinks", "timeEntries", "invoices", "custom_x"])
     expect(backOfficeHistoryMode(model, id)).toBe("signed");
 });
@@ -58,6 +61,13 @@ test("an erased record keeps only where it is and what names it, and still fits 
   expect(Object.keys(erased.values).sort()).toEqual(["itemKey", "name", "project"]);
   expect(backOfficeItemShapeError(erased)).toBeNull();
   expect(backOfficeErasedRecord(record("tasks", { name: "T", description: "D", project }), at).values).toEqual({ name: "Erased", project });
+  // A connection to a cloud folder loses where the folder is; it still fits its type.
+  const connectionId = randomUUID();
+  const cloud = record("folderConnections", { name: "Akten", project, connectionId, kind: "Cloud storage", position: 0, shared: false,
+    remote: "{\"service\":\"nextcloud\",\"path\":\"Mandanten/Müller\"}" }, projectItemRecordId(project, "folder", connectionId));
+  const gone = backOfficeErasedRecord(cloud, at);
+  expect(gone.values).toEqual({ name: "Erased", project, connectionId, kind: "Cloud storage", position: 0, remote: "" });
+  expect(backOfficeItemShapeError(gone)).toBeNull();
 });
 
 test("plain versions read as history items, newest first, without proof, filtered by what the reader sees", () => {
