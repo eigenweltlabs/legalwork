@@ -245,3 +245,26 @@ it("refuses a forged release, a release of a signed record, a change of history 
   await owner.query("SET session_replication_role = DEFAULT");
   await verify(org);
 });
+
+it("keeps a built-in type's records plain when its stored model has it archived: a later write works and writes a version, no signed entry", async () => {
+  const org = await firm(), model = defaultBackOfficeModel();
+  const note = stored("notes", { name: "Brief" }), task = stored("tasks", { name: "Aufgabe" });
+  await signed(org, async (tx) => {
+    await setModel(tx, org, model);
+    await put(tx, org, note);
+    await put(tx, org, task);
+  });
+  // Archived in the stored model (a model change cannot: they are protected): still the built-in type.
+  const archived = { ...model, objects: model.objects.map((object) => ["notes", "tasks"].includes(object.id) ? { ...object, archived: true } : object) };
+  await signed(org, (tx) => setModel(tx, org, archived));
+  expect((await owner.query<{ mode: string }>("SELECT public.back_office_history_mode($1, 'notes') AS mode", [org])).rows[0].mode).toBe("versions");
+  const before = (await entries(org)).length;
+  await signed(org, async (tx) => {
+    await put(tx, org, { ...note, revision: 2, values: { name: "Brief 2" } });
+    await put(tx, org, { ...task, revision: 2, values: { name: "Aufgabe 2" } });
+  });
+  expect((await entries(org)).length).toBe(before);
+  expect((await versions(org, note.id)).map((row) => row.name)).toEqual(["Brief", "Brief 2"]);
+  expect(await releases(org)).toEqual([note.id, task.id].sort());
+  await verify(org);
+});

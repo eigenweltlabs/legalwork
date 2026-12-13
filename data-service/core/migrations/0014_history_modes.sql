@@ -6,7 +6,8 @@
 -- * back_office_history_mode(firm, object_id): `versions`, `none` or `signed`, as
 --   backOfficeHistoryMode says: the type is in the list and is the built-in type
 --   of the firm's model (its template at least the type's
---   BACK_OFFICE_BUILT_IN_SINCE, the type there and not archived).
+--   BACK_OFFICE_BUILT_IN_SINCE, the type there, archived or not: at that
+--   template the type under the id is the built-in one).
 -- * Release on first write: a plain record's next write appends one signed
 --   `history.release` entry (before: the row as signed, after: none) for the
 --   record and one for each of its files, and adds its row to
@@ -62,7 +63,7 @@ CREATE FUNCTION public.back_office_history_mode(firm text, object_id text) RETUR
       JOIN public.back_office_models m ON m.org_id = firm
       WHERE h.id = object_id AND jsonb_typeof(m.model->'templateVersion') = 'number' AND (m.model->>'templateVersion')::numeric >= h.since
         AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(m.model->'objects') = 'array' THEN m.model->'objects' ELSE '[]'::jsonb END) o
-          WHERE o.value->>'id' = h.id AND o.value->'archived' IS DISTINCT FROM 'true'::jsonb)), 'signed') $$;
+          WHERE o.value->>'id' = h.id)), 'signed') $$;
 
 CREATE FUNCTION public.back_office_history_capture() RETURNS trigger
     LANGUAGE plpgsql
