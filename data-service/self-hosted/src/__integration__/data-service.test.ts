@@ -2539,6 +2539,35 @@ describe("Back Office access at the firm", () => {
           expect(history.items.filter((item) => item.action === "tasks.sharing").map((item) => item.actor.id)).toEqual([member, member, member, member]);
         });
 
+        it("never leaves an Intake task readable by no one: the project's switch, triage and a member's move", async () => {
+          const [, memberToken] = await connect("everyone");
+          const project = randomUUID();
+          await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope, access: "org" }), 201);
+          await saved(memberToken, create("projects", { name: "Akte" }, { id: project, access: "members", sharing: { entries: [], follows: false } }));
+          const intake = { origin: "intake", endpoint_id: inbox, created_by_user_id: null, assignee_user_id: third };
+          const filed = await task({ ...intake, title: "Anfrage", project_id: project });
+          await before();
+          await sync(memberToken);
+          expect((await records("tasks")).get(filed)).toMatchObject({ values: { project }, sharing: { entries: [], follows: true } });
+          const made = await saved(memberToken, create("tasks", { name: "Frist", project, ...values }));
+          resetIntakeRateLimits();
+          // The switch off: the Intake task leaves the project, with its address's rule and its assignee; a member's task stays, its owner's alone.
+          await json(await call("PATCH", `/api/projects/${project}`, memberToken, { scope: { ...scope, tasks: false } }));
+          const tasks = await records("tasks");
+          expect(tasks.get(filed)?.values).not.toHaveProperty("project");
+          expect(tasks.get(filed)?.sharing).toEqual({ entries: [{ kind: "firm", role: "edit" }, { kind: "user", id: third, role: "edit" }], follows: false });
+          expect(tasks.get(made.id)).toMatchObject({ values: { project }, sharing: { entries: [], follows: false } });
+          // A member may not move it back into the project while it keeps its tasks to itself.
+          const moved = await one(memberToken, edit(tasks.get(filed) ?? made, { values: { project } }));
+          expect(moved.conflict).toMatch(/came in through Intake/);
+          // Triage of an Intake task whose row names the project files it without the project.
+          const later = await task({ ...intake, title: "Später", project_id: project });
+          await withServiceDatabase("test", () => applyTriage(orgId, later, { assigneeUserId: member, note: "", workflowHubItemId: null, workflowVersion: null }));
+          const triaged = (await records("tasks")).get(later);
+          expect(triaged?.values).not.toHaveProperty("project");
+          expect(triaged?.sharing).toEqual({ entries: [{ kind: "firm", role: "edit" }, { kind: "user", id: member, role: "edit" }], follows: false });
+        });
+
         it("reads a task from its record once tasks are records: retriage, the submission's task, triage's answer, the calendar feed and the old calendar sync's task links", async () => {
           const [adminToken, memberToken, thirdToken] = await connect("everyone");
           // Intake files a task from a submission; a member then edits its record.

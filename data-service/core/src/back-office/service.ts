@@ -63,7 +63,7 @@ import { touchFollowingProjects, withProjectSharing } from "../projects/record-s
 import { recordSync } from "./policy.ts";
 import { matterProjectId } from "./matter-projects.ts";
 import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
-import { backfillTasks, firmOnlyChanges, firmTaskSharing } from "./task-records.ts";
+import { backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithoutReader } from "./task-records.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 import { currentMemberRole } from "../host/index.ts";
@@ -488,6 +488,9 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
                 : "Check the record values.",
             );
           }
+          // An Intake task belongs to no one: in a project that keeps its tasks to itself no one would read it.
+          if (derived && existing && existing.values.project !== values.project && await intakeWithoutReader(tx, caller.orgId, { ownerId: existing.ownerId, values }))
+            throw new IntakeError(409, "conflict", "This task came in through Intake and belongs to no one. Move it only into a project that shares its tasks.");
           if (object.id === "projectLinks") {
             requirePermission(
               typeof values.projectId === "string" &&

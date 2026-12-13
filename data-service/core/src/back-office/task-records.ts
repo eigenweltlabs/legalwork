@@ -109,6 +109,32 @@ export function backfilledTaskSharing(object: BackOfficeObject, record: BackOffi
     { record: withBackOfficeSharing({ ...record, sharing: undefined }, { entries, follows: false }), assigneeUserId: null });
 }
 
+/** The firm's admins now, by user id. */
+async function firmAdmins(tx: Tx, orgId: string) {
+  return (await tx.select({ userId: dataDirMembers.userId }).from(dataDirMembers)
+    .where(and(eq(dataDirMembers.orgId, orgId), eq(dataDirMembers.role, "org:admin"))).orderBy(asc(dataDirMembers.userId))).map(row => row.userId);
+}
+
+/** Whether a task record is Intake's (owned by no one) and naming a project that does not share its tasks: it would have no reader. */
+export async function intakeWithoutReader(tx: Tx, orgId: string, record: Pick<BackOfficeRecord, "ownerId" | "values">) {
+  const project = record.values.project;
+  return record.ownerId === INTAKE_OWNER && typeof project === "string" && !(await sharedProjects(tx, orgId, [project])).size;
+}
+
+/**
+ * An Intake task in a project that does not share its tasks (intakeWithoutReader) leaves the project
+ * and gets its address's rule and its assignee again, as when it was filed. Null for any other.
+ */
+async function intakeOutOfProject(tx: Tx, orgId: string, object: BackOfficeObject, record: BackOfficeRecord) {
+  if (!(await intakeWithoutReader(tx, orgId, record))) return null;
+  const out = { ...record, values: Object.fromEntries(Object.entries(record.values).filter(([key]) => key !== "project")) };
+  const endpoint = typeof out.values.intakeEndpointId === "string" ? out.values.intakeEndpointId : null;
+  const [source] = endpoint ? await tx.select({ visibility: dataDirTaskSources.visibility }).from(dataDirTaskSources).where(eq(dataDirTaskSources.endpointId, endpoint)) : [];
+  const [contact] = typeof out.values.assignee === "string" ? await recordsById(tx, orgId, [out.values.assignee]) : [];
+  return withBackOfficeSharing(out, backfilledTaskSharing(object, out, false, verifiedTimekeeper(orgId, contact) ?? null,
+    endpoint ? source?.visibility ?? "assignee_and_admins" : null, endpoint ? await firmAdmins(tx, orgId) : []));
+}
+
 type IntakeTask = typeof intakeTasks.$inferSelect;
 export type BackfillContext = {
   object: BackOfficeObject;
@@ -236,8 +262,7 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
       model = { ...model, revision: model.revision + 1, objects: model.objects.map(item => item === found ? object : item) };
     }
   }
-  const admins = (await tx.select({ userId: dataDirMembers.userId }).from(dataDirMembers)
-    .where(and(eq(dataDirMembers.orgId, orgId), eq(dataDirMembers.role, "org:admin"))).orderBy(asc(dataDirMembers.userId))).map(row => row.userId);
+  const admins = await firmAdmins(tx, orgId);
   const written: BackOfficeRecord[] = [];
   let unmapped = 0, unfinished = false;
   const run = async () => {
@@ -277,11 +302,13 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
       const attachments = await countAttachments(ids);
       const records = tasks.map(({ task, endpointName, visibility }) => {
         const contactId = task.assigneeUserId ? contacts.get(task.assigneeUserId) : undefined;
+        // An Intake task (no owner) in a project that does not share its tasks is filed without it: else no one reads it.
+        const project = task.projectId && (task.createdByUserId || shared.has(task.projectId)) ? task.projectId : null;
         return backfilledTask(task, {
           object, schemaRevision: model.revision, admins,
           endpoint: task.endpointId ? { name: endpointName, visibility: visibility ?? "assignee_and_admins" } : null,
           assignee: task.assigneeUserId && contactId ? { contactId, userId: task.assigneeUserId } : null,
-          project: task.projectId, projectShared: Boolean(task.projectId && shared.has(task.projectId)),
+          project, projectShared: Boolean(project && shared.has(project)),
           links: links.filter(link => link.taskId === task.id && LINK_FIELDS.includes(link.objectId)).map(link => ({ fieldId: link.objectId, id: link.id })),
           noteCount: notes.get(task.id) ?? 0, attachmentCount: attachments.get(task.id) ?? 0,
         });
@@ -326,7 +353,7 @@ export async function writeTask(tx: Tx, orgId: string, taskId: string, values: R
   if (made.length) await tx.insert(backOfficeRecords).values(made.map(record => ({ orgId, id: record.id, objectId: record.objectId, data: record, revision: record.revision, seq })))
     .onConflictDoNothing();
   const parsed = BackOfficeRecordSchema.parse({ ...existing, values: next, revision: existing.revision + 1, updatedAt: new Date().toISOString() });
-  const record = withBackOfficeSharing(parsed, await firmTaskSharing(tx, orgId, object, parsed, existing));
+  const record = await intakeOutOfProject(tx, orgId, object, parsed) ?? withBackOfficeSharing(parsed, await firmTaskSharing(tx, orgId, object, parsed, existing));
   const access = trackAccess(tx, orgId);
   if (mayChangeAccess(model, existing, record)) await access.note(model, [record]);
   await tx.update(backOfficeRecords).set({ data: record, revision: record.revision, seq }).where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.id, taskId)));
@@ -415,11 +442,15 @@ async function shareTaskBatch(tx: Tx, caller: DataCaller, projectId: string, aft
   if (!ids.length) return null;
   const shared = (await sharedProjects(tx, caller.orgId, [projectId])).size > 0;
   const updatedAt = new Date().toISOString(), seq = root.cursor + 1;
-  const changed = (await recordsById(tx, caller.orgId, ids)).flatMap(record => {
+  const changed: BackOfficeRecord[] = [];
+  for (const record of await recordsById(tx, caller.orgId, ids)) {
+    const next = { ...record, revision: record.revision + 1, updatedAt };
+    // An Intake task would have no reader: it leaves the project (intakeOutOfProject).
+    const out = shared ? null : await intakeOutOfProject(tx, caller.orgId, object, next);
     const sharing = backOfficeContentSharing(object, record, shared, null);
-    return sameBackOfficeSharing(sharing, backOfficeSharing(record)) ? []
-      : [withBackOfficeSharing(BackOfficeRecordSchema.parse({ ...record, revision: record.revision + 1, updatedAt }), sharing)];
-  });
+    if (out) changed.push(BackOfficeRecordSchema.parse(out));
+    else if (!sameBackOfficeSharing(sharing, backOfficeSharing(record))) changed.push(withBackOfficeSharing(BackOfficeRecordSchema.parse(next), sharing));
+  }
   if (changed.length) {
     const access = trackAccess(tx, caller.orgId);
     await access.note(model, changed);
