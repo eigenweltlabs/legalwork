@@ -190,11 +190,13 @@ export async function backfillPending(tx: Pick<Tx, "select">, orgId: string, mod
  * no record yet left for when it has one (call again with `projectId` then). In batches by
  * id, in the caller's transaction. Without `projectId` it runs once per firm: the guard row
  * `back_office_backfills` (`tasks`) is written at the end, and the type's rule for new
- * records is set from the firm's `desktop_visibility` first. Answers the model (changed
- * when the rule was set) and the records written (tasks and new member contacts).
+ * records is set from the firm's `desktop_visibility` first. Past `until` (a time) it stops
+ * after the batch, unfinished: the next call carries on. Answers the model (changed when
+ * the rule was set), the records written (tasks and new member contacts) and whether
+ * tasks are left.
  */
-export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeModel, seq: number, projectId?: string) {
-  const none = { model, records: [] };
+export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeModel, seq: number, projectId?: string, until = Infinity) {
+  const none = { model, records: [], unfinished: false };
   const found = model.objects.find(object => object.id === "tasks" && !object.archived);
   if (!found) return none;
   let object = found;
@@ -211,9 +213,13 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
   const admins = (await tx.select({ userId: dataDirMembers.userId }).from(dataDirMembers)
     .where(and(eq(dataDirMembers.orgId, orgId), eq(dataDirMembers.role, "org:admin"))).orderBy(asc(dataDirMembers.userId))).map(row => row.userId);
   const written: BackOfficeRecord[] = [];
-  let unmapped = 0;
+  let unmapped = 0, unfinished = false;
   await asBackfill(tx, async () => {
     for (let after = "00000000-0000-0000-0000-000000000000"; ;) {
+      if (Date.now() > until) {
+        unfinished = true;
+        break;
+      }
       const rows = await tx.select({ task: intakeTasks, endpointName: dataDirTaskSources.name, visibility: dataDirTaskSources.visibility }).from(intakeTasks)
         .leftJoin(dataDirTaskSources, eq(dataDirTaskSources.endpointId, intakeTasks.endpointId))
         .where(and(eq(intakeTasks.orgId, orgId), isNull(intakeTasks.withdrawnAt), gt(intakeTasks.id, after), projectId ? eq(intakeTasks.projectId, projectId) : undefined,
@@ -267,6 +273,6 @@ export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeMode
   });
   // Counted, never named: a link to a record of a type no link field takes stays in native_record_links.
   if (unmapped) console.warn(`Back Office: ${unmapped} task link(s) to records of other types were not carried into task records.`);
-  if (!projectId) await tx.insert(backOfficeBackfills).values({ orgId, name: "tasks" }).onConflictDoNothing();
-  return { model, records: written };
+  if (!projectId && !unfinished) await tx.insert(backOfficeBackfills).values({ orgId, name: "tasks" }).onConflictDoNothing();
+  return { model, records: written, unfinished };
 }

@@ -122,7 +122,17 @@ export async function syncDirectory(caller: DataCaller, raw: unknown) {
   return applyDirectory(caller, input);
 }
 
+/** How long one request moves tasks into records (task-records.ts); a firm with more carries on in the next. */
+const BACKFILL_MS = 6_000;
+
 export async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>) {
+  const applied = await applyDirectoryOnce(caller, input);
+  // The batches done are kept; the changes stay with the computer, which sends them again.
+  if (!applied) throw new IntakeError(409, "conflict", "The firm is still moving its tasks into Back Office. LegalWork tries again shortly.");
+  return applied;
+}
+
+async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>) {
   return withBackOfficeRevisions(caller, "sync.apply", async (tx) => {
     const actor = await directoryActor(caller);
     await tx
@@ -147,7 +157,7 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
       views = z.array(BackOfficeViewSchema).parse(root.views),
       cursor = root.cursor;
     // Once the model has tasks: the tasks of intake_tasks become records (task-records.ts).
-    const backfill = await backfillTasks(tx, caller.orgId, model, cursor + 1);
+    const backfill = await backfillTasks(tx, caller.orgId, model, cursor + 1, undefined, Date.now() + BACKFILL_MS);
     model = backfill.model;
     if (backfill.records.length) cursor++;
     const full = !input.page || previousModel !== model || input.changes.some(change => change.kind === "model");
@@ -190,6 +200,11 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
       if (next !== view) cursor++;
       return next;
     });
+    if (backfill.unfinished) {
+      await tx.update(backOfficeModels).set({ model, views, revision: model.revision, cursor }).where(eq(backOfficeModels.orgId, caller.orgId));
+      await access.finish(model, cursor);
+      return null;
+    }
     const accessibleProjects = await tx
       .select({ id: projects.id })
       .from(projects)
@@ -618,7 +633,7 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
     if (input.changes.length) await attributeToAgent(tx, null);
     // Projects that follow what changed: whoever gained or lost one gets it in their next pull.
     await touchFollowingProjects(tx, caller.orgId, reauthorized);
-    if (accepted.length || model.revision !== root.revision)
+    if (accepted.length || model.revision !== root.revision || cursor !== root.cursor)
       await tx
         .update(backOfficeModels)
         .set({ model, views, revision: model.revision, cursor })

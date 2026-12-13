@@ -2244,22 +2244,38 @@ describe("Back Office access at the firm", () => {
         expect(JSON.stringify([...tasks.values()].filter((row) => row.id !== left && row.id !== parked))).toBe(written);
       });
 
-      it("moves a firm's thousands of tasks in one transaction, in batches", async () => {
+      it("moves a firm's thousands of tasks in batches, across requests when they take long", async () => {
         const [, memberToken] = await connect("everyone");
-        const count = 3000;
+        const count = 30000;
         await owner(`INSERT INTO intake_tasks (id, org_id, origin, created_by_user_id, title, description, assignee_user_id)
           SELECT gen_random_uuid(), $1, 'desktop', $2, 'Aufgabe ' || n, repeat('Text ', 50), (ARRAY[$2, $3, $4])[1 + n % 3] FROM generate_series(1, $5) n`, [orgId, member, admin, third, count]);
         await owner(`INSERT INTO intake_task_notes (id, org_id, task_id, author_user_id, body) SELECT gen_random_uuid(), $1, id, $2, 'Notiz' FROM intake_tasks WHERE org_id = $1`, [orgId, member]);
+        await owner("ANALYZE intake_tasks, intake_task_notes");
         await before();
-        // The first page of a paged sync: the backfill and one page, not a whole protocol 1 answer.
-        const started = performance.now();
-        await served(memberToken);
-        const ms = Math.round(performance.now() - started);
+        // The first page of a paged sync: until the tasks are moved, each request answers 409
+        // (the computer tries again, its changes still queued) and keeps the batches it moved.
+        const requests: number[] = [];
+        for (let moved = 0; ;) {
+          const started = performance.now();
+          const response = await call("POST", "/api/back-office", memberToken, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } });
+          requests.push(Math.round(performance.now() - started));
+          if (response.status === 200) break;
+          expect(response.status, await response.clone().text()).toBe(409);
+          const now = (await records("tasks")).size;
+          expect(now).toBeGreaterThan(moved);
+          moved = now;
+        }
+        expect(Math.max(...requests)).toBeLessThan(20_000);
         const tasks = await records("tasks");
         expect(tasks.size).toBe(count);
         expect([...tasks.values()].every((row) => row.values.noteCount === 1)).toBe(true);
-        process.stdout.write(`TASK_BACKFILL ${JSON.stringify({ tasks: count, ms, batches: Math.ceil(count / 500) })}\n`);
+        process.stdout.write(`TASK_BACKFILL ${JSON.stringify({ tasks: count, ms: requests.reduce((sum, ms) => sum + ms, 0), requests })}\n`);
       }, 300_000);
+
+      it("commits no change whose revision is still pending", async () => {
+        await expect(ownerTransaction((client) => client.query(`INSERT INTO back_office_revision_pending (org_id, transaction_id, entity_type, entity_id, actor, action, model_revision)
+          VALUES ($1, txid_current(), 'record', $2, '{}', 'tasks.backfill', 0)`, [orgId, randomUUID()]))).rejects.toThrow(/without signed revision history/);
+      });
     });
 
     it("names the core in the poke of a project record's change: the containers a computer may come to hold are found from the core", async () => {

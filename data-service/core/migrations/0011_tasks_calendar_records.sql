@@ -14,8 +14,11 @@
 --   of intake_tasks as records, at template 10).
 -- * Tasks filed as records have no intake_tasks row: their notes and attachments
 --   are tied to the task record instead. The foreign keys to intake_tasks go;
---   the plain indexes stay; the tenant policies accept either parent. No row
+--   indexes by task come (schema.ts had them); the tenant policies accept either parent. No row
 --   is deleted and no table is dropped.
+-- * The record index is kept by statement triggers (all rows of a statement in one
+--   call of back_office_index_records), no longer by a row trigger, and a record's
+--   commit guard moves to its pending revision (back_office_revision_pending_guard).
 --
 -- The index version stays 3: no task or calendar record exists before this
 -- release, so no row's container changes and nothing is read again.
@@ -23,10 +26,15 @@
 -- Going back: the previous version ignores the new tables and keeps working
 -- with these functions, but places a task or calendar record in `core` once
 -- 0010's back_office_index_records is back. To remove the change: run 0010's
--- back_office_index_records definition again, drop the trigger
--- back_office_container_moves_poke, the functions
+-- back_office_index_records definition again, drop the triggers
+-- back_office_record_index and back_office_record_index_update and run 0006's
+-- back_office_record_indexed() and its row trigger again, drop the trigger
+-- back_office_container_moves_poke, add 0000's back_office_revision_commit_guard
+-- trigger on back_office_records back and drop the trigger and function
+-- back_office_revision_pending_guard, the functions
 -- back_office_container_move_poke() and back_office_index_container(text, uuid, jsonb),
--- the tables back_office_container_moves and back_office_backfills, run
+-- the tables back_office_container_moves and back_office_backfills (the two
+-- indexes by task may stay), run
 -- 0000's tenant_isolation policies of intake_attachments and intake_task_notes
 -- again, and, once no notes or attachments of record-only tasks are left, add
 -- the two foreign keys back (0000_init.sql).
@@ -117,6 +125,48 @@ CREATE OR REPLACE FUNCTION public.back_office_index_records(firm text, ids uuid[
     ON CONFLICT DO NOTHING;
 $$;
 
+-- Records are indexed once per statement, all its rows in one call, not once per row:
+-- a row trigger ran each of back_office_index_records' statements per row, about 5 ms a
+-- record and growing within a transaction (a backfill of 10,000 tasks took 54 s).
+CREATE OR REPLACE FUNCTION public.back_office_record_indexed() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE firm text; ids uuid[];
+BEGIN
+  FOR firm, ids IN SELECT org_id, array_agg(id) FROM written GROUP BY org_id LOOP
+    PERFORM public.back_office_index_records(firm, ids);
+  END LOOP;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS back_office_record_index ON public.back_office_records;
+DROP TRIGGER IF EXISTS back_office_record_index_update ON public.back_office_records;
+CREATE TRIGGER back_office_record_index AFTER INSERT ON public.back_office_records
+  REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION public.back_office_record_indexed();
+CREATE TRIGGER back_office_record_index_update AFTER UPDATE ON public.back_office_records
+  REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION public.back_office_record_indexed();
+
+-- A record's commit guard looked for any pending revision of the firm's transaction, once per
+-- written row at commit; the signed rows, deleted in the same transaction, are still visited, so a
+-- transaction of 30,000 records spent 40 s there. The guard on the pending row itself asks the
+-- same (no change commits while its revision is pending) with one key lookup a row.
+CREATE OR REPLACE FUNCTION public.back_office_revision_pending_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$ BEGIN
+  IF EXISTS(SELECT 1 FROM public.back_office_revision_pending WHERE id = NEW.id) THEN
+    RAISE EXCEPTION 'Back Office changes cannot commit without signed revision history';
+  END IF;
+  RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION public.back_office_revision_pending_guard() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.back_office_revision_pending_guard() TO legalwork_tenant;
+GRANT EXECUTE ON FUNCTION public.back_office_revision_pending_guard() TO legalwork_service;
+DROP TRIGGER IF EXISTS back_office_revision_pending_guard ON public.back_office_revision_pending;
+CREATE CONSTRAINT TRIGGER back_office_revision_pending_guard AFTER INSERT ON public.back_office_revision_pending
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.back_office_revision_pending_guard();
+DROP TRIGGER IF EXISTS back_office_revision_commit_guard ON public.back_office_records;
+
 -- A move names the container left, as back_office_container_poke names the one entered (0009).
 CREATE OR REPLACE FUNCTION public.back_office_container_move_poke() RETURNS trigger
     LANGUAGE plpgsql
@@ -140,6 +190,9 @@ GRANT EXECUTE ON FUNCTION public.back_office_container_move_poke() TO legalwork_
 GRANT EXECUTE ON FUNCTION public.back_office_container_move_poke() TO legalwork_service;
 
 -- Notes and attachments of a task record without an intake_tasks row.
+-- Their task's index, declared in schema.ts but never made: each count by task read all the firm's notes.
+CREATE INDEX IF NOT EXISTS intake_task_notes_task_created ON public.intake_task_notes USING btree (task_id, created_at);
+CREATE INDEX IF NOT EXISTS intake_attachments_task ON public.intake_attachments USING btree (task_id);
 ALTER TABLE public.intake_task_notes DROP CONSTRAINT IF EXISTS intake_task_notes_task_id_intake_tasks_id_fk;
 ALTER TABLE public.intake_attachments DROP CONSTRAINT IF EXISTS intake_attachments_task_id_intake_tasks_id_fk;
 DROP POLICY IF EXISTS tenant_isolation ON public.intake_attachments;
