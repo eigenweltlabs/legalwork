@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
-import { BackOfficeObjectSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
-import { writeOwnTypeDirectory } from "./back-office/own-type-move.test-support.js";
+import { BackOfficeObjectSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
+import { ownBackOfficeType, writeOwnTypeDirectory } from "./back-office/own-type-move.test-support.js";
+import { backOfficeStore } from "./back-office/store.js";
 import { signOutBackOffice } from "./back-office/sync.js";
 import { recordDownloadAttachment, requireIntakeClient } from "./eigenwelt-intake.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
@@ -288,6 +289,31 @@ describe("task records: where tasks live", () => {
     expect(platform.records.size).toBeGreaterThan(0);
     const [move] = tasks.records.objectMoves("local");
     expect(tasks.records.raw("local", mine.id)).toMatchObject({ objectId: move?.toId, values: mine.values });
+  });
+
+  test("when that new ID could not be given, nothing of this computer's own type under the id tasks moves into the firm", async () => {
+    const { computer, signIn, sync, firm: platform } = await firm();
+    const anna = await computer(ANNA.userId, "Anna", { signedIn: false });
+    const records = await backOfficeStore(anna.config), nine = defaultBackOfficeModel(9), at = new Date(0).toISOString();
+    const mine = BackOfficeRecordSchema.parse({ id: crypto.randomUUID(), objectId: "tasks", values: { name: "Meine Liste" }, revision: 1,
+      schemaRevision: nine.revision, ownerId: "local", createdAt: at, updatedAt: at, archivedAt: null });
+    records.transaction(() => {
+      records.db.run("INSERT OR REPLACE INTO bo_models VALUES('local',?)", [JSON.stringify({ ...nine, objects: [...nine.objects, ownBackOfficeType("tasks", "Mine")] })]);
+      records.db.run("INSERT INTO bo_records VALUES('local',?,?,?)", [mine.id, mine.objectId, JSON.stringify(mine)]);
+    }, { action: "test.seed" });
+    // The move to a new ID fails: the model stays blocked.
+    records.db.exec("CREATE TEMP TRIGGER fail_move BEFORE INSERT ON bo_records WHEN NEW.object_id LIKE 'custom_%' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(records.model("local").objects.find((object) => object.id === "tasks")?.plural).toBe("Mine");
+      await signIn(anna);
+      await sync(anna);
+      const tasks = await sync(anna);
+      expect(tasks.scope).toBe(FIRM_ORG);
+      expect(tasks.adoptLocalTasks()).toBe(0);
+      expect(platform.records.get(mine.id)).toBeUndefined();
+      expect(tasks.records.raw("local", mine.id)).toMatchObject({ objectId: "tasks", values: mine.values });
+    } finally { warn.mockRestore(); }
   });
 });
 

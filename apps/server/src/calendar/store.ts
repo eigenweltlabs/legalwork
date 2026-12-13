@@ -652,7 +652,8 @@ export class CalendarStore {
 
   /** This computer's own entries go into the firm's directory: same ids, each once its project's record is there. */
   adoptLocal(): number {
-    if (this.scope === "local") return 0;
+    // Only LegalWork's own calendar entries: never a user's type under its id (its move to a new id failed).
+    if (this.scope === "local" || !builtInBackOfficeObject(this.records.model("local"), OBJECT)) return 0;
     const ids = this.db.all(`SELECT r.id FROM bo_records r WHERE r.scope = 'local' AND r.object_id = ?
       AND NOT EXISTS (SELECT 1 FROM calendar_kept_local k WHERE k.item_id = r.id) AND NOT EXISTS (SELECT 1 FROM calendar_firm_copies c WHERE c.item_id = r.id)
       AND NOT EXISTS (SELECT 1 FROM bo_records f WHERE f.scope = ? AND f.id = r.id) ORDER BY json_extract(r.data, '$.createdAt'), r.id`, [OBJECT, this.scope]);

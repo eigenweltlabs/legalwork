@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -10,9 +10,9 @@ import type { SqliteHandle } from "../runtime-db.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { backOfficeTestConfig } from "../back-office/config.test-support.js";
-import { closeBackOfficeStoreForTests } from "../back-office/store.js";
-import { writeOwnTypeDirectory } from "../back-office/own-type-move.test-support.js";
-import type { BackOfficeRecord } from "../back-office/schema.js";
+import { backOfficeStore, closeBackOfficeStoreForTests } from "../back-office/store.js";
+import { ownBackOfficeType, writeOwnTypeDirectory } from "../back-office/own-type-move.test-support.js";
+import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "../back-office/schema.js";
 import { fakeFirm, FIRM_ORG, type Computer } from "../task-records.test-support.js";
 import { itemCalendar } from "./ical.js";
 import { syncCalendarRecords } from "./records.js";
@@ -67,6 +67,30 @@ describe("calendar entries: the firm's directory", () => {
     (await calendarStore(ben.config)).patch(WS, entry.id, { revision: theirs.revision, title: "Frist verlängert" });
     await sync(ben);
     expect((await sync(anna)).get(WS, entry.id)).toMatchObject({ title: "Frist verlängert", sessionIds: ["ses_anna"] });
+  });
+
+  test("when this computer's own type under the id calendarEntries could not get a new ID, none of its records moves into the firm", async () => {
+    const { firm, project, computer, sync } = await calendarFirm();
+    const anna = await computer("user_anna");
+    const records = await backOfficeStore(anna.config), ten = defaultBackOfficeModel(10), at = new Date(0).toISOString();
+    const mine = BackOfficeRecordSchema.parse({ id: randomUUID(), objectId: "calendarEntries", revision: 1, schemaRevision: ten.revision, ownerId: "local",
+      values: { name: "Meine Liste", project, start: "2026-12-20", ical: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n" }, createdAt: at, updatedAt: at, archivedAt: null });
+    records.transaction(() => {
+      records.db.run("INSERT OR REPLACE INTO bo_models VALUES('local',?)", [JSON.stringify({ ...ten, objects: [...ten.objects, ownBackOfficeType("calendarEntries", "Mine")] })]);
+      records.db.run("INSERT INTO bo_records VALUES('local',?,?,?)", [mine.id, mine.objectId, JSON.stringify(mine)]);
+    }, { action: "test.seed" });
+    // The move to a new ID fails: the model stays blocked.
+    records.db.exec("CREATE TEMP TRIGGER fail_move BEFORE INSERT ON bo_records WHEN NEW.object_id LIKE 'custom_%' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(records.model("local").objects.find(object => object.id === "calendarEntries")?.plural).toBe("Mine");
+      await sync(anna);
+      const calendar = await sync(anna);
+      expect(calendar.scope).toBe(FIRM_ORG);
+      expect(calendar.adoptLocal()).toBe(0);
+      expect(firm.records.get(mine.id)).toBeUndefined();
+      expect(records.raw("local", mine.id)).toMatchObject({ objectId: "calendarEntries", values: mine.values });
+    } finally { warn.mockRestore(); }
   });
 
   test("with the project's calendar switch off an entry stays its creator's", async () => {

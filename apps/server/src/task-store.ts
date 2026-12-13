@@ -1708,7 +1708,8 @@ export class TaskStore {
    * in the same step. A task kept here on purpose (no longer at the firm) stays.
    */
   adoptLocalTasks(now: number = Date.now()): number {
-    if (this.scope === "local") return 0;
+    // Only LegalWork's own tasks: never a user's type under its id (its move to a new id failed).
+    if (this.scope === "local" || !builtInBackOfficeObject(this.records.model("local"), "tasks")) return 0;
     const ids = this.db.all(
       `SELECT r.id FROM bo_records r LEFT JOIN task_record_details d ON d.task_id = r.id
        WHERE r.scope = 'local' AND r.object_id = 'tasks' AND COALESCE(d.kept_local, 0) = 0
