@@ -4,8 +4,8 @@
 // Part "live": the member's two computers, a colleague who edits the project and one who views it.
 // Part "rows": a firm that still has rows of the old item sync, and a computer with the same files.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -396,15 +396,25 @@ async function rows() {
   const after = Object.fromEntries(await Promise.all(Object.entries(ids).map(async ([name, id]) => [name, (await served(member, id))?.revision] as const)));
   assert.deepEqual([after.note, after.long, after.review, after.tombstone], [1, 1, 1, 1]);
   assert.equal(itemSyncReport(max.config, WS).pending, 0);
-  // Another computer that still has the note the firm deleted, and no base: without a base its file is a new edit, and an edit
-  // beats the archive (the move of a computer's old bases, design E4, is step P2b).
-  const laptop = await computer(member, "Max-Laptop", project);
-  await writeNote(laptop, items.note, "Brief-1a2b3c4d.md");
-  await writeNote(laptop, "Alter Text.\n", items.tombstone);
+  // Another computer that still has the note the firm deleted, unchanged since the old sync's base: the file goes to the sync
+  // trash and the record stays archived.
+  const laptop = await computer(member, "Max-Laptop", project), old = "Alter Text.\n";
+  await writeNote(laptop, old, items.tombstone);
+  const base = (await projectSyncStore(laptop.config)).fileBase(project), key = items.tombstone.toLowerCase();
+  base.put(key, { path: items.tombstone, sha256: createHash("sha256").update(old).digest("hex"), size: Buffer.byteLength(old), mtimeMs: (await stat(notePath(laptop, items.tombstone))).mtimeMs });
+  base.putText?.(key, old);
   await sync(laptop, laptop);
+  assert.notEqual((await served(member, ids.tombstone))?.archivedAt ?? null, null);
+  assert.equal(await readNote(laptop, items.tombstone), null);
+  assert.equal(await trashed(laptop, items.tombstone), old);
+  // One more that has it and no base: without a base its file is a new edit, and an edit beats the archive.
+  const tablet = await computer(member, "Max-Tablet", project);
+  await writeNote(tablet, items.note, "Brief-1a2b3c4d.md");
+  await writeNote(tablet, old, items.tombstone);
+  await sync(tablet, tablet);
   const tombstone = await served(member, ids.tombstone);
-  assert.deepEqual([tombstone?.archivedAt, tombstone?.values.body], [null, "Alter Text.\n"]);
-  assert.deepEqual(await notesOf(laptop), ["Alt-1a2b3c4d.md", "Brief-1a2b3c4d.md", "Lang-1a2b3c4d.md"]);
+  assert.deepEqual([tombstone?.archivedAt, tombstone?.values.body], [null, old]);
+  assert.deepEqual(await notesOf(tablet), ["Alt-1a2b3c4d.md", "Brief-1a2b3c4d.md", "Lang-1a2b3c4d.md"]);
   assert.equal((await served(member, ids.note))?.revision, 1);
   console.log("project items 7: rows move while the computer waits on the 409; the same files stay one copy each, unwritten");
 }
