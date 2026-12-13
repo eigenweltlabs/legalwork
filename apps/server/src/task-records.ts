@@ -11,6 +11,7 @@ import {
   requireIntakeClient,
   type IntakeClient,
 } from "./eigenwelt-intake.js";
+import { backOfficeRoleAllows } from "./back-office/schema.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { ApiError } from "./errors.js";
 import { arrivalNotification, noteArrival } from "./task-notifications.js";
@@ -90,10 +91,20 @@ async function firmClient(config: ServerConfig): Promise<IntakeClient> {
 }
 
 /** Refusals the firm will give again: the part goes, and its task says why. */
-const REFUSED = [400, 403, 404, 413];
+const REFUSED = [400, 404, 413];
 
-/** The waiting notes and attachments, oldest first; a task's later parts wait behind one that failed. */
+/** This computer's copy of the task says its user may not edit it (a 403 then is the firm's last word). */
+function mayNotEdit(store: TaskStore, taskId: string): boolean {
+  const record = store.findRecord(taskId);
+  return Boolean(record && !backOfficeRoleAllows(store.records.role(store.scope, record, store.directoryActor), "edit"));
+}
+
+/**
+ * The waiting notes and attachments, oldest first; a task's later parts wait behind one that failed.
+ * Nothing goes while the firm's directory may not be synced (they wait for it).
+ */
 async function pushParts(store: TaskStore, client: IntakeClient): Promise<void> {
+  if (!store.records.syncAllowed(store.scope)) return;
   const blocked = new Set<string>();
   for (const part of store.pendingParts(500)) {
     if (blocked.has(part.taskId)) continue;
@@ -107,8 +118,14 @@ async function pushParts(store: TaskStore, client: IntakeClient): Promise<void> 
       store.completePart(part);
     } catch (error) {
       const message = error instanceof Error ? error.message : "The firm did not take this change.";
-      if (error instanceof ApiError && REFUSED.includes(error.status)) {
+      if (error instanceof ApiError && (REFUSED.includes(error.status) || (error.status === 403 && mayNotEdit(store, part.taskId)))) {
         store.dropPart(part, message);
+        continue;
+      }
+      // Refused although this copy says the user may edit (sharing not here yet): kept for the next round.
+      if (error instanceof ApiError && error.status === 403) {
+        store.failPart(part.seq, message);
+        blocked.add(part.taskId);
         continue;
       }
       store.failPart(part.seq, message);
@@ -120,7 +137,7 @@ async function pushParts(store: TaskStore, client: IntakeClient): Promise<void> 
 async function pushPart(store: TaskStore, client: IntakeClient, part: TaskPartChange): Promise<void> {
   if (part.kind === "note") {
     const note = store.note(part.partId);
-    if (note) await recordAddNote(client, part.taskId, { id: note.id, body: note.body, createdAt: note.createdAt });
+    if (note) await recordAddNote(client, part.taskId, { id: note.id, body: note.body, createdAt: note.createdAt, source: note.source });
     return;
   }
   if (part.kind === "attachment_add") {

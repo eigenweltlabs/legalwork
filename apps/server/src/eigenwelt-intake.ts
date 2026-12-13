@@ -380,7 +380,8 @@ export async function recordListNotes(client: IntakeClient, taskId: string): Pro
 }
 
 /** One note of the task's history, under the computer's own id: sent again, it is still one note. */
-export async function recordAddNote(client: IntakeClient, taskId: string, note: { id: string; body: string; createdAt: string }): Promise<void> {
+/** A note with who wrote it: the member, or the agent for them (the firm's default is the member). */
+export async function recordAddNote(client: IntakeClient, taskId: string, note: { id: string; body: string; createdAt: string; source: IntakeTaskNoteSource }): Promise<void> {
   await intakeRequest(client, "POST", `${recordPath(taskId)}/notes`, note);
 }
 

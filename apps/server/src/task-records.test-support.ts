@@ -31,7 +31,7 @@ import type { ServerConfig } from "./types.js";
 export const FIRM_URL = "http://127.0.0.1:55498";
 export const FIRM_ORG = "org_kanzlei";
 
-type Note = { id: string; body: string; source: "member"; authorUserId: string; authorName: string | null; authorEmail: null; createdAt: string };
+type Note = { id: string; body: string; source: "member" | "agent"; authorUserId: string; authorName: string | null; authorEmail: null; createdAt: string };
 type Attachment = { id: string; filename: string; contentType: string; size: number; bytes: Uint8Array };
 
 export class FakeFirm {
@@ -48,6 +48,8 @@ export class FakeFirm {
   cursor = 1;
   /** Off: every request fails as if the firm could not be reached. */
   online = true;
+  /** On: the part routes refuse every write with 403 (the member may not edit the task, at the firm). */
+  refuseParts = false;
   /** The firm's policy for record sync (off: switched off, or no subscription), and its revision. */
   private syncEnabled = true;
   private policyRevision = 1;
@@ -85,10 +87,10 @@ export class FakeFirm {
     this.write(taskId, "tasks", { noteCount: this.notes.get(taskId)?.length ?? 0, attachmentCount: this.attachments.get(taskId)?.length ?? 0 });
   }
 
-  addNote(taskId: string, note: { id: string; body: string; createdAt?: string }, authorUserId = "user_firm") {
+  addNote(taskId: string, note: { id: string; body: string; createdAt?: string; source?: Note["source"] }, authorUserId = "user_firm") {
     const notes = this.notes.get(taskId) ?? [];
     if (!notes.some((item) => item.id === note.id)) {
-      notes.push({ id: note.id, body: note.body, source: "member", authorUserId, authorName: null, authorEmail: null, createdAt: note.createdAt ?? new Date().toISOString() });
+      notes.push({ id: note.id, body: note.body, source: note.source ?? "member", authorUserId, authorName: null, authorEmail: null, createdAt: note.createdAt ?? new Date().toISOString() });
     }
     this.notes.set(taskId, notes);
     this.counts(taskId);
@@ -165,6 +167,7 @@ export class FakeFirm {
     this.partRequests.push(`${method} ${path}`);
     const [, taskId, kind, attachmentId] = part;
     if (!this.records.has(taskId)) return Response.json({ code: "not_found", message: "No such record." }, { status: 404 });
+    if (this.refuseParts && method !== "GET") return Response.json({ code: "forbidden", message: "You may not change this task." }, { status: 403 });
     if (kind === "intake") {
       return this.submissions.has(taskId) ? Response.json({ submission: this.submissions.get(taskId) }) : Response.json({ code: "not_found" }, { status: 404 });
     }

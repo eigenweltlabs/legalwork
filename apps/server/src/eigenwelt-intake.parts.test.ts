@@ -48,10 +48,10 @@ describe("notes", () => {
     expect(calls[0]).toMatchObject({ method: "GET", url: `https://platform.test/api/back-office/records/${TASK}/notes` });
   });
 
-  test("sends a note under its own id and time", async () => {
-    await recordAddNote(client, TASK, { id: "n2", body: "Vollmacht liegt vor.", createdAt: "2026-09-16T09:00:00.000Z" });
+  test("sends a note under its own id and time, with who wrote it", async () => {
+    await recordAddNote(client, TASK, { id: "n2", body: "Vollmacht liegt vor.", createdAt: "2026-09-16T09:00:00.000Z", source: "agent" });
     expect(calls[0]).toMatchObject({ method: "POST", url: `https://platform.test/api/back-office/records/${TASK}/notes` });
-    expect(JSON.parse(String(calls[0]!.body))).toEqual({ id: "n2", body: "Vollmacht liegt vor.", createdAt: "2026-09-16T09:00:00.000Z" });
+    expect(JSON.parse(String(calls[0]!.body))).toEqual({ id: "n2", body: "Vollmacht liegt vor.", createdAt: "2026-09-16T09:00:00.000Z", source: "agent" });
   });
 });
 

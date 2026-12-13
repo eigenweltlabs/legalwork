@@ -128,6 +128,58 @@ describe("task records: the firm's directory", () => {
     expect((await sync(anna)).getTask(task.id)?.attachments).toEqual([]);
   });
 
+  test("a note the agent wrote reaches the firm as the agent's", async () => {
+    const { anna, task, sync, firm: platform } = await twoComputers();
+    const mine = await taskStore(anna.config);
+    mine.patchTask(task.id, { note: "Frist notiert.", noteSource: "agent" }, ANNA);
+    mine.patchTask(task.id, { note: "Angerufen." }, ANNA);
+    await sync(anna);
+    expect(platform.notes.get(task.id)?.map((note) => [note.body, note.source])).toEqual([["Frist notiert.", "agent"], ["Angerufen.", "member"]]);
+  });
+
+  test("a part the firm refuses with 403 waits while this computer's copy says the member may edit the task, and goes once it says not", async () => {
+    const { anna, ben, task, sync, firm: platform } = await twoComputers();
+    const mine = await taskStore(anna.config);
+    const pending = () => mine.pendingParts(500).length;
+    platform.refuseParts = true;
+    mine.patchTask(task.id, { note: "Erster Versuch." }, ANNA);
+    await sync(anna);
+    // Its sharing may not have reached the firm yet: kept, and sent at the next round.
+    expect(pending()).toBe(1);
+    expect(mine.getTask(task.id)?.sync.pending).toBe(true);
+    platform.refuseParts = false;
+    await sync(anna);
+    expect(pending()).toBe(0);
+    expect(platform.notes.get(task.id)?.map((note) => note.body)).toEqual(["Erster Versuch."]);
+
+    mine.patchTask(task.id, { note: "Zweiter Versuch." }, ANNA);
+    // At the firm the task is now Ben's, shared with Anna to view.
+    platform.refuseParts = true;
+    platform.write(task.id, "tasks", {}, { ownerId: BEN.userId, access: "members", members: [], sharing: { entries: [{ kind: "user", id: BEN.userId, role: "edit" }, { kind: "user", id: ANNA.userId, role: "view" }], follows: false } });
+    await sync(ben);
+    await sync(anna);
+    expect(pending()).toBe(0);
+    expect(platform.notes.get(task.id)?.map((note) => note.body)).toEqual(["Erster Versuch."]);
+  });
+
+  test("while the firm's directory may not be synced, no part goes", async () => {
+    const { anna, task, sync, firm: platform } = await twoComputers();
+    const mine = await taskStore(anna.config);
+    mine.patchTask(task.id, { note: "Wartet." }, ANNA);
+    platform.allowSync(false);
+    await scheduleOrgPolicySync(anna.config, { force: true });
+    const asked = platform.partRequests.length;
+    await sync(anna);
+    await uploadTaskParts(anna.config);
+    expect(platform.partRequests.length).toBe(asked);
+    expect(platform.notes.get(task.id) ?? []).toEqual([]);
+    // Allowed again: it goes.
+    platform.allowSync(true);
+    await scheduleOrgPolicySync(anna.config, { force: true });
+    for (let round = 0; round < 3; round += 1) await sync(anna);
+    expect(platform.notes.get(task.id)?.map((note) => note.body)).toEqual(["Wartet."]);
+  });
+
   test("a task filed by Intake arrives with its submission", async () => {
     const { ben, sync, firm: platform } = await twoComputers();
     const id = crypto.randomUUID();
