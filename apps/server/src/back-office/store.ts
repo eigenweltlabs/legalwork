@@ -209,6 +209,7 @@ export class BackOfficeStore {
     return { signature: JSON.stringify([scope, actor.userId, actor.principalKey, actor.replicaId ?? this.replicaId(scope), actor.edit, actor.model, actor.finance, row?.head]), version: Number(row?.data_version) };
   }
   readonly journal: BackOfficeJournal;
+
   private readonly releaseAuditStorage: () => void;
   private closed = false;
   private fileCleanupNeeded = true;
@@ -521,7 +522,7 @@ export class BackOfficeStore {
         }
         return;
       }
-      this.suspendTeam(scope, "The connected account changed. Reconnect to load authorized team records.");
+      this.suspendTeam(scope, "The connected account changed. Reconnect to load authorized team records.", previous?.principalKey === key);
       if (previous?.principalKey !== key)
         this.db.run("UPDATE bo_sync SET cursor=0 WHERE scope=?", [scope]);
       this.db.run("INSERT INTO bo_replicas VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET data=excluded.data", [scope, JSON.stringify({ id: "replica", principalKey: key, replicaId: randomUUID(), permissions })]);
@@ -1698,8 +1699,23 @@ export class BackOfficeStore {
       scope,
     ]);
   }
-  suspendTeam(scope: string, message: string) {
+  /** Called in the transaction before a firm's copy goes because sync is no longer allowed (not at sign-out or when another person's account binds). */
+  private static readonly suspendHooks: ((store: BackOfficeStore, scope: string) => void)[] = [];
+  /** `hook` keeps what must stay of a firm's copy before it goes; it also runs for a store still opening. */
+  static beforeSuspend(hook: (store: BackOfficeStore, scope: string) => void) {
+    BackOfficeStore.suspendHooks.push(hook);
+  }
+  /** Whether the cached policy lets the connected member sync this firm's directory. */
+  syncAllowed(scope: string) {
+    return this.cachedPolicyActor(scope) !== null;
+  }
+  suspendTeam(scope: string, message: string, keep = true) {
     this.transaction(() => {
+      if (keep && this.db.get("SELECT id FROM bo_records WHERE scope=? LIMIT 1", [scope])) {
+        for (const hook of BackOfficeStore.suspendHooks) {
+          try { this.transaction(() => hook(this, scope)); } catch (error) { console.warn("[back-office] Keeping content before suspending failed", error instanceof Error ? error.message : "unknown error"); }
+        }
+      }
       this.db.run("DELETE FROM native_directory_links WHERE stamp IS NULL AND account=(SELECT json_extract(data,'$.principalKey') FROM bo_replicas WHERE scope=?)",[scope]);
       const modelRow = this.db.get("SELECT data FROM bo_models WHERE scope=?", [scope]);
       if (!modelRow && !this.db.get("SELECT id FROM bo_records WHERE scope=? LIMIT 1", [scope]) && !this.db.get("SELECT id FROM bo_views WHERE scope=? LIMIT 1", [scope]) && !this.db.get("SELECT id FROM bo_files WHERE scope=? LIMIT 1", [scope])) {
@@ -1964,7 +1980,7 @@ export class BackOfficeStore {
   clearTeam(scope: string, actor?: BackOfficeActor) {
     this.transaction(() => {
       if (actor) this.requireIdentity(scope, actor);
-      this.suspendTeam(scope, "The account disconnected. Reconnect as the author to review remaining drafts.");
+      this.suspendTeam(scope, "The account disconnected. Reconnect as the author to review remaining drafts.", false);
       for (const table of [
         "bo_records",
         "bo_models",

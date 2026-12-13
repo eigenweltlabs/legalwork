@@ -59,16 +59,18 @@ async function syncTaskRecordsNow(config: ServerConfig, complete: boolean): Prom
   if (scope === "local") return;
   const me = (await readEigenweltConnection(config)).account?.userId ?? null;
   store.clearSignedOut();
+  // A task the firm did not deliver is given up only after a whole read.
+  const whole = complete && store.records.rebaseState(scope) === null;
+  const rejoined = store.rejoinHeld(whole);
   const adopted = store.adoptLocalTasks();
-  // A task of the old tables the firm did not deliver is given up only after a whole read.
-  const migrated = await store.migrateFirm(complete && store.records.rebaseState(scope) === null);
+  const migrated = await store.migrateFirm(whole);
   await store.forgetVanished();
   store.noteTextConflicts(store.records.takeTextConflicts(scope));
   for (const { before, task } of store.takeArrivals()) {
     const arrival = arrivalNotification(before, task, me);
     if (arrival) noteArrival(store, task, arrival, arrival === "assigned" ? task.updatedAt : "");
   }
-  if (adopted || migrated) scheduleBackOfficeSync(config);
+  if (rejoined || adopted || migrated) scheduleBackOfficeSync(config);
   let error: string | null = null;
   try {
     const client = await firmClient(config);
@@ -197,6 +199,9 @@ export async function forgetFirmTasks(config: ServerConfig, orgId: string, taskI
   lastSync.delete(config.configPath ?? "default");
 }
 
+/** Why tasks are not shared with the firm right now, while signed in to it. */
+export type TaskSharingPause = "server_update" | "unavailable";
+
 /** Where the tasks stand against the firm, for the Tasks pane. */
 export async function taskSyncStatus(config: ServerConfig) {
   const store = await taskStore(config);
@@ -205,15 +210,22 @@ export async function taskSyncStatus(config: ServerConfig) {
   const orgId = signedIn ? connection.account?.orgId ?? null : null;
   const last = lastSync.get(config.configPath ?? "default");
   const firm = store.scope !== "local";
+  // Signed in, and the tasks stay here: the firm's server has no tasks yet, or sync is not available (switched off, no subscription).
+  const paused: TaskSharingPause | null = !orgId || firm ? null
+    : store.firmModel(orgId) === "without-tasks" ? "server_update"
+    : !store.records.syncAllowed(orgId) || store.records.syncState(orgId).error ? "unavailable" : null;
   return {
     connected: orgId !== null,
     orgId,
     accountUserId: connection.account?.userId ?? null,
     pending: store.pendingCount(),
-    lastSyncAt: last ? new Date(last.at).toISOString() : null,
-    error: orgId && store.firmModel(orgId) === "without-tasks"
+    lastSyncAt: last?.at ?? null,
+    paused,
+    error: paused === "server_update"
       ? "Your firm's server needs an update before tasks can be shared. Until then your tasks stay on this computer."
-      : (firm ? store.records.syncState(store.scope).error : null) ?? last?.error ?? null,
+      : paused === "unavailable"
+        ? "Sharing tasks with your firm is not available at the moment. Your tasks stay on this computer."
+        : (firm ? store.records.syncState(store.scope).error : null) ?? last?.error ?? null,
     // Signed out after a sign-out took the firm's tasks: the pane says so
     // rather than showing a bare empty list. Nothing about the firm is kept.
     signedOut: orgId === null && store.signedOutBefore(),

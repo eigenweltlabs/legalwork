@@ -4,7 +4,8 @@ import { signOutBackOffice } from "./back-office/sync.js";
 import { recordDownloadAttachment, requireIntakeClient } from "./eigenwelt-intake.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { firmTaskIds, forgetFirmTasks, taskSyncStatus, uploadTaskParts } from "./task-records.js";
-import { fakeFirm, FIRM_ORG, oldTaskTables } from "./task-records.test-support.js";
+import { scheduleOrgPolicySync } from "./org-policy.js";
+import { fakeFirm, FIRM_ORG, oldTaskTables, type Computer } from "./task-records.test-support.js";
 import { taskStore } from "./task-store.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -263,5 +264,123 @@ describe("task records: tasks of the old task sync", () => {
     expect(tasks.records.db.get("SELECT COUNT(1) AS n FROM task_record_migration")?.n).toBe(guards);
     expect(platform.notes.get(KNOWN)).toHaveLength(1);
     expect(tasks.listTasks({ deleted: "include" }).tasks.map((task) => task.id).sort()).toEqual([CLASH, KNOWN, NEVER, TRASHED].sort());
+  });
+});
+
+describe("task records: while sync is unavailable", () => {
+  const OLD = "66666666-6666-4666-8666-666666666661";
+  const OLD_EDITED = "66666666-6666-4666-8666-666666666662";
+
+  test("a firm without tasks in its model shows the old synced tasks at once, then takes them over without duplicates", async () => {
+    const made = await firm();
+    const { firm: platform } = made;
+    const model = platform.model;
+    platform.model = { ...model, objects: model.objects.filter((object) => object.id !== "tasks") };
+    const synced = "2026-09-01T00:00:00.000Z";
+    const anna = await made.computer(ANNA.userId, "Anna", {
+      before: (db) => {
+        const old = oldTaskTables(db);
+        old.task(OLD, "Akte anlegen", { orgId: FIRM_ORG, remoteUpdatedAt: synced });
+        old.task(OLD_EDITED, "Frist notieren", { orgId: FIRM_ORG, remoteUpdatedAt: synced });
+      },
+    });
+    const held = await taskStore(anna.config);
+    expect(held.scope).toBe("local");
+    expect(held.listTasks().tasks.map((task) => task.title).sort()).toEqual(["Akte anlegen", "Frist notieren"]);
+    await made.sync(anna);
+    expect(await taskSyncStatus(anna.config)).toMatchObject({ paused: "server_update", pending: 0 });
+    // The firm's server is updated; its records were there all along.
+    platform.model = model;
+    platform.write(OLD, "tasks", { name: "Akte anlegen", status: "Open", priority: "Medium" }, { ownerId: ANNA.userId });
+    platform.write(OLD_EDITED, "tasks", { name: "Frist notieren", status: "Open", priority: "Medium" }, { ownerId: ANNA.userId });
+    (await taskStore(anna.config)).patchTask(OLD_EDITED, { status: "done" }, ANNA, Date.now() + 1_000);
+    for (let round = 0; round < 3; round += 1) await made.sync(anna);
+    const tasks = await taskStore(anna.config);
+    expect(tasks.scope).toBe(FIRM_ORG);
+    expect(tasks.listTasks().tasks.map((task) => task.id).sort()).toEqual([OLD, OLD_EDITED]);
+    expect(tasks.records.raw("local", OLD)).toBeNull();
+    expect(tasks.records.raw("local", OLD_EDITED)).toBeNull();
+    expect(platform.records.get(OLD)?.revision).toBe(1);
+    expect(platform.records.get(OLD_EDITED)?.values.status).toBe("Done");
+    expect([...platform.records.values()].filter((record) => record.objectId === "tasks")).toHaveLength(2);
+    expect((await taskSyncStatus(anna.config)).paused).toBeNull();
+  });
+
+  /** Anna and Ben share two tasks; then the firm switches sync off and Anna's computer learns it. */
+  async function switchedOff() {
+    const made = await twoComputers();
+    const second = (await taskStore(made.ben.config)).createTask({ title: "Schriftsatz entwerfen" }, BEN);
+    await made.sync(made.ben);
+    await made.sync(made.anna);
+    expect((await taskStore(made.anna.config)).getTask(second.id)?.sync.orgId).toBe(FIRM_ORG);
+    made.firm.allowSync(false);
+    await scheduleOrgPolicySync(made.anna.config, { force: true });
+    return { ...made, second };
+  }
+
+  async function switchedOn(made: Awaited<ReturnType<typeof switchedOff>>, computer: Computer) {
+    made.firm.allowSync(true);
+    await scheduleOrgPolicySync(computer.config, { force: true });
+    for (let round = 0; round < 3; round += 1) await made.sync(computer);
+    return taskStore(computer.config);
+  }
+
+  test("sync off: the tasks stay listed and editable; an edit made meanwhile reaches the firm, a colleague's later edit stands", async () => {
+    const made = await switchedOff();
+    const { anna, task, second, firm: platform } = made;
+    const held = await taskStore(anna.config);
+    expect(held.scope).toBe("local");
+    expect(held.records.raw(FIRM_ORG, task.id)).toBeNull();
+    expect(held.listTasks().tasks.map((item) => item.id).sort()).toEqual([task.id, second.id].sort());
+    held.patchTask(task.id, { title: "Letter to the client, sent" }, ANNA, Date.now() + 1_000);
+    held.patchTask(task.id, { note: "Per Post." }, ANNA);
+    expect(await taskSyncStatus(anna.config)).toMatchObject({ connected: true, paused: "unavailable", pending: 2 });
+    // Ben changes the other task at the firm meanwhile.
+    platform.write(second.id, "tasks", { priority: "Urgent" });
+    const tasks = await switchedOn(made, anna);
+    expect(tasks.scope).toBe(FIRM_ORG);
+    expect(platform.records.get(task.id)?.values.name).toBe("Letter to the client, sent");
+    expect(platform.notes.get(task.id)?.map((note) => note.body)).toEqual(["Per Post."]);
+    expect(platform.records.get(second.id)?.values.priority).toBe("Urgent");
+    expect(tasks.getTask(second.id)?.priority).toBe(1);
+    expect(tasks.listTasks().tasks).toHaveLength(2);
+    expect(tasks.records.raw("local", task.id)).toBeNull();
+    expect(await taskSyncStatus(anna.config)).toMatchObject({ paused: null, pending: 0 });
+  });
+
+  test("a kept task the firm no longer has is forgotten, or stays here when it was changed here", async () => {
+    const made = await switchedOff();
+    const { anna, task, second, firm: platform } = made;
+    (await taskStore(anna.config)).patchTask(task.id, { status: "done" }, ANNA);
+    platform.records.delete(task.id);
+    platform.records.delete(second.id);
+    platform.cursor += 1;
+    const tasks = await switchedOn(made, anna);
+    expect(tasks.scope).toBe(FIRM_ORG);
+    expect(tasks.records.raw("local", second.id)).toBeNull();
+    expect(tasks.records.raw("local", task.id)?.values.status).toBe("Done");
+    expect(String(tasks.records.db.get("SELECT error FROM task_record_details WHERE task_id = ?", [task.id])?.error)).toContain("no longer at your firm");
+  });
+
+  test("offline with the cached policy, the firm's copy stays and nothing is kept aside", async () => {
+    const { anna, task, firm: platform } = await twoComputers();
+    platform.online = false;
+    const tasks = await taskStore(anna.config);
+    // What opening the store does at a start.
+    tasks.records.applyCachedPolicy();
+    expect((await taskStore(anna.config)).scope).toBe(FIRM_ORG);
+    expect(tasks.records.raw(FIRM_ORG, task.id)?.values.name).toBe("Letter to the client about the contract");
+    expect(tasks.records.db.get("SELECT COUNT(1) AS n FROM task_firm_copies")?.n).toBe(0);
+  });
+
+  test("signing out while sync is unavailable keeps the tasks on this computer", async () => {
+    const { anna, task, second } = await switchedOff();
+    const ids = await firmTaskIds(anna.config, FIRM_ORG);
+    expect(await signOutBackOffice(anna.config, { force: true, apply: true })).toBe(0);
+    await forgetFirmTasks(anna.config, FIRM_ORG, ids);
+    await writeEigenweltConnection(anna.config, { platformToken: null, refreshToken: null });
+    const after = await taskStore(anna.config);
+    expect(after.scope).toBe("local");
+    expect(after.listTasks().tasks.map((item) => item.id).sort()).toEqual([task.id, second.id].sort());
   });
 });

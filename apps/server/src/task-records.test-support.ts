@@ -44,6 +44,14 @@ export class FakeFirm {
   cursor = 1;
   /** Off: every request fails as if the firm could not be reached. */
   online = true;
+  /** The firm's policy for record sync (off: switched off, or no subscription), and its revision. */
+  private syncEnabled = true;
+  private policyRevision = 1;
+
+  allowSync(enabled: boolean) {
+    this.syncEnabled = enabled;
+    this.policyRevision += 1;
+  }
 
   /** A firm write of a record (intake filing, the counts): a new revision. */
   write(id: string, objectId: string, values: Record<string, BackOfficeValue>, overrides: Partial<BackOfficeRecord> = {}): BackOfficeRecord {
@@ -112,9 +120,9 @@ export class FakeFirm {
 
   async answer(url: URL, init: RequestInit | undefined, userId: string): Promise<Response> {
     const path = url.pathname, method = init?.method ?? "GET";
-    if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: FIRM_ORG, orgName: "Kanzlei", revision: 1, role: "member", updatedAt: null,
-      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: this.members.map((member) => member.userId), billingMembers: [] } } } });
-    if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
+    if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: FIRM_ORG, orgName: "Kanzlei", revision: this.policyRevision, role: "member", updatedAt: null,
+      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: this.syncEnabled, modelEditors: [], directoryEditors: this.members.map((member) => member.userId), billingMembers: [] } } } });
+    if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: this.policyRevision, secrets: {} });
     if (path === "/api/intake/members") return Response.json(this.members);
     if (path === "/api/back-office") {
       const body = JSON.parse(String(init?.body));

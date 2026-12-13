@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 import { backOfficeContentSharing, BackOfficeModelSchema, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
 import { backOfficePrincipalKey } from "./back-office/principal.js";
-import { backOfficeStoreAt, type BackOfficeStore } from "./back-office/store.js";
+import { BackOfficeStore, backOfficeStoreAt } from "./back-office/store.js";
 import { timeMemberContactId, timeMemberUserId } from "./back-office/time-member-identity.js";
 import { timeMemberContact } from "./back-office/time-members.js";
 import { z } from "zod";
@@ -280,6 +280,18 @@ const SCHEMA = [
   // A project link that is not a record relation: the project has no record in the directory (yet).
   `CREATE TABLE IF NOT EXISTS task_projects (task_id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL)`,
   "CREATE INDEX IF NOT EXISTS task_projects_project ON task_projects(project_id)",
+  // Tasks of a firm kept on this computer while the firm's directory is not
+  // the task directory (sync unavailable, the firm's server not updated): they
+  // go back when it is. `firm_revision` NULL: never reached the firm.
+  // `taken_revision`: the local record's revision when taken (-1: changed here already).
+  `CREATE TABLE IF NOT EXISTS task_firm_copies (
+    task_id TEXT PRIMARY KEY NOT NULL,
+    org_id TEXT NOT NULL,
+    firm_revision INTEGER,
+    firm_updated_at TEXT,
+    firm_project TEXT,
+    taken_revision INTEGER NOT NULL
+  )`,
   // What a task record does not hold: who filed it here (the record's owner is the
   // directory's member), when a note or attachment last changed it, the intake
   // submission, how many notes and attachments of the firm this computer holds,
@@ -613,6 +625,7 @@ export class TaskStore {
     // project_links says whether a project shares its tasks with the firm.
     for (const statement of PROJECT_SYNC_SCHEMA) db.exec(statement);
     const store = new TaskStore(records, filesDir);
+    openStores.set(records, store);
     await store.migrateLocal();
     // The first cut kept one link per task, the agent's filing session, in
     // task_session_links. Carry those over as "created" links, dated to the
@@ -742,9 +755,15 @@ export class TaskStore {
   /** The changes of tasks still waiting for the firm: record changes and parts. */
   private pendingOf(taskIds: string[]): Map<string, { error: string | null }> {
     const result = new Map<string, { error: string | null }>();
-    if (taskIds.length === 0 || this.scope === "local") return result;
+    if (taskIds.length === 0) return result;
     const placeholders = taskIds.map(() => "?").join(", ");
-    const rows = this.db.all(
+    const rows = this.scope === "local" ? this.db.all(
+      // A firm's task kept here waits when it was changed here, or a note or file of it waits.
+      `SELECT c.task_id, NULL AS error FROM task_firm_copies c JOIN bo_records r ON r.scope = 'local' AND r.id = c.task_id
+       WHERE c.task_id IN (${placeholders}) AND ${HELD_CHANGED}
+       UNION ALL SELECT task_id, MAX(last_error) AS error FROM task_parts_outbox WHERE task_id IN (${placeholders}) GROUP BY task_id`,
+      [...taskIds, ...taskIds],
+    ) : this.db.all(
       `SELECT json_extract(data, '$.data.id') AS task_id, MAX(error) AS error FROM bo_outbox
        WHERE scope = ? AND json_extract(data, '$.kind') = 'record' AND json_extract(data, '$.data.id') IN (${placeholders}) GROUP BY task_id
        UNION ALL SELECT task_id, MAX(last_error) AS error FROM task_parts_outbox WHERE scope = ? AND task_id IN (${placeholders}) GROUP BY task_id`,
@@ -1160,10 +1179,16 @@ export class TaskStore {
     return recordId;
   }
 
-  /** Queue a note or attachment change for the firm (nothing in this computer's own directory). */
+  /** The firm a task kept on this computer belongs to (task_firm_copies), if it is one. */
+  private heldBy(taskId: string): string | null {
+    return nullableText(this.db.get("SELECT org_id FROM task_firm_copies WHERE task_id = ?", [taskId])?.org_id);
+  }
+
+  /** Queue a note or attachment change for the firm (in this computer's own directory, only for a firm's task kept here). */
   private queuePart(taskId: string, kind: TaskPartChange["kind"], partId: string, now: number): void {
-    if (this.scope === "local") return;
-    this.db.run("INSERT OR IGNORE INTO task_parts_outbox (scope, task_id, kind, part_id, created_at) VALUES (?, ?, ?, ?, ?)", [this.scope, taskId, kind, partId, now]);
+    const scope = this.scope === "local" ? this.heldBy(taskId) : this.scope;
+    if (!scope) return;
+    this.db.run("INSERT OR IGNORE INTO task_parts_outbox (scope, task_id, kind, part_id, created_at) VALUES (?, ?, ?, ?, ?)", [scope, taskId, kind, partId, now]);
   }
 
   createTask(input: TaskCreate, actor: TaskActor, now: number = Date.now(), writeLinks?: (db: SqliteHandle, id: string) => void): Task {
@@ -1345,7 +1370,7 @@ export class TaskStore {
       this.touch(taskId, now);
       // A file that never reached the firm has nothing to delete there:
       // its waiting upload is withdrawn instead.
-      const waiting = this.db.get("SELECT seq FROM task_parts_outbox WHERE scope = ? AND kind = 'attachment_add' AND part_id = ?", [this.scope, attachmentId]);
+      const waiting = this.db.get("SELECT seq FROM task_parts_outbox WHERE kind = 'attachment_add' AND part_id = ?", [attachmentId]);
       if (waiting) this.db.run("DELETE FROM task_parts_outbox WHERE seq = ?", [Number(waiting.seq)]);
       else this.queuePart(taskId, "attachment_delete", attachmentId, now);
     });
@@ -1557,6 +1582,7 @@ export class TaskStore {
     const ids = this.db.all(
       `SELECT r.id FROM bo_records r LEFT JOIN task_record_details d ON d.task_id = r.id
        WHERE r.scope = 'local' AND r.object_id = 'tasks' AND COALESCE(d.kept_local, 0) = 0
+         AND NOT EXISTS (SELECT 1 FROM task_firm_copies c WHERE c.task_id = r.id)
          AND NOT EXISTS (SELECT 1 FROM bo_records f WHERE f.scope = ? AND f.id = r.id) ORDER BY json_extract(r.data, '$.createdAt'), r.id`,
       [this.scope],
     ).map((row) => text(row.id));
@@ -1564,35 +1590,238 @@ export class TaskStore {
     for (const id of ids) {
       const local = this.records.raw("local", id);
       if (!local) continue;
-      const localProject = nullableText(this.db.get("SELECT project_id FROM task_projects WHERE task_id = ?", [id])?.project_id);
-      const recordId = typeof local.values.project === "string" ? local.values.project : localProject ? this.recordByWorkspace.get(localProject) : null;
-      // In a project: its record first, so the task is shared as the project says.
-      if ((localProject || recordId) && !(recordId && this.records.raw(this.scope, recordId)?.objectId === "projects")) continue;
-      const contact = typeof local.values.assignee === "string" ? this.records.raw("local", local.values.assignee) : null;
-      const assignee = timeMemberUserId("local", contact) ?? null;
-      this.transaction(() => {
-        const values: Record<string, BackOfficeValue> = {};
-        for (const key of ["name", "description", "status", "priority", "dueDate", "tags", "origin", "lastLocalRunAt"]) {
-          const value = local.values[key];
-          if (value !== undefined) values[key] = value;
-        }
-        values.assignee = assignee ? this.memberContact(assignee) : null;
-        values.project = recordId ?? null;
-        this.saveTask(id, values, { now, createdAt: epoch(local.createdAt) ?? now, ...(local.archivedAt ? { archived: true } : {}) });
-        this.db.run("DELETE FROM task_projects WHERE task_id = ?", [id]);
-        this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
-        // Its notes and attachments go to the firm as well.
-        for (const note of this.db.all("SELECT id, created_at FROM task_notes WHERE task_id = ? ORDER BY created_at, id", [id])) {
-          this.queuePart(id, "note", text(note.id), nullableNumber(note.created_at) ?? now);
-        }
-        for (const attachment of this.db.all("SELECT id FROM task_attachments WHERE task_id = ? AND cached = 1 ORDER BY created_at, id", [id])) {
-          this.queuePart(id, "attachment_add", text(attachment.id), now);
-        }
-        this.db.run("UPDATE task_record_details SET notes_held = 0, attachments_held = 0 WHERE task_id = ?", [id]);
-      });
-      moved += 1;
+      if (this.moveIntoFirm(local, now, true)) moved += 1;
     }
     return moved;
+  }
+
+  /** Where a `local` task is in the firm's directory: its project record there, or none; undefined while that record is missing. */
+  private firmProjectOf(local: BackOfficeRecord): string | null | undefined {
+    const workspace = nullableText(this.db.get("SELECT project_id FROM task_projects WHERE task_id = ?", [local.id])?.project_id);
+    const recordId = typeof local.values.project === "string" ? local.values.project : workspace ? this.recordByWorkspace.get(workspace) : null;
+    if (!workspace && !recordId) return null;
+    return recordId && this.records.raw(this.scope, recordId)?.objectId === "projects" ? recordId : undefined;
+  }
+
+  /** A `local` task's values as the firm's directory names them: its fields, the assignee's contact there, its project. */
+  private firmValuesOf(local: BackOfficeRecord, project: string | null): Record<string, BackOfficeValue> {
+    const values: Record<string, BackOfficeValue> = {};
+    for (const key of SHARED_TASK_FIELDS) {
+      const value = local.values[key];
+      if (value !== undefined) values[key] = value;
+    }
+    const contact = typeof local.values.assignee === "string" ? this.records.raw("local", local.values.assignee) : null;
+    const assignee = timeMemberUserId("local", contact) ?? null;
+    values.assignee = assignee ? this.memberContact(assignee) : null;
+    values.project = project;
+    return values;
+  }
+
+  /**
+   * A `local` task becomes a new record of the firm's directory, same id, once
+   * its project's record is there; with `parts`, its notes and files go too.
+   */
+  private moveIntoFirm(local: BackOfficeRecord, now: number, parts: boolean): boolean {
+    const id = local.id;
+    const project = this.firmProjectOf(local);
+    // In a project: its record first, so the task is shared as the project says.
+    if (project === undefined) return false;
+    this.transaction(() => {
+      this.saveTask(id, this.firmValuesOf(local, project), { now, createdAt: epoch(local.createdAt) ?? now, ...(local.archivedAt ? { archived: true } : {}) });
+      this.db.run("DELETE FROM task_projects WHERE task_id = ?", [id]);
+      this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+      this.db.run("DELETE FROM task_firm_copies WHERE task_id = ?", [id]);
+      if (!parts) return;
+      for (const note of this.db.all("SELECT id, created_at FROM task_notes WHERE task_id = ? ORDER BY created_at, id", [id])) {
+        this.queuePart(id, "note", text(note.id), nullableNumber(note.created_at) ?? now);
+      }
+      for (const attachment of this.db.all("SELECT id FROM task_attachments WHERE task_id = ? AND cached = 1 ORDER BY created_at, id", [id])) {
+        this.queuePart(id, "attachment_add", text(attachment.id), now);
+      }
+      this.db.run("UPDATE task_record_details SET notes_held = 0, attachments_held = 0 WHERE task_id = ?", [id]);
+    });
+    return true;
+  }
+
+  // --- A firm's tasks while its directory is not the task directory ----------
+
+  /**
+   * The store drops its copy of the firm's directory because sync is no
+   * longer allowed (BackOfficeStore.beforeSuspend; not at sign-out): every task
+   * in it, with what was queued for it, stays as a task of this computer,
+   * remembered as the firm's. Their notes, files and waiting parts stay and
+   * go when sync is back. Runs inside the store's transaction.
+   */
+  static keepFirmTasks(records: BackOfficeStore, scope: string): number {
+    let store = openStores.get(records);
+    if (!store) {
+      // The record store is opening and suspends at once: the task tables, without the rest of the task store.
+      for (const statement of [...SCHEMA, ...PROJECT_SYNC_SCHEMA]) records.db.exec(statement);
+      store = new TaskStore(records, "");
+    }
+    return store.keepFirmCopy(scope);
+  }
+
+  keepFirmCopy(scope: string, now: number = Date.now()): number {
+    const records = this.db.all("SELECT data FROM bo_records WHERE scope = ? AND object_id = 'tasks'", [scope]).flatMap((row) => recordOf(row) ?? []);
+    const previous = this.directory;
+    let kept = 0;
+    this.directory = LOCAL_TASK_DIRECTORY;
+    try {
+      this.transaction(() => {
+        for (const record of records) {
+          if (this.findRecord(record.id)) continue;
+          const queued = this.db.all(
+            "SELECT json_extract(data, '$.baseRevision') AS base FROM bo_outbox WHERE scope = ? AND json_extract(data, '$.kind') = 'record' AND json_extract(data, '$.data.id') = ? ORDER BY seq",
+            [scope, record.id],
+          );
+          const neverSent = queued.length > 0 && Number(queued[0]?.base) === 0;
+          const values: Record<string, BackOfficeValue> = {};
+          for (const key of [...SHARED_TASK_FIELDS, ...INTAKE_TASK_FIELDS]) {
+            const value = record.values[key];
+            if (value !== undefined) values[key] = value;
+          }
+          const contact = typeof record.values.assignee === "string" ? this.records.raw(scope, record.values.assignee) : null;
+          const assignee = timeMemberUserId(scope, contact) ?? null;
+          values.assignee = assignee ? this.memberContact(assignee) : null;
+          const workspace = typeof record.values.project === "string"
+            ? this.workspaceByRecord.get(record.values.project) ?? null
+            : nullableText(this.db.get("SELECT project_id FROM task_projects WHERE task_id = ?", [record.id])?.project_id);
+          values.project = this.placeIn(record.id, workspace);
+          const saved = this.saveTask(record.id, values, {
+            now: epoch(record.updatedAt) ?? now, createdAt: epoch(record.createdAt) ?? now, ...(record.archivedAt ? { archived: true } : {}),
+          });
+          const owner = record.ownerId.startsWith("firm:") ? null : record.ownerId;
+          this.db.run("UPDATE task_record_details SET created_by = COALESCE(created_by, ?) WHERE task_id = ?", [owner, record.id]);
+          this.db.run(
+            "INSERT OR REPLACE INTO task_firm_copies (task_id, org_id, firm_revision, firm_updated_at, firm_project, taken_revision) VALUES (?, ?, ?, ?, ?, ?)",
+            [record.id, scope, neverSent ? null : record.revision, record.updatedAt,
+              typeof record.values.project === "string" ? record.values.project : null, queued.length > 0 ? -1 : saved.revision],
+          );
+          kept += 1;
+        }
+        // What was queued for them is in the kept copies now; it goes from there.
+        this.db.run(
+          "DELETE FROM bo_outbox WHERE scope = ? AND json_extract(data, '$.kind') = 'record' AND json_extract(data, '$.data.objectId') = 'tasks'",
+          [scope],
+        );
+      });
+    } finally {
+      this.directory = previous;
+    }
+    return kept;
+  }
+
+  /**
+   * Signed in to `orgId` while its directory is not the task directory: the
+   * firm's tasks of the old task tables become tasks of this computer at
+   * once, remembered as the firm's; their queued notes and files wait for the firm.
+   */
+  async holdOldFirmTasks(orgId: string, now: number = Date.now()): Promise<number> {
+    if (this.scope !== "local" || !this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")) return 0;
+    const rows = this.db.all(
+      `SELECT * FROM tasks t WHERE t.remote_org_id = ?
+         AND NOT EXISTS (SELECT 1 FROM task_record_migration m WHERE m.item_id = t.id AND m.kind = 'task') ORDER BY t.created_at, t.id`,
+      [orgId],
+    );
+    let held = 0;
+    for (const row of rows) {
+      const id = text(row.id);
+      const ops = this.oldOps(id);
+      await this.migrateRow(row, "local");
+      const record = this.findRecord(id);
+      if (!record) continue;
+      const sent = row.remote_updated_at !== null && row.remote_updated_at !== undefined;
+      this.transaction(() => {
+        this.db.run(
+          "INSERT OR REPLACE INTO task_firm_copies (task_id, org_id, firm_revision, firm_updated_at, taken_revision) VALUES (?, ?, ?, ?, ?)",
+          [id, orgId, sent ? 0 : null, nullableText(row.remote_updated_at),
+            ops.some((op) => op.kind !== "note" && op.kind !== "attachment_add" && op.kind !== "attachment_delete") ? -1 : record.revision],
+        );
+        for (const op of ops) {
+          if (op.kind === "note") this.queuePart(id, "note", op.noteId, now);
+          else if (op.kind === "attachment_add" || op.kind === "attachment_delete") this.queuePart(id, op.kind, op.attachmentId, now);
+        }
+        if (!sent) this.queueUnsentParts(id, now);
+      });
+      held += 1;
+    }
+    return held;
+  }
+
+  /** Changes the old task sync had queued for a task. */
+  private oldOps(taskId: string): OldTaskOp[] {
+    if (!this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_sync_outbox'")) return [];
+    return this.db.all("SELECT op_json FROM task_sync_outbox WHERE task_id = ? ORDER BY seq", [taskId]).flatMap((op) => oldOp(text(op.op_json)) ?? []);
+  }
+
+  /** A task's notes and files the old task sync never sent: to the parts queue. */
+  private queueUnsentParts(taskId: string, now: number): void {
+    for (const note of this.db.all("SELECT id FROM task_notes WHERE task_id = ? AND synced_at IS NULL ORDER BY created_at, id", [taskId])) {
+      this.queuePart(taskId, "note", text(note.id), now);
+    }
+    for (const file of this.db.all("SELECT id FROM task_attachments WHERE task_id = ? AND cached = 1 AND synced_at IS NULL ORDER BY created_at, id", [taskId])) {
+      this.queuePart(taskId, "attachment_add", text(file.id), now);
+    }
+  }
+
+  /**
+   * The firm's directory is the task directory again: its tasks kept here
+   * wait for their records. When one has arrived, a copy changed here after
+   * it was taken, and later than the firm's record, puts the fields that
+   * differ on top as one edit; otherwise the firm's record stands. The copy
+   * here goes either way. One never sent is created at the firm. After a
+   * whole read (`complete`) without its record, an unchanged copy is
+   * forgotten and a changed one stays here with a note why.
+   */
+  rejoinHeld(complete: boolean, now: number = Date.now()): number {
+    if (this.scope === "local") return 0;
+    let done = 0;
+    for (const row of this.db.all("SELECT * FROM task_firm_copies WHERE org_id = ?", [this.scope])) {
+      const id = text(row.task_id);
+      const local = this.records.raw("local", id);
+      if (local?.objectId !== "tasks") {
+        this.db.run("DELETE FROM task_firm_copies WHERE task_id = ?", [id]);
+        continue;
+      }
+      const taken = Number(row.taken_revision);
+      const changed = taken < 0 || local.revision > taken;
+      const firm = this.findRecord(id);
+      if (firm) {
+        const project = this.firmProjectOf(local) ?? nullableText(row.firm_project);
+        this.transaction(() => {
+          if (changed && Date.parse(local.updatedAt) > Date.parse(firm.updatedAt)) {
+            const mine = this.firmValuesOf(local, project === undefined ? (typeof firm.values.project === "string" ? firm.values.project : null) : project);
+            const differs = Object.fromEntries(Object.entries(mine).filter(([key, value]) => JSON.stringify(value ?? null) !== JSON.stringify(firm.values[key] ?? null)));
+            const archived = Boolean(local.archivedAt) !== Boolean(firm.archivedAt) ? Boolean(local.archivedAt) : undefined;
+            if (Object.keys(differs).length || archived !== undefined) this.saveTask(id, differs, { now, ...(archived === undefined ? {} : { archived }) });
+          }
+          if (typeof this.findRecord(id)?.values.project === "string") this.db.run("DELETE FROM task_projects WHERE task_id = ?", [id]);
+          this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+          this.db.run("DELETE FROM task_firm_copies WHERE task_id = ?", [id]);
+        });
+        done += 1;
+      } else if (row.firm_revision === null) {
+        if (this.moveIntoFirm(local, now, false)) done += 1;
+      } else if (complete) {
+        this.transaction(() => {
+          if (changed) {
+            this.db.run(
+              `INSERT INTO task_record_details (task_id, error, kept_local) VALUES (?, ?, 1)
+               ON CONFLICT(task_id) DO UPDATE SET error = excluded.error, kept_local = 1`,
+              [id, "This task is no longer at your firm. It stays on this computer with your changes."],
+            );
+          } else {
+            this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+          }
+          // Its notes and files have no firm task to go to any more.
+          this.db.run("DELETE FROM task_parts_outbox WHERE task_id = ?", [id]);
+          this.db.run("DELETE FROM task_firm_copies WHERE task_id = ?", [id]);
+        });
+        done += 1;
+      }
+    }
+    return done;
   }
 
   /**
@@ -1895,7 +2124,8 @@ export class TaskStore {
   async forgetFirmParts(orgId: string, taskIds: string[], now: number = Date.now()): Promise<void> {
     await this.forgetParts(taskIds);
     this.transaction(() => {
-      this.db.run("DELETE FROM task_parts_outbox WHERE scope = ?", [orgId]);
+      // A firm's task kept on this computer keeps its waiting parts: they go when it is back at its firm.
+      this.db.run("DELETE FROM task_parts_outbox WHERE scope = ? AND task_id NOT IN (SELECT task_id FROM task_firm_copies)", [orgId]);
       this.db.run("DELETE FROM task_members WHERE org_id = ?", [orgId]);
       this.db.run("DELETE FROM task_flags WHERE key = ?", [`seen:${orgId}`]);
       this.db.run("INSERT OR REPLACE INTO task_flags (key, value) VALUES (?, ?)", [SIGNED_OUT_FLAG, String(now)]);
@@ -1939,7 +2169,13 @@ export class TaskStore {
 
   /** Waiting changes of the directory's tasks: record changes and parts. */
   pendingCount(): number {
-    if (this.scope === "local") return 0;
+    if (this.scope === "local") {
+      const held = this.db.get(
+        `SELECT (SELECT COUNT(1) FROM task_firm_copies c JOIN bo_records r ON r.scope = 'local' AND r.id = c.task_id WHERE ${HELD_CHANGED})
+         + (SELECT COUNT(1) FROM task_parts_outbox WHERE task_id IN (SELECT task_id FROM task_firm_copies)) AS n`,
+      );
+      return nullableNumber(held?.n) ?? 0;
+    }
     const row = this.db.get(
       `SELECT (SELECT COUNT(1) FROM bo_outbox o JOIN bo_records r ON r.scope = o.scope AND r.id = json_extract(o.data, '$.data.id')
          WHERE o.scope = ? AND json_extract(o.data, '$.kind') = 'record' AND r.object_id = 'tasks')
@@ -2060,6 +2296,13 @@ function oldOp(json: string): OldTaskOp | null {
   }
 }
 
+/** The task fields that go between this computer's directory and the firm's. */
+const SHARED_TASK_FIELDS = ["name", "description", "status", "priority", "dueDate", "tags", "origin", "lastLocalRunAt"];
+/** The firm's intake details, kept with a firm's task held on this computer. */
+const INTAKE_TASK_FIELDS = ["intakeEndpointId", "intakeEndpointName", "assignmentNote", "workflowHubItemId", "workflowVersion", "cloudRunId"];
+/** A firm's task kept here (task_firm_copies c, its local record r) that was changed here. */
+const HELD_CHANGED = "(c.taken_revision < 0 OR json_extract(r.data, '$.revision') > c.taken_revision)";
+
 /** What a computer holds of a task's notes or attachments at the firm, when it must read them again. */
 const UNKNOWN_HELD = -1;
 
@@ -2086,6 +2329,13 @@ export function taskStoreAvailable(config: ServerConfig): boolean {
 }
 
 /** The machine's task store, opened once per runtime DB path. */
+/** The task store of each open record store, for keepFirmTasks. */
+const openStores = new WeakMap<BackOfficeStore, TaskStore>();
+// Before the record store drops a firm's copy because sync is no longer allowed, its tasks stay here.
+BackOfficeStore.beforeSuspend((records, scope) => {
+  TaskStore.keepFirmTasks(records, scope);
+});
+
 export async function taskStore(config: ServerConfig): Promise<TaskStore> {
   const path = runtimeDbPath(config);
   let opened = storeByPath.get(path);
@@ -2101,8 +2351,17 @@ export async function taskStore(config: ServerConfig): Promise<TaskStore> {
   }
   const store = await opened;
   await store.refreshWorkspaces(config);
-  store.useDirectory(taskDirectoryOf(await readEigenweltConnection(config), store));
+  const connection = await readEigenweltConnection(config);
+  store.useDirectory(taskDirectoryOf(connection, store));
+  // Signed in while the firm's directory is not the task directory: the firm's old tasks stay in sight here.
+  const orgId = signedInOrg(connection);
+  if (orgId && store.scope === "local") await store.holdOldFirmTasks(orgId);
   return store;
+}
+
+/** The firm the connection is signed in to. */
+function signedInOrg(connection: EigenweltConnection): string | null {
+  return (Boolean(connection.platformToken) || Boolean(connection.refreshToken)) ? connection.account?.orgId ?? null : null;
 }
 
 /**
@@ -2111,8 +2370,7 @@ export async function taskStore(config: ServerConfig): Promise<TaskStore> {
  */
 export function taskDirectoryOf(connection: EigenweltConnection, store: TaskStore): TaskDirectory {
   const account = connection.account;
-  const signedIn = Boolean(connection.platformToken) || Boolean(connection.refreshToken);
-  if (!account || !signedIn || !connection.platformURL || store.firmModel(account.orgId) !== "tasks") return LOCAL_TASK_DIRECTORY;
+  if (!account || !signedInOrg(connection) || !connection.platformURL || store.firmModel(account.orgId) !== "tasks") return LOCAL_TASK_DIRECTORY;
   const principalKey = backOfficePrincipalKey(connection.platformURL, account.orgId, account.userId);
   const cached = store.records.currentCachedActor(account.orgId);
   return {
