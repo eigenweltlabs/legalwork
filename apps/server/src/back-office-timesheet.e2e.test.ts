@@ -217,13 +217,9 @@ test("HTTP uses the active Back Office identity for writes, protects accepted en
     const directory = TimesheetStateSchema.parse(
       await (await api(path)).json(),
     );
-    expect(directory.people).toContainEqual({
-      id: colleague.id,
-      name: "Local associate",
-      directoryOnly: true,
-    });
+    // The time sheet does not read the people directory: only this member is listed.
     expect(
-      directory.people.some((p) => [outsider.id, inactive.id].includes(p.id)),
+      directory.people.some((p) => [colleague.id, outsider.id, inactive.id].includes(p.id)),
     ).toBe(false);
     expect(
       (
@@ -233,7 +229,7 @@ test("HTTP uses the active Back Office identity for writes, protects accepted en
           workerIds: [colleague.id],
         })
       ).status,
-    ).toBe(403);
+    ).toBe(400); // a directory person is not an account of the firm
     expect(
       (
         await api(path, {

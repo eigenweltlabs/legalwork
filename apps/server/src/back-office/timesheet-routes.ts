@@ -24,7 +24,6 @@ import {
 } from "./timesheet-platform.js";
 import { backOfficeDirectoryIdentity, backOfficeAccess } from "./access.js";
 import type { BackOfficeStore } from "./store.js";
-import { readableRecordsOf } from "./record-query.js";
 import {
   readTimeDocument,
   readTimesheet,
@@ -33,7 +32,6 @@ import {
 } from "./timesheet-data.js";
 import { commandTimesheet, readTimesheetRequest } from "./timesheet.js";
 import { currencyScale } from "./timesheet-schema.js";
-import { DEFAULT_INTERNAL_PERSON_TYPES } from "./schema.js";
 
 type Access = Awaited<ReturnType<typeof backOfficeAccess>>;
 type Handler = (
@@ -100,18 +98,8 @@ export function registerTimesheetRoutes(
       store,
     );
     const workspaces = await timeWorkspaces(config.workspaces, directoryId);
-    const people: { id: string; name: string; directoryOnly?: true }[] = [
-      {
-        id: access.actor.userId,
-        name: access.scope === "local" ? "Local user" : access.actor.userId,
-      },
-    ];
-    // The firm's active internal people, read a page at a time.
-    for (const { id, values } of readableRecordsOf(store, access.scope, access.actor, "people")) {
-      const { active, name, personType } = values;
-      if (id !== access.actor.userId && active === true && typeof name === "string" && name && typeof personType === "string" && DEFAULT_INTERNAL_PERSON_TYPES.includes(personType))
-        people.push({ id, name, directoryOnly: true });
-    }
+    // The timekeeper is this member (no read of all people: colleagues come from the firm's roster, /time-members).
+    const people = [{ id: access.actor.userId, name: access.scope === "local" ? "Local user" : access.actor.userId }];
     return { people, workspaces };
   }
   for (const method of ["GET", "POST"]) {
