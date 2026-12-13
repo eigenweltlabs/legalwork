@@ -612,7 +612,7 @@ export function TasksPane(props: TasksPaneProps) {
           {syncError ? (
             <p role="status" className="flex items-start gap-2 rounded-lg bg-muted/50 px-2.5 py-2 text-xs text-muted-foreground">
               <CloudOff aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-              {paused ? <span>{t(paused === "server_update" ? "tasks.paused_server_update" : "tasks.paused_unavailable")}</span>
+              {paused ? <span>{paused === "blocked" ? t("tasks.paused_blocked", { object: syncQuery.data?.blockedBy ?? "" }) : t(paused === "server_update" ? "tasks.paused_server_update" : "tasks.paused_unavailable")}</span>
                 : <span><strong className="font-medium text-foreground">{t("tasks.sync_unavailable")}</strong> {t("tasks.sync_unavailable_detail")}</span>}
             </p>
           ) : null}

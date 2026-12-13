@@ -218,7 +218,7 @@ export async function forgetFirmTasks(config: ServerConfig, orgId: string, taskI
 }
 
 /** Why tasks are not shared with the firm right now, while signed in to it. */
-export type TaskSharingPause = "server_update" | "unavailable";
+export type TaskSharingPause = "server_update" | "blocked" | "unavailable";
 
 /** Where the tasks stand against the firm, for the Tasks pane. */
 export async function taskSyncStatus(config: ServerConfig) {
@@ -228,8 +228,10 @@ export async function taskSyncStatus(config: ServerConfig) {
   const orgId = signedIn ? connection.account?.orgId ?? null : null;
   const last = lastSync.get(config.configPath ?? "default");
   const firm = store.scope !== "local";
-  // Signed in, and the tasks stay here: the firm's server has no tasks yet, or sync is not available (switched off, no subscription).
+  // Signed in, and the tasks stay here: the firm's server has no tasks yet (or a type of the firm's own holds them back), or sync is not available (switched off, no subscription).
+  const block = orgId && !firm ? store.firmBlock(orgId) : null;
   const paused: TaskSharingPause | null = !orgId || firm ? null
+    : block ? "blocked"
     : store.firmModel(orgId) === "without-tasks" ? "server_update"
     : !store.records.syncAllowed(orgId) || store.records.syncState(orgId).error ? "unavailable" : null;
   return {
@@ -239,7 +241,10 @@ export async function taskSyncStatus(config: ServerConfig) {
     pending: store.pendingCount(),
     lastSyncAt: last?.at ?? null,
     paused,
-    error: paused === "server_update"
+    blockedBy: block?.plural ?? null,
+    error: block
+      ? `Your firm's Back Office object “${block.plural}” has an ID that LegalWork needs. Until a firm admin removes it, your tasks stay on this computer. Back Office > Data model says what to do.`
+      : paused === "server_update"
       ? "Your firm's server needs an update before tasks can be shared. Until then your tasks stay on this computer."
       : paused === "unavailable"
         ? "Sharing tasks with your firm is not available at the moment. Your tasks stay on this computer."

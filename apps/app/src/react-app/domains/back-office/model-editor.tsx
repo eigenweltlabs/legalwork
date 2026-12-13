@@ -17,6 +17,7 @@ import { Tag } from "twenty-ui/primitives/data-display";
 import { Breadcrumb, ListItem, Tabs } from "twenty-ui/primitives/navigation";
 import {
   BackOfficeFieldSchema,
+  backOfficeModelBlock,
   isInternalBackOfficeObject,
   isOrderedListField,
   BackOfficeObjectSchema,
@@ -95,6 +96,8 @@ export function ModelEditor({
   } | null>(null);
   const supported = (type: BackOfficeField["type"]) => orderedListFields || !isOrderedListField(type);
   const object = model.objects.find(o => o.id === objectId);
+  // A type of the firm's own under the id of a built-in type holds the template upgrade back.
+  const block = backOfficeModelBlock(model);
   const displayedObject = object && displayBackOfficeObject(object);
   const editable = canEditModel;
   const commit = async (next: BackOfficeModel) => {
@@ -437,6 +440,9 @@ export function ModelEditor({
             <p className="bo-muted">
               {t("back_office.objects_hint")}
             </p>
+            {block && editable && <p className="bo-model-notice" role="status">{t("back_office.model_blocked", { object: block.plural,
+              feature: t(block.templateVersion === 9 ? "back_office.blocked_feature.projects" : block.templateVersion === 10 ? "back_office.blocked_feature.tasks"
+                : block.templateVersion === 11 ? "back_office.blocked_feature.calendar" : "back_office.blocked_feature.items") })}</p>}
             <label className="bo-model-search">
               <Search size={14} />
               <Input

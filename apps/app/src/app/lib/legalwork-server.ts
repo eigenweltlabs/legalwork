@@ -526,8 +526,9 @@ export type LegalworkTaskSyncStatus = {
   /** Local writes still waiting to be pushed. */
   pending: number;
   lastSyncAt: number | null;
-  /** Signed in, but tasks stay on this computer for now: the firm's server needs an update, or sharing is not available. */
-  paused?: "server_update" | "unavailable" | null;
+  /** Signed in, but tasks stay on this computer for now: the firm's server needs an update, a Back Office object of the firm's own (`blockedBy`) holds them back, or sharing is not available. */
+  paused?: "server_update" | "blocked" | "unavailable" | null;
+  blockedBy?: string | null;
   error: string | null;
   /** Signed out after a sign-out removed the firm's tasks from this machine. */
   signedOut: boolean;

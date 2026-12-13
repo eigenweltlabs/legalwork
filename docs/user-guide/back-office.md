@@ -88,6 +88,8 @@ Choose **Customize fields > Add field** for a custom role or field. A People fie
 
 Open **Data model** to manage visible objects and fields. Choose an object, then **New field > select a type** to configure a custom field. Protected fields retain the types and relationships LegalWork needs. Labels remain editable. Changes affecting existing records show a review before applying. Changes that would invalidate stored values remain blocked. **Settings** edits the object's names and the fields shown in its creation form. Custom objects can be archived and restored. **Add object** creates another directory type with a required Name field.
 
+If **Data model** says that one of your objects has an ID that LegalWork needs, your firm made that object earlier under a name LegalWork now uses for one of its own features, such as tasks or notes. LegalWork keeps your object as it is, but cannot finish updating Back Office: the feature named in the notice and newer ones stay off, and tasks may stay on each computer. Until then LegalWork may refuse or hide some records of that object. Move its records to a new object and delete the old one, for example by asking the assistant in Back Office. LegalWork finishes the update at the next sync. A new object cannot take such an ID.
+
 ### Choose the fields in short forms
 
 To add an ordered list, open **Back Office > Data model**, choose the object, then **New field > Text list** or **Named web links**. Name the field and save it. Use a text list when items are free text, including commas; use **Multi-select** for choices. These are separate field types. Existing fields are not converted.

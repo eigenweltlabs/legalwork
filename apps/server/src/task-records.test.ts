@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
+import { BackOfficeObjectSchema, defaultBackOfficeModel } from "./back-office/schema.js";
 import { signOutBackOffice } from "./back-office/sync.js";
 import { recordDownloadAttachment, requireIntakeClient } from "./eigenwelt-intake.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
@@ -255,6 +256,23 @@ describe("task records: where tasks live", () => {
     expect(tasks.scope).toBe("local");
     expect(tasks.createTask({ title: "Hier" }, ANNA).sync.orgId).toBeNull();
     expect((await taskSyncStatus(anna.config)).error).toContain("needs an update");
+  });
+
+  test("a firm whose model at template 9 has a to-do type of its own under the id tasks keeps tasks here and names that type", async () => {
+    const { computer, sync, firm: platform } = await firm();
+    const nine = defaultBackOfficeModel(9);
+    platform.model = { ...nine, objects: [...nine.objects, BackOfficeObjectSchema.parse({ id: "tasks", label: "To-do", plural: "To-dos",
+      fields: [{ id: "name", label: "Name", type: "text", required: true, protected: true }, { id: "project", label: "Project", type: "text" }] })] };
+    const todo = platform.write("44444444-4444-4444-8444-444444444440", "tasks", { name: "Akte prüfen", project: "Meier" });
+    const anna = await computer(ANNA.userId, "Anna");
+    const tasks = await sync(anna);
+    expect(tasks.scope).toBe("local");
+    expect(tasks.firmModel(FIRM_ORG)).toBe("without-tasks");
+    expect(tasks.records.model(FIRM_ORG)).toEqual(platform.model);
+    expect(tasks.records.raw(FIRM_ORG, todo.id)?.values).toEqual(todo.values);
+    expect(tasks.createTask({ title: "Hier" }, ANNA).sync.orgId).toBeNull();
+    expect(await taskSyncStatus(anna.config)).toMatchObject({ paused: "blocked", blockedBy: "To-dos" });
+    expect((await taskSyncStatus(anna.config)).error).toContain("“To-dos”");
   });
 });
 
