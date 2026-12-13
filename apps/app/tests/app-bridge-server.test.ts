@@ -157,6 +157,11 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
       assert.deepEqual([here.id, here.name, here.fields.find((field) => field.id === "matter")], ["project", "Alpha lease",
         { id: "matter", label: "Matters", type: "record", value: "Alpha lease dispute", records: [{ objectId: "matters", id: matter.id, name: "Alpha lease dispute" }], unavailable: 0 }]);
       assert.deepEqual((await db.table("matters").list()).map((record) => record.values.name), ["Alpha lease dispute"]);
+      // In the order they were created, not by name.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const later = (await host("/back-office/records?scope=local", "POST", { directoryId: directory.directoryId, objectId: "matters", revision: 0, values: { name: "Aardvark appeal" } })).record;
+      assert.deepEqual((await db.table("matters").list()).map((record) => record.values.name), ["Alpha lease dispute", "Aardvark appeal"]);
+      await host("/back-office/records?scope=local", "POST", { directoryId: directory.directoryId, id: later.id, objectId: "matters", revision: later.revision, values: {}, archived: true });
       assert.equal((await refusal(() => db.table("matters").create({ name: "Refused" }))).code, "scope");
 
       // --- On a page of its own: no project, unless the member chooses one -------------------------

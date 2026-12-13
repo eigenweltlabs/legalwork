@@ -178,7 +178,8 @@ export function createAppBridge(host: AppBridgeHost) {
             records.push(...page.records);
             cursor = page.nextCursor;
           } while (cursor);
-          return records;
+          // In the order they were created, as apps got them before (the query's order is by name).
+          return records.sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
         };
         // A model change between two pages: read the type again from its first page, once.
         return { records: await list().catch((error: unknown) => {
