@@ -10,6 +10,7 @@ import { ensureRecordIndex, RECORD_INDEX_TABLES, refreshRecordIndex } from "./re
 import { readableRecordsOf } from "./record-query.js";
 import { backOfficeAuthorKey, backOfficePrincipalKey } from "./principal.js";
 import { matterProjectId } from "./matter-projects.js";
+import { fieldMergeBase, mergeFieldByField, storedFieldBase, type BackOfficeTextConflict } from "./field-merge.js";
 import {
   openBackOfficeAuditStorage,
   memoryBackOfficeAuditStorage,
@@ -95,6 +96,7 @@ CREATE TABLE IF NOT EXISTS bo_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, scop
 CREATE TABLE IF NOT EXISTS bo_sync (scope TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 0, last_error TEXT);
 CREATE TABLE IF NOT EXISTS bo_rebase (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bo_project_records (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
+CREATE TABLE IF NOT EXISTS bo_text_conflicts (scope TEXT NOT NULL, record_id TEXT NOT NULL, field_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,record_id,field_id));
 INSERT OR IGNORE INTO bo_migrations VALUES(1,datetime('now'));
 ${RECORD_INDEX_TABLES}`;
 /**
@@ -114,6 +116,8 @@ const RebaseSchema = z.object({
 const PUT_BACK_TRIES = 3;
 type Rebase = z.infer<typeof RebaseSchema>;
 const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
+/** Who writes these records is the record's to decide (a project's sharing; tasks and calendar entries: any member), not the directory edit role. */
+const MEMBER_WRITTEN = ["projects", "tasks", "calendarEntries"];
 export const BACK_OFFICE_REBASE_NOTICE = "Your firm's server holds another copy of the directory. What it lacks is kept on this computer and put back.";
 /** Whether a model has every object and field of another, so its records fit. */
 function modelCovers(model: BackOfficeModel, other: BackOfficeModel): boolean {
@@ -586,7 +590,7 @@ export class BackOfficeStore {
       scope,
       change.id,
       JSON.stringify(base && changedFields && changedMetadata.every(key => key === "archive")
-        ? { ...change, editBase: editBaseDigest(base, changedFields), selectionBase } : change),
+        ? { ...change, editBase: editBaseDigest(base, changedFields), selectionBase, ...fieldMergeBase(base, changedFields) } : change),
     ]);
     return change.id;
   }
@@ -649,7 +653,7 @@ export class BackOfficeStore {
   ): BackOfficeRecord {
     const parsed = inputRecord.parse(input);
     // Whoever has a project edits its record: project sharing decides who that is, not directory roles.
-    if (!actor.edit && parsed.objectId !== "projects")
+    if (!actor.edit && !MEMBER_WRITTEN.includes(parsed.objectId))
       throw new ApiError(
         403,
         "back_office_forbidden",
@@ -1331,12 +1335,32 @@ export class BackOfficeStore {
         const params = [scope, conflict.id, backOfficeAuthorKey(actor)];
         const where = " WHERE scope=? AND id=? AND json_extract(data,'$.authorKey')=?";
         const row = this.db.get("SELECT data,json_extract(data,'$.editBase') AS base FROM bo_outbox" + where, params);
-        // Project records are edited by whoever has the project, without the edit role too.
-        if (row && typeof row.base === "string" && (actor.edit || recordObjectOf(row.data) === "projects")) {
+        // Project records (and tasks and calendar entries) are edited without the edit role too.
+        if (row && typeof row.base === "string" && (actor.edit || MEMBER_WRITTEN.includes(recordObjectOf(row.data) ?? ""))) {
           const change = BackOfficeChangeSchema.parse(JSON.parse(String(row.data)));
           const draft = BackOfficeRecordSchema.parse(change.data);
           const found = inbox ? inbox.get(draft.id) : snapshot.records.find(record => record.id === draft.id);
           const remote = found?.objectId === draft.objectId ? found : undefined;
+          const fieldBase = storedFieldBase(JSON.parse(String(row.data)));
+          // A task merges field by field: what is left goes again on the firm's revision, nothing left drops it.
+          if (remote && fieldBase && remote.revision > change.baseRevision) {
+            const merged = mergeFieldByField(change, draft, fieldBase, remote);
+            for (const text of merged.conflicts)
+              this.db.run("INSERT INTO bo_text_conflicts VALUES(?,?,?,?) ON CONFLICT(scope,record_id,field_id) DO UPDATE SET data=excluded.data",
+                [scope, text.recordId, text.fieldId, JSON.stringify({ mine: text.mine, theirs: text.theirs, base: text.base })]);
+            const fields = Object.keys(merged.values);
+            if (!fields.length && !merged.archive) {
+              this.db.run("DELETE FROM bo_outbox" + where, params);
+              dropped.add(conflict.id);
+              continue;
+            }
+            this.db.run("UPDATE bo_outbox SET data=?,error=NULL" + where, [JSON.stringify({
+              ...change, baseRevision: remote.revision, changedFields: fields, changedMetadata: merged.archive ? ["archive"] : [],
+              editBase: editBaseDigest(remote, fields), ...fieldMergeBase(remote, fields),
+              data: { ...draft, values: merged.values, revision: remote.revision + 1, archivedAt: merged.archive ? draft.archivedAt : remote.archivedAt },
+            }), ...params]);
+            continue;
+          }
           const base = z.object({ selectionBase: z.array(z.string()).optional() }).parse(JSON.parse(String(row.data))).selectionBase;
           const field = remote && base && !remote.archivedAt && !draft.archivedAt && selectionField(snapshot.model, remote, change.changedFields);
           const desired = field ? selectionIds(draft.values[field]) : undefined;
@@ -1637,7 +1661,7 @@ export class BackOfficeStore {
           members: current || change.baseRevision === 0 ? record.members : [],
           sharing: current || change.baseRevision === 0 ? record.sharing : undefined,
         } };
-        const blocked = reduced || (!current && change.baseRevision > 0) || !actor.edit;
+        const blocked = reduced || (!current && change.baseRevision > 0) || (!actor.edit && !MEMBER_WRITTEN.includes(record.objectId));
         if (JSON.stringify(next) !== JSON.stringify(change) || (blocked && !entry.error))
           this.db.run("UPDATE bo_outbox SET data=?,error=COALESCE(?,error) WHERE scope=? AND id=?", [JSON.stringify(next), blocked ? "Access changed. Review the remaining authored fields before sending." : null, scope, change.id]);
         if (reduced) revoked = true;
@@ -1923,6 +1947,12 @@ export class BackOfficeStore {
         ]);
     });
   }
+  /** Task texts a merge could not join (the firm's text was kept), each given once: for the task store to keep. */
+  takeTextConflicts(scope: string): BackOfficeTextConflict[] {
+    return this.db.all("DELETE FROM bo_text_conflicts WHERE scope=? RETURNING record_id,field_id,data", [scope]).map(row => ({
+      recordId: String(row.record_id), fieldId: String(row.field_id),
+      ...z.object({ mine: z.string(), theirs: z.string(), base: z.string() }).parse(JSON.parse(String(row.data))) }));
+  }
   clearTeam(scope: string, actor?: BackOfficeActor) {
     this.transaction(() => {
       if (actor) this.requireIdentity(scope, actor);
@@ -1934,6 +1964,7 @@ export class BackOfficeStore {
         "bo_sync",
         "bo_replicas",
         "bo_rebase",
+        "bo_text_conflicts",
       ])
         this.db.run(`DELETE FROM ${table} WHERE scope=?`, [scope]);
       this.db.run("DELETE FROM bo_outbox WHERE scope=?" + (actor ? " AND json_extract(data,'$.authorKey')=?" : ""), actor ? [scope, backOfficeAuthorKey(actor)] : [scope]);
