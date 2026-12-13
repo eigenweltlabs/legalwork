@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,6 +38,7 @@ beforeEach(async () => {
     spyOn(console, level).mockImplementation((...parts: unknown[]) => { said.push(parts.map(part => part instanceof Error ? `${part.message} ${part.stack}` : JSON.stringify(part) ?? String(part)).join(" ")); });
 }, 60_000);
 afterEach(async () => {
+  mock.restore();
   for (const source of sources.splice(0)) source.stop();
   await closeBackOfficeStoreForTests(config);
   for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
