@@ -3,14 +3,12 @@ import { ownTimeMember, timeMembers, timeMemberContact } from "./time-members.js
 import { acceptPrivateProposal, bookPrivateManualDraft, captureProfile, type BookingAuthority } from "../time-capture/routes.js";
 import { privateBookingRevisionSchema } from "./timesheet-schema.js";
 import { registerTimesheetRoutes } from "./timesheet-routes.js";
-import { writeNative } from "./native-write.js";
-import { nativeRows } from "./native-rows.js";
-import { taskBacklinks, taskLinkIds } from "./task-links.js";
+import { linkChangesSchema, taskBacklinks, taskLinkIds } from "./task-links.js";
 import { taskStore } from "../task-store.js";
+import { calendarStore } from "../calendar/store.js";
 import { scheduleTaskSync } from "../task-records.js";
 import { taskActorOf } from "../tasks-api.js";
 import { beginTaskObservation } from "../time-capture/activity-workday.js";
-import { changeNativeLinks, linkChangesSchema, nativeSources, sourceSchema, visibleNativeLinks } from "./native-links.js";
 import { firstSyncStatus, assignLocalRecords, localDirectoryRows, editLocalCopy, createLocalRelated } from "./first-sync.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
@@ -85,16 +83,34 @@ async function taskOf(config: ServerConfig, scope: string, id: string) {
   if (!record) throw new ApiError(404, "native_link_missing", "This record is unavailable.");
   return record;
 }
+/** The calendar store, when this directory is the calendar's. */
+async function calendarIn(config: ServerConfig, scope: string) {
+  const calendar = await calendarStore(config);
+  if (calendar.scope !== scope) throw new ApiError(409, "back_office_directory_changed", "Calendar entries are kept in another directory right now. Open them in the Calendar.");
+  return calendar;
+}
+/** A link source: a task, or a deadline (any calendar entry) by its record id; `projectKey` is no longer read. */
+const sourceSchema = z.object({ kind: z.enum(["task", "deadline"]), sourceId: z.uuid(), projectKey: z.string().max(200) });
+const sharedRefused = (objectId: string) => new ApiError(400, "back_office_task_record", objectId === "tasks"
+  ? "A task is shared through its project, or else with your firm or its creator and its assignee."
+  : "A calendar entry is shared through its project's calendar.");
 
 const TaskRecordInputSchema = z.object({
   id: z.uuid(), create: z.boolean().optional(), revision: z.number().int().nonnegative(), archived: z.boolean().optional(),
   values: z.record(z.string(), BackOfficeValueSchema).default({}), expectedValues: z.record(z.string(), BackOfficeValueSchema).optional(),
 });
 
+/** A calendar entry saved in Back Office: through the calendar store, as the Calendar saves one. */
+async function saveCalendarRecord(config: ServerConfig, scope: string, body: Record<string, unknown>) {
+  if (["sharing", "access", "members"].some(key => body[key] !== undefined)) throw sharedRefused("calendarEntries");
+  const record = (await calendarIn(config, scope)).saveRecord(TaskRecordInputSchema.parse(body));
+  announceSyncChange(config, "projects");
+  return record;
+}
+
 /** A task saved in Back Office: through the task store, as the Tasks screen saves one, with its time capture. */
 async function saveTaskRecord(config: ServerConfig, scope: string, body: Record<string, unknown>, host: boolean) {
-  if (["sharing", "access", "members"].some(key => body[key] !== undefined))
-    throw new ApiError(400, "back_office_task_record", "A task is shared through its project, or else with your firm or its creator and its assignee.");
+  if (["sharing", "access", "members"].some(key => body[key] !== undefined)) throw sharedRefused("tasks");
   const input = TaskRecordInputSchema.parse(body);
   const tasks = await taskStore(config);
   if (tasks.scope !== scope) throw new ApiError(409, "back_office_directory_changed", "Tasks are kept in another directory right now. Open them in Tasks.");
@@ -452,6 +468,8 @@ export function registerBackOfficeRoutes(options: {
       throw new ApiError(409, "back_office_replica_changed", "The directory is updating.");
     // A task is written as the Tasks screen writes it (task-store.ts).
     if (body.objectId === "tasks") return { record: await saveTaskRecord(options.config, scope, body, ctx.actor?.type === "host" && !ctx.agentAccess) };
+    // A calendar entry as the Calendar writes it (calendar/store.ts).
+    if (body.objectId === "calendarEntries") return { record: await saveCalendarRecord(options.config, scope, body) };
     // A project's record comes and goes with its project (project-records.ts): here its fields are edited, nothing more.
     const project = typeof body.id === "string" ? store.raw(scope, body.id) : null;
     if (body.objectId === "projects" && (project?.objectId !== "projects" || body.create === true || body.archived !== undefined))
@@ -541,6 +559,7 @@ export function registerBackOfficeRoutes(options: {
           if (isInternalBackOfficeObject(record.objectId)) throw new ApiError(400, "back_office_object", "Internal objects cannot be imported.");
           if (record.objectId === "projects") throw projectRecordRefused();
           if (record.objectId === "tasks") throw new ApiError(400, "back_office_task_record", "Create tasks one at a time: in Tasks, or here with Add.");
+          if (record.objectId === "calendarEntries") throw new ApiError(400, "back_office_calendar_record", "Create deadlines and events in a project's Calendar.");
           store.saveRecord(scope, actor, { ...record, create: true, revision: 0 });
           ids.add(record.id);
         } catch (error) {
@@ -602,7 +621,7 @@ export function registerBackOfficeRoutes(options: {
     const body = z.object({ revision: z.number().int().positive(), sharing: BackOfficeSharingSchema }).parse(await input(ctx));
     const record = store.raw(scope, ctx.params.id);
     if (!record || !store.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record", "The record is unavailable.");
-    if (record.objectId === "tasks") throw new ApiError(400, "back_office_task_record", "A task is shared through its project, or else with your firm or its creator and its assignee.");
+    if (record.objectId === "tasks" || record.objectId === "calendarEntries") throw sharedRefused(record.objectId);
     store.saveRecord(scope, actor, { id: record.id, objectId: record.objectId, revision: body.revision, values: {}, sharing: body.sharing });
     return recordSharing(store, scope, actor, record.id);
   });
@@ -902,29 +921,22 @@ export function registerBackOfficeRoutes(options: {
     await refreshBackOfficeActor(options.config, scope, actor);
     return store.syncState(scope, actor);
   });
-  // Deadlines (a virtual table until calendar entries are records); tasks are the `tasks` records.
-  route("POST", "/native/:kind", async (ctx, store,{scope,actor}) => { z.literal("deadline").parse(ctx.params.kind); return writeNative(options.config,store,scope,actor,await input(ctx)); });
-  route("GET", "/native/:kind", async (ctx, store, { scope, actor }) => {
-    z.literal("deadline").parse(ctx.params.kind);
-    return nativeRows(options.config, store, scope, actor, ctx.url.searchParams.get("archived")==="true",ctx.url.searchParams.get("project"));
-  });
-  // The deadlines and tasks that link to a record: deadlines by the link table, tasks by their link fields (record index).
-  route("GET", "/native-linked/:id", async (ctx,store,access) => {
-    const sources = await nativeSources(options.config);
-    const links = visibleNativeLinks(store,access,sources,{recordId:ctx.params.id});
-    const tasks = taskBacklinks(store, access.scope, access.actor, ctx.params.id);
-    return { links: [...tasks.map(task => ({ kind: "task" as const, sourceId: task.id, projectKey: "", recordId: ctx.params.id, title: String(task.values.name ?? "") })),
-      ...links.map(edge => ({...edge,title:sources.calendars.get(edge.projectKey,edge.sourceId).title}))] };
-  });
+  // The tasks and calendar entries that link to a record, by their link fields (record index).
+  route("GET", "/native-linked/:id", async (ctx,store,access) => ({
+    links: ([["task", "tasks"], ["deadline", "calendarEntries"]] as const).flatMap(([kind, objectId]) => taskBacklinks(store, access.scope, access.actor, ctx.params.id, objectId)
+      .map(record => ({ kind, sourceId: record.id, projectKey: "", recordId: ctx.params.id, title: String(record.values.name ?? "") }))),
+  }));
+  // A calendar entry's project on this computer (Open in calendar).
+  route("GET", "/calendar-entries/:id/project", async (ctx, _store, { scope }) => ({ workspaceId: (await calendarIn(options.config, scope)).workspaceOfEntry(ctx.params.id) }));
   route("GET", "/native-links", async (ctx, store, access) => {
     const params = ctx.url.searchParams;
     const source = sourceSchema.parse(Object.fromEntries(params));
     if (params.get("directoryId") !== await directoryIdentity(options.config, access.scope, store) || params.get("userId") !== access.actor.userId)
       throw new ApiError(409, "native_link_account", "The account changed.");
     if (source.kind === "task") return { ids: taskLinkIds(store, access.scope, access.actor, await taskOf(options.config, access.scope, source.sourceId)) };
-    const sources = await nativeSources(options.config, source);
-    if (!sources.allowed(source)) throw new ApiError(404, "native_link_missing", "This record is unavailable.");
-    return { ids: visibleNativeLinks(store, access, sources, source).map(edge => edge.recordId) };
+    const entry = (await calendarIn(options.config, access.scope)).records.raw(access.scope, source.sourceId);
+    if (entry?.objectId !== "calendarEntries" || !store.canRead(access.scope, entry, access.actor)) throw new ApiError(404, "native_link_missing", "This record is unavailable.");
+    return { ids: taskLinkIds(store, access.scope, access.actor, entry) };
   });
   route("POST", "/native-links", async (ctx, store, access) => {
     const body = sourceSchema.extend(linkChangesSchema.shape).parse(await input(ctx));
@@ -935,7 +947,10 @@ export function registerBackOfficeRoutes(options: {
       (await taskStore(options.config)).linkRecords(task.id, body.add, body.remove);
       scheduleTaskSync(options.config);
       announceSyncChange(options.config, "tasks");
-    } else changeNativeLinks(store,access,await nativeSources(options.config, body),body,body.add,body.remove);
+    } else {
+      (await calendarIn(options.config, access.scope)).linkRecords(body.sourceId, body.add, body.remove);
+      announceSyncChange(options.config, "projects");
+    }
     return { saved:true };
   });
   // A matter's or client's projects (its record: the project itself), each with its project on this computer, if any,

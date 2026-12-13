@@ -100,8 +100,8 @@ export function previewImport(
   const object = store
     .model(scope)
     .objects.find((object) => object.id === objectId && !object.archived);
-  // Tasks are created through the task store (task-store.ts), one at a time.
-  if (!object || isInternalBackOfficeObject(objectId) || objectId === "tasks" || !actor.edit)
+  // Tasks are created through the task store (task-store.ts), one at a time; calendar entries in the Calendar.
+  if (!object || isInternalBackOfficeObject(objectId) || objectId === "tasks" || objectId === "calendarEntries" || !actor.edit)
     throw new ApiError(
       403,
       "back_office_import",

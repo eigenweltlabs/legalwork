@@ -1,4 +1,3 @@
-import { nativeSources, syncNativeLinks, visibleNativeLinks } from "./native-links.js";
 import { assignLocalRecords, firstSyncStatus, firstSyncBatch, editLocalCopy, createLocalRelated, pendingLocalRows, stageFirstSync } from "./first-sync.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { afterEach, expect, spyOn, test } from "bun:test";
@@ -449,23 +448,4 @@ test("unassigned rows can be edited and linked on their source device without pu
   expect(store.raw("firm", client.id)).toBeNull();
   expect(firstSyncStatus(store, bob).unassigned).toBe(2);
   expect(() => editLocalCopy(store, "firm", bob, { id: matter.id, objectId: "matters", revision: change.record.revision, values: { clients: [crypto.randomUUID()] } })).toThrow("available record");
-});
-
-test("task links no longer go by the link sync, and its rows stay where they were", async () => {
-  const { config, store, alice, original, backend } = await fixture();
-  const sources = await nativeSources(config);
-  const task = sources.tasks.createTask({ title: "Locally drafted work" }, { userId: "alice", name: null, email: null });
-  reachFirm(store, alice, task.id);
-  const put = "INSERT INTO native_directory_links(account,kind,sourceId,projectKey,recordId,present,stamp) VALUES(?,?,?,?,?,1,?)";
-  store.db.run(put, [alice.principalKey!, "task", task.id, "", original.id, "unsent"]);
-  store.db.run(put, [alice.principalKey!, "task", crypto.randomUUID(), "", original.id, null]);
-  const sent: unknown[][] = [];
-  backend.respond = async init => {
-    sent.push(JSON.parse(String(init?.body)).changes);
-    return Response.json({ links: [], states: [], accepted: [] });
-  };
-  await syncNativeLinks(config, store, "firm", alice);
-  expect(sent).toEqual([[]]);
-  expect(Number(store.db.get("SELECT count(*) AS n FROM native_directory_links WHERE kind='task'")?.n)).toBe(2);
-  expect(visibleNativeLinks(store, { scope: "firm", actor: alice }, sources)).toEqual([]);
 });

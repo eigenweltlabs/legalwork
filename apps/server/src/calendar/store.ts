@@ -8,14 +8,15 @@ import type { CalendarEventDraft } from "@legalwork/types/calendar-event-draft";
 import { renderEventDraft } from "../calendar-event-drafts/ics.js";
 import { CalendarCreateSchema, CalendarItemSchema, CalendarPatchSchema, DeadlineCalculationSchema } from "./schema.js";
 import { cacheFileIn, cachedFileIn } from "../back-office/files.js";
-import { BackOfficeChangeSchema, BackOfficeFilesSchema, BackOfficeRecordSchema, backOfficeContentSharing, type BackOfficeActor, type BackOfficeFile, type BackOfficeRecord, type BackOfficeValue } from "../back-office/schema.js";
+import { taskLinkValues } from "../back-office/task-links.js";
+import { BACK_OFFICE_CALENDAR_SCREEN_FIELDS, BackOfficeChangeSchema, BackOfficeFilesSchema, BackOfficeRecordSchema, backOfficeContentSharing, type BackOfficeActor, type BackOfficeFile, type BackOfficeRecord, type BackOfficeValue } from "../back-office/schema.js";
 import { BackOfficeStore } from "../back-office/store.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
 import { timeMemberUserId } from "../back-office/time-member-identity.js";
 import { timeMemberContact } from "../back-office/time-members.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ApiError } from "../errors.js";
-import { runtimeDbPath, type Row, type SqliteHandle } from "../runtime-db.js";
+import { runtimeDbPath, type Row } from "../runtime-db.js";
 import { LOCAL_TASK_DIRECTORY, TaskStore, taskDirectoryOf, taskStore, type TaskDirectory } from "../task-store.js";
 import type { ServerConfig } from "../types.js";
 import { dayInZone, zonedInstant, zoneValid } from "./dates.js";
@@ -34,7 +35,12 @@ import type { DeadlineResult } from "./deadline-rules.js";
  */
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-type WriteLinks = (db: SqliteHandle, id: string) => void;
+/** Records to link and unlink ("Link records"): they go into the entry's link fields. */
+type LinkChanges = { add: string[]; remove: string[] };
+type Values = Record<string, BackOfficeValue>;
+/** The entry fields a Back Office edit changes through `patch`, and what they are called there. */
+const PATCHED: Record<string, string> = { name: "title", description: "description", status: "status", start: "start", end: "end",
+  timeZone: "timeZone", reminders: "reminders", tasks: "taskIds", assignee: "assigneeUserId" };
 const OBJECT = "calendarEntries";
 /** The longest text a record value holds: a longer iCal goes as the `icalFile` file, a longer description is cut (the iCal holds it whole). */
 const TEXT_MAX = 16_000;
@@ -64,7 +70,9 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS calendar_items (
   CREATE TABLE IF NOT EXISTS calendar_record_conflicts (item_id TEXT PRIMARY KEY, scope TEXT NOT NULL, mine TEXT NOT NULL);
   -- Entries the firm no longer has that stay here with this computer's changes.
   CREATE TABLE IF NOT EXISTS calendar_kept_local (item_id TEXT PRIMARY KEY);
-  CREATE TABLE IF NOT EXISTS calendar_record_migration (item_id TEXT PRIMARY KEY, state TEXT NOT NULL);`;
+  CREATE TABLE IF NOT EXISTS calendar_record_migration (item_id TEXT PRIMARY KEY, state TEXT NOT NULL);
+  -- Which entries' deadline links of the old link table went into their link fields, per directory (migrateLinks).
+  CREATE TABLE IF NOT EXISTS calendar_link_migration (scope TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY (scope, item_id));`;
 
 const itemChanges = new Set<() => void>();
 /** Hear every calendar entry this computer saves (created, changed, removed, received); returns the unsubscribe. */
@@ -107,6 +115,7 @@ export class CalendarStore {
     const store = CalendarStore.over(tasks ?? await TaskStore.open(path, join(dirname(path), "task-attachments")));
     openStores.set(store.records, store);
     store.migrateOld();
+    store.migrateLinks();
     return store;
   }
   static over(tasks: TaskStore) {
@@ -247,6 +256,11 @@ export class CalendarStore {
     const mine = this.mine(at.scope, id);
     return mine ? { ...mine, revision: at.record.revision } : this.itemOf(at.scope, at.record, projectId);
   }
+  /** The project (workspace) of an entry on this computer, if it is here. */
+  workspaceOfEntry(id: string): string | null {
+    const at = this.at(id);
+    return at && this.workspaceOf(at.record);
+  }
   get(projectId: string, id: string): CalendarItem {
     const item = this.find(id);
     if (!item || item.projectId !== projectId) throw new ApiError(404, "calendar_not_found", "Calendar entry not found.");
@@ -302,8 +316,8 @@ export class CalendarStore {
     this.icals.set(file.id, item.ical);
     return { ical: null, icalFile: [file] };
   }
-  /** Write an entry's record in `scope`: what differs from `existing`, its sharing derived as the firm derives it. */
-  private save(scope: string, item: CalendarItem, existing: BackOfficeRecord | null): BackOfficeRecord {
+  /** Write an entry's record in `scope`: what differs from `existing`, its sharing derived as the firm derives it. `more`: fields no entry holds (its links, the firm's own). */
+  private save(scope: string, item: CalendarItem, existing: BackOfficeRecord | null, more: Values = {}): BackOfficeRecord {
     const actor = this.actorOf(scope), provenance = item.provenance;
     const kept = new Set((Array.isArray(existing?.values.tasks) ? existing.values.tasks : []).filter(id => typeof id === "string"));
     const all: Record<string, BackOfficeValue> = {
@@ -317,7 +331,7 @@ export class CalendarStore {
       provenance: provenance.kind, provenanceSource: provenance.kind === "calculated" ? null : provenance.source || null,
       overrideReason: provenance.kind === "manual" ? provenance.reason || null : null,
       calculation: provenance.kind === "calculated" ? JSON.stringify(provenance.calculation) : null,
-      uid: item.uid, ...this.icalValues(scope, item, existing),
+      uid: item.uid, ...this.icalValues(scope, item, existing), ...more,
     };
     const values = existing ? Object.fromEntries(Object.entries(all).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(existing.values[key] ?? null))) : all;
     const archived = Boolean(item.deletedAt);
@@ -339,19 +353,17 @@ export class CalendarStore {
       [item.id, JSON.stringify(item.sessionIds)]);
     return saved;
   }
-  private write(item: CalendarItem, expected?: number, writeLinks?: WriteLinks): CalendarItem {
+  private write(item: CalendarItem, expected?: number, links?: LinkChanges, more: Values = {}): CalendarItem {
     CalendarItemSchema.parse(item);
     this.transaction(() => {
       const at = this.at(item.id), current = this.find(item.id);
       if (expected !== undefined && current?.revision !== expected) throw new ApiError(409, "calendar_conflict", "This deadline changed. Review the current entry before saving.", { current });
       if ((at && !current) || (current && (current.uid !== item.uid || current.projectId !== item.projectId))) throw new ApiError(409, "calendar_identity", "Calendar identity cannot change.");
       if (at && this.mine(at.scope, item.id)) throw new ApiError(409, "calendar_conflict", "This entry was changed here and at your firm. Choose which version to keep first.", { current });
-      this.save(at?.scope ?? this.scope, item, at?.record ?? null);
+      const scope = at?.scope ?? this.scope;
+      const linked = links ? taskLinkValues(this.records, scope, this.actorOf(scope), at?.record.values ?? {}, links.add, links.remove, true, OBJECT) : {};
+      this.save(scope, item, at?.record ?? null, { ...more, ...linked });
       this.db.run("DELETE FROM calendar_reminders WHERE delivered = 0 AND json_extract(data, '$.itemId') = ?", [item.id]);
-      if (writeLinks) {
-        if (item.kind !== "deadline") throw new ApiError(400, "native_link_kind", "Only deadlines can have Back Office links.");
-        writeLinks(this.db, item.id);
-      }
     });
     this.changed();
     this.onWrite();
@@ -371,7 +383,8 @@ export class CalendarStore {
     return calculation;
   }
   /** `review.transaction` is no longer needed: a write inside another joins it. */
-  create(projectId: string, raw: unknown, calculationId?: string, review?: { id: string; transaction: boolean }, id: string = randomUUID(), writeLinks?: WriteLinks): CalendarItem {
+  /** `links`: "Link records" of the form, into the entry's link fields. */
+  create(projectId: string, raw: unknown, calculationId?: string, review?: { id: string; transaction: boolean }, id: string = randomUUID(), links?: LinkChanges): CalendarItem {
     const input = CalendarCreateSchema.parse(raw), now = new Date().toISOString();
     if (this.at(id)) {
       const item = this.find(id);
@@ -382,19 +395,14 @@ export class CalendarStore {
     const item: CalendarItem = { ...input, id, uid: `${id}@legalwork`, projectId, end: input.end ?? null,
       status: "active", verified: !!review, provenance: calculation ? { kind: "calculated", calculation } : { kind: "manual", source: input.source, reason: input.reason },
       revision: 1, createdAt: now, updatedAt: now, deletedAt: null, ical: "" };
-    this.validateDates(item); item.ical = itemCalendar(item); return this.write(item, undefined, writeLinks);
+    this.validateDates(item); item.ical = itemCalendar(item); return this.write(item, undefined, links);
   }
-  patch(projectId: string, id: string, raw: unknown, writeLinks?: WriteLinks): CalendarItem {
+  /** `links`: "Link records" of the form; alone, they go whatever the entry's revision. `more`: fields no entry holds (its links, the firm's own). */
+  patch(projectId: string, id: string, raw: unknown, links?: LinkChanges, more: Values = {}): CalendarItem {
     const { revision, source, reason, calculationId, ...patch } = CalendarPatchSchema.parse(raw), current = this.get(projectId, id);
     if (current.deletedAt) throw new ApiError(410, "calendar_deleted", "Restore this entry before editing it.");
-    if (writeLinks && !Object.keys(patch).length && calculationId === undefined && source === undefined && reason === undefined) {
-      return this.transaction(() => {
-        const latest = this.get(projectId, id);
-        if (latest.deletedAt || latest.kind !== "deadline") throw new ApiError(404, "native_link_missing", "This deadline is unavailable.");
-        writeLinks(this.db, id);
-        return latest;
-      });
-    }
+    if (links && !Object.keys(patch).length && calculationId === undefined && source === undefined && reason === undefined)
+      return this.write({ ...current, revision: current.revision + 1, updatedAt: new Date().toISOString() }, undefined, links, more);
     const item = { ...current, ...patch, revision: current.revision + 1, updatedAt: new Date().toISOString() };
     if (calculationId) {
       item.provenance = { kind: "calculated", calculation: this.checkedCalculation(projectId, calculationId, item) };
@@ -406,7 +414,52 @@ export class CalendarStore {
     }
     const changed = new Set(Object.keys(patch));
     if (calculationId || (current.provenance.kind === "calculated" && item.provenance.kind === "manual")) changed.add("reminders");
-    this.validateDates(item); item.ical = updateCalendar(item, changed); return this.write(item, revision, writeLinks);
+    this.validateDates(item); item.ical = updateCalendar(item, changed); return this.write(item, revision, links, more);
+  }
+  /** Link the entry to these records and unlink it from those (its link fields), whatever its revision. */
+  linkRecords(id: string, add: string[], remove: string[]): CalendarItem {
+    const item = this.find(id);
+    if (!item || item.deletedAt) throw new ApiError(404, "native_link_missing", "This deadline is unavailable.");
+    return this.patch(item.projectId, id, { revision: item.revision }, { add, remove });
+  }
+  /**
+   * A calendar entry record written in Back Office (its record routes, the agent's Back Office
+   * save) as the Calendar writes one: through `patch` and `remove`, so its iCal, day, reminders
+   * and sharing stay right. What only the Calendar writes is refused, and so is a new entry.
+   */
+  saveRecord(input: { id: string; create?: boolean; revision: number; values: Values; expectedValues?: Values; archived?: boolean }): BackOfficeRecord {
+    if (input.create) throw new ApiError(400, "back_office_calendar_record", "Create deadlines and events in a project's Calendar.");
+    const fields = this.records.model(this.scope).objects.find(item => item.id === OBJECT)?.fields ?? [];
+    const refused = Object.keys(input.values).filter(key => BACK_OFFICE_CALENDAR_SCREEN_FIELDS.includes(key));
+    if (refused.length)
+      throw new ApiError(400, "back_office_calendar_record", `${refused.map(key => fields.find(field => field.id === key)?.label ?? key).join(", ")}: written by the Calendar, not changed here.`);
+    const id = input.id.toLowerCase(), at = this.at(id), current = this.find(id);
+    if (at?.scope !== this.scope || !current) throw new ApiError(404, "back_office_record", "The record is unavailable.");
+    // A change based on an older revision goes when the fields it changes are still as it saw them.
+    const same = (a: BackOfficeValue | undefined, b: BackOfficeValue | undefined) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    const expected = input.expectedValues;
+    if (input.revision !== at.record.revision && !(input.revision > 0 && input.revision < at.record.revision &&
+        (expected ? Object.keys(input.values).every(key => Object.hasOwn(expected, key) && same(expected[key], at.record.values[key])) : !Object.keys(input.values).length)))
+      throw new ApiError(409, "back_office_conflict", "This edit conflicts with a newer change.");
+    const patch: Record<string, unknown> = {}, more: Values = {};
+    for (const [key, value] of Object.entries(input.values)) {
+      if (!Object.hasOwn(PATCHED, key)) more[key] = value;
+      else if (key === "reminders" || key === "tasks") patch[PATCHED[key]] = Array.isArray(value) ? key === "reminders" ? value.map(Number) : value : [];
+      else if (key === "assignee") {
+        const contact = text(value), userId = contact ? timeMemberUserId(this.scope, this.records.raw(this.scope, contact)) : null;
+        if (contact && !userId) throw new ApiError(400, "task_assignee", "Choose a member of your firm as the assignee.");
+        patch.assigneeUserId = userId ?? null;
+      } else patch[PATCHED[key]] = key === "description" ? value ?? "" : value;
+    }
+    if (current.provenance.kind === "calculated" && (patch.start !== undefined || patch.timeZone !== undefined))
+      throw new ApiError(400, "back_office_calendar_record", "A calculated deadline's date is changed in the Calendar, with the reason for the change.");
+    const { projectId } = current;
+    this.transaction(() => {
+      if (input.archived === false && current.deletedAt) this.remove(projectId, id, current.revision, true);
+      if (Object.keys(patch).length || Object.keys(more).length) this.patch(projectId, id, { ...patch, revision: this.get(projectId, id).revision }, undefined, more);
+      if (input.archived === true && !current.deletedAt) this.remove(projectId, id, this.get(projectId, id).revision);
+    });
+    return this.records.raw(this.scope, id) ?? at.record;
   }
   remove(projectId: string, id: string, revision: number, restore = false) {
     const current = this.get(projectId, id), now = new Date().toISOString();
@@ -706,6 +759,46 @@ export class CalendarStore {
   }
 
   // --- The old calendar tables (read, never written) ---------------------------
+
+  /**
+   * Once per entry: its deadline links of the old link table (native_directory_links) go into
+   * its link fields. In a firm's directory only the links made here and not sent yet (the firm
+   * carries over its own); a link to a record of a type without a link field stays behind.
+   */
+  migrateLinks(): number {
+    const scope = this.scope, principal = this.records.connectedPrincipalKey();
+    const own = scope === "local" ? "l.account = 'local' AND (l.stamp IS NULL OR l.stamp = ? OR l.stamp = ?)" : "l.account = ? AND l.stamp IS NOT NULL";
+    const rows = this.db.all(
+      `SELECT l.sourceId, l.recordId, l.present FROM native_directory_links l JOIN bo_records r ON r.scope = ? AND r.id = l.sourceId AND r.object_id = ?
+       WHERE l.kind = 'deadline' AND ${own} AND NOT EXISTS (SELECT 1 FROM calendar_link_migration m WHERE m.scope = ? AND m.item_id = l.sourceId)`,
+      [scope, OBJECT, ...(scope === "local" ? [principal, principal && `shared:${principal}`] : [principal]), scope],
+    );
+    const byEntry = new Map<string, LinkChanges>();
+    for (const row of rows) {
+      const links = byEntry.get(String(row.sourceId)) ?? { add: [], remove: [] };
+      (row.present === 1 ? links.add : links.remove).push(String(row.recordId));
+      byEntry.set(String(row.sourceId), links);
+    }
+    let moved = 0;
+    for (const [id, links] of byEntry) {
+      const record = this.records.raw(scope, id), item = this.find(id);
+      // Its iCal file is not here yet, or the member chooses between two versions first: a later run.
+      if (!record || !item || this.mine(scope, id)) continue;
+      this.transaction(() => {
+        const values = taskLinkValues(this.records, scope, this.actorOf(scope), record.values, links.add, links.remove, false, OBJECT);
+        try {
+          if (Object.keys(values).length) this.save(scope, { ...item, updatedAt: new Date().toISOString() }, record, values);
+        } catch (error) {
+          // An entry this member may only view keeps its links where they were.
+          if (!(error instanceof ApiError && error.status === 403)) throw error;
+        }
+        this.db.run("INSERT OR IGNORE INTO calendar_link_migration (scope, item_id) VALUES (?, ?)", [scope, id]);
+      });
+      moved += 1;
+    }
+    if (moved) this.changed();
+    return moved;
+  }
 
   /**
    * Every entry of the old tables becomes a record of this computer's own

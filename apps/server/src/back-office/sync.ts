@@ -1,4 +1,3 @@
-import { scheduleNativeLinkSync } from "./native-links.js";
 import { isSigningOut, syncDownloadSignal, syncUploadSignal } from "../signout-sync.js";
 import { SyncInbox } from "./sync-inbox.js";
 import { scheduleOrgPolicySync } from "../org-policy.js";
@@ -69,7 +68,7 @@ export async function backOfficePlatform(
   changes: unknown[] = [],
   expectedPrincipal?: string,
   baseline?: BackOfficeRecord[],
-): Promise<BackOfficeSnapshot & { nativeLinks?: boolean }> {
+): Promise<BackOfficeSnapshot> {
   const principal = expectedPrincipal ?? await connectedBackOfficePrincipal(config);
   if (!principal) throw new ApiError(403, "back_office_firm", "Sign in to your firm to open team records.");
   await ensureFreshPlatformToken(config);
@@ -83,7 +82,7 @@ export async function backOfficePlatform(
     ? expandDirectoryDelta(buckets, BackOfficeDeltaSchema.parse(response))
     : BackOfficeSnapshotSchema.parse(response);
   await requireBackOfficePrincipal(config, principal);
-  return {...snapshot, nativeLinks: !!response && typeof response === "object" && "nativeLinks" in response && response.nativeLinks === true};
+  return snapshot;
 }
 export async function syncBackOffice(config: ServerConfig, options: { uploadOnly?: boolean } = {}): Promise<void> {
   if (isSigningOut(config) && !options.uploadOnly) return;
@@ -173,7 +172,7 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
         }
         return;
       }
-      let accepted = false, conflicted = false, supportsNativeLinks = false, pulled = false, more = false;
+      let accepted = false, conflicted = false, pulled = false, more = false;
       do {
         // A file field must exist on the platform before its bytes are prepared.
         // Preserve operation order while splitting model changes from record batches.
@@ -203,7 +202,6 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
             })
             : null;
           if (containers) {
-            supportsNativeLinks = containers.nativeLinks;
             pulled ||= containers.changed;
             const { snapshot } = containers;
             if (!containers.changed && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields) break;
@@ -223,7 +221,6 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
             announceSyncChange(config,"backOffice");
           }, signal);
           const snapshot=result.snapshot;
-          supportsNativeLinks = result.nativeLinks;
           if (result.more) { more = true; scheduleBackOfficeSync(config); }
           if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields) break;
           // A whole listing from before what this computer holds: the server went back (a restored
@@ -247,7 +244,6 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
       // Project records that came or changed: the projects here take them (and a project's own record is made).
       if (staged || pulled || before.cursor !== store.syncState(scope, actor).cursor) void syncProjectRecords(config).catch(() => undefined);
       retryDelay.delete(config.configPath ?? "default");
-      if (supportsNativeLinks) scheduleNativeLinkSync(config,store,scope,actor);
       // Tasks: their parts, arrivals and what moves into the firm's directory (task-records.ts).
       void syncTaskRecords(config, { complete: !more }).catch(error => console.warn("[tasks] Task sync failed", error instanceof Error ? error.message : "unknown error"));
       // Calendar entries: the same, without parts (calendar/records.ts).

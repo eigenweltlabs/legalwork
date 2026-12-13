@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { CalendarItem } from "@legalwork/types/calendar";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { ensureProjectId } from "../project-store.js";
 import { PROJECT_SYNC_SCHEMA } from "../project-sync-store.js";
+import type { SqliteHandle } from "../runtime-db.js";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { backOfficeTestConfig } from "../back-office/config.test-support.js";
+import { closeBackOfficeStoreForTests } from "../back-office/store.js";
 import { fakeFirm, FIRM_ORG, type Computer } from "../task-records.test-support.js";
 import { itemCalendar } from "./ical.js";
 import { syncCalendarRecords } from "./records.js";
@@ -203,5 +207,57 @@ describe("calendar entries of the old calendar tables", () => {
     expect(count()).toBe(4);
     expect(db.get("SELECT COUNT(1) AS n FROM calendar_record_migration")?.n).toBe(4);
     expect(db.get("SELECT COUNT(1) AS n FROM calendar_firm_copies")?.n).toBe(4);
+  });
+});
+
+describe("deadline links of the old link table", () => {
+  const link = (db: SqliteHandle, account: string, sourceId: string, recordId: string, stamp: string | null, present = 1) => db.run(
+    "INSERT INTO native_directory_links(account,kind,sourceId,projectKey,recordId,present,stamp) VALUES(?,'deadline',?,?,?,?,?)", [account, sourceId, WS, recordId, present, stamp]);
+
+  test("on this computer every one goes into the link fields once; a link to a type without a field stays behind", async () => {
+    const root = await mkdtemp(join(tmpdir(), "legalwork-deadline-link-migration-"));
+    const config = backOfficeTestConfig(root);
+    cleanups.push(async () => { await closeBackOfficeStoreForTests(config); await rm(root, { recursive: true, force: true }); });
+    const calendar = await calendarStore(config), db = calendar.records.db;
+    expect(calendar.scope).toBe("local");
+    const record = (objectId: string, name: string) => calendar.records.saveRecord("local", calendar.tasks.directoryActor, { objectId, revision: 0, values: { name } }).id;
+    const matter = record("matters", "Acme ./. Beta"), company = record("companies", "Beta GmbH"), fee = record("feeAgreements", "Pauschale");
+    const deadline = calendar.create(WS, { title: "Klageerwiderung", start: "2026-12-20" });
+    for (const id of [matter, company, fee]) link(db, "local", deadline.id, id, null);
+    link(db, "local", deadline.id, randomUUID(), null, 0);
+    expect(calendar.migrateLinks()).toBe(1);
+    const values = () => calendar.records.raw("local", deadline.id)?.values;
+    expect(values()).toMatchObject({ matters: [matter], companies: [company], name: "Klageerwiderung", day: "2026-12-20" });
+    expect(Object.values(values() ?? {}).flat()).not.toContain(fee);
+    // Unlinked since: a second run changes nothing, and the old rows stay.
+    calendar.linkRecords(deadline.id, [], [matter]);
+    const revision = calendar.records.raw("local", deadline.id)?.revision;
+    expect(calendar.migrateLinks()).toBe(0);
+    expect(calendar.records.raw("local", deadline.id)).toMatchObject({ revision, values: { matters: [], companies: [company] } });
+    expect(db.get("SELECT COUNT(1) AS n FROM native_directory_links WHERE kind = 'deadline'")?.n).toBe(4);
+  });
+
+  test("in the firm's directory only the links never sent; the firm carries over the others", async () => {
+    const { firm, computer, sync } = await calendarFirm();
+    const matter = randomUUID(), person = randomUUID();
+    firm.write(matter, "matters", { name: "Acme ./. Beta" });
+    firm.write(person, "people", { name: "Erika Muster" });
+    const anna = await computer("user_anna");
+    await sync(anna);
+    const calendar = await calendarStore(anna.config), db = calendar.records.db;
+    const deadline = calendar.create(WS, { title: "Klageerwiderung", start: "2026-12-20" });
+    await sync(anna);
+    const principal = String(calendar.records.connectedPrincipalKey());
+    link(db, principal, deadline.id, matter, "unsent-stamp");
+    link(db, principal, deadline.id, person, null);
+    link(db, "local", deadline.id, person, null);
+    await sync(anna);
+    expect(calendar.records.raw(FIRM_ORG, deadline.id)?.values.matters).toEqual([matter]);
+    await sync(anna);
+    expect(firm.records.get(deadline.id)?.values.matters).toEqual([matter]);
+    expect(firm.records.get(deadline.id)?.values.people ?? []).toEqual([]);
+    const revision = firm.records.get(deadline.id)?.revision;
+    await sync(anna);
+    expect(firm.records.get(deadline.id)?.revision).toBe(revision);
   });
 });

@@ -1716,7 +1716,6 @@ export class BackOfficeStore {
           try { this.transaction(() => hook(this, scope)); } catch (error) { console.warn("[back-office] Keeping content before suspending failed", error instanceof Error ? error.message : "unknown error"); }
         }
       }
-      this.db.run("DELETE FROM native_directory_links WHERE stamp IS NULL AND account=(SELECT json_extract(data,'$.principalKey') FROM bo_replicas WHERE scope=?)",[scope]);
       const modelRow = this.db.get("SELECT data FROM bo_models WHERE scope=?", [scope]);
       if (!modelRow && !this.db.get("SELECT id FROM bo_records WHERE scope=? LIMIT 1", [scope]) && !this.db.get("SELECT id FROM bo_views WHERE scope=? LIMIT 1", [scope]) && !this.db.get("SELECT id FROM bo_files WHERE scope=? LIMIT 1", [scope])) {
         // A reconnect can enable sync before a new model arrives. The first

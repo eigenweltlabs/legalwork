@@ -8,8 +8,9 @@ const running = new Map<string, Promise<void>>();
 /**
  * After a record sync (calendar entries are records, calendar/store.ts): the
  * firm's entries kept here and this computer's own go into the firm's
- * directory, refused changes become conflicts to decide, iCal files not on
- * this computer yet come down. One run at a time per computer.
+ * directory, deadline links of the old link table go into their fields,
+ * refused changes become conflicts to decide, iCal files not on this
+ * computer yet come down. One run at a time per computer.
  */
 export function syncCalendarRecords(config: ServerConfig, options: { complete?: boolean } = {}): Promise<void> {
   const key = config.configPath ?? "default";
@@ -24,7 +25,7 @@ async function syncNow(config: ServerConfig, complete: boolean): Promise<void> {
   const store = await calendarStore(config);
   if (store.scope === "local") return;
   // An entry the firm did not deliver is given up only after a whole read.
-  const moved = store.rejoinHeld(complete && store.records.rebaseState(store.scope) === null) + store.adoptLocal();
+  const moved = store.rejoinHeld(complete && store.records.rebaseState(store.scope) === null) + store.adoptLocal() + store.migrateLinks();
   store.noteRefusals();
   for (const file of store.missingIcalFiles()) {
     await loadAttachedFile(config, store.scope, file).catch((error: unknown) =>

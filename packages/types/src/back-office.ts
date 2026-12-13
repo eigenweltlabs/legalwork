@@ -383,6 +383,13 @@ export const backOfficeFirmOnlyFields = (objectId: string, fields: readonly stri
 /** Task fields no Back Office edit changes: the firm's, the origin and the last run on a computer (the Tasks screen's). */
 export const BACK_OFFICE_TASK_SCREEN_FIELDS: readonly string[] = [...(BACK_OFFICE_FIRM_ONLY_FIELDS.tasks ?? []), "origin", "lastLocalRunAt"];
 /**
+ * Calendar entry fields no Back Office edit changes: what the Calendar writes (its day, kind,
+ * project, sources, calculation and iCal). Title, description, status, start, end, time zone,
+ * assignee, tasks, reminders and the links are changed through the calendar store.
+ */
+export const BACK_OFFICE_CALENDAR_SCREEN_FIELDS: readonly string[] = ["kind", "day", "verified", "project", "attachmentPaths", "provenance",
+  "provenanceSource", "overrideReason", "calculation", "uid", "ical", "icalFile"];
+/**
  * A task's links to other records: its relation fields with several values (Matters, Clients,
  * People, Organisations and those a firm adds), not its assignee, project or tasks.
  */
@@ -1323,12 +1330,9 @@ export function backOfficeProjectContext(
   };
 }
 
-/**
- * Storage junctions are managed through relationship controls, not record tables. Calendar
- * entries stay hidden until the version that ships them (template 11).
- */
+/** Storage junctions are managed through relationship controls, not record tables. */
 export function isInternalBackOfficeObject(id: string) {
-  return id === "projectLinks" || id === "calendarEntries";
+  return id === "projectLinks";
 }
 
 export function validateBackOfficeView(

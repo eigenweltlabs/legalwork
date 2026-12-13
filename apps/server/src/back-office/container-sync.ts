@@ -41,7 +41,7 @@ export async function pullContainers(
   inbox: SyncInbox,
   translate: (record: BackOfficeRecord) => void,
   signal?: AbortSignal,
-): Promise<{ snapshot: BackOfficeSnapshot; containers: BackOfficeContainerUpdate; changed: boolean; nativeLinks: boolean; behind: boolean }> {
+): Promise<{ snapshot: BackOfficeSnapshot; containers: BackOfficeContainerUpdate; changed: boolean; behind: boolean }> {
   const reset = new Set<string>(), removed = new Map<string, string>();
   let accepted: string[] = [], conflicts: BackOfficeSnapshot["conflicts"] = [], changed = false, behind = false, full = !held.length;
   for (let first = true; ; first = false) {
@@ -94,7 +94,6 @@ export async function pullContainers(
       snapshot: { protocol: BACK_OFFICE_PROTOCOL, orderedListFields: page.orderedListFields, model: page.model, views: page.views, records: [], cursor, accepted, conflicts },
       containers: { held, reset, removed: new Set(removed.keys()), full },
       changed,
-      nativeLinks: page.nativeLinks === true,
       behind,
     };
   }

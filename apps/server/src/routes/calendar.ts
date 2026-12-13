@@ -1,4 +1,4 @@
-import { prepareFormLinks } from "../back-office/native-links.js";
+import { formLinkChanges } from "../back-office/task-links.js";
 import { calculationScript, runPythonCalculation } from "../calculations/python-runner.js";
 import type { DocumentPreparation } from "../document-preparation/service.js";
 import type { ApprovalRequest } from "../types.js";
@@ -104,10 +104,8 @@ export function registerCalendarRoutes(options: {
     const { calculationId, backOfficeLinks, id, ...input } = await body(ctx);
     await validateCalendarLinks(workspace, CalendarCreateSchema.parse(input), undefined, options.getSession);
     if (Array.isArray(input.taskIds)) { const tasks = await datedTasks(config, workspace.id); if (input.taskIds.some(id => !tasks.some(task => task.id === id))) throw new ApiError(400, "calendar_task_link", "Link only tasks in this project."); }
-    const links = await prepareFormLinks(config, backOfficeLinks, "deadline", workspace.id);
-    const item = (await calendarStore(config)).create(workspace.id, input, z.uuid().optional().parse(calculationId), undefined, z.uuid().optional().parse(id), links?.write);
-    links?.committed();
-    return { item };
+    const store = await calendarStore(config), links = await formLinkChanges(config, backOfficeLinks, store.scope, "calendarEntries");
+    return { item: store.create(workspace.id, input, z.uuid().optional().parse(calculationId), undefined, z.uuid().optional().parse(id), links) };
   });
   route("POST", "/import", async (ctx, workspace) => {
     const input = z.strictObject({ ical: z.string(), source: z.string().max(4000).default(""), timeZone: z.string().default("Europe/Berlin"), revisions: z.record(z.string(), z.number().int()).default({}) }).parse(await body(ctx));
@@ -136,10 +134,8 @@ export function registerCalendarRoutes(options: {
     const { backOfficeLinks, ...input } = await body(ctx);
     await validateCalendarLinks(workspace, CalendarPatchSchema.parse(input), (await calendarStore(config)).get(workspace.id, ctx.params.item), options.getSession);
     if (Array.isArray(input.taskIds)) { const tasks = await datedTasks(config, workspace.id); if (input.taskIds.some(id => !tasks.some(task => task.id === id))) throw new ApiError(400, "calendar_task_link", "Link only tasks in this project."); }
-    const links = await prepareFormLinks(config, backOfficeLinks, "deadline", workspace.id);
-    const item = (await calendarStore(config)).patch(workspace.id, ctx.params.item, input, links?.write);
-    links?.committed();
-    return { item };
+    const store = await calendarStore(config), links = await formLinkChanges(config, backOfficeLinks, store.scope, "calendarEntries");
+    return { item: store.patch(workspace.id, ctx.params.item, input, links) };
   });
   for (const restore of [false, true]) route("POST", `/:item/${restore ? "restore" : "delete"}`, async (ctx, workspace) => {
     const { revision } = z.strictObject({ revision: z.number().int().nonnegative() }).parse(await body(ctx)); return { item: (await calendarStore(config)).remove(workspace.id, ctx.params.item, revision, restore) };
