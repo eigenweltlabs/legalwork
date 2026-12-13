@@ -23,7 +23,7 @@ const actor = (userId: string): BackOfficeActor => ({ userId, model: false, edit
 
 test("tasks come with template 10, calendar entries with 11", () => {
   const ids = (version: number) => defaultBackOfficeModel(version).objects.map(item => item.id).filter(id => id === "tasks" || id === "calendarEntries");
-  expect(BACK_OFFICE_TEMPLATE).toBe(12);
+  expect(BACK_OFFICE_TEMPLATE).toBe(13);
   expect(ids(9)).toEqual([]);
   expect(ids(BACK_OFFICE_TEMPLATE)).toEqual(["tasks", "calendarEntries"]);
   expect(ids(10)).toEqual(["tasks"]);
@@ -44,7 +44,7 @@ test("tasks come with template 10, calendar entries with 11", () => {
 
 test("a task or calendar entry is in its project's container, without one in the core", () => {
   const project = crypto.randomUUID();
-  expect(BACK_OFFICE_PLACED_TYPES).toEqual(["projects", "tasks", "calendarEntries", "notes", "reviews", "reviewRuns"]);
+  expect(BACK_OFFICE_PLACED_TYPES).toEqual(["projects", "tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"]);
   for (const objectId of ["tasks", "calendarEntries"]) {
     expect(backOfficeRecordContainer(record(objectId, { name: "In it", project: project.toUpperCase() }))).toBe(`project:${project}`);
     expect(backOfficeRecordContainer(record(objectId, { name: "Without" }))).toBe("core");
@@ -155,4 +155,40 @@ test("a Tabular Review's stored status and its readable option, both ways; an un
   expect(["draft", "needs_review", "interrupted"].map(backOfficeReviewStatusLabel)).toEqual(["Draft", "Needs review", "Interrupted"]);
   expect(["Draft", "Needs review", "Interrupted"].map(backOfficeReviewStatusOf)).toEqual(["draft", "needs_review", "interrupted"]);
   expect([backOfficeReviewStatusLabel("paused"), backOfficeReviewStatusOf("Paused"), backOfficeReviewStatusLabel("constructor")]).toEqual(["paused", "Paused", "constructor"]);
+});
+
+test("a folder connection (template 13): internal, in its project, its id from its connection ID, its folder by its kind, shared only when it says so", () => {
+  const project = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+  // Computed with node's SHA-1 (uuidV5 below); LegalWork's contract must give the same.
+  const vectors: [string, string][] = [["3e4c1f62-9d3a-4b8e-8f1a-2c7d5e6b9a01", "6f97dccb-6e2a-5e88-b3e2-48ae824e9eef"], ["7A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D", "56ffb12b-5cc1-5e69-b3cd-0fbb9f9d126e"]];
+  for (const [connection, id] of vectors) {
+    expect(projectItemRecordId(project, "folder", connection)).toBe(id);
+    expect(uuidV5(`${project.toLowerCase()}\nfolder\n${connection.toLowerCase()}`, PROJECT_ITEM_NAMESPACE)).toBe(id);
+  }
+  expect(defaultBackOfficeModel(12).objects.some(item => item.id === "folderConnections")).toBe(false);
+  const connections = object("folderConnections", defaultBackOfficeModel());
+  expect(connections.fields.map(field => field.id)).toEqual(["name", "project", "kind", "position", "legalStorageFolder", "remote", "shared", "connectionId"]);
+  expect(connections.fields.find(field => field.id === "kind")?.options).toEqual(["Legal storage", "Cloud storage"]);
+  expect(isInternalBackOfficeObject("folderConnections")).toBe(true);
+  const connectionId = vectors[0][0], folder = crypto.randomUUID();
+  const values = { name: "Akte", project, kind: "Legal storage", position: 0, legalStorageFolder: folder, shared: true, connectionId };
+  const item = { id: vectors[0][1], objectId: "folderConnections", values, archivedAt: null };
+  expect(backOfficeItemShapeError(item)).toBeNull();
+  expect(backOfficeItemShapeError({ ...item, values: { ...values, kind: "Cloud storage", legalStorageFolder: null, remote: "{}" } })).toBeNull();
+  const shape = (change: BackOfficeRecord["values"], id = item.id) => backOfficeItemShapeError({ ...item, id, values: { ...values, ...change } });
+  expect(shape({ project: "Akte" })).toBe("A folder connection belongs to a project.");
+  expect(shape({ connectionId: "main" })).toBe("A folder connection has no valid connection ID.");
+  expect(shape({}, crypto.randomUUID())).toBe("A folder connection's id does not match its project and connection ID.");
+  for (const wrong of [{ kind: "Local" }, { kind: null }, { legalStorageFolder: "Akte" }, { remote: "{}" }, { kind: "Cloud storage" }])
+    expect(shape(wrong)).toBe("A folder connection names one folder, in Legal storage or in a cloud storage.");
+  for (const position of [-1, 1.5, null]) expect(shape({ position })).toBe("A folder connection has its place in its project's list.");
+  validateBackOfficeValues(connections, values);
+  expect(() => validateBackOfficeValues(connections, { ...values, kind: "Local" })).toThrow("Kind");
+  // It follows its project only while it is shared; off, its owner's alone.
+  const record = (shared: boolean) => BackOfficeRecordSchema.parse({ id: item.id, objectId: "folderConnections", values: { ...values, shared }, revision: 1, schemaRevision: 1,
+    ownerId: "anna", access: "members", members: [], archivedAt: null, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() });
+  expect(backOfficeContentSharing(connections, record(true), true, null)).toEqual({ entries: [], follows: true });
+  expect(backOfficeContentSharing(connections, record(false), true, null)).toEqual({ entries: [], follows: false });
+  expect(backOfficeContentSharing(connections, record(true), false, null)).toEqual({ entries: [], follows: false });
+  expect([backOfficeRecordContainer(record(true)), backOfficeSharingFromProject(record(false))]).toEqual([`project:${project.toLowerCase()}`, true]);
 });

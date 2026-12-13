@@ -39,10 +39,10 @@ const ReviewSummarySchema = z.object({
   name: z.string().catch(""), status: z.string().catch(""), documents: z.array(z.unknown()).catch([]), columns: z.array(z.unknown()).catch([]),
 });
 
-type Item = { projectId: string; kind: BackOfficeItemKind; key: string; id: string; seq: number; bytes: number; updatedAt: Date; deletedAt: Date | null; ownerId: string; stored: string };
+type Item = { projectId: string; kind: Exclude<BackOfficeItemKind, "folder">; key: string; id: string; seq: number; bytes: number; updatedAt: Date; deletedAt: Date | null; ownerId: string; stored: string };
 type Skip = "large" | "key" | "older" | "unreadable";
 
-const kindOf = (kind: "note" | "review", key: string): BackOfficeItemKind => kind === "note" ? "note" : key.startsWith("history/") ? "run" : "review";
+const kindOf = (kind: "note" | "review", key: string): Item["kind"] => kind === "note" ? "note" : key.startsWith("history/") ? "run" : "review";
 const later = (a: Item, b: Item) => a.seq !== b.seq ? a.seq > b.seq : a.updatedAt.getTime() !== b.updatedAt.getTime() ? a.updatedAt > b.updatedAt : a.stored > b.stored;
 
 /** The id of a backfilled item's file: derived from the record, the field and the bytes, so a second run finds the same. */

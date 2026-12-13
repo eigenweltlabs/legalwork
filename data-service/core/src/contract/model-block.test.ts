@@ -29,21 +29,33 @@ test("the built-in types of templates 9 and later are named by the template that
     expect([...ids(version)].filter(id => !ids(version - 1).has(id)).every(id => BACK_OFFICE_BUILT_IN_SINCE[id] === version)).toBe(true);
 });
 
-test("an ordinary model at templates 8 to 11 upgrades to 12 exactly as before", () => {
-  // sha256 of the upgrade's result by the code before upgrades stopped at a firm's own type.
+test("an ordinary model at templates 8 to 12 upgrades to 13 exactly as before, plus folder connections", () => {
+  // sha256 of the upgrade to 12 by the code before upgrades stopped at a firm's own type (12: the model itself).
   const before: Record<number, string> = {
     8: "e2374c0c591064f1a709081f1f089f4b57b412b13009959d62922cb01c11c0fe",
     9: "af6b452a39b334f0a19ed75e2e1b9b720138674637a2c0f48f87c8d131a4f920",
     10: "927a805c690d4d5b174028283bdc86bccea0358a78114d73349c4a1c42c3d970",
     11: "b55e196ec5ee47f6970b21113e23da74178ae5c40ce29c97cc0798a6dcc354e0",
   };
-  for (const version of [8, 9, 10, 11]) {
+  const connections = defaultBackOfficeModel().objects.find(object => object.id === "folderConnections");
+  for (const version of [8, 9, 10, 11, 12]) {
     const model = ordinary(version);
     expect(backOfficeModelBlock(model)).toBeNull();
     const upgraded = upgradeBackOfficeModel(model);
-    expect(upgraded.templateVersion).toBe(12);
-    expect(createHash("sha256").update(JSON.stringify(upgraded)).digest("hex")).toBe(before[version]);
+    expect(upgraded.templateVersion).toBe(13);
+    expect(upgraded.objects.find(object => object.id === "folderConnections")).toEqual(connections);
+    const twelve = { ...upgraded, templateVersion: 12, objects: upgraded.objects.filter(object => object.id !== "folderConnections") };
+    const expected = version === 12 ? { ...model, revision: upgraded.revision } : null;
+    expect(createHash("sha256").update(JSON.stringify(twelve)).digest("hex")).toBe(expected ? createHash("sha256").update(JSON.stringify(expected)).digest("hex") : before[version]);
   }
+});
+
+test("a firm's own folder connections at template 12 hold the upgrade back at 12", () => {
+  const model = withOwn(ordinary(12), ownType("folderConnections", "Ordner"));
+  expect(upgradeBackOfficeModel(model)).toBe(model);
+  expect(backOfficeModelBlock(model)).toEqual({ objectId: "folderConnections", label: "Ordner", plural: "Ordner", templateVersion: 13 });
+  expect(builtInBackOfficeObject(model, "folderConnections")).toBeUndefined();
+  expect(builtInBackOfficeObject(model, "notes")?.id).toBe("notes");
 });
 
 test("a firm's own notes at template 11 hold the upgrade back without an error, with harmless fields or a clashing one", () => {
@@ -64,7 +76,7 @@ test("a firm's own tasks at template 9 keep the model at 9 and the firm without 
   expect(builtInBackOfficeObject(model, "projects")?.id).toBe("projects");
 });
 
-test("a firm's own calendar entries at template 8 let the upgrade reach 10, not 11; once it is gone the next upgrade reaches 12", () => {
+test("a firm's own calendar entries at template 8 let the upgrade reach 10, not 11; once it is gone the next upgrade reaches 13", () => {
   const model = withOwn(ordinary(8), ownType("calendarEntries", "Termine"));
   const ten = upgradeBackOfficeModel(model);
   expect(ten.templateVersion).toBe(10);
@@ -75,7 +87,7 @@ test("a firm's own calendar entries at template 8 let the upgrade reach 10, not 
   const deleted = { ...ten, objects: ten.objects.filter(object => object.id !== "calendarEntries") };
   expect(() => assertModelChange(ten, deleted)).not.toThrow();
   const twelve = upgradeBackOfficeModel(deleted);
-  expect(twelve.templateVersion).toBe(12);
+  expect(twelve.templateVersion).toBe(13);
   expect(builtInBackOfficeObject(twelve, "calendarEntries")?.fields.some(field => field.id === "ical")).toBe(true);
   expect(backOfficeModelBlock(twelve)).toBeNull();
 });
