@@ -124,7 +124,8 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     const alpha = detailsSchema.parse(JSON.parse(await chat.tool.legalwork_project_get_details.execute({})));
     expect(alpha).toEqual(linked);
     expect(JSON.parse(await chat.tool.legalwork_project_get_details.execute({ projectId: "unregistered" })).error).toContain("not inside");
-    expect(z.object({ records: z.array(BackOfficeRecordSchema) }).parse(JSON.parse(await crm.tool.legalwork_back_office_records.execute({ objectId: "projectLinks" }))).records).toEqual([]);
+    // The firm's own link records are no type to list (they were an empty list before the record query).
+    await expect(crm.tool.legalwork_back_office_records.execute({ objectId: "projectLinks" })).rejects.toThrow("This record type is unavailable.");
     // Targeted Assistant reads/writes use the same project access checks as other Assistant tools.
     expect((await request("/assistant/settings", { systemPromptAddition: "", resourceIds: [], projectAccess: { mode: "include", projectIds: [created.project.id] } }, "PATCH")).status).toBe(200);
     expect(JSON.parse(await assistant.tool.legalwork_assistant_project_back_office_context.execute({ projectId: second.activeId })).error).toContain("403");
