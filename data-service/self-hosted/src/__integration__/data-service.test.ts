@@ -30,7 +30,8 @@ import { resetTokens } from "../auth/data-tokens";
 import { resetUpdatesForTest } from "../updates/updater-api";
 import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
 import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http/errors";
-import { applyTriage, removeMemberFromFirmData } from "@teameigenweltlabs/data-service-core/api";
+import { applyTriage, eraseHostedCopy, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
+import { putAttachment } from "@teameigenweltlabs/data-service-core/tasks/attachment-storage";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
 const storage = vi.hoisted(() => ({ on: false, objects: new Map<string, Buffer>() }));
@@ -40,6 +41,7 @@ vi.mock("@teameigenweltlabs/data-service-core/storage/object-store", async (impo
     put: async (key: string, bytes: Buffer) => { storage.objects.set(key, Buffer.from(bytes)); },
     get: async (key: string) => storage.objects.get(key) ?? null,
     size: async (key: string) => storage.objects.get(key)?.byteLength ?? null,
+    remove: async (keys: string[]) => { for (const key of keys) storage.objects.delete(key); },
   };
   return { ...actual, objectStore: () => (storage.on ? memory : actual.objectStore()) };
 });
@@ -2453,6 +2455,144 @@ describe("Back Office access at the firm", () => {
         it("serves a task's parts to LegalWork's own client (apps/server eigenwelt-intake.ts, task-parts.fixture.ts)", async () => {
           await runFixture("./task-parts.fixture.ts");
         }, 120_000);
+
+        it("brings a task with its parts to a project's readers, takes it with the switch and brings it back (apps/server task store, task-sharing.fixture.ts)", async () => {
+          await connect("everyone");
+          await runFixture("./task-sharing.fixture.ts");
+        }, 300_000);
+
+        it("erases a moved firm's tasks with their notes, attachments and objects, of rows and of records alike, and leaves another firm's", async () => {
+          storage.on = true;
+          const [, memberToken] = await connect("everyone");
+          // A task made as a record (no row) with a note and a file, and a row of the old sync with its own.
+          const made = await saved(memberToken, create("tasks", { name: "Frist", ...values }));
+          resetIntakeRateLimits();
+          await json(await call("POST", `${parts(made.id)}/notes`, memberToken, { id: randomUUID(), body: "Notiz" }));
+          await json(await upload(memberToken, made.id), 201);
+          const row = await task({ title: "Alt" });
+          await owner("INSERT INTO intake_task_notes (org_id, task_id, author_user_id, body) VALUES ($1, $2, $3, 'Alt')", [orgId, row, member]);
+          await withServiceDatabase("test", () => putAttachment({ taskId: row, filename: "alt.txt", contentType: "text/plain", bytes: Buffer.from("alt") }));
+          // Another firm's task with both.
+          await owner("INSERT INTO data_dir_firms (org_id, name) VALUES ($1, 'Andere') ON CONFLICT DO NOTHING", [otherOrg]);
+          const other = randomUUID();
+          await owner("INSERT INTO intake_tasks (id, org_id, title) VALUES ($1, $2, 'Fremd')", [other, otherOrg]);
+          await owner("INSERT INTO intake_task_notes (org_id, task_id, author_user_id, body) VALUES ($1, $2, $3, 'Fremd')", [otherOrg, other, member]);
+          await withServiceDatabase("test", () => putAttachment({ taskId: other, filename: "fremd.txt", contentType: "text/plain", bytes: Buffer.from("fremd") }));
+          const keys = async (taskIds: string[]) => (await owner<{ key: string }>("SELECT object_key AS key FROM intake_attachments WHERE task_id = ANY($1::uuid[])", [taskIds])).map((entry) => entry.key);
+          const ours = await keys([made.id, row]);
+          expect(ours).toHaveLength(2);
+          for (const key of ours) expect(storage.objects.has(key)).toBe(true);
+
+          // As the platform erases a firm that moved (self-hosted never erases): firm_data_erasable names the firm the transaction erases, and the service may delete its legal storage audit.
+          const erasable = (body: string, grant: string) => owner(`CREATE OR REPLACE FUNCTION public.firm_data_erasable(firm text) RETURNS boolean LANGUAGE sql STABLE
+            SET search_path TO 'pg_catalog', 'pg_temp' AS $$ ${body} $$; ${grant}`);
+          await erasable("SELECT current_setting('app.erase_moved_firm', true) = firm", "GRANT DELETE ON public.dms_audit TO legalwork_service");
+          try {
+            await eraseHostedCopy(orgId);
+          } finally {
+            await erasable("SELECT false", "REVOKE DELETE ON public.dms_audit FROM legalwork_service");
+          }
+          await withServiceDatabase("test", () => processObjectDeletions());
+          expect(await owner("SELECT id FROM intake_task_notes WHERE org_id = $1 OR task_id = ANY($2::uuid[])", [orgId, [made.id, row]])).toEqual([]);
+          expect(await keys([made.id, row])).toEqual([]);
+          for (const key of ours) expect(storage.objects.has(key)).toBe(false);
+          expect(await owner("SELECT body FROM intake_task_notes WHERE org_id = $1", [otherOrg])).toEqual([{ body: "Fremd" }]);
+          const [kept] = await keys([other]);
+          expect(storage.objects.get(kept)?.toString()).toBe("fremd");
+        });
+
+        it("derives a project's task sharing again when its switch changes, it stops or starts again: who gained the tasks gets them, who lost them is told", async () => {
+          const [adminToken, memberToken] = await connect("everyone");
+          const project = randomUUID();
+          await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope, access: "org" }), 201);
+          await saved(memberToken, create("projects", { name: "Akte" }, { id: project, access: "members", sharing: { entries: [], follows: false } }));
+          const made = await saved(memberToken, create("tasks", { name: "Frist", project, ...values }));
+          expect(made.sharing).toEqual({ entries: [], follows: true });
+          const reader = computer(adminToken);
+          await reader.pull();
+          expect(reader.ids()).toContain(made.id);
+          const switched = async (tasks: boolean) => json(await call("PATCH", `/api/projects/${project}`, memberToken, { scope: { ...scope, tasks } }));
+          const sharing = async () => (await records("tasks")).get(made.id)?.sharing;
+          await switched(false);
+          expect(await sharing()).toEqual({ entries: [], follows: false });
+          expect((await reader.pull()).removed).toEqual([made.id]);
+          // Sent again: nothing to change.
+          const revision = (await records("tasks")).get(made.id)?.revision;
+          await switched(false);
+          expect((await records("tasks")).get(made.id)?.revision).toBe(revision);
+          await switched(true);
+          expect(await sharing()).toEqual({ entries: [], follows: true });
+          await reader.pull();
+          expect(reader.ids()).toContain(made.id);
+          resetIntakeRateLimits();
+          // Stopped: its owner's alone; started again with its tasks shared: the project's readers' again.
+          await json(await call("DELETE", `/api/projects/${project}`, memberToken));
+          expect(await sharing()).toEqual({ entries: [], follows: false });
+          // It goes with the project's container, which the reader no longer holds.
+          await reader.pull();
+          expect(reader.ids()).not.toContain(made.id);
+          await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope, access: "org" }));
+          expect(await sharing()).toEqual({ entries: [], follows: true });
+          await reader.pull();
+          expect(reader.records.get(made.id)?.record).toEqual((await records("tasks")).get(made.id));
+          const history = await json<{ items: { action: string; actor: { id: string } }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, memberToken));
+          expect(history.items.filter((item) => item.action === "tasks.sharing").map((item) => item.actor.id)).toEqual([member, member, member, member]);
+        });
+
+        it("reads a task from its record once tasks are records: retriage, the submission's task, triage's answer, the calendar feed and the old calendar sync's task links", async () => {
+          const [adminToken, memberToken, thirdToken] = await connect("everyone");
+          // Intake files a task from a submission; a member then edits its record.
+          const submission = randomUUID(), id = randomUUID();
+          plane.files.set(`${id}:0`, Buffer.from("%PDF-1"));
+          plane.handover = [{ id, payload: {
+            task: { id, orgId, endpointId: inbox, submissionId: submission, title: "Anfrage", description: "Bitte prüfen", dueDate: null, status: "open", priority: 1,
+              assigneeUserId: null, assignmentNote: null, workflowHubItemId: null, workflowVersion: null },
+            submission: { id: submission, channel: "email", senderEmail: "mandantin@example.test", authResults: null, rawPayload: {}, permissionDecision: "allowed",
+              permissionReason: "known sender", receivedAt: "2026-09-16T08:00:00.000Z" } },
+            files: [{ idx: 0, filename: "brief.pdf", contentType: "application/pdf", size: 6 }] }];
+          await pollOnce();
+          const filed = (await records("tasks")).get(id);
+          if (!filed) throw new Error("Intake filed no record.");
+          await saved(memberToken, edit(filed, { values: { name: "Kündigung prüfen", description: "Frist beachten", status: "In progress", dueDate: "2026-10-01" } }));
+          expect(await withServiceDatabase("test", () => taskForRetriage(orgId, submission))).toEqual({ id, title: "Kündigung prüfen", description: "Frist beachten", attachmentFilenames: ["brief.pdf"] });
+          const wire = { id, title: "Kündigung prüfen", description: "Frist beachten", status: "in_progress", dueDate: "2026-10-01T00:00:00", submissionId: submission, endpointId: inbox };
+          expect(await withServiceDatabase("test", () => taskOfSubmission(orgId, submission))).toMatchObject(wire);
+          expect(await withServiceDatabase("test", () => applyTriage(orgId, id, { assigneeUserId: third, note: "Arbeitsrecht", workflowHubItemId: null, workflowVersion: null })))
+            .toMatchObject({ ...wire, assigneeUserId: third, assigneeName: "Tim Third", assignmentNote: "Arbeitsrecht" });
+
+          // A task made as a record, with a due date, in a project the admin reads: in the admin's feed, not in the third's.
+          const project = randomUUID();
+          await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope, access: "members", members: [{ userId: admin, role: "viewer" }] }), 201);
+          await saved(memberToken, create("projects", { name: "Akte" }, { id: project, access: "members", sharing: { entries: [], follows: false } }));
+          const due = await saved(memberToken, create("tasks", { name: "Schriftsatz", dueDate: "2026-11-02", project, ...values }));
+          resetIntakeRateLimits();
+          const feed = async (bearer: string) => {
+            const { token: link } = await json<{ token: string }>(await call("POST", "/api/calendar/feeds", bearer, { projectId: null }), 201);
+            return (await call("GET", `/api/calendar/feed/${link}`)).text();
+          };
+          const ours = await feed(adminToken);
+          expect(ours).toContain(`task-${due.id}@legalwork`);
+          expect(ours).toContain("Schriftsatz");
+          expect(ours).toContain(`task-${id}@legalwork`);
+          expect(await feed(thirdToken)).not.toContain(`task-${due.id}@legalwork`);
+          // The old calendar sync keeps a deadline's link to a task of the project that exists only as a record.
+          const entry = { id: randomUUID(), uid: "frist@legalwork.test", projectId: project, title: "Frist", description: "", start: "2026-11-02", end: null, kind: "deadline", status: "active",
+            timeZone: "Europe/Berlin", assigneeUserId: null, taskIds: [due.id, randomUUID()], attachmentPaths: [], sessionIds: [], reminders: [], verified: true, revision: 0,
+            provenance: { kind: "manual", source: "", reason: "" }, createdAt: now, updatedAt: now, deletedAt: null,
+            ical: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:frist@legalwork.test\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20261102\r\nSUMMARY:Frist\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n" };
+          const synced = await json<{ items: { taskIds: string[] }[] }>(await call("POST", `/api/projects/${project}/calendar`, memberToken, { items: [{ data: entry, baseRevision: 0 }] }));
+          expect(synced.items.map((item) => item.taskIds)).toEqual([[due.id]]);
+        });
+
+        it("takes and serves no task links once the model has tasks: they are the record's fields; a deadline's links stay", async () => {
+          const [, memberToken] = await connect("everyone");
+          const client = await saved(memberToken, create("clients", { name: "Mandantin" }));
+          const made = await saved(memberToken, create("tasks", { name: "Frist", ...values }));
+          await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id, present) VALUES ($1, 'task', $2, '', $3, true)", [orgId, made.id, client.id]);
+          const linked = await json<{ links: unknown[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken,
+            { changes: [{ kind: "task", sourceId: made.id, projectKey: "", recordId: client.id, stamp: randomUUID(), present: true }] }));
+          expect(linked).toEqual({ links: [], accepted: [] });
+        });
       });
     });
 
