@@ -2065,8 +2065,7 @@ export function readableBackOfficeHistory(options: {
   const models = new Map<number, BackOfficeModel>();
   const result: BackOfficeHistoryItem[] = [];
   // A time entry's version is read under its project then: its hidden key's (historyRecord), else the signed
-  // time state's of its revision; one of an entry with time states but none of that revision (or a disputed
-  // one) is never shown. Its values stay as signed.
+  // time state's at or below its revision; one whose states there disagree is never shown. Its values stay as signed.
   const timeProjects = historyTimeProjects(options.entries);
   const unknownProject = new WeakSet<HistoryRecord>(), versionProject = new WeakMap<HistoryRecord, string>();
   const versionRecord = (value: AuditJson | null) => {
@@ -2076,11 +2075,12 @@ export function readableBackOfficeHistory(options: {
     const data = BackOfficeStoredRecordSchema.safeParse(value).success ? value
       : value && !Array.isArray(value) && typeof value === "object" ? value.data : null;
     if (data && !Array.isArray(data) && typeof data === "object" && "timesheet" in data) return record;
-    if (!revisions.has(record.revision)) {
-      if (record.revision >= Math.min(...revisions.keys())) unknownProject.add(record);
-      return record;
-    }
-    const project = revisions.get(record.revision);
+    // The latest state at or below the version's revision: a state's revision is the record's when it was
+    // written, and a write that leaves the state (a sharing change) leaves the project. None: older than
+    // the entry's first state (an imported entry's), read by its values.
+    const at = Math.max(...[...revisions.keys()].filter(revision => revision <= record.revision));
+    if (at === -Infinity) return record;
+    const project = revisions.get(at);
     if (project === undefined) unknownProject.add(record);
     else if (project) versionProject.set(record, project);
     return record;
