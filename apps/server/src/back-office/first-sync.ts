@@ -12,17 +12,17 @@ import { readableRecordsById, readableRecordsOf } from "./record-query.js";
 // Timesheet projections are local read models. The authoritative workflow owns sharing.
 // Tasks and calendar entries move to the firm with their own stores (PROJECT_CONTENT_TYPES).
 // Records from another system (an `external:` source) are never published: the firm builds its own.
-// Nor is a type the firm takes from another system: this computer's own records of it stay here.
+// Nor is a type the firm (the one parameter: its scope) takes from another system: this computer's own records of it stay here.
 const ordinary = " NOT EXISTS (SELECT 1 FROM bo_timesheets time WHERE time.scope=r.scope AND time.id=r.id)" +
   ` AND r.object_id NOT IN (${PROJECT_CONTENT_TYPES.map(id => `'${id}'`).join(",")})` +
   " AND COALESCE(substr(json_extract(r.data,'$.sourceId'),1,9),'')<>'external:'" +
-  " AND NOT EXISTS (SELECT 1 FROM bo_models m, json_each(m.data,'$.objects') o WHERE m.scope<>'local'" +
+  " AND NOT EXISTS (SELECT 1 FROM bo_models m, json_each(m.data,'$.objects') o WHERE m.scope=?" +
   " AND json_extract(o.value,'$.id')=r.object_id AND json_extract(o.value,'$.external') IS NOT NULL)";
 const unknownSource = " FROM bo_records r LEFT JOIN bo_first_sync s ON s.id=r.id WHERE r.scope='local' AND s.id IS NULL AND" + ordinary;
 const ownedSource = " FROM bo_first_sync s JOIN bo_records r ON r.scope='local' AND r.id=s.id WHERE s.principal=? AND (s.staged IS NULL OR s.staged<>json_extract(r.data,'$.revision')) AND" + ordinary;
 
-export function unknownRecords(store: BackOfficeStore) {
-  return store.db.all("SELECT r.id,json_extract(r.data,'$.revision') AS revision" + unknownSource + " ORDER BY r.id");
+export function unknownRecords(store: BackOfficeStore, scope: string) {
+  return store.db.all("SELECT r.id,json_extract(r.data,'$.revision') AS revision" + unknownSource + " ORDER BY r.id", [scope]);
 }
 
 // A presentation-only overlay on this device. These rows are not firm records or picker options.
@@ -35,7 +35,7 @@ export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: B
   const candidates = store.db.all(`SELECT r.data, s.principal FROM bo_records r LEFT JOIN bo_first_sync s ON s.id=r.id
     WHERE ${ordinary} AND r.scope='local' AND r.object_id=? AND (json_extract(r.data,'$.archivedAt') IS NOT NULL)=?
       AND (s.id IS NULL OR (s.principal=? AND s.staged IS NULL))
-      AND NOT EXISTS (SELECT 1 FROM bo_records t WHERE t.scope=? AND t.id=r.id)`, [objectId, Number(archived), actor.principalKey, scope]);
+      AND NOT EXISTS (SELECT 1 FROM bo_records t WHERE t.scope=? AND t.id=r.id)`, [scope, objectId, Number(archived), actor.principalKey, scope]);
   const readable = (record: BackOfficeRecord, principal: unknown) =>
     visibleBackOfficeRecord(record.ownerId === "local" && principal === actor.principalKey ? { ...record, ownerId: actor.userId } : record, actor);
   return candidates.flatMap(row => {
@@ -161,12 +161,12 @@ export function editLocalCopy(store: BackOfficeStore, scope: string, actor: Back
     }
   }, { actor, action: "record.write" });
 }
-export function firstSyncStatus(store: BackOfficeStore, actor: BackOfficeActor) {
-  const unknown = unknownRecords(store);
+export function firstSyncStatus(store: BackOfficeStore, scope: string, actor: BackOfficeActor) {
+  const unknown = unknownRecords(store, scope);
   return {
     unassigned: unknown.length,
     selection: unknown.length ? createHash("sha256").update(JSON.stringify(unknown)).digest("hex") : null,
-    waiting: Number(store.db.get("SELECT count(*) AS n" + ownedSource, [actor.principalKey!])?.n ?? 0),
+    waiting: Number(store.db.get("SELECT count(*) AS n" + ownedSource, [actor.principalKey!, scope])?.n ?? 0),
   };
 }
 
@@ -174,9 +174,9 @@ export function assignLocalRecords(store: BackOfficeStore, scope: string, actor:
   store.transaction(() => {
     store.requireAccount(scope, actor);
     if (!actor.edit || !actor.principalKey) throw new ApiError(403, "back_office_forbidden", "Directory editor access is required.");
-    if (firstSyncStatus(store, actor).selection !== selection)
+    if (firstSyncStatus(store, scope, actor).selection !== selection)
       throw new ApiError(409, "back_office_records_changed", "The records on this computer changed. Review them again.");
-    store.db.run("INSERT INTO bo_first_sync(id,principal) SELECT r.id,?" + unknownSource, [actor.principalKey]);
+    store.db.run("INSERT INTO bo_first_sync(id,principal) SELECT r.id,?" + unknownSource, [actor.principalKey, scope]);
   }, { actor, action: "directory.assign" });
 }
 
@@ -218,7 +218,7 @@ function fingerprints(record: BackOfficeRecord): Record<string,string> {
 // Pull the firm snapshot before choosing new rows. Store the queue and its receipts in
 // one SQLite transaction so a restart can only resend the original operation IDs.
 export function stageFirstSync(store: BackOfficeStore, scope: string, actor: BackOfficeActor, sharedProjects: Set<string>) {
-  if (!actor.edit || !actor.principalKey || !store.db.get("SELECT 1" + ownedSource + " LIMIT 1", [actor.principalKey])) return false;
+  if (!actor.edit || !actor.principalKey || !store.db.get("SELECT 1" + ownedSource + " LIMIT 1", [actor.principalKey, scope])) return false;
   return store.transaction(() => {
     store.requireAccount(scope, actor);
     const principal = actor.principalKey!;
@@ -229,7 +229,7 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
     const identicalModels = JSON.stringify(local.objects) === JSON.stringify(team.objects);
     let model = team;
     const known = new Set(store.db.all("SELECT id FROM bo_records WHERE scope=?", [scope]).map(row => String(row.id)));
-    for (const row of store.db.all("SELECT r.data,s.staged,s.baseline,s.operation" + ownedSource, [principal])) {
+    for (const row of store.db.all("SELECT r.data,s.staged,s.baseline,s.operation" + ownedSource, [principal, scope])) {
       const record = BackOfficeRecordSchema.parse(JSON.parse(String(row.data)));
       if (row.operation) continue;
       const remote = known.has(record.id) ? store.raw(scope, record.id) : null;

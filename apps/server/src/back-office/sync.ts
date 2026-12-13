@@ -325,8 +325,8 @@ const publishPlans = new Map<string, { principal: string; selection: string | nu
 export async function previewBackOfficePublish(config: ServerConfig) {
   const { scope, actor } = await backOfficeAccess(config, true), store = await backOfficeStore(config);
   store.requireAccount(scope, actor);
-  const { selection } = firstSyncStatus(store, actor);
-  const records = unknownRecords(store).map(row => store.raw("local", String(row.id))!);
+  const { selection } = firstSyncStatus(store, scope, actor);
+  const records = unknownRecords(store, scope).map(row => store.raw("local", String(row.id))!);
   // Names the team already has, per type of a record to publish (read a page at a time).
   const taken = new Map(records.map(record => [record.objectId, new Set<unknown>()]));
   for (const [objectId, names] of taken) for (const other of readableRecordsOf(store, scope, actor, objectId)) names.add(other.values.name);

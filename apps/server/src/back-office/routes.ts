@@ -286,7 +286,7 @@ export function registerBackOfficeRoutes(options: {
       model: store.model(scope),
       orderedListFields: store.supportsOrderedListFields(scope),
       permissions: actor,
-      ...(scope !== "local" && actor.principalKey ? { firstSync: { ...firstSyncStatus(store, actor), firm: (await readEigenweltConnection(options.config)).account?.orgName ?? scope } } : {}),
+      ...(scope !== "local" && actor.principalKey ? { firstSync: { ...firstSyncStatus(store, scope, actor), firm: (await readEigenweltConnection(options.config)).account?.orgName ?? scope } } : {}),
       views: store.views(scope),
       sync: store.syncState(scope, actor),
       // This computer's own types LegalWork gave a new ID, whichever directory is open (docs/back-office.md).

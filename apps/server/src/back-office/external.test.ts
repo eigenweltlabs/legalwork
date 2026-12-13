@@ -141,7 +141,7 @@ test("records from another system in this computer's own directory are not publi
   const own = store.saveRecord("local", owner, { objectId: "matters", revision: 0, values: { name: "Eigene Akte" } });
   const indexed = store.saveRecord("local", owner, { id: externalRecordId(key, "matters", "A-1"), create: true, objectId: "matters", revision: 0,
     values: { name: "Aus dem Kanzleisystem" }, sourceId: externalSource(key, "A-1") }, undefined, undefined, { external: true });
-  const ids = unknownRecords(store).map(row => String(row.id));
+  const ids = unknownRecords(store, "firm").map(row => String(row.id));
   expect(ids).toContain(own.id);
   expect(ids).not.toContain(indexed.id);
 });
@@ -153,7 +153,7 @@ test("the first sync gives a type the firm takes from another system nothing: no
   const own = store.saveRecord("local", owner, { objectId: "matters", revision: 0, values: { name: "Eigene Akte" } });
   const note = store.saveRecord("local", owner, { objectId: "people", revision: 0, values: { name: "Erika Beispiel" } });
   // Not offered for publishing; other types are.
-  const offered = unknownRecords(store).map(row => String(row.id));
+  const offered = unknownRecords(store, "firm").map(row => String(row.id));
   expect(offered).not.toContain(own.id);
   expect(offered).toContain(note.id);
   // Even when handed over, nothing of the type is written or queued.
@@ -175,4 +175,12 @@ test("a change the firm refuses for a record from another system shows the firm'
   const message = "File number comes from Kanzleisystem. Change it there.";
   store.receive("firm", { protocol: 1, model: marked(), records: [matter], views: [], cursor: 2, accepted: [], conflicts: [{ id: queued.change.id, message }] }, owner);
   expect(store.pending("firm", 10, owner).map(entry => entry.error)).toEqual([message]);
+});
+
+test("a computer in two firms: only the firm that takes matters from another system goes without this computer's own", async () => {
+  const store = await firm([]);
+  store.receive("other", { protocol: 1, model: defaultBackOfficeModel(), records: [], views: [], cursor: 1, accepted: [], conflicts: [] }, owner);
+  const own = store.saveRecord("local", owner, { objectId: "matters", revision: 0, values: { name: "Eigene Akte" } });
+  expect(unknownRecords(store, "other").map(row => String(row.id))).toContain(own.id);
+  expect(unknownRecords(store, "firm").map(row => String(row.id))).not.toContain(own.id);
 });
