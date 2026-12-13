@@ -30,7 +30,7 @@ import { resetTokens } from "../auth/data-tokens";
 import { resetUpdatesForTest } from "../updates/updater-api";
 import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
 import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http/errors";
-import { removeMemberFromFirmData } from "@teameigenweltlabs/data-service-core/api";
+import { applyTriage, removeMemberFromFirmData } from "@teameigenweltlabs/data-service-core/api";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
 const storage = vi.hoisted(() => ({ on: false, objects: new Map<string, Buffer>() }));
@@ -345,7 +345,7 @@ describe("a firm's own data service", () => {
     plane.revocations = [{ userId: member, revokedBefore: new Date(Date.now() + 1000).toISOString() }];
     await pollOnce();
     expect((await call("GET", "/api/intake/tasks", memberToken)).status).toBe(401);
-    expect((await call("GET", "/api/intake/tasks", await token(admin))).status).toBe(200);
+    expect((await call("GET", "/api/intake/members", await token(admin))).status).toBe(200);
   });
 
   it("stops serving once disconnected, and connects again with its key and its data once approved", async () => {
@@ -1509,7 +1509,6 @@ describe("Back Office access at the firm", () => {
       return found;
     };
     const share = async (id: string, sharing: Sharing) => saved(memberToken, edit(await stored(id), { sharing }, ["sharing"]));
-    const tasks = async (bearer: string) => (await json<{ tasks: { id: string }[] }>(await call("GET", "/api/intake/tasks", bearer))).tasks.map((task) => task.id);
     const files = async (bearer: string, id: string) => (await call("GET", `/api/projects/${id}/files`, bearer)).status;
 
     // A project at the firm, then its record (made by its owner's computer): the record takes the project's sharing.
@@ -1517,7 +1516,7 @@ describe("Back Office access at the firm", () => {
     await json(await call("POST", "/api/projects", memberToken, { id, name: "Akte Meyer", scope, access: "members", members: [{ userId: admin, role: "manager" }] }), 201);
     const made = await saved(memberToken, create("projects", { name: "Akte Meyer" }, { id, access: "members", sharing: { entries: [], follows: false } }));
     expect(made.sharing).toEqual({ entries: [{ kind: "user", id: admin, role: "manage" }], follows: false });
-    const task = (await json<{ task: { id: string } }>(await call("POST", "/api/intake/tasks", memberToken, { title: "Frist prüfen", projectId: id }), 201)).task.id;
+    const task = (await saved(memberToken, create("tasks", { name: "Frist prüfen", project: id, status: "Open", priority: "No priority", origin: "Desktop" }))).id;
     resetIntakeRateLimits();
 
     // Shared through the project route (as every LegalWork version shares): the record follows, with the role.
@@ -1538,7 +1537,7 @@ describe("Back Office access at the firm", () => {
     await share(id, { entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: third, role: "edit" }], follows: false });
     expect(await permission(thirdToken, id)).toBe("editor");
     expect(await files(thirdToken, id)).toBe(200);
-    expect(await tasks(thirdToken)).toContain(task);
+    expect(await served(thirdToken)).toContain(task);
     await share(id, { entries: [{ kind: "firm", role: "view" }], follows: false });
     expect((await listed(memberToken)).projects.find((row) => row.id === id)).toMatchObject({ access: "org", orgRole: "viewer", members: [] });
     expect(await permission(thirdToken, id)).toBe("viewer");
@@ -1549,7 +1548,7 @@ describe("Back Office access at the firm", () => {
     expect(await permission(thirdToken, id)).toBeNull();
     expect((await listed(thirdToken, before)).hidden).toContain(id);
     expect(await files(thirdToken, id)).toBe(404);
-    expect(await tasks(thirdToken)).not.toContain(task);
+    expect(await served(thirdToken)).not.toContain(task);
     resetIntakeRateLimits();
 
     // A firm admin without access neither reads it nor changes who has it; with access (here: to view) they may.
@@ -1578,7 +1577,7 @@ describe("Back Office access at the firm", () => {
     await saved(memberToken, edit(await stored(id), { values: { matters: [matter.id] }, sharing: { entries: [], follows: true } }, ["sharing"]));
     expect(await permission(thirdToken, id)).toBe("editor");
     expect(await files(thirdToken, id)).toBe(200);
-    expect(await tasks(thirdToken)).toContain(task);
+    expect(await served(thirdToken)).toContain(task);
     expect((await listed(memberToken)).projects.find((row) => row.id === id)).toMatchObject({ access: "members", members: [] });
     // The matter restricted away from them takes the project with it; who cannot read the matter never sees it.
     const restricted = new Date().toISOString();
@@ -2298,6 +2297,162 @@ describe("Back Office access at the firm", () => {
           await client.query("SELECT set_config('app.back_office_finalize', '1', true)");
           await client.query("DELETE FROM back_office_revision_pending WHERE org_id = $1 AND transaction_id = txid_current()", [orgId]);
         })).rejects.toThrow(/requires its signed revision/);
+      });
+
+      describe("a task's parts, Intake's own writes and the old task sync", () => {
+        const parts = (taskId: string) => `/api/back-office/records/${taskId}`;
+        const upload = (bearer: string, taskId: string, id?: string) => {
+          const form = new FormData();
+          if (id) form.append("id", id);
+          form.append("files[]", new File(["Vollmacht"], "Entwurf.txt", { type: "text/plain" }));
+          return handle(new Request(`http://data.firm.test${parts(taskId)}/attachments`, { method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: form }));
+        };
+        const answer = async (response: Response) => ({ status: response.status, body: await response.text() });
+        const values = { status: "Open", priority: "No priority", origin: "Desktop" };
+
+        it("serves a task's notes, attachments and intake to who reads it, takes changes from who edits it, and writes its counts for every reader's next round", async () => {
+          const [adminToken, memberToken, thirdToken] = await connect("everyone");
+          // A task in a project the admin views and the third does not have.
+          const project = randomUUID();
+          await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope, access: "members", members: [{ userId: admin, role: "viewer" }] }), 201);
+          await saved(memberToken, create("projects", { name: "Akte" }, { id: project, access: "members", sharing: { entries: [], follows: false } }));
+          const task = await saved(memberToken, create("tasks", { name: "Frist", project, ...values }));
+          resetIntakeRateLimits();
+          // Who cannot read the task learns nothing: every route answers as for a task that does not exist.
+          const missing = randomUUID(), file = randomUUID();
+          for (const [method, path] of [["GET", "/notes"], ["POST", "/notes"], ["GET", "/attachments"], ["GET", `/attachments/${file}`], ["DELETE", `/attachments/${file}`], ["GET", "/intake"]]) {
+            const body = method === "POST" ? { id: randomUUID(), body: "Notiz" } : undefined;
+            const got = await answer(await call(method, `${parts(task.id)}${path}`, thirdToken, body));
+            expect(got.status, path).toBe(404);
+            expect(got, path).toEqual(await answer(await call(method, `${parts(missing)}${path}`, thirdToken, body)));
+          }
+          expect(await answer(await upload(thirdToken, task.id))).toEqual(await answer(await upload(thirdToken, missing)));
+          resetIntakeRateLimits();
+          // Who views it reads, and may not add or remove.
+          const viewer = computer(adminToken);
+          await viewer.pull();
+          expect(await json(await call("GET", `${parts(task.id)}/notes`, adminToken))).toEqual({ notes: [] });
+          expect(await json(await call("GET", `${parts(task.id)}/attachments`, adminToken))).toEqual({ attachments: [] });
+          expect(await json(await call("GET", `${parts(task.id)}/intake`, adminToken), 404)).toMatchObject({ code: "not_found" });
+          expect(await json(await call("POST", `${parts(task.id)}/notes`, adminToken, { id: randomUUID(), body: "Nein" }), 403)).toMatchObject({ code: "forbidden" });
+          expect((await upload(adminToken, task.id)).status).toBe(403);
+
+          // Who edits it adds a note (sent twice: one) and a file (sent twice: one); the counts are the firm's write, which the viewer's next round brings.
+          const note = { id: randomUUID(), body: "Vollmacht liegt vor.", createdAt: "2026-09-16T09:00:00.000Z" };
+          const added = await json(await call("POST", `${parts(task.id)}/notes`, memberToken, note));
+          expect(added).toEqual({ ...note, source: "member", authorUserId: member, authorName: "Max Member", authorEmail: "max@firm.test" });
+          expect(await json(await call("POST", `${parts(task.id)}/notes`, memberToken, note))).toEqual(added);
+          const attachment = randomUUID();
+          const [stored] = (await json<{ attachments: unknown[] }>(await upload(memberToken, task.id, attachment), 201)).attachments;
+          expect(stored).toMatchObject({ id: attachment, filename: "Entwurf.txt", size: 9 });
+          expect(await json(await upload(memberToken, task.id, attachment))).toEqual({ attachments: [stored] });
+          const written = (await records("tasks")).get(task.id);
+          expect(written).toMatchObject({ revision: task.revision + 2, values: { noteCount: 1, attachmentCount: 1 } });
+          expect((await viewer.pull()).records).toBe(1);
+          expect(viewer.records.get(task.id)?.record).toEqual(written);
+          const bytes = await call("GET", `${parts(task.id)}/attachments/${attachment}`, adminToken);
+          expect(bytes.status).toBe(200);
+          expect(await bytes.text()).toBe("Vollmacht");
+          expect((await call("DELETE", `${parts(task.id)}/attachments/${attachment}`, adminToken)).status).toBe(403);
+          for (let again = 0; again < 2; again++) expect(await json(await call("DELETE", `${parts(task.id)}/attachments/${attachment}`, memberToken))).toEqual({ ok: true });
+          await viewer.pull();
+          expect(viewer.records.get(task.id)?.record).toMatchObject({ values: { noteCount: 1, attachmentCount: 0 } });
+          resetIntakeRateLimits();
+          // Two notes at the same time: both counted.
+          await Promise.all(["Erste", "Zweite"].map(async (body) => json(await call("POST", `${parts(task.id)}/notes`, memberToken, { id: randomUUID(), body }))));
+          expect((await json<{ notes: unknown[] }>(await call("GET", `${parts(task.id)}/notes`, adminToken))).notes).toHaveLength(3);
+          await viewer.pull();
+          expect(viewer.records.get(task.id)?.record).toMatchObject({ values: { noteCount: 3, attachmentCount: 0 } });
+        });
+
+        it("answers LegalWork's old task sync 426 once the firm's model has tasks, and as before until then", async () => {
+          await ensureConnected();
+          await pollOnce();
+          const memberToken = await token(member);
+          // Back Office never synced: no model, the old routes as before.
+          const { id } = await json<{ id: string }>(await call("POST", "/api/intake/tasks", memberToken, { title: "Alt" }), 201);
+          expect((await json<{ tasks: { id: string }[] }>(await call("GET", "/api/intake/tasks", memberToken))).tasks.map((row) => row.id)).toEqual([id]);
+          expect((await call("PATCH", `/api/intake/tasks/${id}`, memberToken, { status: "done" })).status).toBe(200);
+          // The model has tasks: the task is a record, the old sync is refused, the members list stays.
+          await sync(memberToken);
+          expect((await records("tasks")).get(id)?.values).toMatchObject({ name: "Alt", status: "Done" });
+          const old: [string, string, unknown?][] = [["GET", "/api/intake/tasks"], ["POST", "/api/intake/tasks", { title: "Neu" }], ["GET", `/api/intake/tasks/${id}`],
+            ["PATCH", `/api/intake/tasks/${id}`, { note: "Notiz" }], ["DELETE", `/api/intake/tasks/${id}`], ["POST", `/api/intake/tasks/${id}/restore`],
+            ["POST", `/api/intake/tasks/${id}/withdraw`], ["POST", `/api/intake/tasks/${id}/attachments`, {}], ["GET", `/api/intake/tasks/${id}/attachments/${randomUUID()}`],
+            ["DELETE", `/api/intake/tasks/${id}/attachments/${randomUUID()}`]];
+          for (const [method, path, body] of old)
+            expect(await json(await call(method, path, memberToken, body), 426), `${method} ${path}`).toEqual({ code: "update_required", message: "Update LegalWork to keep syncing tasks." });
+          expect((await call("GET", "/api/intake/members", memberToken)).status).toBe(200);
+          expect((await records("tasks")).get(id)?.values.status).toBe("Done");
+        });
+
+        it("files Intake's tasks as records once its tasks are records, signed as Intake, for each address's readers; triage moves the access", async () => {
+          const [adminToken, memberToken, thirdToken] = await connect("assignee_and_admins");
+          resetIntakeRateLimits();
+          const [tim, max] = [computer(thirdToken), computer(memberToken)];
+          for (const device of [tim, max]) await device.pull();
+          const workflow = randomUUID();
+          const handover = (endpointId: string, title: string, submission: string | null): HandoverItem => {
+            const id = randomUUID();
+            plane.files.set(`${id}:0`, Buffer.from("%PDF-1"));
+            return {
+              id,
+              payload: {
+                task: { id, orgId, endpointId, submissionId: submission, title, description: "Bitte prüfen", dueDate: null, status: "open", priority: 1,
+                  assigneeUserId: third, assignmentNote: "Arbeitsrecht", workflowHubItemId: workflow, workflowVersion: 2 },
+                submission: submission === null ? null : { id: submission, channel: "email", senderEmail: "mandantin@example.test", authResults: null, rawPayload: { subject: "Anfrage" },
+                  permissionDecision: "allowed", permissionReason: "known sender", receivedAt: "2026-09-16T08:00:00.000Z" },
+              },
+              files: [{ idx: 0, filename: "brief.pdf", contentType: "application/pdf", size: 6 }],
+            };
+          };
+          const submission = randomUUID();
+          plane.handover = [handover(inbox, "Anfrage", submission), handover(walled, "Vertraulich", null)];
+          const [open, closed] = plane.handover.map((item) => item.id);
+          await pollOnce();
+          expect(plane.acknowledged).toEqual([open, closed]);
+          const tasks = await records("tasks");
+          const firm = { origin: "Intake", assignee: memberContactId(orgId, third), assignmentNote: "Arbeitsrecht", workflowHubItemId: workflow, workflowVersion: 2,
+            noteCount: 0, attachmentCount: 1, status: "Open", priority: "Urgent", description: "Bitte prüfen" };
+          expect(tasks.get(open)).toMatchObject({ ownerId: "firm:intake", values: { ...firm, name: "Anfrage", intakeEndpointId: inbox, intakeEndpointName: "Mandate inbox" },
+            sharing: { entries: [{ kind: "firm", role: "edit" }, { kind: "user", id: third, role: "edit" }], follows: false } });
+          expect(tasks.get(closed)).toMatchObject({ ownerId: "firm:intake", values: { ...firm, name: "Vertraulich", intakeEndpointId: walled, intakeEndpointName: "Vertraulich" },
+            sharing: { entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: third, role: "edit" }], follows: false } });
+          // Signed as Intake, never as a member: the task with its row, its counts after its files.
+          const history = await json<{ items: { actor: { id: string; kind: string }; action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${closed}`, adminToken));
+          expect(history.items.map((item) => [item.action, item.actor.id, item.actor.kind])).toEqual([["tasks.intake", "firm:intake", "system"], ["tasks.intake", "firm:intake", "system"]]);
+          // The assignee's computer gets both at its next round, the member's only the open one; the submission is there for its readers.
+          await tim.pull();
+          expect(tim.ids()).toEqual(expect.arrayContaining([open, closed]));
+          expect(tim.records.get(closed)?.record).toEqual(tasks.get(closed));
+          await max.pull();
+          expect(max.ids()).toContain(open);
+          expect(max.ids()).not.toContain(closed);
+          expect(await json(await call("GET", `${parts(open)}/intake`, thirdToken))).toMatchObject({ submission: { id: submission, channel: "email", rawPayload: { subject: "Anfrage" } } });
+          expect((await call("GET", `${parts(closed)}/intake`, memberToken)).status).toBe(404);
+
+          // Triage hands the confidential task to the member: their computer gets it, the third's loses it; the admins keep theirs.
+          await withServiceDatabase("test", () => applyTriage(orgId, closed, { assigneeUserId: member, note: "Familienrecht", workflowHubItemId: null, workflowVersion: null }));
+          const triaged = (await records("tasks")).get(closed);
+          expect(triaged).toMatchObject({ revision: 3, values: { assignee: memberContactId(orgId, member), assignmentNote: "Familienrecht" },
+            sharing: { entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: member, role: "edit" }], follows: false } });
+          expect(triaged?.values).not.toHaveProperty("workflowHubItemId");
+          expect((await tim.pull()).removed).toEqual([closed]);
+          await max.pull();
+          expect(max.records.get(closed)?.record).toEqual(triaged);
+          // Before the backfill ran, a filed task is a row the backfill moves.
+          await before();
+          plane.handover = [handover(inbox, "Später", null)];
+          const later = plane.handover[0].id;
+          await pollOnce();
+          expect((await records("tasks")).has(later)).toBe(false);
+          await sync(memberToken);
+          expect((await records("tasks")).get(later)).toMatchObject({ values: { name: "Später", attachmentCount: 1 } });
+        });
+
+        it("serves a task's parts to LegalWork's own client (apps/server eigenwelt-intake.ts, task-parts.fixture.ts)", async () => {
+          await runFixture("./task-parts.fixture.ts");
+        }, 120_000);
       });
     });
 
