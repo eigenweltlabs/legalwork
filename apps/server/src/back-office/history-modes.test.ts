@@ -245,4 +245,11 @@ test("erase in a firm's directory: the firm's tombstone, this computer's signed 
   expect(JSON.stringify(store.journal.evidence("firm").entries.map(entry => entry.payload))).not.toContain("Synthetic");
   expect(store.versions("firm", task.id).map(version => version.data)).toMatchObject([{ values: { name: "Erased" } }]);
   expect(store.checkIntegrity().locallyVerified).toBe(true);
+  // A tombstone, the firm's or one another computer received, is not offered for erase again.
+  expect(store.eraseRefusal("firm", firmActor, store.raw("firm", task.id) ?? task, false)?.message).toBe(BACK_OFFICE_ERASED);
+  const other = BackOfficeRecordSchema.parse({ ...tombstone, id: randomUUID(), values: { name: "Erased", project: randomUUID() } });
+  store.receive("firm", snapshot(model, [store.raw("firm", task.id) ?? task, other], 4), firmActor);
+  expect(store.eraseRefusal("firm", firmActor, store.raw("firm", other.id) ?? other, false)?.message).toBe(BACK_OFFICE_ERASED);
+  // An archived task merely named so is not a tombstone.
+  expect(store.eraseRefusal("firm", firmActor, { ...other, values: { name: "Erased", description: "Kept" } }, false)?.code).not.toBe("back_office_erased");
 });

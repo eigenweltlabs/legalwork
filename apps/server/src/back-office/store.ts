@@ -2,6 +2,7 @@ import type { SyncInbox } from "./sync-inbox.js";
 import type { DirectoryPosition } from "./paged-sync.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { dirname, join } from "node:path";
 import { prepareTimeRecordClient, validateGenericTime } from "./timesheet-data.js";
 import { isTimeMemberSource, memberSource, timeMemberContactId, timeMemberUserId } from "./time-member-identity.js";
@@ -1236,8 +1237,9 @@ export class BackOfficeStore {
    */
   eraseRefusal(scope: string, actor: BackOfficeActor, record: BackOfficeRecord, projectShared: boolean): ApiError | null {
     const model = this.model(scope);
-    // Erased stays erased; in a firm's directory the firm says so.
-    if (scope === "local" && this.journal.holdsSigned(scope, [{ kind: "directory", id: `erase:${record.id}` }]))
+    // Erased stays erased: here its signed erase says so, a firm's tombstone by its shape (backOfficeErasedRecord).
+    if ((scope === "local" && this.journal.holdsSigned(scope, [{ kind: "directory", id: `erase:${record.id}` }]))
+      || (record.archivedAt && isDeepStrictEqual(backOfficeErasedRecord(record, record.archivedAt).values, record.values)))
       return new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
     if (backOfficeHistoryMode(model, record.objectId) === "signed")
       return new ApiError(409, "back_office_erase", "Only a private record without signed history can be erased.");

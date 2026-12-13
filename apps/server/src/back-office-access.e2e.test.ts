@@ -65,6 +65,7 @@ test("an owner erases a private task here: offered only where allowed, its notes
     const erased = BackOfficeRecordSchema.parse((await json(await request(`/back-office/records/${id}/erase`, {}))).record);
     expect(erased).toMatchObject({ values: { name: "Erased" } });
     expect(erased.archivedAt).toBeTruthy();
+    expect(await json(await request(`/back-office/records/${id}/erase`))).toEqual({ erasable: false });
     expect(tasks.listNotes(id)).toEqual([]);
     expect(JSON.stringify(tasks.getTask(id))).not.toContain("Synthetic");
     const history = await json(await request(`/back-office/history/record/${id}`));
