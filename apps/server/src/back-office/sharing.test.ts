@@ -202,9 +202,72 @@ test("a new matter's project: made here in the local directory only, never twice
   expect(project).toMatchObject({ id: matterProjectId(matter.id), ownerId: owner.userId, values: { name: "Lokale Akte", matters: [matter.id], projectType: "Legal Matter" }, sharing: { entries: [], follows: true } });
   store.saveRecord("local", owner, { id: matter.id, objectId: "matters", revision: matter.revision, values: { name: "Umbenannt" } });
   expect(store.records("local", owner, "projects").map(row => row.id)).toEqual([project.id]);
-  // Archiving the matter leaves its project alone.
-  store.saveRecord("local", owner, { id: matter.id, objectId: "matters", revision: matter.revision + 1, values: {}, archived: true });
-  expect(store.records("local", owner, "projects").map(row => row.archivedAt)).toEqual([null]);
+});
+
+test("in the local directory, a matter's project takes its names and goes and comes back with it until it is opened or changed", async () => {
+  const on = (model: BackOfficeModel, createProjects = true): BackOfficeModel => ({ ...model, objects: model.objects.map(object => object.id === "matters" ? { ...object, createProjects } : object) });
+  const store = await firm([]);
+  store.saveModel("local", owner, on(store.model("local")), store.model("local").revision);
+  const matter = (name = "Untitled") => store.saveRecord("local", owner, { objectId: "matters", revision: 0, values: { name } });
+  const change = (id: string, values: BackOfficeRecord["values"], archived?: boolean) => {
+    const current = store.raw("local", id);
+    if (!current) throw new Error("missing");
+    return store.saveRecord("local", owner, { id, objectId: current.objectId, revision: current.revision, values, ...(archived === undefined ? {} : { archived }) });
+  };
+  const project = (id: string) => store.raw("local", matterProjectId(id));
+
+  // Made as "Untitled" (the app's Create), then named: the project takes each name.
+  const first = matter();
+  expect(project(first.id)?.values.name).toBe("Untitled");
+  change(first.id, { name: "Meyer ./. Schulz" });
+  expect(project(first.id)?.values.name).toBe("Meyer ./. Schulz");
+  change(first.id, { name: "Meyer ./. Schulz u. a." });
+  expect(project(first.id)?.values.name).toBe("Meyer ./. Schulz u. a.");
+  // Archived with its matter, restored with it; the name follows meanwhile.
+  change(first.id, {}, true);
+  expect(project(first.id)?.archivedAt).not.toBeNull();
+  change(first.id, { name: "Meyer" });
+  change(first.id, {}, false);
+  expect(project(first.id)).toMatchObject({ archivedAt: null, values: { name: "Meyer" } });
+
+  // Renamed by hand: it keeps its name, and stays when the matter is archived.
+  const named = matter();
+  change(matterProjectId(named.id), { name: "Eigener Name" });
+  change(named.id, { name: "Akte" });
+  expect(project(named.id)?.values.name).toBe("Eigener Name");
+  change(named.id, {}, true);
+  expect(project(named.id)?.archivedAt).toBeNull();
+
+  // Another change by hand (another matter linked): the name still follows, the archive does not.
+  const linked = matter(), other = matter("Andere");
+  change(matterProjectId(linked.id), { matters: [linked.id, other.id] });
+  change(linked.id, { name: "Verbunden" });
+  expect(project(linked.id)?.values.name).toBe("Verbunden");
+  change(linked.id, {}, true);
+  expect(project(linked.id)?.archivedAt).toBeNull();
+
+  // On this computer (opened; its record kept with the project's details): it keeps its name and stays.
+  const opened = matter();
+  store.db.run("INSERT INTO bo_project_records VALUES(?,?,?)", ["local", matterProjectId(opened.id), JSON.stringify({ fields: {}, base: {} })]);
+  change(opened.id, { name: "Geöffnet" });
+  expect(project(opened.id)?.values.name).toBe("Untitled");
+  change(opened.id, {}, true);
+  expect(project(opened.id)?.archivedAt).toBeNull();
+
+  // Archived by hand before its matter: it stays archived when the matter is restored.
+  const before = matter();
+  change(matterProjectId(before.id), {}, true);
+  await new Promise(resolve => setTimeout(resolve, 2));
+  change(before.id, {}, true);
+  change(before.id, {}, false);
+  expect(project(before.id)?.archivedAt).not.toBeNull();
+
+  // Switched off: nothing follows.
+  const off = matter();
+  store.saveModel("local", owner, on(store.model("local"), false), store.model("local").revision);
+  change(off.id, { name: "Aus" });
+  change(off.id, {}, true);
+  expect(project(off.id)).toMatchObject({ archivedAt: null, values: { name: "Untitled" } });
 });
 
 test("a link to a record the reader cannot see stays: named Restricted, kept on save, removable, never linkable anew", async () => {

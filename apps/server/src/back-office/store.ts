@@ -43,6 +43,7 @@ import {
   visibleBackOfficeRecord,
   accessRulesChanged,
   backOfficeMatterProject,
+  backOfficeMatterProjectUpdate,
   createProjectsChanged,
   backOfficeNewSharing,
   backOfficeRecordRole,
@@ -922,6 +923,11 @@ export class BackOfficeStore {
         // A new matter gets its project here only in this computer's own directory; a firm's makes it itself.
         const project = scope === "local" && !existing ? backOfficeMatterProject(model, record, matterProjectId(record.id)) : null;
         if (project && !this.raw(scope, project.id)) this.saveRecord(scope, actor, { ...project, create: true, revision: 0 });
+        // Until someone opens it (it is on this computer), it follows its matter's name and archive (backOfficeMatterProjectUpdate).
+        const automatic = scope === "local" && existing && object.id === "matters" ? this.raw(scope, matterProjectId(record.id)) : null;
+        const update = existing && automatic && backOfficeRoleAllows(this.role(scope, automatic, actor, model), "edit") && backOfficeMatterProjectUpdate(model, existing, record, automatic,
+          Boolean(this.db.get("SELECT 1 FROM bo_project_records WHERE scope=? AND id=?", [scope, automatic.id])));
+        if (automatic && update) this.saveRecord(scope, actor, { id: automatic.id, objectId: automatic.objectId, revision: automatic.revision, ...update });
         return readableBackOfficeRecord(record, object, actor);
       },
       { actor, action: "record.write" },

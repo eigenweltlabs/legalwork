@@ -103,7 +103,7 @@ test("with the switch on, a new matter gets one project record; Open project set
     expect(rule.parse(await json(await request("/back-office/objects/matters/access-rule", { revision: off.revision, createProjects: true }, "PUT"))).createProjects).toBe(true);
     expect(await projects()).toEqual([]);
 
-    // On: each new matter, saved alone or imported in one request, gets one, however often it is saved.
+    // On: each new matter, saved alone or imported in one request, gets one, however often it is saved; it takes the matter's new name.
     const matter = await save({ objectId: "matters", revision: 0, values: { name: "Acme ./. Beta" } });
     await save({ id: matter.id, objectId: "matters", revision: matter.revision, values: { name: "Acme ./. Beta GmbH" } });
     const { directoryId } = z.object({ directoryId: z.string() }).parse(await json(await request("/back-office")));
@@ -112,23 +112,27 @@ test("with the switch on, a new matter gets one project record; Open project set
     const made = await projects();
     expect(made.map(row => row.id).sort()).toEqual([matter.id, ...imported].map(matterProjectId).sort());
     expect(made.find(row => row.id === matterProjectId(matter.id))).toMatchObject({
-      values: { name: "Acme ./. Beta", matters: [matter.id], projectType: "Legal Matter" }, sharing: { entries: [], follows: true } });
+      values: { name: "Acme ./. Beta GmbH", matters: [matter.id], projectType: "Legal Matter" }, sharing: { entries: [], follows: true } });
     expect(linked.parse(await json(await request(`/back-office/linked-projects/${before.id}`))).projects).toEqual([]);
 
     // The matter lists it, not on this computer, to open.
     const projectId = matterProjectId(matter.id);
     expect(linked.parse(await json(await request(`/back-office/linked-projects/${matter.id}`)))).toEqual({
-      projects: [{ id: projectId, name: "Acme ./. Beta", workspaceId: null, canOpen: true }], work: [] });
+      projects: [{ id: projectId, name: "Acme ./. Beta GmbH", workspaceId: null, canOpen: true }], work: [] });
     // Open project: its own folder here, with the record's id, name and matter; without an account, here only.
     const opened = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/open-project", { projectId, templateLanguage: "en" })));
     const details = z.object({ projectId: z.string(), fields: z.array(z.object({ type: z.string(), value: z.unknown() })) })
       .parse(await json(await request(`/workspace/${opened.activeId}/project`)));
     expect(details.projectId).toBe(projectId);
     expect(details.fields.find(field => field.type === "backoffice")?.value).toEqual({ directoryId, recordIds: [matter.id] });
-    expect(config.workspaces.find(workspace => workspace.id === opened.activeId)?.name).toBe("Acme ./. Beta");
+    expect(config.workspaces.find(workspace => workspace.id === opened.activeId)?.name).toBe("Acme ./. Beta GmbH");
     expect((await projects()).filter(row => row.id === projectId)).toHaveLength(1);
     expect(z.object({ code: z.string() }).parse(await (await request("/workspaces/open-project", { projectId })).json()).code).toBe("project_already_here");
     expect((await request("/workspaces/open-project", { projectId: crypto.randomUUID() })).status).toBe(404);
+    // On this computer now: the matter's next name stays the matter's.
+    const renamed = await save({ id: matter.id, objectId: "matters", revision: matter.revision + 1, values: { name: "Acme ./. Beta AG" } });
+    expect(renamed.values.name).toBe("Acme ./. Beta AG");
+    expect((await projects()).find(row => row.id === projectId)?.values.name).toBe("Acme ./. Beta GmbH");
 
     // Its open tasks and coming deadlines show on the matter, each naming its project.
     (await taskStore(config)).createTask({ projectId: opened.activeId, title: "Klage prüfen", dueDate: "2099-01-02" }, { userId: null, name: null, email: null });
@@ -137,10 +141,10 @@ test("with the switch on, a new matter gets one project record; Open project set
     (await calendarStore(config)).create(opened.activeId, { title: "Berufungsfrist", kind: "deadline", start: "2099-01-01" });
     (await calendarStore(config)).create(opened.activeId, { title: "Vorbei", kind: "deadline", start: "2000-01-01" });
     expect(linked.parse(await json(await request(`/back-office/linked-projects/${matter.id}`)))).toEqual({
-      projects: [{ id: projectId, name: "Acme ./. Beta", workspaceId: opened.activeId, canOpen: false }],
+      projects: [{ id: projectId, name: "Acme ./. Beta GmbH", workspaceId: opened.activeId, canOpen: false }],
       work: [
-        { kind: "deadline", title: "Berufungsfrist", date: "2099-01-01", workspaceId: opened.activeId, project: "Acme ./. Beta" },
-        { kind: "task", title: "Klage prüfen", date: "2099-01-02", workspaceId: opened.activeId, project: "Acme ./. Beta" },
+        { kind: "deadline", title: "Berufungsfrist", date: "2099-01-01", workspaceId: opened.activeId, project: "Acme ./. Beta GmbH" },
+        { kind: "task", title: "Klage prüfen", date: "2099-01-02", workspaceId: opened.activeId, project: "Acme ./. Beta GmbH" },
       ].map(row => expect.objectContaining(row)),
     });
   } finally {
