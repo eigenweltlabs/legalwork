@@ -112,6 +112,8 @@ export async function platformBackOfficeHistory(
     if (!evidence)
       throw new Error("Back Office revision history is unavailable.");
     if (part?.recordIds.length) records = await readRecords(part.recordIds);
+    // What the records follow (a task's project), for who reads them through it.
+    const reading = [...records, ...(await accessRecords(tx, caller.orgId, model, records))];
     const items = readableBackOfficeHistory({
       entries: evidence.entries,
       model,
@@ -121,6 +123,7 @@ export async function platformBackOfficeHistory(
       target,
       projectIds,
       supportsField: options.orderedListFields === false ? supportsLegacyField : undefined,
+      followedNow: (id) => reading.some((record) => record.id === id && canReadDirectoryRecord(record, reading, actor, model)),
     });
     const heads = [evidence.head];
     if (options.export)

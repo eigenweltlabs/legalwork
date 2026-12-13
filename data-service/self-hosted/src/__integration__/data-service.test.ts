@@ -2556,6 +2556,9 @@ describe("Back Office access at the firm", () => {
           expect(reader.records.get(made.id)?.record).toEqual((await records("tasks")).get(made.id));
           const history = await json<{ items: { action: string; actor: { id: string } }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, memberToken));
           expect(history.items.filter((item) => item.action === "tasks.sharing").map((item) => item.actor.id)).toEqual([member, member, member, member]);
+          // Who reads it through its project reads its history too.
+          const theirs = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, adminToken));
+          expect(theirs.items.map((item) => item.action)).toEqual(history.items.map((item) => item.action));
         });
 
         it("never leaves an Intake task readable by no one: the project's switch, triage and a member's move", async () => {
