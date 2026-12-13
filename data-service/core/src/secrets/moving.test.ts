@@ -26,6 +26,7 @@ describe("moving secrets to a firm's data service", () => {
       { table: "hub_secrets", row: { id, org_id: orgId, hub_item_id: hubItemId, created_by_user_id: admin, allow: '"all"' }, context: { orgId, hubItemId, createdByUserId: admin } },
       { table: "org_policy_secrets", row: { org_id: orgId, ref: "openai", updated_by_user_id: admin }, context: { orgId, hubItemId: "policy:openai", createdByUserId: admin } },
       { table: "org_storage_connections", row: { id, org_id: orgId, provider: "sharepoint", created_by_user_id: admin, updated_by_user_id: admin }, context: { orgId, hubItemId: `storage:${id}`, createdByUserId: admin } },
+      { table: "back_office_external_sources", row: { org_id: orgId, source_key: id, updated_by: admin }, context: { orgId, hubItemId: `external:${id}`, createdByUserId: admin } },
     ];
     const moveKey = createMoveKey();
     expect(isMoveKey(moveKey.publicKey)).toBe(true);
