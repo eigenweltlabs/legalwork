@@ -63,6 +63,8 @@ export class FakeFirm {
   online = true;
   /** On: the part routes refuse every write with 403 (the member may not edit the task, at the firm). */
   refuseParts = false;
+  /** On: the firm is still moving its old tables into records, and answers every record sync with its 409. */
+  moving = false;
   /** The firm's policy for record sync (off: switched off, or no subscription), and its revision. */
   private syncEnabled = true;
   private policyRevision = 1;
@@ -141,16 +143,16 @@ export class FakeFirm {
     }
   }
 
-  /** Why the firm refuses a change of a project's item (null: it takes it); the firm's own messages come with its package. */
+  /** Why the firm refuses a change of a project's item (null: it takes it), in the firm's words. */
   private itemRefusal(change: BackOfficeRecord, current: BackOfficeRecord | undefined, userId: string): string | null {
     // A change sends what it changes: the record it makes is checked.
     const record = { ...change, values: { ...current?.values, ...change.values } };
     const shape = backOfficeItemShapeError(record);
     if (shape) return shape;
-    if (current && current.values.project !== record.values.project) return "An item stays in its project.";
+    if (current && current.values.project !== record.values.project) return "A note, Tabular Review or earlier run stays in its project.";
     const project = this.records.get(String(record.values.project));
     if (!project || !backOfficeRoleAllows(this.role(current ?? project, userId), "edit")) return "This project is shared with you to view only.";
-    if (record.objectId === "reviewRuns" && current && canonicalBackOfficeAudit(current.values) !== canonicalBackOfficeAudit(record.values)) return "An earlier run is kept as it was made.";
+    if (record.objectId === "reviewRuns" && current && canonicalBackOfficeAudit(current.values) !== canonicalBackOfficeAudit(record.values)) return "An earlier run is written once: only its archive changes.";
     return null;
   }
 
@@ -172,7 +174,7 @@ export class FakeFirm {
       const parsed = BackOfficeRecordSchema.parse(change.data);
       const current = this.records.get(parsed.id);
       if ((current?.revision ?? 0) !== change.baseRevision) {
-        conflicts.push({ id: change.id, message: "The record changed on another device." });
+        conflicts.push({ id: change.id, message: "The record changed on another device. Review both changes." });
         continue;
       }
       // As the real firm: only it writes the firm-only fields (a new task's are empty).
@@ -205,6 +207,7 @@ export class FakeFirm {
     if (path === "/api/back-office") {
       const body = JSON.parse(String(init?.body));
       if (body.protocol === 2) return Response.json({ code: "invalid_request", message: "Protocol 1 only." }, { status: 400 });
+      if (this.moving) return Response.json({ code: "conflict", message: "The firm is still moving its tasks, calendar, notes and Tabular Reviews into Back Office. LegalWork tries again shortly." }, { status: 409 });
       const { accepted, conflicts } = this.takeChanges(body.changes ?? [], userId);
       return Response.json({ protocol: 1, model: this.model, records: [...this.records.values()].filter((record) => this.visible(record, userId)), views: [], cursor: this.cursor, accepted, conflicts });
     }
@@ -215,7 +218,7 @@ export class FakeFirm {
       // A file is read by who reads its record, and only one the record holds.
       const record = this.records.get(body.recordId ?? "");
       const held = record && this.visible(record, userId) && Object.values(record.values).some((value) => BackOfficeFilesSchema.safeParse(value).data?.some((file) => file.id === id));
-      if (body.action === "download") return this.files.has(id) && held ? Response.json({ url: `${FIRM_URL}/files/${id}` }) : Response.json({ code: "not_found" }, { status: 404 });
+      if (body.action === "download") return this.files.has(id) && held ? Response.json({ url: `${FIRM_URL}/files/${id}` }) : Response.json({ code: "not_found", message: "The attachment is unavailable." }, { status: 404 });
       return Response.json({});
     }
     const file = path.match(/^\/files\/([^/]+)$/);
