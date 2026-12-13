@@ -3,6 +3,7 @@ import { ownTimeMember, timeMembers, timeMemberContact } from "./time-members.js
 import { acceptPrivateProposal, bookPrivateManualDraft, captureProfile, type BookingAuthority } from "../time-capture/routes.js";
 import { privateBookingRevisionSchema } from "./timesheet-schema.js";
 import { registerTimesheetRoutes } from "./timesheet-routes.js";
+import { registerExternalRoutes } from "./external.js";
 import { linkChangesSchema, taskBacklinks, taskLinkIds } from "./task-links.js";
 import { taskStore } from "../task-store.js";
 import { calendarStore } from "../calendar/store.js";
@@ -229,6 +230,8 @@ export function registerBackOfficeRoutes(options: {
     );
   };
   registerTimesheetRoutes(options.config, route, input);
+  // Records from another system: a type's source, this computer's access key, Update now, a record's details.
+  registerExternalRoutes(options.config, route, input);
   // Verifying an existing export remains available when the local database
   // cannot be opened. It does not read or mutate the Back Office store.
   addRoute(

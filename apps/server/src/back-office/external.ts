@@ -1,0 +1,470 @@
+// Records from another system on this computer (docs/back-office.md, "Records from other systems"): the
+// connector of kind `http-json`, this computer's access keys, the passes that keep the index (in this
+// computer's own directory, or through the firm's routes), a record's details with their cache, and the
+// state the type's Settings show. An access key goes only to the source it belongs to (computer runner)
+// or once to the firm (firm runner): never into a record, the model, a sync body, history, a log line,
+// a status or an error. Errors and status say only why (ExternalProblem).
+import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+import { z } from "zod";
+import { ApiError } from "../errors.js";
+import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
+import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
+import { OAuthVault, oauthVaultPath, vaultLock } from "../file-storage/oauth/vault.js";
+import type { RequestContext } from "../routes/registry.js";
+import type { ServerConfig } from "../types.js";
+import { backOfficeAccess } from "./access.js";
+import { requireBackOfficePrincipal } from "./accounts.js";
+import { backOfficeStore, type BackOfficeStore } from "./store.js";
+import { scheduleBackOfficeSync, syncBackOffice } from "./sync.js";
+import {
+  BackOfficeExternalSchema, ExternalDetailsSchema, ExternalItemSchema, ExternalPageSchema, externalOf,
+  type BackOfficeActor, type BackOfficeExternal, type BackOfficeExternalType, type BackOfficeModel, type ExternalConnector, type ExternalItem, type ExternalProblem,
+} from "./schema.js";
+
+/** Limits of a call to the source: 2 MB, 10 s, at most 1,000 pages of 500 a pass; to the firm, 200 records a request. */
+export const EXTERNAL_LIMITS = { bytes: 2 * 1024 * 1024, ms: 10_000, pages: 1000, pageSize: 500, upload: 200 };
+const PROBLEMS = ["unreachable", "refused", "invalid_answer", "too_large", "address", "timeout", "removals_held"] as const satisfies readonly ExternalProblem[];
+const ProblemSchema = z.enum(PROBLEMS);
+
+/** A call to the source that failed; its message is only the reason. */
+export class ExternalCallError extends Error {
+  constructor(readonly reason: ExternalProblem) {
+    super(reason);
+  }
+}
+
+// http:// only to the office network or this computer: private, link-local and loopback addresses.
+const office = new BlockList();
+for (const [network, prefix] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["127.0.0.0", 8], ["169.254.0.0", 16], ["100.64.0.0", 10]] satisfies [string, number][])
+  office.addSubnet(network, prefix, "ipv4");
+for (const [network, prefix] of [["::1", 128], ["fc00::", 7], ["fe80::", 10]] satisfies [string, number][]) office.addSubnet(network, prefix, "ipv6");
+async function officeAddress(hostname: string) {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  const addresses = isIP(host) ? [host] : await lookup(host, { all: true }).then(found => found.map(item => item.address), () => null);
+  if (!addresses) throw new ExternalCallError("unreachable");
+  return addresses.length > 0 && addresses.every(address => office.check(address, isIP(address) === 6 ? "ipv6" : "ipv4"));
+}
+
+/** The body, at most EXTERNAL_LIMITS.bytes. */
+async function limitedText(response: Response) {
+  if (Number(response.headers.get("content-length") ?? 0) > EXTERNAL_LIMITS.bytes) throw new ExternalCallError("too_large");
+  const reader = response.body?.getReader(), parts: Uint8Array[] = [];
+  let size = 0;
+  for (let part = await reader?.read(); part && !part.done; part = await reader?.read()) {
+    size += part.value.byteLength;
+    if (size > EXTERNAL_LIMITS.bytes) {
+      await reader?.cancel();
+      throw new ExternalCallError("too_large");
+    }
+    parts.push(part.value);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
+/**
+ * The connector of kind `http-json` (the "LegalWork record source protocol v1"): `GET {address}/{type}?q=&changedSince=&cursor=&limit=`
+ * and `GET {address}/{type}/{id}`, with the access key as a bearer token. The address is used as saved; nothing from an
+ * answer is ever called. No redirect is followed; anything but 200 (or 404 for one record) fails.
+ */
+export function httpJsonConnector(source: Pick<BackOfficeExternal, "address">, accessKey: string): ExternalConnector {
+  const call = async <T>(path: string, query: Record<string, string | undefined>, schema: z.ZodType<T>): Promise<T | null> => {
+    const url = new URL(source.address);
+    url.pathname = url.pathname.replace(/\/+$/, "") + path;
+    for (const [name, value] of Object.entries(query)) if (value !== undefined) url.searchParams.set(name, value);
+    if (url.protocol === "http:" && !(await officeAddress(url.hostname))) throw new ExternalCallError("address");
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), EXTERNAL_LIMITS.ms);
+    try {
+      const response = await fetch(url, { headers: { authorization: `Bearer ${accessKey}`, accept: "application/json" }, redirect: "manual", signal: controller.signal });
+      if (response.status === 404) return null;
+      if (response.status === 401 || response.status === 403) throw new ExternalCallError("refused");
+      if (response.status !== 200) throw new ExternalCallError("unreachable");
+      const text = await limitedText(response);
+      let parsed: unknown;
+      try { parsed = JSON.parse(text); } catch { throw new ExternalCallError("invalid_answer"); }
+      const answer = schema.safeParse(parsed);
+      if (!answer.success) throw new ExternalCallError("invalid_answer");
+      return answer.data;
+    } catch (error) {
+      if (error instanceof ExternalCallError) throw error;
+      throw new ExternalCallError(controller.signal.aborted ? "timeout" : "unreachable");
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  return {
+    async search({ type, query, changedSince, cursor, limit }) {
+      const page = await call(`/${type}`, { q: query, changedSince, cursor, limit: String(limit) }, ExternalPageSchema);
+      if (!page) throw new ExternalCallError("unreachable");
+      return page;
+    },
+    async get({ type, id }) {
+      const found = await call(`/${type}/${encodeURIComponent(id)}`, {}, ExternalDetailsSchema);
+      if (found && found.item.id !== id) throw new ExternalCallError("invalid_answer");
+      return found;
+    },
+  };
+}
+
+// This computer's access keys, by source key: a namespace of their own in the encrypted vault (as app secrets).
+const KeysSchema = z.record(z.string(), z.strictObject({ accessKey: z.string().min(1).max(4096), updatedAt: z.string() }));
+const KEYS = "external-sources";
+export function externalKeys(config: Pick<ServerConfig, "configPath">) {
+  const vault = new OAuthVault(oauthVaultPath(config));
+  const all = async () => (await vault.getEntry(KEYS, KeysSchema)) ?? {};
+  const change = (run: (keys: z.infer<typeof KeysSchema>) => void) => vaultLock(`${vault.path}:${KEYS}`, async () => {
+    const keys = await all();
+    run(keys);
+    await vault.setEntry(KEYS, KeysSchema, keys);
+  });
+  return {
+    get: async (key: string) => (await all())[key]?.accessKey ?? null,
+    set: (key: string, accessKey: string) => change(keys => { keys[key] = { accessKey, updatedAt: new Date().toISOString() }; }),
+    remove: (key: string) => change(keys => { delete keys[key]; }),
+  };
+}
+
+/** A call to the firm's routes (section C3); tests pass a fake firm. */
+export type FirmCall = (method: "GET" | "PUT" | "POST", path: string, body?: unknown) => Promise<unknown>;
+async function firmCall(config: ServerConfig, actor: BackOfficeActor): Promise<FirmCall> {
+  if (!actor.principalKey) throw new ApiError(403, "back_office_firm", "Sign in to your firm to open team records.");
+  await ensureFreshPlatformToken(config);
+  const client = requireIntakeClient(await requireBackOfficePrincipal(config, actor.principalKey));
+  return (method, path, body) => intakeRequest(client, method, path, body);
+}
+const firmReason = (error: unknown) => error instanceof ApiError ? ProblemSchema.safeParse(z.object({ reason: z.unknown() }).safeParse(error.details).data?.reason).data : undefined;
+
+export const ExternalSourceStateSchema = z.object({
+  key: z.string(), objectId: z.enum(["matters", "clients"]), system: z.string(), runner: z.enum(["computer", "firm"]), keySaved: z.boolean(),
+  lastUpdatedAt: z.string().nullable(), lastFullAt: z.string().nullable(), count: z.number().int().nonnegative(),
+  problem: z.object({ reason: ProblemSchema, at: z.string() }).nullable(), heldRemovals: z.number().int().nullable(), passActive: z.boolean(),
+});
+export type ExternalSourceState = z.infer<typeof ExternalSourceStateSchema>;
+const StartAnswerSchema = z.union([z.object({ pass: z.uuid(), full: z.boolean(), changedSince: z.string().nullable() }), z.object({ pass: z.null() })]);
+const RefreshAnswerSchema = z.object({ more: z.boolean(), source: ExternalSourceStateSchema });
+const FirmDetailsSchema = z.object({ fetchedAt: z.string(), details: ExternalDetailsSchema.shape.details, url: ExternalDetailsSchema.shape.url });
+const PASS = "/api/back-office/external/pass";
+
+type Run = { config: ServerConfig; scope: string; actor: BackOfficeActor; store: BackOfficeStore; firm: () => Promise<FirmCall>; at: () => string; now: boolean; confirmRemovals: boolean };
+const externalType = (objectId: string): objectId is BackOfficeExternalType => objectId === "matters" || objectId === "clients";
+
+/** Pages through the source: `take` gets each page and the cursor after it. */
+async function pageThrough(connector: ExternalConnector, type: BackOfficeExternalType, changedSince: string | null, take: (items: ExternalItem[], cursor: string | null) => Promise<void>) {
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < EXTERNAL_LIMITS.pages; page++) {
+    const answer = await connector.search({ type, changedSince: changedSince ?? undefined, cursor, limit: EXTERNAL_LIMITS.pageSize });
+    await take(answer.items, answer.nextCursor);
+    if (!answer.nextCursor) return;
+    // A cursor that comes round again would never end.
+    if (cursors.has(answer.nextCursor)) throw new ExternalCallError("invalid_answer");
+    cursors.add(answer.nextCursor);
+    cursor = answer.nextCursor;
+  }
+  throw new ExternalCallError("invalid_answer");
+}
+
+/** One pass of a type this computer calls: in its own directory into the store, else up to the firm. */
+async function computerPass(run: Run, type: BackOfficeExternalType, source: BackOfficeExternal, accessKey: string) {
+  const { scope, actor, store, at } = run, connector = httpJsonConnector(source, accessKey);
+  if (scope === "local") {
+    const started = store.startExternalPass(scope, source.key, type, at(), { now: run.now, full: run.confirmRemovals });
+    if (!started) return;
+    try {
+      await pageThrough(connector, type, started.changedSince, async (items, cursor) => {
+        if (!store.renewExternalPass(scope, source.key, type, started.pass, cursor, at())) throw new ApiError(409, "back_office_external_pass", "Another update of these records is running.");
+        store.writeExternalItems(scope, actor, type, items, at());
+      });
+      store.finishExternalPass(scope, actor, source.key, type, started.pass, at(), run.confirmRemovals);
+    } catch (error) {
+      store.endExternalPass(scope, source.key, type, started.pass, error instanceof ExternalCallError ? error.reason : "unreachable", at());
+      if (!(error instanceof ExternalCallError)) throw error;
+    }
+    return;
+  }
+  const firm = await run.firm();
+  const started = StartAnswerSchema.parse(await firm("POST", PASS, { key: source.key, objectId: type, start: true, now: run.now, ...(run.confirmRemovals ? { full: true } : {}) }));
+  if (!started.pass) return;
+  const pass = started.pass, send = (items: ExternalItem[], done: boolean) =>
+    firm("POST", PASS, { key: source.key, objectId: type, pass, items, done, ...(done && run.confirmRemovals ? { confirmRemovals: true } : {}) });
+  try {
+    await pageThrough(connector, type, started.changedSince, async items => {
+      for (let start = 0; start < items.length; start += EXTERNAL_LIMITS.upload) await send(items.slice(start, start + EXTERNAL_LIMITS.upload), false);
+    });
+    await send([], true);
+  } catch (error) {
+    // The firm keeps the index and records why; another computer's lease (409) is no problem of this one.
+    if (error instanceof ExternalCallError) await firm("POST", PASS, { key: source.key, objectId: type, pass, problem: error.reason }).catch(() => undefined);
+    else if (!(error instanceof ApiError && error.status === 409)) throw error;
+  }
+  scheduleBackOfficeSync(run.config);
+}
+
+/**
+ * Keeps the index of every type from another system current: clients first, so a matter's client links resolve.
+ * Each computer with a saved key calls a source of the computer runner (one at a time by the pass's lease); for the
+ * firm runner it asks the firm to go on while it answers `more`. After each record round and every 15 minutes.
+ */
+export async function runExternalPasses(config: ServerConfig, options: { only?: string; now?: boolean; confirmRemovals?: boolean; at?: () => string; firm?: FirmCall;
+  access?: { scope: string; actor: BackOfficeActor } } = {}) {
+  return vaultLock(`external-passes:${config.configPath ?? "default"}`, async () => {
+    const { scope, actor } = options.access ?? await backOfficeAccess(config);
+    const store = await backOfficeStore(config), keys = externalKeys(config);
+    const sources = store.model(scope).objects.flatMap(object => object.external && !object.archived && externalType(object.id) && (!options.only || options.only === object.id)
+      ? [{ type: object.id, source: object.external }] : []).sort((a, b) => a.type === b.type ? 0 : a.type === "clients" ? -1 : 1);
+    if (!sources.length) return;
+    let firm: Promise<FirmCall> | null = null;
+    const run: Run = { config, scope, actor, store, now: Boolean(options.now), confirmRemovals: Boolean(options.confirmRemovals),
+      at: options.at ?? (() => new Date().toISOString()), firm: () => firm ??= options.firm ? Promise.resolve(options.firm) : firmCall(config, actor) };
+    for (const { type, source } of sources) {
+      if (source.runner === "computer") {
+        const accessKey = await keys.get(source.key);
+        if (accessKey) await computerPass(run, type, source, accessKey);
+      } else if (scope !== "local") {
+        const call = await run.firm();
+        for (let request = 0; request < 50; request++)
+          if (!RefreshAnswerSchema.parse(await call("POST", "/api/back-office/external/refresh", { key: source.key, objectId: type, now: run.now, ...(run.confirmRemovals ? { confirmRemovals: true } : {}) })).more) break;
+        scheduleBackOfficeSync(config);
+      }
+    }
+  });
+}
+
+const timers = new Map<string, { interval: ReturnType<typeof setInterval>; soon?: ReturnType<typeof setTimeout> }>();
+const runQuietly = (config: ServerConfig) => void runExternalPasses(config).catch(error => console.warn("[back-office] Records from another system could not be updated", error instanceof Error ? error.message : "unknown error"));
+/** Every 15 minutes while the server runs; the passes decide what is due. */
+export function startExternalTimer(config: ServerConfig) {
+  const key = config.configPath ?? "default", interval = setInterval(() => runQuietly(config), 15 * 60_000);
+  interval.unref?.();
+  timers.set(key, { interval });
+  return () => {
+    const timer = timers.get(key);
+    clearInterval(timer?.interval);
+    clearTimeout(timer?.soon);
+    timers.delete(key);
+  };
+}
+/** Soon after a change in the type's Settings (once, however often asked). */
+function runSoon(config: ServerConfig) {
+  const timer = timers.get(config.configPath ?? "default");
+  if (!timer || timer.soon) return;
+  timer.soon = setTimeout(() => { timer.soon = undefined; runQuietly(config); }, 1000);
+  timer.soon.unref?.();
+}
+
+/** A type's source as its Settings show it (section C1). */
+export async function externalState(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, firm?: FirmCall) {
+  const model = store.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived);
+  if (!object) throw new ApiError(404, "back_office_object", "The object is unavailable.");
+  const source = object.external ?? null, keySaved = Boolean(source && await externalKeys(config).get(source.key));
+  let status: ExternalSourceState | null = null, available = true;
+  if (scope === "local") {
+    const row = source && store.externalPassState(scope, source.key, objectId), at = Date.now();
+    status = source && externalType(objectId) ? {
+      key: source.key, objectId, system: source.system, runner: source.runner, keySaved, lastUpdatedAt: row?.last_completed_start ?? null, lastFullAt: row?.last_full_at ?? null,
+      count: store.externalCount(scope, source.key, objectId), heldRemovals: row?.held_removals ?? null,
+      problem: row?.problem && row.problem_at ? { reason: ProblemSchema.parse(row.problem), at: row.problem_at } : null,
+      passActive: Boolean(row?.pass_id && row.lease_until && Date.parse(row.lease_until) > at),
+    } : null;
+  } else {
+    try {
+      const call = firm ?? await firmCall(config, actor);
+      status = z.object({ sources: z.array(ExternalSourceStateSchema) }).parse(await call("GET", "/api/back-office/external")).sources
+        .find(item => item.key === source?.key && item.objectId === objectId) ?? null;
+    } catch (error) {
+      // A firm's server from before records from other systems; offline, the status waits.
+      if (error instanceof ApiError && error.status === 404) available = false;
+    }
+  }
+  return { objectId, revision: model.revision, external: source, canChange: scope === "local" || Boolean(actor.admin), available,
+    here: !source || source.runner === "firm" ? "not_needed" : keySaved ? "connected" : "not_connected", status };
+}
+
+const unreachable = (reason: ExternalProblem) => new ApiError(422, "external_unreachable", EXTERNAL_PROBLEM_TEXT[reason], { reason });
+/** What a problem means, in the words the Settings use. */
+export const EXTERNAL_PROBLEM_TEXT: Record<ExternalProblem, string> = {
+  unreachable: "The system could not be reached. Check the address and that this computer is in your office network.",
+  refused: "The system refused the access key.",
+  invalid_answer: "The system answered in a way LegalWork does not understand.",
+  too_large: "The system's answer was too large.",
+  address: "Use an https:// address, or http:// only for a system in your office network.",
+  timeout: "The system took too long to answer.",
+  removals_held: "Many records are no longer in the other system. Nothing was removed.",
+};
+/** "Test connection": one record of the type, or the reason it failed. */
+async function testSource(source: BackOfficeExternal, accessKey: string, type: BackOfficeExternalType) {
+  try {
+    await httpJsonConnector(source, accessKey).search({ type, limit: 1 });
+  } catch (error) {
+    if (error instanceof ExternalCallError) throw unreachable(error.reason);
+    throw error;
+  }
+}
+
+export const ExternalSettingsSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  /** The source; its key is kept once a type has one (a new one is made, or a former one sent back to find its records again). */
+  external: BackOfficeExternalSchema.extend({ key: z.uuid().optional() }).nullable(),
+  accessKey: z.string().min(1).max(4096).optional(),
+  /** Matters: also take clients from this system (true), or no longer (false). */
+  alsoClients: z.boolean().optional(),
+});
+const refuseAgent = (ctx: RequestContext, actor: BackOfficeActor) => {
+  if (ctx.agentAccess || actor.agentId)
+    throw new ApiError(403, "back_office_external_agent", "Only a person can connect another system or change its access key: the type's Settings in Back Office > Data model.");
+};
+
+/** Connect, change or disconnect a type's source: firm administrators (in this computer's own directory, the user), never the agent. */
+export async function saveExternalSource(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string,
+  body: z.infer<typeof ExternalSettingsSchema>, firm?: FirmCall) {
+  if (scope !== "local" && !actor.admin) throw new ApiError(403, "back_office_external_admin", "Only firm administrators can connect or disconnect another system.");
+  const model = store.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived);
+  if (!object) throw new ApiError(404, "back_office_object", "The object is unavailable.");
+  if (!externalType(objectId)) throw new ApiError(400, "back_office_external_type", "Only matters and clients can come from another system.");
+  if (body.alsoClients !== undefined && objectId !== "matters") throw new ApiError(400, "back_office_external_type", "Only matters can also take their clients from the system.");
+  const current = object.external, external = body.external && { ...body.external, key: current?.key ?? body.external.key ?? randomUUID() };
+  if (external?.runner === "firm" && scope === "local")
+    throw new ApiError(400, "back_office_external_runner", "Reaching a system from your firm's server needs your firm's record sync. Choose the computers in your office.");
+  const clients = model.objects.find(item => item.id === "clients");
+  const takeClients = objectId === "matters" && external && body.alsoClients;
+  const dropClients = objectId === "matters" && (!external || body.alsoClients === false) && clients?.external && clients.external.key === (current?.key ?? external?.key);
+  // Test first: nothing is saved when the system cannot be reached.
+  const accessKey = external?.runner === "computer" ? body.accessKey ?? await externalKeys(config).get(external.key) : body.accessKey;
+  if (external?.runner === "computer") {
+    if (!accessKey) throw new ApiError(400, "back_office_external_key", "Enter the access key.");
+    await testSource(external, accessKey, objectId);
+    if (takeClients) await testSource(external, accessKey, "clients");
+  }
+  const changes: { objectId: BackOfficeExternalType; external: BackOfficeExternal | null }[] = [{ objectId, external }];
+  if (takeClients) changes.push({ objectId: "clients", external });
+  else if (dropClients) changes.push({ objectId: "clients", external: null });
+  if (scope === "local") {
+    const next: BackOfficeModel = { ...model, objects: model.objects.map(item => {
+      const change = changes.find(entry => entry.objectId === item.id);
+      if (!change) return item;
+      const { external: _before, ...rest } = item;
+      return change.external ? { ...rest, external: change.external } : rest;
+    }) };
+    store.saveModel(scope, actor, next, body.revision, true);
+  } else {
+    const call = firm ?? await firmCall(config, actor);
+    let revision = body.revision;
+    for (const change of changes) {
+      try {
+        // The key goes to the firm only when the firm's server calls the system.
+        revision = z.object({ model: z.object({ revision: z.number().int() }) }).parse(await call("PUT", "/api/back-office/external", { objectId: change.objectId, revision, external: change.external,
+          ...(change.external?.runner === "firm" && accessKey ? { accessKey } : {}) })).model.revision;
+      } catch (error) {
+        const reason = firmReason(error);
+        if (error instanceof ApiError && error.status === 422 && reason) throw unreachable(reason);
+        if (error instanceof ApiError && error.status === 404)
+          throw new ApiError(501, "back_office_external_unavailable", "Your firm's server needs an update to connect other systems.");
+        if (error instanceof ApiError && error.status === 409) throw new ApiError(409, "back_office_external", error.message);
+        throw error;
+      }
+    }
+    if (!firm) await syncBackOffice(config);
+  }
+  const keys = externalKeys(config);
+  if (external?.runner === "computer" && body.accessKey) await keys.set(external.key, body.accessKey);
+  // Disconnected: this computer's key goes once no type takes records from that system any more.
+  if (!external && current && !store.model(scope).objects.some(item => item.external?.key === current.key)) await keys.remove(current.key);
+  runSoon(config);
+  return externalState(config, store, scope, actor, objectId, firm);
+}
+
+/** This computer's own access key for a source its computers call (any member), or none. */
+export async function saveExternalKey(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, accessKey: string | null, firm?: FirmCall) {
+  const source = store.model(scope).objects.find(item => item.id === objectId && !item.archived)?.external;
+  if (!source || !externalType(objectId)) throw new ApiError(404, "back_office_external", "These records do not come from another system.");
+  if (source.runner !== "computer")
+    throw new ApiError(409, "back_office_external_runner", "Your firm's server reaches this system. A firm administrator changes its access key in the type's Settings.");
+  if (accessKey) {
+    await testSource(source, accessKey, objectId);
+    await externalKeys(config).set(source.key, accessKey);
+    runSoon(config);
+  } else await externalKeys(config).remove(source.key);
+  return externalState(config, store, scope, actor, objectId, firm);
+}
+
+/** "Update now"; `confirmRemovals` ("Remove N matters") is for firm administrators (in this computer's own directory, the user). */
+export async function updateExternalNow(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, confirmRemovals: boolean, firm?: FirmCall) {
+  if (confirmRemovals && scope !== "local" && !actor.admin)
+    throw new ApiError(403, "back_office_external_admin", "Only firm administrators can remove records that are no longer in the other system.");
+  await externalState(config, store, scope, actor, objectId, firm);
+  await runExternalPasses(config, { only: objectId, now: true, confirmRemovals, firm, access: { scope, actor } });
+  return externalState(config, store, scope, actor, objectId, firm);
+}
+
+/**
+ * A record's details from its system: asked when it is opened, else the copy this computer last read ("As of"), with the
+ * problem. `gone`: the system no longer has it (or does not show it); nothing is archived for that. `not_connected`: this
+ * computer has no access key for a system its computers call.
+ */
+export async function externalDetails(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, id: string, firm?: FirmCall, at = new Date().toISOString()) {
+  const model = store.model(scope), record = store.raw(scope, id);
+  const object = record && model.objects.find(item => item.id === record.objectId && !item.archived);
+  if (!record || !object || !store.canRead(scope, record, actor, model)) throw new ApiError(404, "back_office_record", "The record is unavailable.");
+  const marker = externalOf(object, record), source = object.external;
+  if (!marker || !source || !externalType(object.id)) throw new ApiError(404, "back_office_external_record", "This record does not come from another system.");
+  const cached = store.externalDetailsCache(scope, id);
+  const last = (problem: ExternalProblem | "not_connected") => ({ system: source.system, fetchedAt: cached?.fetchedAt ?? null, cached: true, details: cached?.details ?? [], url: cached?.url ?? null, problem });
+  const gone = () => {
+    store.cacheExternalDetails(scope, id, at, null);
+    return { system: source.system, fetchedAt: null, cached: false, details: [], url: null, problem: "gone" as const };
+  };
+  const fresh = (fetchedAt: string, details: z.infer<typeof FirmDetailsSchema>) => {
+    store.cacheExternalDetails(scope, id, fetchedAt, { details: details.details, url: details.url });
+    return { system: source.system, fetchedAt, cached: false, details: details.details, url: details.url ?? null, problem: null };
+  };
+  if (source.runner === "firm") {
+    if (scope === "local") return last("unreachable");
+    try {
+      const answer = FirmDetailsSchema.parse(await (firm ?? await firmCall(config, actor))("GET", `/api/back-office/external/records/${encodeURIComponent(id)}`));
+      return fresh(answer.fetchedAt, answer);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) throw new ApiError(404, "back_office_record", "The record is unavailable.");
+      if (error instanceof ApiError && error.status === 410) return gone();
+      return last(firmReason(error) ?? "unreachable");
+    }
+  }
+  const accessKey = await externalKeys(config).get(source.key);
+  if (!accessKey) return last("not_connected");
+  let found;
+  try {
+    found = await httpJsonConnector(source, accessKey).get({ type: object.id, id: marker.externalId });
+  } catch (error) {
+    if (error instanceof ExternalCallError) return last(error.reason);
+    throw error;
+  }
+  if (!found) return gone();
+  // In this computer's own directory the index follows what the system says now.
+  if (scope === "local") store.writeExternalItems(scope, actor, object.id, [ExternalItemSchema.parse(found.item)], at);
+  return fresh(at, { fetchedAt: at, details: found.details, url: found.url });
+}
+
+type Route = (method: string, path: string, action: (ctx: RequestContext, store: BackOfficeStore, access: { scope: string; actor: BackOfficeActor }) => Promise<unknown>) => void;
+/** The computer's routes (section C1), under /back-office in the current directory. */
+export function registerExternalRoutes(config: ServerConfig, route: Route, input: (ctx: RequestContext) => Promise<unknown>) {
+  route("GET", "/objects/:object/external", async (ctx, store, { scope, actor }) => externalState(config, store, scope, actor, ctx.params.object));
+  route("PUT", "/objects/:object/external", async (ctx, store, { scope, actor }) => {
+    refuseAgent(ctx, actor);
+    return saveExternalSource(config, store, scope, actor, ctx.params.object, ExternalSettingsSchema.parse(await input(ctx)));
+  });
+  route("PUT", "/objects/:object/external/key", async (ctx, store, { scope, actor }) => {
+    refuseAgent(ctx, actor);
+    const { accessKey } = z.object({ accessKey: z.string().min(1).max(4096) }).parse(await input(ctx));
+    return saveExternalKey(config, store, scope, actor, ctx.params.object, accessKey);
+  });
+  route("DELETE", "/objects/:object/external/key", async (ctx, store, { scope, actor }) => {
+    refuseAgent(ctx, actor);
+    return saveExternalKey(config, store, scope, actor, ctx.params.object, null);
+  });
+  route("POST", "/objects/:object/external/update", async (ctx, store, { scope, actor }) => {
+    const { confirmRemovals } = z.object({ confirmRemovals: z.boolean().optional() }).parse(await input(ctx));
+    if (confirmRemovals) refuseAgent(ctx, actor);
+    return updateExternalNow(config, store, scope, actor, ctx.params.object, Boolean(confirmRemovals));
+  });
+  route("GET", "/records/:id/external", async (ctx, store, { scope, actor }) => externalDetails(config, store, scope, actor, ctx.params.id));
+}

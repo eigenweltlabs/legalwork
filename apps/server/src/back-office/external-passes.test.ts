@@ -1,0 +1,326 @@
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ApiError } from "../errors.js";
+import { startServer } from "../server.js";
+import { matterProjectId } from "./matter-projects.js";
+import { backOfficeTestConfig } from "./config.test-support.js";
+import { fakeFirm, fakeSource } from "./external.test-support.js";
+import { EXTERNAL_LIMITS, ExternalCallError, externalDetails, externalKeys, externalState, httpJsonConnector, runExternalPasses, saveExternalKey, saveExternalSource, updateExternalNow } from "./external.js";
+import { externalRecordId } from "./external-ids.js";
+import { backOfficeStore, closeBackOfficeStoreForTests, type BackOfficeStore } from "./store.js";
+import { defaultBackOfficeModel, externalSource, type BackOfficeActor, type BackOfficeExternal, type BackOfficeModel } from "./schema.js";
+import type { ServerConfig } from "../types.js";
+
+// Made-up keys and data only; the fake source listens on a loopback port the system chooses.
+const ACCESS = "made-up-access-key-7f3a9c", WRONG = "made-up-wrong-key-1b2c";
+const me: BackOfficeActor = { userId: "local", model: true, edit: true, finance: true, admin: true };
+const local = { scope: "local", actor: me };
+const env = ["LEGALWORK_DATA_DIR", "LEGALWORK_TOKEN_STORE", "LEGALWORK_STORAGE_STORE", "LEGALWORK_RUNTIME_DB"] as const;
+let root = "", config: ServerConfig, store: BackOfficeStore, time = 0, saved: Record<string, string | undefined> = {};
+const said: string[] = [], answers: string[] = [];
+const at = () => new Date(time).toISOString();
+const later = (minutes: number) => { time += minutes * 60_000; };
+const sources: { stop: () => void }[] = [];
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "legalwork-external-"));
+  saved = Object.fromEntries(env.map(name => [name, process.env[name]]));
+  process.env.LEGALWORK_DATA_DIR = join(root, "data");
+  process.env.LEGALWORK_TOKEN_STORE = join(root, "tokens.json");
+  process.env.LEGALWORK_STORAGE_STORE = join(root, "file-storage.json");
+  delete process.env.LEGALWORK_RUNTIME_DB;
+  config = backOfficeTestConfig(root, { token: "owner", corsOrigins: ["*"], authorizedRoots: [root], projectsDirectory: join(root, "projects") });
+  store = await backOfficeStore(config);
+  time = Date.parse("2026-01-05T09:00:00.000Z");
+  for (const level of ["log", "warn", "error", "info", "debug"] as const)
+    spyOn(console, level).mockImplementation((...parts: unknown[]) => { said.push(parts.map(part => part instanceof Error ? `${part.message} ${part.stack}` : JSON.stringify(part) ?? String(part)).join(" ")); });
+});
+afterEach(async () => {
+  for (const source of sources.splice(0)) source.stop();
+  await closeBackOfficeStoreForTests(config);
+  for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+  await rm(root, { recursive: true, force: true });
+});
+
+/** The key appears nowhere: not in a file here (database, history, vault in the clear), a log line, an answer or an error. */
+async function keyNowhere(...keys: string[]) {
+  const files: string[] = [];
+  const walk = async (dir: string) => { for (const entry of await readdir(dir, { withFileTypes: true })) entry.isDirectory() ? await walk(join(dir, entry.name)) : files.push(join(dir, entry.name)); };
+  await walk(root);
+  const rows = store.db.all("SELECT name FROM sqlite_master WHERE type='table'").flatMap(table => store.db.all(`SELECT * FROM "${String(table.name)}"`)).map(row => JSON.stringify(row));
+  for (const key of keys) {
+    for (const file of files) expect((await readFile(file)).includes(key), file).toBe(false);
+    for (const text of [...rows, ...said, ...answers]) expect(text).not.toContain(key);
+  }
+}
+async function failing(run: () => Promise<unknown>) {
+  try { await run(); } catch (error) { answers.push(error instanceof Error ? `${error.message} ${JSON.stringify(error instanceof ApiError ? error.details : null)} ${error.stack}` : String(error)); return error; }
+  throw new Error("expected a failure");
+}
+function source() {
+  const fake = fakeSource(ACCESS);
+  sources.push(fake);
+  return fake;
+}
+const connect = async (address: string, model: Partial<{ createProjects: boolean }> = {}, accessKey = ACCESS) => {
+  if (model.createProjects) store.saveModel("local", me, { ...store.model("local"), objects: store.model("local").objects.map(object => object.id === "matters" ? { ...object, createProjects: true } : object) }, store.model("local").revision);
+  const state = await saveExternalSource(config, store, "local", me, "matters", { revision: store.model("local").revision,
+    external: { system: "Kanzleisystem", kind: "http-json", runner: "computer", address }, accessKey, alsoClients: true });
+  answers.push(JSON.stringify(state));
+  return state;
+};
+const matter = (id: string) => store.raw("local", externalRecordId(String(store.model("local").objects.find(object => object.id === "matters")?.external?.key), "matters", id));
+const pass = (options: Parameters<typeof runExternalPasses>[1] = {}) => runExternalPasses(config, { access: local, at, ...options });
+
+test("this computer's own directory: the index is built, kept by changedSince, archives what vanished and restores what returns", async () => {
+  const fake = source(), t0 = at();
+  fake.put("clients", { id: "K-1", name: "Musterfirma GmbH", clientNumber: "100" }, t0);
+  fake.put("matters", { id: "A-1", name: "Muster ./. Beispiel", fileNumber: "1/26", clientIds: ["K-1"] }, t0);
+  fake.put("matters", { id: "A-2", name: "Alpha ./. Beta", fileNumber: "2/26" }, t0);
+  fake.put("matters", { id: "A-3", name: "Gamma ./. Delta", fileNumber: "3/26" }, t0);
+  const state = await connect(fake.address, { createProjects: true });
+  expect(state).toMatchObject({ here: "connected", canChange: true, external: { system: "Kanzleisystem", runner: "computer" } });
+  expect(store.model("local").objects.find(object => object.id === "clients")?.external?.key).toBe(state.external?.key);
+  await pass();
+  const key = String(state.external?.key), client = externalRecordId(key, "clients", "K-1");
+  expect(matter("A-1")).toMatchObject({ values: { name: "Muster ./. Beispiel", fileNumber: "1/26", clients: [client] }, sourceId: externalSource(key, "A-1") });
+  expect(store.raw("local", client)?.values).toMatchObject({ name: "Musterfirma GmbH", clientNumber: "100" });
+  // A new matter gets its automatic project in the same write; pages of two came, clients first.
+  expect(store.raw("local", matterProjectId(String(matter("A-1")?.id)))?.values).toMatchObject({ name: "Muster ./. Beispiel" });
+  expect(fake.state.calls.filter(call => call.path === "/v1/matters" && call.query.limit === "500").map(call => call.query.cursor ?? "")).toEqual(["", "2"]);
+  expect(fake.state.calls.find(call => call.query.limit === "500")?.path).toBe("/v1/clients");
+  expect((await externalState(config, store, "local", me, "matters")).status).toMatchObject({ count: 3, lastUpdatedAt: t0, lastFullAt: t0, problem: null, keySaved: true });
+
+  // Not due yet; then an incremental pass asks for what changed since the last start, less 5 minutes.
+  const calls = fake.state.calls.length;
+  later(5);
+  await pass();
+  expect(fake.state.calls.length).toBe(calls);
+  later(11);
+  fake.put("matters", { id: "A-2", name: "Alpha ./. Gamma", fileNumber: "2/26" }, at());
+  await pass();
+  expect(fake.state.calls.at(-1)?.query.changedSince).toBe(new Date(Date.parse(t0) - 5 * 60_000).toISOString());
+  expect(matter("A-2")?.values.name).toBe("Alpha ./. Gamma");
+  // The firm's own fields stay editable; the source's are not.
+  expect(() => store.saveRecord("local", me, { id: matter("A-2")?.id, objectId: "matters", revision: matter("A-2")?.revision, values: { fileNumber: "9/26" } })).toThrow("File number comes from Kanzleisystem.");
+  expect(store.saveRecord("local", me, { id: matter("A-2")?.id, objectId: "matters", revision: matter("A-2")?.revision, values: { status: "Closed" } }).values.status).toBe("Closed");
+
+  // Vanished: only a full pass archives it, with its untouched automatic project; back, it is restored.
+  fake.records.matters = fake.records.matters.filter(item => item.id !== "A-3");
+  later(16);
+  await pass();
+  expect(matter("A-3")?.archivedAt).toBeNull();
+  later(24 * 60);
+  await pass();
+  expect(matter("A-3")?.archivedAt).not.toBeNull();
+  expect(store.raw("local", matterProjectId(String(matter("A-3")?.id)))?.archivedAt).not.toBeNull();
+  expect(matter("A-2")?.values.status).toBe("Closed");
+  later(16);
+  fake.put("matters", { id: "A-3", name: "Gamma ./. Delta", fileNumber: "3/26" }, at());
+  await pass();
+  expect(matter("A-3")?.archivedAt).toBeNull();
+  await keyNowhere(ACCESS);
+});
+
+test("an imported record with their id is adopted; an emptied list removes nothing until confirmed", async () => {
+  const fake = source(), t0 = at();
+  const imported = store.saveRecord("local", me, { objectId: "matters", revision: 0, values: { name: "Importiert" }, sourceId: "A-0" });
+  for (let n = 0; n < 25; n++) fake.put("matters", { id: `A-${n}`, name: `Akte ${n}` }, t0);
+  const state = await connect(fake.address);
+  await pass();
+  expect(store.raw("local", imported.id)).toMatchObject({ values: { name: "Akte 0" }, sourceId: externalSource(String(state.external?.key), "A-0") });
+  fake.records.matters = [];
+  later(25 * 60);
+  await pass();
+  expect((await externalState(config, store, "local", me, "matters")).status).toMatchObject({ count: 25, heldRemovals: 25, problem: { reason: "removals_held" } });
+  // "Remove 25 matters".
+  const removed = await updateExternalNow(config, store, "local", me, "matters", true);
+  answers.push(JSON.stringify(removed));
+  expect(removed.status).toMatchObject({ count: 0, heldRemovals: null, problem: null });
+  expect(store.raw("local", imported.id)?.archivedAt).not.toBeNull();
+});
+
+test("failures keep the index, say only why, write nothing, and never show the key", async () => {
+  const fake = source();
+  fake.put("matters", { id: "A-1", name: "Muster ./. Beispiel" }, at());
+  // Test connection: a wrong key saves nothing.
+  const before = store.model("local");
+  expect(await failing(() => connect(fake.address, {}, WRONG))).toMatchObject({ status: 422, code: "external_unreachable", details: { reason: "refused" } });
+  expect(store.model("local")).toEqual(before);
+  await connect(fake.address);
+  await pass();
+  const indexed = matter("A-1");
+  const problem = async () => (await externalState(config, store, "local", me, "matters")).status?.problem?.reason;
+  for (const [mode, reason] of [["invalid", "invalid_answer"], ["large", "too_large"], ["redirect", "unreachable"], ["error", "unreachable"]] as const) {
+    fake.state.mode = mode;
+    later(16);
+    await pass({ now: true });
+    expect(await problem()).toBe(reason);
+    expect(matter("A-1")).toEqual(indexed);
+  }
+  fake.state.mode = "slow";
+  const limit = EXTERNAL_LIMITS.ms;
+  EXTERNAL_LIMITS.ms = 50;
+  try {
+    await pass({ now: true });
+    expect(await problem()).toBe("timeout");
+  } finally {
+    EXTERNAL_LIMITS.ms = limit;
+  }
+  fake.state.mode = "normal";
+  await externalKeys(config).set(String(store.model("local").objects.find(object => object.id === "matters")?.external?.key), WRONG);
+  await pass({ now: true });
+  expect(await problem()).toBe("refused");
+  fake.stop();
+  await pass({ now: true });
+  expect(await problem()).toBe("unreachable");
+  expect(matter("A-1")).toEqual(indexed);
+  // http:// to an address outside the office network is never called.
+  expect(await failing(() => httpJsonConnector({ address: "http://198.51.100.7/v1" }, ACCESS).search({ type: "matters", limit: 1 }))).toMatchObject({ reason: "address" });
+  expect(await failing(() => connect("http://198.51.100.7/v1"))).toMatchObject({ details: { reason: "address" } });
+  await keyNowhere(ACCESS, WRONG);
+});
+
+test("details: asked when opened, cached for offline, gone without archiving, and none without this computer's key", async () => {
+  const fake = source();
+  fake.put("matters", { id: "A-1", name: "Muster ./. Beispiel" }, at());
+  fake.details.set("A-1", { details: [{ label: "Gegenstand", value: "Mietrecht" }], url: "https://records.example.test/akte/A-1" });
+  await connect(fake.address);
+  await pass();
+  const id = String(matter("A-1")?.id), fetchedAt = at();
+  expect(await externalDetails(config, store, "local", me, id, undefined, fetchedAt)).toEqual({ system: "Kanzleisystem", fetchedAt, cached: false,
+    details: [{ label: "Gegenstand", value: "Mietrecht" }], url: "https://records.example.test/akte/A-1", problem: null });
+  fake.state.mode = "error";
+  expect(await externalDetails(config, store, "local", me, id)).toMatchObject({ fetchedAt, cached: true, details: [{ label: "Gegenstand" }], problem: "unreachable" });
+  fake.state.mode = "normal";
+  fake.records.matters = [];
+  expect(await externalDetails(config, store, "local", me, id)).toMatchObject({ cached: false, details: [], problem: "gone" });
+  expect(matter("A-1")?.archivedAt).toBeNull();
+  expect(store.externalDetailsCache("local", id)).toBeNull();
+  await saveExternalKey(config, store, "local", me, "matters", null);
+  expect(await externalDetails(config, store, "local", me, id)).toMatchObject({ problem: "not_connected" });
+  const own = store.saveRecord("local", me, { objectId: "people", revision: 0, values: { name: "Erika Beispiel" } });
+  expect(await failing(() => externalDetails(config, store, "local", me, own.id))).toMatchObject({ status: 404 });
+});
+
+test("the store's tables come again safely on a database of any earlier state", async () => {
+  store.db.exec("DROP TABLE bo_external_details; DROP TABLE bo_external_passes; DROP TABLE bo_external_records; DELETE FROM bo_migrations WHERE version=8");
+  await closeBackOfficeStoreForTests(config);
+  store = await backOfficeStore(config);
+  await closeBackOfficeStoreForTests(config);
+  store = await backOfficeStore(config);
+  expect(store.db.all("SELECT name FROM sqlite_master WHERE name LIKE 'bo_external%' ORDER BY name").map(row => row.name))
+    .toEqual(["bo_external_details", "bo_external_passes", "bo_external_records"]);
+  expect(store.db.get("SELECT 1 AS n FROM bo_migrations WHERE version=8")?.n).toBe(1);
+});
+
+const firmActor: BackOfficeActor = { userId: "owner", model: true, edit: true, finance: true, admin: true };
+function firmDirectory(runner: BackOfficeExternal["runner"], address: string) {
+  const model = defaultBackOfficeModel(), key = "8a4f2c1e-3b5d-4e6f-9a7b-0c1d2e3f4a5b";
+  const marked: BackOfficeModel = { ...model, objects: model.objects.map(object => object.id === "matters" ? { ...object, external: { key, system: "Kanzleisystem", kind: "http-json", runner, address } } : object) };
+  const matterId = externalRecordId(key, "matters", "A-1");
+  store.receive("firm", { protocol: 1, model: marked, views: [], cursor: 1, accepted: [], conflicts: [], records: [{ id: matterId, objectId: "matters", values: { name: "Muster" },
+    sourceId: externalSource(key, "A-1"), revision: 1, schemaRevision: 1, ownerId: "firm:external", createdAt: at(), updatedAt: at(), archivedAt: null,
+    sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false }, access: "org", members: [] }] }, firmActor);
+  return { key, matterId };
+}
+
+test("against the firm: computer-run pages go up in parts of 200, a failure says why, the firm runner goes on while it says more", async () => {
+  const fake = fakeSource(ACCESS, 500);
+  sources.push(fake);
+  for (let n = 0; n < 450; n++) fake.put("matters", { id: `A-${n}`, name: `Akte ${n}` }, at());
+  const { key, matterId } = firmDirectory("computer", fake.address), firm = fakeFirm(), access = { scope: "firm", actor: firmActor };
+  await externalKeys(config).set(key, ACCESS);
+  await runExternalPasses(config, { access, firm: firm.call, at });
+  expect(firm.sent[0]).toEqual({ method: "POST", path: "/api/back-office/external/pass", body: { key, objectId: "matters", start: true, now: false } });
+  expect(firm.uploads.map(upload => [upload.items.length, upload.done])).toEqual([[200, false], [200, false], [50, false], [0, true]]);
+  // Another computer's lease: nothing is called.
+  firm.state.lease = "held";
+  const calls = fake.state.calls.length;
+  await runExternalPasses(config, { access, firm: firm.call, at });
+  expect(fake.state.calls.length).toBe(calls);
+  firm.state.lease = null;
+  await externalKeys(config).set(key, WRONG);
+  await runExternalPasses(config, { access, firm: firm.call, at });
+  expect(firm.problems).toEqual([{ pass: expect.any(String), problem: "refused" }]);
+  // "Remove N matters" asks for a full pass and confirms at its end.
+  await externalKeys(config).set(key, ACCESS);
+  await updateExternalNow(config, store, "firm", firmActor, "matters", true, firm.call);
+  expect(firm.sent.find(entry => entry.body && typeof entry.body === "object" && "full" in entry.body)?.body).toMatchObject({ start: true, now: true, full: true });
+  expect(firm.uploads.at(-1)).toMatchObject({ done: true, confirmRemovals: true });
+  expect(await failing(() => updateExternalNow(config, store, "firm", { ...firmActor, admin: false }, "matters", true, firm.call))).toMatchObject({ status: 403 });
+  // Details through this computer, which calls the system itself.
+  fake.details.set("A-1", { details: [{ label: "Gegenstand", value: "Erbrecht" }] });
+  expect(await externalDetails(config, store, "firm", firmActor, matterId, firm.call)).toMatchObject({ cached: false, details: [{ value: "Erbrecht" }] });
+  // Connecting a system the computers call: tested here, and the key never goes to the firm.
+  const put = await saveExternalSource(config, store, "firm", firmActor, "matters", { revision: 1, external: { system: "Kanzleisystem", kind: "http-json", runner: "computer", address: fake.address }, accessKey: ACCESS }, firm.call);
+  answers.push(JSON.stringify(put));
+  expect(firm.sent.at(-2)).toMatchObject({ method: "PUT", body: { objectId: "matters", revision: 1, external: { key, runner: "computer" } } });
+  expect(await failing(() => saveExternalSource(config, store, "firm", { ...firmActor, admin: false }, "matters", { revision: 1, external: null }, firm.call))).toMatchObject({ status: 403 });
+  answers.push(JSON.stringify(firm.sent));
+  await keyNowhere(ACCESS, WRONG);
+
+  // The firm's server calls it: the key goes there once, with the connection; refresh goes on while `more`.
+  const other = firmDirectory("firm", "https://records.example.test/v1");
+  const firmRun = fakeFirm();
+  await saveExternalSource(config, store, "firm", firmActor, "matters", { revision: store.model("firm").revision, external: { system: "Kanzleisystem", kind: "http-json", runner: "firm", address: "https://records.example.test/v1" }, accessKey: ACCESS }, firmRun.call);
+  expect(firmRun.sent.find(entry => entry.method === "PUT")?.body).toMatchObject({ accessKey: ACCESS, external: { runner: "firm" } });
+  await runExternalPasses(config, { access, firm: firmRun.call, at });
+  expect(firmRun.sent.filter(entry => entry.path === "/api/back-office/external/refresh").map(entry => entry.body)).toEqual([{ key: other.key, objectId: "matters", now: false }, { key: other.key, objectId: "matters", now: false }]);
+  firmRun.state.details = { fetchedAt: at(), details: [{ label: "Gegenstand", value: "Baurecht" }], url: null };
+  expect(await externalDetails(config, store, "firm", firmActor, other.matterId, firmRun.call)).toMatchObject({ cached: false, details: [{ value: "Baurecht" }] });
+  firmRun.state.detailsStatus = 502;
+  expect(await externalDetails(config, store, "firm", firmActor, other.matterId, firmRun.call)).toMatchObject({ cached: true, details: [{ value: "Baurecht" }], problem: "unreachable" });
+  firmRun.state.detailsStatus = 410;
+  expect(await externalDetails(config, store, "firm", firmActor, other.matterId, firmRun.call)).toMatchObject({ problem: "gone" });
+  // A firm's server from before: nothing is offered.
+  firmRun.state.missing = true;
+  expect(await externalState(config, store, "firm", firmActor, "matters", firmRun.call)).toMatchObject({ available: false, here: "not_needed" });
+});
+
+test("the routes: a person connects, changes the key and updates; the agent never connects or changes the key", async () => {
+  const fake = source();
+  fake.put("matters", { id: "A-1", name: "Muster ./. Beispiel" }, at());
+  await closeBackOfficeStoreForTests(config);
+  const server = await startServer(config), url = `http://127.0.0.1:${server.port}/back-office`;
+  const call = async (path: string, body?: unknown, method = body === undefined ? "GET" : "POST", agent = false) => {
+    const response = await fetch(url + path, { method, headers: { authorization: "Bearer owner", "x-legalwork-host-token": "host", "content-type": "application/json", ...(agent ? { "x-legalwork-agent": "1" } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const text = await response.text();
+    answers.push(text);
+    return { status: response.status, body: JSON.parse(text) };
+  };
+  try {
+    store = await backOfficeStore(config);
+    const first = await call("/objects/matters/external");
+    expect(first).toMatchObject({ status: 200, body: { external: null, here: "not_needed", status: null, canChange: true, available: true } });
+    const body = { revision: first.body.revision, external: { system: "Kanzleisystem", kind: "http-json", runner: "computer", address: fake.address }, accessKey: ACCESS };
+    expect(await call("/objects/matters/external", body, "PUT", true)).toMatchObject({ status: 403, body: { code: "back_office_external_agent" } });
+    expect(await call("/objects/matters/external/key", { accessKey: ACCESS }, "PUT", true)).toMatchObject({ status: 403 });
+    expect(await call("/objects/matters/external/update", { confirmRemovals: true }, "POST", true)).toMatchObject({ status: 403 });
+    expect(await call("/objects/tasks/external", { ...body, revision: first.body.revision }, "PUT")).toMatchObject({ status: 400 });
+    expect(await call("/objects/matters/external", { ...body, accessKey: WRONG }, "PUT")).toMatchObject({ status: 422, body: { code: "external_unreachable", details: { reason: "refused" } } });
+    expect(await call("/objects/matters/external", body, "PUT")).toMatchObject({ status: 200, body: { here: "connected", external: { runner: "computer" } } });
+    expect(await call("/objects/matters/external/update", {})).toMatchObject({ status: 200, body: { status: { count: 1 } } });
+    const id = String(matter("A-1")?.id);
+    expect(await call(`/records/${id}/external`)).toMatchObject({ status: 200, body: { system: "Kanzleisystem", problem: null } });
+    expect(await call("/objects/matters/external/key", { accessKey: WRONG }, "PUT")).toMatchObject({ status: 422 });
+    expect(await call("/objects/matters/external/key", undefined, "DELETE")).toMatchObject({ status: 200, body: { here: "not_connected" } });
+    expect(await call("/objects/matters/external/key", { accessKey: ACCESS }, "PUT")).toMatchObject({ status: 200, body: { here: "connected" } });
+    // The model route never connects or disconnects.
+    const model = store.model("local");
+    expect((await call("/model", { revision: model.revision, model: { ...model, objects: model.objects.map(({ external: _external, ...object }) => object) } }, "PUT")).body.model.objects
+      .find((object: { id: string }) => object.id === "matters").external).toMatchObject({ runner: "computer" });
+    expect(await call("/objects/matters/external", { revision: store.model("local").revision, external: null }, "PUT")).toMatchObject({ status: 200, body: { external: null, here: "not_needed" } });
+    expect(await externalKeys(config).get(String(matter("A-1")?.sourceId).split(":")[1])).toBeNull();
+  } finally {
+    await server.stop();
+  }
+  await keyNowhere(ACCESS, WRONG);
+});
+
+test("an error from the source is only its reason", () => {
+  expect(new ExternalCallError("refused").message).toBe("refused");
+});

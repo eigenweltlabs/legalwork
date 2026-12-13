@@ -267,6 +267,9 @@ async function intakeFailure(response: Response, path: string): Promise<ApiError
     return new ApiError(409, "data_service_required", "Your firm's data moved to its own server. LegalWork is switching over.");
   }
   if (response.status === 401) accessOutdated?.();
+  // Records from other systems: the firm's answer says why (`reason`), and back-office/external.ts reads it by its status.
+  if (response.status !== 401 && path.startsWith("/api/back-office/external"))
+    return new ApiError(response.status, code || "back_office_external_failed", message || `Your firm's server refused the request (HTTP ${response.status}).`, isRecord(json) ? json : undefined);
   switch (response.status) {
     case 400:
       return new ApiError(400, "intake_invalid_request", message || "The intake request was rejected.");
