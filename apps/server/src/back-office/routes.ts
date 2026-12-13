@@ -20,7 +20,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { attachFile, attachedFile, historicalFile, fileFromHistory, fileField } from "./files.js";
 import { loadAttachedFile } from "./file-sync.js";
-import { BACK_OFFICE_FILE_LIMIT, accessRulesChanged, withKnownAccessRules, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, backOfficeRoleAllows, isInternalBackOfficeObject } from "./schema.js";
+import { BACK_OFFICE_FILE_LIMIT, BACK_OFFICE_ITEM_SCREEN_FIELDS, accessRulesChanged, canonicalBackOfficeAudit, withKnownAccessRules, BackOfficeAccessRuleSchema, BackOfficeCreateBatchSchema, BackOfficeModelSchema, BackOfficeSharingSchema, backOfficeRoleAllows, isInternalBackOfficeObject } from "./schema.js";
 import { accessRuleState, firmAccessRule, firmMembers, modelWithAccessRule, recordSharing } from "./sharing.js";
 import {
   readableBackOfficeRecord,
@@ -75,6 +75,19 @@ const AppQuerySchema = BackOfficeRecordQuerySchema.pick({ objectId: true, archiv
 /** Projects records are made, archived and restored with their projects, never on their own (docs/back-office.md, "Project records"). */
 const projectRecordRefused = () => new ApiError(400, "back_office_project_record",
   "A project's record is created with its project (Projects > Create project) and removed with it. Here you can change its fields.");
+/** A project's notes and Tabular Reviews are written in their project (project-item-records.ts); here only the fields the firm added. */
+const PROJECT_ITEMS: Readonly<Record<string, string>> = {
+  notes: "Notes are written in their project.", reviews: "Tabular Reviews are made in their project.", reviewRuns: "Tabular Reviews are made in their project.",
+};
+/** Refuses creating, archiving or restoring a project item, or changing its built-in fields (`existing`: the record changed). */
+function refuseProjectItem(objectId: string, change: { create?: unknown; archived?: unknown; values?: unknown } = {}, existing: BackOfficeRecord | null = null) {
+  if (!Object.hasOwn(PROJECT_ITEMS, objectId)) return;
+  const values = z.record(z.string(), BackOfficeValueSchema).safeParse(change.values ?? {}).data ?? {};
+  const changed = (id: string) => canonicalBackOfficeAudit(values[id]) !== canonicalBackOfficeAudit(existing?.values[id] ?? null);
+  if (!existing || change.create === true || (change.archived !== undefined && Boolean(change.archived) !== Boolean(existing.archivedAt)) ||
+      Object.keys(values).some(id => BACK_OFFICE_ITEM_SCREEN_FIELDS[objectId].includes(id) && changed(id)))
+    throw new ApiError(400, "back_office_project_item", PROJECT_ITEMS[objectId]);
+}
 
 /** The task record `id` of the task directory, which must be this directory. */
 async function taskOf(config: ServerConfig, scope: string, id: string) {
@@ -472,6 +485,7 @@ export function registerBackOfficeRoutes(options: {
     if (body.objectId === "calendarEntries") return { record: await saveCalendarRecord(options.config, scope, body) };
     // A project's record comes and goes with its project (project-records.ts): here its fields are edited, nothing more.
     const project = typeof body.id === "string" ? store.raw(scope, body.id) : null;
+    refuseProjectItem(project?.objectId ?? String(body.objectId), body, project);
     if (body.objectId === "projects" && (project?.objectId !== "projects" || body.create === true || body.archived !== undefined))
       throw projectRecordRefused();
     const memberId = timekeeperUserId === undefined ? undefined : z.string().min(1).max(200).parse(timekeeperUserId);
@@ -556,6 +570,7 @@ export function registerBackOfficeRoutes(options: {
       for (const [index, record] of records.entries()) {
         try {
           if (ids.has(record.id)) throw new ApiError(400, "back_office_duplicate_id", "This ID occurs twice in the batch.");
+          refuseProjectItem(record.objectId);
           if (isInternalBackOfficeObject(record.objectId)) throw new ApiError(400, "back_office_object", "Internal objects cannot be imported.");
           if (record.objectId === "projects") throw projectRecordRefused();
           if (record.objectId === "tasks") throw new ApiError(400, "back_office_task_record", "Create tasks one at a time: in Tasks, or here with Add.");
@@ -718,6 +733,7 @@ export function registerBackOfficeRoutes(options: {
         mapping: z.record(z.string(), z.string()),
       })
       .parse(await input(ctx));
+    refuseProjectItem(body.objectId);
     return previewImport(
       store,
       scope,
