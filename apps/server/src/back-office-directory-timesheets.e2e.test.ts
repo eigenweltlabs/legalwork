@@ -290,6 +290,10 @@ test("a firm without a workflow service uses existing records; private evidence 
       expect(timesheetQueries.at(-1)).toBe("?from=2026-11-01&to=2026-11-30&workerIds=worker%2Ccolleague");
     }
     expect(timesheetQueries.filter(query => query === "").length).toBeGreaterThan(0);
+    // A window that ends before it starts is refused here, as the firm refuses it.
+    const inverted = await api(path + "&from=2026-11-30&to=2026-11-01");
+    expect(inverted.status).toBe(400);
+    expect(await inverted.json()).toMatchObject({ code: "back_office_input", message: "Check the Back Office input." });
     const profile = await captureProfile(config, await backOfficeAccess(config, true));
     const proposal = captureProposalSchema.parse({ key: crypto.randomUUID(), digest: "0".repeat(64), date: "2026-11-17", source: "stopwatch", projectId: null, matterId: matter.id,
       activity: "RES", narrative: "PRIVATE source wording", startAt: "2026-11-17T09:00:00Z", endAt: "2026-11-17T09:13:00Z", workedMinutes: 13, dismissed: false });

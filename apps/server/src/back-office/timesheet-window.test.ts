@@ -217,4 +217,6 @@ test("window parameters are written and read as the firm takes them", () => {
   expect(timesheetWindow(query)).toEqual(window);
   expect(timesheetWindow(new URLSearchParams("expectedUserId=alice"))).toBeUndefined();
   expect(() => timesheetWindow(new URLSearchParams("from=March"))).toThrow();
+  expect(() => timesheetWindow(new URLSearchParams("from=2026-03-31&to=2026-03-01"))).toThrow("ends before it starts");
+  expect(timesheetWindow(new URLSearchParams("from=2026-03-01&to=2026-03-01"))).toEqual({ from: "2026-03-01", to: "2026-03-01" });
 });

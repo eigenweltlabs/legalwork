@@ -252,7 +252,7 @@ export const TimesheetWindowSchema = z.strictObject({
   workerIds: z.array(id).min(1).max(100).optional(), matterIds: z.array(id).min(1).max(100).optional(),
   groupIds: z.array(id).min(1).max(100).optional(),
   proposalDigests: z.array(z.string().regex(/^[a-f\d]{64}$/)).min(1).max(100).optional(),
-});
+}).refine(window => !window.from || !window.to || window.from <= window.to, { message: "The window ends before it starts.", path: ["to"] });
 export type TimesheetWindow = z.infer<typeof TimesheetWindowSchema>;
 /** The query a window is read with: comma-separated lists. */
 export function timesheetWindowQuery(window: TimesheetWindow) {
