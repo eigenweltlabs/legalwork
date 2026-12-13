@@ -769,6 +769,7 @@ export default {
   "back_office.moved_feature.tasks": "tasks",
   "back_office.moved_feature.calendar": "deadlines and events",
   "back_office.moved_feature.items": "notes and Tabular Reviews",
+  "back_office.moved_feature.connections": "shared folder connections",
   "back_office.search_object": "Search for an object…",
   "back_office.search_object_label": "Search for an object",
   "back_office.show_active_objects": "Show active objects",

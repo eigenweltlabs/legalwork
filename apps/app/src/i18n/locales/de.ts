@@ -759,6 +759,7 @@ const de = {
   "back_office.moved_feature.tasks": "Aufgaben",
   "back_office.moved_feature.calendar": "Fristen und Termine",
   "back_office.moved_feature.items": "Notizen und Tabular Reviews",
+  "back_office.moved_feature.connections": "geteilten Ordnerverbindungen",
   "back_office.search_object": "Objekt suchen…",
   "back_office.search_object_label": "Objekt suchen",
   "back_office.show_active_objects": "Aktive Objekte anzeigen",

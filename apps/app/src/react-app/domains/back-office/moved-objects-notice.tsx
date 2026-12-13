@@ -5,7 +5,7 @@ import type { BackOfficeDirectory } from "./api";
 
 /** What of LegalWork's took an ID, by the template that brought its type. */
 const movedFeature = (since: number | undefined) => since === 9 ? "back_office.moved_feature.projects" : since === 10 ? "back_office.moved_feature.tasks"
-  : since === 11 ? "back_office.moved_feature.calendar" : "back_office.moved_feature.items";
+  : since === 11 ? "back_office.moved_feature.calendar" : since === 13 ? "back_office.moved_feature.connections" : "back_office.moved_feature.items";
 
 /** Each of this computer's own objects LegalWork gave a new ID, until the user has seen it (docs/user-guide/back-office.md). */
 export function MovedObjectsNotice({ moves, onSeen }: { moves: BackOfficeDirectory["movedObjects"]; onSeen: () => void }) {
