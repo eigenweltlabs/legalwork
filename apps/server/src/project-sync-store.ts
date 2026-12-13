@@ -211,9 +211,7 @@ const opSchema = z.discriminatedUnion("kind", [
   // `sharing: false`: who has the project did not change, so only what it syncs goes.
   z.object({ kind: z.literal("settings"), settings: projectSyncSettingsSchema, sharing: z.boolean().optional() }),
   z.object({ kind: z.literal("stop") }),
-  // A layout 2 project's shared folder connection, as it is when it goes out, or taken off the project.
-  z.object({ kind: z.literal("connection"), id: z.string().uuid() }),
-  z.object({ kind: z.literal("connection-removed"), id: z.string().uuid() }),
+  // `connection` and `connection-removed` of earlier versions become folder connection records (project-connection-records.ts).
 ]);
 
 /** A local write to a project record, waiting to be pushed. */

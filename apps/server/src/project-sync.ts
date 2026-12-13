@@ -11,7 +11,6 @@ import { copyFile, mkdir, readdir, realpath, rm, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import type {
   ProjectDetails,
-  ProjectFolder,
   ProjectField,
   ProjectSyncOverview,
   ProjectSyncScope,
@@ -26,10 +25,10 @@ import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
 import { stopMirrors } from "./legal-storage/mirrors.js";
-import { connectionsChanged, layoutTwo, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
+import { layoutTwo, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
 import { ITEM_NAME_TAKEN, ITEM_NOT_SHARED, itemSyncReport, scheduleProjectItemSync, syncProjectItemRecords, unsentItemChanges } from "./project-item-records.js";
 import { taskStore } from "./task-store.js";
-import { driveReference, findSharedProjectFolder, joinProjectRemote, markSharedFolder, shareProjectFolders, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
+import { findSharedProjectFolder, joinProjectRemote, markSharedFolder, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
 import { hashInWorker } from "./file-hash-worker.js";
@@ -38,14 +37,10 @@ import { eigenweltProjectStorage, type RemoteFileIndex } from "./eigenwelt-proje
 import {
   createRemoteProject,
   deleteRemoteProject,
-  deleteRemoteProjectConnection,
-  listRemoteProjectConnections,
   listRemoteProjects,
-  putRemoteProjectConnection,
   patchRemoteProject,
   PROJECT_MAX_FILE_BYTES,
   type RemoteProject,
-  type RemoteProjectConnection,
   type RemoteProjectCreate,
 } from "./eigenwelt-projects.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
@@ -115,8 +110,6 @@ export type ProjectSyncPlatform = {
   storage: (client: IntakeClient, projectId: string, index: RemoteFileIndex) => StorageAdapter;
   /** The firm's batch protocol for a project's uploads and deletions, when its server offers one (null: one file at a time). */
   batch?: (client: IntakeClient, projectId: string) => Promise<BatchRemote | null>;
-  /** A layout 2 project's shared folder connections at the firm. */
-  connections: { list: typeof listRemoteProjectConnections; put: typeof putRemoteProjectConnection; delete: typeof deleteRemoteProjectConnection };
 };
 
 const REAL_PLATFORM: ProjectSyncPlatform = {
@@ -129,7 +122,6 @@ const REAL_PLATFORM: ProjectSyncPlatform = {
     const limits = await projectSyncV2Limits(client, projectId);
     return limits && projectSyncV2(client, projectId, limits);
   },
-  connections: { list: listRemoteProjectConnections, put: putRemoteProjectConnection, delete: deleteRemoteProjectConnection },
 };
 
 export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
@@ -427,21 +419,8 @@ async function pushOne(
         remoteUpdatedAt: remote.updatedAt,
         lastError: null,
       });
-      // Each connection on its own: one the firm refuses does not keep the others back.
-      for (const folder of details.folders ?? []) {
-        if (folder.shared) await pushConnection(config, platform, client, link, folder.id).catch((error: unknown) => {
-          if (roundStopper(error)) throw error;
-          store.enqueue(link.projectId, { kind: "connection", id: folder.id });
-        });
-      }
       return;
     }
-    case "connection":
-      await pushConnection(config, platform, client, link, op.id);
-      return;
-    case "connection-removed":
-      await platform.connections.delete(client, projectId, op.id);
-      return;
     case "remote": {
       const result = await platform.patchProject(client, projectId, { remote: op.remote, changedAt: op.changedAt });
       if (result.project && result.project.remote == null) throw new ApiError(503, "project_remote_upgrade_required", "The team service needs an update before folder mappings can sync.");
@@ -471,11 +450,6 @@ async function pushOne(
 }
 
 /**
- * A shared connection goes to the firm as it is now, at its place in the
- * list. Gone or shared no more meanwhile, nothing goes: its own change
- * follows. Refused (not this member's to share), it stays on this computer.
- */
-/**
  * This computer's own folders that a synced project shares from a drive or a
  * sync app carry its marker, for colleagues' computers to know them by
  * (shared-folders.ts); written once, also into folders shared before markers.
@@ -489,53 +463,6 @@ async function markSharedFolders(config: ServerConfig, link: ProjectLink): Promi
     await markSharedFolder(folder.path, folder.id).catch((error: unknown) =>
       console.warn("[project-sync] A shared folder could not be marked; colleagues find it by where it is.", error instanceof Error ? error.message : error));
   }
-}
-
-async function pushConnection(config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, link: ProjectLink, id: string): Promise<void> {
-  const workspace = workspaceOf(config, link.workspaceId);
-  const folders = workspace ? (await readProjectDetails(workspace.path)).folders ?? [] : [];
-  const position = folders.findIndex((folder) => folder.id === id);
-  const folder = folders[position];
-  if (!workspace || !folder?.shared) return;
-  // A folder on a network drive or in a sync app goes as where it is, never its files: colleagues open it there.
-  const reference = folder.kind === "local" && folder.path ? await driveReference(folder.path, id, position === 0) : undefined;
-  const connection: RemoteProjectConnection | undefined = folder.kind !== "local"
-    ? { id, position, kind: folder.kind, name: folder.name, folderId: folder.folderId ?? null, remote: folder.remote ?? null }
-    : reference ? { id, position, kind: "cloud", name: folder.name, folderId: null, remote: toRemoteFolder(reference) } : undefined;
-  if (!connection) return;
-  try {
-    await platform.connections.put(client, link.projectId, connection);
-  } catch (error) {
-    if (!(error instanceof ApiError && error.status === 403)) throw error;
-    await updateProjectFolders(workspace.path, (current) => current.map((entry) => entry.id === id ? { ...entry, shared: false } : entry));
-  }
-}
-
-/**
- * The connections the firm has for a layout 2 project: this computer's
- * folders, plus those shared with the project, without those taken off here.
- * A connection shared no more leaves; its own folders stay where they are.
- */
-async function pullConnections(config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, store: ProjectSyncStore, link: ProjectLink, workspace: WorkspaceInfo): Promise<void> {
-  if (store.pendingOps(link.projectId).some((op) => op.kind === "connection" || op.kind === "connection-removed" || op.kind === "create")) return;
-  const details = await readProjectDetails(workspace.path);
-  const removed = new Set(details.removedSharedFolders ?? []);
-  const firm = (await platform.connections.list(client, link.projectId)).sort((a, b) => a.position - b.position).flatMap((connection): ProjectFolder[] =>
-    removed.has(connection.id) ? [] : [{ id: connection.id, kind: connection.kind, name: connection.name, ...(connection.folderId ? { folderId: connection.folderId } : {}), ...(connection.remote ? { remote: connection.remote } : {}), shared: true }]);
-  const current = details.folders ?? [];
-  const next = [
-    ...current.flatMap((folder) => {
-      if (!folder.shared) return [folder];
-      const theirs = firm.find((entry) => entry.id === folder.id);
-      // This computer's own folder on a drive stays as it is here; no longer at the firm, it is shared no more.
-      if (folder.kind === "local") return [theirs ? folder : { ...folder, shared: false }];
-      return theirs ? [{ ...theirs, ...(folder.path ? { path: folder.path } : {}) }] : [];
-    }),
-    ...firm.filter((entry) => !current.some((folder) => folder.id === entry.id)),
-  ];
-  if (JSON.stringify(next) === JSON.stringify(current)) return;
-  await updateProjectFolders(workspace.path, () => next);
-  await connectionsChanged(config, workspace);
 }
 
 async function pushPersonalization(platform: ProjectSyncPlatform, client: IntakeClient, projectId: string, prompt: string, changedAt?: string): Promise<void> {
@@ -1040,7 +967,7 @@ async function syncDocuments(
   // A project leaves sync only when it is removed from the list (noteProjectRemoved),
   // never because a server with another project list does not know it.
   const workspace = workspaceOf(config, link.workspaceId);
-  // A layout 2 project syncs its shared connections and its recordings; its notes and reviews are records (project-item-records.ts).
+  // A layout 2 project syncs its recordings; its notes, reviews and folder connections are records (project-item-records.ts).
   const items = workspace ? await layoutTwo(workspace) !== null : false;
   if (!workspace || !(await folderAvailable(items ? workspace.path : workspaceContentPath(workspace)))) return settled;
   /** The firm no longer has it for us (the next pull says how: `hidden`), or its server no longer offers the batch protocol (the next round asks again). */
@@ -1056,7 +983,6 @@ async function syncDocuments(
   };
   if (items) {
     try {
-      if (!uploadOnly) await pullConnections(config, platform, client, store, link, workspace);
       // Its recordings go as its own, through the firm's project storage: never through a folder.
       const recordings = link.settings.scope.recordings ? await syncRecordings(config, platform, client, store, link, workspace, runner, uploadOnly) : null;
       for (const conflict of recordings?.conflicts ?? []) store.addConflict(link.projectId, conflict.path, conflict.copyPath);
@@ -1622,12 +1548,13 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
   const held = await syncHeld(config);
   const conflicts = store.conflicts(link.projectId);
   const available = await folderAvailable(workspaceContentPath(workspace));
-  // A layout 2 project's notes and reviews: what the last pass of their records left (project-item-records.ts), and whether the firm can take them.
+  // A layout 2 project's notes, reviews and folder connections: what the last pass of their records left (project-item-records.ts),
+  // and whether the firm can take them all (folder connections came last).
   const layout = await layoutTwo(workspace) !== null;
   const items = layout ? itemSyncReport(config, workspace.id) : { pending: 0, skipped: [] };
   const tasks = layout && orgId !== null ? await taskStore(config) : null;
-  const notesBlock = tasks && orgId !== null ? tasks.firmBlock(orgId, "notes") : null;
-  const notesPaused = !tasks || orgId === null ? null : notesBlock ? "blocked" : tasks.firmModel(orgId, "notes") === "without-tasks" ? "server_update" : null;
+  const notesBlock = tasks && orgId !== null ? tasks.firmBlock(orgId, "folderConnections") : null;
+  const notesPaused = !tasks || orgId === null ? null : notesBlock ? "blocked" : tasks.firmModel(orgId, "folderConnections") === "without-tasks" ? "server_update" : null;
   // A copy held back no longer syncs, so no round reports on it: count what it is held for.
   const pendingChanges =
     link.state === "revoked"
@@ -2062,16 +1989,6 @@ export async function noteProjectFoldersChanged(config: ServerConfig, workspaceI
   // A layout 2 project's links are its cloud connections, which go as connections.
   if (!remote || details.layout === 2) return;
   store.enqueue(link.projectId, { kind: "remote", remote, changedAt: new Date().toISOString() });
-  scheduleProjectSync(config);
-}
-
-/** A layout 2 project's shared connections changed (`put`) or were taken off the project (`removed`): the firm hears of each. */
-export async function noteConnectionChanges(config: ServerConfig, workspaceId: string, put: string[], removed: string[]): Promise<void> {
-  const store = await projectSyncStore(config);
-  const link = store.linkByWorkspace(workspaceId);
-  if (!link || link.state !== "active" || put.length + removed.length === 0) return;
-  for (const id of put) store.enqueue(link.projectId, { kind: "connection", id });
-  for (const id of removed) store.enqueue(link.projectId, { kind: "connection-removed", id });
   scheduleProjectSync(config);
 }
 

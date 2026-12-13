@@ -295,9 +295,10 @@ export type ProjectSyncStatus = {
   conflicts: ProjectSyncConflict[];
   skipped: ProjectSyncSkipped[];
   /**
-   * A layout 2 project's notes and Tabular Reviews stay on this computer while
-   * signed in: the firm's server has no notes yet (`server_update`), or a type
-   * of the firm's own holds them back (`blocked`, by `notesBlockedBy`).
+   * A layout 2 project's notes, Tabular Reviews and folder connections stay on
+   * this computer while signed in: the firm's server has no folder connections
+   * yet (`server_update`), or a type of the firm's own holds them back
+   * (`blocked`, by `notesBlockedBy`).
    */
   notesPaused: "server_update" | "blocked" | null;
   notesBlockedBy: string | null;

@@ -75,9 +75,10 @@ const AppQuerySchema = BackOfficeRecordQuerySchema.pick({ objectId: true, archiv
 /** Projects records are made, archived and restored with their projects, never on their own (docs/back-office.md, "Project records"). */
 const projectRecordRefused = () => new ApiError(400, "back_office_project_record",
   "A project's record is created with its project (Projects > Create project) and removed with it. Here you can change its fields.");
-/** A project's notes and Tabular Reviews are written in their project (project-item-records.ts); here only the fields the firm added. */
+/** A project's notes, Tabular Reviews and folder connections are written in their project (project-item-records.ts); here only the fields the firm added. */
 const PROJECT_ITEMS: Readonly<Record<string, string>> = {
   notes: "Notes are written in their project.", reviews: "Tabular Reviews are made in their project.", reviewRuns: "Tabular Reviews are made in their project.",
+  folderConnections: "Folders are connected in their project.",
 };
 /** Refuses creating, archiving or restoring a project item, or changing its built-in fields (`existing`: the record changed). */
 function refuseProjectItem(objectId: string, change: { create?: unknown; archived?: unknown; values?: unknown } = {}, existing: BackOfficeRecord | null = null) {

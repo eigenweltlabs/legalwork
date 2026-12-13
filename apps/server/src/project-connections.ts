@@ -19,7 +19,8 @@ import { nativeDisplayPath } from "./file-storage/native-drive.js";
 import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
-import { noteConnectionChanges } from "./project-sync.js";
+import { noteConnectionChanges } from "./project-connection-records.js";
+import { syncProjectItemRecords } from "./project-item-records.js";
 import { driveReference, folderMarker, hideFolderMarker, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
 import { folderLocation } from "./folder-location.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
@@ -313,25 +314,27 @@ export async function createProjectConnections(config: ServerConfig, workspace: 
 }
 
 /**
- * A change of the project's connections. The firm hears of each shared
- * connection it changes (`put`) or takes off (`remove`), one by one; what a
- * colleague changes stays on their computer.
+ * A change of the project's connections. Each connection it changes, adds or
+ * takes off (`changed`) goes into its record (project-connection-records.ts);
+ * what a colleague changes of the project's own stays on their computer.
  */
-async function change(config: ServerConfig, workspace: WorkspaceInfo, update: (folders: ProjectFolder[]) => ProjectFolder[], firm: { put?: string[]; remove?: string[] } = {}): Promise<WorkspaceInfo> {
-  if (!await layoutTwo(workspace)) throw new ApiError(409, "project_layout_legacy", "This project's folder is the project itself. Its folders can't be changed here.");
+async function change(config: ServerConfig, workspace: WorkspaceInfo, update: (folders: ProjectFolder[]) => ProjectFolder[], changed: string[] = []): Promise<WorkspaceInfo> {
+  const details = await layoutTwo(workspace);
+  if (!details) throw new ApiError(409, "project_layout_legacy", "This project's folder is the project itself. Its folders can't be changed here.");
+  // Noted first: a pass meanwhile leaves these connections in project.json as they are.
+  await noteConnectionChanges(config, details.projectId, changed);
   await updateProjectFolders(workspace.path, update);
   const settled = await connectionsChanged(config, workspace);
-  await noteConnectionChanges(config, workspace.id, firm.put ?? [], firm.remove ?? []);
+  if (changed.length) void syncProjectItemRecords(config, { workspaceId: workspace.id }).catch(() => undefined);
   return settled;
 }
 
 const isMember = async (config: ServerConfig, workspace: WorkspaceInfo) => (await projectSyncStore(config)).linkByWorkspace(workspace.id)?.role === "member";
-const sharedIds = (folders: ProjectFolder[]) => folders.flatMap((folder) => folder.shared ? [folder.id] : []);
 
 export async function addConnection(config: ServerConfig, workspace: WorkspaceInfo, input: ProjectFolderInput, cloud?: CloudReference) {
   const folder = await resolveFolderInput(config, workspace, input, cloud);
   const known = (await layoutTwo(workspace))?.folders?.some((other) => sameFolder(other, folder));
-  return change(config, workspace, (folders) => folders.some((other) => sameFolder(other, folder)) ? folders : [...folders, folder], { put: !known && folder.shared ? [folder.id] : [] });
+  return change(config, workspace, (folders) => folders.some((other) => sameFolder(other, folder)) ? folders : [...folders, folder], known ? [] : [folder.id]);
 }
 
 /** Takes a shared folder off this computer only: the project keeps it, and the next pull does not bring it back. */
@@ -342,7 +345,7 @@ export async function removeConnection(config: ServerConfig, workspace: Workspac
   if (!folder) throw notFound();
   const member = await isMember(config, workspace);
   if (member && folder.shared) await removedHere(workspace, id);
-  return change(config, workspace, (folders) => folders.filter((entry) => entry.id !== id), { remove: !member && folder.shared ? [id] : [] });
+  return change(config, workspace, (folders) => folders.filter((entry) => entry.id !== id), member && folder.shared ? [] : [id]);
 }
 
 export async function makeMain(config: ServerConfig, workspace: WorkspaceInfo, id: string) {
@@ -351,7 +354,7 @@ export async function makeMain(config: ServerConfig, workspace: WorkspaceInfo, i
   if (!main) throw notFound();
   const next = [main, ...folders.filter((folder) => folder.id !== id)];
   // The order is the project's: a colleague's is their own.
-  return change(config, workspace, () => next, { put: await isMember(config, workspace) ? [] : sharedIds(next) });
+  return change(config, workspace, () => next, await isMember(config, workspace) ? [] : next.map((folder) => folder.id));
 }
 
 export async function setConnectionShared(config: ServerConfig, workspace: WorkspaceInfo, id: string, shared: boolean) {
@@ -361,11 +364,10 @@ export async function setConnectionShared(config: ServerConfig, workspace: Works
   if (folder.kind === "local" && shared && !(folder.path && await driveReference(folder.path, id, false)))
     throw new ApiError(400, "project_folder_local", "A folder only on this computer can't be shared. Copy it into LegalStorage first.");
   if (folder.shared === shared) return workspace;
-  // A colleague who stops sharing one keeps it as their own, on this computer only.
+  // A colleague who stops sharing one keeps it as their own, on this computer only; the owner's own goes on all their computers.
   const member = await isMember(config, workspace);
   if (member && !shared) await removedHere(workspace, id);
-  return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, shared } : entry),
-    shared ? { put: [id] } : { remove: member ? [] : [id] });
+  return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, shared } : entry), member && !shared ? [] : [id]);
 }
 
 /**
@@ -398,7 +400,7 @@ async function moveLocalConnection(config: ServerConfig, workspace: WorkspaceInf
     throw new ApiError(409, "project_folder_connected", "This folder is already connected to the project.");
   if (folder.shared && !await driveReference(path, folder.id, false))
     throw new ApiError(400, "project_folder_local", "A folder only on this computer can't be shared. Choose the folder on its drive or in its sync app, or stop sharing it first.");
-  return change(config, workspace, (current) => current.map((entry) => entry.id === folder.id ? { ...entry, path, name: localName(workspace, path) } : entry), folder.shared ? { put: [folder.id] } : {});
+  return change(config, workspace, (current) => current.map((entry) => entry.id === folder.id ? { ...entry, path, name: localName(workspace, path) } : entry), [folder.id]);
 }
 
 /** The user confirmed the many deletions a Legal storage folder's mirror held back: they go to the firm's trash now. */
@@ -530,7 +532,7 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
     // While it copies, the connection keeps where it copies from: the folder here, or the connected storage folder.
     // Copied to be shared, it goes with the project at once, like any LegalStorage folder.
     const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, ...(current.path ? { path: current.path } : {}), ...(current.remote ? { remote: current.remote } : {}), shared: true };
-    const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder), { put: [id] });
+    const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder), [id]);
     void runCopy(config, settled, replaced);
     return settled;
   });
