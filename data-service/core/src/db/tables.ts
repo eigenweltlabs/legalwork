@@ -7,6 +7,7 @@
  * belongs to the control plane.
  */
 export const DATA_TABLES = [
+  "back_office_access_changes",
   "back_office_audit",
   "back_office_files",
   "back_office_index_state",

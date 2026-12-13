@@ -956,6 +956,73 @@ export const BackOfficeSyncPageSchema = BackOfficeSnapshotSchema.extend({
 
 export type BackOfficeSnapshot = z.infer<typeof BackOfficeSnapshotSchema>;
 
+/** Sync by container (docs/back-office.md, "Containers and protocol 2"), beside protocol 1, which stays as it is. */
+export const BACK_OFFICE_CONTAINER_PROTOCOL = 2;
+/** Which copies hold a record: the firm core, one project or one user. */
+export const BackOfficeContainerSchema = z.union([
+  z.literal("core"),
+  z.string().regex(/^project:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+  z.string().regex(/^user:.{1,200}$/),
+]);
+/** Types whose records are a project's content, by the field naming their project (none yet). */
+const PROJECT_CONTENT: Readonly<Record<string, string>> = {};
+/** Types whose records are personal items (none yet). */
+const PERSONAL: readonly string[] = [];
+const containerUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/**
+ * The container a record is in: a project record in its own project's, a project's content
+ * in its project's (without one, its owner's), a personal item in its owner's, the rest in
+ * the firm core. A relation moves nothing. The firm's index says the same in SQL
+ * (migrations/0009, `back_office_index_records`): change both together.
+ */
+export function backOfficeRecordContainer(record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId">): string {
+  if (record.objectId === "projects") return `project:${record.id.toLowerCase()}`;
+  const field: string | undefined = PROJECT_CONTENT[record.objectId];
+  const project = field === undefined ? undefined : record.values[field];
+  if (typeof project === "string" && containerUuid.test(project.toLowerCase())) return `project:${project.toLowerCase()}`;
+  return field !== undefined || PERSONAL.includes(record.objectId) ? `user:${record.ownerId}` : "core";
+}
+/** Where a computer is in a container: opaque, as the firm gave it. */
+const BackOfficePositionSchema = z.string().min(1).max(200);
+/** Containers at one position. */
+const BackOfficeHeldSchema = z.array(z.object({
+  position: BackOfficePositionSchema,
+  containers: z.array(BackOfficeContainerSchema).min(1).max(50000),
+})).max(1000);
+/** Protocol 2: what this computer holds, by position (a container held nowhere is read from the start), and its queued changes. */
+export const BackOfficeContainerSyncSchema = z.object({
+  protocol: z.literal(BACK_OFFICE_CONTAINER_PROTOCOL),
+  orderedListFields: z.literal(true).optional(),
+  readOnlyFieldPreviews: z.literal(true).optional(),
+  held: BackOfficeHeldSchema,
+  changes: z.array(BackOfficeChangeSchema).max(100),
+});
+/**
+ * The answer: `held` names every container the caller may hold now, at its new position (any
+ * other is dropped whole); `updates` what to apply, per container: `reset` (drop what is held
+ * of it first), the records changed since its position that the caller may read, and `removed`,
+ * the ids to delete. `more`: ask again with the new positions.
+ */
+export const BackOfficeContainerPageSchema = z.object({
+  protocol: z.literal(BACK_OFFICE_CONTAINER_PROTOCOL),
+  nativeLinks: z.boolean().optional(),
+  orderedListFields: z.boolean().optional(),
+  model: BackOfficeModelSchema,
+  views: z.array(BackOfficeViewSchema),
+  held: BackOfficeHeldSchema,
+  updates: z.array(z.object({
+    container: BackOfficeContainerSchema,
+    reset: z.boolean(),
+    records: z.array(BackOfficeSyncRecordSchema),
+    removed: z.array(z.string().uuid()),
+  })),
+  more: z.boolean(),
+  accepted: z.array(z.string().uuid()).default([]),
+  conflicts: z.array(z.object({ id: z.string().uuid(), message: z.string() })).default([]),
+});
+export type BackOfficeContainerSync = z.infer<typeof BackOfficeContainerSyncSchema>;
+export type BackOfficeContainerPage = z.infer<typeof BackOfficeContainerPageSchema>;
+
 /** Add new shipped definitions by stable ID while preserving firm extensions and labels. */
 export function upgradeBackOfficeModel(
   current: BackOfficeModel,

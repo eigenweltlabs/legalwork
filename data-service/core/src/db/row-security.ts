@@ -23,6 +23,7 @@ export const dataTenantPolicies: Readonly<Record<string, string>> = {
   "back_office_record_relations": "org_id = nullif(current_setting('app.org_id', true), '')",
   "back_office_record_access": "org_id = nullif(current_setting('app.org_id', true), '')",
   "back_office_index_state": "org_id = nullif(current_setting('app.org_id', true), '')",
+  "back_office_access_changes": "org_id = nullif(current_setting('app.org_id', true), '')",
   "back_office_operations": "org_id = nullif(current_setting('app.org_id', true), '')",
   "back_office_audit": "org_id = nullif(current_setting('app.org_id', true), '')",
   "hub_items": "org_id = nullif(current_setting('app.org_id', true), '')",

@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { defaultBackOfficeModel, type BackOfficeModel } from "@teameigenweltlabs/data-service-core/contract";
+import { backOfficeRecordContainer, defaultBackOfficeModel, type BackOfficeModel } from "@teameigenweltlabs/data-service-core/contract";
 
 const firm = `org_${randomUUID()}`, other = `org_${randomUUID()}`;
 const admin = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -129,7 +129,7 @@ it("indexes a firm's records from before the index once, and keeps it to the fir
       await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [firm]);
     await client.query("SELECT back_office_index_ensure($1)", [firm]);
     expect(await rows(client)).toEqual(expected);
-    expect((await client.query("SELECT version FROM back_office_index_state WHERE org_id = $1", [firm])).rows).toEqual([{ version: 2 }]);
+    expect((await client.query("SELECT version FROM back_office_index_state WHERE org_id = $1", [firm])).rows).toEqual([{ version: 3 }]);
     // Once: a second call leaves what is there.
     await client.query("DELETE FROM back_office_record_access WHERE org_id = $1", [firm]);
     await client.query("SELECT back_office_index_ensure($1)", [firm]);
@@ -155,5 +155,9 @@ it("finds a matter's projects: template 9 project records link to their matters"
     const found = await client.query(`SELECT r.record_id FROM back_office_record_relations r JOIN back_office_record_index i ON i.org_id = r.org_id AND i.record_id = r.record_id
       WHERE r.org_id = $1 AND r.target_id = $2 AND r.field_id = 'matters' AND i.object_id = 'projects'`, [firm, matter.id]);
     expect(found.rows.map((row) => row.record_id)).toEqual([project.id]);
+    // Its container is its own project's, as the contract's function says; the matter's the core.
+    const index = (await fresh(client)).index;
+    expect(index.find((row) => row.record_id === project.id)?.container).toBe(`project:${project.id}`);
+    for (const stored of [project, matter]) expect(index.find((row) => row.record_id === stored.id)?.container).toBe(backOfficeRecordContainer({ ...stored, values: {} }));
   });
 });

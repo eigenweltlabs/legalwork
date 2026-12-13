@@ -11,6 +11,7 @@ import { projectVisible } from "../projects/access.ts";
 import { canReadDirectoryRecord } from "./permissions.ts";
 import { verifyDirectoryRead, withBackOfficeRevisions } from "./revision-history.ts";
 import { directoryActor } from "./service.ts";
+import { mayChangeAccess, trackAccess } from "./access-changes.ts";
 import { changeTimeApproval, timeApprovalPrice } from "./time-approval.ts";
 import { suggestBillingNarrative } from "./billing-narrative.ts";
 import {
@@ -226,8 +227,11 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
     };
 
     let cursor = root?.cursor ?? 0;
+    const access = trackAccess(tx, caller.orgId);
+    const projectOf = (item: StoredRecord) => item.timesheet?.entry.projectId ?? item.values.projectId;
     async function save(record: StoredRecord) {
       const previous = records.get(record.id);
+      if (previous && (mayChangeAccess(model, previous, record) || projectOf(previous) !== projectOf(record))) await access.note(model, [record]);
       cursor++;
       let data: StoredData;
       if (record.timesheet) {
@@ -518,6 +522,7 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
     }
     if (command && root?.cursor !== cursor)
       await tx.update(backOfficeModels).set({ cursor }).where(eq(backOfficeModels.orgId, caller.orgId));
+    if (command) await access.finish(model, cursor);
 
     const entries = [...records.values()].flatMap(record => {
       const item = read(record);

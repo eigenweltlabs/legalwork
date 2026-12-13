@@ -60,6 +60,7 @@ import { projectVisible } from "../projects/access.ts";
 import { touchFollowingProjects, withProjectSharing } from "../projects/record-sharing.ts";
 import { recordSync } from "./policy.ts";
 import { matterProjectId } from "./matter-projects.ts";
+import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 
@@ -79,15 +80,6 @@ export async function directoryActor(
       "The platform administrator must enable Back Office sharing.",
     );
   return { userId: caller.userId, model: true, edit: true, finance: true };
-}
-/** Whether a write changes who may read another record: a link some record is followed by, or follows. */
-function changesFollowing(model: BackOfficeModel, before: BackOfficeRecord | undefined, after: BackOfficeRecord) {
-  return model.objects.some(object => {
-    const follow = backOfficeAccessRule(object).follow;
-    if (!follow || (follow.objectId ?? object.id) !== after.objectId) return false;
-    if (!follow.objectId && !(before && (backOfficeSharing(before).follows || backOfficeSharing(after).follows))) return false;
-    return canonicalBackOfficeAudit(before?.values[follow.fieldId] ?? null) !== canonicalBackOfficeAudit(after.values[follow.fieldId] ?? null);
-  });
 }
 function requirePermission(
   condition: boolean,
@@ -126,7 +118,7 @@ export async function syncDirectory(caller: DataCaller, raw: unknown) {
   return applyDirectory(caller, input);
 }
 
-async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>) {
+export async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>) {
   return withBackOfficeRevisions(caller, "sync.apply", async (tx) => {
     const actor = await directoryActor(caller);
     await tx
@@ -139,6 +131,8 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
       .where(eq(backOfficeModels.orgId, caller.orgId))
       .for("update");
     const previousModel = BackOfficeModelSchema.parse(root.model);
+    // Who reads what before this batch, where it may change (access-changes.ts).
+    const access = trackAccess(tx, caller.orgId);
     let model = upgradeBackOfficeModel(previousModel),
       views = z.array(BackOfficeViewSchema).parse(root.views),
       cursor = root.cursor;
@@ -275,6 +269,10 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
               );
             }
           }
+          // A type that follows another relation now: who reads its records may change.
+          const refollowed = new Set(candidate.objects.filter(object => canonicalBackOfficeAudit(backOfficeAccessRule(object).follow ?? null) !==
+            canonicalBackOfficeAudit(backOfficeAccessRule(model.objects.find(item => item.id === object.id) ?? object).follow ?? null)).map(object => object.id));
+          if (refollowed.size) await access.note(model, records.filter(record => refollowed.has(record.objectId)));
           model = {
             ...candidate,
             templateVersion: model.templateVersion,
@@ -486,8 +484,11 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
             revision: change.baseRevision + 1,
             schemaRevision: model.revision,
           });
+          const next = sharing ? withBackOfficeSharing(parsed, sharing) : parsed;
+          if (mayChangeAccess(model, existing, next)) await access.note(model, [next]);
           // A project's record and the project say the same (projects/record-sharing.ts).
-          const record = await withProjectSharing(tx, caller.orgId, existing, sharing ? withBackOfficeSharing(parsed, sharing) : parsed);
+          const record = await withProjectSharing(tx, caller.orgId, existing, next);
+          if (record !== next) await access.note(model, [record]);
           reauthorize = Boolean(existing && (existing.access !== record.access || existing.ownerId !== record.ownerId ||
             JSON.stringify(existing.members) !== JSON.stringify(record.members) ||
             !sameBackOfficeSharing(backOfficeSharing(existing), backOfficeSharing(record)) ||
@@ -577,6 +578,7 @@ async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOffi
         .update(backOfficeModels)
         .set({ model, views, revision: model.revision, cursor })
         .where(eq(backOfficeModels.orgId, caller.orgId));
+    await access.finish(model, cursor);
     if (input.page) return { accepted, conflicts };
     const { model: projectedModel, previewFields } = syncProjection(model, input);
     const readableRecords = directorySnapshotRecords(projectedModel, records, actor, projectIds, [], previewFields);

@@ -36,6 +36,7 @@ import { IntakeError } from "../http/errors.ts";
 import { directoryRole, parseDirectoryRecord } from "../back-office/permissions.ts";
 import { accessRecords } from "../back-office/sync-page.ts";
 import { lockBackOfficeRevisions, withBackOfficeRevisions } from "../back-office/revision-history.ts";
+import { trackAccess } from "../back-office/access-changes.ts";
 import { replaceMembers } from "./sharing.ts";
 import { assertProjectSharing, checkedMemberIds } from "./wire.ts";
 
@@ -147,7 +148,23 @@ export async function changeProjectSharing<T>(tx: Tx, caller: Principal, id: str
   await lockBackOfficeRevisions(tx, caller.orgId);
   const [row] = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords)
     .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, id), eq(backOfficeRecords.objectId, "projects")));
-  if (!row) return run();
+  // Who reads the record and what needs the project (its time entries) before (back-office/access-changes.ts).
+  const [models] = await tx.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, caller.orgId));
+  const model = models ? BackOfficeModelSchema.parse(models.model) : null;
+  const track = trackAccess(tx, caller.orgId);
+  if (model) await track.note(model, row ? [parseDirectoryRecord(row.data)] : [], [id]);
+  /** Who gained or lost what needs the project, when its record does not change: at the next cursor. */
+  const settle = async (changed: Awaited<ReturnType<typeof track.changes>>) => {
+    const [root] = await tx.update(backOfficeModels).set({ cursor: sql`${backOfficeModels.cursor} + 1` })
+      .where(eq(backOfficeModels.orgId, caller.orgId)).returning({ cursor: backOfficeModels.cursor });
+    await track.write(changed, root.cursor);
+  };
+  if (!row) {
+    const result = await run();
+    const changed = model ? await track.changes(model) : [];
+    if (changed.length) await withBackOfficeRevisions(caller, "project.sharing", () => settle(changed), tx);
+    return result;
+  }
   const record = parseDirectoryRecord(row.data);
   return withBackOfficeRevisions(caller, "project.sharing", async () => {
     const result = await run();
@@ -156,7 +173,11 @@ export async function changeProjectSharing<T>(tx: Tx, caller: Principal, id: str
     if (project.ownerUserId !== record.ownerId) throw new IntakeError(409, "duplicate", "that project id is taken");
     const current = backOfficeSharing(record);
     const sharing = stopped ? { entries: [], follows: current.follows } : await tableSharing(tx, project, current);
-    if (sameEntries(sharing, current)) return result;
+    if (sameEntries(sharing, current)) {
+      const changed = model ? await track.changes(model) : [];
+      if (changed.length) await settle(changed);
+      return result;
+    }
     const [root] = await tx.select({ cursor: backOfficeModels.cursor }).from(backOfficeModels).where(eq(backOfficeModels.orgId, caller.orgId)).for("update");
     const cursor = (root?.cursor ?? 0) + 1, revision = record.revision + 1, updatedAt = new Date().toISOString();
     const { access, members } = withBackOfficeSharing(record, sharing);
@@ -166,6 +187,7 @@ export async function changeProjectSharing<T>(tx: Tx, caller: Principal, id: str
     }).where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, id)));
     await tx.insert(backOfficeOperations).values({ orgId: caller.orgId, id: randomUUID(), userId: caller.userId, hash: "project.sharing", result: { cursor, reauthorize: true } });
     await tx.update(backOfficeModels).set({ cursor }).where(eq(backOfficeModels.orgId, caller.orgId));
+    if (model) await track.finish(model, cursor);
     return result;
   }, tx);
 }

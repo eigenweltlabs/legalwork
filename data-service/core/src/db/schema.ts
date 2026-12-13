@@ -673,8 +673,11 @@ export const backOfficeRecordIndex = pgTable("back_office_record_index", {
   ownerId: text("owner_id"), container: text("container").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }), updatedAt: timestamp("updated_at", { withTimezone: true }),
   archivedAt: timestamp("archived_at", { withTimezone: true }), follows: boolean("follows").notNull().default(false),
+  // The last change a computer fetches the record for: its write or a change of who may read it (migrations/0009).
+  syncSeq: bigint("sync_seq", { mode: "number" }).notNull().default(0),
 }, t => [primaryKey({ columns: [t.orgId, t.recordId] }), indexedRecord(t), index("back_office_record_index_object").on(t.orgId, t.objectId),
   index("back_office_record_index_owner").on(t.orgId, t.ownerId), index("back_office_record_index_container").on(t.orgId, t.container),
+  index("back_office_record_index_sync").on(t.orgId, t.syncSeq, t.recordId), index("back_office_record_index_container_sync").on(t.orgId, t.container, t.syncSeq, t.recordId),
   ...rowSecurityPolicies("back_office_record_index")]).enableRLS();
 export const backOfficeRecordRelations = pgTable("back_office_record_relations", {
   orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), fieldId: text("field_id").notNull(), targetId: text("target_id").notNull(),
@@ -689,8 +692,13 @@ export const backOfficeRecordAccess = pgTable("back_office_record_access", {
   check("back_office_record_access_role_check", sql`${t.role} in ('view', 'edit', 'manage')`),
   ...rowSecurityPolicies("back_office_record_access")]).enableRLS();
 export const backOfficeIndexState = pgTable("back_office_index_state", {
-  orgId: text("org_id").primaryKey(), version: integer("version").notNull(),
+  orgId: text("org_id").primaryKey(), version: integer("version").notNull(), epoch: uuid("epoch").notNull().defaultRandom(),
 }, () => rowSecurityPolicies("back_office_index_state")).enableRLS();
+/** A change of who may read a record, with who could before (migrations/0009, sync-containers.ts). */
+export const backOfficeAccessChanges = pgTable("back_office_access_changes", {
+  orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), seq: bigint("seq", { mode: "number" }).notNull(), readers: jsonb("readers").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.recordId, t.seq] }), indexedRecord(t), index("back_office_access_changes_seq").on(t.orgId, t.seq),
+  ...rowSecurityPolicies("back_office_access_changes")]).enableRLS();
 
 export const nativeRecordLinks = pgTable("native_record_links", {
   present: boolean("present").notNull().default(true), generation: uuid("generation"),
