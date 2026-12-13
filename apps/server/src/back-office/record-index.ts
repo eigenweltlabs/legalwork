@@ -5,7 +5,7 @@
 // as every record or model write, found through the journal's captured
 // changes, and rebuilt from the JSON when its version changes.
 import type { SqliteHandle } from "../runtime-db.js";
-import { BackOfficeAccessKindSchema, BackOfficeAccessRoleSchema, BackOfficeRecordSchema, backOfficeRecordContainer } from "./schema.js";
+import { BackOfficeAccessKindSchema, BackOfficeAccessRoleSchema, BackOfficeRecordSchema, BACK_OFFICE_PLACED_TYPES, backOfficeRecordContainer } from "./schema.js";
 
 /** Raise to rebuild every device's index once, when what it derives changes. */
 export const RECORD_INDEX_VERSION = 4;
@@ -47,10 +47,8 @@ function indexRecords(db: SqliteHandle, scope: string | null, ids: string[] | nu
     data -> '$.values."name"'
     FROM bo_records WHERE ${chosen("")}`, params);
   // The container, as the firm's index has it (backOfficeRecordContainer): a type whose records
-  // are not all in the core (as an empty record of it says) is read record by record.
-  const placed = db.all(`SELECT DISTINCT object_id FROM bo_records WHERE ${chosen("")}`, params).map(row => String(row.object_id))
-    .filter(objectId => backOfficeRecordContainer({ id: "00000000-0000-0000-0000-000000000000", objectId, values: {}, ownerId: "-" }) !== "core");
-  for (const row of placed.length ? db.all(`SELECT scope,data FROM bo_records WHERE object_id IN (SELECT value FROM json_each(?3)) AND ${chosen("")}`, [...params, JSON.stringify(placed)]) : []) {
+  // are not all in the core is read record by record.
+  for (const row of db.all(`SELECT scope,data FROM bo_records WHERE object_id IN (SELECT value FROM json_each(?3)) AND ${chosen("")}`, [...params, JSON.stringify(BACK_OFFICE_PLACED_TYPES)])) {
     const record = BackOfficeRecordSchema.parse(JSON.parse(String(row.data)));
     db.run("UPDATE bo_record_index SET container=? WHERE scope=? AND record_id=?", [backOfficeRecordContainer(record), String(row.scope), record.id]);
   }

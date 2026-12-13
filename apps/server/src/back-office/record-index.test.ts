@@ -137,6 +137,22 @@ test("records and models applied from sync are indexed, and removed ones leave i
   expect(backOfficeRecordContainer(project)).toBe(`project:${project.id.toLowerCase()}`);
 });
 
+test("a task is placed record by record: in its project's container, without one in the core", async () => {
+  const store = await open();
+  const model = defaultBackOfficeModel(10);
+  const project = firmRecord(model, "projects", { name: "Project" });
+  const loose = firmRecord(model, "tasks", { name: "Loose" });
+  let placed = firmRecord(model, "tasks", { name: "Placed", project: project.id.toUpperCase() });
+  store.receive("firm", snapshot(model, [project, loose, placed], 1), owner);
+  const containers = () => Object.fromEntries(fresh(store, "firm").index.map(row => [row.record_id, row.container]));
+  expect(containers()).toEqual({ [project.id]: `project:${project.id}`, [loose.id]: "core", [placed.id]: `project:${project.id}` });
+
+  // Taken out of its project, it moves to the core.
+  placed = { ...placed, revision: 2, values: { name: "Placed" } };
+  store.receive("firm", snapshot(model, [project, loose, placed], 2), owner);
+  expect(containers()[placed.id]).toBe("core");
+});
+
 test("a store from before the index is indexed when it opens", async () => {
   const folder = mkdtempSync(join(tmpdir(), "bo-index-"));
   folders.push(folder);
