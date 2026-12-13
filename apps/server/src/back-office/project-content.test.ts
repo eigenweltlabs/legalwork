@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   BACK_OFFICE_BODY_FIELDS, BACK_OFFICE_ITEM_SCREEN_FIELDS, BACK_OFFICE_PLACED_TYPES, BACK_OFFICE_PLUMBING_FIELDS, BACK_OFFICE_TEMPLATE, PROJECT_ITEM_NAMESPACE,
-  backOfficeItemShapeError, noteTitleOf, projectItemRecordId, BackOfficeFieldSchema, BackOfficeFilesSchema, BackOfficeModelSchema, BackOfficeRecordSchema, assertModelChange, backOfficeContentSharing,
+  backOfficeItemShapeError, backOfficeReviewStatusLabel, backOfficeReviewStatusOf, noteTitleOf, projectItemRecordId, BackOfficeFieldSchema, BackOfficeFilesSchema, BackOfficeModelSchema, BackOfficeRecordSchema, assertModelChange, backOfficeContentSharing,
   backOfficeFirmOnlyFields, backOfficeIcalMissing, backOfficeRecordContainer, backOfficeRecordLinks, backOfficeRecordRole, backOfficeSharingFromProject,
   defaultBackOfficeModel, isInternalBackOfficeObject, upgradeBackOfficeModel, validateBackOfficeValues, withBackOfficeSharing,
   type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing,
@@ -176,6 +176,15 @@ test("a project item's id is a UUID v5 of its project, kind and key, the key's c
   expect(PROJECT_ITEM_NAMESPACE).not.toBe("6281741f-e6d1-4d70-8748-2e550f055f0b");
   expect(noteTitleOf("Hallo-ee006b29 (Anna, 2026-12-01).md")).toBe("Hallo (Anna, 2026-12-01)");
   expect(noteTitleOf("Hallo-ee006b29.md")).toBe("Hallo");
+});
+
+test("a review's stored status is shown as its option and back; an unknown value stays as it is", () => {
+  const statuses = ["draft", "running", "complete", "needs_review", "cancelled", "interrupted"];
+  const options = defaultBackOfficeModel().objects.find(object => object.id === "reviews")?.fields.find(field => field.id === "status")?.options;
+  expect(statuses.map(backOfficeReviewStatusLabel)).toEqual(options ?? []);
+  for (const status of statuses) expect(backOfficeReviewStatusOf(backOfficeReviewStatusLabel(status))).toBe(status);
+  expect(backOfficeReviewStatusLabel("paused")).toBe("paused");
+  expect(backOfficeReviewStatusOf("Paused")).toBe("Paused");
 });
 
 test("a project item's shape: its project, key and id, and exactly one body unless archived", () => {
