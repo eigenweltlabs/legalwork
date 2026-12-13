@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
@@ -19,6 +19,8 @@ import { newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back
 import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-office/matter-projects";
 import { memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
 import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-records";
+import { withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
+import { backOfficeModels, backOfficeRecords } from "@teameigenweltlabs/data-service-core/db/schema";
 import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
 import { pollOnce, resetPollingForTest, startPolling } from "../eigenwelt/poll";
@@ -3167,6 +3169,101 @@ describe("Back Office access at the firm", () => {
               storage.on = false;
             }
           }, 900_000);
+        });
+      });
+
+      describe("a firm's own type under the id of a built-in type (made before LegalWork kept the id)", () => {
+        const ownType = (id: string, plural: string, fields: unknown[] = []) => BackOfficeObjectSchema.parse({ id, label: plural, plural,
+          fields: [{ id: "name", label: "Name", type: "text", required: true, protected: true }, ...fields] });
+        /** The firm's model and records as they are at the firm already, in one signed change. */
+        const seed = (seeded: BackOfficeModel, rows: { objectId: string; values: BackOfficeRecord["values"] }[]) => {
+          const stored = rows.map((values) => BackOfficeRecordSchema.parse({ id: randomUUID(), objectId: values.objectId, values: values.values, revision: 1, schemaRevision: seeded.revision,
+            ownerId: member, access: "org", members: [], archivedAt: null, createdAt: now, updatedAt: now }));
+          return withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.seed", async (tx) => {
+            await tx.insert(backOfficeModels).values({ orgId, model: seeded, revision: seeded.revision, cursor: 1 });
+            for (const row of stored) await tx.insert(backOfficeRecords).values({ orgId, id: row.id, objectId: row.objectId, data: row, revision: 1, seq: 1 });
+            return stored;
+          }));
+        };
+        const join = async () => {
+          await ensureConnected();
+          await pollOnce();
+          return Promise.all([token(admin), token(member)]);
+        };
+        const backfills = async () => (await owner<{ name: string }>("SELECT name FROM back_office_backfills WHERE org_id = $1 ORDER BY name", [orgId])).map((row) => row.name);
+
+        for (const fields of [[{ id: "author", label: "Author", type: "text" }], [{ id: "project", label: "Project", type: "text" }]])
+          it(`keeps a firm at template 11 with its own notes (${fields[0].id}) as it was: sync, the old item sync, no backfill, its records untouched`, async () => {
+            const [adminToken, memberToken] = await join();
+            const seeded = { ...defaultBackOfficeModel(11), objects: [...defaultBackOfficeModel(11).objects, ownType("notes", "Notizen", fields)] };
+            const [note] = await seed(seeded, [{ objectId: "notes", values: { name: "Telefonat", [fields[0].id]: "Akte 12" } }]);
+            const id = randomUUID(), items = `/api/projects/${id}/items`, put = { kind: "note", key: "Brief.md", body: "Hallo" };
+            await json(await call("POST", "/api/projects", memberToken, { id, name: "Akte", scope, access: "org" }), 201);
+            await json(await call("PUT", items, memberToken, put), 201);
+
+            // A member's sync: the model stays at 11 with the firm's own notes, its record as it was.
+            const snapshot = await sync(memberToken);
+            expect(snapshot.model.templateVersion).toBe(11);
+            expect(snapshot.model.objects.find((object) => object.id === "notes")).toEqual(seeded.objects.find((object) => object.id === "notes"));
+            expect(snapshot.records.find((row) => row.id === note.id)?.values).toEqual(note.values);
+            expect(await served(memberToken)).toContain(note.id);
+            // A project record comes: still no item becomes a record of the firm's notes.
+            await saved(memberToken, create("projects", { name: "Akte" }, { id, access: "members", sharing: { entries: [], follows: false } }));
+            // The old item sync as before (no 409), for desktops before records.
+            await json(await call("PUT", items, memberToken, { ...put, body: "Neu", ifSha256: createHash("sha256").update("Hallo").digest("hex") }));
+            await json(await call("PUT", items, memberToken, { ...put, key: "Zweiter.md" }), 201);
+            expect((await json<{ items: { key: string }[] }>(await call("GET", items, memberToken))).items.map((item) => item.key)).toEqual(["Brief.md", "Zweiter.md"]);
+            await json(await call("DELETE", `${items}?kind=note&key=Zweiter.md`, memberToken));
+            expect(await backfills()).toEqual(["calendarEntries", "tasks"]);
+            const notes = await records("notes");
+            expect([...notes.keys()]).toEqual([note.id]);
+            expect(notes.get(note.id)).toMatchObject({ revision: 1, values: note.values });
+
+            // A write to the firm's own notes meets the rules of notes: refused, that record alone; the next change goes through.
+            const refused = await one(memberToken, edit(note, { values: { name: "Rückruf" } }));
+            expect(refused.conflict).toBe("A note belongs to a project.");
+            await saved(memberToken, create("clients", { name: "Mandantin" }));
+            // A model change may not add a type under a built-in id, also when it claims a later template, nor raise the template.
+            expect((await sync(adminToken, [modelChange({ ...model, templateVersion: 12, objects: [...model.objects, ownType("reviews", "Prüfungen")] })])).conflicts.map((row) => row.message))
+              .toEqual(["LegalWork keeps the ID “reviews” for its own Tabular Reviews. Choose another ID for this object."]);
+            const raised = await sync(adminToken, [modelChange({ ...model, templateVersion: 12 })]);
+            expect(raised.conflicts).toEqual([]);
+            expect(raised.model.templateVersion).toBe(11);
+            expect(raised.model.objects.find((object) => object.id === "notes")).toEqual(seeded.objects.find((object) => object.id === "notes"));
+            expect(await backfills()).toEqual(["calendarEntries", "tasks"]);
+          });
+
+        it("keeps a firm at template 9 with its own tasks and calendar entries on the old task sync: no 426, Intake files rows, no task records", async () => {
+          const [, memberToken] = await join();
+          const seeded = { ...defaultBackOfficeModel(9), objects: [...defaultBackOfficeModel(9).objects, ownType("tasks", "To-dos"),
+            ownType("calendarEntries", "Termine", [{ id: "project", label: "Project", type: "text" }, { id: "attachmentPaths", label: "Files", type: "text" }])] };
+          const [todo, entry] = await seed(seeded, [{ objectId: "tasks", values: { name: "Akte anlegen" } }, { objectId: "calendarEntries", values: { name: "Termin" } }]);
+          const { id } = await json<{ id: string }>(await call("POST", "/api/intake/tasks", memberToken, { title: "Alt" }), 201);
+          const snapshot = await sync(memberToken);
+          expect(snapshot.model.templateVersion).toBe(9);
+          expect(snapshot.records.find((row) => row.id === todo.id)?.values).toEqual(todo.values);
+          // The old task sync as before.
+          expect((await json<{ tasks: { id: string }[] }>(await call("GET", "/api/intake/tasks", memberToken))).tasks.map((row) => row.id)).toEqual([id]);
+          await json(await call("PATCH", `/api/intake/tasks/${id}`, memberToken, { status: "done" }));
+          // Intake files its task as a row, as before tasks were records.
+          const filed = randomUUID();
+          plane.files.set(`${filed}:0`, Buffer.from("%PDF-1"));
+          plane.handover = [{ id: filed, files: [{ idx: 0, filename: "brief.pdf", contentType: "application/pdf", size: 6 }], payload: { submission: null,
+            task: { id: filed, orgId, endpointId: inbox, submissionId: null, title: "Anfrage", description: "Bitte prüfen", dueDate: null, status: "open", priority: 1,
+              assigneeUserId: member, assignmentNote: null, workflowHubItemId: null, workflowVersion: null } } }];
+          await pollOnce();
+          expect(plane.acknowledged).toEqual([filed]);
+          resetIntakeRateLimits();
+          expect((await json<{ tasks: { id: string }[] }>(await call("GET", "/api/intake/tasks", memberToken))).tasks.map((row) => row.id).sort()).toEqual([id, filed].sort());
+          await sync(memberToken);
+          expect([...(await records("tasks")).keys()]).toEqual([todo.id]);
+          expect((await records("tasks")).get(todo.id)).toMatchObject({ revision: 1, values: todo.values });
+          expect(await backfills()).toEqual([]);
+          // The firm's own records take writes under the rules of their ids, record by record: a calendar entry's title wants its iCal.
+          expect((await one(memberToken, edit(entry, { values: { name: "Neu" } }))).conflict).toMatch(/together with its iCal/);
+          const moved = await saved(memberToken, edit(entry, { values: { project: "Akte 12", attachmentPaths: "brief.pdf" } }));
+          expect(moved.values).toEqual({ name: "Termin", project: "Akte 12", attachmentPaths: "brief.pdf" });
+          expect((await saved(memberToken, edit(todo, { values: { name: "Akte angelegt" } }))).values.name).toBe("Akte angelegt");
         });
       });
     });
