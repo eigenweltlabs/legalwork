@@ -118,6 +118,8 @@ type Rebase = z.infer<typeof RebaseSchema>;
 const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
 /** Who writes these records is the record's to decide (a project's sharing; tasks and calendar entries: any member), not the directory edit role. */
 const MEMBER_WRITTEN = ["projects", "tasks", "calendarEntries"];
+/** A project's content: their stores move them between directories. */
+export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries"];
 export const BACK_OFFICE_REBASE_NOTICE = "Your firm's server holds another copy of the directory. What it lacks is kept on this computer and put back.";
 /** Whether a model has every object and field of another, so its records fit. */
 function modelCovers(model: BackOfficeModel, other: BackOfficeModel): boolean {
@@ -650,6 +652,11 @@ export class BackOfficeStore {
     input: unknown,
     verifiedTimeMemberId?: string,
     recordableWorkers?: ReadonlySet<string>,
+    /**
+     * `now`: the write's time; `createdAt`: a new record's, when it is older (moved in from elsewhere).
+     * `sharing`: derived by the caller (a task's), never a sharing change of its own.
+     */
+    options: { now?: string; createdAt?: string; sharing?: BackOfficeSharing } = {},
   ): BackOfficeRecord {
     const parsed = inputRecord.parse(input);
     // Whoever has a project edits its record: project sharing decides who that is, not directory roles.
@@ -707,8 +714,8 @@ export class BackOfficeStore {
         const legacy = parsed.access !== undefined || parsed.members !== undefined;
         const old = legacy ? backOfficeSharing({ access: parsed.access ?? existing?.access ?? "org", members: parsed.members ?? existing?.members ?? [] }) : undefined;
         const asked = parsed.sharing && (!old || sameLegacySharing(parsed.sharing, old)) ? parsed.sharing : old;
-        const sharing = asked ?? (existing ? undefined : backOfficeNewSharing(object));
-        const sharingChanged = Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
+        const sharing = options.sharing ?? asked ?? (existing ? undefined : backOfficeNewSharing(object));
+        const sharingChanged = !options.sharing && Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
         const archiving = Boolean(existing && parsed.archived !== undefined && parsed.archived !== Boolean(existing.archivedAt));
         if (sharingChanged) refuseAgentAccessChange(actor);
         if (sharingChanged && !backOfficeMayShare(role, Boolean(actor.admin)))
@@ -868,7 +875,7 @@ export class BackOfficeStore {
             "back_office_project_link",
             "This project and matter are already linked, or the matter is missing.",
           );
-        const now = new Date().toISOString();
+        const now = options.now ?? new Date().toISOString();
         const saved = BackOfficeRecordSchema.parse({
           ...existing,
           id: recordId,
@@ -881,7 +888,7 @@ export class BackOfficeStore {
           revision: revision + 1,
           schemaRevision: model.revision,
           ownerId: existing?.ownerId ?? actor.userId,
-          createdAt: existing?.createdAt ?? now,
+          createdAt: existing?.createdAt ?? options.createdAt ?? now,
           updatedAt: now,
           archivedAt:
             parsed.archived === undefined
@@ -890,12 +897,13 @@ export class BackOfficeStore {
                 ? now
                 : null,
         });
-        const record = sharing && (!existing || sharingChanged) ? withBackOfficeSharing(saved, sharing) : saved;
+        const record = sharing && (!existing || sharingChanged || options.sharing) ? withBackOfficeSharing(saved, sharing) : saved;
         this.db.run(
           "INSERT INTO bo_records VALUES(?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data",
           [scope, record.id, record.objectId, JSON.stringify(record)],
         );
-        if (scope === "local" && !existing) {
+        // Tasks and calendar entries are moved to a firm by their own stores, not by the first sync.
+        if (scope === "local" && !existing && !PROJECT_CONTENT_TYPES.includes(object.id)) {
           const principal = this.connectedPrincipalKey();
           if (principal) this.db.run("INSERT INTO bo_first_sync(id,principal) VALUES(?,?)", [record.id, principal]);
         }
@@ -2001,7 +2009,10 @@ export async function closeBackOfficeStoreForTests(config: ServerConfig) {
 export function backOfficeStore(
   config: ServerConfig,
 ): Promise<BackOfficeStore> {
-  const path = runtimeDbPath(config);
+  return backOfficeStoreAt(runtimeDbPath(config), config);
+}
+/** The store of the runtime database at `path`, opened once (with `config`, legacy files move in first). */
+export function backOfficeStoreAt(path: string, config?: ServerConfig): Promise<BackOfficeStore> {
   let instance = instances.get(path);
   if (!instance) {
     instance = (async () => {
@@ -2021,8 +2032,10 @@ export function backOfficeStore(
         // Most of the full verification below, in slices: other requests are answered meanwhile.
         await authenticateBackOfficeJournalInSlices(db, storage);
         store = new BackOfficeStore(db, storage);
-        const { migrateLegacyFiles } = await import("./files.js");
-        await migrateLegacyFiles(config, store);
+        if (config) {
+          const { migrateLegacyFiles } = await import("./files.js");
+          await migrateLegacyFiles(config, store);
+        }
         return store;
       } catch (error) {
         if (store) store.close(); else db.close();

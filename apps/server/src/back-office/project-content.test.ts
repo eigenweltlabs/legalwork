@@ -6,7 +6,7 @@ import {
   type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing,
 } from "./schema.js";
 
-// Tasks (template 10) and calendar entries (11): a project's content, shipped by later versions.
+// Tasks (template 10) and calendar entries (11, shipped by a later version): a project's content.
 const model = defaultBackOfficeModel(11);
 const record = (objectId: string, values: BackOfficeRecord["values"], extra: Partial<BackOfficeRecord> = {}) => BackOfficeRecordSchema.parse({
   id: crypto.randomUUID(), objectId, values, revision: 1, schemaRevision: model.revision, ownerId: "anna", access: "members", members: [],
@@ -19,11 +19,11 @@ const object = (id: string, from: BackOfficeModel = model) => {
 };
 const actor = (userId: string): BackOfficeActor => ({ userId, model: false, edit: true, finance: false });
 
-test("the two types come with templates 10 and 11, hidden until then", () => {
+test("tasks come with template 10, calendar entries with 11, hidden until then", () => {
   const ids = (version: number) => defaultBackOfficeModel(version).objects.map(item => item.id).filter(id => id === "tasks" || id === "calendarEntries");
-  expect(BACK_OFFICE_TEMPLATE).toBe(9);
+  expect(BACK_OFFICE_TEMPLATE).toBe(10);
   expect(ids(9)).toEqual([]);
-  expect(ids(BACK_OFFICE_TEMPLATE)).toEqual([]);
+  expect(ids(BACK_OFFICE_TEMPLATE)).toEqual(["tasks"]);
   expect(ids(10)).toEqual(["tasks"]);
   expect(ids(11)).toEqual(["tasks", "calendarEntries"]);
   expect(isInternalBackOfficeObject("tasks") && isInternalBackOfficeObject("calendarEntries")).toBe(true);
