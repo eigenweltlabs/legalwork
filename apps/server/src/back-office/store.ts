@@ -116,10 +116,10 @@ const RebaseSchema = z.object({
 const PUT_BACK_TRIES = 3;
 type Rebase = z.infer<typeof RebaseSchema>;
 const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
-/** Who writes these records is the record's to decide (a project's sharing; tasks and calendar entries: any member), not the directory edit role. */
-const MEMBER_WRITTEN = ["projects", "tasks", "calendarEntries"];
 /** A project's content: their stores move them between directories. */
-export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries"];
+export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns"];
+/** Who writes these records is the record's to decide (a project's sharing; a project's content: any member), not the directory edit role. */
+const MEMBER_WRITTEN = ["projects", ...PROJECT_CONTENT_TYPES];
 export const BACK_OFFICE_REBASE_NOTICE = "Your firm's server holds another copy of the directory. What it lacks is kept on this computer and put back.";
 /** Whether a model has every object and field of another, so its records fit. */
 function modelCovers(model: BackOfficeModel, other: BackOfficeModel): boolean {
@@ -596,6 +596,14 @@ export class BackOfficeStore {
         ? { ...change, editBase: editBaseDigest(base, changedFields), selectionBase, ...fieldMergeBase(base, changedFields) } : change),
     ]);
     return change.id;
+  }
+  /** The fields the queued changes of a record change (a new record's: all it has). */
+  queuedFields(scope: string, recordId: string): string[] {
+    return [...new Set(this.db.all("SELECT data FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.id')=?",
+      [scope, recordId]).flatMap(row => {
+      const change = BackOfficeChangeSchema.parse(JSON.parse(String(row.data)));
+      return change.changedFields ?? Object.keys(BackOfficeRecordSchema.parse(change.data).values);
+    }))];
   }
   raw(scope: string, id: string): BackOfficeRecord | null {
     const row = this.db.get(

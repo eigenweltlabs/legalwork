@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { openSqlite } from "../runtime-db.js";
 import { BackOfficeStore } from "./store.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
-import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSnapshot } from "./schema.js";
+import { unknownRecords } from "./first-sync.js";
+import { BackOfficeModelSchema, BackOfficeRecordSchema, defaultBackOfficeModel, projectItemRecordId, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSnapshot } from "./schema.js";
 
 // Tasks ship with template 10; their refused changes merge field by field.
 const model = defaultBackOfficeModel(10);
@@ -108,4 +109,47 @@ test("other types still rebase a change as a whole", async () => {
   const [entry] = store.pending("firm");
   expect(entry.error).toBe("The record changed on another device.");
   expect(entry.change).toMatchObject({ baseRevision: 1, changedFields: ["email", "phone"] });
+});
+
+test("a note's text both sides changed keeps the firm's and leaves the change; a firm-added field merges as for tasks", async () => {
+  const twelve = defaultBackOfficeModel(12);
+  const notes = BackOfficeModelSchema.parse({ ...twelve, objects: twelve.objects.map(item => item.id !== "notes" ? item
+    : { ...item, fields: [...item.fields, { id: "label", label: "Label", type: "text" }, { id: "stage", label: "Stage", type: "text" }] }) });
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  const project = { ...firmRecord("projects", { name: "Projekt" }), schemaRevision: notes.revision };
+  const note = { ...firmRecord("notes", { name: "Brief", body: "Erster Satz.", project: project.id, itemKey: "Brief-1a2b3c4d.md", label: "A", stage: "Neu" }),
+    id: projectItemRecordId(project.id, "note", "Brief-1a2b3c4d.md"), schemaRevision: notes.revision };
+  const at = (cursor: number, records: BackOfficeRecord[], conflicts: BackOfficeSnapshot["conflicts"] = []): BackOfficeSnapshot =>
+    ({ protocol: 1, model: notes, records, views: [], cursor, accepted: [], conflicts });
+  store.receive("firm", at(1, [project, note]), member);
+  // A member without the editor role writes it.
+  store.saveRecord("firm", member, { id: note.id, objectId: "notes", revision: 1, values: { body: "Mein Satz.", label: "B", stage: "Mein" } });
+  expect(store.queuedFields("firm", note.id).sort()).toEqual(["body", "label", "stage"]);
+  const [queued] = store.pending("firm", 100, member);
+  store.receive("firm", at(2, [project, { ...note, revision: 2, updatedAt: earlier, values: { ...note.values, body: "Ihr Satz.", stage: "Ihr" } }],
+    [{ id: queued.change.id, message: "The record changed on another device." }]), member);
+  const [entry] = store.pending("firm", 100, member);
+  // The text stays the firm's (the computer merges the files); the field the firm left is mine, the one both changed the later writer's.
+  expect(entry.change).toMatchObject({ baseRevision: 2, changedFields: ["label", "stage"] });
+  expect(store.raw("firm", note.id)?.values).toMatchObject({ body: "Ihr Satz.", label: "B", stage: "Mein" });
+  expect(store.queuedFields("firm", note.id)).toEqual(["label", "stage"]);
+  expect(store.takeTextConflicts("firm")).toEqual([]);
+});
+
+test("a computer at template 12 leaves a firm's template 11 model as it is, and never offers a project's items for publishing", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  const eleven = defaultBackOfficeModel(11);
+  store.receive("firm", { protocol: 1, model: eleven, records: [], views: [], cursor: 1, accepted: [], conflicts: [] }, editor);
+  expect(store.model("firm")).toEqual(eleven);
+  expect(store.model("firm").objects.some(item => item.id === "notes")).toBe(false);
+  expect(store.pending("firm", 100, editor)).toEqual([]);
+  // Here (local) the model is at 12; an item made here is not a record to publish.
+  expect(store.model("local").templateVersion).toBe(12);
+  const project = store.saveRecord("local", editor, { objectId: "projects", revision: 0, values: { name: "Projekt" } });
+  const key = "Brief-1a2b3c4d.md";
+  store.saveRecord("local", editor, { id: projectItemRecordId(project.id, "note", key), create: true, objectId: "notes", revision: 0,
+    values: { name: "Brief", body: "", project: project.id, itemKey: key } });
+  expect(unknownRecords(store).map(row => row.id)).toEqual([project.id]);
 });
