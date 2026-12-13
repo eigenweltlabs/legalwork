@@ -85,15 +85,25 @@ export function bundledSkill(skill: { id: string; name: string; path?: string })
 
 export async function registerLegalWorkCatalog(ctx: Plugin.Context) {
   const tools = bundledTools.get(ctx) ?? new Set<string>();
-  const skills = new Map<string, string>();
-  await ctx.skill.transform(editor => {
-    skills.clear();
-    for (const skill of editor.list()) {
+  // The skill editor can run before configured files are resolved. Read the
+  // final catalog once per load and invalidate on a native skill refresh.
+  let loaded: Promise<Map<string, string>> | undefined;
+  await ctx.skill.transform(() => { loaded = undefined; });
+  const readSkills = async () => {
+    const skills = new Map<string, string>();
+    const { data } = await ctx.skill.list();
+    for (const skill of data) {
       if (skill.description && bundledSkill(skill)) skills.set(skill.id, skill.description);
     }
-  });
-  await registerModelContext(ctx, event => {
+    return skills;
+  };
+  await registerModelContext(ctx, async event => {
     if (event.agent !== "legalwork") return;
+    const skills = await (loaded ??= readSkills()).catch(() => {
+      // Keep every skill visible if discovery fails and retry next time.
+      loaded = undefined;
+      return new Map<string, string>();
+    });
     event.system = event.system.map(part => {
       const text = compactLegalWorkCatalog(part.text, tools, skills);
       return text === part.text ? part : { ...part, text };

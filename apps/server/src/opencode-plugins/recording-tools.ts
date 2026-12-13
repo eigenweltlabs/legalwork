@@ -29,4 +29,3 @@ nativeTool(ctx, { name: "legalwork_recording_read", description: "Read a recordi
 schema: read,
 execute: (raw: unknown, context: OpenCodeContext) => { const { id, ...query } = read.parse(raw); return request(context, `/${encodeURIComponent(id)}`, query); } })
 ]; }
-
