@@ -2125,6 +2125,18 @@ describe("Back Office access at the firm", () => {
         }
       };
       // The data service over HTTP, as LegalWork reaches it; the fixture resets its request limits between steps.
+      // A fixture's token is sent on as a fresh one for its user: a long run outlasts the 15 minutes a token lasts.
+      const users = new Map(everyone.map((user, index) => [`Bearer ${tokens[index]}`, user]));
+      const fresh = new Map<string, { at: number; bearer: Promise<string> }>();
+      const renewed = (authorization: string) => {
+        const user = users.get(authorization);
+        if (!user) return authorization;
+        const known = fresh.get(user);
+        if (known && Date.now() - known.at < 300_000) return known.bearer;
+        const bearer = token(user).then((value) => `Bearer ${value}`);
+        fresh.set(user, { at: Date.now(), bearer });
+        return bearer;
+      };
       const served = createServer((req, res) => {
         const chunks: Buffer[] = [];
         req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -2146,7 +2158,7 @@ describe("Back Office access at the firm", () => {
           }
           const headers = new Headers();
           for (const [name, value] of Object.entries(req.headers))
-            if (typeof value === "string" && !["host", "connection", "content-length"].includes(name)) headers.set(name, value);
+            if (typeof value === "string" && !["host", "connection", "content-length"].includes(name)) headers.set(name, name === "authorization" ? await renewed(value) : value);
           const response = await handle(new Request(`https://data.firm.test${req.url}`, { method: req.method, headers, ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) }));
           res.writeHead(response.status, Object.fromEntries(response.headers));
           res.end(Buffer.from(await response.arrayBuffer()));
