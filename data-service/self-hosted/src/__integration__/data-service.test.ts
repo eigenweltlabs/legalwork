@@ -2236,7 +2236,7 @@ describe("Back Office access at the firm", () => {
         await before();
         await sync(memberToken);
         expect(JSON.stringify([...(await records("tasks")).values()])).toBe(written);
-        expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 ORDER BY name", [orgId])).toEqual([{ name: "calendarEntries" }, { name: "projectItems" }, { name: "tasks" }]);
+        expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 ORDER BY name", [orgId])).toEqual([{ name: "calendarEntries" }, { name: "folderConnections" }, { name: "projectItems" }, { name: "tasks" }]);
         resetIntakeRateLimits();
 
         // The parked task comes with its project's record.
@@ -3094,7 +3094,7 @@ describe("Back Office access at the firm", () => {
                 const response = await call("POST", "/api/back-office", memberToken, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } });
                 sizes.push((await records("notes")).size);
                 if (response.status === 200) break;
-                expect(await json(response, 409)).toMatchObject({ code: "conflict", message: "The firm is still moving its tasks, calendar, notes and Tabular Reviews into Back Office. LegalWork tries again shortly." });
+                expect(await json(response, 409)).toMatchObject({ code: "conflict", message: "The firm is still moving its tasks, calendar, notes, Tabular Reviews and folder connections into Back Office. LegalWork tries again shortly." });
                 // Meanwhile the project's switch moves nothing: the records are not the truth yet.
                 await json(await switched(memberToken, placed, { notes: false, reviews: true }));
                 expect([...(await records("notes")).values()].every((record) => record.sharing?.follows === true)).toBe(true);
@@ -3172,6 +3172,235 @@ describe("Back Office access at the firm", () => {
         });
       });
 
+      describe("a project's folder connections as records (template 13)", () => {
+        const remote = { id: randomUUID(), connectionId: "conn-1", connectionName: "SharePoint", connectionFingerprint: "f".repeat(64), folder: { path: "/Clients/Acme", name: "Acme" } };
+        const dms = async (bearer: string, name: string) =>
+          (await json<{ folder: { id: string } }>(await call("POST", "/api/dms/folders", bearer, { name, parentId: null }), 201)).folder.id;
+        /** A project of the member's at the firm with its record: the admin edits it, the third views it. */
+        const project = async (bearer: string) => {
+          const id = randomUUID();
+          await json(await call("POST", "/api/projects", bearer, { id, name: "Akte", scope, access: "members", layout: 2,
+            members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] }), 201);
+          await saved(bearer, create("projects", { name: "Akte" }, { id, access: "members", sharing: { entries: [], follows: false } }));
+          return id;
+        };
+        const connection = (projectId: string, connectionId: string, values: BackOfficeRecord["values"], extra: Partial<BackOfficeRecord> = {}) =>
+          create("folderConnections", { name: "Akte", project: projectId, position: 0, shared: true, connectionId, ...values },
+            { id: projectItemRecordId(projectId, "folder", connectionId), ...extra });
+        const cloud = (projectId: string, connectionId: string, values: BackOfficeRecord["values"] = {}) =>
+          connection(projectId, connectionId, { kind: "Cloud storage", name: "Acme", remote: JSON.stringify(remote), ...values });
+        /** The firm before the move: no folderConnections guard. */
+        const unmoved = () => owner("DELETE FROM back_office_backfills WHERE org_id = $1 AND name = 'folderConnections'", [orgId]);
+        /** A row of the old folder routes. */
+        const row = (projectId: string, id: string, values: { position: number; kind: "legal-storage" | "cloud"; name: string; folderId?: string; remote?: unknown; deletedAt?: string }) =>
+          owner(`INSERT INTO project_folders (project_id, id, org_id, position, kind, name, folder_id, remote, added_by, updated_at, deleted_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '2026-03-04T05:06:07Z', $10)`,
+          [projectId, id, orgId, values.position, values.kind, values.name, values.folderId ?? null, values.remote === undefined ? null : JSON.stringify(values.remote), admin, values.deletedAt ?? null]);
+        const listed = async (bearer: string, projectId: string) => call("GET", `/api/projects/${projectId}/folders`, bearer).then((response) => json<{ folders: { [key: string]: unknown }[] }>(response));
+        const put = (bearer: string, projectId: string, id: string, body: unknown) => call("PUT", `/api/projects/${projectId}/folders/${id}`, bearer, body);
+        const history = async (bearer: string, id: string) =>
+          (await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${id}`, bearer))).items.map((item) => item.action);
+
+        it("shares a connection with its project's readers while it is shared, else it is its owner's alone; the firm names a Legal storage folder; stopping the project and restoring it derive it again", async () => {
+          const [adminToken, memberToken, thirdToken] = await connect("everyone");
+          const placed = await project(memberToken), storage = await dms(memberToken, "Akte Müller");
+          resetIntakeRateLimits();
+          // Sent sharing and a Legal storage folder's name are the firm's.
+          const main = await saved(memberToken, connection(placed, randomUUID(), { kind: "Legal storage", legalStorageFolder: storage, name: "Egal" },
+            { sharing: { entries: [{ kind: "firm", role: "manage" }], follows: false } }));
+          expect([main.values.name, main.sharing]).toEqual(["Akte Müller", { entries: [], follows: true }]);
+          const own = await saved(memberToken, cloud(placed, randomUUID(), { shared: false }));
+          expect(own.sharing).toEqual({ entries: [], follows: false });
+          const [colleague, viewer, second] = [computer(adminToken), computer(thirdToken), computer(memberToken)];
+          for (const device of [colleague, viewer, second]) await device.pull();
+          for (const device of [colleague, viewer]) {
+            expect(device.ids()).toContain(main.id);
+            expect(device.ids()).not.toContain(own.id);
+          }
+          // An unshared one reaches its owner's other computers, no colleague, not an admin.
+          expect(second.ids()).toEqual(expect.arrayContaining([main.id, own.id]));
+          // Shared: the project's readers get it; no longer shared, they lose it.
+          const opened = await saved(memberToken, edit(own, { values: { shared: true } }));
+          expect(opened.sharing).toEqual({ entries: [], follows: true });
+          await colleague.pull();
+          expect(colleague.ids()).toContain(own.id);
+          await saved(memberToken, edit(opened, { values: { shared: false } }));
+          await colleague.pull();
+          expect(colleague.ids()).not.toContain(own.id);
+          resetIntakeRateLimits();
+
+          // The project stops: its connections are their owner's alone; restored, the shared one follows it again.
+          await json(await call("DELETE", `/api/projects/${placed}`, memberToken));
+          expect((await records("folderConnections")).get(main.id)?.sharing).toEqual({ entries: [], follows: false });
+          await json(await call("POST", "/api/projects", memberToken, { id: placed, name: "Akte", scope, access: "members", layout: 2,
+            members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] }));
+          const restored = await records("folderConnections");
+          expect([restored.get(main.id)?.sharing, restored.get(own.id)?.sharing]).toEqual([{ entries: [], follows: true }, { entries: [], follows: false }]);
+          expect((await history(memberToken, main.id)).filter((action) => action === "folderConnections.sharing")).toHaveLength(2);
+        });
+
+        it("refuses a connection that does not fit: no project, one not readable, its id, its folder, a change of project, a viewer's write, a Legal storage folder the writer cannot open, a cloud folder that is not one or another firm's", async () => {
+          const [adminToken, memberToken, thirdToken] = await connect("everyone");
+          const [placed, other] = [await project(memberToken), await project(memberToken)];
+          const mine = await dms(memberToken, "Nur meins");
+          resetIntakeRateLimits();
+          const refusal = async (bearer: string, change: { data: { id: string } }) => (await one(bearer, change)).conflict;
+          const id = randomUUID();
+          expect(await refusal(memberToken, create("folderConnections", { name: "Akte", kind: "Cloud storage", remote: JSON.stringify(remote), position: 0, connectionId: id },
+            { id: projectItemRecordId(placed, "folder", id) }))).toBe("A folder connection belongs to a project.");
+          expect(await refusal(memberToken, cloud("Akte", id))).toBe("Choose an accessible related record.");
+          expect(await refusal(memberToken, cloud(placed, "main"))).toBe("A folder connection has no valid connection ID.");
+          expect(await refusal(memberToken, { ...cloud(placed, id), data: { ...cloud(placed, id).data, id: randomUUID() } })).toBe("A folder connection's id does not match its project and connection ID.");
+          expect(await refusal(memberToken, cloud(placed, id, { legalStorageFolder: mine }))).toBe("A folder connection names one folder, in Legal storage or in a cloud storage.");
+          expect(await refusal(memberToken, cloud(placed, id, { remote: "{}" }))).toBe("This cloud storage folder cannot be connected.");
+          expect(await refusal(memberToken, cloud(placed, id, { remote: JSON.stringify({ ...remote, organizationId: "org_other" }) }))).toBe("Folder connections must belong to this firm.");
+          expect(await refusal(thirdToken, cloud(placed, id))).toBe("This project is shared with you to view only.");
+          expect(await refusal(adminToken, connection(placed, id, { kind: "Legal storage", legalStorageFolder: mine }))).toBe("Choose a Legal storage folder you can open.");
+          expect(await refusal(adminToken, connection(placed, id, { kind: "Legal storage", legalStorageFolder: randomUUID() }))).toBe("Choose a Legal storage folder you can open.");
+          const made = await saved(memberToken, cloud(placed, id, { remote: JSON.stringify({ ...remote, organizationId: orgId }) }));
+          expect(await refusal(memberToken, edit(made, { values: { project: other } }))).toBe("A folder connection stays in its project.");
+          expect(await refusal(memberToken, edit(made, { values: { position: -1 } }))).toBe("A folder connection has its place in its project's list.");
+          expect([...(await records("folderConnections")).keys()]).toEqual([made.id]);
+        });
+
+        describe("the rows of project_folders as records", () => {
+          it("moves each row once into a signed record: values, id, owner, a removed one archived, sharing by its project; skips what cannot be one and leaves a computer's record", async () => {
+            const [, memberToken] = await connect("everyone");
+            const [placed, closed] = [await project(memberToken), await project(memberToken)];
+            const storage = await dms(memberToken, "Akte Müller");
+            await json(await call("DELETE", `/api/projects/${closed}`, memberToken));
+            resetIntakeRateLimits();
+            // A computer wrote this connection's record first.
+            const first = randomUUID();
+            const mine = await saved(memberToken, cloud(placed, first, { name: "Vom Computer" }));
+            const [main, drive, gone, broken, stopped] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+            await row(placed, main, { position: 0, kind: "legal-storage", name: "Akte Müller", folderId: storage });
+            await row(placed, drive, { position: 1, kind: "cloud", name: "Acme", remote });
+            await row(placed, gone, { position: 2, kind: "cloud", name: "Alt", remote, deletedAt: "2026-03-05T00:00:00Z" });
+            await row(placed, broken, { position: 3, kind: "cloud", name: "Kaputt", remote: { folder: "?" } });
+            await row(placed, first, { position: 4, kind: "cloud", name: "Vom alten Sync", remote });
+            await row(closed, stopped, { position: 0, kind: "cloud", name: "Gestoppt", remote });
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+            await unmoved();
+            await sync(memberToken);
+            expect(warned.mock.calls.map((call) => String(call[0]))).toEqual(["Back Office: 1 folder connection(s) stay in project_folders: unreadable."]);
+            warned.mockRestore();
+
+            const moved = await records("folderConnections");
+            const id = (projectId: string, connectionId: string) => projectItemRecordId(projectId, "folder", connectionId);
+            expect([...moved.keys()].sort()).toEqual([mine.id, id(placed, main), id(placed, drive), id(placed, gone), id(closed, stopped)].sort());
+            const base = { objectId: "folderConnections", ownerId: member, revision: 1, createdAt: "2026-03-04T05:06:07.000Z", updatedAt: "2026-03-04T05:06:07.000Z" };
+            expect(moved.get(id(placed, main))).toEqual(expect.objectContaining({ ...base, archivedAt: null, sharing: { entries: [], follows: true },
+              values: { name: "Akte Müller", project: placed, kind: "Legal storage", position: 0, legalStorageFolder: storage, shared: true, connectionId: main } }));
+            expect(moved.get(id(placed, drive))?.values).toEqual({ name: "Acme", project: placed, kind: "Cloud storage", position: 1, remote: JSON.stringify(remote), shared: true, connectionId: drive });
+            expect(moved.get(id(placed, gone))).toMatchObject({ archivedAt: "2026-03-05T00:00:00.000Z", values: { name: "Alt", position: 2 } });
+            expect(moved.get(id(closed, stopped))).toMatchObject({ sharing: { entries: [], follows: false }, values: { name: "Gestoppt", shared: true } });
+            expect(moved.get(mine.id)?.values.name).toBe("Vom Computer");
+            expect(await history(memberToken, id(placed, main))).toEqual(["folderConnections.backfill"]);
+            expect(Number((await owner<{ count: string }>("SELECT count(*) FROM project_folders WHERE org_id = $1", [orgId]))[0].count)).toBe(6);
+
+            // Again, guarded or not: nothing changes.
+            const written = JSON.stringify([...moved.values()]);
+            await sync(memberToken);
+            await unmoved();
+            const quiet = vi.spyOn(console, "warn").mockImplementation(() => {});
+            await sync(memberToken);
+            quiet.mockRestore();
+            expect(JSON.stringify([...(await records("folderConnections")).values()])).toBe(written);
+          });
+
+          it("moves a firm's rows in batches across requests, readers waiting meanwhile, and brings parked rows with their project's record", async () => {
+            const [, memberToken] = await connect("everyone");
+            const placed = await project(memberToken), later = randomUUID();
+            await json(await call("POST", "/api/projects", memberToken, { id: later, name: "Akte", scope, access: "org", layout: 2 }), 201);
+            resetIntakeRateLimits();
+            for (let n = 0; n < 3; n++) await row(placed, randomUUID(), { position: n, kind: "cloud", name: `Ordner ${n}`, remote });
+            const parked = randomUUID();
+            await row(later, parked, { position: 0, kind: "cloud", name: "Wartet", remote });
+            await unmoved();
+            const limits = { ...BACKFILL };
+            // A batch a request (a test seam): each request moves one row.
+            Object.assign(BACKFILL, { batch: 1, ms: 0 });
+            try {
+              const sizes: number[] = [];
+              for (;;) {
+                const response = await call("POST", "/api/back-office", memberToken, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } });
+                sizes.push((await records("folderConnections")).size);
+                if (response.status === 200) break;
+                expect(await json(response, 409)).toMatchObject({ code: "conflict",
+                  message: "The firm is still moving its tasks, calendar, notes, Tabular Reviews and folder connections into Back Office. LegalWork tries again shortly." });
+                // Meanwhile the old routes serve the rows.
+                expect((await listed(memberToken, placed)).folders).toHaveLength(3);
+                resetIntakeRateLimits();
+              }
+              expect(sizes).toEqual([1, 2, 3]);
+            } finally {
+              Object.assign(BACKFILL, limits);
+            }
+            expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 AND name = 'folderConnections'", [orgId])).toHaveLength(1);
+            const id = projectItemRecordId(later, "folder", parked);
+            expect((await records("folderConnections")).has(id)).toBe(false);
+            await saved(memberToken, create("projects", { name: "Akte" }, { id: later, access: "members", sharing: { entries: [], follows: false } }));
+            expect((await records("folderConnections")).get(id)).toMatchObject({ ownerId: member, values: { name: "Wartet", project: later }, sharing: { entries: [], follows: true } });
+          });
+        });
+
+        it("answers LegalWork's old folder routes from the records once they are moved, as the table did: the same listing, an old desktop's put, rename and removal, its refusals", async () => {
+          const [, memberToken, thirdToken] = await connect("everyone");
+          const [before, after] = [await project(memberToken), await project(memberToken)];
+          const storage = await dms(memberToken, "Akte Müller"), theirs = await dms(thirdToken, "Fremd");
+          resetIntakeRateLimits();
+          /** What an old desktop does (a43db2a52 pushConnection, connection-removed): share two, rename and move one, remove the other, share a third. */
+          const [main, drive, extra] = [randomUUID(), randomUUID(), randomUUID()];
+          const desktop = async (projectId: string) => {
+            await json(await put(memberToken, projectId, main, { kind: "legal-storage", position: 0, name: "Akte", folderId: storage }));
+            await json(await put(memberToken, projectId, drive, { kind: "cloud", position: 1, name: "Acme", remote }));
+            await json(await put(memberToken, projectId, drive, { kind: "cloud", position: 0, name: "Acme (neu)", remote: { ...remote, folder: { path: "/Clients/Acme 2", name: "Acme 2" } } }));
+            await json(await call("DELETE", `/api/projects/${projectId}/folders/${main}`, memberToken));
+            await json(await call("DELETE", `/api/projects/${projectId}/folders/${main}`, memberToken));
+            await json(await put(memberToken, projectId, extra, { kind: "legal-storage", position: 1, folderId: storage }));
+            resetIntakeRateLimits();
+            return (await listed(thirdToken, projectId)).folders.map(({ updatedAt, ...folder }) => folder);
+          };
+          // The old answers, before the move.
+          const refusals = async (projectId: string) => [
+            (await put(thirdToken, projectId, randomUUID(), { kind: "cloud", position: 0, name: "Acme", remote })).status,
+            (await put(memberToken, projectId, randomUUID(), { kind: "legal-storage", position: 0, folderId: theirs })).status,
+            (await put(memberToken, projectId, randomUUID(), { kind: "cloud", position: 0, name: "Acme", remote: { ...remote, organizationId: "org_other" } })).status,
+            (await put(memberToken, projectId, randomUUID(), { kind: "legal-storage", position: 0, name: "Akte" })).status,
+          ];
+          await unmoved();
+          const old = await desktop(before);
+          expect(await refusals(before)).toEqual([403, 404, 400, 400]);
+          const text = JSON.stringify(await listed(thirdToken, before));
+          // The move: the same listing, byte for byte.
+          await sync(memberToken);
+          expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 AND name = 'folderConnections'", [orgId])).toHaveLength(1);
+          expect(JSON.stringify(await listed(thirdToken, before))).toBe(text);
+          // The same desktop's steps after the move: the same state, as records.
+          const now = await desktop(after);
+          const without = (folders: { [key: string]: unknown }[]) => folders.map(({ id, ...folder }) => folder);
+          expect(without(now)).toEqual(without(old));
+          expect(now.map((folder) => folder.id)).toEqual([drive, extra]);
+          expect(await refusals(after)).toEqual([403, 404, 400, 400]);
+          const stored = await records("folderConnections");
+          const removed = stored.get(projectItemRecordId(after, "folder", main));
+          expect(removed?.archivedAt).not.toBeNull();
+          expect(await history(memberToken, projectItemRecordId(after, "folder", main))).toEqual(["folderConnections.legacy", "folderConnections.legacy"]);
+          expect(stored.get(projectItemRecordId(after, "folder", extra))?.values).toMatchObject({ name: "Akte Müller", legalStorageFolder: storage, shared: true });
+          expect([...stored.values()].filter((record) => record.values.project === after)).toHaveLength(3);
+          // Put back after its removal: there again.
+          expect(await json(await put(memberToken, after, main, { kind: "legal-storage", position: 2, folderId: storage })))
+            .toMatchObject({ folder: { id: main, position: 2, kind: "legal-storage", name: "Akte Müller", folderId: storage, remote: null, addedByUserId: member } });
+          expect((await listed(thirdToken, after)).folders.map((folder) => folder.id)).toEqual([drive, extra, main]);
+          // An unshared connection (a newer LegalWork's) is not listed and not removed by the old route.
+          const own = await saved(memberToken, cloud(after, randomUUID(), { shared: false }));
+          expect((await listed(memberToken, after)).folders.map((folder) => folder.id)).not.toContain(own.values.connectionId);
+          await json(await call("DELETE", `/api/projects/${after}/folders/${own.values.connectionId}`, memberToken));
+          expect((await records("folderConnections")).get(own.id)?.archivedAt).toBeNull();
+        });
+      });
+
       describe("a firm's own type under the id of a built-in type (made before LegalWork kept the id)", () => {
         const ownType = (id: string, plural: string, fields: unknown[] = []) => BackOfficeObjectSchema.parse({ id, label: plural, plural,
           fields: [{ id: "name", label: "Name", type: "text", required: true, protected: true }, ...fields] });
@@ -3232,6 +3461,25 @@ describe("Back Office access at the firm", () => {
             expect(raised.model.objects.find((object) => object.id === "notes")).toEqual(seeded.objects.find((object) => object.id === "notes"));
             expect(await backfills()).toEqual(["calendarEntries", "tasks"]);
           });
+
+        it("keeps a firm at template 12 with its own folder connections on the old folder routes: no move, its records untouched", async () => {
+          const [, memberToken] = await join();
+          const seeded = { ...defaultBackOfficeModel(12), objects: [...defaultBackOfficeModel(12).objects, ownType("folderConnections", "Ordner")] };
+          const [own] = await seed(seeded, [{ objectId: "folderConnections", values: { name: "Eigener Ordner" } }]);
+          const id = randomUUID(), connection = randomUUID(), folders = `/api/projects/${id}/folders`;
+          await json(await call("POST", "/api/projects", memberToken, { id, name: "Akte", scope, access: "org", layout: 2 }), 201);
+          expect((await sync(memberToken)).model.templateVersion).toBe(12);
+          await saved(memberToken, create("projects", { name: "Akte" }, { id, access: "members", sharing: { entries: [], follows: false } }));
+          const remote = { id: randomUUID(), connectionId: "conn-1", connectionName: "SharePoint", connectionFingerprint: "f".repeat(64), folder: { path: "/Clients/Acme", name: "Acme" } };
+          expect(await json(await call("PUT", `${folders}/${connection}`, memberToken, { kind: "cloud", position: 0, name: "Acme", remote })))
+            .toMatchObject({ folder: { id: connection, kind: "cloud", remote, addedByUserId: member } });
+          expect((await json<{ folders: { id: string }[] }>(await call("GET", folders, memberToken))).folders.map((folder) => folder.id)).toEqual([connection]);
+          await json(await call("DELETE", `${folders}/${connection}`, memberToken));
+          expect(await json(await call("GET", folders, memberToken))).toEqual({ folders: [] });
+          expect(await owner("SELECT id FROM project_folders WHERE project_id = $1 AND deleted_at IS NOT NULL", [id])).toHaveLength(1);
+          expect([...(await records("folderConnections")).keys()]).toEqual([own.id]);
+          expect(await backfills()).toEqual(["calendarEntries", "projectItems", "tasks"]);
+        });
 
         it("keeps a firm at template 9 with its own tasks and calendar entries on the old task sync: no 426, Intake files rows, no task records", async () => {
           const [, memberToken] = await join();

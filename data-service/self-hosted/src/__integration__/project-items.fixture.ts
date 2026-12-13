@@ -45,7 +45,7 @@ type Switches = { notes: boolean; reviews: boolean };
 type Desk = { config: ServerConfig; user: string; path: string };
 const NOTE = "Termin-ee006b29.md";
 const STALE_CREATE = "The record changed on another device. Review both changes.";
-const STILL_MOVING = "The firm is still moving its tasks, calendar, notes and Tabular Reviews into Back Office. LegalWork tries again shortly.";
+const STILL_MOVING = "The firm is still moving its tasks, calendar, notes, Tabular Reviews and folder connections into Back Office. LegalWork tries again shortly.";
 
 /** The firm's routes as a user calls them; its request limits reset first. */
 async function call(user: string, method: string, path: string, body?: unknown) {
