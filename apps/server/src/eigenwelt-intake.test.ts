@@ -95,6 +95,14 @@ describe("platform answers that are not intake answers", () => {
     }
   });
 
+  test("a firm's refusal of a timesheet read stays a refusal, with or without a window", async () => {
+    stubFetch(() => Response.json({ message: "Check the window." }, { status: 422 }));
+    for (const path of ["/api/back-office/timesheet", "/api/back-office/timesheet?from=2026-03-01&to=2026-03-31"])
+      await expect(intakeRequest(client, "GET", path)).rejects.toMatchObject({
+        status: 422, code: "intake_invalid_request", message: "Check the window.",
+      });
+  });
+
   test("refuses a redirect instead of following it to the sign-in page", async () => {
     stubFetch(() => new Response(null, { status: 307, headers: { Location: "/sign-in" } }));
     await expect(intakeListMembers(client)).rejects.toMatchObject({
