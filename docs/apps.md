@@ -63,7 +63,7 @@ The frame's only way out is `postMessage` to its parent (`AppBridgeRequest` → 
 
 | Call | Needs | Server route |
 |---|---|---|
-| `db.schema`, `db.list`, `db.get`, `db.save` | the object under `permissions.backOffice` | `GET /back-office?schema=1&app=<id>`, `GET /back-office/records/:object`, `GET /back-office/record-page`, `POST /back-office/records` |
+| `db.schema`, `db.list`, `db.get`, `db.save` | the object under `permissions.backOffice` | `GET /back-office?schema=1&app=<id>`, `POST /back-office/query` (`db.list`: page by page; for an app only `objectId`, `archived`, `limit`, `cursor`, and links only to types it may read), `GET /back-office/record-page`, `POST /back-office/records` |
 | `project.records` | the objects under `permissions.backOffice` | `GET /apps/:id/data/project-records` |
 | `project.details` | `permissions.project: "read"` | `GET /apps/:id/data/project` |
 | `tasks.list`, `tasks.get`, `ui.openTask` | `permissions.tasks` | `GET /apps/:id/data/tasks`, `/tasks/:taskId` |

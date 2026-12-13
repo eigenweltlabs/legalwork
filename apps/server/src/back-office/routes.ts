@@ -48,7 +48,7 @@ import {
   localBackOfficeHistoryExport,
   platformBackOfficeHistory,
 } from "./history.js";
-import { BackOfficeValueSchema, BackOfficeHistoryTargetSchema } from "./schema.js";
+import { BackOfficeValueSchema, BackOfficeHistoryTargetSchema, BackOfficeRecordQuerySchema } from "./schema.js";
 import {
   BackOfficeAuditHeadSchema,
   BackOfficeHistoryExportSchema,
@@ -64,7 +64,9 @@ import { appRefused, requestAppGrant, type AppGrant } from "../apps/access.js";
  * the object against what the app asks for in its app.json; every other
  * route refuses a call made in an app's name.
  */
-const APP_ROUTES = new Set(["GET ", "GET /record-page", "GET /records/:object", "POST /records"]);
+const APP_ROUTES = new Set(["GET ", "GET /record-page", "GET /records/:object", "POST /query", "POST /records"]);
+/** What an app may ask the record query: a type it may read, page by page; no search, filter or sort (they read linked names). */
+const AppQuerySchema = BackOfficeRecordQuerySchema.pick({ objectId: true, archived: true, limit: true, cursor: true }).strict();
 
 
 /** Projects records are made, archived and restored with their projects, never on their own (docs/back-office.md, "Project records"). */
@@ -260,9 +262,16 @@ export function registerBackOfficeRoutes(options: {
     return result;
   }, true);
   // One page of one type, filtered, searched and sorted (docs/back-office.md, "Record query").
-  route("POST", "/query", async (ctx, store, { scope, actor }) => {
+  route("POST", "/query", async (ctx, store, { scope, actor, app }) => {
     if (scope !== "local") scheduleBackOfficeSync(options.config);
-    return queryBackOfficeRecords(store, scope, actor, await input(ctx));
+    const body = await input(ctx);
+    if (!app) return queryBackOfficeRecords(store, scope, actor, body);
+    const query = AppQuerySchema.safeParse(body);
+    if (!query.success) throw appRefused("Apps read the records of one type page by page, without search, filters or sorting.");
+    app.requireRead(query.data.objectId);
+    // To an app, records of a type it may not read are not there, not even by title.
+    const page = queryBackOfficeRecords(store, scope, actor, query.data);
+    return { ...page, links: page.links.filter(link => app.reads(link.objectId)) };
   }, true);
   // The app's manifest load and the apps' library read whole types here: both go away at the end
   // of step 6, for POST /query (the apps' library keeps /records/:object until it has a query).

@@ -303,6 +303,19 @@ test("what an app may do is decided by its app.json on the server, call by call:
       assert.deepEqual((await backOffice("/records/matters", "planner-app")).json.records.map((record) => record.id), [matter.id]);
       refused(await backOffice("/records/matters", "plain-app"), 403, "app_scope");
       refused(await backOffice("/records/matters", "people-app"), 403, "app_scope");
+      // The record query reads the same, page by page: of the types app.json lists, without search, filters or sorting
+      // (they read linked records' names), and links only to records of types the app may read.
+      const client = (await answer(await save({ objectId: "clients", revision: 0, values: { name: "Weber GmbH" } }))).json.record;
+      assert.equal((await answer(await save({ id: matter.id, objectId: "matters", revision: matter.revision, values: { clients: [client.id] } }))).status, 200);
+      const queried = (await backOffice("/query", "planner-app", "POST", { objectId: "matters", limit: 200 })).json;
+      assert.deepEqual([queried.records.map((record) => record.id), queried.links, queried.total], [[matter.id], [], 1]);
+      refused(await backOffice("/query", "plain-app", "POST", { objectId: "matters" }), 403, "app_scope");
+      refused(await backOffice("/query", "people-app", "POST", { objectId: "matters" }), 403, "app_scope");
+      refused(await backOffice("/query", "planner-app", "POST", { objectId: "clients" }), 403, "app_scope");
+      refused(await backOffice("/query", "planner-app", "POST", { objectId: "matters", query: "Weber" }), 403, "app_scope");
+      refused(await backOffice("/query", "planner-app", "POST", { objectId: "matters", sortField: "clients" }), 403, "app_scope");
+      refused(await backOffice("/query", "planner-app", "POST", { objectId: "matters", filterCriteria: { mode: "all", conditions: [{ fieldId: "clients", operator: "is", values: [client.id] }] } }), 403, "app_scope");
+      refused(await backOffice("/query", "planner-app", "POST", { objectId: "matters", ids: [client.id] }), 403, "app_scope");
       assert.deepEqual((await backOffice("/record-page?ids=" + matter.id, "planner-app")).json.rows.map((row) => row.record.id), [matter.id]);
       assert.deepEqual((await backOffice("/record-page?ids=" + matter.id, "people-app")).json.rows, []);
       // Writing: only the objects under write, and a record stays in the object it is in.
