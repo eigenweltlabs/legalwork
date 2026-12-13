@@ -131,6 +131,8 @@ test("a windowed read parses only its own entries and searches indexes", async (
   for (const { sql, params } of week.statements) {
     const plan = store.db.all("EXPLAIN QUERY PLAN " + sql, params).map(row => String(row.detail));
     expect(plan.some(detail => /^SCAN (bo_timesheets|t)\b/.test(detail)), plan.join(" | ")).toBe(false);
+    if (sql.includes("groupId') IN")) expect(plan.join(" | ")).toContain("bo_timesheets_group (scope=? AND <expr>=?)");
+    if (sql.includes("proposalDigest') IN")) expect(plan.join(" | ")).toContain("bo_timesheets_digest (scope=? AND <expr>=?)");
   }
 });
 
@@ -146,7 +148,7 @@ test("a window keeps the whole read's order by id, also for characters beyond th
   expect(readTimesheet(store, "local", owner, people, [], false, undefined, window)).toEqual(cut(whole, window));
 });
 
-test("a read of bookings answers their entries on any date, from the group and suggestion indexes", async () => {
+test("a read of bookings answers their entries on any date, from the group and digest indexes", async () => {
   const { store, run, record, client, matter } = await fixture();
   const entry = (date: string): TimeDraft => ({ date, clientId: client.id, matterId: matter.id, activity: "RES",
     narrative: "Booked " + date, workedMinutes: 17, billable: true, billableMinutes: 20 });
@@ -180,7 +182,25 @@ test("a read of bookings answers their entries on any date, from the group and s
   for (const { sql, params } of reads) {
     const plan = store.db.all("EXPLAIN QUERY PLAN " + sql, params).map(row => String(row.detail));
     expect(plan.some(detail => /^SCAN (bo_timesheets|t)\b/.test(detail)), plan.join(" | ")).toBe(false);
+    if (sql.includes("groupId') IN")) expect(plan.join(" | ")).toContain("bo_timesheets_group (scope=? AND <expr>=?)");
+    if (sql.includes("proposalDigest') IN")) expect(plan.join(" | ")).toContain("bo_timesheets_digest (scope=? AND <expr>=?)");
   }
+});
+
+test("a read of suggestion bookings answers those another person booked for the reader, as the whole read does", async () => {
+  const { store, run, client, matter } = await fixture();
+  const entry = (date: string): TimeDraft => ({ date, clientId: client.id, matterId: matter.id, activity: "RES",
+    narrative: "Booked " + date, workedMinutes: 17, billable: true, billableMinutes: 20 });
+  // A colleague books one suggestion for both of them, and a delegate books another for the reader, outside the period.
+  const shared = "c".repeat(64), delegated = "d".repeat(64);
+  run(ben, { type: "create", requestId: randomUUID(), source: "suggestion", proposalDigest: shared, entry: entry("2025-06-02"), workerIds: [owner.userId, ben.userId] });
+  run(eva, { type: "create", requestId: randomUUID(), source: "suggestion", proposalDigest: delegated, entry: entry("2025-07-01"), workerIds: [owner.userId] });
+  const window = { proposalDigests: [shared, delegated] }, whole = readTimesheet(store, "local", owner, people);
+  const booked = readTimesheet(store, "local", owner, people, [], false, undefined, window);
+  expect(booked).toEqual(cut(whole, window));
+  expect(booked.entries.filter(item => item.workerId === owner.userId).map(item => item.proposalDigest).sort()).toEqual([shared, delegated]);
+  for (const actor of [ben, eva])
+    expect(readTimesheet(store, "local", actor, people, [], false, undefined, window)).toEqual(cut(readTimesheet(store, "local", actor, people), window));
 });
 
 test("local invoice numbers stay unique and follow the highest issued or recorded number", async () => {

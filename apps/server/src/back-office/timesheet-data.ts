@@ -184,12 +184,12 @@ function windowDocuments(store: BackOfficeStore, scope: string, actor: BackOffic
   const marks = (values: string[]) => values.map(() => "?").join(",");
   const entries = new Map([
     ...window.groupIds || window.proposalDigests ? [
-      ...window.groupIds ? timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='entry'
+      // "+": by the booking's index, not every entry by kind.
+      ...window.groupIds ? timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND +json_extract(data,'$.kind')='entry'
         AND json_extract(data,'$.value.groupId') IN (${marks(window.groupIds)})`, [scope, ...window.groupIds]) : [],
-      // A private suggestion is booked by its own person.
-      ...window.proposalDigests ? timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.value.authorId')=?
-        AND json_extract(data,'$.value.proposalDigest') IN (${marks(window.proposalDigests)}) AND json_extract(data,'$.kind')='entry'`,
-      [scope, actor.userId, ...window.proposalDigests]) : [],
+      // Whoever booked it: a colleague or a delegate may book a person's suggestion for them.
+      ...window.proposalDigests ? timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND +json_extract(data,'$.kind')='entry'
+        AND json_extract(data,'$.value.proposalDigest') IN (${marks(window.proposalDigests)})`, [scope, ...window.proposalDigests]) : [],
     ] : timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='entry'
       AND json_extract(data,'$.value.date') BETWEEN ? AND ?`, [scope, window.from ?? "0000-01-01", window.to ?? "9999-12-31"]),
     ...timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='entry'

@@ -83,7 +83,8 @@ CREATE INDEX IF NOT EXISTS bo_timesheets_kind_date ON bo_timesheets(scope,json_e
 CREATE INDEX IF NOT EXISTS bo_timesheets_invoice_number ON bo_timesheets(scope,json_extract(data,'$.value.number')) WHERE json_extract(data,'$.kind')='invoice';
 CREATE INDEX IF NOT EXISTS bo_timesheets_suggestion ON bo_timesheets(scope,json_extract(data,'$.value.authorId'),json_extract(data,'$.value.proposalDigest'));
 CREATE INDEX IF NOT EXISTS bo_timesheets_delegated ON bo_timesheets(scope,json_extract(data,'$.value.authorId')) WHERE json_extract(data,'$.kind')='entry' AND json_extract(data,'$.value.authorId')<>json_extract(data,'$.value.workerId');
-CREATE INDEX IF NOT EXISTS bo_timesheets_group ON bo_timesheets(scope,json_extract(data,'$.value.groupId')) WHERE json_extract(data,'$.kind')='entry';
+CREATE INDEX IF NOT EXISTS bo_timesheets_group ON bo_timesheets(scope,json_extract(data,'$.value.groupId'));
+CREATE INDEX IF NOT EXISTS bo_timesheets_digest ON bo_timesheets(scope,json_extract(data,'$.value.proposalDigest'));
 `;
 const table = `
 CREATE TABLE IF NOT EXISTS bo_first_sync (id TEXT PRIMARY KEY, principal TEXT NOT NULL, staged INTEGER, baseline TEXT, operation TEXT, confirmed INTEGER NOT NULL DEFAULT 0);
@@ -244,7 +245,7 @@ export class BackOfficeStore {
         db.exec("PRAGMA secure_delete=ON");
         db.exec(table);
         // A damaged timesheet row keeps the store open without the timesheet indexes (reads scan as before them).
-        if (db.all("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'bo\\_timesheets\\_%' ESCAPE '\\'").length < 5 &&
+        if (db.all("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'bo\\_timesheets\\_%' ESCAPE '\\'").length < 6 &&
             !db.get("SELECT 1 FROM bo_timesheets WHERE NOT json_valid(data) LIMIT 1")) db.exec(timesheetIndexes);
         if (!db.all("PRAGMA table_info(native_directory_links)").some(column => column.name === "generation"))
           db.exec("ALTER TABLE native_directory_links ADD COLUMN generation TEXT");

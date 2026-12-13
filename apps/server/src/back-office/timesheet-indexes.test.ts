@@ -11,7 +11,7 @@ import { readTimesheet, writeTimeDocument } from "./timesheet-data.js";
 
 const owner = { userId: "alice", edit: true, finance: true, model: true };
 const people = [{ id: "alice", name: "alice", canRecordTimeFor: true }];
-const indexes = ["bo_timesheets_delegated", "bo_timesheets_group", "bo_timesheets_invoice_number", "bo_timesheets_kind_date", "bo_timesheets_suggestion"];
+const indexes = ["bo_timesheets_delegated", "bo_timesheets_digest", "bo_timesheets_group", "bo_timesheets_invoice_number", "bo_timesheets_kind_date", "bo_timesheets_suggestion"];
 const roots: string[] = [], stores: BackOfficeStore[] = [];
 afterEach(async () => {
   while (stores.length) stores.pop()?.close();
