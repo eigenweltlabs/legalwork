@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import {
-  BACK_OFFICE_PLACED_TYPES, BACK_OFFICE_TEMPLATE, BackOfficeModelSchema, BackOfficeRecordSchema, assertModelChange, backOfficeContentSharing,
+  BACK_OFFICE_BODY_FIELDS, BACK_OFFICE_ITEM_SCREEN_FIELDS, BACK_OFFICE_PLACED_TYPES, BACK_OFFICE_PLUMBING_FIELDS, BACK_OFFICE_TEMPLATE, PROJECT_ITEM_NAMESPACE,
+  backOfficeItemShapeError, noteTitleOf, projectItemRecordId, BackOfficeFieldSchema, BackOfficeFilesSchema, BackOfficeModelSchema, BackOfficeRecordSchema, assertModelChange, backOfficeContentSharing,
   backOfficeFirmOnlyFields, backOfficeIcalMissing, backOfficeRecordContainer, backOfficeRecordLinks, backOfficeRecordRole, backOfficeSharingFromProject,
   defaultBackOfficeModel, isInternalBackOfficeObject, upgradeBackOfficeModel, validateBackOfficeValues, withBackOfficeSharing,
   type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing,
 } from "./schema.js";
+import { uuidV5 } from "./matter-projects.js";
 
 // Tasks (template 10) and calendar entries (11): a project's content.
 const model = defaultBackOfficeModel(11);
@@ -21,7 +23,7 @@ const actor = (userId: string): BackOfficeActor => ({ userId, model: false, edit
 
 test("tasks come with template 10, calendar entries with 11, both visible types", () => {
   const ids = (version: number) => defaultBackOfficeModel(version).objects.map(item => item.id).filter(id => id === "tasks" || id === "calendarEntries");
-  expect(BACK_OFFICE_TEMPLATE).toBe(11);
+  expect(BACK_OFFICE_TEMPLATE).toBe(12);
   expect(ids(9)).toEqual([]);
   expect(ids(BACK_OFFICE_TEMPLATE)).toEqual(["tasks", "calendarEntries"]);
   expect(ids(10)).toEqual(["tasks"]);
@@ -44,7 +46,7 @@ test("tasks come with template 10, calendar entries with 11, both visible types"
 
 test("a task or calendar entry is in its project's container, without one in the core", () => {
   const project = crypto.randomUUID();
-  expect(BACK_OFFICE_PLACED_TYPES).toEqual(["projects", "tasks", "calendarEntries"]);
+  expect(BACK_OFFICE_PLACED_TYPES).toEqual(["projects", "tasks", "calendarEntries", "notes", "reviews", "reviewRuns"]);
   for (const objectId of ["tasks", "calendarEntries"]) {
     expect(backOfficeRecordContainer(record(objectId, { name: "In it", project: project.toUpperCase() }))).toBe(`project:${project}`);
     expect(backOfficeRecordContainer(record(objectId, { name: "Without" }))).toBe("core");
@@ -127,4 +129,74 @@ test("firm-only and iCal-backed fields are named for the functions that refuse t
   expect(backOfficeIcalMissing("calendarEntries", ["start", "icalFile"])).toBe(false);
   expect(backOfficeIcalMissing("calendarEntries", ["verified", "project"])).toBe(false);
   expect(backOfficeIcalMissing("tasks", ["name"])).toBe(false);
+});
+
+test("template 12 adds notes, Tabular Reviews and their runs as internal project content; an upgrade from 11 keeps the firm's fields", () => {
+  const ids = (version: number) => defaultBackOfficeModel(version).objects.map(item => item.id);
+  expect(ids(12).slice(ids(12).indexOf("calendarEntries"), ids(12).indexOf("calendarEntries") + 4)).toEqual(["calendarEntries", "notes", "reviews", "reviewRuns"]);
+  expect(ids(11).filter(id => ["notes", "reviews", "reviewRuns"].includes(id))).toEqual([]);
+  expect(["notes", "reviews", "reviewRuns"].map(isInternalBackOfficeObject)).toEqual([true, true, true]);
+  // A firm's own field on tasks stays; the new types come.
+  const eleven = defaultBackOfficeModel(11);
+  const mine = { ...eleven, objects: eleven.objects.map(item => item.id !== "tasks" ? item : { ...item, fields: [...item.fields, BackOfficeFieldSchema.parse({ id: "billable", label: "Billable", type: "boolean" })] }) };
+  const twelve = upgradeBackOfficeModel(mine);
+  expect(twelve.templateVersion).toBe(12);
+  expect(object("tasks", twelve).fields.some(field => field.id === "billable")).toBe(true);
+  expect(() => assertModelChange(mine, twelve)).not.toThrow();
+  // At 12, a firm-added field of a note stays, and an upgrade leaves the model as it is.
+  const extended = { ...twelve, objects: twelve.objects.map(item => item.id !== "notes" ? item : { ...item, fields: [...item.fields, BackOfficeFieldSchema.parse({ id: "billable", label: "Billable", type: "boolean" })] }) };
+  expect(upgradeBackOfficeModel(extended)).toBe(extended);
+  expect(BACK_OFFICE_ITEM_SCREEN_FIELDS.notes).toEqual(["name", "body", "bodyFile", "project", "itemKey"]);
+  expect(BACK_OFFICE_BODY_FIELDS.notes).toEqual(["body", "bodyFile"]);
+  expect(BACK_OFFICE_PLUMBING_FIELDS.reviews).toEqual(["reviewFile", "itemKey"]);
+  // Fixed options with readable values; limits.
+  const reviews = object("reviews", twelve);
+  expect(reviews.fields.find(field => field.id === "status")?.options).toEqual(["Draft", "Running", "Complete", "Needs review", "Cancelled", "Interrupted"]);
+  const renamed = BackOfficeModelSchema.parse({ ...twelve, revision: twelve.revision + 1, objects: twelve.objects.map(item => item.id !== "reviews" ? item
+    : { ...item, fields: item.fields.map(field => field.id === "status" ? { ...field, options: [...field.options].reverse() } : field) }) });
+  expect(() => assertModelChange(twelve, renamed)).toThrow("shipped options");
+  expect(() => validateBackOfficeValues(reviews, { name: "Review", status: "complete" })).toThrow("Status");
+  validateBackOfficeValues(object("notes", twelve), { name: "Hallo", body: "x".repeat(16_000) });
+  expect(() => validateBackOfficeValues(object("notes", twelve), { name: "Hallo", body: "x".repeat(16_001) })).toThrow("16000");
+  expect(() => validateBackOfficeValues(reviews, { name: "x".repeat(181) })).toThrow("180");
+});
+
+test("a project item's id is a UUID v5 of its project, kind and key, the key's case not counting", () => {
+  const project = crypto.randomUUID();
+  const id = projectItemRecordId(project, "note", "Brief-1a2b3c4d.md");
+  expect(id).toBe(uuidV5(`${project}\nnote\nbrief-1a2b3c4d.md`, PROJECT_ITEM_NAMESPACE));
+  expect(projectItemRecordId(project.toUpperCase(), "note", "BRIEF-1a2b3c4d.md")).toBe(id);
+  // NFC: a decomposed umlaut is the same key.
+  expect(projectItemRecordId(project, "note", "Ga\u0308ste.md")).toBe(projectItemRecordId(project, "note", "G\u00e4ste.md"));
+  expect(projectItemRecordId(project, "review", "Brief-1a2b3c4d.md")).not.toBe(id);
+  expect(projectItemRecordId(crypto.randomUUID(), "note", "Brief-1a2b3c4d.md")).not.toBe(id);
+  // Long names hash as node does (several SHA-1 blocks).
+  const long = "Notiz ".repeat(40) + ".md";
+  expect(projectItemRecordId(project, "note", long)).toBe(uuidV5(`${project}\nnote\n${long.toLowerCase()}`, PROJECT_ITEM_NAMESPACE));
+  expect(PROJECT_ITEM_NAMESPACE).not.toBe("6281741f-e6d1-4d70-8748-2e550f055f0b");
+  expect(noteTitleOf("Hallo-ee006b29 (Anna, 2026-12-01).md")).toBe("Hallo (Anna, 2026-12-01)");
+  expect(noteTitleOf("Hallo-ee006b29.md")).toBe("Hallo");
+});
+
+test("a project item's shape: its project, key and id, and exactly one body unless archived", () => {
+  const project = crypto.randomUUID(), review = crypto.randomUUID(), run = crypto.randomUUID();
+  const file = BackOfficeFilesSchema.parse([{ id: crypto.randomUUID(), recordId: crypto.randomUUID(), fieldId: "bodyFile", name: "a.md", size: 1, contentType: "text/markdown", sha256: "0".repeat(64) }]);
+  const item = (objectId: string, key: string, kind: "note" | "review" | "run", values: BackOfficeRecord["values"], archivedAt: string | null = null) =>
+    ({ id: projectItemRecordId(project, kind, key), objectId, values: { name: "Item", project, itemKey: key, ...values }, archivedAt });
+  expect(backOfficeItemShapeError(item("notes", "Brief.md", "note", { body: "" }))).toBeNull();
+  expect(backOfficeItemShapeError(item("notes", "Brief.md", "note", { bodyFile: file }))).toBeNull();
+  expect(backOfficeItemShapeError(item("notes", "Brief.md", "note", { body: "Text", bodyFile: file }))).toContain("exactly one");
+  expect(backOfficeItemShapeError(item("notes", "Brief.md", "note", {}))).toContain("exactly one");
+  expect(backOfficeItemShapeError(item("notes", "Brief.md", "note", {}, new Date(0).toISOString()))).toBeNull();
+  expect(backOfficeItemShapeError(item("notes", ".hidden.md", "note", { body: "" }))).toContain("key");
+  expect(backOfficeItemShapeError(item("notes", "Brief.txt", "note", { body: "" }))).toContain("key");
+  expect(backOfficeItemShapeError({ ...item("notes", "Brief.md", "note", { body: "" }), id: crypto.randomUUID() })).toContain("id");
+  expect(backOfficeItemShapeError({ ...item("notes", "Brief.md", "note", { body: "" }), values: { itemKey: "Brief.md", body: "" } })).toContain("project");
+  expect(backOfficeItemShapeError(item("reviews", `${review}.json`, "review", { reviewFile: file }))).toBeNull();
+  expect(backOfficeItemShapeError(item("reviews", `${review}.json`, "note", { reviewFile: file }))).toContain("id");
+  expect(backOfficeItemShapeError(item("reviews", "history/x.json", "review", { reviewFile: file }))).toContain("key");
+  const runKey = `history/${review}-${run}.json`;
+  expect(backOfficeItemShapeError(item("reviewRuns", runKey, "run", { runFile: file, review: projectItemRecordId(project, "review", `${review}.json`) }))).toBeNull();
+  expect(backOfficeItemShapeError(item("reviewRuns", runKey, "run", { runFile: file, review: crypto.randomUUID() }))).toContain("Tabular Review");
+  expect(backOfficeItemShapeError(record("tasks", { name: "Task" }))).toBeNull();
 });

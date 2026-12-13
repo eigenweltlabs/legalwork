@@ -47,6 +47,7 @@ import {
   validateBackOfficeValues,
   isInternalBackOfficeObject,
   BACK_OFFICE_CALENDAR_SCREEN_FIELDS,
+  BACK_OFFICE_PLUMBING_FIELDS,
   BACK_OFFICE_TASK_SCREEN_FIELDS,
 } from "@legalwork/types/back-office";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -91,14 +92,9 @@ const pendingChangesSchema = z.object({
   })),
 });
 
-/**
- * A calendar entry's fields for sync, the API and the agent only (its iCal, file, UID, attachment paths and the
- * calculation's receipt as JSON): never offered in the table, its choosers, the panel or the export.
- */
-const CALENDAR_PLUMBING = ["ical", "icalFile", "uid", "attachmentPaths", "calculation"];
-/** A type's fields as Back Office offers them. */
-const offeredObject = (object: BackOfficeObject): BackOfficeObject =>
-  object.id === "calendarEntries" ? { ...object, fields: object.fields.filter(field => !CALENDAR_PLUMBING.includes(field.id)) } : object;
+/** A type's fields as Back Office offers them: never those for sync, the API and the agent only (BACK_OFFICE_PLUMBING_FIELDS). */
+const offeredObject = (object: BackOfficeObject): BackOfficeObject => Object.hasOwn(BACK_OFFICE_PLUMBING_FIELDS, object.id)
+  ? { ...object, fields: object.fields.filter(field => !BACK_OFFICE_PLUMBING_FIELDS[object.id].includes(field.id)) } : object;
 /** A task's or calendar entry's fields its screen and the firm write, in its record panel only when they hold a value. */
 const WHEN_SET: Record<string, readonly string[]> = {
   tasks: BACK_OFFICE_TASK_SCREEN_FIELDS,

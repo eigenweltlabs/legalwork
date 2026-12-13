@@ -177,7 +177,7 @@ async function fixture() {
   const model = store.model("local");
   model.objects.push(
     BackOfficeObjectSchema.parse({
-      id: "reviews",
+      id: "assessments",
       label: "Review",
       plural: "Reviews",
       fields: [
@@ -207,7 +207,7 @@ async function fixture() {
   );
   store.saveModel("local", owner, model, model.revision);
   const record = store.saveRecord("local", owner, {
-    objectId: "reviews",
+    objectId: "assessments",
     revision: 0,
     values: {
       name: "Review",
@@ -227,7 +227,7 @@ test("model and saved-view history enforce their own permissions without exposin
   const { store } = await fixture();
   const view = {
     id: crypto.randomUUID(),
-    objectId: "reviews",
+    objectId: "assessments",
     name: "Review list",
     columns: ["name", "financial", "notes"],
     filters: {
@@ -352,7 +352,7 @@ test("a stricter current field policy also restricts values recorded when the fi
   const { store, target } = await fixture();
   const model = store.model("local");
   model.objects
-    .find((object) => object.id === "reviews")!
+    .find((object) => object.id === "assessments")!
     .fields.find((field) => field.id === "summary")!.visibility = "private";
   store.saveModel("local", owner, model, model.revision);
   expect(
@@ -366,11 +366,11 @@ test("historical field labels survive renaming and removed fields need model adm
   const { store, target } = await fixture();
   const renamed = store.model("local");
   renamed.objects
-    .find((object) => object.id === "reviews")!
+    .find((object) => object.id === "assessments")!
     .fields.find((field) => field.id === "summary")!.label = "Renamed summary";
   store.saveModel("local", owner, renamed, renamed.revision);
   const model = store.model("local"),
-    object = model.objects.find((object) => object.id === "reviews")!;
+    object = model.objects.find((object) => object.id === "assessments")!;
   store.transaction(
     () => {
       const row = store.raw("local", target.id)!;
