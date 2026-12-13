@@ -104,7 +104,7 @@ CREATE INDEX IF NOT EXISTS bo_timesheets_invoice_number ON bo_timesheets(scope,j
 CREATE INDEX IF NOT EXISTS bo_timesheets_suggestion ON bo_timesheets(scope,json_extract(data,'$.value.authorId'),json_extract(data,'$.value.proposalDigest'));
 CREATE INDEX IF NOT EXISTS bo_timesheets_delegated ON bo_timesheets(scope,json_extract(data,'$.value.authorId')) WHERE json_extract(data,'$.kind')='entry' AND json_extract(data,'$.value.authorId')<>json_extract(data,'$.value.workerId');
 INSERT OR IGNORE INTO bo_migrations VALUES(7,datetime('now'));
-CREATE TABLE IF NOT EXISTS bo_external_records (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, external_id TEXT NOT NULL, record_id TEXT NOT NULL, seen_at TEXT NOT NULL, PRIMARY KEY(scope,source_key,object_id,external_id));
+CREATE TABLE IF NOT EXISTS bo_external_records (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, external_id TEXT NOT NULL, record_id TEXT NOT NULL, seen_pass TEXT, PRIMARY KEY(scope,source_key,object_id,external_id));
 CREATE TABLE IF NOT EXISTS bo_external_passes (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, pass_id TEXT, full INTEGER NOT NULL DEFAULT 0, started_at TEXT, lease_until TEXT, cursor TEXT,
   last_completed_start TEXT, last_full_at TEXT, problem TEXT, problem_at TEXT, held_removals INTEGER, PRIMARY KEY(scope,source_key,object_id));
 CREATE TABLE IF NOT EXISTS bo_external_details (scope TEXT NOT NULL, record_id TEXT NOT NULL, fetched_at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,record_id));
@@ -2114,10 +2114,11 @@ export class BackOfficeStore {
   }
   /**
    * Writes a page of their records into the index as the source's own writer: found by the index, else adopted (exactly
-   * one unmarked record whose source ID is their id, as a CSV import leaves it), else new under its derived id. Written only
-   * when it differs; an archived one is restored. Each is marked seen at `at`.
+   * one record of the type whose source ID is exactly their id and no `external:` marker, as a CSV import leaves it), else new
+   * under its derived id. A record with a marker is its source's, found only through that source's index. Written only when it
+   * differs; an archived one is restored. Each is marked seen in `pass` (null: read outside a pass), also one it may not write.
    */
-  writeExternalItems(scope: string, actor: BackOfficeActor, objectId: string, items: readonly ExternalItem[], at: string) {
+  writeExternalItems(scope: string, actor: BackOfficeActor, objectId: string, items: readonly ExternalItem[], at: string, pass: string | null) {
     const model = this.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived), source = object?.external;
     if (!object || !source) throw new ApiError(409, "back_office_external", "These records no longer come from another system.");
     const indexed = (target: string, id: string) => {
@@ -2134,7 +2135,8 @@ export class BackOfficeStore {
         const known = indexed(objectId, item.id);
         let existing = known ? this.raw(scope, known) : null;
         if (!existing) {
-          const unmarked = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id=? AND json_extract(data,'$.sourceId')=? LIMIT 2", [scope, objectId, item.id]);
+          const unmarked = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id=? AND json_extract(data,'$.sourceId')=? AND substr(json_extract(data,'$.sourceId'),1,9)<>'external:' LIMIT 2",
+            [scope, objectId, item.id]);
           existing = unmarked.length === 1 ? BackOfficeRecordSchema.parse(JSON.parse(String(unmarked[0].data))) : null;
         }
         const values = externalIndexValues(model, object, item, idOf), sourceId = externalSource(source.key, item.id);
@@ -2150,18 +2152,20 @@ export class BackOfficeStore {
             if (existing.archivedAt) result.restored++;
             else result.written++;
           } else result.unchanged++;
-          this.markExternalSeen(scope, source.key, objectId, item.id, id, at);
         } catch (error) {
           if (!(error instanceof ApiError)) throw error;
           result.refused.push({ id: item.id, message: error.message });
+          // The source still has it: a full pass must not archive it.
+          if (!existing) continue;
         }
+        this.markExternalSeen(scope, source.key, objectId, item.id, id, pass);
       }
       return result;
     }, { actor, action: "external.index" });
   }
-  private markExternalSeen(scope: string, key: string, objectId: string, externalId: string, recordId: string, at: string) {
-    this.db.run("INSERT INTO bo_external_records VALUES(?,?,?,?,?,?) ON CONFLICT(scope,source_key,object_id,external_id) DO UPDATE SET record_id=excluded.record_id,seen_at=excluded.seen_at",
-      [scope, key, objectId, externalId, recordId, at]);
+  private markExternalSeen(scope: string, key: string, objectId: string, externalId: string, recordId: string, pass: string | null) {
+    this.db.run(`INSERT INTO bo_external_records VALUES(?,?,?,?,?,?) ON CONFLICT(scope,source_key,object_id,external_id)
+      DO UPDATE SET record_id=excluded.record_id,seen_pass=COALESCE(excluded.seen_pass,seen_pass)`, [scope, key, objectId, externalId, recordId, pass]);
   }
   /** Records of the index that are not archived. */
   externalCount(scope: string, key: string, objectId: string) {
@@ -2169,20 +2173,22 @@ export class BackOfficeStore {
       WHERE e.scope=? AND e.source_key=? AND e.object_id=? AND json_extract(r.data,'$.archivedAt') IS NULL`, [scope, key, objectId])?.n ?? 0);
   }
   /**
-   * The end of a pass. A full one archives what it did not see (seen before it started), unless that is more than
-   * max(20, 10 %) of the index and not confirmed (`removals_held`): then nothing is archived.
+   * The end of a pass. A full one archives the records of the index it did not see (not marked with its id; no clock
+   * decides), unless that is more than max(20, 10 %) of the index or all of it, and not confirmed: then nothing is archived
+   * and they are held. Held removals stay until a full pass needs none, or they are confirmed; an incremental pass keeps them.
    */
   finishExternalPass(scope: string, actor: BackOfficeActor, key: string, objectId: string, pass: string, at: string, confirmRemovals = false) {
     const row = this.externalPassState(scope, key, objectId);
     if (!row || row.pass_id !== pass || !row.started_at) throw new ApiError(409, "back_office_external_pass", "Another update of these records is running.");
     const startedAt = row.started_at;
     return this.transaction(() => {
-      let archived = 0, held: number | null = null;
+      let archived = 0, held: number | null = row.held_removals;
       if (row.full) {
         const gone = this.db.all(`SELECT e.record_id FROM bo_external_records e JOIN bo_records r ON r.scope=e.scope AND r.id=e.record_id
-          WHERE e.scope=? AND e.source_key=? AND e.object_id=? AND e.seen_at<? AND json_extract(r.data,'$.archivedAt') IS NULL`, [scope, key, objectId, startedAt]).map(item => String(item.record_id));
-        if (gone.length > Math.max(EXTERNAL_REMOVAL_FLOOR, Math.ceil(this.externalCount(scope, key, objectId) * EXTERNAL_REMOVAL_SHARE)) && !confirmRemovals) held = gone.length;
-        else for (const id of gone) {
+          WHERE e.scope=? AND e.source_key=? AND e.object_id=? AND e.seen_pass IS NOT ? AND json_extract(r.data,'$.archivedAt') IS NULL`, [scope, key, objectId, pass]).map(item => String(item.record_id));
+        const count = this.externalCount(scope, key, objectId);
+        held = (gone.length > Math.max(EXTERNAL_REMOVAL_FLOOR, Math.ceil(count * EXTERNAL_REMOVAL_SHARE)) || gone.length > 0 && gone.length === count) && !confirmRemovals ? gone.length : null;
+        if (held === null) for (const id of gone) {
           const record = this.raw(scope, id);
           if (!record) continue;
           this.saveRecord(scope, actor, { id, objectId, revision: record.revision, values: {}, archived: true }, undefined, undefined, { external: true, now: at });
@@ -2191,7 +2197,7 @@ export class BackOfficeStore {
       }
       this.db.run(`UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,last_completed_start=?,last_full_at=CASE WHEN full=1 THEN ? ELSE last_full_at END,
         problem=?,problem_at=?,held_removals=? WHERE scope=? AND source_key=? AND object_id=?`,
-      [startedAt, startedAt, held === null ? null : "removals_held", held === null ? null : at, held, scope, key, objectId]);
+      [startedAt, startedAt, held === null ? null : "removals_held", held === null ? null : row.full || row.problem !== "removals_held" ? at : row.problem_at, held, scope, key, objectId]);
       return { archived, heldRemovals: held };
     }, { actor, action: "external.removed" });
   }

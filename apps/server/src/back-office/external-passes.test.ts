@@ -325,3 +325,92 @@ test("the routes: a person connects, changes the key and updates; the agent neve
 test("an error from the source is only its reason", () => {
   expect(new ExternalCallError("refused").message).toBe("refused");
 }, 60_000);
+
+const archivedOf = (ids: string[]) => ids.filter(id => matter(id)?.archivedAt).length;
+const items = (count: number) => Array.from({ length: count }, (_, n) => `A-${n}`);
+
+test("a new source never takes over a record another source's marker names; the former source, reconnected, finds its own again", async () => {
+  const first = source();
+  first.put("matters", { id: "A-1", name: "Erste Quelle" }, at());
+  const key = String((await connect(first.address)).external?.key);
+  await pass();
+  const id = externalRecordId(key, "matters", "A-1");
+  await saveExternalSource(config, store, "local", me, "matters", { revision: store.model("local").revision, external: null });
+  const second = source();
+  second.put("matters", { id: externalSource(key, "A-1"), name: "Übernommen" }, at());
+  await connect(second.address);
+  later(1);
+  await pass({ now: true });
+  expect(store.raw("local", id)).toMatchObject({ values: { name: "Erste Quelle" }, sourceId: externalSource(key, "A-1") });
+  await saveExternalSource(config, store, "local", me, "matters", { revision: store.model("local").revision, external: null });
+  await saveExternalSource(config, store, "local", me, "matters", { revision: store.model("local").revision,
+    external: { key, system: "Kanzleisystem", kind: "http-json", runner: "computer", address: first.address }, accessKey: ACCESS });
+  first.put("matters", { id: "A-1", name: "Erste Quelle, neu" }, at());
+  later(1);
+  await pass({ now: true });
+  expect(store.raw("local", id)?.values.name).toBe("Erste Quelle, neu");
+  expect(store.db.all("SELECT 1 FROM bo_records WHERE scope='local' AND json_extract(data,'$.sourceId')=?", [externalSource(key, "A-1")]).length).toBe(1);
+}, 60_000);
+
+test("removal goes by the pass, not the clock: a clock that steps back and forward archives nothing the pass saw", async () => {
+  const fake = fakeSource(ACCESS, 2);
+  sources.push(fake);
+  for (const id of items(4)) fake.put("matters", { id, name: id }, at());
+  await connect(fake.address);
+  await pass();
+  later(25 * 60);
+  let step = 0;
+  await pass({ at: () => new Date(time + [0, -120, 90, -300, 30][step++ % 5] * 60_000).toISOString() });
+  expect(archivedOf(items(4))).toBe(0);
+  fake.records.matters = fake.records.matters.filter(item => item.id !== "A-3");
+  later(25 * 60);
+  step = 0;
+  await pass({ at: () => new Date(time + [0, 300, -600, 10][step++ % 4] * 60_000).toISOString() });
+  expect(archivedOf(items(4))).toBe(1);
+}, 60_000);
+
+test("removals are held above max(20, 10 %) or when they would empty the index, and stay held until a full pass needs none or they are confirmed", async () => {
+  const fake = fakeSource(ACCESS, 500);
+  sources.push(fake);
+  const held = async () => (await externalState(config, store, "local", me, "matters")).status;
+  for (const [count, keep] of [[20, 0], [3, 0], [30, 29]] as const) {
+    fake.records.matters = [];
+    for (const id of items(count)) fake.put("matters", { id, name: id }, at());
+    if (!store.model("local").objects.find(object => object.id === "matters")?.external) await connect(fake.address);
+    later(25 * 60);
+    await pass();
+    fake.records.matters = fake.records.matters.slice(0, keep);
+    later(25 * 60);
+    await pass();
+    expect([count, archivedOf(items(count))]).toEqual([count, keep === 0 ? 0 : count - keep]);
+    if (keep === 0) {
+      expect((await held())?.heldRemovals).toBe(count);
+      // An incremental pass keeps them held.
+      later(16);
+      await pass();
+      expect(await held()).toMatchObject({ heldRemovals: count, problem: { reason: "removals_held" } });
+    }
+  }
+  // A full pass that needs no removal clears them.
+  expect(await held()).toMatchObject({ heldRemovals: null, problem: null });
+}, 60_000);
+
+test("a record the index cannot write counts as seen: a full pass keeps it and says it was refused", async () => {
+  const fake = fakeSource(ACCESS, 500);
+  sources.push(fake);
+  for (const id of items(5)) fake.put("matters", { id, name: id }, at());
+  await connect(fake.address);
+  await pass();
+  // The store refuses to write it (as it would a record kept elsewhere).
+  const refused = String(matter("A-0")?.id), save = store.saveRecord.bind(store);
+  spyOn(store, "saveRecord").mockImplementation((...args: Parameters<BackOfficeStore["saveRecord"]>) => {
+    const input = args[2];
+    if (typeof input === "object" && input !== null && "id" in input && input.id === refused) throw new ApiError(409, "kept", "Kept elsewhere.");
+    return save(...args);
+  });
+  fake.put("matters", { id: "A-0", name: "Umbenannt" }, at());
+  later(25 * 60);
+  await pass();
+  expect(matter("A-0")).toMatchObject({ values: { name: "A-0" }, archivedAt: null });
+  expect(store.writeExternalItems("local", me, "matters", [{ id: "A-0", name: "Umbenannt" }], at(), null).refused).toEqual([{ id: "A-0", message: "Kept elsewhere." }]);
+}, 60_000);

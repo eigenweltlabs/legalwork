@@ -174,7 +174,7 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
     try {
       await pageThrough(connector, type, started.changedSince, async (items, cursor) => {
         if (!store.renewExternalPass(scope, source.key, type, started.pass, cursor, at())) throw new ApiError(409, "back_office_external_pass", "Another update of these records is running.");
-        store.writeExternalItems(scope, actor, type, items, at());
+        store.writeExternalItems(scope, actor, type, items, at(), started.pass);
       });
       store.finishExternalPass(scope, actor, source.key, type, started.pass, at(), run.confirmRemovals);
     } catch (error) {
@@ -440,7 +440,7 @@ export async function externalDetails(config: ServerConfig, store: BackOfficeSto
   }
   if (!found) return gone();
   // In this computer's own directory the index follows what the system says now.
-  if (scope === "local") store.writeExternalItems(scope, actor, object.id, [ExternalItemSchema.parse(found.item)], at);
+  if (scope === "local") store.writeExternalItems(scope, actor, object.id, [ExternalItemSchema.parse(found.item)], at, null);
   return fresh(at, { fetchedAt: at, details: found.details, url: found.url });
 }
 
