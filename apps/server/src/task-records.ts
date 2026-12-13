@@ -243,7 +243,7 @@ export async function taskSyncStatus(config: ServerConfig) {
     paused,
     blockedBy: block?.plural ?? null,
     error: block
-      ? `Your firm's Back Office object “${block.plural}” has an ID that LegalWork needs. Until a firm admin removes it, your tasks stay on this computer. Back Office > Data model says what to do.`
+      ? `Your firm's Back Office object “${block.plural}” has an ID that LegalWork needs. Until it is removed, your tasks stay on this computer. Back Office > Data model says what your firm can do.`
       : paused === "server_update"
       ? "Your firm's server needs an update before tasks can be shared. Until then your tasks stay on this computer."
       : paused === "unavailable"
