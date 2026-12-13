@@ -152,6 +152,10 @@ test("the private chat translates or removes saved records and workflow entries 
       matterId: matter.id, activity: "RES", narrative: original, workedMinutes: 19, billable: true, billableMinutes: 20 } });
     const [locked] = JSON.parse(await billing.execute({ action: "read", from: lockedDate, to: lockedDate })).entries;
     expect(locked).toMatchObject({ status: "confirmed", requiresReview: false, revision: 1 });
+    // Values a window does not take read as they did before windows: no entries, no failure.
+    for (const read of [{ matterId: " " }, { matterId: "a,,b" }, { matterId: "m".repeat(201) }, { matterId: " " + matter.id + " " },
+      { from: lockedDate, to: "2000-01-01" }])
+      expect(JSON.parse(await billing.execute({ action: "read", ...read })).entries).toEqual([]);
     expect(created.entries).toContainEqual(expect.objectContaining({ id: locked.id }));
     const saved = await applyBilling({ type: "submit", entries: [{ id: locked.id, revision: locked.revision }] });
     expect(saved.entries).toContainEqual(expect.objectContaining({ id: locked.id, status: "confirmed", revision: locked.revision }));
