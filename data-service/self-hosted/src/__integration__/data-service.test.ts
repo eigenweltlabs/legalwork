@@ -2963,6 +2963,16 @@ describe("Back Office access at the firm", () => {
             expect(await json(await call(method, path, memberToken, body), 409), `${method} ${path}`).toEqual({ code: "update_required", message: "Update LegalWork to keep syncing notes and Tabular Reviews." });
         });
 
+        it("syncs notes and Tabular Reviews between computers: merges, conflict copies, a viewer's edit beside, the switches, long notes, earlier runs, deletion (apps/server project item records, project-items.fixture.ts)", async () => {
+          storage.on = true;
+          try {
+            await connect("everyone");
+            await runFixture("./project-items.fixture.ts", { part: "live" });
+          } finally {
+            storage.on = false;
+          }
+        }, 600_000);
+
         describe("the rows of project_items as records", () => {
           /** A row of LegalWork's old item sync. */
           const item = (projectId: string, kind: "note" | "review", key: string, body: string | null, seq: number, deletedAt: string | null = null) =>
@@ -3100,6 +3110,32 @@ describe("Back Office access at the firm", () => {
             expect((await records("notes")).get(parked)).toMatchObject({ ownerId: member, values: { body: "Wartet", project: later }, sharing: { entries: [], follows: true } });
           });
 
+          it("moves the rows while a computer with the same files waits on the 409, and that computer keeps one copy of each (apps/server project item records, project-items.fixture.ts)", async () => {
+            storage.on = true;
+            const limits = { ...BACKFILL };
+            try {
+              const [, memberToken] = await connect("everyone");
+              const placed = await project(memberToken), reviewId = randomUUID();
+              resetIntakeRateLimits();
+              // A review as the old item sync sent it: its shared form, as JSON.
+              const review = JSON.stringify({ id: reviewId, name: "Prüfung", sessionId: null, revision: 0, createdAt: 1, updatedAt: 1,
+                settings: { mode: "llm", jev: null, llm: { providerId: "firm", model: "chat" } }, columns: [], documents: [], cells: [], status: "draft", runId: null, error: null });
+              const rows = { note: "Hallo.\n", long: "Absatz\n".repeat(4000), review, reviewId, tombstone: "Alt-1a2b3c4d.md" };
+              await runFixture("./project-items.fixture.ts", { part: "rows", project: placed, rows }, async () => {
+                await item(placed, "note", "Brief-1a2b3c4d.md", rows.note, 1);
+                await item(placed, "note", "Lang-1a2b3c4d.md", rows.long, 2);
+                await item(placed, "review", `${reviewId}.json`, review, 3);
+                await item(placed, "note", rows.tombstone, null, 4, "2026-03-05T00:00:00.000Z");
+                await unmoved();
+                // A batch a request (a test seam): the computer's first rounds find the firm still moving.
+                Object.assign(BACKFILL, { batch: 1, ms: 0 });
+              });
+            } finally {
+              Object.assign(BACKFILL, limits);
+              storage.on = false;
+            }
+          }, 300_000);
+
           // On demand: LEGALWORK_ITEM_BACKFILL_MEASURE=1 pnpm test:integration -t "measures the backfill of project items".
           it.skipIf(process.env.LEGALWORK_ITEM_BACKFILL_MEASURE !== "1")("measures the backfill of project items: 10,000 notes, 500 reviews of 2 MB", async () => {
             storage.on = true;
@@ -3161,8 +3197,9 @@ describe("Back Office access at the firm", () => {
     });
 
     /** A fixture of apps/server run against the data service over HTTP, as LegalWork reaches it, with records and directory sync on for all three. */
-    const runFixture = async (file: string, settings: { [key: string]: unknown } = {}) => {
+    const runFixture = async (file: string, settings: { [key: string]: unknown } = {}, prepare?: () => Promise<void>) => {
       const tokens = await withThird();
+      await prepare?.();
       const browser = await token(admin, { via: "browser" });
       const { revision } = await json<{ revision: number }>(await call("GET", "/api/org-policy", browser));
       const everyone = [admin, member, third];
