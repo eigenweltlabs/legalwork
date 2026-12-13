@@ -1835,7 +1835,8 @@ describe("Back Office access at the firm", () => {
   describe("the timesheet's billing state as rows of back_office_time_states (migrations/0015)", () => {
     const owner = <T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[] = []) =>
       ownerTransaction(async (client) => (await client.query<T>(text, values)).rows);
-    type Sheet = { entries: { id: string; revision: number; date: string; workerId: string; matterId: string; status: string; narrative: string }[];
+    type Sheet = { entries: { id: string; revision: number; date: string; workerId: string; matterId: string; status: string; narrative: string;
+      authorId?: string; groupId?: string; proposalDigest?: string }[];
       invoices: { id: string; number: number; issuedAt: string; entries: { id: string }[] }[]; canInvoice: boolean; window?: unknown };
     const sheet = async (bearer: string, query = "", body?: unknown, status = 200): Promise<Sheet> => {
       resetIntakeRateLimits();
@@ -2117,6 +2118,105 @@ describe("Back Office access at the firm", () => {
       expect(shared.items.slice(1)).toEqual(kept.items);
       // The moved entry's new version is under B (shown); its versions under A stay hidden.
       expect((await history(memberToken, moving.id)).revisions).toEqual([3, 4]);
+    }, 300_000);
+
+    it("answers a window of bookings on any date (groupIds, proposalDigests): by digest only entries the caller works or wrote, never an entry it may not read, as LegalWork's local timesheet", async () => {
+      await ensureConnected();
+      await pollOnce();
+      const [adminToken, memberToken] = await Promise.all([token(admin), token(member)]);
+      await sync(adminToken);
+      const scope = { documents: true, notes: true, tasks: false, recordings: false, metadata: true };
+      const [open, hidden] = [randomUUID(), randomUUID()];
+      for (const [id, access] of [[open, "org"], [hidden, "members"]] as const) {
+        const response = await call("POST", "/api/projects", adminToken, { id, name: `Projekt ${id.slice(0, 4)}`, scope, access, members: [] });
+        expect(response.status, await response.clone().text()).toBe(201);
+      }
+      const client = await saved(adminToken, create("clients", { name: "Mandantin Buchung" }));
+      const matter = await saved(adminToken, create("matters", { name: "Akte Buchung", clients: [client.id] }));
+      for (const projectId of [open, hidden]) await saved(adminToken, create("projectLinks", { name: "Verknüpfung", projectId, matter: matter.id }));
+      // The admin reviews what others submit: it reads the member's submitted entries, digests and all.
+      await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2025-01-01", currency: "EUR", hourlyRate: 300, reviewerId: admin } });
+      const entry = (date: string) => ({ date, clientId: client.id, matterId: matter.id, projectId: open, activity: "RES", narrative: "Gebucht " + date,
+        workedMinutes: 17, billable: true, billableMinutes: 20 });
+      const book = async (bearer: string, requestId: string, date: string, proposalDigest?: string) => {
+        const state = await sheet(bearer, "", { type: "create", requestId, entry: entry(date), ...proposalDigest ? { source: "suggestion", proposalDigest } : {} });
+        const made = state.entries.find((item) => item.groupId === requestId);
+        if (!made) throw new Error("The entry is not served to its writer.");
+        return made;
+      };
+      // As LegalWork's test (apps/server timesheet-window.test.ts): a suggestion of 10 March booked on 5 March, a booking, entries not asked for.
+      const proposal = randomUUID(), digest = "a".repeat(64), group = randomUUID(), theirs = randomUUID(), unreadable = randomUUID();
+      await book(adminToken, proposal, "2026-03-05", digest);
+      await book(adminToken, group, "2026-04-01");
+      for (let day = 1; day <= 20; day++) await book(adminToken, randomUUID(), new Date(Date.UTC(2025, 0, day)).toISOString().slice(0, 10));
+      // The member's own suggestion under the same digest, submitted to the admin, and a booking in a project the member can no longer read.
+      const suggested = await book(memberToken, theirs, "2026-03-06", digest);
+      await sheet(memberToken, "", { type: "submit", entries: [{ id: suggested.id, revision: suggested.revision }] });
+      const lost = await book(memberToken, unreadable, "2026-03-07");
+      await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.hidden", async (tx) => {
+        await tx.execute(sql`UPDATE back_office_time_states SET project_id = ${hidden}, data = jsonb_set(data, '{timesheet,entry,projectId}', to_jsonb(${hidden}::text))
+          WHERE org_id = ${orgId} AND id = ${lost.id}`);
+      }));
+      const adminFull = await sheet(adminToken), memberFull = await sheet(memberToken);
+      expect(adminFull.entries.some((item) => item.id === suggested.id)).toBe(true);
+      expect(memberFull.entries.some((item) => item.id === lost.id)).toBe(false);
+
+      // Each entry's booking and digest as stored (an answer names them only to the entry's worker).
+      const stored = new Map((await owner<{ id: string; groupId: string | null; digest: string | null }>(`SELECT id, data #>> '{timesheet,entry,groupId}' AS "groupId",
+        data #>> '{timesheet,entry,proposalDigest}' AS digest FROM back_office_time_states WHERE org_id = $1 AND kind = 'entry'`, [orgId])).map((row) => [row.id, row]));
+      /** LegalWork's local answer for a window (packages/types inTimesheetWindow; a digest only of entries the reader works or wrote). */
+      const local = (state: Sheet, reader: string, window: { [key: string]: string[] }) => ({ ...state, window, entries: state.entries.filter((item) => {
+        const { groupId, digest } = stored.get(item.id) ?? { groupId: null, digest: null };
+        return (!window.workerIds || window.workerIds.includes(item.workerId)) && (!!groupId && !!window.groupIds?.includes(groupId) ||
+          !!digest && (item.workerId === reader || item.authorId === reader) && !!window.proposalDigests?.includes(digest));
+      }) });
+      const query = (window: { [key: string]: string[] }) => "?" + new URLSearchParams(Object.entries(window).map(([key, value]) => [key, value.join(",")]));
+      const windows: { [key: string]: string[] }[] = [
+        { groupIds: [proposal, group, randomUUID()] },
+        { proposalDigests: [digest, "b".repeat(64)] },
+        { groupIds: [group], proposalDigests: [digest] },
+        { groupIds: [group], workerIds: [member] },
+        { groupIds: [theirs, unreadable] },
+      ];
+      for (const [bearer, reader, full] of [[adminToken, admin, adminFull], [memberToken, member, memberFull]] as const)
+        for (const window of windows) {
+          const answer = await sheet(bearer, query(window));
+          expect(answer).toEqual({ ...local(full, reader, window), canInvoice: answer.canInvoice });
+        }
+      const ids = async (bearer: string, window: { [key: string]: string[] }) => (await sheet(bearer, query(window))).entries.map((item) => item.date).sort();
+      // Alone and together, on any date.
+      expect(await ids(adminToken, { groupIds: [proposal, group] })).toEqual(["2026-03-05", "2026-04-01"]);
+      expect(await ids(adminToken, { proposalDigests: [digest] })).toEqual(["2026-03-05"]);
+      expect(await ids(adminToken, { groupIds: [group], proposalDigests: [digest] })).toEqual(["2026-03-05", "2026-04-01"]);
+      // Another's entry under the digest, read by the admin as its reviewer, is neither worked nor written by it; by its booking it is.
+      expect(await ids(memberToken, { proposalDigests: [digest] })).toEqual(["2026-03-06"]);
+      expect(await ids(adminToken, { groupIds: [theirs] })).toEqual(["2026-03-06"]);
+      // Never an entry the whole answer would not show.
+      expect(await ids(memberToken, { groupIds: [unreadable, theirs] })).toEqual(["2026-03-06"]);
+      // With dates, all of it together.
+      expect(await ids(adminToken, { groupIds: [proposal, group], from: ["2026-03-01"], to: ["2026-03-31"] })).toEqual(["2026-03-05"]);
+      // More than 100, a malformed digest, an empty list: the existing 400.
+      for (const bad of [`?groupIds=${Array.from({ length: 101 }, () => randomUUID()).join(",")}`, `?proposalDigests=${"a".repeat(63)}`,
+        `?proposalDigests=${"A".repeat(64)}`, `?proposalDigests=${Array.from({ length: 101 }, (_, i) => i.toString(16).padStart(64, "0")).join(",")}`, "?groupIds="])
+        expect((await sheet(adminToken, bad, undefined, 400)) as unknown).toEqual({ code: "invalid_request", message: "Check the timesheet operation and the entry revisions." });
+      // From the indexes of the time states, not a scan of the firm's entries: planned over 2000 more of them, then removed.
+      const plans: string[] = [];
+      const signed = (action: string, statement: ReturnType<typeof sql>) =>
+        withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, action, async (tx) => { await tx.execute(statement); }));
+      await signed("test.plan", sql`INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq)
+        SELECT ${orgId}, gen_random_uuid(), 'timeEntries', ${JSON.stringify(create("timeEntries", { name: "Plan" }).data)}::jsonb, 1, 1 FROM generate_series(1, 2000)`);
+      await signed("test.plan", sql`INSERT INTO back_office_time_states (org_id, id, kind, record_id, data, revision)
+        SELECT org_id, id, 'entry', id, jsonb_build_object('timesheet', jsonb_build_object('entry', jsonb_build_object('groupId', gen_random_uuid()::text,
+          'proposalDigest', md5(id::text) || md5(id::text)))), 1 FROM back_office_records WHERE org_id = ${orgId} AND data #>> '{values,name}' = 'Plan'`);
+      await owner("ANALYZE back_office_time_states");
+      // Each condition of windowRows' bookings is an index condition (an OR of them a BitmapOr).
+      for (const [path, values] of [["{timesheet,entry,groupId}", [group]], ["{timesheet,entry,proposalDigest}", [digest]]] as const)
+        plans.push((await owner<{ "QUERY PLAN": string }>(`EXPLAIN SELECT t.id FROM back_office_time_states t WHERE t.org_id = $1 AND t.kind = 'entry'
+          AND t.data #>> '${path}' = ANY($2::text[])`, [orgId, values])).map((row) => row["QUERY PLAN"]).join("\n"));
+      await signed("test.plan", sql`DELETE FROM back_office_records WHERE org_id = ${orgId} AND data #>> '{values,name}' = 'Plan'`);
+      expect(plans[0]).toMatch(/Index Scan using back_office_time_states_group[^]*Index Cond: .*groupId/);
+      expect(plans[1]).toMatch(/Index Scan using back_office_time_states_proposal[^]*Index Cond: .*proposalDigest/);
+      expect(await ids(adminToken, { groupIds: [proposal, group] })).toEqual(["2026-03-05", "2026-04-01"]);
     }, 300_000);
 
     describe("invoice numbers as the timesheet always counted them", () => {
