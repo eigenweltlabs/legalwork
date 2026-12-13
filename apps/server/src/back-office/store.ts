@@ -59,6 +59,9 @@ import {
   sameBackOfficeSharing,
   withBackOfficeSharing,
   withKnownAccessRules,
+  backOfficeExternalRefusal,
+  externalChanged,
+  BACK_OFFICE_EXTERNAL_CHANGE,
   upgradeBackOfficeModel,
   ownTypesUnderBuiltInIds,
   renameBackOfficeObjects,
@@ -208,6 +211,11 @@ function recordSchemaRevision(data: unknown) {
 /** Who sees a record, and a type's rule, are a person's to change (in the record's Share, the type's Settings), never the agent's or an app's. */
 export function refuseAgentAccessChange(actor: BackOfficeActor) {
   if (actor.agentId) throw new ApiError(403, "back_office_access_agent", "Only a person can change who sees a record or a record type: Share in the record's panel, or the type's Settings in Back Office > Data model.");
+}
+
+/** A type's `external` is set, changed or removed only in its Settings ("Records from another system"), never with the model. */
+export function refuseExternalChange(current: BackOfficeModel, candidate: BackOfficeModel) {
+  if (externalChanged(current, candidate)) throw new ApiError(409, "back_office_external", BACK_OFFICE_EXTERNAL_CHANGE);
 }
 
 export class BackOfficeStore {
@@ -721,8 +729,9 @@ export class BackOfficeStore {
     /**
      * `now`: the write's time; `createdAt`: a new record's, when it is older (moved in from elsewhere).
      * `sharing`: derived by the caller (a task's), never a sharing change of its own.
+     * `external`: the write of a source's own writer, who alone writes what another system fills (backOfficeExternalRefusal).
      */
-    options: { now?: string; createdAt?: string; sharing?: BackOfficeSharing } = {},
+    options: { now?: string; createdAt?: string; sharing?: BackOfficeSharing; external?: boolean } = {},
   ): BackOfficeRecord {
     const parsed = inputRecord.parse(input);
     // Whoever has a project edits its record: project sharing decides who that is, not directory roles.
@@ -788,6 +797,10 @@ export class BackOfficeStore {
           throw new ApiError(403, "back_office_access", "Only people who manage this record, or firm administrators, can change its sharing.");
         if (existing && (archiving || Object.keys(parsed.values).length) && !backOfficeRoleAllows(role, "edit"))
           throw new ApiError(403, "back_office_forbidden", "This record is shared with you to view only.");
+        // Records from another system: what it fills is its own to write.
+        const external = options.external ? null : backOfficeExternalRefusal(model, object, existing, { create: !existing, archive: archiving, sourceId: parsed.sourceId,
+          fields: Object.keys(parsed.values).filter(id => !existing || canonicalBackOfficeAudit(existing.values[id] ?? null) !== canonicalBackOfficeAudit(parsed.values[id] ?? null)) });
+        if (external) throw new ApiError(400, "back_office_external_record", external);
         if (object.id === "timeEntries" && scope !== "local") {
           const memberFor = (contact: BackOfficeRecord["values"][string] | undefined) =>
             typeof contact === "string" ? timeMemberUserId(scope, this.raw(scope, contact)) : undefined;
@@ -1101,6 +1114,7 @@ export class BackOfficeStore {
           );
         // A type sent without its rule keeps it; changing one is for firm admins (in `local`, the user).
         const candidate = withKnownAccessRules(current, { ...parsed, templateVersion: current.templateVersion });
+        refuseExternalChange(current, candidate);
         if (accessRulesChanged(current, candidate)) refuseAgentAccessChange(actor);
         if (scope !== "local" && !actor.admin && accessRulesChanged(current, candidate))
           throw new ApiError(403, "back_office_access_rule", "Only firm administrators can change who sees new records.");

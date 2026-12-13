@@ -42,7 +42,7 @@ import {
   type RequestContext,
 } from "../routes/registry.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
-import { backOfficeStore, refuseAgentAccessChange, type BackOfficeStore } from "./store.js";
+import { backOfficeStore, refuseAgentAccessChange, refuseExternalChange, type BackOfficeStore } from "./store.js";
 import { backOfficeAccess, refreshBackOfficeActor, backOfficeDirectoryIdentity as directoryIdentity } from "./access.js";
 import { previewImport, applyImport } from "./import.js";
 import { announceSyncChange } from "../app-sync-events.js";
@@ -616,6 +616,7 @@ export function registerBackOfficeRoutes(options: {
     store.requireAccount(scope, actor);
     const model = BackOfficeModelSchema.parse(body.model);
     if (accessRulesChanged(store.model(scope), withKnownAccessRules(store.model(scope), model))) refuseAgentAccessChange(actor);
+    refuseExternalChange(store.model(scope), withKnownAccessRules(store.model(scope), model));
     store.requireModelSupport(scope, model);
     const snapshot = await backOfficePlatform(options.config, [
       {

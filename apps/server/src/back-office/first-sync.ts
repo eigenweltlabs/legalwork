@@ -11,8 +11,10 @@ import { readableRecordsById, readableRecordsOf } from "./record-query.js";
 
 // Timesheet projections are local read models. The authoritative workflow owns sharing.
 // Tasks and calendar entries move to the firm with their own stores (PROJECT_CONTENT_TYPES).
+// Records from another system (an `external:` source) are never published: the firm builds its own.
 const ordinary = " NOT EXISTS (SELECT 1 FROM bo_timesheets time WHERE time.scope=r.scope AND time.id=r.id)" +
-  ` AND r.object_id NOT IN (${PROJECT_CONTENT_TYPES.map(id => `'${id}'`).join(",")})`;
+  ` AND r.object_id NOT IN (${PROJECT_CONTENT_TYPES.map(id => `'${id}'`).join(",")})` +
+  " AND COALESCE(substr(json_extract(r.data,'$.sourceId'),1,9),'')<>'external:'";
 const unknownSource = " FROM bo_records r LEFT JOIN bo_first_sync s ON s.id=r.id WHERE r.scope='local' AND s.id IS NULL AND" + ordinary;
 const ownedSource = " FROM bo_first_sync s JOIN bo_records r ON r.scope='local' AND r.id=s.id WHERE s.principal=? AND (s.staged IS NULL OR s.staged<>json_extract(r.data,'$.revision')) AND" + ordinary;
 
