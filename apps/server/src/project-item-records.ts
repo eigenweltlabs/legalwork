@@ -9,6 +9,7 @@ import { cachedFileIn, cacheFileIn } from "./back-office/files.js";
 import {
   BACK_OFFICE_BODY_FIELDS,
   BACK_OFFICE_FILE_LIMIT,
+  BACK_OFFICE_ITEM_SCREEN_FIELDS,
   BackOfficeChangeSchema,
   BackOfficeFilesSchema,
   BackOfficeRecordSchema,
@@ -30,9 +31,9 @@ import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ApiError } from "./errors.js";
 import { entry, pageEntries, type StorageAdapter, type WriteCondition } from "./file-storage/common.js";
 import { layoutTwo, reviewDocumentPaths } from "./project-connections.js";
-import { fileKey, syncExcluded, syncProjectFiles, type FileBaseStore, type FileSyncSkip, type LocalEntry } from "./project-file-sync.js";
-import { REVIEW_SYNC_PREFIX, syncProjectReviews, type ReviewBaseStore } from "./project-review-sync.js";
-import { projectSyncStore } from "./project-sync-store.js";
+import { fileKey, hashFile, syncExcluded, syncProjectFiles, type FileBaseStore, type FileSyncSkip, type LocalEntry } from "./project-file-sync.js";
+import { pendingReviewChanges, REVIEW_SYNC_PREFIX, syncProjectReviews, type ReviewBaseStore } from "./project-review-sync.js";
+import { projectSyncStore, type ProjectSyncStore } from "./project-sync-store.js";
 import { reviewRunActive } from "./reviews/service.js";
 import { SavedReviewSchema } from "./reviews/schema.js";
 import { runtimeDbPath } from "./runtime-db.js";
@@ -152,8 +153,7 @@ class ProjectItems {
   }
   /** The project's item records in this directory, readable or not. */
   private itemRecords(): BackOfficeRecord[] {
-    return this.db.all(`SELECT data FROM bo_records WHERE scope = ? AND object_id IN (${ITEM_TYPES.map(() => "?").join(", ")}) AND json_extract(data, '$.values.project') = ?`,
-      [this.scope, ...ITEM_TYPES, this.projectId]).map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
+    return projectRecords(this.records, this.scope, this.projectId);
   }
   private readable(id: string): BackOfficeRecord | null {
     const record = this.records.raw(this.scope, id);
@@ -416,7 +416,13 @@ class ProjectItems {
         const confirmed = record !== null && (row.written_archive ? Boolean(record.archivedAt) : await this.version(record).catch(() => null) === row.written_sha256);
         // Refused and merged, refused, or dropped (a suspend, a sign-out): the next pass merges against what the firm confirmed.
         if (!confirmed) this.resetBase(row);
+        const refused = Boolean(queued?.refused.length);
         if (queued?.refused.length) this.records.acknowledgeUploads(this.scope, this.actor, queued.refused);
+        // A new item whose change was dropped before it went: new again, the next pass makes it once more.
+        if (!confirmed && !record && row.confirmed_sha256 === null && !refused) {
+          this.db.run("DELETE FROM project_item_records WHERE scope = ? AND record_id = ?", [this.scope, id]);
+          continue;
+        }
         this.update(id, row.kind, row.item_key, { written_sha256: null, written_archive: 0 });
       }
       if (whole && row.state === "detached" && record) {
@@ -428,9 +434,92 @@ class ProjectItems {
         if (text !== undefined) this.update(id, row.kind, row.item_key, this.confirmation(record, text));
       }
       if (whole && row.state === "active" && !record)
-        this.update(id, row.kind, row.item_key, { state: "detached", detail: row.kind === "note" && row.confirmed_revision === null ? ITEM_NAME_TAKEN : ITEM_NOT_SHARED });
+        this.update(id, row.kind, row.item_key, { state: "detached", detail: row.kind === "note" && row.confirmed_sha256 === null ? ITEM_NAME_TAKEN : ITEM_NOT_SHARED });
     }
   }
+}
+
+/** Where the files and a directory's records of a project last agreed: `items:<directory>:<project>`. */
+const baseKey = (scope: string, projectId: string) => `items:${scope}:${projectId}`;
+const migrated = (records: BackOfficeStore, scope: string, projectId: string) =>
+  records.db.get("SELECT 1 FROM project_item_migration WHERE scope = ? AND project_id = ?", [scope, projectId]) !== undefined;
+
+/**
+ * Once per firm and project (design E4): what the old item sync last agreed
+ * on with that firm becomes what the files and the firm's records agreed on,
+ * and each item a row that firm confirmed. A note unchanged since then follows
+ * the firm's record (archived there, it goes to the sync trash); one changed
+ * here goes up or is merged. Nothing already here is overwritten, so a run cut
+ * short before its guard is simply done again.
+ */
+function seedFromOldSync(records: BackOfficeStore, store: ProjectSyncStore, scope: string, projectId: string) {
+  if (migrated(records, scope, projectId)) return;
+  if (store.linkByProject(projectId)?.orgId === scope) {
+    const notes = store.fileBase(projectId), reviews = store.reviewBase(projectId);
+    const toNotes = store.fileBase(baseKey(scope, projectId)), toReviews = store.reviewBase(baseKey(scope, projectId));
+    const there = { notes: toNotes.entries(), reviews: toReviews.entries() };
+    const row = (kind: BackOfficeItemKind, key: string, sha: string, body: string | null) => records.db.run(
+      `INSERT INTO project_item_records (scope, record_id, project_id, kind, item_key, confirmed_sha256, confirmed_body) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(scope, record_id) DO NOTHING`, [scope, projectItemRecordId(projectId, kind, key), projectId, kind, key, sha, body]);
+    for (const [key, entry] of notes.entries()) {
+      if (!isNote(entry.path)) continue;
+      const text = notes.text?.(key) ?? null;
+      if (!there.notes.has(key)) {
+        toNotes.put(key, entry);
+        toNotes.putText?.(key, text);
+      }
+      row("note", entry.path.normalize("NFC"), entry.sha256, text);
+    }
+    for (const [path, entry] of reviews.entries()) {
+      const { kind, key } = locate(path);
+      if (kind === "note") continue;
+      if (!there.reviews.has(path)) toReviews.put(path, entry);
+      row(kind, key, entry.sha256, kind === "review" ? entry.content : null);
+    }
+  }
+  records.db.run("INSERT INTO project_item_migration (scope, project_id, done_at) VALUES (?, ?, ?) ON CONFLICT(scope, project_id) DO NOTHING", [scope, projectId, Date.now()]);
+}
+
+/**
+ * The firm's directory holds the project's items again (design E5): this
+ * computer's own copies of them go, each once its firm record is readable
+ * here (or after a whole read). A field the firm added that was set on the
+ * copy goes on top as one edit, when the firm has no value for it or the copy
+ * changed later than the firm's record as it came (`received`, before this pass).
+ */
+function dropMirrors(items: ProjectItems, store: ProjectSyncStore, whole: boolean, received: Map<string, string>) {
+  const { records, scope, actor, projectId } = items;
+  const notes = store.fileBase(baseKey("local", projectId)), reviews = store.reviewBase(baseKey("local", projectId));
+  for (const mirror of projectRecords(records, "local", projectId)) {
+    const firm = records.raw(scope, mirror.id), kind = kindOf(mirror.objectId);
+    const readable = firm !== null && records.canRead(scope, firm, actor);
+    if (!kind || (!readable && !whole)) continue;
+    if (readable) {
+      const own = BACK_OFFICE_ITEM_SCREEN_FIELDS[mirror.objectId] ?? [], fields = builtInBackOfficeObject(records.model(scope), mirror.objectId)?.fields ?? [];
+      const later = Date.parse(mirror.updatedAt) > Date.parse(received.get(mirror.id) ?? "");
+      const values = Object.fromEntries(Object.entries(mirror.values).filter(([field, value]) => !own.includes(field) && fields.some(other => other.id === field) &&
+        JSON.stringify(value) !== JSON.stringify(firm.values[field] ?? null) && (later || (firm.values[field] ?? null) === null)));
+      try {
+        if (Object.keys(values).length) records.saveRecord(scope, actor, { id: firm.id, objectId: firm.objectId, revision: firm.revision, values });
+      } catch (error) {
+        console.warn("[project-items] A field changed on this computer could not go to the firm", error instanceof Error ? error.message : "unknown error");
+      }
+    }
+    records.transaction(() => {
+      records.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [mirror.id]);
+      records.db.run("DELETE FROM project_item_records WHERE scope = 'local' AND record_id = ?", [mirror.id]);
+    }, { actor, action: "projectItems.rejoin" });
+    // What the files and the copy agreed on goes with it: the next copy is made from the files.
+    const key = typeof mirror.values.itemKey === "string" ? mirror.values.itemKey : "";
+    if (kind === "note") notes.drop(fileKey(items.names.get(mirror.id) ?? key));
+    else reviews.drop(`${REVIEW_SYNC_PREFIX}/${key}`);
+  }
+}
+
+/** A project's notes, reviews and earlier runs in a directory, readable or not. */
+function projectRecords(records: BackOfficeStore, scope: string, projectId: string): BackOfficeRecord[] {
+  return records.db.all(`SELECT data FROM bo_records WHERE scope = ? AND object_id IN (${ITEM_TYPES.map(() => "?").join(", ")}) AND json_extract(data, '$.values.project') = ?`,
+    [scope, ...ITEM_TYPES, projectId]).map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
 }
 
 /** Notes on disk by their names there, one per name key; another with the same key stays and is listed. */
@@ -473,20 +562,50 @@ export type ItemSyncReport = { pending: number; skipped: FileSyncSkip[] };
 
 const reports = new Map<string, ItemSyncReport>();
 const running = new Map<string, Promise<void>>();
+/** The run that follows the one running now, with what its callers asked for. */
+const following = new Map<string, { promise: Promise<void>; options: ProjectItemsOptions }>();
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
 const reportKey = (config: ServerConfig, workspaceId: string) => `${config.configPath ?? "default"}\n${workspaceId}`;
 
 /**
  * After a record round, and when a project's notes or reviews changed: every
- * layout 2 project's items settle and pass. One run at a time per computer;
- * a record round soon when anything was written.
+ * layout 2 project's items settle and pass. One run at a time per computer: a
+ * call while one runs is answered by the next run, which starts after it (it
+ * may have read before the change); a record round soon when anything was written.
  */
 export function syncProjectItemRecords(config: ServerConfig, options: ProjectItemsOptions = {}): Promise<void> {
   const key = config.configPath ?? "default";
   const current = running.get(key);
-  if (current) return current;
-  const run = syncNow(config, options).finally(() => running.delete(key));
-  running.set(key, run);
-  return run;
+  if (!current) {
+    const run = syncNow(config, options).finally(() => running.delete(key));
+    running.set(key, run);
+    return run;
+  }
+  const next = following.get(key);
+  if (next) {
+    // The latest round's word on completeness counts; a sign-out's pass stays one; one project and another are all.
+    next.options = { ...options, beforeSignOut: next.options.beforeSignOut || options.beforeSignOut,
+      workspaceId: next.options.workspaceId === options.workspaceId ? options.workspaceId : undefined };
+    return next.promise;
+  }
+  const entry: { options: ProjectItemsOptions; promise: Promise<void> } = { options, promise: current.catch(() => undefined).then(() => {
+    following.delete(key);
+    return syncProjectItemRecords(config, entry.options);
+  }) };
+  following.set(key, entry);
+  return entry.promise;
+}
+
+/** A pass soon, coalescing a burst of changes in a project's notes or reviews into one. */
+export function scheduleProjectItemSync(config: ServerConfig, delayMs = 450): void {
+  const key = config.configPath ?? "default";
+  clearTimeout(timers.get(key));
+  const timer = setTimeout(() => {
+    timers.delete(key);
+    void syncProjectItemRecords(config).catch(() => undefined);
+  }, delayMs);
+  timer.unref?.();
+  timers.set(key, timer);
 }
 
 async function syncNow(config: ServerConfig, options: ProjectItemsOptions): Promise<void> {
@@ -516,14 +635,17 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
   const { scope, actor } = firm.scope !== "local" && holds(firm.scope, firm.actor) ? firm : LOCAL_TASK_DIRECTORY;
   if (!holds(scope, actor)) return false;
   const now = options.now ?? Date.now;
-  const store = await projectSyncStore(config), baseKey = `items:${scope}:${projectId}`;
+  const store = await projectSyncStore(config);
   const items = new ProjectItems(config, records, scope, actor, projectId, { note: switchOf(records, projectId, "notes"), review: switchOf(records, projectId, "reviews") },
-    await reviewDocumentPaths(config, workspace), store.fileBase(baseKey), store.reviewBase(baseKey), now);
+    await reviewDocumentPaths(config, workspace), store.fileBase(baseKey(scope, projectId)), store.reviewBase(baseKey(scope, projectId)), now);
+  if (scope !== "local") seedFromOldSync(records, store, scope, projectId);
   const folder = join(workspace.path, "Notes");
   await mkdir(folder, { recursive: true });
   const disk = await notesOnDisk(folder);
   for (const file of disk.entries) items.names.set(projectItemRecordId(projectId, "note", file.path), file.path);
-  await items.settle(Boolean(options.complete) && scope !== "local" && records.rebaseState(scope) === null);
+  const whole = Boolean(options.complete) && scope !== "local" && records.rebaseState(scope) === null;
+  await items.settle(whole);
+  const received = new Map(projectRecords(records, scope, projectId).map(record => [record.id, record.updatedAt]));
   const remote = items.adapter();
   const label = connection.account?.userName ?? "LegalWork";
   const reviews = await syncProjectReviews({
@@ -538,6 +660,7 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
     settleMs: SETTLE_MS, now: () => new Date(now()),
   });
   for (const conflict of files.conflicts) store.addConflict(projectId, conflict.path, conflict.copyPath);
+  if (scope !== "local") dropMirrors(items, store, whole, received);
   const rows = items.rows();
   reports.set(reportKey(config, workspace.id), {
     pending: files.pending + reviews.pending + rows.filter(row => row.written_sha256 !== null || row.written_archive).length,
@@ -553,4 +676,32 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
 /** What the last pass left of a project's notes and reviews: changes not at the firm yet, and what does not sync, with why. */
 export function itemSyncReport(config: ServerConfig, workspaceId: string): ItemSyncReport {
   return reports.get(reportKey(config, workspaceId)) ?? { pending: 0, skipped: [] };
+}
+
+/**
+ * How many of a project's notes and reviews here the firm `orgId` lacks (for
+ * removing a copy and for sign-out): files that differ from what they last
+ * agreed on with that firm's records (before the move, with the old item
+ * sync), and changes of its records not sent yet. Unchanged files are not read.
+ */
+export async function unsentItemChanges(config: ServerConfig, workspace: WorkspaceInfo, orgId: string): Promise<number> {
+  const projectId = (await layoutTwo(workspace))?.projectId;
+  if (!projectId) return 0;
+  const records = (await taskStore(config)).records, store = await projectSyncStore(config);
+  for (const statement of SCHEMA) records.db.exec(statement);
+  const key = migrated(records, orgId, projectId) ? baseKey(orgId, projectId) : projectId;
+  const base = store.fileBase(key).entries(), seen = new Set<string>();
+  let changed = 0;
+  for (const file of (await notesOnDisk(join(workspace.path, "Notes"))).entries) {
+    const known = base.get(fileKey(file.path));
+    seen.add(fileKey(file.path));
+    // A time that moved alone is no change: the content says.
+    if (!known || known.size !== file.size || (known.mtimeMs !== file.mtimeMs && await hashFile(file.abs) !== known.sha256)) changed += 1;
+  }
+  for (const [path, entry] of base) if (isNote(entry.path) && !seen.has(path)) changed += 1;
+  // A queued change carries the fields it changes: the record here says whose item it is.
+  const queued = records.db.get(`SELECT COUNT(*) AS count FROM bo_outbox o JOIN bo_records r ON r.scope = o.scope AND r.id = json_extract(o.data, '$.data.id')
+    WHERE o.scope = ? AND json_extract(o.data, '$.kind') = 'record' AND r.object_id IN (${ITEM_TYPES.map(() => "?").join(", ")})
+      AND json_extract(r.data, '$.values.project') = ?`, [orgId, ...ITEM_TYPES, projectId]);
+  return changed + await pendingReviewChanges(workspace.path, store.reviewBase(key)) + Number(queued?.count ?? 0);
 }

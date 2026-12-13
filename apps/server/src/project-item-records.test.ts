@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -10,11 +10,11 @@ import type { SavedReview } from "@legalwork/types/reviews";
 
 import { backOfficeAccess } from "./back-office/access.js";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
-import { BackOfficeFilesSchema, BackOfficeModelSchema, BackOfficeRecordSchema, projectItemRecordId, withBackOfficeSharing, type BackOfficeSharing } from "./back-office/schema.js";
+import { BackOfficeFilesSchema, BackOfficeModelSchema, BackOfficeRecordSchema, defaultBackOfficeModel, projectItemRecordId, withBackOfficeSharing, type BackOfficeSharing } from "./back-office/schema.js";
 import { backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
-import { cancelScheduledBackOfficeSync } from "./back-office/sync.js";
+import { cancelScheduledBackOfficeSync, signOutBackOffice } from "./back-office/sync.js";
 import { scheduleOrgPolicySync } from "./org-policy.js";
-import { ITEM_NAME_TAKEN, ITEM_NOT_SHARED, itemSyncReport, syncProjectItemRecords } from "./project-item-records.js";
+import { ITEM_NAME_TAKEN, ITEM_NOT_SHARED, itemSyncReport, syncProjectItemRecords, unsentItemChanges } from "./project-item-records.js";
 import { ensureProjectId, updateProjectFolders } from "./project-store.js";
 import { PROJECT_SYNC_SCHEMA, projectSyncStore } from "./project-sync-store.js";
 import { ReviewStore } from "./reviews/storage.js";
@@ -356,6 +356,257 @@ describe("project items: notes", () => {
   });
 });
 
+/** What the old item sync of a release before agreed on with the firm for a note: the base a computer kept under the project's id. */
+async function oldBase(desk: Desk, project: string, name: string, text: string) {
+  const info = await stat(notePath(desk, name)).catch(() => null);
+  const base = (await projectSyncStore(desk.config)).fileBase(project);
+  base.put(name.toLowerCase(), { path: name, sha256: createHash("sha256").update(text).digest("hex"), size: Buffer.byteLength(text), mtimeMs: info?.mtimeMs ?? 0 });
+  base.putText?.(name.toLowerCase(), text);
+}
+/** A note the firm moved from its old table into a record (data-service backfill): owned by the project's owner; null: a deleted one, archived. */
+function backfilled(firm: { write: (id: string, objectId: string, values: Record<string, string | null>, overrides: { ownerId: string; archivedAt?: string }) => unknown }, project: string, name: string, body: string | null) {
+  firm.write(noteId(project, name), "notes", { name: name.replace(/-[0-9a-f]{8}\.md$/, ""), body, project, itemKey: name },
+    { ownerId: ANNA, ...(body === null ? { archivedAt: new Date().toISOString() } : {}) });
+}
+
+describe("project items: the move from the old item sync (design E4)", () => {
+  test("never sent: a note without a base becomes a record owned here", async () => {
+    const { firm, project, computer, sync } = await itemsFirm();
+    const ben = await computer(BEN, "Ben");
+    await writeNote(ben, "Neu von Ben.\n");
+    await sync(ben);
+    expect(firm.records.get(noteId(project))).toMatchObject({ ownerId: BEN, values: { body: "Neu von Ben.\n" } });
+  });
+
+  test("synced and clean: nothing is written, notes and reviews alike, and the firm's records are what was agreed", async () => {
+    const { firm, project, computer, sync, pass } = await itemsFirm();
+    const anna = await computer(ANNA, "Anna");
+    await writeNote(anna, "Wie vereinbart.\n");
+    await new ReviewStore(anna.path).create(review());
+    await sync(anna);
+    // As a release before left it: its bases under the project's id, nothing of the move yet.
+    const store = await projectSyncStore(anna.config), records = await backOfficeStore(anna.config);
+    for (const table of ["project_file_base", "project_file_base_text", "project_review_base"])
+      records.db.run(`UPDATE ${table} SET project_id = ? WHERE project_id = ?`, [project, `items:${FIRM_ORG}:${project}`]);
+    records.db.run("DELETE FROM project_item_records");
+    records.db.run("DELETE FROM project_item_migration");
+    const revisions = [...firm.records.values()].map((record) => [record.id, record.revision]);
+    await pass(anna);
+    await sync(anna);
+    expect([...firm.records.values()].map((record) => [record.id, record.revision])).toEqual(revisions);
+    expect(store.fileBase(`items:${FIRM_ORG}:${project}`).entries().size).toBe(1);
+    expect(store.reviewBase(`items:${FIRM_ORG}:${project}`).entries().size).toBe(1);
+    expect(await readNote(anna)).toBe("Wie vereinbart.\n");
+    expect(itemSyncReport(anna.config, WS)).toEqual({ pending: 0, skipped: [] });
+  });
+
+  test("dirty: a note changed here since the old sync goes up on the firm's record", async () => {
+    const { firm, project, computer, sync } = await itemsFirm();
+    const ben = await computer(BEN, "Ben");
+    backfilled(firm, project, NOTE, "Alt.\n");
+    await writeNote(ben, "Alt.\n");
+    await oldBase(ben, project, NOTE, "Alt.\n");
+    await writeNote(ben, "Alt. Von Ben ergänzt.\n");
+    await sync(ben);
+    expect(firm.records.get(noteId(project))).toMatchObject({ ownerId: ANNA, revision: 2, values: { body: "Alt. Von Ben ergänzt.\n" } });
+  });
+
+  test("changed on both sides while an old desktop still synced: merged against the old base, a clash keeps a copy", async () => {
+    const { firm, project, computer, sync } = await itemsFirm();
+    const ben = await computer(BEN, "Ben");
+    const base = "Eins.\n\nZwei.\n\nDrei.\n";
+    backfilled(firm, project, NOTE, "Eins von Anna.\n\nZwei.\n\nDrei.\n");
+    backfilled(firm, project, "Streit-aaaaaaaa.md", "Annas Fassung.\n");
+    await writeNote(ben, base);
+    await oldBase(ben, project, NOTE, base);
+    await writeNote(ben, "Wie vereinbart.\n", "Streit-aaaaaaaa.md");
+    await oldBase(ben, project, "Streit-aaaaaaaa.md", "Wie vereinbart.\n");
+    await writeNote(ben, "Eins.\n\nZwei.\n\nDrei von Ben.\n");
+    await writeNote(ben, "Bens Fassung.\n", "Streit-aaaaaaaa.md");
+    await sync(ben, ben);
+    expect(await readNote(ben)).toBe("Eins von Anna.\n\nZwei.\n\nDrei von Ben.\n");
+    expect(firm.records.get(noteId(project))?.values.body).toBe("Eins von Anna.\n\nZwei.\n\nDrei von Ben.\n");
+    expect(await readNote(ben, "Streit-aaaaaaaa.md")).toBe("Annas Fassung.\n");
+    const copy = (await notesOf(ben)).find((name) => name.startsWith("Streit-aaaaaaaa ("));
+    expect(await readNote(ben, copy)).toBe("Bens Fassung.\n");
+    expect((await projectSyncStore(ben.config)).conflicts(project).map((row) => row.path)).toEqual(["Streit-aaaaaaaa.md"]);
+  });
+
+  test("a conflict kept from before: its copy is a note like any other, and Home still asks", async () => {
+    const { firm, project, computer, sync } = await itemsFirm();
+    const ben = await computer(BEN, "Ben");
+    const copy = "Termin-ee006b29 (Ben, 2026-11-02 10.15).md";
+    backfilled(firm, project, NOTE, "Annas Termin.\n");
+    await writeNote(ben, "Annas Termin.\n");
+    await oldBase(ben, project, NOTE, "Annas Termin.\n");
+    await writeNote(ben, "Bens Termin.\n", copy);
+    (await projectSyncStore(ben.config)).addConflict(project, NOTE, copy);
+    await sync(ben);
+    expect(firm.records.get(noteId(project, copy))?.values.body).toBe("Bens Termin.\n");
+    expect((await projectSyncStore(ben.config)).conflicts(project).map((row) => row.copyPath)).toEqual([copy]);
+  });
+
+  test("deleted at the firm before the move: unchanged here it goes to the sync trash and stays gone; changed here it comes back", async () => {
+    const { firm, project, computer, sync } = await itemsFirm();
+    const ben = await computer(BEN, "Ben");
+    for (const name of ["Weg-aaaaaaaa.md", "Bleibt-bbbbbbbb.md"]) {
+      backfilled(firm, project, name, null);
+      await writeNote(ben, "Synchron.\n", name);
+      await oldBase(ben, project, name, "Synchron.\n");
+    }
+    await writeNote(ben, "Synchron. Von Ben geändert.\n", "Bleibt-bbbbbbbb.md");
+    await sync(ben, ben);
+    expect(await readNote(ben, "Weg-aaaaaaaa.md")).toBeNull();
+    expect(await trashed(ben, "Weg-aaaaaaaa.md")).toBe("Synchron.\n");
+    expect(firm.records.get(noteId(project, "Weg-aaaaaaaa.md"))?.archivedAt).not.toBeNull();
+    expect(firm.records.get(noteId(project, "Bleibt-bbbbbbbb.md"))).toMatchObject({ archivedAt: null, values: { body: "Synchron. Von Ben geändert.\n" } });
+    expect(await readNote(ben, "Bleibt-bbbbbbbb.md")).toBe("Synchron. Von Ben geändert.\n");
+  });
+
+  test("a run cut short after the seed is done again: nothing is seeded twice or written again", async () => {
+    const { firm, project, computer, sync, pass } = await itemsFirm();
+    const ben = await computer(BEN, "Ben");
+    backfilled(firm, project, NOTE, "Alt.\n");
+    await writeNote(ben, "Alt.\n");
+    await oldBase(ben, project, NOTE, "Alt.\n");
+    await sync(ben);
+    // Its guard never written: the seed runs once more over what is there.
+    const records = await backOfficeStore(ben.config);
+    records.db.run("DELETE FROM project_item_migration");
+    const rows = records.db.all("SELECT * FROM project_item_records");
+    await pass(ben);
+    await sync(ben);
+    expect(records.db.all("SELECT * FROM project_item_records")).toEqual(rows);
+    expect(firm.records.get(noteId(project))?.revision).toBe(1);
+    expect(await notesOf(ben)).toEqual([NOTE]);
+  });
+
+  test("a firm whose server has no notes as records yet: they stay in this computer's own records, nothing goes up", async () => {
+    const { firm, project, computer, pass, round } = await itemsFirm();
+    firm.model = defaultBackOfficeModel(11);
+    const ben = await computer(BEN, "Ben");
+    await round(ben);
+    expect((await backOfficeStore(ben.config)).model(FIRM_ORG).templateVersion).toBe(11);
+    const records = await backOfficeStore(ben.config);
+    records.saveRecord("local", { userId: "local", model: true, edit: true, finance: true, admin: true }, { id: project, objectId: "projects", create: true, revision: 0, values: { name: "Akte" } });
+    await writeNote(ben, "Bleibt hier.\n");
+    await pass(ben);
+    expect(records.raw("local", noteId(project))?.values.body).toBe("Bleibt hier.\n");
+    expect(records.pending(FIRM_ORG, 0)).toEqual([]);
+    expect(firm.records.has(noteId(project))).toBe(false);
+  });
+});
+
+const LOCAL = { userId: "local", model: true, edit: true, finance: true, admin: true };
+/** A text field the firm (and, for the copy here, this computer) added to notes. */
+function withReference<T extends { objects: { id: string; fields: unknown[] }[] }>(model: T): T {
+  return { ...model, objects: model.objects.map((object) => object.id === "notes" ? { ...object, fields: [...object.fields, { id: "fileReference", label: "File reference", type: "text" }] } : object) };
+}
+
+describe("project items while the firm's directory is not available (design E5)", () => {
+  test("suspended, notes are this computer's records and stay usable; back, edits made meanwhile on both sides merge and the copies here go", async () => {
+    const { firm, project, computer, round, pass, sync } = await itemsFirm();
+    const anna = await computer(ANNA, "Anna"), ben = await computer(BEN, "Ben");
+    const text = (...lines: string[]) => `${lines.join("\n\n")}\n`;
+    await writeNote(anna, text("Eins.", "Zwei.", "Drei."));
+    await sync(anna, ben);
+
+    firm.allowSync(false);
+    await scheduleOrgPolicySync(anna.config, { force: true });
+    await round(anna);
+    const records = await backOfficeStore(anna.config);
+    expect(records.raw(FIRM_ORG, noteId(project))).toBeNull();
+    // The project's own record here, as the project record sync makes it while the firm's directory is away.
+    records.saveRecord("local", LOCAL, { id: project, objectId: "projects", create: true, revision: 0, values: { name: "Akte" } });
+    await writeNote(anna, text("Eins von Anna.", "Zwei.", "Drei."));
+    await writeNote(anna, "Unterwegs notiert.\n", "Neu-aaaaaaaa.md");
+    await pass(anna);
+    expect(records.raw("local", noteId(project))?.values.body).toBe(text("Eins von Anna.", "Zwei.", "Drei."));
+    expect(records.raw("local", noteId(project, "Neu-aaaaaaaa.md"))?.values.body).toBe("Unterwegs notiert.\n");
+    // A field this computer has too, set on its copy meanwhile.
+    records.saveModel("local", LOCAL, withReference(records.model("local")), records.model("local").revision);
+    const mirror = records.raw("local", noteId(project));
+    records.saveRecord("local", LOCAL, { id: noteId(project), objectId: "notes", revision: mirror?.revision ?? 0, values: { fileReference: "AZ 7/26" } });
+    firm.allowSync(true);
+    await writeNote(ben, text("Eins.", "Zwei.", "Drei von Ben."));
+    await sync(ben);
+
+    firm.model = withReference(firm.model);
+    await scheduleOrgPolicySync(anna.config, { force: true });
+    await sync(anna, anna, ben);
+    const both = text("Eins von Anna.", "Zwei.", "Drei von Ben.");
+    expect(firm.records.get(noteId(project))?.values).toMatchObject({ body: both, fileReference: "AZ 7/26" });
+    for (const desk of [anna, ben]) expect(await readNote(desk)).toBe(both);
+    // The note made meanwhile names the project, whose record made here meanwhile waits for its own review in
+    // Back Office (a first sync of a record that is also the firm's): it waits too, on disk and in the queue.
+    expect(await readNote(anna, "Neu-aaaaaaaa.md")).toBe("Unterwegs notiert.\n");
+    expect(records.pending(FIRM_ORG, 0).map(({ change }) => BackOfficeRecordSchema.parse(change.data).id)).toContain(noteId(project, "Neu-aaaaaaaa.md"));
+    expect(itemSyncReport(anna.config, WS).pending).toBe(1);
+    expect(records.db.all("SELECT id FROM bo_records WHERE scope = 'local' AND object_id = 'notes'")).toEqual([]);
+    expect(records.db.all("SELECT record_id FROM project_item_records WHERE scope = 'local'")).toEqual([]);
+    expect((await projectSyncStore(anna.config)).fileBase(`items:local:${project}`).entries().size).toBe(0);
+
+    // Unavailable once more: copies are made again from the files, and nothing is put into the sync trash.
+    firm.allowSync(false);
+    await scheduleOrgPolicySync(anna.config, { force: true });
+    await round(anna);
+    await pass(anna);
+    expect(records.raw("local", noteId(project))?.values.body).toBe(both);
+    expect(await trashed(anna, NOTE)).toBeNull();
+  });
+
+  test("a new note whose change was dropped before it went is made again, not taken for someone else's", async () => {
+    const { firm, project, computer, pass, sync } = await itemsFirm();
+    const anna = await computer(ANNA, "Anna");
+    await sync(anna);
+    await writeNote(anna, "Gleich weg.\n", "Neu-aaaaaaaa.md");
+    await pass(anna);
+    const { actor } = await backOfficeAccess(anna.config, true), records = await backOfficeStore(anna.config);
+    records.acknowledgeUploads(FIRM_ORG, actor, records.db.all("SELECT id FROM bo_outbox WHERE scope = ?", [FIRM_ORG]).map((row) => String(row.id)));
+    await sync(anna, anna);
+    expect(firm.records.get(noteId(project, "Neu-aaaaaaaa.md"))?.values.body).toBe("Gleich weg.\n");
+    expect(itemSyncReport(anna.config, WS).skipped).toEqual([]);
+  });
+
+  test("a change waits in the queue while the firm is still moving its old tables, and goes once it is done", async () => {
+    const { firm, project, computer, pass, round, sync } = await itemsFirm();
+    const anna = await computer(ANNA, "Anna");
+    await writeNote(anna, "Vorher.\n");
+    await sync(anna);
+    await writeNote(anna, "Nachher.\n");
+    firm.moving = true;
+    await pass(anna);
+    await round(anna);
+    await pass(anna);
+    await round(anna);
+    expect(firm.records.get(noteId(project))?.values.body).toBe("Vorher.\n");
+    expect(await readNote(anna)).toBe("Nachher.\n");
+    expect(itemSyncReport(anna.config, WS).pending).toBe(1);
+    firm.moving = false;
+    await sync(anna);
+    expect(firm.records.get(noteId(project))?.values.body).toBe("Nachher.\n");
+    expect(itemSyncReport(anna.config, WS).pending).toBe(0);
+  });
+
+  test("before a sign-out a note changed here goes into the queue and up with it; what cannot go is counted", async () => {
+    const { firm, project, computer, sync } = await itemsFirm();
+    const anna = await computer(ANNA, "Anna");
+    await writeNote(anna, "Vorher.\n");
+    await sync(anna);
+    const workspace = anna.config.workspaces[0];
+    await writeNote(anna, "Kurz vor dem Abmelden.\n");
+    expect(await unsentItemChanges(anna.config, workspace, FIRM_ORG)).toBe(1);
+    await syncProjectItemRecords(anna.config, { beforeSignOut: true, now: () => Date.now() + 60_000 });
+    firm.online = false;
+    expect(await signOutBackOffice(anna.config, { force: false, apply: false })).toBe(1);
+    expect(await unsentItemChanges(anna.config, workspace, FIRM_ORG)).toBe(1);
+    firm.online = true;
+    expect(await signOutBackOffice(anna.config, { force: false, apply: false })).toBe(0);
+    expect(firm.records.get(noteId(project))?.values.body).toBe("Kurz vor dem Abmelden.\n");
+    expect(await unsentItemChanges(anna.config, workspace, FIRM_ORG)).toBe(0);
+  });
+});
+
 describe("project items: Tabular Reviews", () => {
   test("a review merges by parts; a running one is written at most every 2 minutes and when it ends; an earlier run is made once", async () => {
     const { firm, project, computer, pass, round, sync, tick, running } = await itemsFirm();
@@ -411,6 +662,39 @@ describe("project items: Tabular Reviews", () => {
     await sync(anna);
     expect(firm.records.get(run?.id ?? "")?.revision).toBe(run?.revision);
     expect(JSON.parse(await readFile(join(ben.path, ".opencode", "legalwork", "reviews", runKey), "utf8"))).toMatchObject({ name: "Prüfung Anna" });
+  });
+});
+
+describe("project items: Tabular Reviews kept apart", () => {
+  test("reviews switched off: a review is its owner's alone, never on a colleague's computer as a record or a file", async () => {
+    const { firm, project, computer, sync, switches } = await itemsFirm();
+    const anna = await computer(ANNA, "Anna"), laptop = await computer(ANNA, "Anna"), ben = await computer(BEN, "Ben");
+    await switches([anna, laptop], { notes: true, reviews: false });
+    await new ReviewStore(anna.path).create(review());
+    await sync(anna, ben, laptop, ben);
+    const id = projectItemRecordId(project, "review", `${REVIEW}.json`);
+    expect(firm.records.get(id)?.sharing).toEqual({ entries: [], follows: false });
+    expect(await new ReviewStore(laptop.path).read(REVIEW)).toMatchObject({ name: "Prüfung" });
+    expect((await backOfficeStore(ben.config)).raw(FIRM_ORG, id)).toBeNull();
+    expect(await readdir(join(ben.path, ".opencode", "legalwork", "reviews")).catch(() => [])).toEqual([]);
+    const [file] = BackOfficeFilesSchema.parse(firm.records.get(id)?.values.reviewFile);
+    const refused = await fetch(`${FIRM_URL}/api/back-office/files`, { method: "POST", headers: { authorization: `Bearer token-${BEN}` }, body: JSON.stringify({ action: "download", id: file.id, recordId: file.recordId }) });
+    expect(refused.status).toBe(404);
+  });
+
+  test("a review deleted on disk is archived, and leaves the others' computers into their sync trash", async () => {
+    const { firm, project, computer, sync } = await itemsFirm();
+    const anna = await computer(ANNA, "Anna"), ben = await computer(BEN, "Ben");
+    await new ReviewStore(anna.path).create(review());
+    await sync(anna, ben);
+    const file = join(".opencode", "legalwork", "reviews", `${REVIEW}.json`);
+    expect(await readFile(join(ben.path, file), "utf8")).toContain("Prüfung");
+    await rm(join(anna.path, file));
+    await sync(anna, ben);
+    expect(firm.records.get(projectItemRecordId(project, "review", `${REVIEW}.json`))?.archivedAt).not.toBeNull();
+    expect(await readFile(join(ben.path, file), "utf8").catch(() => null)).toBeNull();
+    const trash = join(ben.path, ".legalwork", "sync-trash");
+    expect((await readdir(trash, { recursive: true })).some((name) => String(name).endsWith(`${REVIEW}.json`))).toBe(true);
   });
 });
 
