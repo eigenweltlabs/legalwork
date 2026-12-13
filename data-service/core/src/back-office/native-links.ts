@@ -84,7 +84,7 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
         );
       for (const row of rows) sources.add("deadline:" + row.project + ":" + row.id);
     }
-    const objects = new Set(model.objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id)).map((o) => o.id));
+    const objects = new Set(model.objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id, model)).map((o) => o.id));
     const getRecords = async (ids: string[]) =>
       ids.length
         ? (
