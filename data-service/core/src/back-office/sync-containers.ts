@@ -45,6 +45,7 @@ import { verifyDirectoryRead } from "./revision-history.ts";
 import { applyDirectory, directoryActor } from "./service.ts";
 import { syncProjection } from "./sync-compatibility.ts";
 import { accessRecords, recordsById } from "./sync-page.ts";
+import { backfillPending } from "./task-records.ts";
 
 const PAGE = 512;
 const REMOVALS = 4096;
@@ -95,7 +96,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     const [state] = (await tx.execute(sql`SELECT version, epoch FROM back_office_index_state WHERE org_id = ${org}`)).rows;
     if (!root || !state || Number(state.version) !== 3) return null;
     const model = BackOfficeModelSchema.parse(root.model);
-    if (upgradeBackOfficeModel(model) !== model || !(await verifyDirectoryRead(tx, org))) return null;
+    if (upgradeBackOfficeModel(model) !== model || await backfillPending(tx, org, model) || !(await verifyDirectoryRead(tx, org))) return null;
     const latest = Number(root.cursor), epoch = String(state.epoch).slice(0, 8);
     const { model: projected, accessKey, previewFields } = syncProjection(model, input);
     const digest = digests(projected, accessKey);

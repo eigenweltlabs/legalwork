@@ -20,6 +20,7 @@ import { backOfficeModels, backOfficeRecords } from "../db/schema.ts";
 import { directoryProjectIds, directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
 import { verifyDirectoryRead } from "./revision-history.ts";
 import { syncProjection, type BackOfficeSyncCapabilities } from "./sync-compatibility.ts";
+import { backfillPending } from "./task-records.ts";
 import { type DataCaller } from "../host/contract.ts";
 
 const pageSize = 512;
@@ -103,6 +104,7 @@ export async function readSyncPage(
       const model = BackOfficeModelSchema.parse(root.model);
       if (
         upgradeBackOfficeModel(model) !== model ||
+        await backfillPending(tx, caller.orgId, model) ||
         !(await verifyDirectoryRead(tx, caller.orgId))
       )
         return null;

@@ -270,7 +270,8 @@ export const intakeTasks = pgTable(
   ],
 ).enableRLS();
 
-// Attachments written before object storage kept their bytes in the row.
+// Attachments written before object storage kept their bytes in the row, as does
+// a long task description kept whole when its task became a record (task-records.ts).
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
 
 export const intakeAttachments = pgTable(

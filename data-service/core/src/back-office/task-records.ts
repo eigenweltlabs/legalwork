@@ -1,0 +1,272 @@
+// Tasks as Back Office records at the firm (LegalWork docs/back-office.md, "Tasks
+// and calendar entries"). The firm derives a task's sharing on every write, writes
+// the fields only it may write, and moves the tasks of `intake_tasks` into records
+// once, when the firm's model has the `tasks` type (template 10). The old rows,
+// their notes and attachments stay as they are; notes and attachments keep their ids.
+
+import { createHash } from "node:crypto";
+import { and, asc, count, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import {
+  BackOfficeRecordSchema,
+  backOfficeContentSharing,
+  backOfficeFirmOnlyFields,
+  backOfficeNewSharing,
+  canonicalBackOfficeAudit,
+  validateBackOfficeValues,
+  withBackOfficeSharing,
+  z,
+  type BackOfficeAccessRule,
+  type BackOfficeModel,
+  type BackOfficeObject,
+  type BackOfficeRecord,
+  type BackOfficeSharing,
+  type BackOfficeValue,
+} from "../contract/index.ts";
+import type { Tx } from "../db/client.ts";
+import {
+  backOfficeBackfills,
+  backOfficeRecords,
+  dataDirMembers,
+  dataDirTaskSettings,
+  dataDirTaskSources,
+  dataDirUsers,
+  intakeTaskNotes,
+  intakeTasks,
+  nativeRecordLinks,
+  projects,
+} from "../db/schema.ts";
+import { countAttachments, putAttachmentInRow } from "../tasks/attachment-storage.ts";
+import { taskDueDateWire } from "../tasks/dates.ts";
+import { toPriority } from "../tasks/schemas.ts";
+import { recordsById } from "./sync-page.ts";
+import { memberContactId, memberSource, verifiedTimekeeper } from "./timesheet-storage.ts";
+
+/** The owner of a task Intake filed without a member (LegalWork reads `firm:` owners as no creator). */
+export const INTAKE_OWNER = "firm:intake";
+/** The attachment a description longer than a record's text keeps it whole in (as LegalWork's migration names it). */
+export const FULL_DESCRIPTION_FILENAME = "Description (full).md";
+const TEXT_MAX = 16000;
+const TITLE_MAX = 500;
+const BATCH = 500;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const STATUS = { open: "Open", in_progress: "In progress", done: "Done", cancelled: "Cancelled" } as const;
+const PRIORITY = ["No priority", "Urgent", "High", "Medium", "Low"] as const;
+/** Link fields of a task, by the type of the record linked (a link to another type is not carried over). */
+const LINK_FIELDS: readonly string[] = ["matters", "clients", "people", "companies"];
+
+/** The firm-only fields (BACK_OFFICE_FIRM_ONLY_FIELDS) this change sets to something other than what the record has. */
+export function firmOnlyChanges(objectId: string, fields: readonly string[], values: Record<string, BackOfficeValue>, existing?: Record<string, BackOfficeValue>) {
+  return backOfficeFirmOnlyFields(objectId, fields).filter(id => canonicalBackOfficeAudit(values[id] ?? null) !== canonicalBackOfficeAudit(existing?.[id] ?? null));
+}
+
+/** Of these projects, those at the firm, not stopped, that share their tasks (the project's switch). */
+async function sharedProjects(tx: Tx, orgId: string, ids: string[]) {
+  const valid = [...new Set(ids.filter(id => uuid.test(id)).map(id => id.toLowerCase()))];
+  if (!valid.length) return new Set<string>();
+  const rows = await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.orgId, orgId), inArray(projects.id, valid),
+    isNull(projects.deletedAt), sql`coalesce((${projects.scope}->>'tasks')::boolean, false)`));
+  return new Set(rows.map(row => row.id.toLowerCase()));
+}
+
+/**
+ * A task's sharing as the firm derives it (backOfficeContentSharing): its project's switch at
+ * the firm, the assignee's user id from their member contact; `existing` as it was before.
+ */
+export async function firmTaskSharing(tx: Tx, orgId: string, object: BackOfficeObject, record: BackOfficeRecord, existing?: BackOfficeRecord): Promise<BackOfficeSharing> {
+  const contacts = await recordsById(tx, orgId, [record.values.assignee, existing?.values.assignee].filter(value => typeof value === "string"));
+  const userOf = (value: BackOfficeValue | undefined) => verifiedTimekeeper(orgId, contacts.find(contact => contact.id === value)) ?? null;
+  const project = record.values.project;
+  const shared = typeof project === "string" && (await sharedProjects(tx, orgId, [project])).has(project.toLowerCase());
+  return backOfficeContentSharing(object, record, shared, userOf(record.values.assignee),
+    existing && { record: existing, assigneeUserId: userOf(existing.values.assignee) });
+}
+
+type Visibility = "everyone" | "assignee_and_admins";
+/**
+ * A backfilled task's sharing: as any task's, except that one Intake filed outside a project
+ * gets its address's rule (`endpoint`): everyone, the firm with `edit`; otherwise each admin
+ * now (`admins`) with `manage`. Either way the assignee with `edit`.
+ */
+export function backfilledTaskSharing(object: BackOfficeObject, record: BackOfficeRecord, projectShared: boolean, assigneeUserId: string | null,
+  endpoint: Visibility | null, admins: readonly string[]): BackOfficeSharing {
+  if (!endpoint) return backOfficeContentSharing(object, record, projectShared, assigneeUserId);
+  const entries: BackOfficeSharing["entries"] = endpoint === "everyone" ? [{ kind: "firm", role: "edit" }]
+    : admins.filter(id => id !== record.ownerId).map(id => ({ kind: "user", id, role: "manage" }));
+  return backOfficeContentSharing(object, record, projectShared, assigneeUserId,
+    { record: withBackOfficeSharing({ ...record, sharing: undefined }, { entries, follows: false }), assigneeUserId: null });
+}
+
+type IntakeTask = typeof intakeTasks.$inferSelect;
+export type BackfillContext = {
+  object: BackOfficeObject;
+  schemaRevision: number;
+  /** The address's name and rule; absent for a task filed from LegalWork; a removed address's rule is the stricter one. */
+  endpoint: { name: string | null; visibility: Visibility } | null;
+  assignee: { contactId: string; userId: string } | null;
+  /** The project's record id, when the task has a project and its record exists. */
+  project: string | null;
+  projectShared: boolean;
+  admins: readonly string[];
+  links: { fieldId: string; id: string }[];
+  noteCount: number;
+  attachmentCount: number;
+};
+
+/** One `intake_tasks` row as a task record (same id), as LegalWork's own migration maps a task. */
+export function backfilledTask(row: IntakeTask, context: BackfillContext): BackOfficeRecord {
+  const text = (value: string | null, max = TEXT_MAX) => value ? value.slice(0, max) : null;
+  const iso = (value: Date | null) => value?.toISOString() ?? null;
+  const links: Record<string, string[]> = {};
+  for (const link of context.links) links[link.fieldId] = [...new Set([...links[link.fieldId] ?? [], link.id])];
+  const all: Record<string, BackOfficeValue> = {
+    name: row.title.trim().slice(0, TITLE_MAX) || "Task",
+    description: text(row.description),
+    status: STATUS[row.status],
+    priority: PRIORITY[toPriority(row.priority)],
+    dueDate: taskDueDateWire(row.dueDateDay, row.dueDate),
+    assignee: context.assignee?.contactId ?? null,
+    project: context.project,
+    ...links,
+    tags: row.tags.filter(tag => typeof tag === "string" && tag).map(tag => tag.slice(0, 200)).slice(0, 1000),
+    origin: row.origin === "intake" ? "Intake" : "Desktop",
+    intakeEndpointId: row.endpointId,
+    intakeEndpointName: text(context.endpoint?.name ?? null),
+    assignmentNote: text(row.assignmentNote),
+    workflowHubItemId: row.workflowHubItemId,
+    workflowVersion: row.workflowVersion,
+    cloudRunId: text(row.cloudRunId),
+    lastLocalRunAt: iso(row.lastLocalRunAt),
+    noteCount: context.noteCount,
+    attachmentCount: context.attachmentCount,
+  };
+  const values = Object.fromEntries(Object.entries(all).filter(([, value]) => value !== null && !(Array.isArray(value) && !value.length)));
+  validateBackOfficeValues(context.object, values);
+  const record = BackOfficeRecordSchema.parse({
+    id: row.id, objectId: "tasks", values, revision: 1, schemaRevision: context.schemaRevision, ownerId: row.createdByUserId ?? INTAKE_OWNER,
+    createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(), archivedAt: iso(row.deletedAt),
+  });
+  return withBackOfficeSharing(record, backfilledTaskSharing(context.object, record, context.projectShared, context.assignee?.userId ?? null,
+    row.endpointId ? context.endpoint?.visibility ?? "assignee_and_admins" : null, context.admins));
+}
+
+/** A member's contact, as LegalWork's `timeMemberContact` makes it. */
+export function memberContact(orgId: string, people: BackOfficeObject, schemaRevision: number, user: { userId: string; name: string | null; email: string | null }, now: string) {
+  const has = (id: string) => people.fields.some(field => field.id === id);
+  const values: Record<string, BackOfficeValue> = { name: (user.name || user.email || user.userId).slice(0, TEXT_MAX) };
+  if (has("email") && user.email) values.email = user.email;
+  if (has("active")) values.active = true;
+  if (people.fields.some(field => field.id === "personType" && field.options.includes("Other team member"))) values.personType = "Other team member";
+  validateBackOfficeValues(people, values);
+  return withBackOfficeSharing(BackOfficeRecordSchema.parse({ id: memberContactId(orgId, user.userId), objectId: "people", values, sourceId: memberSource(user.userId),
+    revision: 1, schemaRevision, ownerId: user.userId, createdAt: now, updatedAt: now, archivedAt: null }), backOfficeNewSharing(people));
+}
+
+/** The id of the attachment a long description is kept whole in: the one LegalWork's migration gives it. */
+export function fullDescriptionId(taskId: string) {
+  const hex = createHash("sha256").update(JSON.stringify(["task-description", taskId])).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/** Writes these records as the firm's own work: signed as the caller with the action `tasks.backfill`, never as an agent. */
+async function asBackfill<T>(tx: Tx, run: () => Promise<T>) {
+  const [saved] = z.array(z.object({ actor: z.string(), action: z.string() })).parse((await tx.execute(
+    sql`SELECT current_setting('app.back_office_actor') AS actor, current_setting('app.back_office_action') AS action`)).rows);
+  await tx.execute(sql`SELECT set_config('app.back_office_actor', (current_setting('app.back_office_actor')::jsonb || '{"kind":"user","agentId":null}'::jsonb)::text, true),
+    set_config('app.back_office_action', 'tasks.backfill', true)`);
+  const result = await run();
+  await tx.execute(sql`SELECT set_config('app.back_office_actor', ${saved.actor}, true), set_config('app.back_office_action', ${saved.action}, true)`);
+  return result;
+}
+
+/** Whether the firm's model has tasks and its tasks have not been moved into records yet: readers apply the directory first. */
+export async function backfillPending(tx: Pick<Tx, "select">, orgId: string, model: BackOfficeModel) {
+  return model.objects.some(object => object.id === "tasks" && !object.archived) && !(await tx.select({ name: backOfficeBackfills.name }).from(backOfficeBackfills)
+    .where(and(eq(backOfficeBackfills.orgId, orgId), eq(backOfficeBackfills.name, "tasks")))).length;
+}
+
+/**
+ * The tasks of `intake_tasks` as task records (same ids), written at `seq`: withdrawn ones
+ * skipped, trashed ones archived, a record already there skipped, a task whose project has
+ * no record yet left for when it has one (call again with `projectId` then). In batches by
+ * id, in the caller's transaction. Without `projectId` it runs once per firm: the guard row
+ * `back_office_backfills` (`tasks`) is written at the end, and the type's rule for new
+ * records is set from the firm's `desktop_visibility` first. Answers the model (changed
+ * when the rule was set) and the records written (tasks and new member contacts).
+ */
+export async function backfillTasks(tx: Tx, orgId: string, model: BackOfficeModel, seq: number, projectId?: string) {
+  const none = { model, records: [] };
+  const found = model.objects.find(object => object.id === "tasks" && !object.archived);
+  if (!found) return none;
+  let object = found;
+  if (!projectId) {
+    if (!(await backfillPending(tx, orgId, model))) return none;
+    if (!object.accessRule) {
+      const [settings] = await tx.select({ visibility: dataDirTaskSettings.desktopVisibility }).from(dataDirTaskSettings).where(eq(dataDirTaskSettings.orgId, orgId));
+      const accessRule: BackOfficeAccessRule = { newRecords: settings && settings.visibility !== "everyone" ? "creator" : "everyone" };
+      object = { ...object, accessRule };
+      model = { ...model, revision: model.revision + 1, objects: model.objects.map(item => item === found ? object : item) };
+    }
+  }
+  const people = model.objects.find(item => item.id === "people" && !item.archived);
+  const admins = (await tx.select({ userId: dataDirMembers.userId }).from(dataDirMembers)
+    .where(and(eq(dataDirMembers.orgId, orgId), eq(dataDirMembers.role, "org:admin"))).orderBy(asc(dataDirMembers.userId))).map(row => row.userId);
+  const written: BackOfficeRecord[] = [];
+  let unmapped = 0;
+  await asBackfill(tx, async () => {
+    for (let after = "00000000-0000-0000-0000-000000000000"; ;) {
+      const rows = await tx.select({ task: intakeTasks, endpointName: dataDirTaskSources.name, visibility: dataDirTaskSources.visibility }).from(intakeTasks)
+        .leftJoin(dataDirTaskSources, eq(dataDirTaskSources.endpointId, intakeTasks.endpointId))
+        .where(and(eq(intakeTasks.orgId, orgId), isNull(intakeTasks.withdrawnAt), gt(intakeTasks.id, after), projectId ? eq(intakeTasks.projectId, projectId) : undefined,
+          sql`NOT EXISTS (SELECT 1 FROM back_office_records r WHERE r.org_id = ${orgId} AND r.id = ${intakeTasks.id})`))
+        .orderBy(asc(intakeTasks.id)).limit(BATCH);
+      if (!rows.length) break;
+      after = rows[rows.length - 1].task.id;
+      const projectIds = [...new Set(rows.flatMap(row => row.task.projectId ?? []))];
+      const placed = new Set(projectIds.length ? (await tx.select({ id: backOfficeRecords.id }).from(backOfficeRecords)
+        .where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.objectId, "projects"), inArray(backOfficeRecords.id, projectIds)))).map(row => row.id) : []);
+      // A task waits for its project's record.
+      const tasks = rows.filter(row => !row.task.projectId || placed.has(row.task.projectId));
+      if (!tasks.length) continue;
+      const ids = tasks.map(row => row.task.id);
+      const shared = await sharedProjects(tx, orgId, [...placed]);
+      const now = new Date().toISOString();
+      // Assignees' contacts, made where missing.
+      const assignees = [...new Set(tasks.flatMap(row => row.task.assigneeUserId ?? []))];
+      const contacts = new Map(people ? assignees.map(userId => [userId, memberContactId(orgId, userId)]) : []);
+      const present = new Set((await recordsById(tx, orgId, contacts.values())).map(record => record.id));
+      const missing = assignees.filter(userId => contacts.has(userId) && !present.has(memberContactId(orgId, userId)));
+      const users = missing.length ? await tx.select().from(dataDirUsers).where(inArray(dataDirUsers.userId, missing)) : [];
+      const made = people ? missing.map(userId => memberContact(orgId, people, model.revision, users.find(user => user.userId === userId) ?? { userId, name: null, email: null }, now)) : [];
+      const notes = new Map((await tx.select({ taskId: intakeTaskNotes.taskId, count: count() }).from(intakeTaskNotes)
+        .where(and(eq(intakeTaskNotes.orgId, orgId), inArray(intakeTaskNotes.taskId, ids))).groupBy(intakeTaskNotes.taskId)).map(row => [row.taskId, row.count]));
+      const links = await tx.select({ taskId: nativeRecordLinks.sourceId, id: nativeRecordLinks.recordId, objectId: backOfficeRecords.objectId }).from(nativeRecordLinks)
+        .innerJoin(backOfficeRecords, and(eq(backOfficeRecords.orgId, nativeRecordLinks.orgId), eq(backOfficeRecords.id, nativeRecordLinks.recordId)))
+        .where(and(eq(nativeRecordLinks.orgId, orgId), eq(nativeRecordLinks.kind, "task"), eq(nativeRecordLinks.present, true), inArray(nativeRecordLinks.sourceId, ids)));
+      unmapped += links.filter(link => !LINK_FIELDS.includes(link.objectId)).length;
+      // A description longer than a record's text: whole in an attachment, cut in the record.
+      for (const { task } of tasks)
+        if (task.description.length > TEXT_MAX)
+          await putAttachmentInRow({ id: fullDescriptionId(task.id), taskId: task.id, filename: FULL_DESCRIPTION_FILENAME, contentType: "text/markdown", bytes: Buffer.from(task.description) });
+      const attachments = await countAttachments(ids);
+      const records = tasks.map(({ task, endpointName, visibility }) => {
+        const contactId = task.assigneeUserId ? contacts.get(task.assigneeUserId) : undefined;
+        return backfilledTask(task, {
+          object, schemaRevision: model.revision, admins,
+          endpoint: task.endpointId ? { name: endpointName, visibility: visibility ?? "assignee_and_admins" } : null,
+          assignee: task.assigneeUserId && contactId ? { contactId, userId: task.assigneeUserId } : null,
+          project: task.projectId, projectShared: Boolean(task.projectId && shared.has(task.projectId)),
+          links: links.filter(link => link.taskId === task.id && LINK_FIELDS.includes(link.objectId)).map(link => ({ fieldId: link.objectId, id: link.id })),
+          noteCount: notes.get(task.id) ?? 0, attachmentCount: attachments.get(task.id) ?? 0,
+        });
+      });
+      const batch = [...made, ...records];
+      await tx.insert(backOfficeRecords).values(batch.map(record => ({ orgId, id: record.id, objectId: record.objectId, data: record, revision: record.revision, seq })))
+        .onConflictDoNothing();
+      written.push(...batch);
+    }
+  });
+  // Counted, never named: a link to a record of a type no link field takes stays in native_record_links.
+  if (unmapped) console.warn(`Back Office: ${unmapped} task link(s) to records of other types were not carried into task records.`);
+  if (!projectId) await tx.insert(backOfficeBackfills).values({ orgId, name: "tasks" }).onConflictDoNothing();
+  return { model, records: written };
+}

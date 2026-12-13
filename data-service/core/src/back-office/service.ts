@@ -63,6 +63,7 @@ import { touchFollowingProjects, withProjectSharing } from "../projects/record-s
 import { recordSync } from "./policy.ts";
 import { matterProjectId } from "./matter-projects.ts";
 import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
+import { backfillTasks, firmOnlyChanges, firmTaskSharing } from "./task-records.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 import { currentMemberRole } from "../host/index.ts";
@@ -145,6 +146,10 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
     let model = upgradeBackOfficeModel(previousModel),
       views = z.array(BackOfficeViewSchema).parse(root.views),
       cursor = root.cursor;
+    // Once the model has tasks: the tasks of intake_tasks become records (task-records.ts).
+    const backfill = await backfillTasks(tx, caller.orgId, model, cursor + 1);
+    model = backfill.model;
+    if (backfill.records.length) cursor++;
     const full = !input.page || previousModel !== model || input.changes.some(change => change.kind === "model");
     let records;
     if (full) {
@@ -351,11 +356,13 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
               "conflict",
               "The record changed on another device. Review both changes.",
             );
+          // A task's sharing is the firm's to derive from its values (below): what was sent is ignored.
+          const derived = object.id === "tasks";
           // The entries when sent. Older versions send `access` and `members` only: a change
           // of those replaces the entries; a new record of theirs at the default gets its type's rule.
           const legacyChange = existing && (existing.access !== candidate.access ||
             JSON.stringify(existing.members) !== JSON.stringify(candidate.members));
-          const sent = candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
+          const sent = derived ? undefined : candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
             : candidate.access === "org" && !candidate.members.length ? backOfficeNewSharing(object) : backOfficeSharing(candidate));
           // A new record naming another member as its owner (put back after a restore): the sender owns it,
           // the named member manages it. Time entries keep their own owner rule (the timekeeper's).
@@ -367,8 +374,11 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
           const sharingChanged = Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
           if (sharingChanged)
             requirePermission(backOfficeMayShare(role, caller.orgRole === "org:admin"), "Only people who manage this record, or firm administrators, may change its sharing.");
-          if (existing && (Boolean(existing.archivedAt) !== Boolean(candidate.archivedAt) || (change.changedFields ?? Object.keys(candidate.values)).length))
+          if (existing && (derived || Boolean(existing.archivedAt) !== Boolean(candidate.archivedAt) || (change.changedFields ?? Object.keys(candidate.values)).length))
             requirePermission(backOfficeRoleAllows(role, "edit"), "This record is shared with you to view only.");
+          const firmOnly = firmOnlyChanges(object.id, change.changedFields ?? Object.keys(candidate.values), candidate.values, existing?.values);
+          if (firmOnly.length)
+            throw new IntakeError(409, "conflict", `Only the firm writes a task's ${firmOnly.join(", ")}. Send the change without them.`);
           const values = { ...(existing ? existing.values : defaultBackOfficeValues(object)) };
           if (
             !input.orderedListFields &&
@@ -500,7 +510,8 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
             revision: change.baseRevision + 1,
             schemaRevision: model.revision,
           });
-          const next = sharing ? withBackOfficeSharing(parsed, sharing) : parsed;
+          const next = derived ? withBackOfficeSharing(parsed, await firmTaskSharing(tx, caller.orgId, object, parsed, existing))
+            : sharing ? withBackOfficeSharing(parsed, sharing) : parsed;
           if (mayChangeAccess(model, existing, next)) await access.note(model, [next]);
           // A project's record and the project say the same (projects/record-sharing.ts).
           const record = await withProjectSharing(tx, caller.orgId, existing, next);
@@ -528,6 +539,8 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
           const index = records.findIndex((item) => item.id === record.id);
           if (index < 0) records.push(record);
           else records[index] = record;
+          // A new project's record: the tasks of intake_tasks that waited for it become records.
+          if (!existing && record.objectId === "projects") records.push(...(await backfillTasks(tx, caller.orgId, model, cursor + 1, record.id)).records);
           // A new matter gets its project with it (matter-projects.ts), unless that record is here or on its way.
           const inBatch = (id: string) => input.changes.some((other) => other.kind === "record" && z.object({ id: z.string() }).safeParse(other.data).data?.id === id);
           const project = existing ? null : backOfficeMatterProject(model, record, matterProjectId(record.id));
