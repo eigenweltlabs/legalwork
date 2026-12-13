@@ -2,8 +2,9 @@
 // type for one member, as LegalWork's computer answers it (apps/server record-query.ts), from
 // the firm's record index and its own evaluation of who reads what (directorySnapshotRecords).
 // SQL decides the type, the archive, the ids, who may read (where the entries alone tell) and
-// the filters it says exactly; the rest runs on each candidate, read in batches by id, with
-// only the page kept (BackOfficeQueryPager).
+// the filters it says exactly, in one statement on the index; the rest runs on the records it
+// cannot decide or whose JSON a search or filter needs, read in batches by id, with only the
+// page kept (BackOfficeQueryPager).
 import { createHash } from "node:crypto";
 import { eq, sql, type SQL } from "drizzle-orm";
 import {
@@ -58,22 +59,25 @@ function isStoredRecord(value: unknown): value is BackOfficeRecord {
 const isStoredValue = (value: unknown): value is BackOfficeValue => value !== undefined && value !== null;
 
 /**
- * Who may read, as far as a record's own index rows tell (the firm's actor reads billing):
- * `candidate` leaves out records only a follower could read that do not follow, and the
- * firm's internal types; `decided` are readable for sure: a direct entry, no matter (or one
- * read the same way), and not a time entry (whose project decides too). The others the
- * firm decides as it serves them (directorySnapshotRecords).
+ * The candidates among a firm's index rows in `scope`, with who may read them as far as their
+ * own index rows tell (the firm's actor reads billing): candidates leave out records only a
+ * follower could read that do not follow, and the firm's internal types; `decided` are
+ * readable for sure: a direct entry, no matter (or one read the same way), and not a time
+ * entry (whose project decides too). The others the firm decides as it serves them
+ * (directorySnapshotRecords). `matter` is the index's (migrations/0010). The direct check
+ * runs once per row, as a probe of the record's access rows (a scalar subquery: Postgres
+ * neither hashes nor repeats it), so a scope costs what its rows cost.
  */
-function access(caller: DataCaller) {
-  const direct = (alias: string) => sql`(${sql.raw(alias)}.owner_id = ${caller.userId} OR EXISTS (SELECT 1 FROM back_office_record_access a
-    WHERE a.org_id = ${sql.raw(alias)}.org_id AND a.record_id = ${sql.raw(alias)}.record_id AND (a.kind = 'firm' OR a.kind = 'user' AND a.principal_id = ${caller.userId})))`;
-  const matter = (alias: string) => sql.raw(`(CASE WHEN jsonb_typeof(${alias}.data->'values'->'matter') = 'string' AND ${alias}.data->'values'->>'matter' <> ${alias}.id::text
-    THEN ${alias}.data->'values'->>'matter' END)`);
-  const candidate = sql`i.object_id NOT IN (${INTERNAL}) AND (${direct("i")} OR i.follows)`;
-  const decided = sql`(i.object_id <> 'timeEntries' AND ${direct("i")} AND (${matter("r")} IS NULL OR EXISTS (SELECT 1 FROM back_office_record_index p
-    JOIN back_office_records pr ON pr.org_id = p.org_id AND pr.id = p.record_id
-    WHERE p.org_id = i.org_id AND p.record_id = (CASE WHEN ${matter("r")} ~ ${UUID} THEN ${matter("r")}::uuid END) AND ${direct("p")} AND ${matter("pr")} IS NULL)))`;
-  return { candidate, decided };
+function readable(caller: DataCaller, scope: SQL, { columns = sql``, record = false, filters = [] }: { columns?: SQL; record?: boolean; filters?: SQL[] } = {}) {
+  const direct = (alias: string) => sql`(${sql.raw(alias)}.owner_id = ${caller.userId} OR (SELECT 1 FROM back_office_record_access a
+    WHERE a.org_id = ${sql.raw(alias)}.org_id AND a.record_id = ${sql.raw(alias)}.record_id AND (a.kind = 'firm' OR a.kind = 'user' AND a.principal_id = ${caller.userId}) LIMIT 1) IS NOT NULL)`;
+  const parent = sql`(SELECT 1 FROM back_office_record_index p WHERE p.org_id = i.org_id AND p.record_id = i.parent_id AND ${direct("p")} AND p.matter IS NULL LIMIT 1) IS NOT NULL`;
+  return sql`SELECT i.record_id AS id, (i.object_id <> 'timeEntries' AND i.direct AND (i.matter IS NULL OR ${parent})) AS decided${columns}
+    FROM (SELECT i.org_id, i.record_id, i.object_id, i.owner_id, i.archived_at, i.follows, i.matter, i.name_value, ${direct("i")} AS direct,
+        CASE WHEN i.matter ~ ${UUID} THEN i.matter::uuid END AS parent_id
+      FROM back_office_record_index i WHERE ${scope} OFFSET 0) i
+    ${record ? sql`JOIN back_office_records r ON r.org_id = i.org_id AND r.id = i.record_id` : sql``}
+    WHERE ${sql.join([sql`i.object_id NOT IN (${INTERNAL}) AND (i.direct OR i.follows)`, ...filters], sql` AND `)}`;
 }
 
 const comparisons: Partial<Record<BackOfficeFilterCondition["operator"], string>> = { gt: ">", gte: ">=", lt: "<", lte: "<=" };
@@ -100,17 +104,12 @@ function sqlCondition(field: BackOfficeField, condition: BackOfficeFilterConditi
   return null;
 }
 
-type Row = { id: string; decided: boolean; sortv: unknown; groupv: unknown; data: unknown };
-const rowOf = (row: Record<string, unknown>): Row => ({ id: String(row.id), decided: row.decided === true, sortv: row.sortv, groupv: row.groupv, data: row.data });
-
 /** The records of these ids the member may read, as the firm serves them (trimmed). */
 async function readableRecords(tx: Tx, caller: DataCaller, actor: BackOfficeActor, model: BackOfficeModel, projectIds: ReadonlySet<string>, ids: Iterable<string>) {
   const found = new Map<string, BackOfficeRecord>(), all = [...new Set(ids)].filter(id => new RegExp(UUID).test(id));
-  const { candidate, decided } = access(caller);
   for (let start = 0; start < all.length; start += BATCH) {
-    const rows = await tx.execute(sql`SELECT ${decided} AS decided, r.data FROM back_office_record_index i
-      JOIN back_office_records r ON r.org_id = i.org_id AND r.id = i.record_id
-      WHERE i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(all.slice(start, start + BATCH))}::uuid[]) AND ${candidate}`);
+    const rows = await tx.execute(readable(caller, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(all.slice(start, start + BATCH))}::uuid[])`,
+      { columns: sql`, r.data`, record: true }));
     const undecided: BackOfficeRecord[] = [];
     for (const row of rows.rows) {
       const record = row.decided === true && isStoredRecord(row.data) ? row.data : parseDirectoryRecord(row.data);
@@ -153,6 +152,8 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   const after = query.cursor === null ? null : readBackOfficeQueryCursor(query.cursor, fingerprint);
   if (query.cursor !== null && !after)
     throw new IntakeError(400, "invalid_request", "This page belongs to another query, reader or model version. Start again without a cursor.");
+  // One statement reads a whole type: compiling it (JIT) would cost more than running it.
+  await tx.execute(sql`SET LOCAL jit = off`);
   const projectIds = await directoryProjectIds(tx, caller);
   const fields = new Map(object.fields.map(field => [field.id, field]));
   const criteria = backOfficeQueryFilters(query);
@@ -162,56 +163,75 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   const filter = inRecord.length ? compileBackOfficeFilters(object, { mode: criteria.mode, conditions: inRecord }) : null;
   const term = backOfficeSearchTerm(query.query);
   const sortField = fields.get(query.sortField)!;
-  const { candidate, decided } = access(caller);
-  const where = [
-    sql`i.org_id = ${caller.orgId} AND i.object_id = ${object.id} AND (COALESCE(r.data->>'archivedAt', '') <> '') = ${query.archived}::boolean`, candidate,
-    ...(query.ids ? [sql`i.record_id = ANY(${sql.param(query.ids)}::uuid[])`] : []),
-    ...(inSql.length ? [sql`(${sql.join(inSql.flatMap(item => item.sql ?? []), sql.raw(criteria.mode === "all" ? " AND " : " OR "))})`] : []),
-  ];
+  const scope = sql.join([sql`i.org_id = ${caller.orgId} AND i.object_id = ${object.id} AND (i.archived_at IS NOT NULL) = ${query.archived}::boolean`,
+    ...(query.ids ? [sql`i.record_id = ANY(${sql.param(query.ids)}::uuid[])`] : [])], sql` AND `);
+  const filters = inSql.length ? [sql`(${sql.join(inSql.flatMap(item => item.sql ?? []), sql.raw(criteria.mode === "all" ? " AND " : " OR "))})`] : [];
   const names = new Map<string, BackOfficeValue | undefined>();
+  const shown = (objectId: string, archived: boolean) => model.objects.some(item => item.id === objectId && !item.archived) && (!archived || query.archived && objectId === object.id);
   const resolve = async (records: readonly { values: Record<string, BackOfficeValue> }[], relations: BackOfficeField[]) => {
-    const wanted = new Set(records.flatMap(record => relations.flatMap(field => backOfficeRelationIds(record.values[field.id]))).filter(id => !names.has(id)));
-    if (!wanted.size) return;
-    const found = await readableRecords(tx, caller, actor, model, projectIds, wanted);
+    const wanted = [...new Set(records.flatMap(record => relations.flatMap(field => backOfficeRelationIds(record.values[field.id]))).filter(id => !names.has(id)))];
+    if (!wanted.length) return;
+    // A decided record's name from the index, as readableBackOfficeRecord would leave it; the others as the firm serves them.
+    const ids = wanted.filter(id => new RegExp(UUID).test(id)), undecided: string[] = [];
+    for (let start = 0; start < ids.length; start += BATCH) {
+      const rows = await tx.execute(readable(caller, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(ids.slice(start, start + BATCH))}::uuid[])`,
+        { columns: sql`, i.object_id, i.owner_id, i.archived_at IS NOT NULL AS archived, i.name_value` }));
+      for (const row of rows.rows) {
+        const id = String(row.id), objectId = String(row.object_id);
+        if (row.decided !== true) { undecided.push(id); continue; }
+        const field = model.objects.find(item => item.id === objectId)?.fields.find(item => item.id === "name");
+        const visible = field && (field.visibility === "private" ? row.owner_id === caller.userId : field.visibility !== "finance" || actor.finance);
+        names.set(id, shown(objectId, row.archived === true) && visible && isStoredValue(row.name_value) ? row.name_value : undefined);
+      }
+    }
+    const found = undecided.length ? await readableRecords(tx, caller, actor, model, projectIds, undecided) : new Map<string, BackOfficeRecord>();
     for (const id of wanted) {
+      if (names.has(id)) continue;
       const record = found.get(id);
-      const shown = record && model.objects.some(item => item.id === record.objectId && !item.archived) && (!record.archivedAt || query.archived && record.objectId === object.id);
-      names.set(id, shown ? record.values.name : undefined);
+      names.set(id, record && shown(record.objectId, Boolean(record.archivedAt)) ? record.values.name : undefined);
     }
   };
   const display = (values: Record<string, BackOfficeValue>, fieldId: string) => backOfficeDisplay(fields.get(fieldId), values[fieldId], id => names.get(id));
   const relations = object.fields.filter(field => field.type === "relation");
   const pager = new BackOfficeQueryPager(query, backOfficeCollator(), after);
   const everything = Boolean(term || filter);
-  let last: string | null = null;
-  for (;;) {
-    const batch: Row[] = (await tx.execute(sql`SELECT r.id, r.data->'values'->${sortField.id}::text AS sortv, r.data->'values'->${query.groupField ?? ""}::text AS groupv,
-      ${decided} AS decided, CASE WHEN ${everything}::boolean OR NOT ${decided} THEN r.data END AS data
-      FROM back_office_record_index i JOIN back_office_records r ON r.org_id = i.org_id AND r.id = i.record_id
-      WHERE ${sql.join([...where, ...(last ? [sql`i.record_id > ${last}::uuid`] : [])], sql` AND `)} ORDER BY i.record_id LIMIT ${BATCH}`)).rows.map(rowOf);
-    if (!batch.length) break;
-    last = batch[batch.length - 1].id;
-    const candidates: { id: string; values: Record<string, BackOfficeValue> }[] = [];
-    const undecided = batch.filter(row => !row.decided).map(row => parseDirectoryRecord(row.data));
-    const served = new Map(undecided.length ? directorySnapshotRecords(model, undecided, actor, projectIds, await accessRecords(tx, caller.orgId, model, undecided)).map(record => [record.id, record]) : []);
-    for (const row of batch) {
-      if (row.decided && !everything) {
-        const values: Record<string, BackOfficeValue> = {};
-        if (isStoredValue(row.sortv)) values[sortField.id] = row.sortv;
-        if (query.groupField && isStoredValue(row.groupv)) values[query.groupField] = row.groupv;
-        candidates.push({ id: row.id, values });
-        continue;
-      }
-      const visible = row.decided ? isStoredRecord(row.data) ? readableBackOfficeRecord(row.data, object, actor) : undefined : served.get(row.id);
-      if (!visible || filter && !filter(visible)) continue;
-      candidates.push({ id: row.id, values: visible.values });
-    }
+  const add = async (candidates: { id: string; values: Record<string, BackOfficeValue> }[]) => {
     await resolve(candidates, term ? relations : sortField.type === "relation" ? [sortField] : []);
     for (const row of candidates) {
       if (term && !backOfficeSearchMatches(object, term, id => display(row.values, id))) continue;
       pager.add(row.id, backOfficeSortKey(display(row.values, sortField.id), row.values[sortField.id]), query.groupField && row.values[query.groupField]);
     }
-    if (batch.length < BATCH) break;
+  };
+  // The type's candidates in one statement, decided on the index; a decided row keeps only its sort and group values
+  // (the name from the index). The JSON is read, by id in batches, only for the search, a filter SQL does not say, and
+  // the rows the firm decides as it serves them.
+  const value = (fieldId: string) => sql`r.data->'values'->${fieldId}::text`;
+  const record = inSql.length > 0 || !everything && (sortField.id !== "name" || query.groupField !== null);
+  const rows = (await tx.execute(readable(caller, scope, { record, filters,
+    columns: everything ? sql`` : sql`, ${sortField.id === "name" ? sql`i.name_value` : value(sortField.id)} AS sortv, ${query.groupField ? value(query.groupField) : sql`NULL`} AS groupv` }))).rows;
+  const decided: { id: string; values: Record<string, BackOfficeValue> }[] = [], read: string[] = [];
+  for (const row of rows) {
+    const id = String(row.id);
+    if (everything || row.decided !== true) { read.push(id); continue; }
+    const values: Record<string, BackOfficeValue> = {};
+    if (isStoredValue(row.sortv)) values[sortField.id] = row.sortv;
+    if (query.groupField && isStoredValue(row.groupv)) values[query.groupField] = row.groupv;
+    decided.push({ id, values });
+  }
+  for (let start = 0; start < decided.length; start += BATCH) await add(decided.slice(start, start + BATCH));
+  const isDecided = new Set(rows.flatMap(row => row.decided === true ? [String(row.id)] : []));
+  for (let start = 0; start < read.length; start += BATCH) {
+    const batch = (await tx.execute(sql`SELECT r.id, r.data FROM back_office_records r WHERE r.org_id = ${caller.orgId} AND r.id = ANY(${sql.param(read.slice(start, start + BATCH))}::uuid[])`)).rows;
+    const undecided = batch.filter(row => !isDecided.has(String(row.id))).map(row => parseDirectoryRecord(row.data));
+    const served = new Map(undecided.length ? directorySnapshotRecords(model, undecided, actor, projectIds, await accessRecords(tx, caller.orgId, model, undecided)).map(item => [item.id, item]) : []);
+    const candidates: { id: string; values: Record<string, BackOfficeValue> }[] = [];
+    for (const row of batch) {
+      const id = String(row.id);
+      const visible = isDecided.has(id) ? isStoredRecord(row.data) ? readableBackOfficeRecord(row.data, object, actor) : undefined : served.get(id);
+      if (!visible || filter && !filter(visible)) continue;
+      candidates.push({ id, values: visible.values });
+    }
+    await add(candidates);
   }
   const page = pager.page();
   const records = page.ids.length ? [...(await readableRecords(tx, caller, actor, model, projectIds, page.ids)).values()] : [];

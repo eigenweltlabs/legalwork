@@ -34,7 +34,7 @@ async function asFirm(org: string, run: (client: pg.Client) => Promise<void>) {
   }
 }
 const rows = async (client: pg.Client) => ({
-  index: (await client.query("SELECT record_id, object_id, owner_id, container, created_at, updated_at, archived_at FROM back_office_record_index WHERE org_id = $1 ORDER BY 1", [firm])).rows,
+  index: (await client.query("SELECT record_id, object_id, owner_id, container, created_at, updated_at, archived_at, matter, name_value FROM back_office_record_index WHERE org_id = $1 ORDER BY 1", [firm])).rows,
   relations: (await client.query("SELECT record_id, field_id, target_id FROM back_office_record_relations WHERE org_id = $1 ORDER BY 1, 2, 3", [firm])).rows,
   access: (await client.query("SELECT record_id, kind, principal_id, role FROM back_office_record_access WHERE org_id = $1 ORDER BY 1, 2, 3", [firm])).rows,
 });
@@ -75,7 +75,7 @@ it("follows record writes: links one to many and cleared, sharing, owner, archiv
     expect(await links(client, matter.id)).toEqual([`clients:${a.id}`, `leadLawyer:${lawyer.id}`].sort());
     expect(await access(client, matter.id)).toEqual([`firm:${firm}:edit`]);
     expect((await fresh(client)).index.find((row) => row.record_id === matter.id)).toEqual({
-      record_id: matter.id, object_id: "matters", owner_id: "user_a", container: "core", created_at: new Date(0), updated_at: new Date(0), archived_at: null });
+      record_id: matter.id, object_id: "matters", owner_id: "user_a", container: "core", created_at: new Date(0), updated_at: new Date(0), archived_at: null, matter: null, name_value: "Matter" });
 
     matter = await write(client, { ...matter, revision: 2, values: { ...matter.values, clients: [a.id, b.id] } });
     expect(await links(client, matter.id)).toEqual([`clients:${a.id}`, `clients:${b.id}`, `leadLawyer:${lawyer.id}`].sort());
@@ -90,6 +90,14 @@ it("follows record writes: links one to many and cleared, sharing, owner, archiv
     expect((await fresh(client)).index.find((row) => row.record_id === matter.id)?.archived_at).toEqual(new Date(1000));
     matter = await write(client, { ...matter, revision: 6, archivedAt: null });
     expect((await fresh(client)).index.find((row) => row.record_id === matter.id)?.archived_at).toBeNull();
+
+    // A record's matter as the matter rule reads it (a string, not its own id), and its name as stored.
+    const entry = await write(client, record("timeEntries", { name: ["Call"], matter: matter.id }));
+    expect((await fresh(client)).index.find((row) => row.record_id === entry.id)).toMatchObject({ matter: matter.id, name_value: ["Call"] });
+    for (const other of [entry.id, 7, null]) {
+      await write(client, { ...entry, revision: 2, values: { matter: other } });
+      expect((await fresh(client)).index.find((row) => row.record_id === entry.id)).toMatchObject({ matter: null, name_value: null });
+    }
 
     await client.query("DELETE FROM back_office_records WHERE org_id = $1 AND id = $2", [firm, matter.id]);
     const left = await fresh(client);
@@ -113,7 +121,7 @@ it("re-reads which fields are links when the model changes, and indexes records 
     const id = randomUUID();
     await client.query("INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq) VALUES ($1, $2, 'timesheetPolicy', '{\"createdAt\":\"soon\",\"updatedAt\":\"2026-13-01T00:00:00Z\"}', 1, 1)", [firm, id]);
     expect((await fresh(client)).index.find((row) => row.record_id === id)).toEqual({
-      record_id: id, object_id: "timesheetPolicy", owner_id: null, container: "core", created_at: null, updated_at: null, archived_at: null });
+      record_id: id, object_id: "timesheetPolicy", owner_id: null, container: "core", created_at: null, updated_at: null, archived_at: null, matter: null, name_value: null });
     expect(await access(client, id)).toEqual([`firm:${firm}:edit`]);
   });
 });
