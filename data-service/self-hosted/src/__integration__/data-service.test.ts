@@ -2,10 +2,10 @@
  * data plane: connecting with its own key, signed calls, the poll (directory, revocations, handed-over tasks,
  * workflows), the firm-data routes with data tokens, CORS, several replicas,
  * and the move of a hosted firm's data. */
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { spawn } from "node:child_process";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import pg from "pg";
 import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
@@ -2234,7 +2234,7 @@ describe("Back Office access at the firm", () => {
         await before();
         await sync(memberToken);
         expect(JSON.stringify([...(await records("tasks")).values()])).toBe(written);
-        expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 ORDER BY name", [orgId])).toEqual([{ name: "calendarEntries" }, { name: "tasks" }]);
+        expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 ORDER BY name", [orgId])).toEqual([{ name: "calendarEntries" }, { name: "projectItems" }, { name: "tasks" }]);
         resetIntakeRateLimits();
 
         // The parked task comes with its project's record.
@@ -2961,6 +2961,176 @@ describe("Back Office access at the firm", () => {
           const old: [string, string, unknown?][] = [["GET", items], ["PUT", items, { ...put, body: "Neu" }], ["DELETE", `${items}?kind=note&key=Brief.md`]];
           for (const [method, path, body] of old)
             expect(await json(await call(method, path, memberToken, body), 409), `${method} ${path}`).toEqual({ code: "update_required", message: "Update LegalWork to keep syncing notes and Tabular Reviews." });
+        });
+
+        describe("the rows of project_items as records", () => {
+          /** A row of LegalWork's old item sync. */
+          const item = (projectId: string, kind: "note" | "review", key: string, body: string | null, seq: number, deletedAt: string | null = null) =>
+            owner(`INSERT INTO project_items (project_id, org_id, kind, key, body, sha256, seq, updated_by, updated_at, deleted_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '2026-03-04T05:06:07Z', $9)`,
+              [projectId, orgId, kind, key, body, body === null ? null : sha256(Buffer.from(body)), seq, member, deletedAt]);
+          /** The firm before the move: no projectItems guard. */
+          const unmoved = () => owner("DELETE FROM back_office_backfills WHERE org_id = $1 AND name = 'projectItems'", [orgId]);
+          const all = async () => new Map([...await records("notes"), ...await records("reviews"), ...await records("reviewRuns")]);
+          /** A record file's bytes as its download link serves them. */
+          const fetched = async (bearer: string, file: unknown) => {
+            const [descriptor] = z.array(BackOfficeFileSchema).parse(file);
+            const { url } = await json<{ url: string }>(await download(bearer, descriptor));
+            return storage.objects.get(decodeURIComponent(url.split("/").pop() ?? ""));
+          };
+          const reviewJson = (id: string, name: string, status: string) => JSON.stringify({ id, name, status, documents: [{}, {}], columns: [{}, {}, {}], rows: [] });
+
+          it("moves each row once into a signed record: notes short and long, a review, an earlier run, a tombstone, sharing by the switch; skips what cannot be one and leaves a computer's record", async () => {
+            storage.on = true;
+            try {
+              const [adminToken, memberToken] = await connect("everyone");
+              const [placed, closed] = [await project(memberToken), await project(memberToken)];
+              await json(await switched(memberToken, closed, { notes: false, reviews: false }));
+              // A computer wrote this note's record first.
+              const mine = await saved(memberToken, note(placed, "Eigen-1a2b3c4d.md", { body: "Vom Computer" }));
+              resetIntakeRateLimits();
+              const long = "Absatz\n".repeat(4000), review = randomUUID(), runKey = `history/${review}-${randomUUID()}.json`;
+              const rows: [string, "note" | "review", string, string | null, number, string?][] = [
+                [placed, "note", "Brief-1a2b3c4d.md", "Hallo", 1], [placed, "note", "Lang-1a2b3c4d.md", long, 2],
+                [placed, "review", `${review}.json`, reviewJson(review, "Prüfung", "needs_review"), 3], [placed, "review", runKey, reviewJson(review, "Prüfung", "complete"), 4],
+                [placed, "note", "Alt-1a2b3c4d.md", null, 5, "2026-03-05T00:00:00.000Z"],
+                // Keys that differ only in case or Unicode form: the newest (highest change number) wins.
+                [placed, "note", "Akte.md", "alt", 7], [placed, "note", "AKTE.md", "neu", 8], [placed, "note", "Résumé.md", "nfd", 10], [placed, "note", "Résumé.md", "nfc", 9],
+                [placed, "note", ".versteckt.md", "x", 11], [placed, "review", `${randomUUID()}.json`, "kein JSON", 12],
+                [placed, "review", `${randomUUID()}.json`, JSON.stringify({ name: "Groß", data: randomBytes(11 * 1024 * 1024).toString("base64") }), 13],
+                [placed, "note", "Eigen-1a2b3c4d.md", "Vom alten Sync", 14],
+                [closed, "note", "Privat-1a2b3c4d.md", "Nur meins", 1], [closed, "review", `${review}.json`, reviewJson(review, "Privat", "draft"), 2],
+              ];
+              for (const row of rows) await item(...row);
+              const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+              await unmoved();
+              await sync(memberToken);
+              expect(warned.mock.calls.map((call) => String(call[0]))).toEqual(["Back Office: 5 note(s) or Tabular Review(s) stay in project_items: 1 too large, "
+                + "1 with a key that does not fit, 2 older under a name that differs only in case or form, 1 unreadable."]);
+              warned.mockRestore();
+
+              const moved = await all();
+              const id = (projectId: string, kind: "note" | "review" | "run", key: string) => projectItemRecordId(projectId, kind, key);
+              const reviewId = id(placed, "review", `${review}.json`);
+              expect([...moved.keys()].sort()).toEqual([mine.id, id(placed, "note", "Brief-1a2b3c4d.md"), id(placed, "note", "Lang-1a2b3c4d.md"), reviewId, id(placed, "run", runKey),
+                id(placed, "note", "Alt-1a2b3c4d.md"), id(placed, "note", "akte.md"), id(placed, "note", "Résumé.md"), id(closed, "note", "Privat-1a2b3c4d.md"),
+                id(closed, "review", `${review}.json`)].sort());
+              const shared = { entries: [], follows: true }, own = { entries: [], follows: false };
+              const base = { ownerId: member, revision: 1, createdAt: "2026-03-04T05:06:07.000Z", updatedAt: "2026-03-04T05:06:07.000Z" };
+              expect(moved.get(id(placed, "note", "Brief-1a2b3c4d.md"))).toMatchObject({ ...base, objectId: "notes", archivedAt: null, sharing: shared,
+                values: { name: "Brief", body: "Hallo", project: placed, itemKey: "Brief-1a2b3c4d.md" } });
+              const longNote = moved.get(id(placed, "note", "Lang-1a2b3c4d.md"));
+              expect(longNote?.values).toMatchObject({ name: "Lang", bodyFile: [{ name: "Lang-1a2b3c4d.md", contentType: "text/markdown", size: long.length }] });
+              expect(longNote?.values).not.toHaveProperty("body");
+              // A colleague who reads the project downloads the files; they unpack to the rows' bodies.
+              expect((await fetched(adminToken, longNote?.values.bodyFile))?.toString()).toBe(long);
+              const reviewRecord = moved.get(reviewId);
+              expect(reviewRecord).toMatchObject({ ...base, objectId: "reviews", sharing: shared, values: { name: "Prüfung", status: "Needs review", documentCount: 2, columnCount: 3,
+                project: placed, itemKey: `${review}.json`, reviewFile: [{ name: "review.json.gz", contentType: "application/octet-stream" }] } });
+              const packed = await fetched(adminToken, reviewRecord?.values.reviewFile);
+              expect(gunzipSync(packed ?? Buffer.alloc(0)).toString()).toBe(reviewJson(review, "Prüfung", "needs_review"));
+              // Level 9 without a time in the header: equal content gives equal bytes.
+              expect(packed?.equals(gzipSync(reviewJson(review, "Prüfung", "needs_review"), { level: 9 }))).toBe(true);
+              const run = moved.get(id(placed, "run", runKey));
+              expect(run).toMatchObject({ objectId: "reviewRuns", sharing: shared, values: { name: "Prüfung", review: reviewId, project: placed, itemKey: runKey } });
+              expect(gunzipSync((await fetched(adminToken, run?.values.runFile)) ?? Buffer.alloc(0)).toString()).toBe(reviewJson(review, "Prüfung", "complete"));
+              expect(moved.get(id(placed, "note", "Alt-1a2b3c4d.md"))).toMatchObject({ archivedAt: "2026-03-05T00:00:00.000Z", values: { name: "Alt", itemKey: "Alt-1a2b3c4d.md" } });
+              expect(moved.get(id(placed, "note", "Alt-1a2b3c4d.md"))?.values).not.toHaveProperty("body");
+              expect(moved.get(id(placed, "note", "akte.md"))?.values).toMatchObject({ itemKey: "AKTE.md", body: "neu" });
+              expect(moved.get(id(placed, "note", "Résumé.md"))?.values).toMatchObject({ itemKey: "Résumé.md", body: "nfd" });
+              expect(moved.get(mine.id)?.values.body).toBe("Vom Computer");
+              // Notes and reviews off: their owner's alone.
+              expect([moved.get(id(closed, "note", "Privat-1a2b3c4d.md"))?.sharing, moved.get(id(closed, "review", `${review}.json`))?.sharing]).toEqual([own, own]);
+              const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${reviewId}`, memberToken));
+              expect(history.items.map((entry) => entry.action)).toEqual(["projectItems.backfill"]);
+              // What could not be moved stays.
+              expect(Number((await owner<{ count: string }>("SELECT count(*) FROM project_items WHERE org_id = $1", [orgId]))[0].count)).toBe(rows.length);
+
+              // Again, guarded or not: nothing changes.
+              const written = JSON.stringify([...moved.values()]);
+              await sync(memberToken);
+              await unmoved();
+              const quiet = vi.spyOn(console, "warn").mockImplementation(() => {});
+              await sync(memberToken);
+              quiet.mockRestore();
+              expect(JSON.stringify([...(await all()).values()])).toBe(written);
+              resetIntakeRateLimits();
+
+              // After the move the project's switch moves them.
+              await json(await switched(memberToken, placed, { notes: false, reviews: true }));
+              const after = await all();
+              expect(after.get(id(placed, "note", "Brief-1a2b3c4d.md"))?.sharing).toEqual(own);
+              expect(after.get(reviewId)?.sharing).toEqual(shared);
+            } finally {
+              storage.on = false;
+            }
+          });
+
+          it("moves a firm's rows in batches across requests, readers waiting meanwhile, and brings parked rows with their project's record", async () => {
+            const [, memberToken] = await connect("everyone");
+            const placed = await project(memberToken), later = randomUUID();
+            await json(await call("POST", "/api/projects", memberToken, { id: later, name: "Akte", scope: { ...scope, reviews: true }, access: "org" }), 201);
+            resetIntakeRateLimits();
+            for (let n = 1; n <= 5; n++) await item(placed, "note", `Notiz ${n}.md`, `Text ${n}`, n);
+            await item(later, "note", "Geparkt.md", "Wartet", 1);
+            await unmoved();
+            const limits = { ...BACKFILL };
+            // No time for more than a batch a request (a test seam): each request moves two rows.
+            Object.assign(BACKFILL, { batch: 2, ms: 0 });
+            try {
+              const sizes: number[] = [];
+              for (;;) {
+                const response = await call("POST", "/api/back-office", memberToken, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } });
+                sizes.push((await records("notes")).size);
+                if (response.status === 200) break;
+                expect(await json(response, 409)).toMatchObject({ code: "conflict", message: "The firm is still moving its tasks, calendar, notes and Tabular Reviews into Back Office. LegalWork tries again shortly." });
+                // Meanwhile the project's switch moves nothing: the records are not the truth yet.
+                await json(await switched(memberToken, placed, { notes: false, reviews: true }));
+                expect([...(await records("notes")).values()].every((record) => record.sharing?.follows === true)).toBe(true);
+                await json(await switched(memberToken, placed, { notes: true, reviews: true }));
+                resetIntakeRateLimits();
+              }
+              expect(sizes).toEqual([2, 4, 5]);
+            } finally {
+              Object.assign(BACKFILL, limits);
+            }
+            expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 AND name = 'projectItems'", [orgId])).toHaveLength(1);
+            const parked = projectItemRecordId(later, "note", "Geparkt.md");
+            expect((await records("notes")).has(parked)).toBe(false);
+            await saved(memberToken, create("projects", { name: "Akte" }, { id: later, access: "members", sharing: { entries: [], follows: false } }));
+            expect((await records("notes")).get(parked)).toMatchObject({ ownerId: member, values: { body: "Wartet", project: later }, sharing: { entries: [], follows: true } });
+          });
+
+          // On demand: LEGALWORK_ITEM_BACKFILL_MEASURE=1 pnpm test:integration -t "measures the backfill of project items".
+          it.skipIf(process.env.LEGALWORK_ITEM_BACKFILL_MEASURE !== "1")("measures the backfill of project items: 10,000 notes, 500 reviews of 2 MB", async () => {
+            storage.on = true;
+            try {
+              const [, memberToken] = await connect("everyone");
+              const placed = await project(memberToken);
+              /** Moves what project_items holds, one request after another; answers the time taken. */
+              const move = async () => {
+                await unmoved();
+                const started = performance.now();
+                let requests = 0;
+                for (;; requests++) {
+                  const response = await call("POST", "/api/back-office", memberToken, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } });
+                  if (response.status === 200) break;
+                  expect(response.status, await response.clone().text()).toBe(409);
+                }
+                return { ms: Math.round(performance.now() - started), requests: requests + 1 };
+              };
+              await owner(`INSERT INTO project_items (project_id, org_id, kind, key, body, seq, updated_by) SELECT $1, $2, 'note', 'Notiz ' || n || '.md', repeat('Text ', 400), n, $3
+                FROM generate_series(1, 10000) n`, [placed, orgId, member]);
+              const notes = await move();
+              await owner(`INSERT INTO project_items (project_id, org_id, kind, key, body, seq, updated_by)
+                SELECT $1, $2, 'review', gen_random_uuid() || '.json', json_build_object('name', 'Prüfung ' || n, 'status', 'complete', 'documents', '[]'::json, 'columns', '[]'::json,
+                  'rows', (SELECT string_agg(md5(random()::text || n || i), '') FROM generate_series(1, 65536) i))::text, 10000 + n, $3 FROM generate_series(1, 500) n`, [placed, orgId, member]);
+              const reviews = await move();
+              expect([(await records("notes")).size, (await records("reviews")).size]).toEqual([10000, 500]);
+              process.stdout.write(`ITEM_BACKFILL ${JSON.stringify({ notes: { ...notes, perSecond: Math.round(10000 / notes.ms * 1000) }, reviews: { ...reviews, perSecond: Math.round(500 / reviews.ms * 1000 * 10) / 10 } })}\n`);
+            } finally {
+              storage.on = false;
+            }
+          }, 900_000);
         });
       });
     });
