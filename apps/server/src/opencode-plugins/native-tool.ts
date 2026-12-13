@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
+import { bundledTools } from "./legalwork-catalog.js";
 import type { Info, Result, ToolContext } from "@opencode/plugin/promise/tool";
 import { z } from "zod";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -70,6 +71,7 @@ export function nativeTool<Input extends z.ZodType>(ctx: Plugin.Context, definit
   prevalidate?: (raw: unknown) => void;
   execute: (input: z.output<Input>, context: OpenCodeContext) => Promise<string | Result>;
 }): Info {
+  bundledTools.get(ctx)?.add(definition.name);
   return {
     name: definition.name,
     description: definition.description,

@@ -44,6 +44,10 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
     get(_target, property) {
       if (property === "options") return options;
       if (property === "location") return { directory: setupDirectory };
+      if (property === "skill") return { transform: async (callback: (editor: { list(): never[] }) => void) => {
+        callback({ list: () => [] });
+        return { dispose: async () => {} };
+      } };
       if (property === "session") return {
         get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, ...sessions.get(sessionID), location: { directory } }),
         update: async ({ sessionID, metadata }: { sessionID: string; metadata?: Record<string, unknown> }) => { sessions.set(sessionID, { ...sessions.get(sessionID), metadata }); },

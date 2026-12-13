@@ -253,9 +253,10 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
     expect(initialSystem).toContain("legalwork_skill_load");
     expect(initialSystem).toContain("Synthetic cache regression skill");
     // Verify that the native catalog, discovery instructions and tool help reach the provider.
-    expect(initialSystem).toContain("legalwork_task_get (1 tool, none shown)");
+    expect(initialSystem).not.toContain("legalwork_task_get (1 tool, none shown)");
+    expect(initialSystem).toContain("legalwork_task_*");
     expect(initialSystem).toContain("<available_skills>");
-    expect(initialSystem).toContain("<id>legalwork-documents</id>");
+    expect(initialSystem).toContain("legalwork-documents: Word, Excel");
     expect(initialSystem).toContain("<id>opencode</id>");
     expect(initialSystem).toContain("<id>report</id>");
     expect(initialSystem).toContain("Do not guess tool names.");

@@ -101,11 +101,12 @@ instructions, custom tools, account details and open files can change the
 total.
 
 The 6,000-token target applies to the whole request. Both fixtures currently
-exceed it with OpenCode's full catalog and native help. Keep that result
-visible when reporting measurements. The engine test checks that OpenCode's
-instructions, built-in skills and tool help reach the model. LegalWork limits
-its own base prompt separately in `legalwork-runtime-config.test.ts` and
-loads detailed procedures from skills.
+exceed it. Report the full result including cache reads and writes for live
+requests. The engine test checks that OpenCode's instructions, built-in skills
+and tool help reach the model. LegalWork groups its own tool listings by
+searchable prefix and shortens the descriptions of its bundled skills.
+Project overrides and third-party entries retain their full descriptions.
+The base prompt has a separate limit in `legalwork-runtime-config.test.ts`.
 
 ## Model API verification
 
