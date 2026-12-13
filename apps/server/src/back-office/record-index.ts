@@ -8,11 +8,11 @@ import type { SqliteHandle } from "../runtime-db.js";
 import { BackOfficeAccessKindSchema, BackOfficeAccessRoleSchema, BackOfficeRecordSchema, backOfficeRecordContainer } from "./schema.js";
 
 /** Raise to rebuild every device's index once, when what it derives changes. */
-export const RECORD_INDEX_VERSION = 3;
+export const RECORD_INDEX_VERSION = 4;
 const values = (options: readonly string[]) => options.map(option => `'${option}'`).join(",");
 export const RECORD_INDEX_TABLES = `
 CREATE TABLE IF NOT EXISTS bo_record_index (scope TEXT NOT NULL, record_id TEXT NOT NULL, object_id TEXT NOT NULL, owner_id TEXT, container TEXT NOT NULL,
-  created_at TEXT, updated_at TEXT, archived_at TEXT, follows INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,record_id));
+  created_at TEXT, updated_at TEXT, archived_at TEXT, follows INTEGER NOT NULL DEFAULT 0, matter TEXT, name TEXT, PRIMARY KEY(scope,record_id));
 CREATE INDEX IF NOT EXISTS bo_record_index_object ON bo_record_index(scope,object_id);
 CREATE INDEX IF NOT EXISTS bo_record_index_owner ON bo_record_index(scope,owner_id);
 CREATE INDEX IF NOT EXISTS bo_record_index_container ON bo_record_index(scope,container);
@@ -42,7 +42,10 @@ function indexRecords(db: SqliteHandle, scope: string | null, ids: string[] | nu
     db.run(`DELETE FROM ${table} WHERE ${chosen("", "record_id")}`, params);
   db.run(`INSERT INTO bo_record_index SELECT scope,id,object_id,json_extract(data,'$.ownerId'),'core',
     json_extract(data,'$.createdAt'),json_extract(data,'$.updatedAt'),json_extract(data,'$.archivedAt'),
-    coalesce(json_extract(data,'$.sharing.follows'),0) FROM bo_records WHERE ${chosen("")}`, params);
+    coalesce(json_extract(data,'$.sharing.follows'),0),
+    CASE WHEN json_type(data,'$.values.matter')='text' AND json_extract(data,'$.values.matter')<>id THEN json_extract(data,'$.values.matter') END,
+    data -> '$.values."name"'
+    FROM bo_records WHERE ${chosen("")}`, params);
   // The container, as the firm's index has it (backOfficeRecordContainer): a type whose records
   // are not all in the core (as an empty record of it says) is read record by record.
   const placed = db.all(`SELECT DISTINCT object_id FROM bo_records WHERE ${chosen("")}`, params).map(row => String(row.object_id))
