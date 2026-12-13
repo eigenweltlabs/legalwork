@@ -60,7 +60,13 @@ async function itemsFirm(sharing?: BackOfficeSharing) {
     desk.config.workspaces.push({ id: WS, name: "Akte", path, preset: "starter", workspaceType: "local" });
     return { ...desk, path };
   };
+  // The project's switches each computer knows. The project sync running in the background writes the row
+  // from what the firm says, and this fake firm has no project sync: before a pass the row is as set here.
+  const known = new Map<string, Scope>();
+  const linked = async (desk: Desk) => (await backOfficeStore(desk.config)).db.run("UPDATE project_links SET settings_json = ? WHERE project_id = ?",
+    [JSON.stringify({ scope: known.get(desk.root) ?? { notes: true, reviews: true } }), project]);
   const pass = async (desk: Desk, complete = true) => {
+    await linked(desk);
     await syncProjectItemRecords(desk.config, { complete, now: () => clock, runningHere: (_path, id) => running.has(id) });
     cancelScheduledBackOfficeSync(desk.config);
   };
@@ -78,7 +84,7 @@ async function itemsFirm(sharing?: BackOfficeSharing) {
   };
   /** The project's switches on one computer (its `project_links` row) and, with `firm`, at the firm. */
   const switches = async (desks: Desk[], scope: Scope, firm = true) => {
-    for (const desk of desks) (await backOfficeStore(desk.config)).db.run("UPDATE project_links SET settings_json = ? WHERE project_id = ?", [JSON.stringify({ scope }), project]);
+    for (const desk of desks) known.set(desk.root, scope);
     if (firm) made.firm.shareProject(project, scope);
   };
   const tick = (ms: number) => { clock += ms; };
