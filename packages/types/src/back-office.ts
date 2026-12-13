@@ -333,6 +333,7 @@ function object(
   plural: string,
   icon: string,
   fields: BackOfficeField[],
+  name = "Name",
 ): BackOfficeObject {
   return BackOfficeObjectSchema.parse({
     id,
@@ -340,8 +341,95 @@ function object(
     plural,
     icon,
     protected: true,
-    fields: [field("name", "Name", "text", { required: true }), ...fields],
+    fields: [field("name", name, "text", { required: true }), ...fields],
   });
+}
+/**
+ * The closed choices of tasks and calendar entries: the Tasks screen and the calendar know
+ * exactly these, so a model change keeps them as shipped (assertModelChange).
+ */
+const FIXED_OPTIONS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  tasks: {
+    status: ["Open", "In progress", "Done", "Cancelled"],
+    // Priority 0 to 4, in that order.
+    priority: ["No priority", "Urgent", "High", "Medium", "Low"],
+    origin: ["Desktop", "Intake"],
+  },
+  calendarEntries: {
+    kind: ["event", "deadline", "journal", "freebusy"],
+    status: ["active", "completed", "cancelled"],
+    provenance: ["manual", "imported", "calculated"],
+  },
+};
+/** A table's entry for a type or field id (never one the prototype has: ids like `constructor` are valid). */
+function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+const fixed = (objectId: string, id: string, label: string) => selection(id, label, [...FIXED_OPTIONS[objectId][id]]);
+/** Text fields with a lower limit than every text value's. */
+const TEXT_LIMITS: Readonly<Record<string, Readonly<Record<string, number>>>> = { tasks: { name: 500 } };
+/** Task fields only the firm writes: the intake details and the counts of notes and attachments. */
+export const BACK_OFFICE_FIRM_ONLY_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  tasks: ["intakeEndpointId", "intakeEndpointName", "assignmentNote", "workflowHubItemId", "workflowVersion", "cloudRunId", "noteCount", "attachmentCount"],
+};
+/** Calendar entry fields its iCal holds: a change of one carries the iCal (`ical` or `icalFile`) too. */
+export const BACK_OFFICE_ICAL_FIELDS: readonly string[] = ["name", "description", "kind", "status", "start", "end", "timeZone", "reminders"];
+/** The firm-only fields a change of a record of `objectId` names (refused anywhere but at the firm). */
+export const backOfficeFirmOnlyFields = (objectId: string, fields: readonly string[]) =>
+  fields.filter(id => own(BACK_OFFICE_FIRM_ONLY_FIELDS, objectId)?.includes(id));
+/** Whether a change of a calendar entry changes what its iCal holds without the iCal. */
+export const backOfficeIcalMissing = (objectId: string, fields: readonly string[]) =>
+  objectId === "calendarEntries" && fields.some(id => BACK_OFFICE_ICAL_FIELDS.includes(id)) && !fields.some(id => id === "ical" || id === "icalFile");
+/** Template 10: tasks; 11: calendar entries. Both are a project's content (backOfficeRecordContainer). */
+function contentObjects(templateVersion: number) {
+  const links = () => [
+    relation("assignee", "Assignee", "people"),
+    relation("project", "Project", "projects"),
+    relation("matters", "Matters", "matters", true),
+    relation("clients", "Clients", "clients", true),
+  ];
+  return [
+    ...(templateVersion < 10 ? [] : [object("tasks", "Task", "Tasks", "check", [
+      field("description", "Description"),
+      fixed("tasks", "status", "Status"),
+      fixed("tasks", "priority", "Priority"),
+      field("dueDate", "Due", "datetime"),
+      ...links(),
+      field("tags", "Tags", "multiselect"),
+      fixed("tasks", "origin", "Origin"),
+      field("intakeEndpointId", "Intake endpoint ID"),
+      field("intakeEndpointName", "Intake endpoint"),
+      field("assignmentNote", "Assignment note"),
+      field("workflowHubItemId", "Workflow item ID"),
+      field("workflowVersion", "Workflow version", "number"),
+      field("cloudRunId", "Cloud run ID"),
+      field("lastLocalRunAt", "Last run on a computer", "datetime"),
+      field("noteCount", "Notes", "number"),
+      field("attachmentCount", "Attachments", "number"),
+    ], "Title")]),
+    ...(templateVersion < 11 ? [] : [object("calendarEntries", "Calendar entry", "Calendar entries", "calendar", [
+      field("description", "Description"),
+      fixed("calendarEntries", "kind", "Kind"),
+      fixed("calendarEntries", "status", "Status"),
+      // Text, not dates: an entry's floating local time (YYYY-MM-DDTHH:mm:ss) is no datetime.
+      field("start", "Start"),
+      field("end", "End"),
+      field("timeZone", "Time zone"),
+      field("verified", "Verified", "boolean"),
+      ...links(),
+      relation("tasks", "Tasks", "tasks", true),
+      field("reminders", "Reminders (minutes before)", "multiselect"),
+      field("attachmentPaths", "Attachment paths"),
+      fixed("calendarEntries", "provenance", "Provenance"),
+      field("provenanceSource", "Source"),
+      field("overrideReason", "Override reason"),
+      field("calculation", "Calculation"),
+      field("uid", "iCal UID"),
+      // The entry's iCal: as text when it fits a value, else as a file.
+      field("ical", "iCal"),
+      field("icalFile", "iCal file", "file"),
+    ], "Title")]),
+  ];
 }
 /** The project templates' standard details (packages/types/src/project-templates.ts), by their ids there. */
 const PROJECT_DETAIL_FIELDS: [string, string, BackOfficeField["type"], string?][] = [
@@ -368,13 +456,14 @@ const PROJECT_DETAIL_FIELDS: [string, string, BackOfficeField["type"], string?][
   ["jurisdiction", "Jurisdiction", "text"],
   ["deliverable", "Deliverable", "text"],
 ];
-export function defaultBackOfficeModel(): BackOfficeModel {
+/** The shipped model of a template version (the current one unless named). */
+export function defaultBackOfficeModel(templateVersion = BACK_OFFICE_TEMPLATE): BackOfficeModel {
   const billing = () => [
     relation("matter", "Matter", "matters"),
     relation("client", "Client", "clients"),
   ];
   return {
-    templateVersion: BACK_OFFICE_TEMPLATE,
+    templateVersion,
     revision: 1,
     objects: [
       object("matters", "Matter", "Matters", "briefcase", [
@@ -465,6 +554,7 @@ export function defaultBackOfficeModel(): BackOfficeModel {
         selection("projectType", "Project type", ["Legal Matter", "Internal Project", "Contract & Deal", "Research & Analysis"]),
         ...PROJECT_DETAIL_FIELDS.map(([id, label, type, target]) => field(id, label, type, { protected: false, ...(target ? { target, multiple: true } : {}) })),
       ]),
+      ...contentObjects(templateVersion),
       object("projectLinks", "Project link", "Project links", "folder", [
         field("projectId", "Project ID", "text", { required: true }),
         relation("matter", "Matter", "matters"),
@@ -605,6 +695,8 @@ export function assertModelChange(
       field.id === follow.fieldId && field.type === "relation" && (!follow.objectId || field.target === object.id)))
       throw new Error(`${object.plural} follow a relation that does not link them.`);
     for (const field of object.fields) {
+      const shipped = object.protected && field.protected ? own(own(FIXED_OPTIONS, object.id) ?? {}, field.id) : undefined;
+      if (shipped && field.options.join("\n") !== shipped.join("\n")) throw new Error(`${field.label} keeps its shipped options.`);
       if (isOrderedListField(field.type) && (field.multiple || field.target || field.options.length))
         throw new Error("Ordered list fields do not take predefined options or relationship settings.");
       if (field.type === "relation" && !ids.includes(field.target ?? ""))
@@ -660,6 +752,8 @@ export function validateBackOfficeValues(
                   value.every((item) => typeof item === "string")
                 : typeof value === "string";
     if (!valid) throw new Error(`Check the value of ${field.label}.`);
+    const limit = field.protected ? own(own(TEXT_LIMITS, object.id) ?? {}, field.id) : undefined;
+    if (limit && typeof value === "string" && value.length > limit) throw new Error(`${field.label} takes at most ${limit} characters.`);
     if (
       field.type === "select" &&
       typeof value === "string" &&
@@ -751,6 +845,9 @@ export function backOfficeMayLink(model: BackOfficeModel, objectId: string, fiel
     relationIds(before).includes(target.id) || backOfficeRoleAllows(role(), "edit");
 }
 export function backOfficeAccessRule(object: Pick<BackOfficeObject, "id" | "accessRule">): BackOfficeAccessRule {
+  // A project's content always follows its project (backOfficeContentSharing); its rule decides only what a record without one gets.
+  const project = own(PROJECT_CONTENT, object.id);
+  if (project !== undefined) return { newRecords: object.accessRule?.newRecords ?? (object.id === "tasks" ? "everyone" : "creator"), follow: { fieldId: project } };
   return object.accessRule ?? (object.id === "projects" ? { newRecords: "creator", follow: { fieldId: "matters" } } : { newRecords: "everyone" });
 }
 /** What a new record of this type is shared with. */
@@ -978,24 +1075,53 @@ export type BackOfficeSnapshot = z.infer<typeof BackOfficeSnapshotSchema>;
 
 /** Sync by container (docs/back-office.md, "Containers and protocol 2"), beside protocol 1, which stays as it is. */
 export const BACK_OFFICE_CONTAINER_PROTOCOL = 2;
-/** Types whose records are a project's content, by the field naming their project (none yet). */
-const PROJECT_CONTENT: Readonly<Record<string, string>> = {};
+/** Types whose records are a project's content, by the field naming their project. */
+const PROJECT_CONTENT: Readonly<Record<string, string>> = { tasks: "project", calendarEntries: "project" };
 /** Types whose records are personal items (none yet). */
 const PERSONAL: readonly string[] = [];
+/** Types whose records are not all in the core: their container is read record by record. */
+export const BACK_OFFICE_PLACED_TYPES: readonly string[] = ["projects", ...Object.keys(PROJECT_CONTENT), ...PERSONAL];
 const containerUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /**
  * The container a record is in: a project record in its own project's, a project's content
- * in its project's (without one, its owner's), a personal item in its owner's, the rest in
+ * in its project's (without one, the core), a personal item in its owner's, the rest in
  * the firm core. A relation moves nothing. The firm's index says the same in SQL
- * (data-service migrations/0009, `back_office_index_records`): change both together.
+ * (data-service, `back_office_index_records`): change both together.
  */
 export function backOfficeRecordContainer(record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId">): string {
   if (record.objectId === "projects") return `project:${record.id.toLowerCase()}`;
-  const field: string | undefined = PROJECT_CONTENT[record.objectId];
+  const field = own(PROJECT_CONTENT, record.objectId);
   const project = field === undefined ? undefined : record.values[field];
   if (typeof project === "string" && containerUuid.test(project.toLowerCase())) return `project:${project.toLowerCase()}`;
-  return field !== undefined || PERSONAL.includes(record.objectId) ? `user:${record.ownerId}` : "core";
+  return PERSONAL.includes(record.objectId) ? `user:${record.ownerId}` : "core";
 }
+/**
+ * Who a task or calendar entry is shared with: derived, never chosen. In a project, whoever
+ * reads the project while its content is shared with it (`projectShared`, the project's
+ * switch), else its owner alone. Without one, what the type's rule gives a new record and the
+ * assignee (`assigneeUserId`) with `edit`; for an existing record without a project (`before`,
+ * with its assignee then), its entries kept and only the assignee's swapped. The callers give
+ * the switch and the user ids; a share with the assignee at `edit` made by hand goes with them.
+ */
+export function backOfficeContentSharing(
+  object: Pick<BackOfficeObject, "id" | "accessRule">,
+  record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId">,
+  projectShared: boolean,
+  assigneeUserId: string | null,
+  before?: { record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId" | "access" | "members" | "sharing">; assigneeUserId: string | null },
+): BackOfficeSharing {
+  if (backOfficeRecordContainer(record) !== "core") return { entries: [], follows: projectShared };
+  const kept = before && backOfficeRecordContainer(before.record) === "core"
+    ? backOfficeSharing(before.record).entries.filter(entry => !(entry.kind === "user" && entry.id === before.assigneeUserId && entry.role === "edit"))
+    : backOfficeNewSharing(object).entries;
+  const assignee = assigneeUserId !== null && assigneeUserId !== record.ownerId ? assigneeUserId : null;
+  const entries = kept.filter(entry => !(assignee && entry.kind === "user" && entry.id === assignee && !backOfficeRoleAllows(entry.role, "edit")));
+  return { entries: assignee && !entries.some(entry => entry.kind === "user" && entry.id === assignee)
+    ? [...entries, { kind: "user", id: assignee, role: "edit" }] : entries, follows: false };
+}
+/** Whether a record's sharing comes from its project (a task or calendar entry in one): not changed by hand. */
+export const backOfficeSharingFromProject = (record: Pick<BackOfficeRecord, "id" | "objectId" | "values" | "ownerId">) =>
+  own(PROJECT_CONTENT, record.objectId) !== undefined && backOfficeRecordContainer(record) !== "core";
 /** Where a computer is in a container: opaque, as the firm gave it. */
 const BackOfficePositionSchema = z.string().min(1).max(200);
 /** Containers at one position. */
@@ -1176,9 +1302,12 @@ export function backOfficeProjectContext(
   };
 }
 
-/** Storage junctions are managed through relationship controls, not record tables. */
+/**
+ * Storage junctions are managed through relationship controls, not record tables. Tasks and
+ * calendar entries stay hidden until the versions that ship them (templates 10 and 11).
+ */
 export function isInternalBackOfficeObject(id: string) {
-  return id === "projectLinks";
+  return id === "projectLinks" || id === "tasks" || id === "calendarEntries";
 }
 
 export function validateBackOfficeView(
