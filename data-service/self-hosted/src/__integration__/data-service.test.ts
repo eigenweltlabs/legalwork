@@ -11,11 +11,11 @@ import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
-import { newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
+import { backOfficeAuditEntityKey, newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
 import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-office/matter-projects";
 import { memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
 import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-records";
@@ -1567,7 +1567,7 @@ describe("Back Office access at the firm", () => {
     expect((await call("PATCH", `/api/projects/${id}`, adminToken, { name: "Umbenannt" })).status).toBe(403);
     await json(await call("PATCH", `/api/projects/${id}`, adminToken, { members: [{ userId: admin, role: "viewer" }, { userId: third, role: "editor" }] }));
     expect((await record(id))?.sharing?.entries).toEqual([{ kind: "user", id: admin, role: "view" }, { kind: "user", id: third, role: "edit" }]);
-    const history = await call("GET", `/api/back-office/history?type=record&id=${id}`, memberToken);
+    const history = await call("GET", `/api/back-office/history?type=record&id=${id}&plainVersions=true`, memberToken);
     expect((await history.json()).items[0]).toMatchObject({ action: "project.sharing", actor: expect.objectContaining({ id: admin }) });
     // A colleague (not a manager) does not.
     expect((await call("PATCH", `/api/projects/${id}`, thirdToken, { members: [] })).status).toBe(403);
@@ -2442,7 +2442,7 @@ describe("Back Office access at the firm", () => {
           expect(tasks.get(closed)).toMatchObject({ ownerId: "firm:intake", values: { ...firm, name: "Vertraulich", intakeEndpointId: walled, intakeEndpointName: "Vertraulich" },
             sharing: { entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: third, role: "edit" }], follows: false } });
           // Signed as Intake, never as a member: the task with its row, its counts after its files.
-          const history = await json<{ items: { actor: { id: string; kind: string }; action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${closed}`, adminToken));
+          const history = await json<{ items: { actor: { id: string; kind: string }; action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${closed}&plainVersions=true`, adminToken));
           expect(history.items.map((item) => [item.action, item.actor.id, item.actor.kind])).toEqual([["tasks.intake", "firm:intake", "system"], ["tasks.intake", "firm:intake", "system"]]);
           // The assignee's computer gets both at its next round, the member's only the open one; the submission is there for its readers.
           await tim.pull();
@@ -2560,10 +2560,10 @@ describe("Back Office access at the firm", () => {
           expect(await sharing()).toEqual({ entries: [], follows: true });
           await reader.pull();
           expect(reader.records.get(made.id)?.record).toEqual((await records("tasks")).get(made.id));
-          const history = await json<{ items: { action: string; actor: { id: string } }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, memberToken));
+          const history = await json<{ items: { action: string; actor: { id: string } }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}&plainVersions=true`, memberToken));
           expect(history.items.filter((item) => item.action === "tasks.sharing").map((item) => item.actor.id)).toEqual([member, member, member, member]);
           // Who reads it through its project reads its history too.
-          const theirs = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, adminToken));
+          const theirs = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}&plainVersions=true`, adminToken));
           expect(theirs.items.map((item) => item.action)).toEqual(history.items.map((item) => item.action));
         });
 
@@ -2789,7 +2789,7 @@ describe("Back Office access at the firm", () => {
           await switched(true);
           await reader.pull();
           expect(reader.records.get(made.id)?.record).toEqual((await records("calendarEntries")).get(made.id));
-          const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, memberToken));
+          const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}&plainVersions=true`, memberToken));
           expect(history.items.filter((item) => item.action === "calendar.sharing")).toHaveLength(2);
         });
       });
@@ -2858,7 +2858,7 @@ describe("Back Office access at the firm", () => {
             await json(await download(memberToken, file));
             for (const bearer of [adminToken, thirdToken])
               expect(await refused(await download(bearer, file))).toEqual({ status: 404, code: "not_found", message: "The attachment is unavailable." });
-            const events = await json<{ items: { eventId: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${long.id}`, memberToken));
+            const events = await json<{ items: { eventId: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${long.id}&plainVersions=true`, memberToken));
             expect(events.items.length).toBeGreaterThan(0);
             for (const { eventId } of events.items)
               expect(await refused(await download(adminToken, file, eventId))).toEqual({ status: 404, code: "not_found", message: "The record history is unavailable." });
@@ -2869,8 +2869,59 @@ describe("Back Office access at the firm", () => {
             await colleague.pull();
             expect(colleague.records.get(made.id)?.record).toEqual((await records("notes")).get(made.id));
             await json(await download(adminToken, file));
-            const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}`, memberToken));
+            const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${made.id}&plainVersions=true`, memberToken));
             expect(history.items.filter((item) => item.action === "notes.sharing")).toHaveLength(2);
+          } finally {
+            storage.on = false;
+          }
+        });
+
+        it("keeps a note's plain versions instead of signed entries, answers an old desktop's history as before, and erases a private note for its owner alone (migrations/0014)", async () => {
+          storage.on = true;
+          try {
+            const [adminToken, memberToken] = await connect("everyone");
+            const placed = await project(memberToken);
+            resetIntakeRateLimits();
+            await json(await switched(memberToken, placed, { notes: false, reviews: true }));
+            const key = "Privat-1a2b3c4d.md", id = projectItemRecordId(placed, "note", key);
+            const file = await upload(memberToken, "notes", id, "bodyFile", key, "text/markdown", Buffer.from("Geheim\n".repeat(3000)));
+            const made = await saved(memberToken, note(placed, key, { bodyFile: [file] }));
+            await saved(memberToken, edit(made, { values: { name: "Geheim" } }));
+            const history = (versions: boolean) => call("GET", `/api/back-office/history?type=record&id=${id}${versions ? "&plainVersions=true" : ""}`, memberToken);
+            // A new note was never signed: an old desktop's history (no flag) is as before, without the versions.
+            expect(BackOfficeHistoryPageSchema.parse(await json(await history(false))).items).toEqual([]);
+            const versioned = BackOfficeVersionedHistoryPageSchema.parse(await json(await history(true)));
+            expect(versioned.items.map((item) => [item.source, item.proof, z.object({ values: z.object({ name: z.string() }) }).parse(item.after).values.name]))
+              .toEqual([["versions", null, "Geheim"], ["versions", null, "Brief"]]);
+            const signedOf = async (entityType: "record" | "directory", entityId: string) => Number((await owner<{ n: number }>(
+              "SELECT count(*) AS n FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityKey' = $2", [orgId, backOfficeAuditEntityKey(orgId, entityType, entityId)]))[0].n);
+            expect(await signedOf("record", id)).toBe(0);
+            resetIntakeRateLimits();
+
+            // Erase: its owner alone, while nobody else reads it; signed types never.
+            const erase = (bearer: string, target: string) => call("POST", `/api/back-office/records/${target}/erase`, bearer);
+            expect(await json(await erase(adminToken, id), 404)).toMatchObject({ code: "not_found" });
+            await json(await switched(memberToken, placed, { notes: true, reviews: true }));
+            expect(await json(await erase(adminToken, id), 403)).toMatchObject({ message: "Only its owner can erase a record." });
+            expect(await json(await erase(memberToken, id), 409)).toMatchObject({ message: "Only a private record without signed history can be erased." });
+            const matter = await saved(memberToken, create("matters", { name: "Akte" }, { access: "members", sharing: { entries: [], follows: false } }));
+            expect(await json(await erase(memberToken, matter.id), 409)).toMatchObject({ message: "Only a private record without signed history can be erased." });
+            await json(await switched(memberToken, placed, { notes: false, reviews: true }));
+            resetIntakeRateLimits();
+            const keyOf = (await owner<{ key: string }>("SELECT object_key AS key FROM back_office_files WHERE org_id = $1 AND id = $2", [orgId, file.id]))[0].key;
+            const erased = await json<BackOfficeRecord>(await erase(memberToken, id));
+            expect(erased).toMatchObject({ values: { name: "Erased", project: placed, itemKey: key }, archivedAt: expect.any(String) });
+            expect((await records("notes")).get(id)).toEqual(erased);
+            expect(await owner("SELECT id FROM back_office_files WHERE org_id = $1 AND record_id = $2", [orgId, id])).toEqual([]);
+            expect(await owner("SELECT object_key FROM object_deletions WHERE object_key = $1", [keyOf])).toHaveLength(1);
+            expect(await owner("SELECT version FROM back_office_record_versions WHERE org_id = $1 AND record_id = $2", [orgId, id])).toHaveLength(1);
+            expect(await signedOf("directory", `erase:${id}`)).toBe(1);
+            expect(BackOfficeVersionedHistoryPageSchema.parse(await json(await history(true))).items).toHaveLength(1);
+            // Its owner's computer gets the tombstone as any change; the signed history still verifies at the next write.
+            const own = computer(memberToken);
+            await own.pull();
+            expect(own.records.get(id)?.record).toEqual(erased);
+            await saved(memberToken, edit(matter, { values: { name: "Akte 2" } }));
           } finally {
             storage.on = false;
           }
@@ -2942,8 +2993,9 @@ describe("Back Office access at the firm", () => {
             expect(await refused(await download(thirdToken, file))).toEqual({ status: 404, code: "not_found", message: "The attachment is unavailable." });
             expect(await refused(await download(memberToken, runFile))).toEqual({ status: 404, code: "not_found", message: "The attachment is unavailable." });
             await json(await download(adminToken, runFile));
-            const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${run.id}`, adminToken));
-            expect(history.items.filter((item) => item.action === "reviews.sharing")).toHaveLength(1);
+            // An earlier run keeps no history (BACK_OFFICE_HISTORY "none"): its change of readers is a signed access entry.
+            expect(await owner("SELECT 1 FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityKey' = $2",
+              [orgId, backOfficeAuditEntityKey(orgId, "directory", `access:${run.id}`)])).toHaveLength(1);
           } finally {
             storage.on = false;
           }
@@ -3052,7 +3104,7 @@ describe("Back Office access at the firm", () => {
               expect(moved.get(mine.id)?.values.body).toBe("Vom Computer");
               // Notes and reviews off: their owner's alone.
               expect([moved.get(id(closed, "note", "Privat-1a2b3c4d.md"))?.sharing, moved.get(id(closed, "review", `${review}.json`))?.sharing]).toEqual([own, own]);
-              const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${reviewId}`, memberToken));
+              const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${reviewId}&plainVersions=true`, memberToken));
               expect(history.items.map((entry) => entry.action)).toEqual(["projectItems.backfill"]);
               // What could not be moved stays.
               expect(Number((await owner<{ count: string }>("SELECT count(*) FROM project_items WHERE org_id = $1", [orgId]))[0].count)).toBe(rows.length);
@@ -3199,7 +3251,7 @@ describe("Back Office access at the firm", () => {
         const listed = async (bearer: string, projectId: string) => call("GET", `/api/projects/${projectId}/folders`, bearer).then((response) => json<{ folders: { [key: string]: unknown }[] }>(response));
         const put = (bearer: string, projectId: string, id: string, body: unknown) => call("PUT", `/api/projects/${projectId}/folders/${id}`, bearer, body);
         const history = async (bearer: string, id: string) =>
-          (await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${id}`, bearer))).items.map((item) => item.action);
+          (await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${id}&plainVersions=true`, bearer))).items.map((item) => item.action);
 
         it("shares a connection with its project's readers while it is shared, else it is its owner's alone; the firm names a Legal storage folder; stopping the project and restoring it derive it again", async () => {
           const [adminToken, memberToken, thirdToken] = await connect("everyone");
