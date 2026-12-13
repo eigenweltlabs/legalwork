@@ -302,9 +302,14 @@ async function run() {
   const named = tim.store.raw(scope, nextChange.data.id);
   assert.ok(named);
   max.store.saveRecord(scope, await actorOf(max), { id: named.id, objectId: "matters", revision: named.revision, values: { name: "Neu (Max)" } });
+  // The third's edit goes with the request the firm refuses, then by protocol 1: once.
+  const mine = tim.store.raw(scope, client.id);
+  assert.ok(mine);
+  tim.store.saveRecord(scope, await actorOf(tim), { id: client.id, objectId: "clients", revision: mine.revision, values: { name: "Mandantin (wieder Tim)" } });
   requests = await check("protocol 1 beside 2", all);
-  assert.ok(only(requests.get(third)).some(request => request.protocol === 1 && request.status === 200));
+  assert.deepEqual(only(requests.get(third)).slice(0, 2).map(request => [request.protocol, request.changes, request.status]), [[2, 1, 400], [1, 1, 200]]);
   assert.equal(tim.store.raw(scope, named.id)?.values.name, "Neu (Max)");
+  assert.equal(max.store.raw(scope, client.id)?.revision, mine.revision + 1);
   older.delete(third);
   Date.now = () => clock() + 75 * 60 * 60_000;
   await check("and back to 2", all);
