@@ -9745,6 +9745,8 @@ const de = {
   "back_office.record_projects.not_here": "Dieses Projekt ist nicht auf diesem Computer.",
   "back_office.open_task": "Aufgabe öffnen",
   "back_office.open_in_calendar": "Im Kalender öffnen",
+  "back_office.deadlines_empty": "Fristen und Termine legen Sie im Kalender eines Projekts an. Danach erscheinen sie hier.",
+  "back_office.open_calendar": "Kalender öffnen",
   "back_office.record_projects.work": "Aufgaben und Fristen seiner Projekte",
   "back_office.record_projects.work_elsewhere": "Nicht auf diesem Computer: {names}",
   "back_office.matter_addition.title": "Weitere Akte hinzufügen?",

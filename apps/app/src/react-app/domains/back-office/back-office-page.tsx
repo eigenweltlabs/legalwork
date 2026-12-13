@@ -12,6 +12,7 @@ import { toast } from "@/components/ui/sonner";
 import { RecordCreationProvider } from "./record-creation-context";
 import { RecordFilesProvider } from "./record-files";
 import { workspaceCalendarRoute } from "../../shell/workspace-routes";
+import { requestCalendarItem } from "../calendar/calendar-item-request";
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useBackOfficeLocation, useBackOfficeNavigate, useBackOfficeSearchParams } from "./back-office-navigation";
@@ -90,10 +91,23 @@ const pendingChangesSchema = z.object({
   })),
 });
 
-/** A task's fields the Tasks screen and the firm write, in its record panel only when they hold a value. */
+/**
+ * A calendar entry's fields for sync, the API and the agent only (its iCal, file, UID, attachment paths and the
+ * calculation's receipt as JSON): never offered in the table, its choosers, the panel or the export.
+ */
+const CALENDAR_PLUMBING = ["ical", "icalFile", "uid", "attachmentPaths", "calculation"];
+/** A type's fields as Back Office offers them. */
+const offeredObject = (object: BackOfficeObject): BackOfficeObject =>
+  object.id === "calendarEntries" ? { ...object, fields: object.fields.filter(field => !CALENDAR_PLUMBING.includes(field.id)) } : object;
+/** A task's or calendar entry's fields its screen and the firm write, in its record panel only when they hold a value. */
+const WHEN_SET: Record<string, readonly string[]> = {
+  tasks: BACK_OFFICE_TASK_SCREEN_FIELDS,
+  calendarEntries: ["provenance", "provenanceSource", "overrideReason", "verified", "timeZone", "reminders", "end"],
+};
 function withoutEmptyScreenFields(object: BackOfficeObject, record: BackOfficeRecord): BackOfficeObject {
-  const empty = (value: BackOfficeValue | undefined) => value == null || value === "" || (Array.isArray(value) && !value.length);
-  return { ...object, fields: object.fields.filter(field => !BACK_OFFICE_TASK_SCREEN_FIELDS.includes(field.id) || !empty(record.values[field.id])) };
+  const empty = (value: BackOfficeValue | undefined) => value == null || value === "" || value === false || (Array.isArray(value) && !value.length);
+  const fields = Object.hasOwn(WHEN_SET, object.id) ? WHEN_SET[object.id] : [];
+  return { ...object, fields: object.fields.filter(field => !fields.includes(field.id) || !empty(record.values[field.id])) };
 }
 /** Tasks and calendar entries: any member writes them, through their own screens' stores, never shared by hand. */
 const memberWritten = (objectId: string) => objectId === "tasks" || objectId === "calendarEntries";
@@ -264,7 +278,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       !object.archived &&
       !isInternalBackOfficeObject(object.id),
   );
-  const object = useMemo(() => rawObject && displayBackOfficeObject(rawObject), [rawObject, locale]);
+  const object = useMemo(() => rawObject && offeredObject(displayBackOfficeObject(rawObject)), [rawObject, locale]);
   const tabTitle = selected === "data-model" ? t("back_office.data_model") : object?.plural;
   useEffect(() => {
     if (tabTitle) onTitleChange?.(tabTitle);
@@ -293,10 +307,11 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const timeTracking = useQuery(timeTrackingProfile(billingTarget || billingSettings ? client : null));
   const request = (path: string, body: unknown, method = "POST") =>
     client.backOffice(path, { method, body, team });
-  // A calendar entry opens in its project's Calendar.
+  // A calendar entry opens in its project's Calendar, in its dialog.
   const openInCalendar = async (id: string) => {
     try {
       const { workspaceId } = z.object({ workspaceId: z.string() }).parse(await client.backOffice(`/calendar-entries/${encodeURIComponent(id)}/project`, { team }));
+      requestCalendarItem(workspaceId, id);
       navigate(workspaceCalendarRoute(workspaceId));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -707,6 +722,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 onOpen={openRecord}
                 // A project's record comes and goes with its project: New project and the project list.
                 onCreate={object.id === "projects" || object.id === "calendarEntries" ? undefined : (values) => void beginCreate(values)}
+                emptyHint={object.id === "calendarEntries" ? { text: t("back_office.deadlines_empty"), action: t("back_office.open_calendar"), onAction: () => navigate("/calendar") } : undefined}
                 onSaveView={saveView}
                 archived={archived}
                 onArchivedChange={setArchived}
@@ -752,7 +768,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               focusName={focusNameId === detail.id}
               width={detailWidth}
               onWidthChange={setDetailWidth}
-              object={detail.objectId === "tasks" ? withoutEmptyScreenFields(displayBackOfficeObject(detailObject), detail) : displayBackOfficeObject(detailObject)}
+              object={withoutEmptyScreenFields(offeredObject(displayBackOfficeObject(detailObject)), detail)}
               records={pendingDetail ? localDirectory?.localChoices ?? [] : records}
               editable={(data.permissions.edit || memberWritten(detail.objectId)) && canEditDirectoryRecord(detail, team, data.permissions.userId)}
               readOnlyFields={screenFields(detail.objectId)}

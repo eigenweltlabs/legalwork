@@ -117,6 +117,9 @@ export function ValueDisplay({
   const restricted = useRestrictedLinks();
   if (isTimeDurationField(objectId, field.id) && typeof value === "number") return <span>{formatTimeDuration(value, format)}</span>;
   if (value === null || value === undefined || value === "") return null;
+  // A calendar entry's start and end are text (a day, a time with its offset, or a floating local time): shown as a date, or a date and time.
+  if (objectId === "calendarEntries" && (field.id === "start" || field.id === "end") && typeof value === "string")
+    return <FieldValue field={{ ...field, type: value.length === 10 ? "date" : "datetime" }} value={value} />;
   if (field.type === "relation")
     return (
       <div className="bo-relation-values">

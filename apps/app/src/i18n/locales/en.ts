@@ -9398,6 +9398,8 @@ export default {
   "back_office.record_projects.not_here": "This project is not on this computer.",
   "back_office.open_task": "Open task",
   "back_office.open_in_calendar": "Open in calendar",
+  "back_office.deadlines_empty": "Deadlines and events are added in a project's Calendar. They appear here once they exist.",
+  "back_office.open_calendar": "Open Calendar",
   "back_office.record_projects.work": "Tasks and deadlines of its projects",
   "back_office.record_projects.work_elsewhere": "Not on this computer: {names}",
   "back_office.matter_addition.title": "Add another matter?",

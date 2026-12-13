@@ -138,6 +138,7 @@ export function RecordGrid({
   onOpen,
   openOnRowClick = false,
   onCreate,
+  emptyHint,
   onSaveView,
   archived,
   sheet,
@@ -183,6 +184,8 @@ export function RecordGrid({
   openOnRowClick?: boolean;
   /** Without it, records of this object are neither created nor archived here: a project's record comes and goes with its project. */
   onCreate?: (values?: Record<string, BackOfficeValue>) => void;
+  /** Where records of a type made elsewhere are added (Deadlines: the Calendar), for its empty table. */
+  emptyHint?: { text: string; action: string; onAction: () => void };
   onSaveView: SaveBackOfficeView;
   archived: boolean;
   onArchivedChange?: (archived: boolean) => void;
@@ -940,8 +943,13 @@ export function RecordGrid({
               <span>
                 {query || filters.conditions.length > 0
                   ? t("back_office.adjust_search")
-                  : t("back_office.first_record", { name: object.plural })}
+                  : emptyHint?.text ?? t("back_office.first_record", { name: object.plural })}
               </span>
+              {emptyHint && !query && !filters.conditions.length && (
+                <Button size="sm" variant="solid" color="accent" startIcon={<CalendarDays size={14} />} onClick={emptyHint.onAction}>
+                  {emptyHint.action}
+                </Button>
+              )}
               {editable && onCreate && !query && (
                 <Button
                   size="sm"

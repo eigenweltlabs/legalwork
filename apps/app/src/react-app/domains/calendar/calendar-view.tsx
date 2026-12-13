@@ -22,6 +22,7 @@ import { CalendarEntry } from "./calendar-entries";
 import { CalendarGrid } from "./calendar-grid";
 import { CalendarConflict, CalendarTrash } from "./calendar-management";
 import { DeadlineDialog } from "./deadline-dialog";
+import { CALENDAR_ITEM_OPEN_EVENT, takeCalendarItemRequest } from "./calendar-item-request";
 import { CalendarSubscriptionDialog } from "./calendar-subscription-dialog";
 import type { CalendarDisplayOccurrence } from "./connected-calendars";
 import { ConnectedCalendarControls, ConnectedCalendarEventDialog } from "./connected-calendar-controls";
@@ -96,6 +97,23 @@ export function CalendarView(props: CalendarViewProps) {
     try { setEditing({ item: (await client.calendarItem(workspaceId, item.itemId)).item, day: occurrenceDay(item), client, workspaceId, projectId: props.projectId ?? source?.id ?? workspaceId, projectName: item.projectName }); }
     catch (error) { toast.error(calendarError(error)); } finally { setOpening(false); }
   };
+  // Asked to open one entry (Back Office's Open in calendar): its dialog, with the calendar on its day.
+  useEffect(() => {
+    const client = props.client, workspaceId = props.workspaceId;
+    if (!client || !workspaceId) return;
+    const openItem = (itemId: string | null) => {
+      if (!itemId) return;
+      client.calendarItem(workspaceId, itemId).then(({ item }) => {
+        const day = item.start?.slice(0, 10) ?? calendarDay(new Date()), [year, month, date] = day.split("-").map(Number);
+        setAnchor(new Date(year, month - 1, date));
+        setEditing({ item, day, client, workspaceId, projectId: props.projectId ?? workspaceId, projectName: props.projectName ?? "" });
+      }, error => toast.error(calendarError(error)));
+    };
+    openItem(takeCalendarItemRequest(workspaceId));
+    const listener = () => openItem(takeCalendarItemRequest(workspaceId));
+    window.addEventListener(CALENDAR_ITEM_OPEN_EVENT, listener);
+    return () => window.removeEventListener(CALENDAR_ITEM_OPEN_EVENT, listener);
+  }, [props.client, props.workspaceId]);
   const title = view === "week"
     ? new Intl.DateTimeFormat(currentLocale(), { month: "short", day: "numeric", year: "numeric" }).formatRange(range.start, shiftDay(range.end, -1))
     : anchor.toLocaleDateString(currentLocale(), view === "day" ? { weekday: "short", day: "numeric", month: "long", year: "numeric" } : { month: "long", year: "numeric" });

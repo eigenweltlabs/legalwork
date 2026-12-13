@@ -243,10 +243,17 @@ export function displayBackOfficeField(field: BackOfficeField, objectId: string)
   return baseline && key && shippedFieldLabel(field, baseline) ? { ...field, label: t(key) } : field;
 }
 
+/** A calendar entry's options, as the Calendar names them (its Cancelled is no invoice's). */
+const calendarOptionKeys: Record<string, string> = {
+  "Event": "calendar.event", "Deadline": "calendar.deadline", "Journal": "calendar.journal", "Free/busy": "calendar.freebusy",
+  "Active": "calendar.active", "Completed": "calendar.completed", "Cancelled": "calendar.cancelled",
+  "Manual": "calendar.manual", "Imported": "calendar.imported", "Calculated": "calendar.calculated",
+};
+const calendarFields = new Set(defaults.find(object => object.id === "calendarEntries")?.fields.filter(field => field.options.length) ?? []);
 export function backOfficeOptionLabel(field: BackOfficeField, value: string): string {
   const baseline = defaultFields.find(item => item.id === field.id && item.type === field.type &&
     shippedFieldLabel(field, item) && item.options.length === field.options.length && item.options.every((option, index) => option === field.options[index]));
-  const key = baseline && optionTranslationKeys[value];
+  const key = baseline && (calendarFields.has(baseline) ? calendarOptionKeys[value] : optionTranslationKeys[value]);
   return key ? t(key) : value;
 }
 
