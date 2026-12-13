@@ -431,6 +431,19 @@ describe("Back Office imports and synchronization", () => {
     expect(imported[0].sourceId).toBe("42");
     expect(store.records("local", owner)).toHaveLength(1);
   });
+  test("a row is checked against the type's names and links an accessible active record by id", async () => {
+    const store = await database(), client = add(store, "clients", "Client");
+    const gone = add(store, "clients", "Gone");
+    store.saveRecord("local", owner, { id: gone.id, objectId: "clients", revision: gone.revision, values: {}, archived: true });
+    add(store, "matters", "CASE");
+    const plan = previewImport(store, "local", owner, "matters", `name,client\ncase,${client.id}\nOther,${gone.id}\nThird,${crypto.randomUUID()}`, { name: "name", clients: "client" });
+    expect(plan.rows.map(row => [row.warning ?? null, row.error ?? null])).toEqual([
+      ["A record has the same name. It will stay separate unless you link its source ID first.", null],
+      [null, "Use an accessible record ID or source:source-ID for Clients."],
+      [null, "Use an accessible record ID or source:source-ID for Clients."],
+    ]);
+    expect(plan.rows[0].values.clients).toEqual([client.id]);
+  });
   test("a changed record invalidates the reviewed CSV plan", async () => {
     const store = await database();
     const plan = previewImport(store, "local", owner, "people", "name\nMara", {

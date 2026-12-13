@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { openSqlite } from "../runtime-db.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { BackOfficeStore } from "./store.js";
-import { queryBackOfficeRecords, readableRecordsOf } from "./record-query.js";
+import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
 import { allPages, generateDirectory, randomQuery, referenceQuery, seeded, QUERY_USERS } from "./record-query.test-support.js";
 import { backOfficeQueryError, BackOfficeRecordQuerySchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeRecordQueryInput, type BackOfficeSharing } from "./schema.js";
 
@@ -163,6 +163,12 @@ test("a paged walk of a type gives what store.records gives, in its order, and b
         for (const objectId of ["matters", "probes", "timeEntries", "invoices", "projectLinks", "nothing"]) for (const archived of [false, true]) {
           const all = held.records(scope, actor, objectId, archived);
           expect([...readableRecordsOf(held, scope, actor, objectId, { archived })]).toEqual(all);
+          // By id: what the whole directory lists of them, in its order.
+          const named = records.filter((_, index) => index % 3 === 0).map(record => record.id).concat("missing");
+          const directory = [...held.records(scope, actor), ...archived ? held.model(scope).objects.flatMap(object => held.records(scope, actor, object.id, true)) : []];
+          expect(readableRecordsById(held, scope, actor, named, { archived }).map(record => record.id).sort())
+            .toEqual(directory.filter(record => named.includes(record.id)).map(record => record.id).sort());
+          if (!archived) expect(readableRecordsById(held, scope, actor, named)).toEqual(held.records(scope, actor).filter(record => named.includes(record.id)));
           const targets = held.records(scope, actor, "matters").slice(0, 3).map(record => record.id).concat("missing");
           expect([...readableRecordsOf(held, scope, actor, objectId, { archived, links: { fieldId: "matter", targets } })])
             .toEqual(all.filter(record => [record.values.matter].flat().some(id => typeof id === "string" && targets.includes(id))));
