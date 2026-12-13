@@ -36,7 +36,7 @@ const store = new BackOfficeStore(await openSqlite(":memory:"));
 const actor = { userId: "owner", model: true, edit: true, finance: true };
 const day = "2026-11-17";
 const clients: BackOfficeRecord[] = [], matters: BackOfficeRecord[] = [];
-for (let index = 0; index < 120; index++) {
+for (let index = 0; index < 300; index++) {
   const client = store.saveRecord("local", actor, { objectId: "clients", revision: 0, values: { name: `Client ${index}` } });
   clients.push(client);
   matters.push(store.saveRecord("local", actor, { objectId: "matters", revision: 0, values: { name: `Matter ${index}`, clients: [client.id] } }));
@@ -90,7 +90,7 @@ try {
   assert.ok(text().includes("Matter 0"), text().slice(-600));
   onlyPagedReads(from, "Back Office");
 
-  // A project's record picker: the chosen matter by id, the first page of the others, search as you type (beyond the first page).
+  // A project's record picker: the chosen matter by id, the first page of the others, search as you type: several words, all sharing "Matter", found beyond the first pages.
   from = reads.length;
   const field = { id: "matter", label: "Matters", type: "backoffice" as const, objectId: "matters", multiple: true, value: { directoryId: "local:fixture", recordIds: [matters[0].id] } };
   await render("/workspace/ws/project", <ProjectProperties client={client} fields={[field]} onSave={async () => {}} />);
@@ -102,10 +102,10 @@ try {
   assert.ok(search, text().slice(-600));
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set; assert.ok(setter);
-    search.focus(); setter.call(search, "117"); search.dispatchEvent(new window.Event("input", { bubbles: true }));
+    search.focus(); setter.call(search, "Matter 287"); search.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
   for (const ms of [300, 20, 20]) await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
-  assert.ok([...document.querySelectorAll('[role="option"]')].some(option => option.textContent?.includes("Matter 117")), text().slice(-600));
+  assert.ok([...document.querySelectorAll('[role="option"]')].some(option => option.textContent?.includes("Matter 287")), text().slice(-600));
   onlyPagedReads(from, "The record picker");
 
   // The time sheet: the day's time entries by query, never all of them.

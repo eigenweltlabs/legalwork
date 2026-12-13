@@ -9,9 +9,9 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { matterPickerOptions, matterQueryTerm } from "../workspace/matter-picker-options";
+import { matterPickerOptions } from "../workspace/matter-picker-options";
 import { useProjectBackOffice } from "../workspace/project-record-field";
-import { useDebounced, useRecordPages, useRecordsById } from "../back-office/record-pages";
+import { useDebounced, useRecordsById, useSearchedRecords } from "../back-office/record-pages";
 
 /** Names the Back Office client, or the matter, a folder belongs to: one of them, so choosing one replaces the other. */
 export function FolderLinkDialog(props: {
@@ -30,7 +30,7 @@ export function FolderLinkDialog(props: {
   const [error, setError] = useState("");
   // The first page of clients or matters, searched as you type (a matter's clients come with it, by title).
   const searched = useDebounced(query.trim());
-  const found = useRecordPages(directory.source, { objectId: props.kind, query: clientsOnly ? searched : matterQueryTerm(searched) });
+  const found = useSearchedRecords(directory.source, { objectId: props.kind, query: searched }, !clientsOnly);
   const clients = clientsOnly ? found.rows : [];
   const matters = clientsOnly ? [] : matterPickerOptions(found.rows, searched, [], found.linked);
   const record = picked;

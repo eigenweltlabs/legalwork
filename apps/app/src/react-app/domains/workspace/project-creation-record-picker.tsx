@@ -12,9 +12,9 @@ import { displayBackOfficeObject } from "../back-office/labels";
 import { BackOfficeTheme } from "../back-office/twenty-controls";
 import { ObjectIcon } from "../back-office/object-icon";
 import { ProjectRecordScope, projectReferenceObjects } from "./project-record-field";
-import { pageRecords, useDebounced, useRecordPages, useRecordsById, type RecordSource } from "../back-office/record-pages";
+import { pageRecords, useDebounced, useRecordsById, useSearchedRecords, type RecordSource } from "../back-office/record-pages";
 import { projectQuickActionLabel } from "./project-connections";
-import { matterPickerOptions, matterQueryTerm, recentMatterIds, rememberMatter } from "./matter-picker-options";
+import { matterPickerOptions, recentMatterIds, rememberMatter } from "./matter-picker-options";
 
 export function ProjectCreationRecordPicker({ client, source, field, disabled, onChange, onCreatingChange }: {
   client: LegalworkServerClient | null;
@@ -39,7 +39,7 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, o
   const isMatter = field.objectId === "matters";
   // The first page of the type, searched as you type (and only what the field's rules allow); the chosen and recent ones by id.
   const searched = useDebounced(query.trim()), rules = field.filters?.conditions.length ? field.filters : null;
-  const found = useRecordPages(open ? source : undefined, { objectId: field.objectId, query: isMatter ? matterQueryTerm(searched) : searched, ...rules ? { filterCriteria: rules } : {} });
+  const found = useSearchedRecords(open ? source : undefined, { objectId: field.objectId, query: searched, ...rules ? { filterCriteria: rules } : {} }, isMatter);
   const chosen = pageRecords(useRecordsById(currentDirectory ? source : undefined, field.objectId, selected).data);
   const recentPage = useRecordsById(open && isMatter && !searched ? source : undefined, "matters", recent.scope === scope ? recent.ids : []).data;
   const records = [...new Map([...searched ? [] : recentPage?.records ?? [], ...found.rows].map(record => [record.id, record])).values()];

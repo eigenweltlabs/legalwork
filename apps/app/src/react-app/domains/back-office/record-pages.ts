@@ -67,6 +67,21 @@ export function useRecordPages(source: RecordSource | undefined, input: RecordQu
   };
 }
 
+/** The records a picker's search finds, with the titles they link to; `words`: every word matched (queryAllWords), else the search as one term. */
+export function useSearchedRecords(source: RecordSource | undefined, input: RecordQueryInput, words = true) {
+  const query = useQuery({
+    queryKey: [...recordsPrefix(source ?? unused), "words", input, words],
+    enabled: Boolean(source),
+    placeholderData: keepPreviousData,
+    queryFn: ({ signal }) => words ? queryAllWords(source ?? unused, input, signal) : queryRecords(source ?? unused, input, signal),
+  });
+  return {
+    rows: useMemo(() => query.data?.records ?? [], [query.data]),
+    linked: useMemo(() => query.data?.links.map(linkRecord) ?? [], [query.data]),
+    pending: query.isPending && Boolean(source),
+  };
+}
+
 /** These records of a type (with their links), the first 1000. */
 export function recordsByIdOptions(source: RecordSource | undefined, objectId: string | undefined, ids: readonly string[], archived = false) {
   const wanted = [...new Set(ids)].filter(id => z.string().uuid().safeParse(id).success).sort().slice(0, 1000);
@@ -91,6 +106,36 @@ export async function allRecordPages(source: RecordSource, input: RecordQueryInp
     all.total = page.total;
     cursor = page.nextCursor;
   } while (cursor && all.records.length < most);
+  return all;
+}
+
+/**
+ * A search of several words: the record query is asked for the longest word (its search is one term), and each
+ * record must hold every word in its values or the titles of what it links to (a matter: its clients). When fewer
+ * than a page match, further pages are read (at most 10), so a record is not missed because many share that word.
+ */
+export async function queryAllWords(source: RecordSource, input: RecordQueryInput, signal?: AbortSignal): Promise<BackOfficeRecordPage> {
+  const words = (input.query ?? "").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const term = words.reduce((longest, word) => word.length > longest.length ? word : longest, "");
+  if (words.length < 2) return queryRecords(source, { ...input, query: term }, signal);
+  const all: BackOfficeRecordPage = { records: [], restricted: [], links: [], total: 0, nextCursor: null };
+  const limit = input.limit ?? 50;
+  let cursor: string | null = null, matched = 0;
+  for (let page = 0; page < 10; page++) {
+    const next = await queryRecords(source, { ...input, query: term, cursor }, signal);
+    all.records.push(...next.records);
+    all.restricted.push(...next.restricted);
+    all.links.push(...next.links);
+    all.total = next.total;
+    const titles = new Map(all.links.map(link => [link.id, link.title]));
+    matched += next.records.filter(record => {
+      const text = Object.values(record.values).flatMap(value => typeof value === "string" ? [value, titles.get(value) ?? ""]
+        : Array.isArray(value) ? value.flatMap(item => typeof item === "string" ? [item, titles.get(item) ?? ""] : []) : []).join(" ").toLocaleLowerCase();
+      return words.every(word => text.includes(word));
+    }).length;
+    cursor = next.nextCursor;
+    if (!cursor || matched >= limit) break;
+  }
   return all;
 }
 

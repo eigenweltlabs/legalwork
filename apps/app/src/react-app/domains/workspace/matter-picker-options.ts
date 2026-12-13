@@ -19,9 +19,6 @@ export function rememberMatter(scope: string, id: string) {
   catch { /* Selection still works when local preferences cannot be saved. */ }
 }
 
-/** What a matter search asks the record query: its longest word (the words are then matched across name, clients and reference here). */
-export const matterQueryTerm = (query: string) => query.trim().split(/\s+/).reduce((longest, word) => word.length > longest.length ? word : longest, "");
-
 export function matterPickerOptions(records: BackOfficeRecord[], query: string, recentIds: string[], clientRecords = records) {
   const clients = new Map(clientRecords.filter(record => record.objectId === "clients" && !record.archivedAt).map(record => [record.id, record]));
   const recent = new Map(recentIds.map((id, index) => [id, index]));

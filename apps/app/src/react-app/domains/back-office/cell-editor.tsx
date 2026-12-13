@@ -8,7 +8,7 @@ import { cellInputText, parseCellInput } from "./cell-input";
 import { FileCellEditor } from "./record-files";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { keepPreviousData, useQueries } from "@tanstack/react-query";
-import { linkRecord, queryRecords, recordsPrefix, useDebounced, useRecordSource, useRecordsById, type RecordSource } from "./record-pages";
+import { linkRecord, queryAllWords, queryRecords, recordsPrefix, useDebounced, useRecordSource, useRecordsById, type RecordSource } from "./record-pages";
 import { toast } from "@/components/ui/sonner";
 import { Plus, X } from "lucide-react";
 import { DatePicker } from "twenty-ui/components/input";
@@ -24,7 +24,6 @@ import { DirectorySelect } from "./twenty-controls";
 import { LocalCreationScope, useRecordCreation } from "./record-creation-context";
 import { creatableRecordObject, relationPickerOptions } from "./record-creation-values";
 import { useRestrictedLinks } from "./record-values";
-import { matterQueryTerm } from "../workspace/matter-picker-options";
 import { RecordCreateForm } from "./record-create-form";
 import { displayBackOfficeObject, backOfficeOptionLabel } from "./labels";
 import { matchesProjectReferenceFilters, type ProjectReferenceFilters } from "@legalwork/types/workspace";
@@ -72,8 +71,9 @@ function QueriedChoices({ source, ...props }: CellEditorProps & { source: Record
   // A project's matter picker matches each word across name, clients and reference (matterPickerOptions).
   const matterSearch = props.field.target === "matters" && Boolean(props.projectScope);
   const choices = useQueries({ queries: types.map(objectId => {
-    const input = { objectId, query: matterSearch ? matterQueryTerm(searched) : searched, limit: types.length > 1 ? 10 : 50, ...rules ? { filterCriteria: rules } : {} };
-    return { queryKey: [...recordsPrefix(source), "choices", input], queryFn: ({ signal }: { signal: AbortSignal }) => queryRecords(source, input, signal), placeholderData: keepPreviousData };
+    const input = { objectId, query: searched, limit: types.length > 1 ? 10 : 50, ...rules ? { filterCriteria: rules } : {} };
+    return { queryKey: [...recordsPrefix(source), "choices", input, matterSearch],
+      queryFn: ({ signal }: { signal: AbortSignal }) => matterSearch ? queryAllWords(source, input, signal) : queryRecords(source, input, signal), placeholderData: keepPreviousData };
   }) });
   const selected = Array.isArray(props.value) ? props.value.filter(item => typeof item === "string") : typeof props.value === "string" ? [props.value] : [];
   const chosen = useRecordsById(source, types.length === 1 ? types[0] : undefined, selected);
