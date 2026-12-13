@@ -223,16 +223,17 @@ export function registerBackOfficeRoutes(options: {
       views: store.views(scope),
       sync: store.syncState(scope, actor),
     };
-    if (ctx.url.searchParams.get("schema") === "1") return metadata;
+    const archivedObject = ctx.url.searchParams.get("archivedObject") || undefined;
+    // This computer's records not at the firm yet (first sync), of one type: the app shows them beside the firm's.
+    const localObject = access.app ? null : ctx.url.searchParams.get("pendingLocalObject");
+    const local = localObject && (!archivedObject || archivedObject === localObject) && metadata.firstSync && (metadata.firstSync.unassigned || metadata.firstSync.waiting)
+      ? localDirectoryRows(store, scope, actor, localObject, Boolean(archivedObject)) : {};
+    if (ctx.url.searchParams.get("schema") === "1") return { ...metadata, ...local };
     // An app reads records object by object, never the whole directory.
     if (access.app) throw appRefused("Apps read the records of one object at a time.");
-    const archivedObject = ctx.url.searchParams.get("archivedObject") || undefined;
     // The whole directory, for the app's screens as they load it today: goes away at the end of
     // step 6, when they read POST /query (docs/back-office.md, "Record query").
     const records = store.records(scope, actor, archivedObject, Boolean(archivedObject));
-    const localObject = ctx.url.searchParams.get("pendingLocalObject");
-    const local = localObject && (!archivedObject || archivedObject === localObject) && metadata.firstSync && (metadata.firstSync.unassigned || metadata.firstSync.waiting)
-      ? localDirectoryRows(store, scope, actor, localObject, Boolean(archivedObject)) : {};
     const restricted = restrictedLinks(store, scope, actor, records);
     if (ctx.url.searchParams.get("manifest") !== "1") return { ...metadata, ...local, restricted, records };
     const index = records.map(record => [record.id, recordDigest(record)]);
