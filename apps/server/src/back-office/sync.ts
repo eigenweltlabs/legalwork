@@ -205,12 +205,16 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           if (containers) {
             pulled ||= containers.changed;
             const { snapshot } = containers;
-            if (!containers.changed && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields) break;
+            if (!containers.changed && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields &&
+                !!containers.containers.billingOnline === store.billingOnline(scope)) break;
             // From before what this computer holds (a restored backup, another copy): as under protocol 1,
             // nothing it lacks is deleted here, and newer versions go back to it.
             if (containers.behind) store.startRebase(scope);
+            const online = store.billingOnline(scope);
             const replicaId = store.receive(scope, snapshot, actor, undefined, false, inbox, containers.containers);
             if (replicaId) actor = { ...actor, replicaId };
+            // Billing read online starts once no billing change waits, and ends with a page without it; the core is read again then.
+            if (containers.containers.billingOnline ? store.takeBillingOnline(scope, actor) : online) { more = true; scheduleBackOfficeSync(config); }
             accepted ||= snapshot.accepted.length > 0;
             conflicted ||= snapshot.conflicts.length > 0;
             if (snapshot.conflicts.length || snapshot.accepted.length < chunk.length) break;
@@ -223,12 +227,14 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           }, signal);
           const snapshot=result.snapshot;
           if (result.more) { more = true; scheduleBackOfficeSync(config); }
-          if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields) break;
+          if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields && !store.billingOnline(scope)) break;
           // A whole listing from before what this computer holds: the server went back (a restored
           // backup). Nothing it lacks is deleted here, and newer versions go back to it.
           if (store.isBehind(scope, snapshot.cursor, result.incremental)) store.startRebase(scope);
           if (!result.position) snapshot.records.forEach(translate);
+          const online = store.billingOnline(scope);
           const replicaId=store.receive(scope,snapshot,actor,result.position,result.incremental,result.position ? inbox : undefined);
+          if (online) { more = true; scheduleBackOfficeSync(config); }
           if (replicaId) actor={...actor,replicaId};
           accepted ||= snapshot.accepted.length>0;
           conflicted ||= snapshot.conflicts.length>0;

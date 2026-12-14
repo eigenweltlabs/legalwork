@@ -5,7 +5,7 @@ import type { BackOfficeRecord } from "../back-office/schema.js";
 import { readableRecordsOf } from "../back-office/record-query.js";
 import { backOfficeStore } from "../back-office/store.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
-import { timeMemberContactId } from "../back-office/time-member-identity.js";
+import { ownTimeEntry } from "../back-office/time-member-identity.js";
 import { commandTimesheet } from "../back-office/timesheet.js";
 import { legacyServiceDate } from "../back-office/timesheet-data.js";
 import { readPlatformTimesheet } from "../back-office/timesheet-platform.js";
@@ -18,8 +18,7 @@ type Access = Awaited<ReturnType<typeof backOfficeAccess>>;
 type EntryChange = Extract<z.infer<typeof chatWorkdayAction>, { action: "update_entry" | "remove_entry" }>;
 
 function ownRecord(access: Access, record: BackOfficeRecord) {
-  const contact = record.values.timekeeper;
-  return contact ? contact === timeMemberContactId(access.scope, access.actor.userId) : record.ownerId === access.actor.userId;
+  return ownTimeEntry(access.scope, access.actor.userId, record);
 }
 
 function openRecord(record: BackOfficeRecord) {

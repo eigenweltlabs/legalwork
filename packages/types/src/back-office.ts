@@ -1407,6 +1407,8 @@ export const BackOfficeContainerSyncSchema = z.object({
   protocol: z.literal(BACK_OFFICE_CONTAINER_PROTOCOL),
   orderedListFields: z.literal(true).optional(),
   readOnlyFieldPreviews: z.literal(true).optional(),
+  /** Billing is read online (POST /api/back-office/query): `core` leaves out billing but the caller's own time entries. */
+  billingOnline: z.literal(true).optional(),
   cursor: z.number().int().nonnegative().optional(),
   held: BackOfficeHeldSchema,
   changes: z.array(BackOfficeChangeSchema).max(100),
@@ -1425,6 +1427,12 @@ export const BackOfficeContainerPageSchema = z.object({
   protocol: z.literal(BACK_OFFICE_CONTAINER_PROTOCOL),
   nativeLinks: z.boolean().optional(),
   orderedListFields: z.boolean().optional(),
+  /**
+   * `true`: the request's `billingOnline` is honoured. Invoices, billing items, fee agreements and the
+   * time entries whose worker is another are not sent; one of them the caller reads as a record that
+   * changed since the position is in `removed` (a time entry that stopped being the caller's own too).
+   */
+  billingOnline: z.boolean().optional(),
   model: BackOfficeModelSchema,
   views: z.array(BackOfficeViewSchema),
   held: BackOfficeHeldSchema,

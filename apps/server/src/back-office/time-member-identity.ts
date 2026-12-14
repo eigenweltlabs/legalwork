@@ -15,3 +15,9 @@ export function timeMemberUserId(scope: string, contact: BackOfficeRecord | null
   const userId = contact.sourceId.slice(prefix.length);
   if (userId && userId.length <= 200 && contact.id === timeMemberContactId(scope, userId)) return userId;
 }
+
+/** A time entry of this member: its timekeeper is the member's contact, or without one, the member made it. */
+export function ownTimeEntry(scope: string, userId: string, record: BackOfficeRecord) {
+  const contact = record.values.timekeeper;
+  return contact ? contact === timeMemberContactId(scope, userId) : record.ownerId === userId;
+}
