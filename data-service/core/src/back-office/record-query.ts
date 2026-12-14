@@ -62,7 +62,7 @@ const isStoredValue = (value: unknown): value is BackOfficeValue => value !== un
 
 /**
  * The candidates among a firm's index rows in `scope`, with who may read them as far as their
- * own index rows tell (the firm's actor reads billing): candidates leave out records only a
+ * own index rows tell: candidates leave out billing a member without finance may not read (billingReadable), records only a
  * follower could read that do not follow, and the firm's internal types; `decided` are
  * readable for sure: a direct entry, no matter (or one read the same way), and for a time entry
  * its project (its time state's, else its values') one of `projectIds` or none (migrations/0015; a time entry without a
@@ -71,7 +71,7 @@ const isStoredValue = (value: unknown): value is BackOfficeValue => value !== un
  * runs once per row, as a probe of the record's access rows (a scalar subquery: Postgres
  * neither hashes nor repeats it), so a scope costs what its rows cost.
  */
-function readable(caller: DataCaller, projectIds: ReadonlySet<string>, scope: SQL, { columns = sql``, record = false, filters = [] }: { columns?: SQL; record?: boolean; filters?: SQL[] } = {}) {
+function readable(caller: DataCaller, actor: BackOfficeActor, projectIds: ReadonlySet<string>, scope: SQL, { columns = sql``, record = false, filters = [] }: { columns?: SQL; record?: boolean; filters?: SQL[] } = {}) {
   const direct = (alias: string) => sql`(${sql.raw(alias)}.owner_id = ${caller.userId} OR (SELECT 1 FROM back_office_record_access a
     WHERE a.org_id = ${sql.raw(alias)}.org_id AND a.record_id = ${sql.raw(alias)}.record_id AND (a.kind = 'firm' OR a.kind = 'user' AND a.principal_id = ${caller.userId}) LIMIT 1) IS NOT NULL)`;
   const parent = sql`(SELECT 1 FROM back_office_record_index p WHERE p.org_id = i.org_id AND p.record_id = i.parent_id AND ${direct("p")} AND p.matter IS NULL LIMIT 1) IS NOT NULL`;
@@ -84,8 +84,11 @@ function readable(caller: DataCaller, projectIds: ReadonlySet<string>, scope: SQ
         CASE WHEN i.matter ~ ${UUID} THEN i.matter::uuid END AS parent_id
       FROM back_office_record_index i WHERE ${scope} OFFSET 0) i
     ${record ? sql`JOIN back_office_records r ON r.org_id = i.org_id AND r.id = i.record_id` : sql``}
-    WHERE ${sql.join([sql`i.object_id NOT IN (${INTERNAL}) AND (i.direct OR i.follows)`, ...filters], sql` AND `)}`;
+    WHERE ${sql.join([sql`i.object_id NOT IN (${INTERNAL}) AND (i.direct OR i.follows)`, ...actor.finance ? [] : [billing(caller)], ...filters], sql` AND `)}`;
 }
+
+/** What a member without finance reads of billing (billingReadable in the contract): none of it but their own time entries. */
+const billing = (caller: DataCaller) => sql`i.object_id NOT IN ('invoices', 'billingItems', 'feeAgreements') AND (i.object_id <> 'timeEntries' OR i.owner_id = ${caller.userId})`;
 
 /** An index date (timestamptz) as the record's ISO string compares; none as no date. */
 const indexDate = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
@@ -118,7 +121,7 @@ function sqlCondition(field: BackOfficeField, condition: BackOfficeFilterConditi
 async function readableRecords(tx: Tx, caller: DataCaller, actor: BackOfficeActor, model: BackOfficeModel, projectIds: ReadonlySet<string>, ids: Iterable<string>) {
   const found = new Map<string, BackOfficeRecord>(), all = [...new Set(ids)].filter(id => new RegExp(UUID).test(id));
   for (let start = 0; start < all.length; start += BATCH) {
-    const rows = await tx.execute(readable(caller, projectIds, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(all.slice(start, start + BATCH))}::uuid[])`,
+    const rows = await tx.execute(readable(caller, actor, projectIds, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(all.slice(start, start + BATCH))}::uuid[])`,
       { columns: sql`, ${recordData("r")} AS data`, record: true }));
     const undecided: BackOfficeRecord[] = [];
     for (const row of rows.rows) {
@@ -155,7 +158,8 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   const model = BackOfficeModelSchema.parse(root.model);
   if (upgradeBackOfficeModel(model) !== model || !(await verifyDirectoryRead(tx, caller.orgId))) return null;
   const object = model.objects.find(item => item.id === query.objectId && !item.archived);
-  if (!object || object.id === "projectLinks" || isInternalBillingObject(object.id)) throw new IntakeError(403, "forbidden", "This record type is unavailable.");
+  if (!object || object.id === "projectLinks" || isInternalBillingObject(object.id) || !actor.finance && ["invoices", "billingItems", "feeAgreements"].includes(object.id))
+    throw new IntakeError(403, "forbidden", "This record type is unavailable.");
   const error = backOfficeQueryError(object, query, actor.finance);
   if (error) throw new IntakeError(400, "invalid_request", error);
   const fingerprint = createHash("sha256").update(backOfficeQueryFingerprint(query, [caller.orgId, caller.userId], model.revision)).digest("base64url");
@@ -191,7 +195,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
     // A decided record's name from the index, as readableBackOfficeRecord would leave it; the others as the firm serves them.
     const ids = wanted.filter(id => new RegExp(UUID).test(id)), undecided: string[] = [];
     for (let start = 0; start < ids.length; start += BATCH) {
-      const rows = await tx.execute(readable(caller, projectIds, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(ids.slice(start, start + BATCH))}::uuid[])`,
+      const rows = await tx.execute(readable(caller, actor, projectIds, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(ids.slice(start, start + BATCH))}::uuid[])`,
         { columns: sql`, i.object_id, i.owner_id, i.archived_at IS NOT NULL AS archived, i.name_value` }));
       for (const row of rows.rows) {
         const id = String(row.id), objectId = String(row.object_id);
@@ -224,7 +228,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   // the rows the firm decides as it serves them.
   const value = (fieldId: string) => sql`r.data->'values'->${fieldId}::text`;
   const record = filters.length > 0 || !everything && (sortField.id !== "name" || query.groupField !== null);
-  const rows = (await tx.execute(readable(caller, projectIds, scope, { record, filters,
+  const rows = (await tx.execute(readable(caller, actor, projectIds, scope, { record, filters,
     columns: sql`, i.created_at AS createdv, i.updated_at AS updatedv${everything ? sql`` : sql`, ${sortField.id === "name" ? sql`i.name_value` : value(sortField.id)} AS sortv, ${query.groupField ? value(query.groupField) : sql`NULL`} AS groupv`}` }))).rows
     .filter(row => !dates.length || backOfficeRecordDatesMatch(dates, { createdAt: indexDate(row.createdv), updatedAt: indexDate(row.updatedv) }));
   const decided: { id: string; values: Record<string, BackOfficeValue> }[] = [], read: string[] = [];

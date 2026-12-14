@@ -66,7 +66,7 @@ import {
 import { getOrgPolicy } from "../org-policy/service.ts";
 import { projectVisible } from "../projects/access.ts";
 import { touchFollowingProjects, withProjectSharing } from "../projects/record-sharing.ts";
-import { recordSync } from "./policy.ts";
+import { billingMember, recordSync } from "./policy.ts";
 import { matterProjectId } from "./matter-projects.ts";
 import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
 import { backfillCalendar } from "./calendar-records.ts";
@@ -93,13 +93,14 @@ export async function directoryActor(
       "not_entitled",
       "Back Office sharing requires an active subscription.",
     );
-  if (recordSync((await getOrgPolicy(caller.orgId)).entries, true).backOffice !== "on")
+  const { entries } = await getOrgPolicy(caller.orgId);
+  if (recordSync(entries, true).backOffice !== "on")
     throw new IntakeError(
       403,
       "forbidden",
       "The platform administrator must enable Back Office sharing.",
     );
-  return { userId: caller.userId, model: true, edit: true, finance: true };
+  return { userId: caller.userId, model: true, edit: true, finance: billingMember(entries, caller.userId, caller.orgRole === "org:admin") };
 }
 function requirePermission(
   condition: boolean,

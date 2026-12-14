@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ORG_POLICY_SCHEMA_VERSION, type OrgPolicySnapshot } from "../../../contract/index.ts";
-import { backOfficeMemberPolicy, recordSync } from "../../../back-office/policy.ts";
+import { backOfficeMemberPolicy, billingMember, recordSync } from "../../../back-office/policy.ts";
 import { getOrgPolicy } from "../../../org-policy/service.ts";
 import { withTenantRequest, policyMember } from "../../../host/index.ts";
 import { policyError, policyHeaders, policyResponse } from "../../../org-policy/wire.ts";
@@ -37,7 +37,8 @@ async function GETWithDatabase(req: Request) {
       revision: policy.revision,
       role: caller.isAdmin ? "admin" : "member",
       updatedAt: policy.updatedAt?.toISOString() ?? null,
-      entries: { ...entries, "backOffice.sync": { mode: "enforced", value: backOfficeMemberPolicy(sync.backOffice === "on", caller.userId) } },
+      entries: { ...entries, "backOffice.sync": { mode: "enforced", value: backOfficeMemberPolicy(sync.backOffice === "on", caller.userId,
+        billingMember(policy.entries, caller.userId, caller.isAdmin)) } },
       recordSync: sync,
     };
     // The response now depends on the member, even at the same firm revision.

@@ -216,6 +216,11 @@ export const orgPolicyDefinitions = {
     enabled: z.boolean(), modelEditors: z.array(z.string().min(1)).default([]),
     directoryEditors: z.array(z.string().min(1)).default([]), billingMembers: z.array(z.string().min(1)).default([]),
   }) },
+  /**
+   * Who has finance at the firm (reads billing): its admins and these members. Unset: every member.
+   * A `backOffice.` key: each change is signed as a permission change (migrations/0007).
+   */
+  "backOffice.billing": { section: "sharing", scope: "server", modes: enforced, schema: z.strictObject({ members: z.array(z.string().min(1).max(200)).max(1000) }) },
   "sharing.projects": { section: "sharing", scope: "server", modes: enforced, schema: z.strictObject({ allow: z.boolean() }) },
   /**
    * Whether the firm's records (Back Office records and projects) are stored
