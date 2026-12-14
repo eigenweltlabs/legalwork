@@ -1,4 +1,5 @@
-import { projectFolderSchema, type ProjectFolder } from "@legalwork/types/workspace";
+import type { ProjectFolder } from "@legalwork/types/workspace";
+import { projectFolderSchema } from "./project-schema.js";
 
 import {
   BackOfficeChangeSchema,
