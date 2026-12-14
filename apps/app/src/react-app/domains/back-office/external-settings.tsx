@@ -245,7 +245,9 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
           { plural: shown.plural, system: source.system })}</p>
           <p className={status?.problem ? "bo-error" : "bo-muted"} role="status">
             {status?.problem
-              ? `${status.problem.reason === "removals_held" ? t("back_office.external.held", { count: held, name: named(held), system: source.system }) : externalProblemText(status.problem.reason, source.runner)} ${t("back_office.external.since", { time: time(status.problem.at) })}`
+              ? `${status.problem.reason === "removals_held" ? [t("back_office.external.held", { count: held, name: named(held), system: source.system }),
+                // In a firm's directory, a member who is not an administrator learns who can remove them.
+                ...(team && !data.canChange ? [t("back_office.external.held_admin", { count: held })] : [])].join(" ") : externalProblemText(status.problem.reason, source.runner)} ${t("back_office.external.since", { time: time(status.problem.at) })}`
               : status?.passActive ? t("back_office.external.updating")
               : status?.lastUpdatedAt ? t("back_office.external.status", { time: time(status.lastUpdatedAt), count: status.count, name: named(status.count) })
               : status ? t("back_office.external.not_updated") : null}

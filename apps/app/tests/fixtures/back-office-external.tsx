@@ -176,6 +176,7 @@ try {
   // Held removals: named, confirmed with what happens to them.
   await status({ heldRemovals: 3, heldPass: 7, problem: { reason: "removals_held", at } });
   assert.ok(text().includes("3 matters are no longer in Kanzleisystem. Nothing was removed."), text());
+  assert.ok(!text().includes("A firm administrator who can open"), "an administrator has the button instead");
   await click(button("Remove 3 matters"));
   assert.ok(dialog().includes("3 matters are no longer in Kanzleisystem. They are archived in LegalWork, not deleted, and come back if Kanzleisystem lists them again."), dialog());
   // They changed meanwhile: said in the screen's words, and shown as they are now.
@@ -254,6 +255,10 @@ try {
   assert.ok(text().includes("A firm administrator connects, changes or disconnects the system."), text());
   for (const label of ["Change connection", "Disconnect", "Remove 2 matters"]) assert.ok(!buttons().includes(label), label);
   assert.ok(buttons().includes("Connect this computer") && buttons().includes("Update now"));
+  // Held removals: the member learns who can remove them; in a person's own directory nobody else is meant.
+  assert.ok(text().includes("2 matters are no longer in Kanzleisystem. Nothing was removed. A firm administrator who can open them can remove them."), text());
+  await settings(marked, false);
+  assert.ok(!text().includes("A firm administrator who can open"), text());
   // A firm's server from before: one line.
   state = { ...state, available: false };
   await settings(marked);
