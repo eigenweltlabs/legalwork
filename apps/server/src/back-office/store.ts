@@ -1523,12 +1523,14 @@ export class BackOfficeStore {
   }
   /** The clock of the switch (tests set it). */
   now = () => Date.now();
-  /** The state a complete read's echo asks for, if it may change now: none when the pages disagree, it is the state already, or the last change is younger than BILLING_SWITCH_MS. */
+  /** The state a complete read's echo asks for, if it may change now: none when the pages disagree, it is the state already, or the last change is younger than BILLING_SWITCH_MS (and not more than a minute ahead). */
   private billingSwitch(scope: string, echo: BillingEcho) {
     const bound = scope === "local" ? undefined : this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
     const binding = bound ? ReplicaBindingSchema.parse(JSON.parse(String(bound.data))) : null;
     if (!binding || echo === "mixed" || (echo === "on") === (binding.billingOnline === true)) return null;
-    if (binding.billingSwitchedAt !== undefined && this.now() - binding.billingSwitchedAt < BILLING_SWITCH_MS) return null;
+    // A change more than a minute ahead of the clock (the clock was set back) counts as old.
+    const since = binding.billingSwitchedAt === undefined ? Infinity : this.now() - binding.billingSwitchedAt;
+    if (since < BILLING_SWITCH_MS && since >= -60_000) return null;
     return { binding, online: echo === "on" };
   }
   /** Whether a read with this echo changes the state (switchBilling would). */

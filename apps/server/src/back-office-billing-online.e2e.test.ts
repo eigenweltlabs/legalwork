@@ -616,6 +616,12 @@ test("billing read online: the state changes only after a whole read whose pages
     expect(store.billingOnline("firm")).toBe(false);
     expect(held()).toEqual(all);
     expect(() => store.checkIntegrity()).not.toThrow();
+    // The clock set back: a change up to a minute ahead is young, one further ahead counts as old.
+    const switchedAt = z.object({ billingSwitchedAt: z.number() }).parse(JSON.parse(String(store.db.get("SELECT data FROM bo_replicas WHERE scope='firm'")?.data))).billingSwitchedAt;
+    clock = switchedAt - 60_000;
+    expect(store.billingSwitchDue("firm", "on")).toBe(false);
+    clock = switchedAt - 60_001;
+    expect(store.billingSwitchDue("firm", "on")).toBe(true);
   } finally {
     await closeBackOfficeStoreForTests(config);
     await closeEigenweltConnectionForTests(config);
