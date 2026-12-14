@@ -59,14 +59,16 @@ const openDrafts: CaptureState["drafts"] = {
   [uuid(6)]: { date: day, values: { workflow: true, narrative: "Draft booked in January" } },
   [uuid(7)]: { date: day, values: { workflow: true, narrative: "Draft still open" } },
 };
+const billed = entry("billed", "2026-03-10", { status: "invoiced", narrative: "Billed work" });
 const whole: TimesheetState = {
-  userId: "anna", scope: "local", canManage: true, canReview: true, policies: [], invoices: [], products: [], projects: [],
+  userId: "anna", scope: "local", canManage: true, canReview: true, policies: [], products: [], projects: [],
+  invoices: [{ id: "invoice-7", number: 7, entries: [billed], total: 150, currency: "EUR", issuedAt: "2026-03-10T12:00:00Z", clientId: "client" }],
   supportsInvoiceDrafts: true, supportsInvoiceCreation: true,
   matters: [{ id: "matter", name: "Synthetic matter", reference: "", clientIds: ["client"] }],
   clients: [{ id: "client", name: "Synthetic client", billingAddress: "Fixture Lane 1" }],
   people: [{ id: "anna", name: "Anna" }, { id: "ben", name: "Ben", canRecordTimeFor: true }],
   entries: [
-    entry("before", "2026-03-08"), entry("first", "2026-03-09", { workedMinutes: 45 }), entry("inside", day, { billableMinutes: 42 }),
+    billed, entry("before", "2026-03-08"), entry("first", "2026-03-09", { workedMinutes: 45 }), entry("inside", day, { billableMinutes: 42 }),
     entry("last", "2026-03-15", { workedMinutes: 12 }), entry("after", "2026-03-16"), entry("declined", day, { status: "declined" }),
     entry("pending", "2026-03-12", { status: "pending", authorId: "ben" }),
     entry("reviewed", day, { workerId: "ben", authorId: "ben", status: "submitted" }),
@@ -93,7 +95,7 @@ const directory: BackOfficeDirectory = {
 
 type Answer = { window?: TimesheetWindow; entries: number };
 /** old: a server without windows; refuse-*: a firm that refuses those windows; fail-bookings: the bookings read fails once. */
-type Mode = "old" | "windowed" | "refuse-bookings" | "refuse-periods" | "fail-bookings" | "fail-periods" | "echo-empty" | "echo-other";
+type Mode = "old" | "windowed" | "no-invoices" | "refuse-bookings" | "refuse-periods" | "fail-bookings" | "fail-periods" | "echo-empty" | "echo-other";
 async function run(mode: Mode) {
   const windows = mode !== "old";
   let failures = mode.startsWith("fail-") ? 1 : 0;
@@ -102,7 +104,7 @@ async function run(mode: Mode) {
   localStorage.clear();
   usePanelTabStore.setState({ sessions: {} });
   const drafts = structuredClone(openDrafts);
-  const answers: Answer[] = [];
+  const answers: Answer[] = [], registered: unknown[] = [];
   let holdPeriods = false;
   const client = {
     ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
@@ -132,6 +134,8 @@ async function run(mode: Mode) {
       if (holdPeriods && asked?.from) await new Promise(() => {});
       answers.push({ window: asked, entries: answer.entries.length });
       // A firm that takes the lists but echoes a window without them, or with other ones, answering everything.
+      // A firm that answers a read of bookings with no invoices, by the rule.
+      if (bookingsRead && mode === "no-invoices") return { ...answer, invoices: [] };
       if (bookingsRead && mode === "echo-empty") return { ...state, window: {} };
       if (bookingsRead && mode === "echo-other") return { ...state, window: { groupIds: [uuid(99)] } };
       return answer;
@@ -154,7 +158,7 @@ async function run(mode: Mode) {
   await act(async () => root.render(<QueryClientProvider client={cache}>
     <MemoryRouter initialEntries={["/time?date=" + day + "&range=week"]}><BackOfficeTheme>
       <WorkspaceHeaderTarget.Provider value={header}>
-        <TimesheetWorkspace client={client} directory={directory} page="timesheets" onSaveView={async () => {}} renderRecords={() => null} />
+        <TimesheetWorkspace client={client} directory={directory} page="timesheets" onSaveView={async () => {}} renderRecords={(_, register) => { if (register) registered.push(register.invoices); return null; }} />
       </WorkspaceHeaderTarget.Provider>
     </BackOfficeTheme></MemoryRouter>
   </QueryClientProvider>));
@@ -214,10 +218,14 @@ async function run(mode: Mode) {
   const wholeBefore = wholeReads();
   await act(async () => invoices?.click());
   await until(() => wholeReads() > wholeBefore, "opening Invoices reads the whole timesheet");
+  // The Invoices pane's register is given the whole timesheet's invoices.
+  await until(() => registered.length, "the Invoices pane lists the issued invoices");
+  for (let i = 0; i < 10; i++) await settle();
+  const invoiceView = JSON.stringify(registered.at(-1));
   await act(async () => root.unmount());
   header.remove();
   cache.clear();
-  return { week, booked, day: day_, daily, wholeBefore };
+  return { week, booked, day: day_, daily, wholeBefore, invoiceView };
 }
 
 const old = await run("old"), windowed = await run("windowed");
@@ -227,19 +235,23 @@ assert.ok(old.week.rows.some(row => row.startsWith("first:")) && old.week.rows.s
 assert.ok(!old.week.rows.some(row => /^(before|after|declined|p1|d6):/.test(row)));
 assert.ok(!old.week.values.includes("Draft booked in January"), "a draft booked on another date is not reopened");
 assert.deepEqual(windowed.booked, old.booked, "after a booking both show the same");
+assert.equal(windowed.invoiceView, old.invoiceView, "the Invoices pane shows the same");
+assert.equal(JSON.parse(old.invoiceView).length, 1, "the issued invoice is listed");
+assert.ok(old.week.rows.some(row => row.startsWith("billed:")), "the ledger shows the invoiced entry");
 assert.ok(windowed.day?.rows.some(row => row.startsWith("booked:")));
 // The daily views never read the whole timesheet: their answers hold the period's entries and the bookings asked for.
 assert.equal(windowed.wholeBefore, 0);
 const weekAnswer = windowed.daily.find(answer => answer.window?.from === "2026-03-09");
-assert.equal(weekAnswer?.entries, 6, "the week's own, pending and reviewed entries");
+assert.equal(weekAnswer?.entries, 7, "the week's own, pending and reviewed entries");
 const bookingsAnswer = windowed.daily.find(answer => answer.window?.groupIds);
 assert.equal(bookingsAnswer?.entries, 6, "the entries of the proposals and drafts booked on other dates");
-assert.ok(windowed.daily.every(answer => answer.entries <= 6), "no daily answer holds more than its period or its bookings");
+assert.ok(windowed.daily.every(answer => answer.entries <= 7), "no daily answer holds more than its period or its bookings");
 // A firm that refuses a window is read whole for that part; a failed read is retried; each shows what the whole read shows.
-for (const mode of ["refuse-bookings", "refuse-periods", "fail-bookings", "fail-periods", "echo-empty", "echo-other"] as const) {
+for (const mode of ["no-invoices", "refuse-bookings", "refuse-periods", "fail-bookings", "fail-periods", "echo-empty", "echo-other"] as const) {
   const result = await run(mode);
   assert.deepEqual(result.week, old.week, mode + ": the week shows the same");
   assert.deepEqual(result.booked, old.booked, mode + ": after a booking both show the same");
+  assert.equal(result.invoiceView, old.invoiceView, mode + ": the Invoices pane shows the same");
 }
 await window.happyDOM.abort();
 console.log("Timesheet period reads passed");
