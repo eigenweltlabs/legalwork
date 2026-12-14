@@ -234,6 +234,15 @@ try {
   assert.ok(panel().includes("The system could not be reached.") && panel().includes("<b>Erbrecht</b>"), panel());
   assert.ok(!buttons().includes("Open in Kanzleisystem"));
   assert.equal(externalLink("file:///etc/passwd"), null);
+  // A hundred rows and an unbroken value of 4,000 characters wrap and scroll inside the panel.
+  details = { system: "Kanzleisystem", fetchedAt: at, cached: false, url: null, problem: null,
+    details: Array.from({ length: 100 }, (_, index) => ({ label: `Feld ${index}`, value: index ? "kurz" : "x".repeat(4000) })) };
+  await render(<BackOfficePage client={client} />, `/back-office/matters?record=${fromSystem.id}`);
+  const values = [...document.querySelectorAll<HTMLElement>("aside.bo-detail .bo-external-details dd")];
+  assert.equal(values.length, 100);
+  assert.ok(values.every(value => value.className.includes("[overflow-wrap:anywhere]") && value.className.includes("min-w-0")), values[0]?.className);
+  assert.ok(document.querySelector(".bo-external-details")?.className.includes("overflow-y-auto"));
+  assert.equal(values[0]?.textContent?.length, 4000);
   // This computer without a key: Connect.
   details = { system: "Kanzleisystem", fetchedAt: null, cached: true, details: [], url: null, problem: "not_connected" };
   await render(<BackOfficePage client={client} />, `/back-office/matters?record=${fromSystem.id}`);

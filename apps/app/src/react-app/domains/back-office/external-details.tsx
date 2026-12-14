@@ -40,7 +40,7 @@ export function ExternalRecordDetails({ client, team, record, source }: {
   const time = useExternalTime();
   const data = details.data, link = externalLink(data?.url ?? null), system = source.system;
   return (
-    <section className="bo-property space-y-1" aria-label={t("back_office.external.details_title", { system })}>
+    <section className="bo-property min-w-0 space-y-1" aria-label={t("back_office.external.details_title", { system })}>
       <div className="flex items-center justify-between gap-2">
         <strong>{t("back_office.external.details_title", { system })}</strong>
         <Button size="sm" variant="ghost" disabled={details.isFetching} startIcon={<RefreshCw size={13} />} onClick={() => void details.refetch()}>
@@ -53,8 +53,11 @@ export function ExternalRecordDetails({ client, team, record, source }: {
           <Button size="sm" onClick={() => setConnecting(true)}>{t("back_office.external.connect")}</Button>
         </div> : data.problem === "gone" ? <p className="bo-muted">{t("back_office.external.details_gone", { system })}</p>
           : data.problem ? <p className="bo-error" role="status">{externalProblemText(data.problem)}</p> : null}
-        {data.details.length ? <dl className="bo-external-details">
-          {data.details.map((item, index) => <div key={index} className="flex gap-2"><dt className="bo-muted">{item.label}</dt><dd>{item.value}</dd></div>)}
+        {/* Up to 100 rows of up to 4,000 characters: they wrap anywhere and scroll inside the panel. */}
+        {data.details.length ? <dl className="bo-external-details grid max-h-96 min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-2 gap-y-1 overflow-y-auto">
+          {data.details.map((item, index) => <div key={index} className="contents">
+            <dt className="bo-muted min-w-0 [overflow-wrap:anywhere]">{item.label}</dt><dd className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.value}</dd>
+          </div>)}
         </dl> : data.problem ? null : <p className="bo-muted">{t("back_office.external.details_none", { system })}</p>}
         {data.fetchedAt ? <p className="bo-muted">{t("back_office.external.as_of", { time: time(data.fetchedAt) })}</p> : null}
         {link ? <Button size="sm" variant="ghost" startIcon={<ArrowUpRight size={14} />} onClick={() => void openDesktopUrl(link)}>{t("back_office.external.open_in", { system })}</Button> : null}
