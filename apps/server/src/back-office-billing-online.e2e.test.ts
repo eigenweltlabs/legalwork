@@ -10,7 +10,7 @@ import { backOfficeAccess } from "./back-office/access.js";
 import { BILLING_SWITCH_MS, backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { BackOfficeContainerSyncSchema, BackOfficeFileSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
 import { previewBackOfficePublish, syncBackOffice } from "./back-office/sync.js";
-import { forgetFirmReads } from "./back-office/firm-reads.js";
+import { firmRecordPage, forgetFirmReads } from "./back-office/firm-reads.js";
 import { projectBackOfficeReferencesOnline, projectReferenceDirectory, projectReferenceOptions, validateProjectReferences } from "./back-office/project-references.js";
 import { projectFieldSchema } from "./project-schema.js";
 import { ApiError } from "./errors.js";
@@ -149,6 +149,17 @@ test("billing read online: the held copies go but those with a change waiting, a
     expect(requests.at(-1)?.held.some(group => group.containers.includes("core"))).toBe(false);
     expect(held()).toEqual(all);
     expect(() => store.checkIntegrity()).not.toThrow();
+    // Within the 30 s a page read at the firm is reused, but never for another member signed in meanwhile.
+    const query = BackOfficeRecordQuerySchema.parse({ objectId: "invoices", ids: [invoice.id] });
+    await firmRecordPage(config, query);
+    await firmRecordPage(config, query);
+    const once = fetched.length;
+    await firmRecordPage(config, query);
+    expect(fetched.length).toBe(once);
+    await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform-2", accessTokenExpiresAt: Date.now() + 3600000,
+      account: { userId: "colleague", orgId: "firm", orgName: "Test firm", orgRole: "org:member", userName: "Colleague", userEmail: null } });
+    await firmRecordPage(config, query);
+    expect(fetched.length).toBe(once + 1);
     // Stopped and opened again: no key of the dropped file is left, and the store is whole.
     await closeBackOfficeStoreForTests(config);
     const reopened = await backOfficeStore(config);
@@ -277,6 +288,12 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(ids(await page("feeAgreements"))).toEqual([fee.id]);
     await Promise.all([page("invoices", { query: "Invoice" }), page("invoices", { query: "Invoice" })]);
     expect(queries.length - asked).toBe(1);
+    // A write here asks again within the 30 s (store.writes).
+    asked = queries.length;
+    const writer = await backOfficeAccess(config, true);
+    store.saveRecord("firm", writer.actor, { id: lease.id, objectId: "matters", revision: store.raw("firm", lease.id)?.revision ?? 0, values: { name: "Lease" } });
+    expect(ids(await page("feeAgreements"))).toEqual([fee.id]);
+    expect(queries.length - asked).toBe(1);
     // Opened by id: one request with the type, at most four without.
     asked = queries.length;
     expect(z.object({ rows: z.array(z.object({ record: z.object({ id: z.string() }) })) }).parse(await (await call(`/record-page?ids=${theirs.id}&objectId=timeEntries`)).json()).rows.map(row => row.record.id)).toEqual([theirs.id]);
@@ -386,10 +403,21 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     // Another record links to a fee agreement not held here: it is fetched for the save.
     const other = record("feeAgreements", "colleague", "Other fee");
     records.set(other.id, other);
-    expect((await send("POST", "/records", { id: lease.id, objectId: "matters", revision: lease.revision, values: { feeAgreement: other.id } })).status).toBe(200);
+    expect((await send("POST", "/records", { id: lease.id, objectId: "matters", revision: store.raw("firm", lease.id)?.revision, values: { feeAgreement: other.id } })).status).toBe(200);
     await syncBackOffice(config);
     expect(records.get(lease.id)?.values.feeAgreement).toBe(other.id);
     expect(heldHere(other.id)).toBe(false);
+    // A batch of new records linking to it: fetched and held for the batch too (holdLinkedBilling).
+    const batchId = crypto.randomUUID();
+    const batchDirectory = z.object({ directoryId: z.string() }).parse(await (await call("?schema=1")).json()).directoryId;
+    expect((await send("POST", "/records/batch", { directoryId: batchDirectory, records: [{ id: batchId, objectId: "matters", values: { name: "Batch matter", feeAgreement: other.id } }] })).status).toBe(200);
+    await syncBackOffice(config);
+    expect(records.get(batchId)?.values.feeAgreement).toBe(other.id);
+    expect((await send("POST", "/records", { id: batchId, objectId: "matters", revision: store.raw("firm", batchId)?.revision, values: {}, archived: true })).status).toBe(200);
+    await syncBackOffice(config);
+    // A copy is held only while billing is read online: the store refuses one otherwise.
+    store.holdBilling("local", { userId: "worker", model: true, edit: true, finance: true }, [{ ...other, id: crypto.randomUUID() }]);
+    expect(store.db.get("SELECT count(*) AS n FROM bo_records WHERE scope='local' AND object_id='feeAgreements'")?.n).toBe(0);
     // Offline: each of these says billing is read online; none is a 404 or a change queued blind.
     down = 503;
     forgetFirmReads();
@@ -691,7 +719,7 @@ test("billing read online: on a fresh computer the switch never answers a reques
     const online = echo && body.billingOnline === true, reset = !body.held.some(group => group.containers.includes("core"));
     const sent = (each: BackOfficeRecord) => !online || each.objectId === "matters" || each.ownerId === "worker";
     return Response.json({ protocol: 2, ...(echo ? { billingOnline: online } : {}), model, views: [], held: [{ position: "p1", containers: ["core"] }],
-      updates: [{ container: "core", reset, records: [...records.values()].filter(each => reset && sent(each)), removed: [] }],
+      updates: [{ container: "core", reset, records: [...records.values()].filter(each => (reset || body.changes.some(change => BackOfficeRecordSchema.parse(change.data).id === each.id)) && sent(each)), removed: [] }],
       more: false, cursor: 1, behind: false, accepted: body.changes.map(change => change.id), conflicts: [] });
   } });
   const oldURL = process.env.EIGENWELT_PLATFORM_URL;
@@ -717,6 +745,11 @@ test("billing read online: on a fresh computer the switch never answers a reques
     const members = await send("GET", "/billing-members");
     expect([members.status, members.body.code]).toEqual([200, undefined]);
     expect([store.billingOnline("firm"), held(invoice.id), store.replicaId("firm") !== replica]).toEqual([true, false, true]);
+    // A copy held for a request goes at the next read that agrees, and this computer's copy starts anew without it.
+    expect((await send("GET", `/records/${invoice.id}/sharing`)).status).toBe(200);
+    const holding = store.replicaId("firm");
+    await syncBackOffice(config);
+    expect([held(invoice.id), store.replicaId("firm") !== holding]).toEqual([false, true]);
     // A request that syncs itself (a time entry change waits): the round drops the invoice held for its sharing.
     expect((await send("GET", `/records/${invoice.id}/sharing`)).status).toBe(200);
     expect(held(invoice.id)).toBe(true);
