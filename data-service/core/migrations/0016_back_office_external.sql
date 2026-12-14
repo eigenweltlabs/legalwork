@@ -10,13 +10,14 @@
 --   address and `updated_by`); never returned. A source the office computers
 --   call has no row: each computer keeps its own key.
 -- * back_office_external_records: which record of ours each of their records is,
---   and which pass last saw it (`seen_pass`: the pass's number, never a clock,
---   decides what a full pass removes). A record that goes takes its row with it.
+--   which pass last saw it (`seen_pass`: the pass's number, never a clock,
+--   decides what a full pass removes), and whether a change of it waits for a
+--   pass by someone who may read it (`waiting`). A record that goes takes its
+--   row with it.
 -- * back_office_external_passes: one pass at a time per source and type, by
---   lease (`lease_until`), numbered (`number`), and what the last ones did: the
---   full pass whose removals are held (`held_pass`, `held_removals`), and whether
---   the running pass left a change undone for a record its caller cannot read
---   (`held_back`: then it moves neither watermark); for the firm runner, where
+--   lease (`lease_until`), numbered (`number`), and what the last ones did: when
+--   the last one ended (`ended_at`), the full pass whose removals are held
+--   (`held_pass`, `held_removals`); for the firm runner, where
 --   its pass is at the source (`cursor`) and which request runs it now (`slice_until`).
 --
 -- New tables only: no function, trigger or policy of an earlier migration changes.
@@ -44,6 +45,7 @@ CREATE TABLE public.back_office_external_records (
     external_id text NOT NULL,
     record_id uuid NOT NULL,
     seen_pass bigint NOT NULL,
+    waiting boolean NOT NULL DEFAULT false,
     PRIMARY KEY (org_id, source_key, object_id, external_id),
     UNIQUE (org_id, record_id),
     FOREIGN KEY (org_id, record_id) REFERENCES public.back_office_records(org_id, id) ON DELETE CASCADE
@@ -56,9 +58,9 @@ CREATE TABLE public.back_office_external_passes (
     pass_id uuid,
     number bigint NOT NULL DEFAULT 0,
     "full" boolean NOT NULL DEFAULT false,
-    held_back boolean NOT NULL DEFAULT false,
     started_at timestamp with time zone,
     lease_until timestamp with time zone,
+    ended_at timestamp with time zone,
     slice_until timestamp with time zone,
     cursor text,
     last_completed_start timestamp with time zone,
