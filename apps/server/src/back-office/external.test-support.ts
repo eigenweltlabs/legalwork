@@ -48,7 +48,7 @@ export function fakeFirm() {
   const uploads: { pass: string; items: ExternalItem[]; done: boolean }[] = [];
   const problems: { pass: string; problem: string }[] = [], removals: unknown[] = [];
   const state = { lease: null as string | null, refreshes: 2, revision: 1, details: null as unknown, detailsStatus: 200, missing: false,
-    start: { full: true, changedSince: null as string | null }, removalsChanged: false };
+    start: { full: true, changedSince: null as string | null }, removalsChanged: false, due: true, archived: null as number | null };
   const source = (key: string, objectId: string) => ({ key, objectId, system: "Kanzleisystem", runner: "computer", keySaved: false, lastUpdatedAt: null, lastFullAt: null, count: 0,
     problem: null, heldRemovals: null, passActive: Boolean(state.lease) });
   const call: FirmCall = async (method, path, body) => {
@@ -58,7 +58,7 @@ export function fakeFirm() {
     if (method === "GET" && path === "/api/back-office/external") return { sources: [] };
     if (method === "POST" && path === "/api/back-office/external/pass") {
       if (input.start) {
-        if (state.lease) return { pass: null };
+        if (state.lease || !state.due) return { pass: null };
         state.lease = crypto.randomUUID();
         return { pass: state.lease, ...state.start };
       }
@@ -77,10 +77,12 @@ export function fakeFirm() {
     if (method === "POST" && path === "/api/back-office/external/removals") {
       removals.push(input);
       if (state.removalsChanged) throw new ApiError(409, "conflict", "The records to remove changed. Look again.");
-      return { archived: Number(input.heldRemovals), source: source(String(input.key), String(input.objectId)) };
+      return { archived: state.archived ?? Number(input.heldRemovals), source: source(String(input.key), String(input.objectId)) };
     }
-    if (method === "POST" && path === "/api/back-office/external/refresh")
-      return { more: --state.refreshes > 0, source: { ...source(String(input.key), String(input.objectId)), runner: "firm" } };
+    if (method === "POST" && path === "/api/back-office/external/refresh") {
+      const answer = { source: { ...source(String(input.key), String(input.objectId)), runner: "firm" } };
+      return state.due ? { more: --state.refreshes > 0, ...answer } : { more: false, written: 0, archived: 0, restored: 0, ...answer };
+    }
     if (method === "GET" && path.startsWith("/api/back-office/external/records/")) {
       if (state.detailsStatus === 200) return state.details;
       throw new ApiError(state.detailsStatus, "external_unreachable", "No.", { reason: "unreachable" });

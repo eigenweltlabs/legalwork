@@ -467,6 +467,8 @@ export const EXTERNAL_PROBLEM_TEXT: Record<ExternalProblem, string> = {
   timeout: "The system took too long to answer.",
   removals_held: "Many records are no longer in the other system. Nothing was removed.",
 };
+/** The firm's own text for an address its server does not call. */
+export const EXTERNAL_FIRM_ADDRESS_TEXT = "Your firm's server calls only public https:// addresses on port 443. Check the address.";
 /** "Test connection": one record of the type, or the reason it failed. */
 async function testSource(source: BackOfficeExternal, accessKey: string, type: BackOfficeExternalType) {
   try {
@@ -508,6 +510,10 @@ export async function saveExternalSource(config: ServerConfig, store: BackOffice
   const accessKey = external?.runner === "computer" ? body.accessKey ?? await externalKeys(config).get(scope, external) : body.accessKey;
   if (external && (external.runner === "computer" ? !accessKey : current && current.address !== external.address && !accessKey))
     throw new ApiError(400, "back_office_external_key", "Enter the access key.");
+  // The firm's server calls only public https:// addresses on port 443, with a key of at least 8 characters: refused before sending.
+  if (external?.runner === "firm" && (!external.address.startsWith("https://") || !["", "443"].includes(new URL(external.address).port)))
+    throw new ApiError(422, "external_unreachable", EXTERNAL_FIRM_ADDRESS_TEXT, { reason: "address" });
+  if (external?.runner === "firm" && accessKey && accessKey.length < 8) throw new ApiError(400, "back_office_external_key", "An access key has at least 8 characters.");
   if (external?.runner === "computer" && accessKey) {
     await testSource(external, accessKey, objectId);
     if (takeClients) await testSource(external, accessKey, "clients");
@@ -580,12 +586,15 @@ export async function confirmExternalRemovals(config: ServerConfig, store: BackO
     throw new ApiError(403, "back_office_external_admin", "Only firm administrators can remove records that are no longer in the other system.");
   const source = store.model(scope).objects.find(item => item.id === objectId && !item.archived)?.external;
   if (!source) throw new ApiError(409, "back_office_external", "These records no longer come from another system.");
-  if (scope === "local") store.confirmExternalRemovals(scope, actor, source.key, objectId, held.heldPass, held.heldRemovals, new Date().toISOString());
+  // How many were archived: at the firm only those this admin may read; held ones others may read stay held.
+  let archived: number;
+  if (scope === "local") archived = store.confirmExternalRemovals(scope, actor, source.key, objectId, held.heldPass, held.heldRemovals, new Date().toISOString()).archived;
   else {
     const answer = ChangedSchema.parse(await (firm ?? await firmCall(config, actor))("POST", "/api/back-office/external/removals", { key: source.key, objectId, ...held }));
+    archived = answer.archived;
     if (changed(answer)) scheduleBackOfficeSync(config);
   }
-  return externalState(config, store, scope, actor, objectId, firm);
+  return { ...await externalState(config, store, scope, actor, objectId, firm), archived };
 }
 
 /**
