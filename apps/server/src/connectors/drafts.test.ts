@@ -1,7 +1,7 @@
 import { bootstrapRuntimeOpencodeConfig } from "../runtime-opencode-config-store.js";
 import { prepareConnectorStorage } from "./store.js";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -14,6 +14,7 @@ import { writeConnectorConnections } from "./store.js";
 import { recordConnectorActivation, saveConnectorWriteSetting } from "./settings.js";
 import { prepareConnectorEmailDraft, prepareConnectorCalendarDraft, prepareConnectorCalendarUpdate, deliverConnectorEmailDraft, deliverConnectorCalendarDraft, refreshConnectorCalendarDraft, reloadConnectorEmailDraft } from "./drafts.js";
 import { readDraft, saveEmailDraft, readEmailDraftMime } from "../email-drafts/store.js";
+import { renderEml } from "../email-drafts/eml.js";
 import { callConnectorExtensionAction } from "./index.js";
 import { connectorRuntimeCapability } from "./capability.js";
 
@@ -390,6 +391,24 @@ test("provider edits stop sends, and an ambiguous send failure persists across r
     expect(requests).toHaveLength(before);
   }
   expect(requests.filter(item => item.url.pathname.endsWith("/send"))).toHaveLength(2);
+});
+
+test("Outlook drafts take attachments past 20 MB, up to 150 MB, and reload them; Gmail drafts stay within 20 MB", async () => {
+  const big = Buffer.alloc(30 * 1024 * 1024, 3), attachments = [{ path: "big.pdf", contentType: "application/pdf" }];
+  await writeFile(join(root, "big.pdf"), big);
+  await expect(prepareConnectorEmailDraft(config, "gmail", { ...email, attachments }, { directory: root })).rejects.toMatchObject({ code: "email_attachment_size", message: "Attachments must total 20 MB or less." });
+  const { draft } = await prepareConnectorEmailDraft(config, "outlook", { ...email, attachments }, { directory: root });
+  const saved = await deliverConnectorEmailDraft(config, workspace(), draft.id, draft.revision, "save");
+  expect(outlookAttachments.map(item => item.data.equals(big))).toEqual([true]);
+  // Edited in Outlook, the mailbox copy carries the attachment: over 35 MB once encoded.
+  outlookMime = Buffer.from(renderEml(EmailDraftInputSchema.parse(saved.draft), [{ name: "big.pdf", contentType: "application/pdf", data: big }])).toString("base64");
+  changed = true;
+  const reloaded = await reloadConnectorEmailDraft(config, workspace(), draft.id, saved.draft.revision);
+  expect(reloaded.draft.subject).toBe("Changed by another editor");
+  expect((await readFile(join(root, reloaded.draft.attachments[0].path))).equals(big)).toBe(true);
+  await writeFile(join(root, "huge.pdf"), ""); await truncate(join(root, "huge.pdf"), 150 * 1024 * 1024 + 1);
+  await expect(prepareConnectorEmailDraft(config, "outlook", { ...email, attachments: [{ path: "huge.pdf", contentType: "application/pdf" }] }, { directory: root }))
+    .rejects.toMatchObject({ code: "email_attachment_size", message: "Attachments must total 150 MB or less." });
 });
 
 test("an Outlook draft larger than a connector download still reloads", async () => {

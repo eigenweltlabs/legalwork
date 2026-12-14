@@ -144,12 +144,14 @@ function EmailDraftCard({ initial }: { initial: EmailDraft }) {
     if (!client || !editable || busyRef.current) return;
     busyRef.current = true; setBusy(true); setError(null);
     try {
-      if (files.length + current.attachments.length > 20 || files.reduce((sum, file) => sum + file.size, 0) > 20 * 1024 * 1024) throw new Error("Choose at most 20 attachments, totaling 20 MB or less.");
+      // Outlook stores large attachments in parts; other mail stays within 20 MB.
+      const limit = current.connectorTarget?.connectorId === "outlook" ? 150 : 20;
+      if (files.length + current.attachments.length > 20 || files.reduce((sum, file) => sum + file.size, 0) > limit * 1024 * 1024) throw new Error(`Choose at most 20 attachments, totaling ${limit} MB or less.`);
       // Keep each successful upload if a later file fails.
       for (const file of files) {
         const name = file.name.replace(/[\\/\r\n\u0000]/g, "_");
         const path = `.legalwork/email-drafts/attachments/${crypto.randomUUID()}/${name}`;
-        await client.writeWorkspaceBinaryFile(workspaceId, { path, data: await file.arrayBuffer() });
+        await client.writeWorkspaceBinaryFile(workspaceId, { path, data: file });
         setDraft(previous => previous ? { ...previous, attachments: [...previous.attachments, { path, name, contentType: file.type || "application/octet-stream" }] } : previous);
       }
     } catch (problem) { setError(problem instanceof Error ? problem.message : "Could not attach the file."); }

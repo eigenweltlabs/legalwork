@@ -6,7 +6,7 @@ import { CalendarEventDraftInputSchema, CalendarEventDraftSchema, type CalendarE
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { ApiError } from "../errors.js";
 import { withFileWriteLocks } from "../file-write-lock.js";
-import { draftPaths, readDraft, saveDraftFiles, saveEmailDraft, readEmailDraftMime, prepareEmailDraftReload } from "../email-drafts/store.js";
+import { draftPaths, readDraft, saveDraftFiles, saveEmailDraft, readEmailDraftMime, prepareEmailDraftReload, OUTLOOK_DRAFT_BYTES } from "../email-drafts/store.js";
 import { eventDraftTimes, renderEventDraft } from "../calendar-event-drafts/ics.js";
 import { savedConnectorConnections } from "./broker.js";
 import { requireConnectorConnectSlot, requireSingleConnectorAccount } from "./single-connection.js";
@@ -164,8 +164,8 @@ export async function deliverConnectorEmailDraft(config: ServerConfig, workspace
     const request = await createConnectorRequest(config, target.connectorId, target.connectionId);
     let draft = initial;
     if (!draft.delivery) {
-      // Outlook's default message limit is 35 MB; larger drafts upload attachments separately.
-      const mime = await readEmailDraftMime(workspace.path, draft, (target.connectorId === "outlook" ? 35 : 25) * 1024 * 1024);
+      // Gmail takes emails of up to 25 MB; Outlook uploads larger attachments separately.
+      const mime = await readEmailDraftMime(workspace.path, draft, target.connectorId === "outlook" ? OUTLOOK_DRAFT_BYTES : 25 * 1024 * 1024);
       const gmailAccount = target.connectorId === "gmail" ? parseNative(z.object({ emailAddress: z.string() }), await request("/gmail/v1/users/me/profile?fields=emailAddress")).emailAddress : null;
       draft = await attempt(draft, "saving", persist, async () => {
         if (target.connectorId === "gmail") {
@@ -218,8 +218,8 @@ export async function reloadConnectorEmailDraft(config: ServerConfig, workspace:
     const versionSchema = z.object({ isDraft: z.boolean(), changeKey: z.string().min(1) });
     const before = parseNative(versionSchema, await request(`${path}?$select=isDraft,changeKey`, { headers }));
     if (!before.isDraft) throw new ApiError(409, "connector_draft_changed", "This email is no longer an Outlook draft. Check the mail app before continuing.");
-    // An Outlook draft may be up to 35 MB, more than a connector download.
-    const mime = await boundedDownload(await request.response(`${path}/$value`, { headers, bytes: true }), 35 * 1024 * 1024);
+    // An Outlook draft may be far larger than a connector download.
+    const mime = await boundedDownload(await request.response(`${path}/$value`, { headers, bytes: true }), OUTLOOK_DRAFT_BYTES);
     const after = parseNative(versionSchema, await request(`${path}?$select=isDraft,changeKey`, { headers }));
     if (!after.isDraft || before.changeKey !== after.changeKey) throw new ApiError(409, "connector_draft_changed", "This draft changed while reloading from Outlook. Try reloading again.");
     return prepareEmailDraftReload(workspace.path, { ...initial, delivery: { ...delivery, version: after.changeKey } }, Buffer.from(mime.dataBase64, "base64"));
