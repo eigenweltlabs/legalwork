@@ -52,8 +52,11 @@ const clientsFolderId = crypto.randomUUID();
 const madeFolders = new Map<string, { path: string; name: string; kind: "folder"; size: null; modifiedAt: null; id: string }[]>();
 /** The folders that name a matter, by its id. */
 const recordFolders = new Map<string, RecordFolder[]>();
+/** Folders linked to a record here, as Link to matter… links them. */
+const folderLinks: { workspaceId: string; storageId: string; path: string; record: FolderLink | null }[] = [];
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
+  setStorageFolderLink: async (workspaceId: string, storageId: string, path: string, record: FolderLink | null) => { folderLinks.push({ workspaceId, storageId, path, record }); return { ok: true }; },
   recordFolders: async (_workspaceId: string, record: FolderLink) => ({ folders: recordFolders.get(record.recordId) ?? [] }),
   getProjectTemplates: async () => catalog,
   projectFolderSources: async () => ({ sources: [] }),
@@ -424,10 +427,13 @@ try {
   recordFolders.delete(alpha.id);
   await linkMatter("Alpha");
   assert.deepEqual(folderNames(), []);
+  const makeForMatter = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.trim() === t("project_folders.create_for_matter", { name }));
+  assert.ok(makeForMatter("Alpha"), "A matter without a folder offers to make one");
   await unlinkMatter("Alpha");
   recordFolders.set(alpha.id, alphaFolders);
   await linkMatter("Alpha");
   assert.deepEqual(folderNames(), ["Alpha files", "Alpha"], "The matter's folders are added, the first found is the main folder");
+  assert.equal(makeForMatter("Alpha"), undefined, "A matter with a folder offers none");
   assert.ok(document.body.textContent?.includes(t("project_folders.read_only")), "A view-only folder comes marked");
   assert.ok(document.body.textContent?.includes(`${t("files.legalwork_storage")} › Clients`), "A found folder shows where it is");
   await unlinkMatter("Alpha");
@@ -447,6 +453,30 @@ try {
   assert.deepEqual(folderNames(), ["Clients", "Alpha"], "A folder the user removed does not come back while its matter stays linked");
   await act(async () => button(t("projects.create")).click());
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }, { kind: "local", path: "/Users/test/Nextcloud/Akten/Alpha" }]);
+  // A matter without a folder: one is made for it where the user chooses, used, and linked to the matter.
+  await render(false);
+  await render(true, null, "workspace-1");
+  await type(t("projects.name"), "Zeta");
+  const betaFolders = recordFolders.get(beta.id) ?? [];
+  recordFolders.delete(beta.id);
+  await linkMatter("Beta");
+  const offer = makeForMatter("Beta");
+  assert.ok(offer, "The matter without a folder is offered one");
+  await act(async () => offer.click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  const legalStorageRow = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === `${t("files.legalwork_storage")}${t("project_folders.legal_storage_hint")}`);
+  assert.ok(legalStorageRow, "The user chooses where the folder goes");
+  await act(async () => legalStorageRow.click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.equal(input(t("folders.new_folder_name")).value, "Beta", "The new folder starts with the matter's name");
+  await act(async () => button(t("files.create")).click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => button(t("folders.use_named", { name: "Beta" })).click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.deepEqual(folderNames(), ["Beta"]);
+  assert.deepEqual(folderLinks.at(-1), { workspaceId: "workspace-1", storageId: "firm", path: "Beta", record: { directoryId: "local:fixture", objectId: "matters", recordId: beta.id } }, "The new folder is linked to its matter");
+  assert.equal(makeForMatter("Beta"), undefined, "Once the user chose a folder, nothing is offered");
+  recordFolders.set(beta.id, betaFolders);
   // A matter picked for a project without a name names it, and that name follows the matters until the user changes it.
   await render(false);
   await render();

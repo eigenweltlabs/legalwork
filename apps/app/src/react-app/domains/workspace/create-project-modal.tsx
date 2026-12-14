@@ -4,7 +4,7 @@ import { ProjectTemplateSelect } from "./project-template-select";
 import { projectFieldsSchema, type ProjectField, type ProjectFolderInput, type ProjectRecordReference } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
 import type { FolderLink, RecordFolder, StorageRoot } from "@legalwork/types/file-storage";
-import { FolderKindIcon, computerFolder, driveOf, useFolderPicker, type PickedFolder } from "./project-folder-picker";
+import { FolderKindIcon, computerFolder, driveOf, folderNameFrom, useFolderPicker, type PickedFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
 import { useRecordsById } from "../back-office/record-pages";
 import { ProjectProperties } from "./project-properties";
@@ -12,7 +12,7 @@ import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
-import { Briefcase, ChevronRight, Eye, Plus, Settings2, X } from "lucide-react";
+import { Briefcase, ChevronRight, Eye, FolderPlus, Plus, Settings2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -79,9 +79,14 @@ export function CreateProjectModal(props: {
   const [chosen, setChosen] = useState<PickedFolder[]>([]);
   // Folders added for linked matters (below): by folder, the matters they came for.
   const addedFor = useRef(new Map<string, string[]>());
+  // The matter the user is making a folder for (below): a folder made for it is linked to it, as Link to matter… on the Files page does.
+  const folderFor = useRef<FolderLink | null>(null);
   const picker = useFolderPicker({
     client: props.client, workspaceId: props.workspaceId ?? null, enabled: props.open,
     onPick: (folder) => {
+      const browsed = picker.places.workspaceId;
+      if (folderFor.current && folder.made && browsed) void props.client?.setStorageFolderLink(browsed, folder.made.storageId, folder.made.path, folderFor.current).catch(() => undefined);
+      folderFor.current = null;
       addedFor.current.delete(folderKey(folder));
       setChosen([...chosen.filter((item) => folderKey(item) !== folderKey(folder)), folder]);
     },
@@ -193,6 +198,16 @@ export function CreateProjectModal(props: {
     namedByMatter.current = next || null;
     setName(next);
   };
+  // A linked matter without a folder: making one for it is offered, for the first such matter only, and not
+  // while a lookup runs or once the user chose a folder themselves. The user chooses where in the folder dialog.
+  const answered = linkedMatters.map((_, index) => freshFolders(index));
+  const ownChoice = chosen.some((folder) => !addedFor.current.has(folderKey(folder)));
+  const bare = canAdd && !ownChoice && answered.every(Boolean) ? linkedMatters.find((_, index) => answered[index]?.length === 0) : undefined;
+  const bareName = useRecordsById(directory.source, "matters", bare ? [bare.recordId] : []).data?.records.find((record) => record.id === bare?.recordId)?.values.name;
+  const makeFolderFor = (matter: FolderLink, name: string) => {
+    folderFor.current = matter;
+    void picker.choose(folderNameFrom(name));
+  };
   const setValue = (id: string, value: ProjectField["value"]) => {
     delete filled.current[id];
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
@@ -224,7 +239,10 @@ export function CreateProjectModal(props: {
   const existing = chosen[0];
   const setup = initializeFromFolders && Boolean(existing);
   const projectName = (name.trim() || (setup ? existing?.name : "") || "").slice(0, 120);
-  const choose = () => { void picker.choose(); };
+  const choose = () => {
+    folderFor.current = null;
+    void picker.choose();
+  };
   return (
     <>
     <Dialog
@@ -303,6 +321,9 @@ export function CreateProjectModal(props: {
                 {canAdd && <Button type="button" variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground" onClick={choose}><Plus className="size-3.5" />{t("project_folders.add_another")}</Button>}
               </div>
             </>}
+            {bare && typeof bareName === "string" && <Button type="button" variant="ghost" size="sm" className="text-xs text-muted-foreground" onClick={() => makeFolderFor(bare, bareName)}>
+              <FolderPlus className="size-3.5" />{t("project_folders.create_for_matter", { name: bareName })}
+            </Button>}
           </fieldset>
           <div className="flex items-start justify-between gap-5 border-t border-border/60 pt-5">
             <div className="space-y-1.5"><label htmlFor="project-folder-setup" className="cursor-pointer text-sm font-medium">{t("projects.setup.label")}</label><p id="project-folder-setup-hint" className="text-xs leading-relaxed text-muted-foreground">{t(existing ? "projects.setup.hint" : "projects.setup.choose_existing")}</p></div>

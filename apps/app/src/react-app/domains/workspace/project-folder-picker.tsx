@@ -35,10 +35,18 @@ export type PickedFolder = {
   storagePath?: string;
   /** Connected storage: its provider, for its logo. */
   provider?: string;
+  /** Made in the folder dialog, in Legal storage or on a drive here: where, to link it to a matter. */
+  made?: { storageId: string; path: string };
 };
 
 /** A folder name every file system takes. */
 export const validFolderName = (name: string) => Boolean(name.trim()) && !/[/\\:*?"<>|\x00-\x1f\x7f]/.test(name) && !/^\.+$/.test(name.trim()) && !/[. ]$/.test(name);
+
+/** A name made valid for a folder (a matter's, say): what no file system takes becomes a space; empty when nothing is left. */
+export const folderNameFrom = (name: string) => {
+  const cleaned = name.replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "").slice(0, 120).trim();
+  return validFolderName(cleaned) ? cleaned : "";
+};
 
 /** Whether something goes into a Legal storage folder of this permission. */
 export const canAddTo = (permission: StorageFolder["permission"]) => permission === "editor" || permission === "manager";
@@ -141,12 +149,15 @@ export function useFolderPlaces(client: LegalworkServerClient | null, workspaceI
 export function useFolderPicker(props: { client: LegalworkServerClient | null; workspaceId: string | null; enabled?: boolean; onPick: (folder: PickedFolder) => void }) {
   const places = useFolderPlaces(props.client, props.workspaceId, props.enabled);
   const [open, setOpen] = useState(false);
-  const choose = async () => {
+  // A name to make a new folder of: the dialog starts naming it in the place the user opens.
+  const [newFolder, setNewFolder] = useState<string | undefined>();
+  const choose = async (folderName?: string) => {
+    setNewFolder(folderName);
     if (places.loading || places.legalStorage || places.drives.length || places.sources.length) { setOpen(true); return; }
     const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
     if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
   };
-  const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places}
+  const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places} newFolder={newFolder}
     onClose={() => setOpen(false)} onPick={(folder) => { setOpen(false); props.onPick(folder); }} /> : null;
   return { choose, dialog, places, available: places.legalStorage || places.drives.length > 0 || places.sources.length > 0 || places.computer };
 }
@@ -156,6 +167,7 @@ type Place = { kind: "legal-storage" } | { kind: "drive"; root: StorageRoot } | 
 function FolderPickerDialog(props: {
   client: LegalworkServerClient;
   places: ReturnType<typeof useFolderPlaces>;
+  newFolder?: string;
   onClose: () => void;
   onPick: (folder: PickedFolder) => void;
 }) {
@@ -179,7 +191,7 @@ function FolderPickerDialog(props: {
         <DialogDescription>{t("project_folders.choose_description")}</DialogDescription>
       </DialogHeader>
       <div ref={body} className="contents">
-        {place ? <PlaceBrowser client={props.client} workspaceId={places.workspaceId} place={place}
+        {place ? <PlaceBrowser client={props.client} workspaceId={places.workspaceId} place={place} newFolder={props.newFolder}
           onBack={() => setPlace(null)} onCancel={props.onClose} onPick={props.onPick} />
           : <>
             {places.loading ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
@@ -220,6 +232,7 @@ function PlaceBrowser(props: {
   client: LegalworkServerClient;
   workspaceId: string | null;
   place: Place;
+  newFolder?: string;
   onBack: () => void;
   onCancel: () => void;
   onPick: (folder: PickedFolder) => void;
@@ -231,7 +244,9 @@ function PlaceBrowser(props: {
   const rootName = place.kind === "cloud" ? place.source.name : place.kind === "drive" ? driveName(place.root) : t("files.legalwork_storage");
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
   const [selected, setSelected] = useState<FolderCrumb | null>(null);
-  const [naming, setNaming] = useState<string | null>(null);
+  const [naming, setNaming] = useState<string | null>(props.newFolder ?? null);
+  // The folders made here, by path.
+  const madeFolders = useRef(new Set<string>());
   const [creating, setCreating] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [offer, setOffer] = useState<PickedFolder | null>(null);
@@ -263,6 +278,7 @@ function PlaceBrowser(props: {
       const entries = ((await listing.refetch()).data?.pages ?? []).flatMap((page) => page.entries);
       const made = entries.find((entry) => entry.kind === "folder" && entry.name.normalize("NFC") === name);
       // The new folder is selected: Use takes it, opening it makes the next one in it.
+      if (made) madeFolders.current.add(made.path);
       setSelected(made ? { path: made.path, name: made.name, id: made.id } : null);
       setNaming(null);
     } catch (error) {
@@ -279,14 +295,16 @@ function PlaceBrowser(props: {
       const separator = place.root.localPath.includes("\\") ? "\\" : "/";
       const root = place.root.localPath.replace(/[\\/]+$/, "");
       const elsewhere = info?.localPath && info.localPath !== root && !info.localPath.startsWith(root + separator) ? info.localPath : undefined;
-      const folder = { ...computerFolder(elsewhere ?? [root, ...chosen.path.split("/")].join(separator)), name: chosen.name, location: parents };
+      const folder = { ...computerFolder(elsewhere ?? [root, ...chosen.path.split("/")].join(separator)), name: chosen.name, location: parents,
+        ...(madeFolders.current.has(chosen.path) ? { made: { storageId: place.root.id, path: chosen.path } } : {}) };
       // A drive found here, not added yet: offered for every project first.
       if (place.root.kind === "disk") setOffer(folder);
       else props.onPick(folder);
     } else if (place.kind === "cloud" && chosen) {
       props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: chosen.path }, kind: "cloud", name: chosen.name, location: parents, provider: place.source.provider });
     } else if (chosen?.id) {
-      props.onPick({ input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, storagePath: chosen.path, ...(readOnly ? { readOnly } : {}) });
+      props.onPick({ input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, storagePath: chosen.path, ...(readOnly ? { readOnly } : {}),
+        ...(madeFolders.current.has(chosen.path) ? { made: { storageId: LEGAL_STORAGE, path: chosen.path } } : {}) });
     }
   };
   if (offer && place.kind === "drive") return <AddDrive client={props.client} workspaceId={storageWorkspace} root={place.root} onDone={() => props.onPick(offer)} onBack={() => setOffer(null)} />;
