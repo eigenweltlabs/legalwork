@@ -267,3 +267,21 @@ test("explicit engine sources and connected documents keep distinct identities t
     expect(prepared.fileAbs).toBe(await import("node:fs/promises").then(fs => fs.realpath(files[index]!)));
   }
 });
+
+test("an engine that reads PDF pages gets each page as a PDF of its own; layout and previews keep the rendered page", async () => {
+  const root = await fixture(); const received: Array<[number, string, boolean]> = []; const laidOut: string[] = [];
+  const service = new DocumentPreparation(new OcrManager(join(root, "ocr")), {
+    layout: { fingerprint: "pdf-layout", async detect(page, signal) { laidOut.push(page.mimeType); return layout.detect(page, signal); } },
+    snapshot: async () => ({ fingerprint: "cloud", service: new OcrService([{ info: { ...info, id: "cloud", execution: "remote", regions: false, input: "pdf" }, async recognize(page) {
+      received.push([page.pageNumber, page.mimeType, page.blocks !== undefined]);
+      expect((await PDFDocument.load(page.data)).getPageCount()).toBe(1);
+      return { text: content.text, regions: [], truncated: false };
+    } }], "cloud") }),
+  });
+  const result = await done(service, root, (await service.start(root, { files: ["contract.pdf"] })).id);
+  expect(result.status).toBe("complete");
+  expect(received).toEqual([[1, "application/pdf", false], [2, "application/pdf", false]]);
+  expect(laidOut).toEqual(["image/png", "image/png"]);
+  const doc = preparedSchema.parse(JSON.parse(await readFile(join(root, result.documents[0]!.preparationPath!), "utf8")));
+  expect(doc.pages[1]!.height).toBeGreaterThan(doc.pages[1]!.width);
+}, 10_000);

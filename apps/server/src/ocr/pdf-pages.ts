@@ -67,8 +67,8 @@ function usedResources(context: PDFContext, resources: PDFDict, names: Set<strin
  * pages draw (some producers list every page's images for each page). Changes the page in `source`, the caller's own parse.
  * undefined: the page's content cannot be read; render it instead.
  */
-export async function onePagePdf(source: PDFDocument, pageNumber: number): Promise<OcrPage | undefined> {
-  const page = source.getPage(pageNumber - 1), node = page.node, context = source.context;
+export async function onePagePdf(source: PDFDocument, pageNumber: number, index = pageNumber - 1): Promise<OcrPage | undefined> {
+  const page = source.getPage(index), node = page.node, context = source.context;
   for (const key of node.keys()) if (!PAGE_ENTRIES.has(key.decodeText())) node.delete(key);
   const resources = node.Resources();
   const names = usedNames(context, node.Contents(), resources);
@@ -84,7 +84,7 @@ export async function onePagePdf(source: PDFDocument, pageNumber: number): Promi
     return [context.register(visible)];
   })));
   const target = await PDFDocument.create({ updateMetadata: false });
-  const [copied] = await target.copyPages(source, [pageNumber - 1]);
+  const [copied] = await target.copyPages(source, [index]);
   target.addPage(copied);
   const data = new Uint8Array(await target.save({ addDefaultPage: false, updateFieldAppearances: false }));
   if (data.byteLength > OCR_MAX_PAGE_BYTES) throw pageTooLarge();

@@ -8,6 +8,7 @@ import { ReviewOcrSchema } from "../reviews/schema.js";
 import { ApiError } from "../errors.js";
 import { cloudOcrStatusMessage, createConfiguredOcrService } from "../ocr/index.js";
 import { OcrManager } from "../ocr/manager.js";
+import { onePagePdf, parsePdf } from "../ocr/pdf-pages.js";
 import { languageSchema, OcrError } from "../ocr/types.js";
 import type { OcrEngineInfo } from "../ocr/types.js";
 import type { OcrService } from "../ocr/service.js";
@@ -161,6 +162,12 @@ export class DocumentPreparation {
           // A page that fails the whole document stops the pages still running.
           const stop = new AbortController(), signal = AbortSignal.any([job.controller.signal, stop.signal]);
           let fatal: unknown;
+          // An engine that reads PDF pages gets each page as it is; layout and previews keep the rendered page.
+          let parsed: ReturnType<typeof parsePdf> | undefined;
+          const split = engine.input === "pdf" && source.kind === "pdf" ? async (page: number) => {
+            const pdf = await (parsed ??= parsePdf(bytes, document.pageCount));
+            return pdf && onePagePdf(pdf, page).catch((error: unknown) => { if (error instanceof OcrError) throw error; return undefined; });
+          } : undefined;
           // Pages ask for OCR in page order; only rendering and layout run ahead.
           let turn = Promise.resolve();
           const preparePage = async (page: number) => {
@@ -188,10 +195,12 @@ export class DocumentPreparation {
                   if (error instanceof OcrError && error.code === "runtime-unavailable") layoutUnavailable = true;
                 }
                 const blocks = detected && [...detected.regions].sort((a, b) => a.order - b.order).map(({ label, box, confidence, mask }) => ({ label, box, confidence, mask }));
+                // A page that cannot be copied (an encrypted or damaged file) is read from its rendered image.
+                const pdfPage = existing?.ocr ? undefined : await split?.(page);
                 // A layout retry can reuse successful OCR without sending the document again.
                 await previous;
                 const extraction = existing?.ocr ? Promise.resolve(existing.ocr)
-                  : selected.service.extract({ sourceId: sourceSha256, pages: [{ ...renderedPage.image, blocks }], languages: input.languages, signal }).then(result => result.pages[0]!);
+                  : selected.service.extract({ sourceId: sourceSha256, pages: [pdfPage ?? { ...renderedPage.image, blocks }], languages: input.languages, signal }).then(result => result.pages[0]!);
                 // The OCR service queues a request as soon as it is made, so the next page may ask now.
                 requested();
                 const ocr = await extraction;
