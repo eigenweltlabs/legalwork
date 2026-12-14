@@ -6,7 +6,7 @@ import { z, type BackOfficeExternal, type BackOfficeRecord } from "@legalwork/ty
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { t } from "@/i18n";
-import { ConnectComputerDialog, ExternalProblemSchema, externalProblemText, externalStateKey, useExternalTime } from "./external-settings";
+import { ConnectComputerDialog, ExternalProblemSchema, externalFailure, externalProblemText, externalStateKey, useExternalTime } from "./external-settings";
 
 /** A record's details from its system (apps/server/src/back-office/external.ts, `externalDetails`). */
 export const ExternalDetailsAnswerSchema = z.object({
@@ -47,7 +47,7 @@ export function ExternalRecordDetails({ client, team, record, source }: {
           {t("back_office.external.refresh")}
         </Button>
       </div>
-      {!data ? <p className="bo-muted">{details.isError ? (details.error instanceof Error ? details.error.message : t("back_office.model_failed")) : t("projects.loading")}</p> : <>
+      {!data ? <p className="bo-muted">{details.isError ? externalFailure(details.error) : t("projects.loading")}</p> : <>
         {data.problem === "not_connected" ? <div className="space-y-1">
           <p className="bo-muted">{t("back_office.external.details_connect", { system })}</p>
           <Button size="sm" onClick={() => setConnecting(true)}>{t("back_office.external.connect")}</Button>

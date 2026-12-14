@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Checkbox, Input, Radio, RadioGroup } from "twenty-ui/primitives/input";
 import { z, BackOfficeExternalSchema, type BackOfficeExternal, type BackOfficeModel, type BackOfficeObject } from "@legalwork/types/back-office";
-import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
 import { DirectoryDialog } from "./twenty-controls";
@@ -28,7 +28,12 @@ type ExternalState = z.infer<typeof ExternalStateSchema>;
 
 /** What a problem means, in the words the server uses too. */
 export const externalProblemText = (reason: z.infer<typeof ExternalProblemSchema>) => t(`back_office.external.problem.${reason}`);
-const failure = (error: unknown) => error instanceof Error ? error.message : t("back_office.model_failed");
+/** A failed call to the system in this screen's words; other refusals as the server words them, as the neighbouring settings show them. */
+export const externalFailure = (error: unknown) => {
+  const reason = error instanceof LegalworkServerError ? ExternalProblemSchema.safeParse(z.object({ reason: z.unknown() }).safeParse(error.details).data?.reason) : null;
+  if (reason?.success) return externalProblemText(reason.data);
+  return error instanceof Error ? error.message : t("back_office.model_failed");
+};
 export const externalStateKey = (client: LegalworkServerClient, team: boolean, objectId: string) => ["back-office-external", client.baseUrl, team, objectId];
 const path = (objectId: string, rest = "") => `/objects/${encodeURIComponent(objectId)}/external${rest}`;
 export function useExternalTime() {
@@ -52,7 +57,7 @@ export function ConnectComputerDialog({ client, team, objectId, system, onClose,
     try {
       onDone(ExternalStateSchema.parse(await client.backOffice(path(objectId, "/key"), { method: "PUT", team, body: { accessKey } })));
     } catch (cause) {
-      setError(failure(cause));
+      setError(externalFailure(cause));
     } finally {
       setBusy(false);
     }
@@ -77,8 +82,8 @@ export function ConnectComputerDialog({ client, team, objectId, system, onClose,
 }
 
 /** Connect a system, or change its connection: name, who reaches it, address, access key. */
-function ConnectSystemDialog({ client, team, model, object, current, revision, onClose, onDone }: {
-  client: LegalworkServerClient; team: boolean; model: BackOfficeModel; object: BackOfficeObject; current: BackOfficeExternal | null; revision: number;
+function ConnectSystemDialog({ client, team, model, object, current, keyHere, revision, onClose, onDone }: {
+  client: LegalworkServerClient; team: boolean; model: BackOfficeModel; object: BackOfficeObject; current: BackOfficeExternal | null; keyHere: boolean; revision: number;
   onClose: () => void; onDone: (state: ExternalState) => Promise<void>;
 }) {
   const [system, setSystem] = useState(current?.system ?? "");
@@ -90,8 +95,8 @@ function ConnectSystemDialog({ client, team, model, object, current, revision, o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const moved = Boolean(current && address.trim() !== current.address);
-  // A new connection, another address or another way to reach it: the key is entered (again).
-  const keyNeeded = !current || moved || runner !== current.runner;
+  // A new connection, another address or another way to reach it, or this computer holds none for it: the key is entered (again).
+  const keyNeeded = !current || moved || runner !== current.runner || runner === "computer" && !keyHere;
   const save = async () => {
     const name = system.trim(), at = address.trim();
     if (!name) return setError(t("back_office.external.system_required"));
@@ -105,7 +110,7 @@ function ConnectSystemDialog({ client, team, model, object, current, revision, o
         ...(accessKey ? { accessKey } : {}), ...(object.id === "matters" ? { alsoClients } : {}),
       } })));
     } catch (cause) {
-      setError(failure(cause));
+      setError(externalFailure(cause));
       setBusy(false);
     }
   };
@@ -179,7 +184,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
   const [error, setError] = useState("");
   const time = useExternalTime();
   const data = state.data;
-  if (!data) return state.isError ? <p className="bo-muted">{failure(state.error)}</p> : null;
+  if (!data) return state.isError ? <p className="bo-muted">{externalFailure(state.error)}</p> : null;
   const shown = displayBackOfficeObject(object);
   const source = data.external, status = data.status;
   const named = (count: number) => inSentence(count === 1 ? shown.label : shown.plural);
@@ -198,7 +203,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
       show(next);
       if (changed) await onChanged();
     } catch (cause) {
-      setError(failure(cause));
+      setError(externalFailure(cause));
     } finally {
       setBusy(false);
     }
@@ -219,7 +224,9 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
         </>
       ) : (
         <>
-          <p>{t(object.id === "matters" ? "back_office.external.connected_matters" : "back_office.external.connected_clients", { plural: shown.plural, system: source.system })}</p>
+          <p>{t(object.id === "clients" ? "back_office.external.connected_clients"
+            : model.objects.some(item => item.id === "clients" && item.external?.key === source.key) ? "back_office.external.connected_matters_clients" : "back_office.external.connected_matters",
+          { plural: shown.plural, system: source.system })}</p>
           <p className={status?.problem ? "bo-error" : "bo-muted"} role="status">
             {status?.problem
               ? `${status.problem.reason === "removals_held" ? t("back_office.external.held", { count: held, name: named(held), system: source.system }) : externalProblemText(status.problem.reason)} ${t("back_office.external.since", { time: time(status.problem.at) })}`
@@ -249,7 +256,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
         </>
       )}
       {error && !dialog ? <p className="bo-error" role="alert">{error}</p> : null}
-      {dialog === "connect" ? <ConnectSystemDialog client={client} team={team} model={model} object={object} current={source} revision={data.revision} onClose={() => setDialog(null)} onDone={done} /> : null}
+      {dialog === "connect" ? <ConnectSystemDialog client={client} team={team} model={model} object={object} current={source} keyHere={data.here === "connected"} revision={data.revision} onClose={() => setDialog(null)} onDone={done} /> : null}
       {dialog === "computer" && source ? <ConnectComputerDialog client={client} team={team} objectId={object.id} system={source.system} onClose={() => setDialog(null)} onDone={next => { setDialog(null); show(next); }} /> : null}
       {(dialog === "remove" || dialog === "disconnect") && source ? (
         <DirectoryDialog title={dialog === "remove" ? t("back_office.external.remove_title", { count: held, name: named(held) }) : t("back_office.external.disconnect_title", { system: source.system })} onClose={() => setDialog(null)}>

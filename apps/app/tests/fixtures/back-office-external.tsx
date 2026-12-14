@@ -45,7 +45,7 @@ store.receive("firm", { protocol: 1, model: marked, records: [fromSystem], views
 type State = { objectId: string; revision: number; external: BackOfficeExternal | null; canChange: boolean; available: boolean; here: "not_needed" | "connected" | "not_connected";
   status: { lastUpdatedAt: string | null; count: number; heldRemovals: number | null; passActive: boolean; problem: { reason: string; at: string } | null } | null };
 let state: State = { objectId: "matters", revision: 1, external: null, canChange: true, available: true, here: "not_needed", status: null };
-let details: unknown = null;
+let details: unknown = null, refuseNext = false;
 const sent: { path: string; method?: string; body?: unknown }[] = [];
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
@@ -53,6 +53,7 @@ const client = {
     if (path.includes("/external")) sent.push({ path, method: options?.method, body: options?.body });
     if (path === "/objects/matters/external" && options?.method === "PUT") {
       const body = Object(options.body);
+      if (refuseNext) { refuseNext = false; throw new LegalworkServerError(422, "external_unreachable", "Words of the server, in English", { reason: "refused" }); }
       if (!body.accessKey && body.external && (!state.external || body.external.address !== state.external.address))
         throw new LegalworkServerError(400, "back_office_external_key", "Enter the access key.");
       state = { ...state, external: body.external && { ...body.external, key: source.key }, here: body.external ? "connected" : "not_needed",
@@ -136,10 +137,14 @@ try {
   await click(button("Connect"));
   assert.equal(alert(), "Enter the access key.");
   await type("Access key", "made-up-key");
+  // A failed test of the connection is said in the screen's own words (its language), not the server's.
+  refuseNext = true;
+  await click(button("Connect"));
+  assert.equal(alert(), "The system refused the access key.");
   await click(button("Connect"));
   assert.deepEqual(sent.at(-1), { path: "/objects/matters/external", method: "PUT", body: { revision: 1,
     external: { system: "Kanzleisystem", kind: "http-json", runner: "computer", address: source.address }, accessKey: "made-up-key", alsoClients: false } });
-  assert.ok(!dialog() && text().includes("Matters come from Kanzleisystem. Name, file number and client are kept up to date."), text());
+  assert.ok(!dialog() && text().includes("Matters come from Kanzleisystem. Name and file number are kept up to date."), text());
   assert.ok(text().includes("Not updated yet.") && text().includes("This computer: Connected"), text());
 
   // Connected, each status.
@@ -149,6 +154,9 @@ try {
   };
   await status({});
   assert.ok(/Last updated .+ · 1234 matters/.test(text()), text());
+  // With clients from the system too, the matter's client comes from there.
+  await settings({ ...marked, objects: marked.objects.map(object => object.id === "clients" ? { ...object, external: source } : object) });
+  assert.ok(text().includes("Name, file number and client are kept up to date."), text());
   await status({ passActive: true });
   assert.ok(text().includes("Updating now…"), text());
   await status({ problem: { reason: "refused", at } });
@@ -171,6 +179,19 @@ try {
   await click(button("Connect"));
   assert.deepEqual(sent.at(-1), { path: "/objects/matters/external/key", method: "PUT", body: { accessKey: "made-up-key" } });
   assert.ok(text().includes("This computer: Connected"), text());
+  // Without a key on this computer for the address, Change asks for it even with the address as it is.
+  state = { ...state, here: "not_connected" };
+  await settings(marked);
+  await click(button("Change connection"));
+  assert.ok(!dialog().includes("Leave it empty"), dialog());
+  await click(button("Save"));
+  assert.equal(alert(), "Enter the access key.");
+  await click(button("Cancel"));
+  state = { ...state, here: "connected" };
+  await settings(marked);
+  await click(button("Change connection"));
+  assert.ok(dialog().includes("Leave it empty to keep the saved access key."), dialog());
+  await click(button("Cancel"));
   // Changing the address asks for the key again.
   await click(button("Change connection"));
   await type("Address", "http://192.168.1.21/v1");
