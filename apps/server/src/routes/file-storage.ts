@@ -934,7 +934,7 @@ export function registerStorageRoutes({
       },
       cancel() { closed = true; clearInterval(heartbeat); },
     });
-    return new Response(body, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" } });
+    return new Response(body, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" } });
   });
   addRoute(routes, "DELETE", `${base}/:storageId/file`, "client", async (ctx) => {
     const connection = await selected(ctx, true);

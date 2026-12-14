@@ -451,7 +451,7 @@ export async function handleWordAddinRequest(input: {
   if (rest === "" || rest === "taskpane.html") {
     const etag = '"lw-redirector-v1"';
     if (request.headers.get("if-none-match") === etag) {
-      return new Response(null, { status: 304, headers: { ETag: etag } });
+      return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "public, max-age=2592000" } });
     }
     return new Response(buildWordAddinRedirectorHtml(), {
       status: 200,

@@ -1117,7 +1117,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       let errorMessage: string | undefined;
 
       const finalize = (response: Response) => {
-        const wrapped = withCors(response, request, config);
+        const wrapped = withCors(withNoStore(response, proxyService !== undefined), request, config);
         if (config.logRequests) {
             logRequest({
               logger,
@@ -1184,7 +1184,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
               authMode: "none",
             });
           }
-          return addinResponse;
+          return withNoStore(addinResponse, false);
         }
       }
 
@@ -1772,6 +1772,24 @@ function jsonResponse(data: unknown, status = 200) {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+/**
+ * The app's browser never stores an answer of this server on disk: every answer is `no-store`
+ * unless its route set its own Cache-Control on purpose. An engine's answer passed through
+ * (`proxied`) is always `no-store`, whatever the engine said.
+ */
+function withNoStore(response: Response, proxied: boolean) {
+  if (!proxied && response.headers.has("Cache-Control")) return response;
+  try {
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  } catch {
+    // Some answers (e.g. from fetch) have read-only headers.
+    const headers = new Headers(response.headers);
+    headers.set("Cache-Control", "no-store");
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
 }
 
 function withCors(response: Response, request: Request, config: ServerConfig) {

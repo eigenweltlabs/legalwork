@@ -96,5 +96,5 @@ export function scopedNativeEvents(client: OpenCodeClient, allowed: (directory: 
       }
     },
     async cancel() { stop(); controller.abort(); await iterator.return?.(); },
-  }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" } });
+  }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" } });
 }
