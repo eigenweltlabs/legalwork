@@ -783,7 +783,10 @@ test("billing read online: on a fresh computer the switch never answers a reques
     }
     if (path === "/api/back-office/query") {
       const query = BackOfficeRecordQuerySchema.parse(await request.json());
-      const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && !!each.archivedAt === query.archived);
+      // Another member (`test-platform-2`) may read no invoice.
+      const reader = request.headers.get("authorization") === "Bearer test-platform" ? "worker" : "other";
+      const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && !!each.archivedAt === query.archived
+        && (reader === "worker" || each.objectId !== "invoices"));
       return Response.json({ records: rows, total: rows.length, links: [], restricted: [], nextCursor: null });
     }
     if (path !== "/api/back-office") return new Response(null, { status: 404 });
@@ -807,6 +810,18 @@ test("billing read online: on a fresh computer the switch never answers a reques
     return { status: response.status, body: z.object({ code: z.string().optional() }).passthrough().parse(await response.json()) };
   };
   try {
+    // Before this computer's first read there is no copy and no replica: a page the firm gave one member within the 30 s
+    // is never given to another member signed in meanwhile, though replica and store are unchanged.
+    const signIn = (userId: string, platformToken: string) => writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken,
+      accessTokenExpiresAt: Date.now() + 3600000, account: { userId, orgId: "firm", orgName: "Test firm", orgRole: "org:admin", userName: userId, userEmail: null } });
+    const fresh = await backOfficeStore(config), invoices = BackOfficeRecordQuerySchema.parse({ objectId: "invoices" });
+    expect((await firmRecordPage(config, invoices)).records.map(each => each.id)).toEqual([invoice.id]);
+    const unbound = [fresh.replicaId("firm"), fresh.writes];
+    await signIn("colleague", "test-platform-2");
+    expect([fresh.replicaId("firm"), fresh.writes]).toEqual(unbound);
+    expect((await firmRecordPage(config, invoices)).records).toEqual([]);
+    await signIn("worker", "test-platform");
+    forgetFirmReads();
     // The first read of this computer: everything, as the firm does not echo yet.
     expect((await send("GET", "?schema=1")).status).toBe(200);
     const store = await backOfficeStore(config), held = (id: string) => store.raw("firm", id) !== null;
